@@ -155,15 +155,17 @@ class SystemUpdates:
             if status.run and status.run.id == request_id:
                 run = status.run
                 operation = status.runDetails.operation if status.runDetails else None
-            else:
+            if run is None or run.phase in ACTIVE_UPDATE_PHASES:
                 try:
                     history = json.loads(read_channel_file(self.channel / "status", "request-history.json", 512 * 1024))
                     if not isinstance(history, list) or len(history) > 100:
                         raise ValueError("invalid_update_history")
                     entry = next((entry for entry in history if entry.get("run", {}).get("id") == str(request_id)), None)
                     if entry:
-                        run = UpdateRun.model_validate(entry['run'])
-                        operation = entry.get('operation')
+                        terminal = UpdateRun.model_validate(entry['run'])
+                        if terminal.phase in {'succeeded', 'failed'}:
+                            run = terminal
+                            operation = entry.get('operation')
                 except (OSError, ValueError, TypeError, AttributeError):
                     pass
             if run:

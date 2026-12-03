@@ -209,6 +209,42 @@ def test_only_affected_v2_tasks_are_rematched_or_held_and_v1_envelopes_stay_froz
     assert json.loads(before[old['id']])['schema']==1
     assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0]==0
 
+    # Normal demand reconciliation can still run with V2 execution disabled.
+    # A pending rematch must not quietly create an unbound V1 task.
+    from app.application.pipeline_delivery_context import DeliveryContextError
+    from app.services import episode_identity
+    monkeypatch.setattr(episode_identity, "EXECUTION_SUPPORTED", False)
+    with pytest.raises(DeliveryContextError, match="episode_output_not_ready"):
+        engine.store.create_task(sub, 1, 1)
+    monkeypatch.setattr(episode_identity, "EXECUTION_SUPPORTED", True)
+    with pytest.raises(DeliveryContextError, match="episode_output_not_ready"):
+        engine.store.create_task(sub, 1, 1)  # association still preparing
+    series = conn.execute("SELECT series_id FROM episode_external_series WHERE tmdb_id=777777").fetchone()[0]
+    with conn:
+        conn.execute("""UPDATE episode_execution_scope SET state='enabled',
+            enabled_snapshot_id=(SELECT active_snapshot_id FROM episode_series WHERE id=?) WHERE series_id=?""",
+            (series, series))
+    with conn:
+        conn.execute("UPDATE subscription SET enabled=0 WHERE id=?", (sub["id"],))
+    with pytest.raises(DeliveryContextError, match="episode_output_not_ready"):
+        engine.store.create_task(sub, 1, 1)
+    with conn:
+        conn.execute("UPDATE subscription SET enabled=1 WHERE id=?", (sub["id"],))
+    conn.execute("BEGIN IMMEDIATE")
+    replacement, created = engine.store.create_task(sub, 1, 1)
+    assert created and json.loads(replacement["delivery_context_json"])["output_episode"] == 54
+    assert conn.execute("SELECT state FROM episode_mapping_rematch WHERE task_id=?", (pending["id"],)).fetchone()[0] == "queued"
+    conn.rollback()
+    with pytest.raises(KeyError):
+        engine.store.get_task(replacement["id"])
+    assert conn.execute("SELECT state FROM episode_mapping_rematch WHERE task_id=?", (pending["id"],)).fetchone()[0] == "pending"
+    replacement, created = engine.store.create_task(sub, 1, 1)
+    same, again = engine.store.create_task(sub, 1, 1)
+    assert created and not again and same["id"] == replacement["id"]
+    assert engine.store.get_task(pending["id"])["delivery_context_json"] == before[pending["id"]]
+    assert engine.store.get_task(side_effect["id"])["delivery_hold_reason"] == "identity_mapping_changed"
+    assert conn.execute("SELECT count(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
+
 
 @pytest.mark.parametrize('commit',[False,True])
 def test_process_exit_leaves_an_entire_association_generation_and_retry_is_idempotent(published,commit):

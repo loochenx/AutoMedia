@@ -466,6 +466,7 @@ class DeliveryReservationService:
                    AND peer_ns.series_id=ns.series_id
                JOIN delivery_reservation other ON other.identity_key=
                    printf('tv:%d:s%d:e%d',peer.tmdb_id,peer.season,peer.episode)
+               LEFT JOIN transfer_job peer_transfer ON peer_transfer.id=other.transfer_job_id
                LEFT JOIN episode_reservation_binding own_binding ON own_binding.reservation_id=?
                LEFT JOIN episode_reservation_binding peer_binding ON peer_binding.reservation_id=other.id
                WHERE current.tmdb_id=? AND current.season=? AND current.episode=?
@@ -475,7 +476,9 @@ class DeliveryReservationService:
                    AND (own_binding.reservation_id IS NULL OR peer_binding.reservation_id IS NULL
                         OR (own_binding.scope_sha256=peer_binding.scope_sha256
                             AND own_binding.policy_sha256=peer_binding.policy_sha256))
-                   AND (other.submit_attempt_count>0 OR other.phase IN
+                   AND (peer_transfer.state IN ('submitting','transferring','completed')
+                        OR NULLIF(peer_transfer.provider_receive_id,'') IS NOT NULL
+                        OR other.submit_attempt_count>0 OR other.phase IN
                         ('reconcile_required','submitted','completed') OR EXISTS (
                         SELECT 1 FROM delivery_transfer_submit_guard guard
                         WHERE guard.transfer_job_id=other.transfer_job_id))

@@ -50,6 +50,7 @@ class UpdateOwner:
         self.private = work / "private"
         self.private.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.guard = threading.RLock()
+        self._published_history = None
         self.state_path = self.private / "state.json"
         self.state = {"handled": [], "transaction": None}
         self.status = SystemUpdateStatus(available=True)
@@ -87,7 +88,6 @@ class UpdateOwner:
                 details.updatedAt = now()
                 self.state['runDetails'] = details.model_dump(mode='json')
             history = self.state.get('requestHistory', [])
-            previous_history = history
             run = self.status.run
             if run and run.phase in {'succeeded', 'failed'}:
                 entry = {'run': run.model_dump(mode='json'), 'operation': details.operation if details else None}
@@ -95,10 +95,15 @@ class UpdateOwner:
                                          if step['service'] == 'automedia' and step['state'] in {'recovered', 'failed'}]
                 history = [item for item in history if item['run']['id'] != str(run.id)] + [entry]
                 self.state['requestHistory'] = history[-100:]
-            if history and (history != previous_history or not (self.channel / 'status/request-history.json').exists()):
-                atomic_json(self.channel / 'status/request-history.json', self.state['requestHistory'], mode=0o644)
             self.state["status"] = self.status.model_dump(mode="json")
             atomic_json(self.state_path, self.state)
+            # A terminal receipt is public only after its owner has committed it.
+            # Republish it on startup even when a previous projection still exists.
+            history = self.state.get("requestHistory")
+            path = self.channel / "status/request-history.json"
+            if history is not None and (history != self._published_history or not path.exists()):
+                atomic_json(path, history, mode=0o644)
+                self._published_history = history
             if details:
                 atomic_json(self.channel / 'status/run-details.json', details.model_dump(mode='json'), mode=0o644)
             self.heartbeat()

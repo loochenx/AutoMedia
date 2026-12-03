@@ -970,3 +970,24 @@ def test_episode_overlap_does_not_block_independent_requests(setup, independent)
             decision.reservation.id, task, "worker", lease_until=NOW+timedelta(minutes=5), now=NOW,
         ).action == "submit_once"
     assert conn.execute("SELECT count(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize(("transfer_state", "receive_id"), [
+    ("submitting", None), ("transferring", None), ("completed", None), ("failed", "recorded-receipt"),
+])
+def test_cross_number_guard_observes_legacy_transfer_progress(setup, transfer_state, receive_id):
+    conn, _ = setup
+    _, absolute, seasonal, _ = _cross_number_reservations(conn)
+    service = DeliveryReservationService(conn)
+    for task, reservation in (("continuous", absolute.reservation), ("seasonal", seasonal.reservation)):
+        add_transfer(conn, task, [task])
+        service.bind_transfer(reservation.id, task, task, now=NOW)
+    # The shared transfer advanced without this legacy reservation consuming a permit.
+    with conn:
+        conn.execute("UPDATE transfer_job SET state=?,provider_receive_id=? WHERE id='continuous'",
+                     (transfer_state, receive_id))
+    with pytest.raises(DeliveryReservationError, match="identity_equivalent_reservation_requires_reconciliation"):
+        service.authorize_submit(seasonal.reservation.id, "seasonal", "worker",
+                                 lease_until=NOW + timedelta(minutes=5), now=NOW)
+    assert conn.execute("SELECT count(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
+    assert service.get(seasonal.reservation.id).submit_attempt_count == 0
