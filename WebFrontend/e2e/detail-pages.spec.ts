@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { EpisodeWorkView, NativeEpisodePage } from "../src/types";
 
 const subscription = {
   id: "sub-1",
@@ -66,36 +67,28 @@ const resource = {
   }],
 };
 
-// 剧集映射：一行一个 TMDB 条目，映射挂在算出它的那一行底下。
-const mapping = {
-  aliases: [{
-    publisherSeason: 3,
-    sourceTmdbId: null,
-    segments: [{ publisherFrom: 1, publisherTo: 59, tmdbSeason: 1, tmdbEpisodeFrom: 107, episodeSpan: 59 }],
-    state: "active",
-    applied: true,
-    source: "tmdb_group",
-    summary: "发布组第 3 季 → TMDB 第 1 季第 107 集起（59 集）",
-    basis: "剧集组第 3 段「质子篇」",
-    reason: null,
-    matches: [{ days: 1 }],
-    alternatives: [],
-  }],
-  siblings: [{
-    tmdbId: 292312, title: "将夜合集篇", originalTitle: null, firstAirDate: "2026-03-01",
-    marker: "合集篇", state: "blocked", source: "tmdb_search", usedForDates: false,
-    seasons: [{ season: 1, episodeCount: 26 }, { season: 2, episodeCount: 17 }],
-    // 海报走 image.tmdb.org，那个 `**/api/v1/**` 路由拦不到它。给一个必然取不到
-    // 的路径，正好把 PosterImage 的 onError 占位这条路也走一遍。
-    posterURL: "https://image.tmdb.org/t/p/w200/e2e-missing.jpg",
-  }],
-  self: {
-    tmdbId: 79008, title: "将夜",
-    seasons: [{ season: 1, episodeCount: 200 }], seasonCount: 1,
-  },
-  pendingSeasons: [],
-  probe: { state: "succeeded", jobId: "job-1", lastRunAt: "2026-09-06T10:00:00Z" },
-};
+function episodeWork(tmdbId: number, title: string, revision: number): EpisodeWorkView {
+  return {
+    seriesId: `series-${tmdbId}`, requestedTmdbId: tmdbId, primaryTmdbId: tmdbId, revision,
+    executionState: "enabled", executionSupported: true, commandsEnabled: true,
+    members: [{
+      tmdbId, title, primary: true, metadataFresh: true, metadataComplete: true, metadataFetchedAt: "2026-10-31T00:00:00Z",
+      nativeEpisodeCount: 1, mappedEpisodeCount: 1,
+    }],
+    associations: [],
+  };
+}
+
+function nativeEpisodes(work: EpisodeWorkView, season: number, episode: number, title: string): NativeEpisodePage {
+  return {
+    tmdbId: work.requestedTmdbId, primaryTmdbId: work.primaryTmdbId, workRevision: work.revision,
+    metadataRevision: 1, metadataFresh: true, metadataComplete: true,
+    items: [{ native: { tmdbId: work.requestedTmdbId, season, episode }, title, airDate: null, mappingState: "mapped", reason: "resolved" }],
+  };
+}
+
+const primaryWork = episodeWork(79008, "将夜", 7);
+const secondaryWork = episodeWork(292312, "将夜合集篇", 3);
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/v1/**", async (route) => {
@@ -106,7 +99,10 @@ test.beforeEach(async ({ page }) => {
       if (pathname === "/api/v1/jobs/track") return { items: [], missingIds: [] };
       if (pathname === "/api/v1/subscriptions") return [subscription];
       if (pathname === "/api/v1/subscriptions/sub-1") return subscription;
-      if (pathname === "/api/v1/subscriptions/sub-1/season-aliases") return mapping;
+      if (pathname === "/api/v1/episode-identities/79008") return primaryWork;
+      if (pathname === "/api/v1/episode-identities/292312") return secondaryWork;
+      if (pathname === "/api/v1/episode-identities/79008/episodes") return nativeEpisodes(primaryWork, 1, 54, "主条目第 54 集");
+      if (pathname === "/api/v1/episode-identities/292312/episodes") return nativeEpisodes(secondaryWork, 2, 1, "合集篇第 1 集");
       if (pathname === "/api/v1/tasks/task-6/candidates") return [candidate];
       if (pathname === "/api/v1/library") return { items: [media], nextCursor: null };
       if (pathname === "/api/v1/library/options") return [];
@@ -241,48 +237,42 @@ test("页头主操作区只留缺集核对，其余操作收进更多菜单", as
   await expect(actions.getByRole("button", { name: "更多操作" })).toBeFocused();
 });
 
-test("剧集映射一行一个 TMDB 条目，一个状态、一次点击", async ({ page }) => {
-  // 合集篇的海报指向真实的 image.tmdb.org。不拦的话，onError 什么时候触发取决于
-  // 那一刻的外网：慢到超过断言的等待窗口，img 就还在，下面的 toHaveCount(0) 拿到 1。
-  // 在这里直接掐掉，占位图这条路走得确定，也不再发外网请求。
-  await page.route("https://image.tmdb.org/**", (route) => route.abort());
+test("从订阅详情选择跨编号剧集，确认后保存作品关联", async ({ page }) => {
+  await page.route("**/api/v1/episode-identities/associations/*", (route) =>
+    route.fulfill({ json: { id: "association-1", state: "active", revision: 1 } }));
   await page.goto("/subscriptions/sub-1");
-
-  // 详情页正文里只剩一行描述，两块内容整个搬进了弹窗。
-  await page.locator(".subscription-settings > summary").click();
-  await expect(page.getByText("别名：剧集组第 3 段「质子篇」 · 同族 1 条")).toBeVisible();
-  await expect(page.locator(".mapping-entry")).toHaveCount(0);
+  await page.getByText("订阅设置与资源状态", { exact: true }).click();
+  await expect(page.getByText("主 TMDB 79008", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "作品与逐集对应" })).toHaveCount(0);
 
   await page.locator(".page-header").getByRole("button", { name: "更多操作" }).click();
   await page.getByRole("menuitem", { name: "剧集映射" }).click();
 
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "剧集映射" })).toBeVisible();
-  const entries = dialog.locator(".mapping-entry");
-  await expect(entries).toHaveCount(2);
-  // 本剧恒在第一行：所有映射的坐标都记在它的号下面。「本订阅」是个标签，不带按钮。
-  await expect(entries.nth(0).locator("strong")).toHaveText("将夜");
-  await expect(entries.nth(0).locator(".candidate-actions")).toHaveText("本订阅");
-  await expect(entries.nth(0).getByRole("button")).toHaveCount(0);
-  // 第一行说「这是哪一条」，第二行说「它和本订阅差在哪」。
-  await expect(entries.nth(0)).toContainText("TMDB 79008 · 共一季 · S01E200");
-  // 季号对照拆出来的具体落点是词典的内部结构，人不看也不点——一个字都不摆出来；
-  // 但别名的依据（basis）是给人看的一句话，本订阅那一行理应显示。
-  await expect(entries.nth(0)).not.toContainText("已作为别名映射");
-  await expect(dialog).not.toContainText("发布组第 3 季");
-  await expect(entries.nth(0)).toContainText("别名：剧集组第 3 段「质子篇」");
-  // 判得死的算完就生效，没有第二次点击：「应用」二字在这个弹窗里搜不到。
-  await expect(dialog).not.toContainText("应用");
-  await expect(entries.nth(1)).toContainText("将夜合集篇 · 首播 2026-03-01 · 合集篇");
-  await expect(entries.nth(1)).toContainText("TMDB 292312 · 共二季 · S01E26/S02E17");
-  await expect(entries.nth(1)).toContainText("资源不归本订阅；集号和本订阅对不上，不参与推算");
-  await expect(entries.nth(1).getByRole("button", { name: "放行" })).toBeVisible();
-  await expect(entries.nth(1).getByRole("button", { name: "映射到订阅" })).toBeVisible();
-  // 海报取不到时不能留个破图框：PosterImage 换成占位，img 整个不渲染。
-  await expect(entries.nth(1).locator(".mapping-poster img")).toHaveCount(0);
-  await expect(entries.nth(1).locator(".mapping-poster .poster-placeholder")).toBeVisible();
-  // 探测在界面上点得到——它是这个功能唯一的启动方式。
-  await expect(dialog.getByRole("button", { name: "重新探测" })).toBeVisible();
+  await expect(dialog.getByText("整理使用主 TMDB 79008 的原生编号")).toBeVisible();
+  await dialog.getByLabel("另一条目的 TMDB ID").fill("292312");
+  await dialog.getByRole("button", { name: "读取另一条目" }).click();
+  await dialog.getByRole("region", { name: "来源原生编号" }).getByRole("button", { name: "S02E01 · 合集篇第 1 集" }).click();
+  await dialog.getByRole("region", { name: "主 TMDB 原生编号" }).getByRole("button", { name: "S01E54 · 主条目第 54 集" }).click();
+  await dialog.getByRole("button", { name: "加入该集对应" }).click();
+  await expect(dialog.getByRole("list", { name: "待确认逐集对应" })).toContainText("S02E01 → S01E54");
+
+  const save = dialog.getByRole("button", { name: "保存作品关联" });
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("checkbox", { name: /保留主 TMDB 79008/ }).check();
+  const [request] = await Promise.all([
+    page.waitForRequest((request) => request.method() === "PUT" && request.url().includes("/episode-identities/associations/")),
+    save.click(),
+  ]);
+  expect(request.postDataJSON()).toEqual({
+    primaryTmdbId: 79008, secondaryTmdbId: 292312, confirmedPrimaryTmdbId: 79008,
+    expectedPrimaryRevision: 7, expectedSecondaryRevision: 3,
+    pairs: [
+      { source: { tmdbId: 292312, season: 2, episode: 1 }, target: { tmdbId: 79008, season: 1, episode: 54 } },
+    ],
+  });
+  await expect(dialog.getByText("作品关联已保存，后台将核对受影响的需求")).toBeVisible();
 
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
