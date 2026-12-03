@@ -169,6 +169,24 @@ jobs:
           with TemporaryDirectory() as root:
               print(exercise(Path(root), "automedia:ci", "automedia-hold:ci", None, None, offline=True))
           PYTHON
+      - uses: actions/setup-python@v7
+        if: needs.changes.result == 'skipped' || needs.changes.outputs.backend == 'full'
+        with:
+          python-version-file: .python-version
+          cache: pip
+      - name: Verify episode identity upgrades from stable and V2 preview databases
+        if: needs.changes.result == 'skipped' || needs.changes.outputs.backend == 'full'
+        shell: bash
+        env:
+          STABLE_REVISION: 67c3bb9041e91eb69fc89e5bc0b1a2e0ccfb6d1a
+          PREVIEW_REVISION: 35766aa9389c6d49f01ae7c4d0b6c0024f261712
+        run: |
+          history=$(mktemp -d "$RUNNER_TEMP/episode-cutover.XXXXXX")
+          git fetch --no-tags --depth=1 origin "$STABLE_REVISION" "$PREVIEW_REVISION"
+          git worktree add --detach "$history/stable" "$STABLE_REVISION"
+          git worktree add --detach "$history/preview" "$PREVIEW_REVISION"
+          make setup-backend
+          bash tools/episode_cutover_acceptance/run.sh "$history/stable" "$history/preview" automedia:ci
       - name: Check relay image
         if: needs.changes.result == 'skipped' || contains(needs.changes.outputs.roles, 'relay')
         run: |

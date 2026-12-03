@@ -32,12 +32,15 @@ COPY --chown=1000:1001 app /app/app
 COPY --chown=1000:1001 tools /app/tools
 USER 1000:1001
 DOCKER
-  docker build --pull=false --network none --build-arg "BASE_IMAGE=$base_image" -t "$tag" "$context" >"$context/build.log" 2>&1
+  if ! docker build --pull=false --network none --build-arg "BASE_IMAGE=$base_image" -t "$tag" "$context" >"$context/build.log" 2>&1; then
+    cat "$context/build.log" >&2
+    return 1
+  fi
   images+=("$tag")
 }
 
 run_step() {
-  docker run --rm --network none \
+  docker run --rm --network none --user "$(id -u):$(id -g)" \
     --mount "type=bind,src=$scripts/check_copy.py,dst=/app/accept.py,readonly" \
     --mount "type=bind,src=$fixture,dst=$fixture,readonly" \
     --mount "type=bind,src=$box,dst=/data" "$image_prefix:$1" python /app/accept.py /data "$2"
@@ -51,16 +54,21 @@ for variant in stable preview; do
   checkout=$stable_checkout
   if [[ $variant == preview ]]; then checkout=$preview_checkout; fi
   build_application "$checkout" "$variant"
-  (cd "$checkout" && AUTOMEDIA_DATA_DIR="$fixture" MEDIAAUTO_DATA_DIR="$fixture" PYTHONPATH=.:tests \
-    "$project_root/.venv/bin/python" "$scripts/seed_history.py" "$fixture" "$variant") >"$box/seed.log" 2>&1
+  if ! (cd "$checkout" && AUTOMEDIA_DATA_DIR="$fixture" MEDIAAUTO_DATA_DIR="$fixture" PYTHONPATH=.:tests \
+    "$project_root/.venv/bin/python" "$scripts/seed_history.py" "$fixture" "$variant") >"$box/seed.log" 2>&1; then
+    cat "$box/seed.log" >&2
+    exit 1
+  fi
   cp "$fixture/copy.sqlite" "$box/automedia.sqlite"
-  run_step "$variant" boot >"$box/check.log" 2>&1
-  run_step "$variant" before >>"$box/check.log" 2>&1
-  rc=0
-  run_step candidate crash >>"$box/check.log" 2>&1 || rc=$?
-  test "$rc" = 73
-  run_step candidate after >>"$box/check.log" 2>&1
-  tail -1 "$box/check.log"
-  run_step candidate boot >>"$box/check.log" 2>&1
-  tail -1 "$box/check.log"
+  echo "Upgrade from $variant"
+  run_step "$variant" boot
+  run_step "$variant" before
+  if run_step candidate crash; then
+    echo 'Expected the migration to stop mid-transaction' >&2
+    exit 1
+  else
+    test "$?" = 73
+  fi
+  run_step candidate after
+  run_step candidate boot
 done
