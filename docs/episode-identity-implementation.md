@@ -93,3 +93,18 @@ v108 候选代码通过 Python 3.12 后端门禁，2676 项测试通过，覆盖
 尚未完成待重新匹配队列消费、跨订阅等价交付预留合流、跨目录复用原获取结果、在途任务复用和旧别名消费者迁移。V2 整理遇到没有当前资产证明的已有文件时，在删除前停止。全部消费者接通、恢复及性能验收前，保持新执行关闭；当前这些功能代码未发布，也未进入生产。
 
 资料采集依据 [TMDB 季详情](https://developer.themoviedb.org/reference/tv-season-details) 与 [剧集组详情](https://developer.themoviedb.org/reference/tv-episode-group-details)；名称和日期只作辅助，不用来自动合并内容身份。
+
+## 只读编号对照
+
+在仓库根目录运行 `python -m tools.episode_identity_audit <SQLite一致性备份> <cases.json>`。只使用放到独立目录的完整 SQLite 备份（SQLite 在线备份或受控离线快照）；不要直接对生产数据库或单独复制了主文件的活动 WAL 数据库运行。命令不运行迁移，不启动 worker，不持久化证据，不调用网络或 115。
+
+每条样本给一个唯一 `id`、备份内 `episode_series.id`、`episode` 和人工指定的 `delivery_scope`。可选 `season`（未知用 `null`、特别篇用 `0`）、`mode`（`auto`、`native`、`continuous` 或 `seasonal`）、`source_tmdb_id`（仅限 `native`）和已知索引的 `variant_id`（仅限连续或分季）。不要为通过对照猜测编号模式或变体。
+
+```json
+[
+  {"id":"总集号","series_id":"替换为备份内的剧集身份 ID","season":1,"episode":54,"mode":"continuous","delivery_scope":"同一交付范围"},
+  {"id":"分季号","series_id":"替换为备份内的剧集身份 ID","season":2,"episode":1,"mode":"seasonal","delivery_scope":"同一交付范围"}
+]
+```
+
+报告对每条输入列出解析状态、原因、索引修订及主 TMDB 坐标。同一交付范围内，不同输入编号映射到同一稳定剧集身份和相同输出的，列为 `overlap_candidates`。范围标签只是调用方声明；不同目标目录或画质约束应分开标记。候选表示编号重叠，**不是对历史转存、文件或交付凭据的证明**，不能作为自动执行授权。歧义、冲突、过期或资料不足的样本不进入候选；不要为了跑通报告修改备份内的索引时间。
