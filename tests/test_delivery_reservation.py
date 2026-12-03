@@ -816,3 +816,72 @@ def test_cancel_task_claim_rolls_back_claim_owner_and_task_when_event_fails(setu
     )} == {"task-a": "active", "task-b": "active"}
     assert service.get(reserved.reservation.id).owner_task_id == "task-a"
     assert conn.execute("SELECT COUNT(*) FROM pipeline_event").fetchone()[0] == 0
+
+def test_episode_audit_detects_existing_cross_number_reservations_without_mutation(setup, capsys):
+    from dataclasses import replace
+    import json
+
+    from app.contracts.episode_identity import NativeCoordinate
+    from app.migrations import v95_episode_identity
+    from app.services.episode_identity import EpisodeIdentityStore
+    from tools.episode_identity_audit import main
+
+    conn, db_path = setup
+    conn.execute("BEGIN")
+    v95_episode_identity.apply(conn)
+    store = EpisodeIdentityStore(conn)
+    series = store.register_series(42)
+    episode_id = store.register_native(NativeCoordinate(42, 1, 54))
+    stamp = datetime.now(timezone.utc).isoformat()
+    # Fixture models a previously confirmed manual cross-title association.
+    conn.execute("INSERT INTO episode_external_series VALUES (43,?,'manual',?)", (series, stamp))
+    conn.execute(
+        "INSERT INTO episode_external_alias VALUES (43,2,1,NULL,?,'active','manual',?)",
+        (episode_id, stamp),
+    )
+    store.publish(series, 0, [], manifest={}, fetched_at=stamp)
+    conn.commit()
+
+    add_task(conn, "continuous", episode=54)
+    add_task(conn, "seasonal")
+    add_task(conn, "different-intent")
+    with conn:
+        conn.execute("UPDATE pipeline_task SET tmdb_id=43,season=2 WHERE id!='continuous'")
+    service = DeliveryReservationService(conn)
+    absolute = service.reserve(request("continuous", episode=54), now=NOW)
+    seasonal_request = replace(request("seasonal"), tmdb_id=43, season=2)
+    seasonal = service.reserve(seasonal_request, now=NOW)
+    explicit = service.reserve(
+        replace(seasonal_request, task_id="different-intent", version_intent=f"explicit:{uuid4()}"),
+        now=NOW,
+    )
+    assert len({absolute.reservation.id, seasonal.reservation.id, explicit.reservation.id}) == 3
+    assert {absolute.action, seasonal.action} == {"create_transfer"}
+    before = tuple(conn.iterdump())
+
+    assert main([str(db_path), '--tmdb-id', '43']) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report['reservation_count'] == 3
+    assert report['counts_by_status'] == {'resolved': 3}
+    assert len(report['overlap_candidates']) == 1
+    overlap = report['overlap_candidates'][0]
+    assert set(overlap['case_ids']) == {absolute.reservation.id, seasonal.reservation.id}
+    assert overlap['output'] == {'tmdb_id': 42, 'season': 1, 'episode': 54}
+    assert overlap['bound_transfer_count'] == overlap['submitted_reservation_count'] == 0
+    rows = {row['id']: row for row in report['cases']}
+    assert rows[absolute.reservation.id]['delivery_scope'] != rows[explicit.reservation.id]['delivery_scope']
+    assert rows[absolute.reservation.id]['reservation_phase'] == 'reserved'
+    assert 'drive-a' not in json.dumps(report)
+    assert 'root-a' not in json.dumps(report)
+    assert tuple(conn.iterdump()) == before
+    assert not store.execution_enabled()
+
+
+def test_episode_audit_unknown_tmdb_is_not_an_empty_success(tmp_path):
+    from tools.episode_identity_audit import audit_existing_reservations
+
+    db = tmp_path / 'empty.sqlite'
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE episode_external_series(tmdb_id INTEGER,series_id TEXT)")
+    with pytest.raises(ValueError, match='not linked'):
+        audit_existing_reservations(db, 42)
