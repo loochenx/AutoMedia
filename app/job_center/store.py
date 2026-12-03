@@ -445,7 +445,7 @@ class JobStore:
         relation_type: str,
         title: Optional[str] = None,
     ) -> None:
-        with self.conn:
+        with write_transaction(self.conn):
             self.conn.execute(
                 """INSERT OR IGNORE INTO job_relation
                    (job_id, item_type, item_id, relation_type, title, created_at)

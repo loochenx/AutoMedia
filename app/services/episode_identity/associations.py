@@ -12,9 +12,11 @@ import json
 import sqlite3
 from uuid import UUID,uuid4
 
+from app.application.delivery_reservation import DeliveryReservationService
 from app.application.pipeline_delivery_context import DeliveryContextError,FrozenDeliveryContextV2,validate_episode_binding
 from app.contracts.episode_identity import EpisodeIdentityError,NativeCoordinate,SourceClaim,canonical_json,digest,utc_stamp
 from .publication import publish_observations
+from .rematch import has_execution_evidence
 from .resolver import EpisodeResolver
 from .store import EpisodeIdentityStore,identity_id
 
@@ -103,19 +105,15 @@ def _reconcile_tasks(conn: sqlite3.Connection,association: str,series_ids: Seque
             unchanged+=1;continue
         except (EpisodeIdentityError,DeliveryContextError):
             pass
-        effect=bool(task.get('delivery_intent_id') or task.get('delivery_receipt_id') or task.get('organizer_intent_json')
-            or task.get('organizer_proof_json') or task.get('cloud_file_id') or task.get('transferred_cloud_file_id'))
-        if task.get('transfer_job_id'):
-            transfer=conn.execute('SELECT state FROM transfer_job WHERE id=?',(task['transfer_job_id'],)).fetchone()
-            effect=effect or bool(transfer and transfer['state']!='pending') or bool(conn.execute(
-                'SELECT 1 FROM delivery_transfer_submit_guard WHERE transfer_job_id=?',(task['transfer_job_id'],)).fetchone())
+        effect = has_execution_evidence(conn, task["id"])
+        if not effect and task.get('delivery_reservation_id'):
+            effect = not DeliveryReservationService(conn).can_cancel_task_claim(task['id'])
         if effect:
             conn.execute('''UPDATE pipeline_task SET delivery_hold_reason=COALESCE(delivery_hold_reason,'identity_mapping_changed'),
                 delivery_held_at=COALESCE(delivery_held_at,?),lease_until=NULL,updated_at=? WHERE id=?''',(utc_stamp(),utc_stamp(),task['id']))
             target=task['state'];held+=1
         else:
             if task.get('delivery_reservation_id'):
-                from app.application.delivery_reservation import DeliveryReservationService
                 DeliveryReservationService(conn).cancel_task_claim_in_transaction(task['id'])
             else:
                 conn.execute("UPDATE pipeline_task SET state='cancelled',lease_until=NULL,next_run_at=NULL,updated_at=? WHERE id=?",(utc_stamp(),task['id']))

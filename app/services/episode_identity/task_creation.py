@@ -3,13 +3,29 @@ import json
 import sqlite3
 
 from app.application.pipeline_delivery_context import DeliveryContextError,FrozenDeliveryContext,freeze_episode_context
-from app.contracts.episode_identity import CoordinateQuery,ResolutionStatus,utc_stamp
+from app.contracts.episode_identity import CoordinateQuery,NativeCoordinate,ResolutionStatus,utc_stamp
+from app.contracts.episodes import AirState
 from app.services.episode_eligibility import subscription_wants_task
+from app.services.library_inventory import LibraryInventory
+from .rematch import RematchAlreadyInLibrary, has_execution_evidence
 from .resolver import EpisodeResolver
+from .schedule import episode_air_state
 from .store import EpisodeIdentityStore
 
 
-def initialize_task_identity(conn: sqlite3.Connection,task_id: str,context: FrozenDeliveryContext) -> FrozenDeliveryContext:
+def _resolve_task_episode(conn: sqlite3.Connection, series_id: str, request: NativeCoordinate) -> tuple[str, NativeCoordinate, str]:
+    result = EpisodeResolver(conn).resolve_coordinates(CoordinateQuery(
+        series_id, (request.episode,), request.season, mode="native", source_tmdb_id=request.tmdb_id))
+    if result.status != ResolutionStatus.RESOLVED or len(result.matches) != 1 or result.snapshot_id is None:
+        raise DeliveryContextError("episode_output_not_ready")
+    match = result.matches[0]
+    if match.output is None or len(match.episode_ids) != 1:
+        raise DeliveryContextError("episode_output_not_ready")
+    return match.episode_ids[0], match.output, result.snapshot_id
+
+
+def initialize_task_identity(conn: sqlite3.Connection, task_id: str, context: FrozenDeliveryContext,
+                             inventory: LibraryInventory) -> FrozenDeliveryContext:
     if not conn.in_transaction:
         raise RuntimeError('episode_task_creation_requires_transaction')
     from . import EXECUTION_SUPPORTED
@@ -38,10 +54,23 @@ def initialize_task_identity(conn: sqlite3.Connection,task_id: str,context: Froz
         raise DeliveryContextError("episode_output_not_ready" if rematches else "identity_work_not_ready")
     if rematches and not subscription_wants_task(conn, task_id):
         raise DeliveryContextError("episode_output_not_ready")
-    result=EpisodeResolver(conn).resolve_coordinates(CoordinateQuery(row['id'],(context.episode,),context.season,
-        mode='native',source_tmdb_id=context.tmdb_id))
-    if result.status!=ResolutionStatus.RESOLVED or len(result.matches)!=1 or result.snapshot_id is None:
-        raise DeliveryContextError('episode_output_not_ready')
+    episode_id, output, snapshot_id = _resolve_task_episode(
+        conn, row["id"], NativeCoordinate(context.tmdb_id, context.season, context.episode))
+    policy=conn.execute("""SELECT s.resolution,s.quality,s.best_version FROM subscription s
+        JOIN pipeline_task t ON t.subscription_id=s.id WHERE t.id=?""",(task_id,)).fetchone()
+    if policy is None:raise DeliveryContextError('identity_task_missing')
+    if rematches:
+        if any(has_execution_evidence(conn, prior["task_id"]) for prior in rematches):
+            raise DeliveryContextError("identity_rematch_execution_evidence")
+        file = inventory.local_reader().verified_episode_file(context.tmdb_id, episode_id)
+        if file:
+            if file["episode_id"] != episode_id:
+                raise DeliveryContextError("identity_inventory_unverified")
+            if policy["best_version"] or policy["resolution"] or policy["quality"]:
+                raise DeliveryContextError("identity_rematch_quality_unverified")
+            raise RematchAlreadyInLibrary(row["id"], file)
+        if episode_air_state(conn, episode_id, output.tmdb_id, output.season, output.episode) != AirState.DUE:
+            raise DeliveryContextError("identity_rematch_air_date_pending")
     observation=conn.execute('''SELECT p.observation_json FROM episode_provider_head h
         JOIN episode_provider_snapshot p ON p.id=h.snapshot_id WHERE h.tmdb_id=?''',(row['primary_tmdb_id'],)).fetchone()
     if observation is None:
@@ -49,13 +78,9 @@ def initialize_task_identity(conn: sqlite3.Connection,task_id: str,context: Froz
     native=json.loads(observation['observation_json'])
     naming={**json.loads(context.naming_json),'tmdb_id':row['primary_tmdb_id'],
             'title':native['title'],'first_air_date':native['first_air_date']}
-    episode_id=result.matches[0].episode_ids[0]
-    policy=conn.execute('''SELECT s.resolution,s.quality FROM subscription s JOIN pipeline_task t ON t.subscription_id=s.id
-        WHERE t.id=?''',(task_id,)).fetchone()
-    if policy is None:raise DeliveryContextError('identity_task_missing')
-    frozen=freeze_episode_context(conn,context,episode_id,result.snapshot_id,output_naming=naming,
-        quality_policy=dict(policy))
-    store.bind_task(task_id,episode_id,result.snapshot_id)
+    frozen=freeze_episode_context(conn,context,episode_id,snapshot_id,output_naming=naming,
+        quality_policy={"resolution": policy["resolution"], "quality": policy["quality"]})
+    store.bind_task(task_id,episode_id,snapshot_id)
     if rematches:
         prior_ids = [item["task_id"] for item in rematches]
         stamp = utc_stamp()

@@ -1333,6 +1333,7 @@ class JobCenter:
             "episode_metadata_sync": self._episode_metadata_sync,
             "episode_source_projection": self._episode_source_projection,
             "episode_inventory_backfill": self._episode_inventory_backfill,
+            "episode_mapping_rematch": self._episode_mapping_rematch,
         }
         handler = handlers.get(job["kind"])
         if not handler:
@@ -1385,6 +1386,9 @@ class JobCenter:
 
     async def _pansou_search(self, job: Dict[str, Any]) -> None:
         return await self.resources_jobs.pansou_search(job)
+
+    async def _episode_mapping_rematch(self, job: dict) -> None:
+        self.subscriptions_jobs.rematch_episode(job)
 
     async def _reconcile(self, job: Dict[str, Any]) -> None:
         return await self.subscriptions_jobs.reconcile(job)

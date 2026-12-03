@@ -123,6 +123,23 @@ class FilesystemLibrary(EpisodeCache):
             projected = self._projected_files(kind, tmdb_id)
             return state, projected if projected is not None else self._query_files(kind, tmdb_id)
 
+    def verified_episode_file(self, tmdb_id: int, episode_id: str) -> dict | None:
+        """Read one matching file, including native aliases awaiting identity proof."""
+        with self.catalog.snapshot():
+            self.require_current()
+            if not projection_enabled(self.conn, tmdb_id) or not projection_ready(self.conn, self.root_id):
+                raise InventoryUnavailable("identity_inventory_backfill_pending")
+            source = library_source(identity_filters=("kind",), related_tmdb_filter=True) + inventory_projection(
+                request_coordinates=False, filter_tmdb=False)
+            row = self.conn.execute(source + """
+                SELECT i.episode_id,i.version_id,i.last_seen_scan_id FROM inventory i
+                WHERE i.episode_id=:episode_id OR (i.tmdb_id,i.season,i.episode) IN (
+                    SELECT tmdb_id,season,episode FROM episode_external_alias
+                    WHERE episode_id=:episode_id AND state='active')
+                ORDER BY (i.episode_id IS :episode_id) DESC,i.version_id LIMIT 1""",
+                {"root": self.root_id, "kind": "tv", "tmdb_id": tmdb_id, "episode_id": episode_id}).fetchone()
+            return dict(row) if row else None
+
     def require_snapshot(self, state: dict) -> dict:
         """Recheck the generation at a write boundary without scanning the library again."""
         try:

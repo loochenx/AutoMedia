@@ -15,6 +15,7 @@ from app.services.episode_identity.inventory_backfill import InventoryBackfillPa
 from app.services.episode_identity.metadata import EpisodeMetadataProvider, collect_metadata
 from app.services.episode_identity.metadata_store import EpisodeMetadataStore
 from app.services.episode_identity.publication import publish_observations
+from app.services.episode_identity.rematch import due_rematches
 from .constants import _JobDeferred, _CancelledAtCheckpoint, _json
 from .store import JobStore
 from app.services.episode_identity.source_projection import SourceProjectionPage,project_source_page
@@ -70,6 +71,10 @@ class EpisodeIdentityJobs:
             identifiers.append(result['job']['id'])
         identifiers.extend(self.enqueue_source_due(current))
         identifiers.extend(self.enqueue_inventory_due(current))
+        for task_id in due_rematches(self.dependencies.conn, current):
+            job = self.dependencies.jobs.enqueue(module="system", kind="episode_mapping_rematch", title="剧集编号重新匹配",
+                source="scheduled", target_type="pipeline_task", target_id=task_id, priority=45)
+            identifiers.append(job["job"]["id"])
         return identifiers
 
     def enqueue_inventory_due(self, now: datetime) -> list[str]:

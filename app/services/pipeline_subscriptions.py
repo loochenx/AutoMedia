@@ -219,7 +219,9 @@ class SubscriptionReconciliation:
             try:
                 task, created = self.store.create_task(naming, season, episode)
             except DeliveryContextError as exc:
-                if exc.code != "episode_output_not_ready":
+                if exc.code not in {"episode_output_not_ready", "identity_inventory_unverified",
+                                    "identity_rematch_quality_unverified", "identity_rematch_air_date_pending",
+                                    "identity_rematch_execution_evidence"}:
                     raise
                 continue
             if created:

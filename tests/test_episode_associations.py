@@ -171,7 +171,8 @@ def test_dependent_relation_must_be_reviewed_before_withdrawal(published):
     assert conn.execute("SELECT count(*) FROM episode_series_association WHERE state='active'").fetchone()[0]==0
 
 
-def test_only_affected_v2_tasks_are_rematched_or_held_and_v1_envelopes_stay_frozen(bound,monkeypatch):
+@pytest.mark.parametrize("effect", ["file", "receive_id"])
+def test_only_affected_v2_tasks_are_rematched_or_held_and_v1_envelopes_stay_frozen(bound,monkeypatch,effect):
     from test_episode_task_creation import enable
     conn,engine,old,subscription,_=enable(bound,monkeypatch)
     conn.execute('BEGIN')
@@ -192,7 +193,12 @@ def test_only_affected_v2_tasks_are_rematched_or_held_and_v1_envelopes_stay_froz
     engine.subscription_repo.add(sub)
     pending,_=engine.store.create_task(sub,1,1)
     side_effect,_=engine.store.create_task(sub,1,2)
-    side_effect=engine.store.set_fields(side_effect['id'],cloud_file_id='already-selected-provider-file')
+    if effect == "file":
+        side_effect=engine.store.set_fields(side_effect['id'],cloud_file_id='already-selected-provider-file')
+    else:
+        transfer = engine.store.find_or_create_transfer(side_effect["id"], "https://115.com/s/fake", "drive-a", "/test")
+        engine.store.update_transfer(transfer["id"], provider_receive_id="already-accepted")
+        side_effect = engine.store.set_fields(side_effect["id"], transfer_job_id=transfer["id"])
     before={task['id']:task['delivery_context_json'] for task in (unaffected,pending,side_effect,old)}
     original_ids=conn.execute('SELECT count(*) FROM episode_identity').fetchone()[0]
     request=command(conn,[EpisodePair(NativeCoordinate(777777,1,1),NativeCoordinate(229192,1,54)),
@@ -230,6 +236,11 @@ def test_only_affected_v2_tasks_are_rematched_or_held_and_v1_envelopes_stay_froz
         engine.store.create_task(sub, 1, 1)
     with conn:
         conn.execute("UPDATE subscription SET enabled=1 WHERE id=?", (sub["id"],))
+    from test_episode_inventory_projection import _scan
+    from app.services.episode_identity.inventory_backfill import backfill_inventory_page
+    library = engine.snapshots.local_reader()
+    scan = _scan(conn, library)
+    backfill_inventory_page(conn, library.root_id, scan, checkpoint=lambda: None)
     conn.execute("BEGIN IMMEDIATE")
     replacement, created = engine.store.create_task(sub, 1, 1)
     assert created and json.loads(replacement["delivery_context_json"])["output_episode"] == 54
