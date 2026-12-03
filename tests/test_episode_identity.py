@@ -242,3 +242,79 @@ def test_terminal_count_index_preserves_existing_null_and_cutoff_semantics(index
         conn.execute('DELETE FROM schema_migration WHERE version=?',('v96_terminal_task_count_index',))
         apply(conn)
     assert without==conn.execute(sql).fetchone()[0]==2
+
+def test_readonly_episode_audit_groups_only_same_confirmed_episode_and_scope(indexed, tmp_path):
+    import json
+    from tools.episode_identity_audit import main
+
+    conn, store, series, ids, *_ = indexed
+    common = {'series_id': series, 'delivery_scope': 'tv-stock-1080p'}
+    cases = [
+        {**common, 'id': 'continuous', 'season': 1, 'episode': 54, 'mode': 'continuous'},
+        {**common, 'id': 'seasonal', 'season': 2, 'episode': 1, 'mode': 'seasonal'},
+        {**common, 'id': 'ambiguous', 'season': 2, 'episode': 1},
+        {**common, 'id': 'special', 'season': 0, 'episode': 100},
+        {**common, 'id': 'regular', 'season': 1, 'episode': 100},
+        {**common, 'id': 'different-scope', 'season': 2, 'episode': 1,
+         'mode': 'seasonal', 'delivery_scope': 'tv-stock-4k'},
+        {**common, 'id': 'conflict', 'season': 99, 'episode': 1},
+    ]
+    before = tuple(conn.iterdump())
+    case_file = tmp_path / 'cases.json'
+    case_file.write_text(json.dumps(cases), encoding='utf-8')
+    database = tmp_path / 'identity.sqlite'
+
+    from contextlib import redirect_stdout
+    from io import StringIO
+    out = StringIO()
+    with redirect_stdout(out):
+        assert main([str(database), str(case_file)]) == 0
+
+    result = json.loads(out.getvalue())
+    assert result['counts_by_status'] == {'resolved': 5, 'ambiguous': 1, 'conflict': 1}
+    assert result['overlap_candidates'] == [{
+        'delivery_scope': 'tv-stock-1080p', 'episode_id': ids[54],
+        'output': {'tmdb_id': 229192, 'season': 1, 'episode': 54},
+        'case_ids': ['continuous', 'seasonal'],
+    }]
+    rows = {row['id']: row for row in result['cases']}
+    assert rows['ambiguous']['canonical'] is None
+    assert rows['special']['canonical']['season'] == 0
+    assert rows['special']['canonical']['episode_id'] != rows['regular']['canonical']['episode_id']
+    assert not store.execution_enabled()
+    assert tuple(conn.iterdump()) == before
+
+
+def test_readonly_episode_audit_does_not_group_stale_metadata(indexed, tmp_path):
+    from tools.episode_identity_audit import audit
+
+    conn, _store, series, *_ = indexed
+    republish(indexed, fetched_at=(datetime.now(timezone.utc)-timedelta(hours=7)).isoformat())
+    common = {'series_id': series, 'delivery_scope': 'same', 'mode': 'continuous'}
+    before = tuple(conn.iterdump())
+    result = audit(tmp_path / 'identity.sqlite', [
+        {**common, 'id': 'continuous', 'episode': 54},
+        {**common, 'id': 'seasonal', 'mode': 'seasonal', 'season': 2, 'episode': 1},
+    ])
+    assert result['counts_by_status'] == {'metadata_incomplete': 2}
+    assert not result['overlap_candidates']
+    assert tuple(conn.iterdump()) == before
+
+
+def test_readonly_episode_audit_never_creates_a_missing_database(tmp_path):
+    from tools.episode_identity_audit import audit
+
+    missing = tmp_path / 'absent.sqlite'
+    with pytest.raises(sqlite3.OperationalError):
+        audit(missing, [{'id': 'case', 'series_id': 'series', 'episode': 1, 'delivery_scope': 'same'}])
+    assert not missing.exists()
+
+
+@pytest.mark.parametrize('episode', [True, 0, '54', {'value': 54}])
+def test_readonly_episode_audit_rejects_invalid_episode_before_opening_db(tmp_path, episode):
+    from tools.episode_identity_audit import audit
+
+    missing = tmp_path / 'absent.sqlite'
+    with pytest.raises(ValueError, match='positive episode number'):
+        audit(missing, [{'id': 'case', 'series_id': 'series', 'episode': episode, 'delivery_scope': 'same'}])
+    assert not missing.exists()
