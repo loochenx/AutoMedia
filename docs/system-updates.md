@@ -17,6 +17,8 @@
 
 首次安装时创建业务目录、外部卷及更新目录下的 `private`、`registry`、`channel/status`、`channel/requests`。业务进程以 UID 1000、GID 1001 读写数据、媒体与请求目录，并读取状态目录。私有目录限制为 0700。公开 GHCR 包可匿名读取，私有包凭据依旧使用权限 0600 的 `registry/config.json`；飞牛 Docker 拉取私有镜像需另配镜像仓库登录。NAS 的可选 HTTPS 代理继续配置在 `proxies.default.httpsProxy`，用于更新目录和代码包读取。
 
+公开镜像和模板只使用占位域名 `playback.example.invalid`。部署前请在本机填写自己的 `AUTOMEDIA_AGENT_PUBLIC_HOST`；升级现有项目时继续使用原来的播放域名，不要用示例配置覆盖现场。
+
 ## 更新与恢复
 
 更新器沿用原来的请求 ID、回执、去重记录、历史和独占锁。网页和业务进程只访问只读状态及可写请求通道。私有目录的父目录仅允许启动程序进入，仓库凭据通过只读挂载提供。更新器从 GHCR 核对发布记录、运行环境指纹及压缩包摘要，再切换发布指针。
