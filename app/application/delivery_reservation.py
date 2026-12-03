@@ -53,6 +53,7 @@ TRANSFER_RECONCILIATION_CODES = frozenset({
     "transfer_timeout",
     "reservation_reconciliation_required",
     "identity_prior_acquisition_requires_reconciliation",
+    "identity_equivalent_reservation_requires_reconciliation",
 })
 
 
@@ -447,6 +448,43 @@ class DeliveryReservationService:
             )
             return self._decision(self.get(reservation_id), task_id)
 
+    def _has_effectful_equivalent_episode(self, reservation: DeliveryReservation) -> bool:
+        """Only compare confirmed native aliases, inside the existing submit transaction."""
+        if reservation.media_kind != "tv" or not self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='episode_external_alias'",
+        ).fetchone():
+            return False
+        return self.conn.execute(
+            """SELECT 1
+               FROM episode_external_alias current
+               JOIN episode_external_series ns ON ns.tmdb_id=current.tmdb_id
+               JOIN episode_identity episode ON episode.id=current.episode_id
+                   AND episode.series_id=ns.series_id
+               JOIN episode_external_alias peer ON peer.episode_id=current.episode_id
+                   AND peer.state='active' AND (peer.season=0)=(current.season=0)
+               JOIN episode_external_series peer_ns ON peer_ns.tmdb_id=peer.tmdb_id
+                   AND peer_ns.series_id=ns.series_id
+               JOIN delivery_reservation other ON other.identity_key=
+                   printf('tv:%d:s%d:e%d',peer.tmdb_id,peer.season,peer.episode)
+               LEFT JOIN episode_reservation_binding own_binding ON own_binding.reservation_id=?
+               LEFT JOIN episode_reservation_binding peer_binding ON peer_binding.reservation_id=other.id
+               WHERE current.tmdb_id=? AND current.season=? AND current.episode=?
+                   AND current.state='active'
+                   AND other.id<>? AND other.root_id=? AND other.binding_version=?
+                   AND other.drive_id=? AND other.version_intent=?
+                   AND (own_binding.reservation_id IS NULL OR peer_binding.reservation_id IS NULL
+                        OR (own_binding.scope_sha256=peer_binding.scope_sha256
+                            AND own_binding.policy_sha256=peer_binding.policy_sha256))
+                   AND (other.submit_attempt_count>0 OR other.phase IN
+                        ('reconcile_required','submitted','completed') OR EXISTS (
+                        SELECT 1 FROM delivery_transfer_submit_guard guard
+                        WHERE guard.transfer_job_id=other.transfer_job_id))
+               LIMIT 1""",
+            (reservation.id, reservation.tmdb_id, reservation.season, reservation.episode, reservation.id,
+             reservation.root_id, reservation.binding_version, reservation.drive_id,
+             reservation.version_intent),
+        ).fetchone() is not None
+
     def authorize_submit(
         self, reservation_id: str, task_id: str, worker_id: str,
         *, lease_until: datetime, now: datetime | None = None,
@@ -538,6 +576,10 @@ class DeliveryReservationService:
             ).fetchone()
             if linked is None:
                 raise DeliveryReservationError("reservation_transfer_missing")
+            # A different underlying transfer cannot consume a second permit for a
+            # confirmed equivalent episode and the same legacy delivery scope.
+            if self._has_effectful_equivalent_episode(reservation):
+                raise DeliveryReservationError("identity_equivalent_reservation_requires_reconciliation")
             self.conn.execute(
                 """INSERT INTO delivery_transfer_submit_guard
                    (transfer_job_id,leader_reservation_id,authorized_at)
@@ -582,12 +624,13 @@ class DeliveryReservationService:
         *, new_authorization: bool,
     ) -> ProviderSubmission | None:
         from app.services.episode_identity.permit import assert_identity_permit
-        from app.services.episode_identity.submission import authorized_request, freeze_submission
         from app.contracts.episode_identity import EpisodeIdentityError
         try:
             proof = assert_identity_permit(self.conn, reservation.id, task_id, new_authorization=new_authorization)
             if proof is None:
                 return None
+            from app.services.episode_identity.submission import authorized_request, freeze_submission
+
             transfer = self.conn.execute(
                 """SELECT id,url,drive_id,target_dir,transfer_type,selected_file_ids_json
                    FROM transfer_job WHERE id=?""", (reservation.transfer_job_id,),
