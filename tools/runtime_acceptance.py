@@ -213,6 +213,7 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
         assert os.readlink(old_folder / "current") == old_target
         with closing(sqlite3.connect(data / "automedia.sqlite")) as db, db:
             assert db.execute("SELECT 1 FROM schema_migration WHERE version='v115_episode_inventory_projection'").fetchone()
+            assert db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='episode_rematch_pending_subscription'").fetchone()
             assert db.execute("SELECT COUNT(*) FROM schema_migration WHERE version IN "
                               "('v12_telegram_source','v13_telegram_resource')").fetchone() == (2,)
             db.execute("INSERT INTO acceptance_fact VALUES('after-cutover')")
@@ -259,12 +260,15 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
         with closing(sqlite3.connect(data / "automedia.sqlite")) as db, db:
             assert db.execute("SELECT state FROM job_run WHERE id='test-drain'").fetchone() == ("queued",)
             db.execute("DELETE FROM job_run WHERE id='test-drain'")
+        rollback_request = None
         for target, expected in (("bad", "failed"), ("backend", "succeeded")):
             (fixture / "target").write_text(target)
             submit("check")
             submit("update", expected)
             if target == "bad":
-                step = next(step for step in terminal()["steps"] if step["service"] == "automedia")
+                rollback = terminal()
+                rollback_request = rollback["id"]
+                step = next(step for step in rollback["steps"] if step["service"] == "automedia")
                 assert step["state"] == "recovered" and base["version"] in step["message"]
             link = (status / "code" / base["revision"] / "current").readlink().name
             assert link == (base["revision"] if target == "bad" else json.loads((fixture/"backend.json").read_bytes())["revision"])
@@ -292,6 +296,13 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
             wait(lambda: docker("inspect", "-f", "{{.State.Health.Status}}", name).strip() == b"healthy")
         assert (status / "code" / base["revision"] / "current").readlink().name == base["revision"]
         submit("check")
+        assert rollback_request
+        receipt = json.loads(docker("exec", "-u", "1000:1001", name, "python", "-c",
+            "import sys;from pathlib import Path;from uuid import UUID;from app.services.system_updates import SystemUpdates;"
+            "print(SystemUpdates(Path('/run/automedia-updates')).request_status(UUID(sys.argv[1])).model_dump_json())",
+            rollback_request))
+        assert receipt["state"] == "finished" and receipt["run"]["phase"] == "failed"
+        assert any(step["state"] == "recovered" and base["version"] in step["message"] for step in receipt["run"]["steps"])
         assert retained in json.loads(docker("exec", name, "cat", "/opt/automedia/private/store/private/state.json"))["handled"]
         docker("stop", "-t", "65", name)
         if hold:

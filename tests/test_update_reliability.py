@@ -203,3 +203,46 @@ def test_wait_exposes_only_jobs_that_block_cutover(supervisor, monkeypatch, tmp_
         owner.wait_idle()
     owner.finish(False, "更新已取消")
     assert bridge.status().blockers is None
+
+
+@pytest.mark.parametrize("interrupted_at", ["private", "history", "heartbeat"])
+def test_restart_republishes_only_committed_terminal_receipts(supervisor, monkeypatch, interrupted_at):
+    from runtime_supervisor import Supervisor
+    import update_owner
+
+    owner = supervisor
+    previous, current = request("check"), request("update")
+    owner.begin_request(previous)
+    owner.finish(True, "旧检查已完成")
+    owner.begin_request(current)
+    owner.phase("validating", "验证中")
+    bridge = SystemUpdates(owner.channel)
+    real_write = update_owner.atomic_json
+    interrupted_path = {"private": owner.state_path, "history": owner.channel / "status/request-history.json",
+                        "heartbeat": owner.channel / "status/current.json"}[interrupted_at]
+
+    def crash(path, *args, **kwargs):
+        if path == interrupted_path:
+            raise SystemExit
+        return real_write(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(update_owner, "atomic_json", crash)
+        with pytest.raises(SystemExit):
+            owner.finish(True, "已验收")
+    if interrupted_at == "private":
+        history = json.loads((owner.channel / "status/request-history.json").read_bytes())
+        assert all(entry["run"]["id"] != str(current.id) for entry in history)
+        assert bridge.request_status(current.id).state == "accepted"
+        return
+    if interrupted_at == "heartbeat":
+        assert bridge.status().run.phase == "validating"
+        assert bridge.request_status(current.id).state == "finished"
+    # Rebuild public history from the durable state even if an older history file exists.
+    restarted = Supervisor(owner.work)
+    assert restarted.status.run.phase == "succeeded"
+    restarted.begin_request(request("check"))
+    restarted.persist()
+    receipt = bridge.request_status(current.id)
+    assert receipt.state == "finished" and receipt.run.message == "已验收"
+    assert bridge.request_status(previous.id).state == "finished"
