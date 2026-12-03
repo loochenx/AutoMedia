@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+from typing import Iterator
 import sqlite3
 import sys
 
@@ -54,47 +56,50 @@ def _parse_cases(cases: object) -> list[tuple[str, str, CoordinateQuery]]:
     return result
 
 
-def audit(database: Path, cases: object, *, now: datetime | None = None) -> dict:
-    """Read one database snapshot and group verified coordinates, not actual reservations."""
-    parsed = _parse_cases(cases)
-    instant = now if now is not None else datetime.now(timezone.utc)
+@contextmanager
+def _snapshot(database: Path) -> Iterator[sqlite3.Connection]:
     conn = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)
-    observations = []
-    groups = defaultdict(list)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA query_only=ON')
         conn.execute('BEGIN')
-        resolver = EpisodeResolver(conn)
-        # Cache identical inputs for this snapshot; each distinct coordinate is evaluated
-        # independently so partial or ambiguous results cannot borrow another case's proof.
-        resolutions = {}
-        for case_id, scope, query in parsed:
-            if query not in resolutions:
-                resolutions[query] = resolver.resolve_coordinates(query, now=instant)
-            resolution = resolutions[query]
-            source = asdict(query)
-            source['episode'] = source.pop('episodes')[0]
-            row = {
-                'id': case_id, 'delivery_scope': scope, 'input': source,
-                'status': resolution.status.value, 'reason': resolution.reason,
-                'snapshot_id': resolution.snapshot_id,
-                'revision': resolution.revision,
-                'matches': [asdict(match) for match in resolution.matches],
-                'canonical': None,
-            }
-            observations.append(row)
-            if resolution.status != ResolutionStatus.RESOLVED or len(resolution.matches) != 1:
-                continue
-            match = resolution.matches[0]
-            if (match.reason is not None or len(match.episode_ids) != 1 or match.output is None
-                    or match.status not in (None, ResolutionStatus.RESOLVED)):
-                continue
-            row['canonical'] = {'episode_id': match.episode_ids[0], **asdict(match.output)}
-            groups[(scope, match.episode_ids[0], match.output)].append((case_id, query))
+        yield conn
     finally:
         conn.rollback()
         conn.close()
+
+
+def _audit_snapshot(conn: sqlite3.Connection, parsed: list[tuple[str, str, CoordinateQuery]],
+                    instant: datetime) -> dict:
+    observations = []
+    groups = defaultdict(list)
+    resolver = EpisodeResolver(conn)
+    # Each distinct coordinate is evaluated independently so partial or ambiguous
+    # results cannot borrow another case's evidence.
+    resolutions = {}
+    for case_id, scope, query in parsed:
+        if query not in resolutions:
+            resolutions[query] = resolver.resolve_coordinates(query, now=instant)
+        resolution = resolutions[query]
+        source = asdict(query)
+        source['episode'] = source.pop('episodes')[0]
+        row = {
+            'id': case_id, 'delivery_scope': scope, 'input': source,
+            'status': resolution.status.value, 'reason': resolution.reason,
+            'snapshot_id': resolution.snapshot_id,
+            'revision': resolution.revision,
+            'matches': [asdict(match) for match in resolution.matches],
+            'canonical': None,
+        }
+        observations.append(row)
+        if resolution.status != ResolutionStatus.RESOLVED or len(resolution.matches) != 1:
+            continue
+        match = resolution.matches[0]
+        if (match.reason is not None or len(match.episode_ids) != 1 or match.output is None
+                or match.status not in (None, ResolutionStatus.RESOLVED)):
+            continue
+        row['canonical'] = {'episode_id': match.episode_ids[0], **asdict(match.output)}
+        groups[(scope, match.episode_ids[0], match.output)].append((case_id, query))
     candidates = [
         {'delivery_scope': scope, 'episode_id': episode_id, 'output': asdict(output),
          'case_ids': [case_id for case_id, _ in group]}
@@ -109,17 +114,83 @@ def audit(database: Path, cases: object, *, now: datetime | None = None) -> dict
     }
 
 
+def audit(database: Path, cases: object, *, now: datetime | None = None) -> dict:
+    """Read one database snapshot and group verified coordinates, not actual reservations."""
+    parsed = _parse_cases(cases)
+    with _snapshot(database) as conn:
+        return _audit_snapshot(conn, parsed, now if now is not None else datetime.now(timezone.utc))
+
+
+def audit_existing_reservations(database: Path, tmdb_id: int,
+                                *, now: datetime | None = None) -> dict:
+    """Locate legacy slots for a recorded series; candidates are not authorizations."""
+    if type(tmdb_id) is not int or not 0 < tmdb_id <= 2**63 - 1:
+        raise ValueError('expected a positive SQLite TMDB id')
+    with _snapshot(database) as conn:
+        member = conn.execute(
+            'SELECT series_id FROM episode_external_series WHERE tmdb_id=?', (tmdb_id,),
+        ).fetchone()
+        if member is None:
+            raise ValueError('TMDB id is not linked to a series in this backup')
+        series_id = member['series_id']
+        rows = conn.execute(
+            """SELECT r.id, r.root_id, r.binding_version, r.drive_id, r.version_intent,
+                      r.tmdb_id, r.season, r.episode, r.phase, r.submit_attempt_count,
+                      r.transfer_job_id
+               FROM episode_external_series s
+               JOIN delivery_reservation r ON r.tmdb_id = s.tmdb_id
+               WHERE s.series_id = ? AND r.media_kind = 'tv'
+               ORDER BY r.id LIMIT ?""", (series_id, _MAX_CASES + 1),
+        ).fetchall()
+        if len(rows) > _MAX_CASES:
+            raise ValueError(f'series exceeds {_MAX_CASES} reservation rows; no partial report emitted')
+        parsed = []
+        details = {}
+        scopes = {}
+        for row in rows:
+            scope_key = (row['root_id'], row['binding_version'], row['drive_id'], row['version_intent'])
+            scope = scopes.setdefault(scope_key, f'scope-{len(scopes) + 1}')
+            query = CoordinateQuery(
+                series_id=series_id, episodes=(row['episode'],), season=row['season'],
+                mode='native', source_tmdb_id=row['tmdb_id'],
+            )
+            parsed.append((row['id'], scope, query))
+            details[row['id']] = row
+        report = _audit_snapshot(conn, parsed, now if now is not None else datetime.now(timezone.utc))
+        report['source'] = 'existing_reservations'
+        report['lookup_tmdb_id'] = tmdb_id
+        report['reservation_count'] = len(rows)
+        for case in report['cases']:
+            detail = details[case['id']]
+            case['reservation_phase'] = detail['phase']
+            case['submit_attempt_count'] = detail['submit_attempt_count']
+        for candidate in report['overlap_candidates']:
+            matching = [details[case_id] for case_id in candidate['case_ids']]
+            candidate['bound_transfer_count'] = len({
+                row['transfer_job_id'] for row in matching if row['transfer_job_id'] is not None
+            })
+            candidate['submitted_reservation_count'] = sum(
+                row['submit_attempt_count'] > 0 for row in matching
+            )
+        return report
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('database', type=Path, help='standalone SQLite backup, not the live database')
-    parser.add_argument('cases', type=Path, help='JSON array of known episode coordinates')
+    parser.add_argument('cases', type=Path, nargs='?', help='JSON array of known episode coordinates')
+    parser.add_argument('--tmdb-id', type=int, help='inspect recorded reservations for this linked series')
     args = parser.parse_args(argv)
+    if (args.cases is None) == (args.tmdb_id is None):
+        parser.error('provide either a cases file or --tmdb-id')
     try:
-        with args.cases.open('rb') as stream:
-            raw = stream.read(_MAX_INPUT_BYTES + 1)
-        if len(raw) > _MAX_INPUT_BYTES:
-            raise ValueError('case file exceeds 1 MiB')
-        report = audit(args.database, json.loads(raw))
+        if args.cases is None:
+            report = audit_existing_reservations(args.database, args.tmdb_id)
+        else:
+            with args.cases.open('rb') as stream:
+                raw = stream.read(_MAX_INPUT_BYTES + 1)
+            if len(raw) > _MAX_INPUT_BYTES:
+                raise ValueError('case file exceeds 1 MiB')
+            report = audit(args.database, json.loads(raw))
     except (OSError, ValueError, sqlite3.Error) as exc:
         print(f'episode identity audit: {exc}', file=sys.stderr)
         return 2
