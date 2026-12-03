@@ -2,7 +2,7 @@
 
 管理端和播放器登录使用同一组部署变量。用户名由 `AUTOMEDIA_ADMIN_USERNAME` 设置，默认 `automedia`，密码沿用 `AUTOMEDIA_ADMIN_PASSWORD`。升级后在两个客户端重新登录。需要沿用旧播放器用户名的部署，可在重新创建容器前将该用户名写入环境配置。
 
-在其他 NAS 上部署时，在 `.env` 中设置 `AUTOMEDIA_INSTALL_ROOT`、`AUTOMEDIA_UPDATE_ROOT`、`AUTOMEDIA_MEDIA_ROOT`、`AUTOMEDIA_HOST_IP` 和 `AUTOMEDIA_BRIDGE_IP`，同时核对签名密钥、证据目录和外部数据卷的实际位置。局域网与 Docker 网桥使用两个不同的私有 IPv4 地址。
+在其他 NAS 上部署时，在 `.env` 中设置 `AUTOMEDIA_INSTALL_ROOT`、`AUTOMEDIA_UPDATE_ROOT`、`AUTOMEDIA_MEDIA_ROOT`、`AUTOMEDIA_HOST_IP` 和 `AUTOMEDIA_BRIDGE_IP`，同时核对签名密钥和外部数据卷的实际位置。局域网与 Docker 网桥使用两个不同的私有 IPv4 地址。
 
 
 播放器使用原生媒体库接口时，参见 [单媒体版本与内外网线路](player-lines.md)。
@@ -35,9 +35,9 @@ python3 tools/rex_subscription_diagnostic.py \
 
 新任务创建前校验上下文。未配置的库存返回 503；先完成配置再运行缺集核对。
 
-## 扫描与大小维护
+## 媒体目录扫描
 
-资产页可开启每 15 分钟扫描。视频大小维护通过已验证的 115 原文件元数据取证，保留完整范围和未变化条目的证据时间；指定交付条目可单独续期。大小发布完成需中继校验并确认加载同一代次。失效证据不得代替现时大小。
+资产页可开启每 15 分钟扫描。原视频大小的历史证据仍保留，新版不再由额外容器覆写该字段。
 
 媒体目录改变、标记缺失、挂载变化或扫描过期时先排查目录和扫描状态。不要通过重写任务或批量重试绕过暂停。
 

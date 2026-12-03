@@ -185,7 +185,7 @@ def test_only_publish_tools_are_excluded_from_runtime(releases):
     for path in publish_scripts:
         path.unlink()
     assert ctx.build(2) == original
-    for name in ("tools/system_update_controller.py", "tools/start_application.py", "app/services/drivemby_size_relay.py",
+    for name in ("tools/system_update_controller.py", "tools/start_application.py", "tools/release_catalog.py",
                  "app/migrations/new.py", "requirements.txt", "compose.yaml"):
         path = ctx.source / name
         path.parent.mkdir(exist_ok=True)
@@ -308,3 +308,28 @@ def test_nas_project_uses_installed_image_set_without_legacy_receipt(releases, m
     assert not owner.status.components[0].canUpdate and owner.status.components[0].method == "nas"
     docker.containers["automedia-drivemby-size-relay"]["Image"] = "unknown"
     assert not owner.code.deployed()
+
+
+@pytest.mark.parametrize("credential", [None, "expired"])
+def test_public_registry_can_check_without_credentials_or_after_expiry(tmp_path, monkeypatch, credential):
+    import code_registry as reg
+
+    seen = []
+
+    def serve(request):
+        assert request.url.host == reg.HOST and request.url.path == "/token"
+        assert request.url.params["scope"] == f"repository:{reg.PACKAGE}:pull"
+        authorization = request.headers.get("authorization")
+        seen.append(authorization)
+        if authorization:
+            return httpx.Response(401)
+        return httpx.Response(200, json={"token": "anonymous-fixture"})
+
+    config = tmp_path / "reader.json"
+    if credential:
+        config.write_text(json.dumps({"auths": {reg.HOST: {"auth": credential}}}))
+    monkeypatch.setattr(reg, "CONFIG", config)
+    client = httpx.Client(transport=httpx.MockTransport(serve))
+    with patch.object(reg.httpx, "Client", return_value=client), reg.open_registry(30) as registry:
+        assert registry.token == "anonymous-fixture"
+    assert seen == (["Basic expired", None] if credential else [None])

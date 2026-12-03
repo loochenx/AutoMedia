@@ -3,7 +3,6 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, Status, useConfirm, SegmentedFilter } from "../components/UI";
-import { VideoSizeMaintenance } from "../components/VideoSizeMaintenance";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import {
   assetInventoryLabels, assetIssueLabel, assetObservationLabels, assetPresenceLabels,
@@ -151,7 +150,6 @@ export function AssetInventoryPage() {
           </div>
           {!!root.schedule.enabled && <p className="muted">每 15 分钟扫描 · 下次 {dateTimeLabel(root.schedule.nextScanAt)}</p>}
         </section>
-        {overview.data?.videoSizeMaintenanceAvailable && <VideoSizeMaintenance key={root.id} rootId={root.id} />}
         <section className="panel">
           <div className="panel-head"><h2>扫描问题</h2>{scans.data?.length ? <select aria-label="选择扫描记录" value={scanId} onChange={(event) => setScanChoice({ rootId: root.id, scanId: event.target.value })}>
             {scans.data.map((item) => <option key={item.id} value={item.id}>{dateTimeLabel(item.startedAt)} · {assetScanLabels[item.status] || "待核对"}</option>)}

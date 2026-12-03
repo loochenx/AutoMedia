@@ -34,7 +34,6 @@ jobs:
       e2e: ${{ steps.scope.outputs.e2e }}
       docker: ${{ steps.scope.outputs.docker }}
       specs: ${{ steps.scope.outputs.specs }}
-      roles: ${{ steps.scope.outputs.roles }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -190,13 +189,6 @@ jobs:
           git worktree add --detach "$history/preview" "$PREVIEW_REVISION"
           make setup-backend
           bash tools/episode_cutover_acceptance/run.sh "$history/stable" "$history/preview" automedia:ci
-      - name: Check relay image
-        if: needs.changes.result == 'skipped' || contains(needs.changes.outputs.roles, 'relay')
-        run: |
-          docker buildx build --builder default --load --build-arg AUTOMEDIA_RUNTIME_IMAGE=automedia:ci \
-            -f deploy/drivemby-size-relay.Dockerfile -t automedia-relay:ci .
-          docker run --rm --network none --read-only --tmpfs /data:size=1m --tmpfs /tmp:size=8m \
-            --entrypoint python automedia-relay:ci -c 'import app.services.drivemby_size_relay'
       - run: make check-compose
         env:
           AUTOMEDIA_ADMIN_PASSWORD: check-only-password

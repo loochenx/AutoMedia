@@ -14,7 +14,6 @@ REVISION = re.compile(r"[0-9a-f]{40}")
 BASE_FILES = {
     "Dockerfile", ".dockerignore", "compose.yaml", "requirements.txt",
     "app/db.py", "app/update_channel.py", "app/file_work.py", "app/version.py",
-    "app/services/drivemby_size_relay.py",
     "app/services/strm_video_sizes.py", "app/services/video_size_publication.py",
     "app/services/filesystem_catalog/__init__.py", "app/services/filesystem_catalog/reader.py",
 }

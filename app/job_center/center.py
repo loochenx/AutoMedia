@@ -49,9 +49,7 @@ from .inventory_context import frozen_metadata
 from .store import JobStore
 from .capabilities import JobExecution
 from .asset_jobs import AssetCatalogJobs, AssetCatalogDependencies
-from .video_size_maintenance import VideoSizeMaintenanceJobs
 from .video_size_jobs import VideoSizeJobs
-from .delivery_size_intents import DeliverySizeIntents
 
 
 from .metadata_jobs import MetadataJobs, MetadataJobsDependencies
@@ -267,12 +265,6 @@ class JobCenter:
             config=lambda: self.pipeline.config,
         )
         self.video_sizes = VideoSizeJobs(execution)
-        self.video_size_maintenance = VideoSizeMaintenanceJobs(
-            execution,
-            self.video_sizes.context,
-            reconcile_confirmed=lambda *args: self.delivery_size_intents.reconcile_confirmed(*args),
-        )
-        self.delivery_size_intents = DeliverySizeIntents(execution)
         self.temp_import_run = TempImportRun(
             TempImportRunDependencies(
                 execution=execution,
@@ -1294,19 +1286,21 @@ class JobCenter:
     def retry_video_size(self, job_id: str) -> dict:
         job = self.store.get(job_id)
         if job['kind'] == 'strm_video_size_maintain':
-            return self.video_size_maintenance.retry(job_id)
+            raise ValueError("原视频大小维护已停用")
         if job['kind'] == 'strm_video_sizes':
             return self.video_sizes.retry(job_id)
         raise ValueError('不是可重试的视频大小任务')
 
     async def _execute(self, job: Dict[str, Any]) -> None:
+        if job["kind"] == "strm_video_size_maintain":
+            self.store.finish(job["id"], "cancelled", "原视频大小维护已停用")
+            return
         handlers = {
             "runtime_maintenance": self._runtime_maintenance,
             "resource_reparse": self._resource_reparse,
             "asset_root_register": self.asset_catalog.register,
             "asset_inventory_scan": self.asset_catalog.scan,
             "strm_video_sizes": self.video_sizes.execute,
-            "strm_video_size_maintain": self.video_size_maintenance.execute,
             "subscription_reconcile": self._reconcile,
             "subscription_restart": self._restart_subscription,
             "resource_prewarm": self._prewarm,

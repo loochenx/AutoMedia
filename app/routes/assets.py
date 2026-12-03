@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.file_work import read_snapshot
-from app.contracts.api_console import AsyncJobAccepted, VideoSizeMaintenanceSummary
+from app.contracts.api_console import VideoSizeMaintenanceSummary
 from app.api_utils import redacted_http_error, to_camel
 from app.contracts.api_responses import (
     InventoryAssetPage, InventoryOverview, InventoryRoot, InventoryScan, InventoryVersion,
@@ -81,7 +81,7 @@ def create_router(services: Any) -> APIRouter:
                          "active_jobs": jobs, "recent_jobs": recent,
                          "mode": "filesystem", "automation_enabled": bool(getattr(services.config, "assetDelivery", {}).get("enabled")),
                          "inventory_source": getattr(services.config, "inventory", {}).get("source", "filesystem"),
-                         "video_size_maintenance_available": True})
+                         "video_size_maintenance_available": False})
         # Validate and encode once with the same wire model used by OpenAPI.
         return Response(InventoryOverview.model_validate(payload).model_dump_json(
             by_alias=True, exclude_unset=True,
@@ -154,20 +154,13 @@ def create_router(services: Any) -> APIRouter:
         except CatalogStateError as exc:
             raise redacted_http_error(404, exc) from None
 
-    @router.put("/roots/{root_id}/video-size-maintenance", response_model=VideoSizeMaintenanceSummary, response_model_exclude_unset=True)
+    @router.put("/roots/{root_id}/video-size-maintenance", status_code=410)
     async def video_size_maintenance_schedule(root_id: str, payload: VideoSizeScheduleRequest):
-        try:
-            services.api_jobs.video_size_maintenance.configure(root_id, payload.enabled, payload.autoPublish)
-        except (CatalogStateError, ValueError) as exc:
-            raise redacted_http_error(409, exc) from None
-        return await video_size_maintenance(root_id)
+        raise HTTPException(410, "原视频大小维护已停用")
 
-    @router.post("/roots/{root_id}/video-size-maintenance/run", status_code=202, response_model=AsyncJobAccepted, response_model_exclude_unset=True)
+    @router.post("/roots/{root_id}/video-size-maintenance/run", status_code=410)
     async def maintain_video_sizes(root_id: str, payload: VideoSizeMaintenanceRequest):
-        try:
-            return services.api_jobs.video_size_maintenance.enqueue(root_id, renew_all=payload.renewAll)
-        except (CatalogStateError, ValueError) as exc:
-            raise redacted_http_error(409, exc) from None
+        raise HTTPException(410, "原视频大小维护已停用")
 
     @router.get("/roots/{root_id}/assets", response_model=InventoryAssetPage, response_model_exclude_unset=True)
     async def assets(root_id: str, limit: int = Query(100, ge=1, le=200),

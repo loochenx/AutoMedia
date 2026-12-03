@@ -41,7 +41,6 @@ require_python() {
 if wants backend; then
     echo "==> 0. Shell syntax"
     bash -n tools/check.sh tools/deploy-nas.sh tools/publish_beta.sh tools/registry_tag_exists.sh
-    sh -n deploy/relay-network-init.sh
 
     require_python
 
@@ -58,8 +57,7 @@ if wants backend; then
         tools/release_catalog.py tools/suite_update.py tools/suite_probe.py tools/updater_health.py tools/official_versions.py tools/update_feedback.py \
         tools/publish_release_set.py tools/bootstrap_suite_updates.py tools/upstream_batch.py \
         tools/code_package.py tools/code_registry.py tools/code_update.py tools/start_application.py tools/runtime_supervisor.py tools/runtime_acceptance.py tools/update_owner.py \
-        tools/image_deployment.py tools/task_recovery_audit.py tools/nas_background_workload.py tools/rex_subscription_diagnostic.py \
-        tools/drivemby_size_relay_fixture.py tools/run_drivemby_size_relay_directory_fixture.py
+        tools/image_deployment.py tools/task_recovery_audit.py tools/nas_background_workload.py tools/rex_subscription_diagnostic.py
 
     echo "==> 2. Mypy"
     "$PYTHON" -m mypy app tests/current_pipeline.py
@@ -130,11 +128,9 @@ with ExitStack() as cleanup:
         fixture = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="automedia-compose-check-")))
         (fixture / "pansou.env").write_text("")
         env_file = Path("/dev/null")
-        environment.update(AUTOMEDIA_NAS_REVISION="0" * 40, AUTOMEDIA_NAS_TAG_PREFIX="",
-            AUTOMEDIA_RUNTIME_ROLE="sha", AUTOMEDIA_ADMIN_PASSWORD="check-only-password", AUTOMEDIA_COOKIE_SECURE="false",
-            PANSOU_ENV_FILE=str(fixture / "pansou.env"),
-            DRIVEMBY_SIZE_EVIDENCE_DIR=str(fixture / "evidence"), DRIVEMBY_SIZE_STATUS_DIR=str(fixture / "status"),
-            AUTOMEDIA_STRM_SIGN_KEY=str(fixture / "sign.key"), DRIVEMBY_SNAPSHOT_LEASE_SECONDS="300")
+        environment.update(AUTOMEDIA_RUNTIME_IMAGE="ghcr.io/loochenx/automedia:latest",
+            AUTOMEDIA_ADMIN_PASSWORD="check-only-password", AUTOMEDIA_COOKIE_SECURE="false",
+            PANSOU_ENV_FILE=str(fixture / "pansou.env"))
     configs = []
     for path in templates:
         result = subprocess.run(["docker", "compose", "--project-name", "automedia",

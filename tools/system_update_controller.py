@@ -217,6 +217,8 @@ class Controller(UpdateOwner):
             self.state.pop("catalogSnapshot", None)
         else:
             catalog, catalog_error = self.image_catalog(pull)
+            if catalog and not set(ROLE_SERVICE) <= set(catalog.images):
+                catalog, catalog_error = None, "新版不再使用独立控制器，请到飞牛迁移项目"
         active = self.code.active() if deployed else None
         components = []
         suite_matches = []

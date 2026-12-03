@@ -862,15 +862,6 @@ class AssetDelivery:
 
             from app.services.episode_identity.asset_binding import bind_delivered_version
             bind_delivered_version(self.conn,version_id,tasks,receipt_rows)
-            source_receipt = receipt_rows[0]
-            size_intent_id = str(uuid5(NAMESPACE_URL, f"mediaauto:size:{version_id}"))
-            self.conn.execute(
-                """INSERT OR IGNORE INTO video_size_collection_intent
-                   (id,root_id,asset_version_id,source_receipt_id,path,strm_sha256,
-                    state,created_at,updated_at) VALUES (?,?,?,?,?,?,'pending',?,?)""",
-                (size_intent_id, intent.root_id, version_id, source_receipt,
-                 intent.relative_path, intent.expected_sha256, stamp, stamp),
-            )
             self.conn.execute(
                 """UPDATE artifact_write_intent SET state='committed',committed_change_seq=?,
                    committed_at=?,error_code=NULL WHERE id=? AND state='prepared'""",
@@ -883,13 +874,6 @@ class AssetDelivery:
         ).fetchall()
         return {"intent": asdict(committed), "receipts": [dict(row) for row in receipts],
                 "idempotent": False}
-
-    def pending_size_intents(self, *, limit: int = 100) -> list[dict]:
-        """Expose delivery-created work to the size maintenance job handler."""
-        return [dict(row) for row in self.conn.execute(
-            """SELECT * FROM video_size_collection_intent WHERE state = 'pending'
-               ORDER BY created_at, id LIMIT ?""", (max(1, min(int(limit), 1000)),),
-        )]
 
     def recoverable_intents(self, *, root_id: str | None = None,
                             limit: int = 100) -> list[dict]:
@@ -911,48 +895,3 @@ class AssetDelivery:
                 ORDER BY created_at, id LIMIT ?""", (*params[:-1], _stamp(), params[-1]),
         )
         return [dict(row) for row in rows if row['id'] not in active]
-
-    def bind_size_job(self, intent_id: str, job_id: str, *, now: datetime | None = None) -> dict:
-        """Bind one size maintenance job; this service never runs a provider client."""
-        stamp = _stamp(now)
-        with _transaction(self.conn):
-            row = self.conn.execute(
-                "SELECT * FROM video_size_collection_intent WHERE id = ?", (intent_id,),
-            ).fetchone()
-            if row is None:
-                raise AssetDeliveryError("delivery_size_intent_missing")
-            if row["state"] == "running" and row["job_id"] == job_id:
-                return dict(row)
-            if row["state"] != "pending" or row["job_id"] is not None:
-                raise AssetDeliveryError("delivery_size_intent_claimed")
-            self.conn.execute(
-                """UPDATE video_size_collection_intent
-                   SET state='running',job_id=?,updated_at=? WHERE id=? AND state='pending'""",
-                (job_id, stamp, intent_id),
-            )
-        return dict(self.conn.execute(
-            "SELECT * FROM video_size_collection_intent WHERE id = ?", (intent_id,),
-        ).fetchone())
-
-    def finish_size_job(self, intent_id: str, job_id: str, *, succeeded: bool,
-                        now: datetime | None = None) -> dict:
-        stamp = _stamp(now)
-        target = "completed" if succeeded else "failed"
-        with _transaction(self.conn):
-            changed = self.conn.execute(
-                """UPDATE video_size_collection_intent SET state=?,updated_at=?
-                   WHERE id=? AND state='running' AND job_id=?""",
-                (target, stamp, intent_id, job_id),
-            )
-            if changed.rowcount != 1:
-                row = self.conn.execute(
-                    "SELECT state,job_id FROM video_size_collection_intent WHERE id=?",
-                    (intent_id,),
-                ).fetchone()
-                if row is None:
-                    raise AssetDeliveryError("delivery_size_intent_missing")
-                if row["state"] != target or row["job_id"] != job_id:
-                    raise AssetDeliveryError("delivery_size_intent_job_conflict")
-        return dict(self.conn.execute(
-            "SELECT * FROM video_size_collection_intent WHERE id = ?", (intent_id,),
-        ).fetchone())

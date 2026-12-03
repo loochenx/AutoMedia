@@ -68,15 +68,13 @@ jobs:
         run: |
           normal=$(tools/registry_tag_exists.sh "$IMAGE:sha-$REVISION")
           hold=$(tools/registry_tag_exists.sh "$IMAGE:hold-$REVISION")
-          relay=$(tools/registry_tag_exists.sh "$IMAGE:relay-$REVISION")
           catalog=$(tools/registry_tag_exists.sh "$IMAGE:release-$REVISION")
-          if [ "$normal" = false ] && { [ "$hold" = true ] || [ "$relay" = true ] || [ "$catalog" = true ]; }; then
+          if [ "$normal" = false ] && { [ "$hold" = true ] || [ "$catalog" = true ]; }; then
             echo 'Derived release tags or catalog exist without sha release; refusing to mix immutable tags.' >&2
             exit 1
           fi
           echo "normal=$normal" >> "$GITHUB_OUTPUT"
           echo "hold=$hold" >> "$GITHUB_OUTPUT"
-          echo "relay=$relay" >> "$GITHUB_OUTPUT"
           echo "catalog=$catalog" >> "$GITHUB_OUTPUT"
       - name: Publish normal runtime
         if: steps.existing.outputs.normal != 'true'
@@ -105,18 +103,6 @@ jobs:
           build-args: AUTOMEDIA_RUNTIME_IMAGE=${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
           tags: ${{ steps.release.outputs.image }}:hold-${{ steps.release.outputs.revision }}
           cache-from: type=gha,scope=release
-      - name: Publish immutable relay
-        if: steps.existing.outputs.relay != 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/drivemby-size-relay.Dockerfile
-          platforms: linux/amd64
-          push: true
-          build-args: AUTOMEDIA_RUNTIME_IMAGE=${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
-          tags: ${{ steps.release.outputs.image }}:relay-${{ steps.release.outputs.revision }}
-          cache-from: type=gha,scope=relay
-          cache-to: type=gha,mode=max,scope=relay
       - name: Verify published images and create release catalog
         id: verify
         env:
@@ -127,8 +113,8 @@ jobs:
         run: |
           mkdir -p /tmp/automedia-release-catalog
           python3 tools/publish_release_set.py --revision "$REVISION" --output /tmp/automedia-release-catalog/release-set.json
-          read -r normal_digest hold_digest relay_digest < <(python3 -c 'import json; i=json.load(open("/tmp/automedia-release-catalog/release-set.json"))["images"]; print(i["normal"], i["hold"], i["relay"])')
-          for digest in "$normal_digest" "$hold_digest" "$relay_digest"; do
+          read -r normal_digest hold_digest < <(python3 -c 'import json; i=json.load(open("/tmp/automedia-release-catalog/release-set.json"))["images"]; print(i["normal"], i["hold"])')
+          for digest in "$normal_digest" "$hold_digest"; do
             docker pull "$digest"
             actual=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }} {{ index .Config.Labels "org.opencontainers.image.revision" }}' "$digest")
             if [ "$actual" != "$VERSION $REVISION" ]; then
@@ -136,8 +122,6 @@ jobs:
               exit 1
             fi
           done
-          docker run --rm --network none --read-only --tmpfs /data:size=1m --tmpfs /tmp:size=8m \
-            --entrypoint python "$relay_digest" -c 'import app.services.drivemby_size_relay'
           if [ "$CATALOG_EXISTS" = false ]; then
             docker buildx build --platform linux/amd64 --push --build-arg "AUTOMEDIA_REVISION=$REVISION" \
               --build-arg "AUTOMEDIA_RUNTIME_IMAGE=$normal_digest" -f deploy/release-catalog.Dockerfile -t "$IMAGE:release-$REVISION" /tmp/automedia-release-catalog

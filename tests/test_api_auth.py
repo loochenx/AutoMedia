@@ -109,31 +109,18 @@ def test_episode_identity_commands_require_management_csrf(monkeypatch):
         client.__exit__(None,None,None)
 
 
-def test_size_maintenance_mutations_require_management_csrf(monkeypatch):
+def test_retired_size_maintenance_still_requires_management_csrf(monkeypatch):
     client, csrf = authenticated_client(monkeypatch)
-    calls = []
-    handler = main.services.api_jobs.video_size_maintenance
-    monkeypatch.setattr(handler, 'enqueue', lambda root_id, **kwargs: calls.append((root_id, kwargs)) or {'jobId': 'fixture-job'})
-    monkeypatch.setattr(handler, 'configure', lambda *args: calls.append(args))
-    monkeypatch.setattr('app.application.video_size_maintenance_view.video_size_maintenance_summary',
-                        lambda *args: {
-                            'enabled': True, 'auto_publish': True, 'state': 'not_configured',
-                            'coverage_count': 0, 'strm_count': 0, 'pending_count': 0,
-                            'observed_at': None, 'earliest_expires_at': None, 'next_check_at': None,
-                            'last_error': None, 'last_job': None, 'publication': None,
-                        })
-    base = '/api/v1/assets/roots/fixture-root/video-size-maintenance'
     try:
-        assert client.put(base, json={'enabled': True, 'autoPublish': True}).status_code == 403
-        assert client.post(base + '/run', json={'renewAll': True}).status_code == 403
-        assert client.post(base + '/run', json={'renewAll': True}, headers={'X-CSRF-Token': 'incorrect-token'}).status_code == 403
-        assert calls == []
-        assert client.get(base).status_code == 200
-        response = client.put(base, json={'enabled': True, 'autoPublish': True}, headers={'X-CSRF-Token': csrf})
-        assert response.status_code == 200 and response.json()['autoPublish'] is True
-        response = client.post(base + '/run', json={'renewAll': True}, headers={'X-CSRF-Token': csrf})
-        assert response.status_code == 202 and response.json()['jobId'] == 'fixture-job'
-        assert calls == [('fixture-root', True, True), ('fixture-root', {'renew_all': True})]
+        base = '/api/v1/assets/roots/fixture-root/video-size-maintenance'
+        for method, url, payload in (
+            (client.put, base, {'enabled': True, 'autoPublish': True}),
+            (client.post, base + '/run', {'renewAll': True}),
+        ):
+            assert method(url, json=payload).status_code == 403
+            assert method(url, json=payload, headers={'X-CSRF-Token': 'incorrect-token'}).status_code == 403
+            response = method(url, json=payload, headers={'X-CSRF-Token': csrf})
+            assert response.status_code == 410 and response.json()['detail'] == '原视频大小维护已停用'
     finally:
         client.__exit__(None, None, None)
 

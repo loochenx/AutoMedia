@@ -766,7 +766,9 @@ def test_legacy_state_with_mediaauto_ids_and_transaction_loads_and_cleans(prepar
 
 def test_channel_mismatch_reason_is_not_overwritten_by_lower_version(prepared, monkeypatch):
     owner, docker, module = prepared
-    from release_catalog import Catalog, REPOSITORY, ROLES
+    from release_catalog import Catalog, REPOSITORY
+
+    ROLES = ("normal", "hold", "relay", "updater")
 
     revision = 'a' * 40
     catalog = Catalog.parse(json.dumps({

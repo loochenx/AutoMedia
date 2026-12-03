@@ -1944,7 +1944,7 @@ def test_refresh_pansou_health_records_an_outage(monkeypatch, tmp_path):
 
 
 
-@pytest.mark.parametrize('broken', ['asset_catalog','video_size_maintenance','delivery_size_intents'])
+@pytest.mark.parametrize('broken', ['asset_catalog','episode_identity_jobs'])
 def test_local_scheduler_failure_does_not_starve_other_followups(monkeypatch, tmp_path, broken):
     conn, engine = engine_for(tmp_path)
     engine.job_center = Mock()
@@ -1958,7 +1958,7 @@ def test_local_scheduler_failure_does_not_starve_other_followups(monkeypatch, tm
     monkeypatch.setattr(asyncio, 'sleep', one_iteration)
     from app.services.runtime_scheduler import RuntimeScheduler
     RuntimeScheduler(conn, engine.job_center).tick()
-    for name in ('asset_catalog','video_size_maintenance','delivery_size_intents'):
+    for name in ('asset_catalog','episode_identity_jobs'):
         getattr(engine.job_center, name).enqueue_due.assert_called_once()
     conn.close()
 

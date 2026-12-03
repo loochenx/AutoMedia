@@ -2,7 +2,7 @@
 
 原生 Emby 播放器接口与同文件线路验证见 [单媒体版本与内外网线路](player-lines.md)。
 
-本文描述当前工作区实现。运行拓扑为统一 Compose 的四个业务容器和专用更新控制器；工作区代码是否上线，以具体发布批次的镜像、源码清单与验收结果为准。用户已取消额外稳定性观察及等待自然样本的清理前提。
+本文描述当前工作区实现。运行拓扑为统一 Compose 的三个业务容器；工作区代码是否上线，以具体发布批次的镜像、源码清单与验收结果为准。用户已取消额外稳定性观察及等待自然样本的清理前提。
 
 ## 1. 系统目标与业务边界
 
@@ -54,7 +54,7 @@ flowchart TD
 | 媒体流水线 | 推进选源、转存、整理与交付 | 任务、事件、交付凭据 | `services/pipeline*.py`、`pipeline_store/` |
 | 人工视频入库 | 识别人工入库目录，规划移动与同集处理 | 导入结果、STRM、待处理组 | `services/temp_import*.py`、`job_center/temp_import_jobs.py` |
 | 维护与调度 | 扫描、补建 STRM、刮削、临时目录整理、预热等 | 可追踪的后台作业 | `job_center/`、`routes/operations.py` |
-| 原视频大小 | 取证、续期、合并证据和发布代次 | 大小证据、中继清单与确认 | `services/video_size_*`、`strm_video_sizes.py` |
+| 原视频大小 | 独立取证与历史查询 | 大小证据 | `services/video_size_*`、`strm_video_sizes.py` |
 | 播放端接入 | Rex 协议、Agent 原生入口与签名解析 | 订阅列表、直链跳转 | `routes/moviepilot.py`、`services/agent_playback*.py`、`main.py` |
 | 运维与通知 | 配置、账号、风控、状态、日志、通知和发布恢复 | 可诊断状态与恢复手段 | `runtime.py`、`security.py`、`notify.py`、项目根目录 `tools/` |
 
@@ -224,7 +224,7 @@ v93 只增量建表、加列及索引，所有旧字段和记录保持原样，�
 | 交付提交 | 资产、凭据、任务和后续意图同事务 | 有完成状态却无资产证据 |
 | 本地维护 | 持久化意图、前后指纹、目录身份、活动操作保护 | 写入后崩溃遗漏补扫、误删替换文件 |
 | 全量扫描 | 租约、目录绑定、基础变更序号与准备中操作屏障 | 部分或过时结果覆盖现状 |
-| 大小发布 | 不可变代次、活动指针、校验和与中继确认 | 读取不同清单 |
+| 历史大小证据 | 保留已有代次、活动指针和校验和 | 只读，不驱动播放 |
 
 预留主要阶段为 `reserved → bound → submitted → completed`；结果不确定时为 `reconcile_required`，失败或没有有效声明也有独立处理。优先核对已有远端结果，无法证明时要求人工处理。
 
@@ -264,13 +264,9 @@ v93 只增量建表、加列及索引，所有旧字段和记录保持原样，�
 
 ## 10. 原视频大小与播放
 
-### 10.1 大小取证和发布
+### 10.1 原视频大小
 
-STRM 是短文本，字节数与原视频不同。大小维护解析签名指针，从 115 原文件元数据确认路径、pickcode 与真实大小，生成绑定本地 STRM 哈希的证据。
-
-证据默认有效期 30 天，在到期前 7 天进入续期范围；计划启用后每 15 分钟检查。增量续期保留未变化条目的原取证时间，不通过重写报告为旧证据续命。
-
-发布先生成不可变代次，再切换 `active.json`，等待大小中继校验并确认同一代次。关闭自动发布时可只保存验证结果。中继在 Agent 上报元数据时按证据替换对应大小字段，不读取视频内容。
+STRM 是短文本，字节数与原视频不同。独立取证可以从 115 原文件元数据验证大小，绑定本地 STRM 哈希。历史证据和发布代次仍可查询，但不再续期发布或覆写 Agent 返回的大小。
 
 ### 10.2 实际播放
 
@@ -288,13 +284,11 @@ AutoMedia 的独立 Starlette/Uvicorn 监听承接 `/f`，把原始路径、查�
 
 首页、登录、配置、同步、自身更新、图片、字幕和必要文件传输按明确路由转给 Agent，保留 Agent 会话与传输语义。AutoMedia 管理 API 不从播放监听开放；Agent 自行管理二进制手动更新和自动更新，代理不改写更新开关。播放监听的存活、Agent 可达性纳入主服务就绪检查，主管理监听继续负责进程信号。
 
-### 10.4 四容器运行边界
+### 10.3 三容器运行边界
 
 所有服务归属一个 `automedia` Compose 项目，沿用现有 Docker `bridge`。AutoMedia 保留管理 `1158` 与兼容签名重定向 `11580`，新增容器 `8098`，映射 NAS `192.168.0.4:8097` 和 `172.17.0.1:8097`。Agent 的容器 `8097` 仅发布桥侧 `172.17.0.1:18097`。Knock 将 `drivemby.fn.250410.xyz` 转发到 `http://172.17.0.1:8097/`。
 
-大小中继与 Agent 共享网络空间，监听 `127.0.0.1:8099`；保留原证据、ACK、签名密钥和 Agent 身份。PanSou 使用原外部卷并在 NAS `805` 发布其容器 `80`，镜像内置监控负责后端退出和健康失败后的重启。运行结构不包含独立地址 Nginx 或 Autoheal；PanSou 镜像内部仍包含其前端 Nginx。
-
-Agent 直接运行官方镜像，从启动起仅有 `DAC_OVERRIDE`。自定义初始化放在大小中继中，初始权限为 `NET_ADMIN`、`SETPCAP`、`DAC_OVERRIDE`；在共享的 Agent 网络命名空间安装精确的 LAN `8097` 到桥侧 `8097` 回连规则后，执行中继前撤销前两项权限。两者最终仅保留 fnOS 媒体读取所需 `DAC_OVERRIDE`（cap2），媒体为只读，`NoNewPrivs=1`。宿主网络配置保持不变。暂时管理容器与运行服务分离，仅有维护卷和配置所有权所需的 `DAC_OVERRIDE`、`CHOWN`，无网络管理能力。
+Agent 使用官方镜像，直接访问 `https://drivemby.com`，只读挂载媒体，保留原数据卷、身份、签名和最小权限。PanSou 使用原外部数据卷，NAS 端口 805 映射到容器端口 80。
 
 飞牛负责镜像和项目拓扑。AutoMedia 镜像中的固定父进程持有更新锁和私有恢复记录，以 UID 1000 拉起唯一业务进程。兼容的网页包可以直接切换，后端切换时先排空作业并验收新进程。数据库迁移及兼容暂停镜像沿用当前数据。
 
@@ -387,7 +381,7 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 - 大小证据目录：不可变代次、活动指针和发布锁；确认有独立可写目录。
 - `logs/`、`cache/`、`backups/`：诊断与辅助数据。
 
-媒体目录默认在容器内挂载 `/media`。AutoMedia 写 STRM、NFO 和海报，原视频主体位于 115。Agent 和大小中继只读媒体目录。
+媒体目录默认在容器内挂载 `/media`。AutoMedia 写 STRM、NFO 和海报，原视频主体位于 115。Agent 只读媒体目录。
 
 已退出的远端库存表由 v86 删除；历史任务、事件和原始策略作为历史事实保留，不改写为新交付。迁移编号和必要升级代码保留，以便旧安装顺序升级。
 
@@ -407,7 +401,6 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 | 长期等待资源 | 覆盖、预热范围、PanSou/Telegram、季集映射 |
 | 转存待核对 | 预留所有权、提交结果、目录和实际文件 |
 | 交付已暂停 | 冻结目录、账号、密钥、命名配置及维护暂停标志 |
-| 大小发布中 | 活动代次、中继确认是否匹配且有效 |
 | 播放失败 | 当次签名、风控、远端文件、User-Agent 和网络 |
 
 `/healthz` 说明接口存活；`/readyz` 检查数据库、流水线、作业槽、调度器和重定向等组件。组件就绪不代表某部作品完成验收。
@@ -435,18 +428,14 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 3. [库存读模型](../app/services/library_inventory.py)、[扫描编排](../app/application/asset_inventory.py)、[扫描发布](../app/services/filesystem_catalog/store.py)。
 4. [流水线](../app/services/pipeline.py)、[选源](../app/services/pipeline_search.py)、[转存](../app/services/pipeline_transfer.py)、[整理](../app/services/pipeline_organize.py)。
 5. [冻结上下文](../app/application/pipeline_delivery_context.py)、[预留](../app/application/delivery_reservation.py)、[交付事务](../app/application/asset_delivery.py)。
-6. [交付后大小意图](../app/job_center/delivery_size_intents.py)、[大小发布](../app/job_center/video_size_maintenance.py)。
-7. [人工入库](../app/services/temp_import_run.py)、[作业中心](../app/job_center/center.py)、[维护操作](../app/job_center/operations.py)。
-8. [前端路由](../WebFrontend/src/App.tsx)、[统一请求](../WebFrontend/src/api.ts)、[作业跟踪](../WebFrontend/src/contexts/JobTrackerContext.tsx)。
+6. [人工入库](../app/services/temp_import_run.py)、[作业中心](../app/job_center/center.py)、[维护操作](../app/job_center/operations.py)。
+7. [前端路由](../WebFrontend/src/App.tsx)、[统一请求](../WebFrontend/src/api.ts)、[作业跟踪](../WebFrontend/src/contexts/JobTrackerContext.tsx)。
 
-关键行为可对照 `tests/test_subscription_commands.py`、`test_filesystem_inventory.py`、`test_delivery_reservation.py`、`test_asset_delivery.py`、`test_video_size_maintenance_jobs.py` 和 `test_review_inventory_lifecycle.py`。
+关键行为可对照 `tests/test_subscription_commands.py`、`test_filesystem_inventory.py`、`test_delivery_reservation.py`、`test_asset_delivery.py` 和 `test_review_inventory_lifecycle.py`。
 
 ## 系统更新边界
 
-主服务通过有限的文件协议提交更新请求。独立更新控制器持有 Docker 权限，每 24 小时检查自建套件和 PanSou，两者的自动更新开关独立；自建套件默认关闭，PanSou 保留原策略。AutoMedia、大小中继和控制器组成同提交的自建套件，自动更新要求全部候选可用，并复用手动更新的等待空闲、备份、验收和恢复流程；任一组件的更新请求都会补齐整套，使用发布目录冻结的摘要依次切换。Agent 使用自身更新，不作为新请求的更新目标；旧 Agent 事务和步骤仍可读取和恢复，未开始的步骤跳过。
-
-涉及控制器自身更新时，当前可信控制器启动临时执行器，移交发布锁和单写者职责。新控制器必须以批次令牌、实际容器 ID、镜像和启动时间确认接管。持久化批次区分提交前恢复与提交后继续执行；兼容恢复使用当前数据库，已验收套件不会因后续官方组件失败而降级。公开状态协议 v2 保留 v1 读取兼容，继续复用现有页面轮询。部署与权限详见 [系统更新](system-updates.md)。
-
+飞牛管理容器镜像；主服务使用文件请求协议安装与当前镜像兼容的代码更新。没有独立 Docker 控制器；新版发布清单只引用正常主镜像和同版兼容暂停镜像。旧批次可按原版本流程恢复。部署与权限详见 [系统更新](system-updates.md)。
 
 ## 剧集证据与读取性能补充（v4.0.13）
 

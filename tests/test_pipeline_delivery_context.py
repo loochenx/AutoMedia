@@ -80,9 +80,7 @@ def test_scan_after_delivery_preserves_receipt_version_and_followups(delivery, p
     assert scan_root(conn, root['id'], signing_key=AppPaths.STRM_KEY.read_bytes())['status'] == 'published'
     assert conn.execute('SELECT current_version_id FROM media_asset WHERE id=?', (receipt['asset_id'],)).fetchone()[0] == receipt['asset_version_id']
     assert dict(conn.execute('SELECT * FROM asset_delivery_receipt').fetchone()) == receipt
-    size_intent = conn.execute('SELECT * FROM video_size_collection_intent').fetchone()
-    assert size_intent['asset_version_id'] == receipt['asset_version_id']
-    assert size_intent['source_receipt_id'] == receipt['id']
+    assert conn.execute('SELECT count(*) FROM video_size_collection_intent').fetchone()[0] == 0
     library = FilesystemLibrary(conn, root['id'], root['binding_version'], engine.config.localMediaRoot)
     assert library.media_by_tmdb(901, 'movie')['title'] == 'Scanned metadata'
 
@@ -192,7 +190,7 @@ def test_pipeline_completes_after_strm_verification_and_preserves_audit_on_clear
     assert Path(completed['local_strm_path']).is_file()
     assert conn.execute('SELECT COUNT(*) FROM asset_delivery_receipt').fetchone()[0] == 1
     assert conn.execute('SELECT COUNT(*) FROM presentation_observation').fetchone()[0] == 0
-    assert conn.execute("SELECT COUNT(*) FROM video_size_collection_intent WHERE state='pending'").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM video_size_collection_intent WHERE state='pending'").fetchone()[0] == 0
     assert '资产已交付' in format_ingest_batch([completed])
     assert 'Emby' not in format_ingest_batch([completed])
     events = conn.execute('SELECT COUNT(*) FROM pipeline_event WHERE task_id=?', (task['id'],)).fetchone()[0]

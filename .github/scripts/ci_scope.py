@@ -52,16 +52,6 @@ def scope(paths: list[str]) -> dict[str, str]:
     return jobs
 
 
-def derived_images(paths: list[str]) -> str:
-    for path in paths:
-        if path.startswith(("app/", ".github/")) or path in {
-            "Dockerfile", ".dockerignore", "requirements.in", "requirements.txt", "compose.yaml",
-            "deploy/drivemby-size-relay.Dockerfile", "deploy/relay-network-init.sh",
-        }:
-            return "relay"
-    return ""
-
-
 def github_api(path: str):
     repo = os.environ["GITHUB_REPOSITORY"]
     data = subprocess.check_output(["gh", "api", f"repos/{repo}/{path}"], timeout=10)
@@ -116,19 +106,15 @@ def main() -> None:
     except subprocess.SubprocessError:
         # A missing or unreachable base must never suppress a check.
         jobs = ALL.copy()
-        roles = "relay"
     else:
         paths = [os.fsdecode(p) for p in changed.split(b"\0") if p]
         jobs = scope(paths)
-        roles = derived_images(paths)
         run_id = passed_merge(base, paths)
         if run_id is not None:
             jobs = dict.fromkeys(ALL, "skip")
-            roles = ""
             url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
                 print(f"Identical merge tree and base passed [PR CI]({url}).", file=summary)
-    jobs["roles"] = roles
     print(jobs)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         for job, value in jobs.items():
