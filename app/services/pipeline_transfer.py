@@ -624,9 +624,12 @@ class TransferStage:
                         if exc.code == "reservation_demand_changed":
                             self.store.release(task["id"])
                             return
-                        detail = ("同一 115 来源已有重叠的转存，请先核对原结果"
-                                  if exc.code == "identity_prior_acquisition_requires_reconciliation"
-                                  else "转存提交授权失败，已停止自动提交")
+                        if exc.code == "identity_equivalent_reservation_requires_reconciliation":
+                            detail = "同一集的其他编号已有转存记录，请先核对原任务；未再次请求 115"
+                        elif exc.code == "identity_prior_acquisition_requires_reconciliation":
+                            detail = "同一 115 来源已有重叠的转存，请先核对原结果"
+                        else:
+                            detail = "转存提交授权失败，已停止自动提交"
                         self._fail_reserved_task(task, exc.code, detail)
                         return
                 if action != "submit_once":

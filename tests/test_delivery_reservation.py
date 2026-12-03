@@ -817,16 +817,13 @@ def test_cancel_task_claim_rolls_back_claim_owner_and_task_when_event_fails(setu
     assert service.get(reserved.reservation.id).owner_task_id == "task-a"
     assert conn.execute("SELECT COUNT(*) FROM pipeline_event").fetchone()[0] == 0
 
-def test_episode_audit_detects_existing_cross_number_reservations_without_mutation(setup, capsys):
+def _cross_number_reservations(conn):
     from dataclasses import replace
-    import json
 
     from app.contracts.episode_identity import NativeCoordinate
     from app.migrations import v95_episode_identity
     from app.services.episode_identity import EpisodeIdentityStore
-    from tools.episode_identity_audit import main
 
-    conn, db_path = setup
     conn.execute("BEGIN")
     v95_episode_identity.apply(conn)
     store = EpisodeIdentityStore(conn)
@@ -847,6 +844,7 @@ def test_episode_audit_detects_existing_cross_number_reservations_without_mutati
     add_task(conn, "different-intent")
     with conn:
         conn.execute("UPDATE pipeline_task SET tmdb_id=43,season=2 WHERE id!='continuous'")
+        conn.execute("UPDATE subscription SET season=2 WHERE id!='sub-continuous'")
     service = DeliveryReservationService(conn)
     absolute = service.reserve(request("continuous", episode=54), now=NOW)
     seasonal_request = replace(request("seasonal"), tmdb_id=43, season=2)
@@ -857,6 +855,16 @@ def test_episode_audit_detects_existing_cross_number_reservations_without_mutati
     )
     assert len({absolute.reservation.id, seasonal.reservation.id, explicit.reservation.id}) == 3
     assert {absolute.action, seasonal.action} == {"create_transfer"}
+    return store, absolute, seasonal, explicit
+
+
+def test_episode_audit_detects_existing_cross_number_reservations_without_mutation(setup, capsys):
+    import json
+
+    from tools.episode_identity_audit import main
+
+    conn, db_path = setup
+    store, absolute, seasonal, explicit = _cross_number_reservations(conn)
     before = tuple(conn.iterdump())
 
     assert main([str(db_path), '--tmdb-id', '43']) == 0
@@ -885,3 +893,80 @@ def test_episode_audit_unknown_tmdb_is_not_an_empty_success(tmp_path):
         conn.execute("CREATE TABLE episode_external_series(tmdb_id INTEGER,series_id TEXT)")
     with pytest.raises(ValueError, match='not linked'):
         audit_existing_reservations(db, 42)
+
+def test_two_cross_number_workers_can_consume_only_one_submit_permit(setup):
+    conn, db_path = setup
+    store, absolute, seasonal, _explicit = _cross_number_reservations(conn)
+    service = DeliveryReservationService(conn)
+    reservations = {
+        "continuous": absolute.reservation.id,
+        "seasonal": seasonal.reservation.id,
+    }
+    for task, rid in reservations.items():
+        add_transfer(conn, task, [task])
+        service.bind_transfer(rid, task, task, now=NOW)
+    barrier = Barrier(2)
+
+    def authorize(task: str) -> tuple[str, str]:
+        worker = connect(db_path)
+        try:
+            barrier.wait(timeout=5)
+            decision = DeliveryReservationService(worker).authorize_submit(
+                reservations[task], task, "worker", lease_until=NOW+timedelta(minutes=5), now=NOW,
+            )
+            return task, decision.action
+        except DeliveryReservationError as exc:
+            return task, exc.code
+        finally:
+            worker.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = dict(pool.map(authorize, reservations))
+    blocked = "identity_equivalent_reservation_requires_reconciliation"
+    assert set(outcomes.values()) == {"submit_once", blocked}
+    winner = next(task for task, result in outcomes.items() if result == "submit_once")
+    loser = next(task for task, result in outcomes.items() if result == blocked)
+    assert [tuple(row) for row in conn.execute(
+        "SELECT transfer_job_id,leader_reservation_id FROM delivery_transfer_submit_guard",
+    )] == [(winner, reservations[winner])]
+    assert tuple(conn.execute(
+        "SELECT phase,submit_attempt_count FROM delivery_reservation WHERE id=?",
+        (reservations[loser],),
+    ).fetchone()) == ("bound", 0)
+    assert tuple(conn.execute(
+        "SELECT p.state,t.state FROM pipeline_task p JOIN transfer_job t ON t.id=p.id WHERE p.id=?",
+        (loser,),
+    ).fetchone()) == ("pending_transfer", "pending")
+    assert DeliveryReservationService.requires_manual_reconciliation({
+        "delivery_reservation_id": reservations[loser], "failure_stage": "transfer",
+        "failure_code": blocked,
+    })
+    assert not store.execution_enabled()
+
+
+@pytest.mark.parametrize("independent", ["explicit_version", "withdrawn_alias", "different_bound_policy"])
+def test_episode_overlap_does_not_block_independent_requests(setup, independent):
+    conn, _db = setup
+    _store, absolute, seasonal, explicit = _cross_number_reservations(conn)
+    service = DeliveryReservationService(conn)
+    if independent == "explicit_version":
+        second, second_task = explicit, "different-intent"
+    else:
+        with conn:
+            if independent == "withdrawn_alias":
+                conn.execute("UPDATE episode_external_alias SET state='withdrawn' WHERE tmdb_id=43")
+            else:
+                episode_id = conn.execute("SELECT episode_id FROM episode_external_alias LIMIT 1").fetchone()[0]
+                conn.executemany(
+                    "INSERT INTO episode_reservation_binding VALUES(?,?,?,?)",
+                    [(absolute.reservation.id, episode_id, "frozen-scope", "policy-a"),
+                     (seasonal.reservation.id, episode_id, "frozen-scope", "policy-b")],
+                )
+        second, second_task = seasonal, "seasonal"
+    for decision, task in ((absolute, "continuous"), (second, second_task)):
+        add_transfer(conn, task, [task])
+        service.bind_transfer(decision.reservation.id, task, task, now=NOW)
+        assert service.authorize_submit(
+            decision.reservation.id, task, "worker", lease_until=NOW+timedelta(minutes=5), now=NOW,
+        ).action == "submit_once"
+    assert conn.execute("SELECT count(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 2
