@@ -92,7 +92,7 @@ describe("任务中心分段", () => {
   it("已交付任务只显示一次交付状态", async () => {
     mount({ functions: { delivery: { succeeded: 1 } } }, [{
       id: "delivered-1", title: "已交付测试", kind: "media_pipeline", module: "media",
-      state: "completed", source: "subscription", stage: "completed",
+      state: "succeeded", pipelineState: "completed", source: "subscription", stage: "completed",
       completionPolicy: "asset_delivery_v1", assetDeliveryStatus: "delivered",
       canRetry: false, canCancel: false,
     }], "/jobs?state=done");

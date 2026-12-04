@@ -14,6 +14,7 @@ from .constants import (
     ACTIVE_STATES,
     FUNCTIONS,
     FUNCTION_LABELS,
+    JOB_HISTORY_VISIBLE_SQL,
     MEDIA_STATE_ALIASES,
     MODULES,
     PIPELINE_FUNCTION_SQL,
@@ -22,6 +23,7 @@ from .constants import (
     STATE_ORDER,
     TERMINAL_STATES,
     _safe,
+    is_resolved_job_history,
 )
 from .media_projection import MediaJobProjection
 from .store import JobStore
@@ -112,11 +114,11 @@ class JobReadModel:
                 functions[row["function_group"]][key] += int(row["n"])
 
         job_rows = self.conn.execute(
-            """SELECT module, state, COUNT(*) AS n,
-                      SUM(history_hidden_at IS NULL) AS visible_count,
+            f"""SELECT module, state, COUNT(*) AS n,
+                      SUM({JOB_HISTORY_VISIBLE_SQL}) AS visible_count,
                       MIN(COALESCE(next_run_at, created_at)) AS due
                  FROM job_run
-                WHERE history_hidden_at IS NULL
+                WHERE ({JOB_HISTORY_VISIBLE_SQL})
                    OR state IN ('queued','waiting_retry','running')
                 GROUP BY module, state"""
         ).fetchall()
@@ -296,7 +298,7 @@ class JobReadModel:
         return int(self.conn.execute(
             f"""SELECT (
                    SELECT COUNT(*) FROM job_run
-                    WHERE state='failed' AND history_hidden_at IS NULL AND updated_at > ?
+                    WHERE state='failed' AND ({JOB_HISTORY_VISIBLE_SQL}) AND updated_at > ?
                  ) + (
                    SELECT COUNT(*) FROM pipeline_task task
                     WHERE task.state='failed' AND task.updated_at > ? AND {PIPELINE_VISIBLE_SQL}
@@ -402,7 +404,7 @@ class JobReadModel:
         else:
             include_jobs = module != "media"
         if include_jobs:
-            clauses: List[str] = ["history_hidden_at IS NULL"]
+            clauses: List[str] = [JOB_HISTORY_VISIBLE_SQL]
             params: List[Any] = []
             if module:
                 clauses.append("module = ?")
@@ -667,7 +669,11 @@ class JobReadModel:
                 continue
             try:
                 if job_id.startswith("job:"):
-                    items.append(self._job_item(self.store.get(job_id.removeprefix("job:"))))
+                    row = self.store.get(job_id.removeprefix("job:"))
+                    if is_resolved_job_history(self.conn, row):
+                        missing.append(job_id)
+                    else:
+                        items.append(self._job_item(row))
                     continue
                 detail = self.detail(job_id)
             except KeyError:
@@ -715,7 +721,8 @@ class JobReadModel:
             "nextRunAt": row.get("next_run_at"),
             **({"subscriptionId": row["target_id"]} if row["kind"] == "subscription_reconcile"
                and row.get("target_type") == "subscription" and row.get("target_id") not in {None, "all"} else {}),
-            "canRetry": row["state"] == "failed" and row["kind"] not in {"emby_sync", "presentation_observe"},
+            "canRetry": row["state"] == "failed" and not is_resolved_job_history(self.conn, row)
+            and row["kind"] not in {"emby_sync", "presentation_observe"},
             "canCancel": row["state"] in ACTIVE_STATES,
             "cancelRequested": bool(row.get("cancel_requested")),
             "error": (

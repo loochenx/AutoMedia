@@ -65,58 +65,78 @@ export function jobDetailUrl(jobId: string) {
 }
 
 type DeliverySummary = Pick<JobSummary,
-  "completionPolicy" | "state" | "assetDeliveryStatus" | "assetDeliveredAt" | "assetDeliveryReason"
+  "kind" | "completionPolicy" | "state" | "pipelineState" | "businessStage"
+  | "assetDeliveryStatus" | "assetDeliveredAt" | "assetDeliveryReason"
   | "deliveryHeld" | "deliveryHoldReason"
 >;
 
-export function taskStateLabel(job: Pick<JobSummary, "state" | "kind" | "completionPolicy" | "assetDeliveryStatus" | "deliveryHeld">) {
-  if (job.deliveryHeld) return "交付暂停";
-  if (job.completionPolicy === "asset_delivery_v1" && job.state === "completed") {
-    return job.assetDeliveryStatus === "delivered" ? "已交付" : "交付待核对";
-  }
-  if (job.completionPolicy && !["asset_delivery_v1", "legacy_emby", "legacy_dual"].includes(job.completionPolicy) && job.state === "completed") return "策略待核对";
-  if (job.kind === "media_pipeline" && ["completed", "adopted"].includes(job.state)) return "已入库";
-  return stateLabel(job.state);
+function completionState(job: Pick<DeliverySummary, "kind" | "pipelineState" | "state">) {
+  // The job API projects completed and adopted media tasks as "succeeded".
+  return job.pipelineState || (job.kind === "media_pipeline" && job.state === "succeeded"
+    ? "completed" : job.state);
 }
 
-export function taskSemantics(job: DeliverySummary) {
-  if (job.deliveryHeld) {
-    return { delivery: "交付暂停", deliveryReason: job.deliveryHoldReason };
-  }
+function deliveryLabel(job: DeliverySummary) {
+  if (job.deliveryHeld) return "交付暂停";
+  const state = completionState(job);
+  const completed = state === "completed" || state === "adopted";
   if (job.completionPolicy === "asset_delivery_v1") {
-    const delivered = job.state === "completed" && job.assetDeliveryStatus === "delivered";
-    const delivery = delivered
-      ? "已交付"
-      : "交付待核对";
-    return { delivery, deliveryAt: job.assetDeliveredAt, deliveryReason: job.assetDeliveryReason };
+    if (completed) return job.assetDeliveryStatus === "delivered" ? "已交付" : "交付待核对";
+    if (state === "pending_delivery" || state === "awaiting_delivery") {
+      return job.businessStage === "asset_delivery" ? "交付中" : "验证中";
+    }
+    return null;
   }
-  if (job.completionPolicy && !["legacy_emby", "legacy_dual"].includes(job.completionPolicy)) {
-    return { delivery: "策略待核对" };
+  if (completed && job.completionPolicy && !["legacy_emby", "legacy_dual"].includes(job.completionPolicy)) {
+    return "策略待核对";
   }
   return null;
 }
 
-export function taskSemanticsSummary(job: DeliverySummary) {
-  const semantics = taskSemantics(job);
-  if (!semantics) return "";
-  const label = taskStateLabel({ ...job, kind: "media_pipeline" });
-  return semantics.delivery === label ? "" : semantics.delivery;
+export function taskStateLabel(job: DeliverySummary) {
+  const state = completionState(job);
+  return deliveryLabel(job)
+    || (job.kind === "media_pipeline" && ["completed", "adopted"].includes(state) ? "已入库" : stateLabel(job.state));
+}
+
+export function taskSemantics(job: DeliverySummary) {
+  const delivery = deliveryLabel(job);
+  if (!delivery) return null;
+  if (job.deliveryHeld) return { delivery, deliveryReason: job.deliveryHoldReason };
+  return {
+    delivery,
+    deliveryAt: delivery === "已交付" ? job.assetDeliveredAt : undefined,
+    deliveryReason: job.assetDeliveryReason,
+  };
+}
+
+export function episodeReviewLabel(job: Pick<JobSummary, "kind" | "state" | "error" | "deliveryHeld" | "subscriptionId" | "season" | "episode">) {
+  if (job.kind !== "media_pipeline" || job.state !== "failed" || job.deliveryHeld
+    || !job.subscriptionId || job.season == null || !job.episode) return null;
+  const code = job.error?.code;
+  if (code === "transfer_timeout") return "核对原转存";
+  if (code && ["file_not_matched", "file_identity_unconfirmed", "file_target_conflict"].includes(code)) {
+    return "前往指认文件";
+  }
+  return null;
 }
 
 export function PipelineSteps({ current, completionPolicy, assetDeliveryStatus }: {
   current?: string; completionPolicy?: string | null; assetDeliveryStatus?: string | null;
 }) {
-  const index = phases.findIndex((phase) => phase.states.includes(current || ""));
+  const index = phases.findIndex((phase) => phase.states.includes(current === "adopted" ? "completed" : current || ""));
   // 入库那一段的最后一个状态就是终点，走到它整条才算走完。
-  const assetDelivered = completionPolicy === "asset_delivery_v1" && current === "completed" && assetDeliveryStatus === "delivered";
-  const finished = completionPolicy === "asset_delivery_v1" ? assetDelivered : current === "completed";
+  const completed = current === "completed" || current === "adopted";
+  const assetDelivered = completionPolicy === "asset_delivery_v1" && completed && assetDeliveryStatus === "delivered";
+  const unknownPolicy = completionPolicy && !["asset_delivery_v1", "legacy_emby", "legacy_dual"].includes(completionPolicy);
+  const finished = completionPolicy === "asset_delivery_v1" ? assetDelivered : completed && !unknownPolicy;
   const stepClass = (position: number) => {
     if (finished || position < index) return "done";
     return position === index ? "current" : "";
   };
-  const finalLabel = completionPolicy === "asset_delivery_v1" ? current === "completed" && !assetDelivered ? "交付待核对" : "交付"
-    : completionPolicy && !["legacy_emby", "legacy_dual"].includes(completionPolicy) ? "策略待核对"
-      : "历史入库";
+  const finalLabel = completionPolicy === "asset_delivery_v1" ? completed && !assetDelivered ? "交付待核对" : "交付"
+    : unknownPolicy && completed ? "策略待核对"
+      : unknownPolicy ? "交付" : "历史入库";
   return <ol className="stepper">{phases.map((phase, position) => <li className={stepClass(position)} key={phase.stage}>{phase.stage === "delivery" ? finalLabel : pipelineStageLabel(phase.stage)}</li>)}</ol>;
 }
 

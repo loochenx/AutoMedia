@@ -5,7 +5,7 @@ import { api, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
-import { PipelineSteps, childTypeLabel, formatDuration, isFinishedJob, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemantics, taskStateLabel } from "../features/jobs/presentation";
+import { PipelineSteps, childTypeLabel, episodeReviewLabel, formatDuration, isFinishedJob, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemantics, taskStateLabel } from "../features/jobs/presentation";
 import type { JobDetail } from "../types";
 import { dateTimeLabel, pipelineStageLabel, providerStateLabel, transferStateLabel } from "../uiLabels";
 
@@ -44,6 +44,7 @@ export function JobDetailPage() {
   const job = detail.data;
   const originalTransfer = job.relatedTasks?.find((item) => item.relation === "original_transfer");
   const semantics = taskSemantics(job);
+  const reviewLabel = episodeReviewLabel(job);
   const currentReason = job.error?.message || job.deliveryHoldReason || job.providerMessage || job.assetDeliveryReason;
   // 用任务起止时间定位日志；运行中的任务仅限定起点。
   const logWindow = new URLSearchParams({ view: "logs" });
@@ -70,12 +71,12 @@ export function JobDetailPage() {
         {!job.error && currentReason && <p className="job-current-reason">{currentReason}</p>}
         {(job.canSelectCandidate || job.canRetry || job.canCancel || (job.module === "media" && job.subscriptionId)) && <div className="button-row job-next-actions" aria-label="下一步操作">
           {job.subscriptionId && job.canSelectCandidate && <button className="primary" onClick={() => navigate(subscriptionUrl(job, { candidates: true }))}>选源</button>}
-          {job.canRetry && (
+          {job.canRetry && !reviewLabel && (
             <button className="primary" disabled={action.busy} onClick={() => requestJobRetry(job, confirmation.ask,
               () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}><RefreshCw size={16} />{jobRetryLabel(job)}</button>
           )}
-          {job.canCancel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={16} />安全取消</button>}
-          {job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
+          {job.canCancel && !reviewLabel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={16} />安全取消</button>}
+          {job.module === "media" && job.subscriptionId && <button className={reviewLabel ? "primary" : undefined} onClick={() => navigate(subscriptionUrl(job))}>{reviewLabel || "查看订阅"}</button>}
         </div>}
         {job.transferState && <details className="transfer-status panel secondary-details">
           <summary>{job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")}详情<span className="disclosure-meta">{transferStateLabel(job.transferState)}</span></summary>

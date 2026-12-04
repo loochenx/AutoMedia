@@ -57,15 +57,14 @@ STRM/NFO 维护使用持久化修改意图。资产页的“本地修改待核�
 
 ## 统一运行项目
 
-`automedia` Compose 项目包含四个业务服务，沿用 Docker 默认 `bridge`。仓库根目录的 `compose.yaml` 是唯一源码模板，镜像和私有路径输入见 `deploy/runtime.env.example`。镜像中的模板位于 `/opt/automedia/compose.yaml`。NAS 使用安装目录中的 `docker-compose.yml`。
+`automedia` Compose 项目包含三个业务服务，沿用 Docker 默认 `bridge`。仓库根目录的 `compose.yaml` 是唯一源码模板，镜像和私有路径输入见 `deploy/runtime.env.example`。镜像中的模板位于 `/opt/automedia/compose.yaml`。NAS 使用安装目录中的 `docker-compose.yml`。
 
-AutoMedia 的 GitHub 仓库为 `loochenx/AutoMedia`，私有镜像仓库为 `ghcr.io/loochenx/automedia`。NAS 部署使用 `automedia` Compose 项目名与 `AUTOMEDIA_*` 环境变量。已有安装切换前须核对挂载路径、数据库和外部卷，详见[首次部署统一命名的套件](system-updates.md#首次部署统一命名的套件)。
+AutoMedia 的 GitHub 仓库为 `loochenx/AutoMedia`，公开镜像仓库为 `ghcr.io/loochenx/automedia`。NAS 部署使用 `automedia` Compose 项目名与 `AUTOMEDIA_*` 环境变量。已有安装切换前须核对挂载路径、数据库和外部卷，详见[首次切换到三容器](system-updates.md#首次切换到三容器)。
 
 | 服务 | 监听与入口 | 数据边界 |
 | --- | --- | --- |
 | AutoMedia | `1158` 管理与订阅；`11580` 兼容签名重定向；容器 `8098` 承接 NAS `192.168.0.4:8097` 和 `172.17.0.1:8097` | 原 `/data` 和媒体挂载，用户 `1000:1001` |
 | Drivemby Agent | 容器 `8097`，仅发布桥侧 `172.17.0.1:18097` | 原 Agent 外部卷；媒体只读 |
-| 大小中继 | 与 Agent 共享网络空间，`127.0.0.1:8099` | 媒体、证据、身份和签名密钥只读；ACK 目录可写 |
 | PanSou | NAS `805` → 容器 `80` | 原 `pansou_pansou-data` 外部卷，保留原搜索与代理环境 |
 
 播放 `/f` 先由真实 Agent 校验文件令牌，AutoMedia 仅接受已登记来源的签名 STRM 跳转，再复用原签名校验和 115 解析。有 User-Agent 时通常直接返回最终视频地址；无 User-Agent 保留兼容中转。图片、字幕和必要的 Agent 管理路由继续转交 Agent，管理登录仍由 Agent 验证，AutoMedia 管理 API 不从此入口开放。
@@ -76,13 +75,11 @@ Agent 的外网地址为 `https://drivemby.fn.250410.xyz`，局域网地址为 `
 
 AutoMedia 使用 `AUTOMEDIA_AGENT_PUBLIC_HOST`、`AUTOMEDIA_AGENT_LAN_AUTHORITY` 校验入口 Host，使用固定 `AUTOMEDIA_AGENT_UPSTREAM_URL=http://172.17.0.1:18097` 访问 Agent。域名变更必须同时审查 Agent 外网地址、入口允许的主机名与 Knock 映射，按独立配置迁移执行。
 
-中继启动脚本只在共享的 Agent 网络命名空间安装精确的 `192.168.0.4:8097 → 172.17.0.1:8097` 回连规则，随后撤销 `NET_ADMIN`、`SETPCAP`，只保留 `DAC_OVERRIDE`（cap2）用于读取 fnOS 媒体 ACL。媒体仍为只读挂载，`NoNewPrivs=1`；不修改飞牛宿主防火墙、路由或 sysctl。Agent namespace 重建时必须同时重建共享该空间的中继。
-
 ## 升级与自恢复
 
 管理 → 系统更新提供应用代码检查、安装及正式版自动更新设置。飞牛负责镜像升级。切换与恢复见[系统更新](system-updates.md)。
 
-Agent 使用自身页面的手动更新和自动更新开关，AutoMedia 不再接管其日常镜像更新，也不改写原有开关值。PanSou 继续由控制器每天检查并按策略更新；自建服务使用同提交套件，更新时冻结摘要且不改变 Compose。既有 Agent 镜像更新事务保留恢复能力；首次从旧执行器接管的步骤见[系统更新](system-updates.md)。独立主服务发布工具的权限和恢复边界见[发布与恢复](nas-release-recovery.md)。
+Agent 使用自身页面的手动更新和自动更新开关，AutoMedia 不再接管其日常镜像更新，也不改写原有开关值。PanSou 的镜像通过飞牛项目更新，保留既有网络和数据卷。旧控制器上的未完成事务应在切换到三容器前收尾，详见[系统更新](system-updates.md)。独立主服务发布工具的权限和恢复边界见[发布与恢复](nas-release-recovery.md)。
 
 部署时沿用 PanSou 的私有环境文件和原外部卷。
 

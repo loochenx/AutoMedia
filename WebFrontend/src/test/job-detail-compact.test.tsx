@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { JobDetailPage } from "../pages/JobDetailPage";
@@ -11,6 +11,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function SubscriptionLocation() {
+  return <p>{useLocation().search}</p>;
+}
+
 function mountDetail(job: Record<string, unknown>) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(job), {
     status: 200,
@@ -20,7 +24,7 @@ function mountDetail(job: Record<string, unknown>) {
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={["/jobs/job-1"]}>
-        <Routes><Route path="/jobs/:jobId" element={<JobDetailPage />} /></Routes>
+        <Routes><Route path="/jobs/:jobId" element={<JobDetailPage />} /><Route path="/subscriptions/:id" element={<SubscriptionLocation />} /></Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -47,7 +51,7 @@ describe("任务详情", () => {
   it("显示本地交付时间，历史任务保留原有入库语义", async () => {
     const { container } = mountDetail({
       id: "job-delivery", kind: "media_pipeline", module: "media", title: "交付测试",
-      state: "completed", completionPolicy: "asset_delivery_v1", pipelineState: "completed",
+      state: "succeeded", completionPolicy: "asset_delivery_v1", pipelineState: "completed",
       assetDeliveryStatus: "delivered", assetDeliveredAt: "2026-10-17T08:00:00Z",
       events: [],
     });
@@ -70,6 +74,52 @@ describe("任务详情", () => {
     expect((await screen.findAllByText("策略待核对")).length).toBeGreaterThan(0);
     expect(screen.queryByText("已入库")).toBeNull();
     expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("策略待核对");
+  });
+
+  it("等待资源的剧集不显示交付待核对", async () => {
+    mountDetail({
+      id: "job-wait", kind: "media_pipeline", module: "media", title: "示例剧集 S01E06",
+      state: "waiting_resource", pipelineState: "waiting_resource",
+      completionPolicy: "asset_delivery_v1", assetDeliveryStatus: "pending", events: [],
+    });
+    expect(await screen.findByText("等待资源")).toBeInTheDocument();
+    expect(screen.queryByText("交付待核对")).toBeNull();
+    expect(screen.queryByText("交付状态")).toBeNull();
+  });
+
+  it("正常验证中的剧集不要求人工核对", async () => {
+    mountDetail({
+      id: "job-verify", kind: "media_pipeline", module: "media", title: "交付验证",
+      state: "running", pipelineState: "awaiting_delivery",
+      completionPolicy: "asset_delivery_v1", assetDeliveryStatus: "pending", events: [],
+    });
+    expect((await screen.findAllByText("验证中")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("交付待核对")).toBeNull();
+  });
+
+  it("历史剧集已由其他来源入库时不显示待核对", async () => {
+    mountDetail({
+      id: "job-adopted", kind: "media_pipeline", module: "media", title: "已有剧集",
+      state: "succeeded", pipelineState: "adopted", completionPolicy: "legacy_dual", events: [],
+    });
+    expect(await screen.findByText("已入库")).toBeInTheDocument();
+    expect(screen.queryByText("交付待核对")).toBeNull();
+  });
+
+  it("已有转存但文件未对应时，下一步定位本集，不触发重试或取消", async () => {
+    mountDetail({
+      id: "job-file", kind: "media_pipeline", module: "media", title: "示例剧集 S01E08",
+      state: "failed", pipelineState: "failed", season: 1, episode: 8,
+      subscriptionId: "sub-1", canRetry: true, canCancel: true, events: [],
+      completionPolicy: "asset_delivery_v1", error: {
+        code: "file_target_conflict", message: "原转存文件与本集不匹配",
+      },
+    });
+    expect(await screen.findByText("原转存文件与本集不匹配")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "安全取消" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "前往指认文件" }));
+    expect(await screen.findByText("?episode=1x8")).toBeInTheDocument();
   });
 
   it("资产策略缺少交付回执时保持待核对，不把完成状态当成交付成功", async () => {
