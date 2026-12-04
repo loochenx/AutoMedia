@@ -76,3 +76,43 @@ def test_series_status_batch_is_bounded_and_preserves_unknown_values(tmp_path):
         assert len([sql for sql in traced if sql.startswith('SELECT')]) == 3
     finally:
         conn.close()
+
+
+def test_retired_relay_failures_are_not_actionable_but_keep_history(tmp_path):
+    import pytest
+    from app.job_center.commands import JobCommands
+
+    with sqlite3.connect(tmp_path / "relay-history.sqlite") as conn:
+        conn.row_factory = sqlite3.Row
+        Database.run_migrations(conn)
+        store = JobStore(conn)
+        read = JobReadModel(conn, store)
+        commands = JobCommands(conn, read.tasks, store, read)
+
+        def fail(kind, code):
+            row = store.enqueue(module="system", kind=kind, title="fixture", source="test",
+                                target_id=uuid.uuid4().hex)["job"]
+            conn.execute("UPDATE job_run SET state='failed',failure_code=? WHERE id=?", (code, row["id"]))
+            return "job:" + row["id"]
+
+        retired = fail("strm_video_size_maintain", "size_relay_migration_required")
+        current = fail("strm_video_size_maintain", "binding_root_unavailable")
+        unrelated = fail("runtime_maintenance", "size_relay_migration_required")
+        uncoded = fail("strm_video_size_maintain", None)
+
+        summary = read.summary()
+        assert summary["modules"]["system"]["failed"] == 3
+        assert summary["attentionCount"] == summary["clearableFailedCount"] == 3
+        expected = {current, unrelated, uncoded}
+        assert {item["id"] for item in read.list(states=["failed"])["items"]} == expected
+        notifications = read.notifications()
+        assert notifications["unread"] == 3
+        assert {item["id"] for item in notifications["items"]} == expected
+        assert read.track([retired, current])["missingIds"] == [retired]
+        detail = read.detail(retired)
+        assert detail["error"]["code"] == "size_relay_migration_required"
+        assert detail["canRetry"] is False
+        with pytest.raises(ValueError, match="大小中继已移除"):
+            commands.retry(retired)
+        assert commands.clear_failed()["deletedJobs"] == 3
+        assert read.detail(retired)["state"] == "failed"

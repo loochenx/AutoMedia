@@ -7,7 +7,7 @@ lane, module and pipeline mappings.
 
 import json
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from app.security import redact_sensitive
 
@@ -41,6 +41,23 @@ LANE_KINDS = {
         "telegram_index_clear",
     },
 }
+# v4.0.49 removed the size relay. Its old "migration required" failures are
+# historical, not requests to reinstall or retry it. Keep details and events.
+_RETIRED_RELAY_FAILURE = {
+    "module": "system",
+    "kind": "strm_video_size_maintain",
+    "state": "failed",
+    "failure_code": "size_relay_migration_required",
+}
+JOB_HISTORY_VISIBLE_SQL = "history_hidden_at IS NULL AND NOT (" + " AND ".join(
+    f"{column} IS '{value}'" for column, value in _RETIRED_RELAY_FAILURE.items()
+) + ")"
+
+
+def is_retired_relay_failure(row: Mapping[str, Any]) -> bool:
+    return all(row.get(column) == value for column, value in _RETIRED_RELAY_FAILURE.items())
+
+
 # Telegram can occasionally wait indefinitely while Telethon reconnects.  A
 # bounded idle period is required because JobCenter intentionally has one
 # worker; otherwise a disconnected channel blocks asset scanning and subscription

@@ -12,6 +12,7 @@ from app.pipeline_store import iso, utcnow
 from app.repositories import require_drive_for_binding, write_transaction
 
 from .constants import (
+    JOB_HISTORY_VISIBLE_SQL,
     LANE_KINDS,
     MODULES,
     PIPELINE_VISIBLE_SQL,
@@ -576,7 +577,7 @@ class JobStore:
     def _clear_history(self, states: tuple[str, ...], cutoff: Optional[str] = None) -> int:
         """Manual import jobs own recovery facts, even after their UI is cleared."""
         placeholders = ",".join("?" for _ in states)
-        where = f"state IN ({placeholders}) AND history_hidden_at IS NULL"
+        where = f"state IN ({placeholders}) AND ({JOB_HISTORY_VISIBLE_SQL})"
         params: tuple = states
         if cutoff is not None:
             where += " AND completed_at < ?"

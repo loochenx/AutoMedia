@@ -64,7 +64,7 @@ GitHub 同步源码、文档、配置模板、依赖锁文件和开发规范。�
 
 ## 发布与部署
 
-草稿 PR 就绪后才运行 CI。普通 PR 和 main 推送按改动选择检查。后端改动检查 Python 与镜像，前端源码改动保留跨端契约检查。只修改浏览器用例时按文件运行所有适用浏览器，修改共享夹具时运行整套浏览器测试。 CI 使用本次构建的主镜像验证进程恢复与中继镜像。
+PR 和 main 推送按改动选择检查。后端改动检查 Python 与镜像，前端源码改动保留跨端契约检查。只修改浏览器用例时按文件运行所有适用浏览器，修改共享夹具时运行整套浏览器测试。 CI 使用本次构建的主镜像验证进程恢复和兼容暂停镜像。
 
 同仓库 PR 合入 main 后，CI 核对成功运行的测试合并提交。基线、PR 提交和文件树均一致时复用通过记录，可在运行摘要查看原始结果。工作流变更和正式发布会重新验证。可在 Actions 的 CI 页面手动运行完整检查。
 
@@ -72,6 +72,6 @@ GitHub 同步源码、文档、配置模板、依赖锁文件和开发规范。�
 
 容器镜像包为 `ghcr.io/loochenx/automedia`。正式版使用 GitHub Actions 发布，Beta 在独立发布机本地验收并推送，默认订阅正式版。发布与首次切换步骤见[系统更新](docs/system-updates.md#正式版与-beta)。
 
-NAS 常驻 AutoMedia、Drivemby Agent、大小中继和 PanSou。沿用原 bridge、端口和数据卷。飞牛负责镜像更新；管理页可热更新网页，或等待作业完成后重启单个业务进程。五容器安装先升级到 v4.0.41，再按[切换步骤](docs/system-updates.md#从五容器切换)迁移。
+NAS 常驻 AutoMedia、Drivemby Agent 和 PanSou。沿用原 bridge、端口和数据卷。飞牛负责镜像更新；管理页可热更新网页，或等待作业完成后重启单个业务进程。旧安装按[三容器切换步骤](docs/system-updates.md#首次切换到三容器)迁移。
 
 [架构](docs/architecture.md) · [运维](docs/operations.md) · [更新](docs/system-updates.md) · [恢复](docs/nas-release-recovery.md) · [剧集身份计划](docs/episode-identity-implementation.md)

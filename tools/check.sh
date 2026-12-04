@@ -53,9 +53,9 @@ if wants backend; then
         tools/nas_compose_guard.py tools/nas_offline_boot.py tools/export_api_contracts.py \
         tools/nas_refactor_probe.py tools/nas_refactor_cold.py \
         tools/release_bundle.py tools/system_update_controller.py tools/nas_update_install.py \
-        tools/agent_group.py tools/nas_official_agent.py tools/compose_file.py tools/nas_compose_repair.py \
+        tools/agent_group.py tools/compose_file.py \
         tools/release_catalog.py tools/suite_update.py tools/suite_probe.py tools/updater_health.py tools/official_versions.py tools/update_feedback.py \
-        tools/publish_release_set.py tools/bootstrap_suite_updates.py tools/upstream_batch.py \
+        tools/publish_release_set.py tools/upstream_batch.py \
         tools/code_package.py tools/code_registry.py tools/code_update.py tools/start_application.py tools/runtime_supervisor.py tools/runtime_acceptance.py tools/update_owner.py \
         tools/image_deployment.py tools/task_recovery_audit.py tools/nas_background_workload.py tools/rex_subscription_diagnostic.py
 
