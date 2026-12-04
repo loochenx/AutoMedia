@@ -23,7 +23,7 @@ from .constants import (
     STATE_ORDER,
     TERMINAL_STATES,
     _safe,
-    is_retired_relay_failure,
+    is_resolved_job_history,
 )
 from .media_projection import MediaJobProjection
 from .store import JobStore
@@ -670,7 +670,7 @@ class JobReadModel:
             try:
                 if job_id.startswith("job:"):
                     row = self.store.get(job_id.removeprefix("job:"))
-                    if is_retired_relay_failure(row):
+                    if is_resolved_job_history(self.conn, row):
                         missing.append(job_id)
                     else:
                         items.append(self._job_item(row))
@@ -721,7 +721,7 @@ class JobReadModel:
             "nextRunAt": row.get("next_run_at"),
             **({"subscriptionId": row["target_id"]} if row["kind"] == "subscription_reconcile"
                and row.get("target_type") == "subscription" and row.get("target_id") not in {None, "all"} else {}),
-            "canRetry": row["state"] == "failed" and not is_retired_relay_failure(row)
+            "canRetry": row["state"] == "failed" and not is_resolved_job_history(self.conn, row)
             and row["kind"] not in {"emby_sync", "presentation_observe"},
             "canCancel": row["state"] in ACTIVE_STATES,
             "cancelRequested": bool(row.get("cancel_requested")),

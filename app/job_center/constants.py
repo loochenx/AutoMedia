@@ -7,6 +7,7 @@ lane, module and pipeline mappings.
 
 import json
 import logging
+import sqlite3
 from typing import Any, Dict, Mapping, Optional
 
 from app.security import redact_sensitive
@@ -49,13 +50,62 @@ _RETIRED_RELAY_FAILURE = {
     "state": "failed",
     "failure_code": "size_relay_migration_required",
 }
-JOB_HISTORY_VISIBLE_SQL = "history_hidden_at IS NULL AND NOT (" + " AND ".join(
-    f"{column} IS '{value}'" for column, value in _RETIRED_RELAY_FAILURE.items()
-) + ")"
+_TELEGRAM_REACHABILITY_FAILURE = {
+    "module": "sync",
+    "kind": "telegram_sync",
+    "state": "failed",
+    "target_type": "telegram_channel",
+    "failure_code": "telegram_unreachable",
+}
+
+
+def _matches_fields_sql(fields: Mapping[str, str]) -> str:
+    return " AND ".join(f"job_run.{column} IS '{value}'" for column, value in fields.items())
+
+
+# Only close a transient Telegram alert after the same channel and mode has
+# actually succeeded. A different channel or a running retry is not evidence.
+_RESOLVED_TELEGRAM_FAILURE_SQL = f"""({_matches_fields_sql(_TELEGRAM_REACHABILITY_FAILURE)}
+    AND job_run.target_id IS NOT NULL
+    AND EXISTS (
+        SELECT 1 FROM job_run recovered
+         WHERE recovered.module = 'sync' AND recovered.kind = 'telegram_sync'
+           AND recovered.state = 'succeeded'
+           AND recovered.target_type = job_run.target_type
+           AND recovered.target_id = job_run.target_id
+           AND recovered.mode IS job_run.mode
+           AND recovered.completed_at > job_run.updated_at
+    ))"""
+# Clearing completed jobs may hide a recovery receipt, but must not delete
+# the proof and make the resolved alert reappear.
+JOB_RETAIN_RECOVERY_PROOF_SQL = """(job_run.module = 'sync' AND job_run.kind = 'telegram_sync'
+    AND job_run.state = 'succeeded' AND job_run.target_type = 'telegram_channel'
+    AND EXISTS (
+        SELECT 1 FROM job_run prior
+         WHERE prior.module = 'sync' AND prior.kind = 'telegram_sync'
+           AND prior.state = 'failed' AND prior.failure_code = 'telegram_unreachable'
+           AND prior.target_type = job_run.target_type AND prior.target_id = job_run.target_id
+           AND prior.mode IS job_run.mode AND prior.updated_at < job_run.completed_at
+    ))"""
+JOB_HISTORY_VISIBLE_SQL = (
+    "history_hidden_at IS NULL"
+    f" AND NOT ({_matches_fields_sql(_RETIRED_RELAY_FAILURE)})"
+    f" AND NOT {_RESOLVED_TELEGRAM_FAILURE_SQL}"
+)
 
 
 def is_retired_relay_failure(row: Mapping[str, Any]) -> bool:
     return all(row.get(column) == value for column, value in _RETIRED_RELAY_FAILURE.items())
+
+
+def is_resolved_job_history(conn: sqlite3.Connection, row: Mapping[str, Any]) -> bool:
+    if is_retired_relay_failure(row):
+        return True
+    if not all(row.get(column) == value for column, value in _TELEGRAM_REACHABILITY_FAILURE.items()):
+        return False
+    return conn.execute(
+        f"SELECT 1 FROM job_run WHERE id = ? AND {_RESOLVED_TELEGRAM_FAILURE_SQL}", (row["id"],),
+    ).fetchone() is not None
 
 
 # Telegram can occasionally wait indefinitely while Telethon reconnects.  A

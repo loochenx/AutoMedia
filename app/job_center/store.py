@@ -13,6 +13,7 @@ from app.repositories import require_drive_for_binding, write_transaction
 
 from .constants import (
     JOB_HISTORY_VISIBLE_SQL,
+    JOB_RETAIN_RECOVERY_PROOF_SQL,
     LANE_KINDS,
     MODULES,
     PIPELINE_VISIBLE_SQL,
@@ -570,12 +571,12 @@ class JobStore:
 
     @staticmethod
     def _retained_history_sql() -> str:
-        return """kind IN ('temp_import_run','temp_import_apply') OR (kind='share_cherry_pick' AND EXISTS(
+        return f"""kind IN ('temp_import_run','temp_import_apply') OR (kind='share_cherry_pick' AND EXISTS(
             SELECT 1 FROM episode_manual_pack_scan scan JOIN episode_manual_source_scope source ON source.scan_job_id=scan.job_id
-            WHERE scan.job_id=job_run.id))"""
+            WHERE scan.job_id=job_run.id)) OR {JOB_RETAIN_RECOVERY_PROOF_SQL}"""
 
     def _clear_history(self, states: tuple[str, ...], cutoff: Optional[str] = None) -> int:
-        """Manual import jobs own recovery facts, even after their UI is cleared."""
+        """Keep recovery evidence even after its jobs are removed from the UI."""
         placeholders = ",".join("?" for _ in states)
         where = f"state IN ({placeholders}) AND ({JOB_HISTORY_VISIBLE_SQL})"
         params: tuple = states

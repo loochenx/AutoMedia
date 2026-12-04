@@ -116,3 +116,36 @@ def test_retired_relay_failures_are_not_actionable_but_keep_history(tmp_path):
             commands.retry(retired)
         assert commands.clear_failed()["deletedJobs"] == 3
         assert read.detail(retired)["state"] == "failed"
+
+
+def test_sync_alert_resolves_only_after_same_channel_and_mode_succeeds(tmp_path):
+    with sqlite3.connect(tmp_path / "telegram-alert.sqlite") as conn:
+        conn.row_factory = sqlite3.Row
+        Database.run_migrations(conn)
+        store = JobStore(conn)
+        read = JobReadModel(conn, store)
+        conn.execute("UPDATE notification_read_state SET read_before=NULL, cleared_before=NULL WHERE id=1")
+
+        def sync(channel, mode, state, stamp):
+            row = store.enqueue(module="sync", kind="telegram_sync", title="fixture", source="test",
+                                target_type="telegram_channel", target_id=channel, mode=mode)["job"]
+            conn.execute("UPDATE job_run SET state=?,updated_at=?,completed_at=?,failure_code=? WHERE id=?",
+                         (state, stamp, stamp, "telegram_unreachable" if state == "failed" else None, row["id"]))
+            return "job:" + row["id"]
+
+        recovered = sync("channel-a", "incremental", "failed", "2026-12-01T01:00:00Z")
+        still_failed = sync("channel-b", "incremental", "failed", "2026-12-01T01:00:00Z")
+        proof = sync("channel-a", "incremental", "succeeded", "2026-12-01T02:00:00Z")
+        sync("channel-b", "recent", "succeeded", "2026-12-01T02:00:00Z")
+        sync("channel-b", "incremental", "succeeded", "2026-12-01T00:30:00Z")
+        sync("channel-b", "incremental", "running", "2026-12-01T03:00:00Z")
+
+        assert read.summary()["modules"]["sync"]["failed"] == 1
+        assert [item["id"] for item in read.notifications()["items"]] == [still_failed]
+        assert read.notifications()["unread"] == 1
+        assert read.track([recovered, still_failed])["missingIds"] == [recovered]
+        assert not read.detail(recovered)["canRetry"]
+        assert read.detail(still_failed)["canRetry"]
+        store.clear_completed()
+        assert read.detail(proof)["state"] == "succeeded"
+        assert read.notifications()["unread"] == 1

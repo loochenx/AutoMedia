@@ -7,7 +7,7 @@ import sqlite3
 from typing import Any, Dict, Protocol
 
 from app.pipeline_store import PipelineStore, iso
-from .constants import JOB_HISTORY_VISIBLE_SQL, PIPELINE_VISIBLE_SQL, is_retired_relay_failure
+from .constants import JOB_HISTORY_VISIBLE_SQL, PIPELINE_VISIBLE_SQL, is_resolved_job_history, is_retired_relay_failure
 from .store import JobStore
 
 
@@ -89,6 +89,8 @@ class JobCommands:
         job = self.store.get(stored_id)
         if is_retired_relay_failure(job):
             raise ValueError("大小中继已移除；这条历史作业无需重试")
+        if is_resolved_job_history(self.conn, job):
+            raise ValueError("该频道之后已同步成功；这条历史作业无需重试")
         if job["kind"] == "emby_sync":
             raise ValueError("旧 Emby 作业已保留，请扫描本地资产")
         if job["kind"] == "presentation_observe":
