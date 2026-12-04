@@ -10,7 +10,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { configureApi, post, timedApi } from "../api";
 import { ActionNotice, useConfirm } from "../components/UI";
 import type { AsyncJobResponse, JobSummary } from "../types";
-import { jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemanticsSummary, taskStateLabel } from "../features/jobs/presentation";
+import { episodeReviewLabel, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "../features/jobs/presentation";
 import { pipelineStageLabel, stateLabel as localizedStateLabel } from "../uiLabels";
 import { useAuth } from "./AuthContext";
 import { useActionFeedback } from "../hooks";
@@ -266,7 +266,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
                 <article className="mini-job" key={item.id}>
                   <button className="mini-job-main" onClick={() => open(item)}>
                     <strong>{item.title}</strong>
-                    <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{taskSemanticsSummary(item) || (item.stage ? pipelineStageLabel(item.stage) : taskStateLabel(item))}</span>
+                    <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{item.kind === "media_pipeline" || !item.stage ? taskStateLabel(item) : pipelineStageLabel(item.stage)}</span>
                     {item.state === "running" && <progress
                       max={100}
                       value={item.progress?.percent ?? undefined}
@@ -287,7 +287,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
               {sorted.length > 3 && <p className="muted">+{sorted.length - 3}</p>}
               <div className="job-float-actions">
                 <button onClick={() => navigate("/jobs")}>任务中心</button>
-                {retryJob?.canRetry && (
+                {retryJob?.canRetry && !episodeReviewLabel(retryJob) && (
                   <button
                     disabled={action.busy}
                     onClick={() => requestJobRetry(retryJob, confirmation.ask, () =>
