@@ -239,7 +239,7 @@ test("页头主操作区只留缺集核对，其余操作收进更多菜单", as
 
 test("从订阅详情选择跨编号剧集，确认后保存作品关联", async ({ page }) => {
   await page.route("**/api/v1/episode-identities/associations/*", (route) =>
-    route.fulfill({ json: { id: "association-1", state: "active", revision: 1 } }));
+    route.fulfill({ json: { id: "association-1", state: "active", revision: 1, rematch: 2, held: 1, unchanged: 3 } }));
   await page.goto("/subscriptions/sub-1");
   await page.getByText("订阅设置与资源状态", { exact: true }).click();
   await expect(page.getByText("主 TMDB 79008", { exact: true })).toBeVisible();
@@ -272,7 +272,7 @@ test("从订阅详情选择跨编号剧集，确认后保存作品关联", async
       { source: { tmdbId: 292312, season: 2, episode: 1 }, target: { tmdbId: 79008, season: 1, episode: 54 } },
     ],
   });
-  await expect(dialog.getByText("作品关联已保存，后台将核对受影响的需求")).toBeVisible();
+  await expect(dialog.getByText("作品关联已保存。待重新匹配 2 项，暂停核对 1 项，未受影响 3 项。")).toBeVisible();
 
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();

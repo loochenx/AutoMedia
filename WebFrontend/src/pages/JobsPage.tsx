@@ -8,7 +8,7 @@ import type { components } from "../generated/api";
 import { readStored, writeStored } from "../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../types";
 import { dateTimeLabel, pipelineStageLabel, sourceLabel } from "../uiLabels";
-import { episodeReviewLabel, jobDetailUrl, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "../features/jobs/presentation";
+import { episodeReviewAction, jobDetailUrl, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "../features/jobs/presentation";
 import { LogsPanel } from "./logsParts";
 
 function jobMetadata(job: JobSummary, state: string) {
@@ -275,7 +275,7 @@ export function JobsPage() {
             {jobs.map((job) => {
               const state = taskStateLabel(job);
               const metadata = jobMetadata(job, state);
-              const reviewLabel = episodeReviewLabel(job);
+              const review = episodeReviewAction(job);
               return (
                 <article className="job-card" key={job.id}>
                   <div className="job-card-body">
@@ -288,9 +288,10 @@ export function JobsPage() {
                     <JobProgress job={job} />
                   </div>
                   <div className="job-actions">
-                    {job.canRetry && !reviewLabel && <button className="primary" disabled={action.busy} onClick={() => requestJobRetry(job, confirmation.ask, () => void act(job.id, "retry"))}><RefreshCw size={15} />{jobRetryLabel(job)}</button>}
-                    {job.canCancel && !reviewLabel && <button disabled={action.busy} onClick={() => void act(job.id, "cancel")}><Pause size={15} />取消</button>}
-                    {job.module === "media" && job.subscriptionId && <button className={reviewLabel ? "primary" : undefined} onClick={() => navigate(subscriptionUrl(job, { candidates: !reviewLabel && Boolean(job.canSelectCandidate) }))}>{reviewLabel || (job.canSelectCandidate ? "选择资源" : "查看订阅")}</button>}
+                    {job.canRetry && !review && <button className="primary" disabled={action.busy} onClick={() => requestJobRetry(job, confirmation.ask, () => void act(job.id, "retry"))}><RefreshCw size={15} />{jobRetryLabel(job)}</button>}
+                    {job.canCancel && !review && <button disabled={action.busy} onClick={() => void act(job.id, "cancel")}><Pause size={15} />取消</button>}
+                    {review ? <button className="primary" onClick={() => navigate(review.href)}>{review.label}</button>
+                      : job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job, job.canSelectCandidate ? "candidates" : undefined))}>{job.canSelectCandidate ? "选择资源" : "查看订阅"}</button>}
                   </div>
                 </article>
               );
