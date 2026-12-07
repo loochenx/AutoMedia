@@ -69,6 +69,12 @@ for variant in stable preview; do
   else
     test "$?" = 73
   fi
+  if run_step candidate interrupt-committed; then
+    echo 'Expected the migration to stop after the database commit' >&2
+    exit 1
+  else
+    test "$?" = 74
+  fi
   run_step candidate after
   run_step candidate boot
 done

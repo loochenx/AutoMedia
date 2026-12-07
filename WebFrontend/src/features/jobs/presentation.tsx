@@ -37,9 +37,10 @@ export function subscriptionUrl(
   return `/subscriptions/${encodeURIComponent(job.subscriptionId || "")}${query ? `?${query}` : ""}`;
 }
 
-type RetryableJob = Pick<JobSummary, "canResubmit" | "deliveryHeld">;
+type RetryableJob = Pick<JobSummary, "canResubmit" | "deliveryHeld" | "deliveryHoldCode">;
 
 export function jobRetryLabel(job: RetryableJob) {
+  if (job.deliveryHeld && job.deliveryHoldCode === "identity_original_transfer_review") return "继续核对原转存";
   return job.canResubmit ? "重新提交转存" : job.deliveryHeld ? "恢复交付" : "重试";
 }
 

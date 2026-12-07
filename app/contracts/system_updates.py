@@ -181,6 +181,31 @@ class UpdateIdleReport(UpdateDrain):
     blockers: UpdateBlockers
 
 
+NasMigrationStage = Literal["inspect", "idle", "snapshot", "candidate", "checkpoint", "apply", "verify", "complete"]
+NasMigrationCode = Literal[
+    "legacy_database", "database_missing", "database_unreadable", "database_requires_newer_image", "busy",
+    "candidate_schema_mismatch", "candidate_migration_changed_facts", "migration_checkpoint_mismatch",
+    "live_migration_changed_facts", "migration_pending", "storage_full", "permission_denied", "migration_failed",
+]
+
+
+class NasMigrationReport(UpdateIdleReport):
+    """Read-only preflight output and the durable receipt for an image migration."""
+    schemaVersion: Literal[1] = 1
+    targetRevision: Annotated[str, Field(pattern=r"^[a-f0-9]{40}$")]
+    targetVersion: Annotated[str, Field(pattern=r"^v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[a-f0-9]{12})?$", max_length=48)]
+    holdImage: Annotated[str, Field(pattern=r"^ghcr\.io/loochenx/automedia:(?:beta-)?hold-[a-f0-9]{40}$")]
+    state: Literal["ready", "running", "blocked", "failed", "succeeded"]
+    stage: NasMigrationStage
+    code: NasMigrationCode | None = None
+    nextStep: Literal["retry_target", "resume_target", "review_required"] | None = None
+    pendingMigrations: list[Annotated[str, Field(pattern=r"^v[0-9]+_[a-z0-9_]+$", max_length=96)]] = Field(
+        default_factory=list, max_length=256,
+    )
+    resumed: bool = False
+    updatedAt: AwareDatetime
+
+
 class UpdateInstallContext(UpdateModel):
     """Optional supervisor details published beside the old heartbeat and policy."""
     heartbeatAt: AwareDatetime
@@ -199,6 +224,7 @@ class SystemUpdateView(SystemUpdateStatus):
     runDetails: UpdateRunDetails | None = None
     suiteAutomatic: bool | None = None
     releaseChannel: ReleaseChannel | None = None
+    nasMigration: NasMigrationReport | None = None
 
 
 class UpdatePolicyMetadata(UpdateModel):

@@ -144,10 +144,10 @@ describe("任务详情", () => {
       id: job.id, entries: [{ id: "original-115", source: "transfer",
         stage: receiptArrived ? "provider_receipt" : "submit_authorized" }],
     } : job), { headers: { "Content-Type": "application/json" } }));
-    expect(await screen.findByText("submit_authorized")).toBeInTheDocument();
+    expect(await screen.findByText("已取得提交许可")).toBeInTheDocument();
     receiptArrived = true;
     fireEvent.click(screen.getByRole("button", { name: "刷新原转存状态" }));
-    expect(await screen.findByText("provider_receipt")).toBeInTheDocument();
+    expect(await screen.findByText("115 回执")).toBeInTheDocument();
     expect(screen.getByText("original-115")).toBeInTheDocument();
     expect(fetcher.mock.calls.every(([url, init]) => !init?.method || init.method === "GET"
       ? !String(url).includes("verify=true") : false)).toBe(true);

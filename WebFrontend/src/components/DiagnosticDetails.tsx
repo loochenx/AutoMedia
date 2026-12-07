@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../api";
 import type { components } from "../generated/api";
-import { dateTimeLabel } from "../uiLabels";
+import { dateTimeLabel, transferDiagnosticStageLabels } from "../uiLabels";
 import { ErrorState, Loading } from "./UI";
 
 type Report = components["schemas"]["DiagnosticReport"];
@@ -22,7 +22,11 @@ export function DiagnosticDetails({ url, showOriginalTransfer = false }: { url: 
       <ol className="timeline">
         {report.data.entries.map((entry, index) => <li key={`${entry.id}:${entry.stage}:${index}`}>
           <strong>{sources[entry.source]}</strong> <code className="break-all">{entry.id}</code>
-          <p>{[entry.stage, entry.state, entry.code].filter(Boolean).join(" · ")}</p>
+          <p>{[
+            showOriginalTransfer && entry.source === "transfer" && entry.stage
+              ? transferDiagnosticStageLabels[entry.stage] || entry.stage : entry.stage,
+            entry.state, entry.code,
+          ].filter(Boolean).join(" · ")}</p>
           {entry.at && <time>{dateTimeLabel(entry.at)}</time>}
         </li>)}
       </ol>

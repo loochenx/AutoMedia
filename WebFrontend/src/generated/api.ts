@@ -4717,6 +4717,55 @@ export interface components {
              */
             force?: boolean;
         };
+        /**
+         * NasMigrationReport
+         * @description Read-only preflight output and the durable receipt for an image migration.
+         */
+        NasMigrationReport: {
+            blockers: components["schemas"]["UpdateBlockers"];
+            /** Code */
+            code?: ("legacy_database" | "database_missing" | "database_unreadable" | "database_requires_newer_image" | "busy" | "candidate_schema_mismatch" | "candidate_migration_changed_facts" | "migration_checkpoint_mismatch" | "live_migration_changed_facts" | "migration_pending" | "storage_full" | "permission_denied" | "migration_failed") | null;
+            /** Holdimage */
+            holdImage: string;
+            /** Jobs */
+            jobs: number;
+            /** Nextstep */
+            nextStep?: ("retry_target" | "resume_target" | "review_required") | null;
+            /** Pendingmigrations */
+            pendingMigrations?: string[];
+            /**
+             * Resumed
+             * @default false
+             */
+            resumed?: boolean;
+            /**
+             * Schemaversion
+             * @default 1
+             * @constant
+             */
+            schemaVersion?: 1;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "inspect" | "idle" | "snapshot" | "candidate" | "checkpoint" | "apply" | "verify" | "complete";
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "ready" | "running" | "blocked" | "failed" | "succeeded";
+            /** Targetrevision */
+            targetRevision: string;
+            /** Targetversion */
+            targetVersion: string;
+            /** Tasks */
+            tasks: number;
+            /**
+             * Updatedat
+             * Format: date-time
+             */
+            updatedAt: string;
+        };
         /** NativeEpisodeItem */
         NativeEpisodeItem: {
             /** Airdate */
@@ -6381,6 +6430,7 @@ export interface components {
              * @constant
              */
             intervalHours?: 24;
+            nasMigration?: components["schemas"]["NasMigrationReport"] | null;
             /** Plantoken */
             planToken?: string | null;
             /** Reason */

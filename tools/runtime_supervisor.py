@@ -9,10 +9,8 @@ import json
 import os
 from pathlib import Path
 import signal
-import sqlite3
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
@@ -21,8 +19,8 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), "/app"]
 import code_registry
 from app.contracts.system_updates import ACTIVE_UPDATE_PHASES, UpdateBlockers, UpdateComponent, UpdateDrain, UpdateIdleReport
 from app.update_channel import cancel_path, cutover_lock
-from code_update import BASE_RECORD, REVISION, CodeUpdates, point, read_pointer, sync_dir
-from nas_release import Release, ReleaseBusy, database_facts, migration_preserves_facts
+from code_update import BASE_RECORD, REVISION, CodeUpdates, point, read_pointer
+from nas_release import Release, ReleaseBusy
 from release_catalog import catalog_source
 from update_owner import UpdateOwner, now
 from update_feedback import UpdateCancelled
@@ -30,92 +28,6 @@ from update_feedback import UpdateCancelled
 STORE = Path("/opt/automedia/private/store")
 LAUNCHER = "/opt/automedia/start.py"
 CHILD = dict(user=1000, group=1001, extra_groups=[], cwd="/app", start_new_session=True)
-LEGACY_TELEGRAM_RECORDS = {"v12_telegram_source", "v13_telegram_resource"}
-CURRENT_TELEGRAM_RECORDS = {"v12_resource_catalog", "v13_telegram_sources"}
-
-
-def migrate(data, revision):
-    """Preflight and resume forward migrations with the business UID and no workers."""
-    from app.config import AppPaths
-    from app.db import Database
-    from app.migrations import discover
-    from app.migrations.v118_retire_size_relay_jobs import RETIRED_JOB_KIND, VERSION as retirement_version
-
-    AppPaths.check_legacy_database()
-    path = data / "automedia.sqlite"
-    pending = data / ".automedia-migration"
-    if not path.exists():
-        if pending.exists():
-            raise RuntimeError("migration_database_missing")
-        Database.initialize()
-        return
-
-    def versions(conn):
-        return {row[0] for row in conn.execute("SELECT version FROM schema_migration")}
-
-    with closing(sqlite3.connect(":memory:")) as schema, closing(sqlite3.connect(path)) as live:
-        schema.row_factory = sqlite3.Row
-        Database.run_migrations(schema)
-        expected = versions(schema)
-        if not pending.exists():
-            if not live.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone():
-                Database.initialize()
-                return
-            applied = versions(live)
-            aliases = {getattr(module, "LEGACY_VERSION", None) for _, _, module in discover()}
-            # Older production databases retain the original Telegram records alongside
-            # both current baseline records. Require the current schema markers as well.
-            if CURRENT_TELEGRAM_RECORDS <= applied:
-                aliases.update(LEGACY_TELEGRAM_RECORDS)
-            if applied - expected - aliases:
-                raise RuntimeError("database_requires_newer_image")
-            if expected <= applied:
-                return
-            release = object.__new__(Release)
-            release.root = data.parent
-            pending_versions = expected - applied
-            release.require_idle(
-                migrating_episode_tasks="v117_episode_identity_cutover" in pending_versions,
-                retiring_job_kind=RETIRED_JOB_KIND if retirement_version in pending_versions else None,
-            )
-            with tempfile.TemporaryDirectory(dir=data, prefix=".migration-") as tmp:
-                snapshot = Path(tmp) / "snapshot"
-                snapshot.mkdir(mode=0o700)
-                original, candidate = snapshot / "before.sqlite", Path(tmp) / "candidate.sqlite"
-                with closing(sqlite3.connect(original)) as before, closing(sqlite3.connect(candidate)) as after:
-                    live.backup(before)
-                    before.backup(after)
-                    after.row_factory = sqlite3.Row
-                    after.execute("PRAGMA foreign_keys=ON")
-                    Database.run_migrations(after)
-                    if versions(after) != expected | applied:
-                        raise RuntimeError("candidate_schema_mismatch")
-                columns, facts = database_facts(original)
-                if not migration_preserves_facts(original, candidate, columns, facts):
-                    raise RuntimeError("candidate_migration_changed_facts")
-                with original.open("rb") as stream:
-                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                    os.fsync(stream.fileno())
-                with (snapshot / "target.json").open("x") as stream:
-                    json.dump({"revision": revision, "before": digest, "versions": sorted(expected | applied)}, stream)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                sync_dir(snapshot)
-                snapshot.rename(pending)
-                sync_dir(data)
-        # A retry always checks the original facts, even if SQLite already committed the last migration.
-        original = pending / "before.sqlite"
-        manifest = json.loads((pending / "target.json").read_bytes())
-        with original.open("rb") as stream:
-            if manifest["revision"] != revision or manifest["before"] != hashlib.file_digest(stream, "sha256").hexdigest():
-                raise RuntimeError("migration_checkpoint_mismatch")
-        columns, facts = database_facts(original)
-        Database.initialize()
-        if versions(live) != set(manifest["versions"]) or not migration_preserves_facts(original, path, columns, facts):
-            raise RuntimeError("live_migration_changed_facts")
-        with tempfile.TemporaryDirectory(dir=data, prefix=".migration-verified-") as completed:
-            pending.rename(Path(completed) / "snapshot")
-            sync_dir(data)
 
 
 class ProcessCode(CodeUpdates):
@@ -365,8 +277,26 @@ def main():
             print(report.model_dump_json())
             sys.exit(75)
         return
-    if sys.argv[1:] == ["--migrate"] and os.getuid() == 1000:
-        migrate(Path("/data"), json.loads(BASE_RECORD.read_bytes())["revision"])
+    if len(sys.argv) == 2 and sys.argv[1] in {"--migrate", "--migration-preflight", "--migration-receipt"} and os.getuid() == 1000:
+        from nas_migration import migrate, preflight, read_receipt
+
+        data = Path("/data")
+        if sys.argv[1] == "--migration-receipt":
+            report = read_receipt(data)
+            if report is None:
+                sys.exit("未找到镜像迁移回执")
+            print(report.model_dump_json())
+            return
+        record = json.loads(BASE_RECORD.read_bytes())
+        if sys.argv[1] == "--migration-preflight":
+            if not os.statvfs(data).f_flag & os.ST_RDONLY:
+                sys.exit("镜像预检需要只读挂载 /data")
+            report = preflight(data, record["revision"], record["version"])
+        else:
+            report = migrate(data, record["revision"], record["version"])
+        print(report.model_dump_json(), flush=True)
+        if report.state not in {"ready", "succeeded"}:
+            sys.exit(75 if report.state == "blocked" else 1)
         return
     if os.getuid() != 0 or sys.argv[1:]:
         raise RuntimeError("invalid_supervisor_invocation")
