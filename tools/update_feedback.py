@@ -43,7 +43,7 @@ def failure_code(error: BaseException, phase: UpdatePhase) -> UpdateFailureCode:
         code = "deployment_changed"
     elif reason.startswith(("service_health_timeout", "主服务未就绪")):
         code = "service_unhealthy"
-    elif reason.startswith(("catalog_", "release_image_", "release_relay_", "release_updater_", "suite_catalog_")):
+    elif reason.startswith(("catalog_", "release_image_")):
         code = "incompatible_release"
     elif reason in {'unavailable_update_target', 'update_source_unavailable'}:
         code = "source_unavailable"

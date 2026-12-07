@@ -16043,13 +16043,7 @@
             "type": "string"
           },
           "id": {
-            "enum": [
-              "automedia",
-              "drivemby-agent",
-              "drivemby-size-relay",
-              "pansou",
-              "update-controller"
-            ],
+            "pattern": "^[a-z][a-z0-9-]{0,79}$",
             "title": "Id",
             "type": "string"
           },
@@ -16190,13 +16184,7 @@
           "service": {
             "anyOf": [
               {
-                "enum": [
-                  "automedia",
-                  "drivemby-agent",
-                  "drivemby-size-relay",
-                  "pansou",
-                  "update-controller"
-                ],
+                "pattern": "^[a-z][a-z0-9-]{0,79}$",
                 "type": "string"
               },
               {
@@ -16373,13 +16361,7 @@
           },
           "services": {
             "items": {
-              "enum": [
-                "automedia",
-                "drivemby-agent",
-                "drivemby-size-relay",
-                "pansou",
-                "update-controller"
-              ],
+              "pattern": "^[a-z][a-z0-9-]{0,79}$",
               "type": "string"
             },
             "maxItems": 5,
@@ -16573,13 +16555,7 @@
             "type": "string"
           },
           "service": {
-            "enum": [
-              "automedia",
-              "drivemby-agent",
-              "drivemby-size-relay",
-              "pansou",
-              "update-controller"
-            ],
+            "pattern": "^[a-z][a-z0-9-]{0,79}$",
             "title": "Service",
             "type": "string"
           },

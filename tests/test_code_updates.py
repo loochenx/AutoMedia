@@ -240,7 +240,8 @@ def test_unverified_archive_cannot_switch(releases):
     assert not (ctx.source / "escape").exists()
 
 
-def test_registry_reads_pinned_layers_without_forwarding_reader_token(releases, tmp_path, monkeypatch):
+@pytest.mark.parametrize("protocol", [3, 4])
+def test_registry_validates_the_release_protocol_without_forwarding_reader_token(releases, tmp_path, monkeypatch, protocol):
     import code_registry as reg
     record = releases.base
     blobs = {}
@@ -261,7 +262,12 @@ def test_registry_reads_pinned_layers_without_forwarding_reader_token(releases, 
     config = blob(json.dumps({"config": {"Labels": {"io.automedia.role": "catalog",
         "org.opencontainers.image.revision": record["revision"]}}}).encode())
     package = layer("app-code.zip", b"fixture")
-    manifest = blob(json.dumps(dict(config=config, layers=[{}, package, layer("code-release.json", json.dumps(record).encode())])).encode())
+    release_set = layer("release-set.json", json.dumps({
+        "schema": 1, "protocol": protocol, "revision": record["revision"],
+        "images": {role: f"{reg.HOST}/{reg.PACKAGE}@sha256:" + str(index) * 64
+                   for index, role in enumerate(("normal", "hold") if protocol == 4 else ("normal", "hold", "relay"), 1)},
+    }).encode())
+    manifest = blob(json.dumps(dict(config=config, layers=[release_set, package, layer("code-release.json", json.dumps(record).encode())])).encode())
     def serve(req):
         if req.url.host == "storage.example":
             assert "authorization" not in req.headers
@@ -281,6 +287,10 @@ def test_registry_reads_pinned_layers_without_forwarding_reader_token(releases, 
     client = httpx.Client(transport=httpx.MockTransport(serve))
     with patch.object(reg.httpx, "Client", return_value=client) as factory, reg.open_registry(30) as reader:
         factory.assert_called_once_with(timeout=30, proxy=proxy)
+        if protocol == 3:
+            with pytest.raises(ValueError, match="catalog_contract_invalid"):
+                reader.candidate("stable")
+            return
         actual, descriptor = reader.candidate("stable")
         assert actual == record and reader.file(descriptor, "app-code.zip", 1024) == b"fixture"
         blobs[descriptor["digest"]] = b"changed"

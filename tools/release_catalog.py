@@ -11,9 +11,7 @@ import re
 
 REPOSITORY = 'ghcr.io/loochenx/automedia'
 ROLES = ('normal', 'hold')
-LEGACY_ROLES = {2: {*ROLES, 'relay', 'updater'}, 3: {*ROLES, 'relay'}}
 PROTOCOL = 4
-PROTOCOL_ROLES = {**LEGACY_ROLES, PROTOCOL: set(ROLES)}
 
 
 @dataclass(frozen=True)
@@ -28,9 +26,10 @@ class Catalog:
             raise ValueError('catalog_oversize')
         value = json.loads(raw)
         if (not isinstance(value, dict) or set(value) != {'schema', 'revision', 'protocol', 'images'}
-                or type(value['schema']) is not int or value['schema'] != 1 or type(value['protocol']) is not int or value['protocol'] not in PROTOCOL_ROLES
+                or type(value['schema']) is not int or value['schema'] != 1
+                or type(value['protocol']) is not int or value['protocol'] != PROTOCOL
                 or not isinstance(value['revision'], str) or not re.fullmatch(r'[a-f0-9]{40}', value['revision'])
-                or not isinstance(value['images'], dict) or set(value['images']) != PROTOCOL_ROLES[value['protocol']]):
+                or not isinstance(value['images'], dict) or set(value['images']) != set(ROLES)):
             raise ValueError('catalog_contract_invalid')
         for reference in value['images'].values():
             if not isinstance(reference, str) or not re.fullmatch(re.escape(REPOSITORY) + r'@sha256:[a-f0-9]{64}', reference):
@@ -39,6 +38,7 @@ class Catalog:
 
     def payload(self) -> dict:
         return {'schema': 1, 'revision': self.revision, 'protocol': self.protocol, 'images': self.images}
+
 
 def catalog_source(channel: str) -> str:
     tag = {'stable': 'release-latest', 'beta': 'release-beta'}[channel]

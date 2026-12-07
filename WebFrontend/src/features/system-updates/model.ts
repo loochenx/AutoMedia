@@ -12,7 +12,6 @@ export const suiteServices = new Set(["automedia"]);
 export const managedUpdateServices = new Set([...suiteServices, "pansou"]);
 export const updateCacheKey = "automedia.update-run.v1";
 const requestIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const serviceIds = new Set([...managedUpdateServices, "drivemby-agent", "drivemby-size-relay", "update-controller"]);
 const stepStates = new Set(["pending", "running", "succeeded", "failed", "recovered", "skipped"]);
 
 type SavedRun = { run: UpdateRun; operation?: UpdateOperation };
@@ -39,11 +38,11 @@ export function readSavedRun(): SavedRun | null {
     const value = JSON.parse(raw);
     const run = value?.run;
     if (!run || !requestIdPattern.test(run.id) || !activeUpdatePhases.has(run.phase)
-      || !Array.isArray(run.services) || run.services.length > 5 || !run.services.every((id: string) => serviceIds.has(id))
+      || !Array.isArray(run.services) || run.services.length > 5 || !run.services.every((id: string) => managedUpdateServices.has(id))
       || !Number.isFinite(Date.parse(run.startedAt)) || Date.now() - Date.parse(run.startedAt) > 86_400_000
       || Date.parse(run.startedAt) - Date.now() > 60_000) return null;
     const steps = (Array.isArray(run.steps) && run.steps.length <= 5
-      ? run.steps.filter((step: { service: string; state: string }) => serviceIds.has(step.service) && stepStates.has(step.state))
+      ? run.steps.filter((step: { service: string; state: string }) => managedUpdateServices.has(step.service) && stepStates.has(step.state))
         .map((step: { service: string; state: string }) => ({ service: step.service, state: step.state })) : []) as NonNullable<UpdateRun["steps"]>;
     return {
       run: { id: run.id, phase: run.phase, services: run.services, startedAt: run.startedAt, steps,
@@ -57,14 +56,15 @@ export function readSavedRun(): SavedRun | null {
 
 export function saveRun(status: SystemUpdateStatus, operation?: UpdateOperation): SavedRun | null {
   const run = status.run;
-  if (!run || !activeUpdatePhases.has(run.phase)) {
+  if (!run || !activeUpdatePhases.has(run.phase) || !run.services.every(id => managedUpdateServices.has(id))) {
     writeStored(updateCacheKey, "");
     return null;
   }
   // Cache only workflow facts. Messages, failure details and image references stay on the server.
   const value: SavedRun = {
     run: { id: run.id, phase: run.phase, services: run.services, startedAt: run.startedAt,
-      steps: run.steps?.map(step => ({ service: step.service, state: step.state || "pending" })),
+      steps: run.steps?.filter(step => managedUpdateServices.has(step.service))
+        .map(step => ({ service: step.service, state: step.state || "pending" })),
       ...(updateVersionLabel(run.targetVersion) !== "未知版本" ? { targetVersion: run.targetVersion } : {}) },
     operation: operation || runOperation(status),
   };

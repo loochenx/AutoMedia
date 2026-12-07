@@ -107,7 +107,7 @@ test("一键更新排除已退役的组件并只提交一次，刷新后继续�
         { id: "drivemby-agent", name: "Drivemby Agent", currentVersion: "v0.3.5", latestVersion: "v0.3.6", source: "official", canUpdate: true, updateAvailable: true },
         ...["drivemby-size-relay", "update-controller"].map(id => ({ id, name: id, currentVersion: "a".repeat(40), latestVersion: "b".repeat(40), source: "private immutable release", canUpdate: true, updateAvailable: true })),
       ],
-      run: phase ? { id, services: ["automedia", "pansou", "drivemby-size-relay", "update-controller"], phase, startedAt, message: "服务正在重启" } : null,
+      run: phase ? { id, services: ["automedia", "pansou"], phase, startedAt, message: "服务正在重启" } : null,
     };
     await route.fulfill({ json: body });
   });
@@ -167,7 +167,7 @@ test("刷新期间会话接口断线，仅显示本地进度并在恢复后重�
       await route.fulfill({ json: {
         available: true, connected: true, suiteVersion: completed ? "v4.0.18" : "v4.0.17", targetVersion: "v4.0.18",
         components: ["automedia", "drivemby-size-relay", "update-controller"].map(service => ({ id: service, name: service, currentVersion: completed ? "v4.0.18" : "v4.0.17", latestVersion: "v4.0.18", canUpdate: true, updateAvailable: !completed })),
-        run: phase ? { id, services: ["automedia", "drivemby-size-relay", "update-controller"], phase: completed ? "succeeded" : phase, startedAt } : null,
+        run: phase ? { id, services: ["automedia"], phase: completed ? "succeeded" : phase, startedAt } : null,
       } });
       return;
     }

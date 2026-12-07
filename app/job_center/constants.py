@@ -28,7 +28,7 @@ LANE_KINDS = {
         "strm_rebuild", "strm_generate", "metadata_scrape", "temp_organize",
         "temp_import_preview", "temp_import_apply", "temp_import_run",
         "series_status", "asset_root_register", "asset_inventory_scan", "episode_inventory_backfill", "episode_mapping_rematch",
-        "strm_video_sizes", "strm_video_size_maintain",
+        "strm_video_sizes",
     },
     "resources": {
         "resource_prewarm", "subscription_resource_refresh", "pansou_search",
@@ -41,14 +41,6 @@ LANE_KINDS = {
         "telegram_access_code_backfill", "telegram_access_code_reconcile",
         "telegram_index_clear",
     },
-}
-# v4.0.49 removed the size relay. Its old "migration required" failures are
-# historical, not requests to reinstall or retry it. Keep details and events.
-_RETIRED_RELAY_FAILURE = {
-    "module": "system",
-    "kind": "strm_video_size_maintain",
-    "state": "failed",
-    "failure_code": "size_relay_migration_required",
 }
 _TELEGRAM_REACHABILITY_FAILURE = {
     "module": "sync",
@@ -89,18 +81,12 @@ JOB_RETAIN_RECOVERY_PROOF_SQL = """(job_run.module = 'sync' AND job_run.kind = '
     ))"""
 JOB_HISTORY_VISIBLE_SQL = (
     "history_hidden_at IS NULL"
-    f" AND NOT ({_matches_fields_sql(_RETIRED_RELAY_FAILURE)})"
+    " AND retired_at IS NULL"
     f" AND NOT {_RESOLVED_TELEGRAM_FAILURE_SQL}"
 )
 
 
-def is_retired_relay_failure(row: Mapping[str, Any]) -> bool:
-    return all(row.get(column) == value for column, value in _RETIRED_RELAY_FAILURE.items())
-
-
 def is_resolved_job_history(conn: sqlite3.Connection, row: Mapping[str, Any]) -> bool:
-    if is_retired_relay_failure(row):
-        return True
     if not all(row.get(column) == value for column, value in _TELEGRAM_REACHABILITY_FAILURE.items()):
         return False
     return conn.execute(

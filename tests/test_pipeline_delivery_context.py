@@ -569,7 +569,7 @@ def test_legacy_pending_transfer_protects_only_its_own_drive(delivery):
 @pytest.mark.parametrize(('kind', 'metadata'), [
     ('strm_generate', {'inventoryContext': {'driveId': 'drive-a'}}),
     ('temp_import_apply', {'executionDriveId': 'drive-a'}),
-    ('strm_video_size_maintain', {'credentials': {'drive-a': 'digest'}}),
+    ('strm_video_sizes', {'credentials': {'drive-a': 'digest'}}),
 ])
 def test_background_job_blocks_drive_removal_until_finished(delivery, kind, metadata):
     from app.job_center.store import JobStore

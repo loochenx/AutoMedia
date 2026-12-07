@@ -39,6 +39,7 @@ def saved(con):
             "transfers": "select * from transfer_job order by id",
             "receipts": "select * from asset_delivery_receipt order by id",
             "versions": "select * from asset_version order by id",
+            "failed_job": "select id,state,failure_code,created_at,updated_at,completed_at from job_run where id='fixture-retired-failed'",
         }.items()
     }
 
@@ -111,6 +112,13 @@ migrate(root, "cutover-container")
 con = connect()
 converted = saved(con)
 assert json.dumps(converted, default=str) == (root / "before.json").read_text()
+assert rows(con, "SELECT id,state,retired_at IS NOT NULL FROM job_run WHERE id LIKE 'fixture-retired-%' ORDER BY id") == [
+    ("fixture-retired-failed", "failed", 1),
+    ("fixture-retired-running", "cancelled", 1),
+]
+assert rows(con, "SELECT stage,from_state,to_state FROM job_event WHERE job_id='fixture-retired-running'") == [
+    ("retired", "running", "cancelled"),
+]
 (archived_path,) = rows(
     con, "SELECT local_strm_path FROM pipeline_task WHERE state='completed' AND media_kind='tv'"
 )[0]

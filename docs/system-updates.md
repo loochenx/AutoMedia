@@ -38,4 +38,4 @@ python3 tools/nas_upgrade_preflight.py --agent-config /实际卷路径/config.js
 
 ## 正式版与 Beta
 
-正式版通过 main CI、镜像校验、数据库迁移、浏览器旧资源加载、故障回滚、Docker 重启和暂停镜像验收后，才推进正式发布指针。每次 NAS 升级从已通过验收的发布目录或 GitHub Actions 的 `nas-release-set` 获取发布提交及对应镜像摘要。新发布目录协议 4 只包含 `normal` 和 `hold` 两个不可变摘要，不再推送中继镜像。仓库模板默认使用 `ghcr.io/loochenx/automedia:latest` 供飞牛检查版本，Compose 不会每次启动都强制拉取；需要固定版本时设置 `AUTOMEDIA_RUNTIME_IMAGE` 为已验收的摘要。用 `latest` 安装前核对它仍指向本次待安装摘要，并保留同版暂停摘要。旧目录的协议 2/3 仅用于识别历史发布。Beta 由专用发布机运行 `tools/publish_beta.sh`，使用独立的 `release-beta` 目录，页面仅允许手动安装。正式版自动应用更新默认关闭。
+正式版通过 main CI、镜像校验、数据库迁移、浏览器旧资源加载、故障回滚、Docker 重启和暂停镜像验收后，才推进正式发布指针。每次 NAS 升级从已通过验收的发布目录或 GitHub Actions 的 `nas-release-set` 获取发布提交及对应镜像摘要。新发布目录协议 4 只包含 `normal` 和 `hold` 两个不可变摘要，不再推送中继镜像。仓库模板默认使用 `ghcr.io/loochenx/automedia:latest` 供飞牛检查版本，Compose 不会每次启动都强制拉取；需要固定版本时设置 `AUTOMEDIA_RUNTIME_IMAGE` 为已验收的摘要。用 `latest` 安装前核对它仍指向本次待安装摘要，并保留同版暂停摘要。当前更新器只读取协议 4。需要核对协议 2/3 的历史目录时，可使用[对应发布版本的目录工具](https://github.com/loochenx/AutoMedia/blob/f4c0f7b83c3844da80fd91fb20cc6621095dcf1f/tools/release_catalog.py)。Beta 由专用发布机运行 `tools/publish_beta.sh`，使用独立的 `release-beta` 目录，页面仅允许手动安装。正式版自动应用更新默认关闭。

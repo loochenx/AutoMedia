@@ -504,7 +504,6 @@ def test_candidate_probe_verifies_private_new_delivery_without_provider_or_sourc
         assert result['new_delivery']['database'] == 'fresh_isolated_schema'
         assert result['new_delivery']['receipt_version_preserved'] is True
         assert result['new_delivery']['tracked_nfo'] is True
-        assert result['new_delivery']['size_intent_created'] is False
         assert {table: source.execute('SELECT count(*) FROM ' + table).fetchone()[0] for table in before} == before
         assert sentinel.read_text() == 'unchanged-original'
         assert key.read_bytes() == key_before

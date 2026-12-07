@@ -7301,11 +7301,8 @@ export interface components {
             canUpdate?: boolean;
             /** Currentversion */
             currentVersion: string;
-            /**
-             * Id
-             * @enum {string}
-             */
-            id: "automedia" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller";
+            /** Id */
+            id: string;
             /** Latestversion */
             latestVersion?: string | null;
             /** Method */
@@ -7344,7 +7341,7 @@ export interface components {
              */
             phase: "idle" | "queued" | "checking" | "pulling" | "waiting_idle" | "backing_up" | "validating" | "updating" | "restarting" | "handing_over" | "recovering" | "cleaning" | "succeeded" | "failed";
             /** Service */
-            service?: ("automedia" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller") | null;
+            service?: string | null;
             /** Stage */
             stage?: ("image_backup" | "data_backup" | "candidate_migration" | "normal_probe" | "hold_probe" | "cutover_backup" | "migration" | "startup") | null;
         };
@@ -7397,7 +7394,7 @@ export interface components {
              */
             phase: "idle" | "queued" | "checking" | "pulling" | "waiting_idle" | "backing_up" | "validating" | "updating" | "restarting" | "handing_over" | "recovering" | "cleaning" | "succeeded" | "failed";
             /** Services */
-            services: ("automedia" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller")[];
+            services: string[];
             /**
              * Startedat
              * Format: date-time
@@ -7453,11 +7450,8 @@ export interface components {
              * @default
              */
             message?: string;
-            /**
-             * Service
-             * @enum {string}
-             */
-            service: "automedia" | "drivemby-agent" | "drivemby-size-relay" | "pansou" | "update-controller";
+            /** Service */
+            service: string;
             /**
              * State
              * @default pending

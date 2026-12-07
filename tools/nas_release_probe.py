@@ -214,9 +214,6 @@ def assert_new_delivery(source: sqlite3.Connection, *, signing_key_path: Path,
             page = library.media_page(limit=1)
             assert page["total"] == 1 and page["items"][0]["tmdb_id"] == tmdb_id
             assert page["inventory"]["state"] == "current"
-            assert not private.execute("""SELECT 1 FROM video_size_collection_intent
-                WHERE source_receipt_id=? AND asset_version_id=? AND state='pending'""",
-                (receipt["id"], asset["version_id"])).fetchone()
             assert private.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
             assert not private.execute("PRAGMA foreign_key_check").fetchall()
             result = {"new_delivery_verified": True, "new_delivery": {
@@ -224,7 +221,6 @@ def assert_new_delivery(source: sqlite3.Connection, *, signing_key_path: Path,
                 "provider_transfer": "explicit_local_fixture", "signed_strm": True,
                 "tracked_nfo": True, "receipt_committed": True, "scan_published": True,
                 "receipt_version_preserved": True, "provenance": "subscription_delivery",
-                "size_intent_created": False,
                 "library_query_verified": True,
             }}
         finally:

@@ -1285,16 +1285,11 @@ class JobCenter:
 
     def retry_video_size(self, job_id: str) -> dict:
         job = self.store.get(job_id)
-        if job['kind'] == 'strm_video_size_maintain':
-            raise ValueError("原视频大小维护已停用")
         if job['kind'] == 'strm_video_sizes':
             return self.video_sizes.retry(job_id)
         raise ValueError('不是可重试的视频大小任务')
 
     async def _execute(self, job: Dict[str, Any]) -> None:
-        if job["kind"] == "strm_video_size_maintain":
-            self.store.finish(job["id"], "cancelled", "原视频大小维护已停用")
-            return
         handlers = {
             "runtime_maintenance": self._runtime_maintenance,
             "resource_reparse": self._resource_reparse,

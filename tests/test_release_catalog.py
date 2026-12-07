@@ -13,8 +13,8 @@ def catalog_module(monkeypatch):
 
 
 def payload(module):
-    return {'schema': 1, 'protocol': 2, 'revision': 'a' * 40,
-            'images': {role: module.REPOSITORY + '@sha256:' + str(i) * 64 for i, role in enumerate(("normal", "hold", "relay", "updater"), 1)}}
+    return {'schema': 1, 'protocol': 4, 'revision': 'a' * 40,
+            'images': {role: module.REPOSITORY + '@sha256:' + str(i) * 64 for i, role in enumerate(("normal", "hold"), 1)}}
 
 
 def test_roundtrip_catalog_is_digest_only(catalog_module):
@@ -68,11 +68,12 @@ def test_current_protocol_only_publishes_normal_and_compatible_hold(catalog_modu
     assert references == [f"{catalog_module.REPOSITORY}:beta-{role}-{revision}" for role in ("sha", "hold")]
     record = catalog_module.Catalog.parse(output.read_bytes())
     assert record.protocol == 4 and set(record.images) == {"normal", "hold"}
-    legacy = payload(catalog_module)
-    legacy["protocol"] = 3
-    del legacy["images"]["updater"]
-    assert catalog_module.Catalog.parse(json.dumps(legacy).encode()).payload() == legacy
+
+
+@pytest.mark.parametrize("protocol, retired_roles", [(2, ("relay", "updater")), (3, ("relay",)), (4, ("relay",))])
+def test_historical_release_formats_are_rejected(catalog_module, protocol, retired_roles):
+    value = payload(catalog_module)
+    value["protocol"] = protocol
+    value["images"].update({role: value["images"]["normal"] for role in retired_roles})
     with pytest.raises(ValueError, match="catalog_contract_invalid"):
-        catalog_module.Catalog.parse(json.dumps({
-            **legacy, "protocol": record.protocol,
-        }).encode())
+        catalog_module.Catalog.parse(json.dumps(value).encode())

@@ -10,9 +10,9 @@ def _normalize_legacy_service_id(value: object) -> object:
     return "automedia" if value == "mediaauto" else value
 
 
-# Historical batches retain Agent IDs and pre-rename main service IDs; only new selections use the managed set.
+# A receipt can identify an archived service. Only the managed set can be selected for new updates.
 UpdateServiceID = Annotated[
-    Literal["automedia", "drivemby-agent", "drivemby-size-relay", "pansou", "update-controller"],
+    str, Field(pattern=r"^[a-z][a-z0-9-]{0,79}$"),
     BeforeValidator(_normalize_legacy_service_id),
 ]
 ManagedUpdateServiceID = Literal["automedia", "pansou"]

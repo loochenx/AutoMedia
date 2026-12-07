@@ -9,7 +9,7 @@ import tarfile
 import httpx
 
 from code_package import LIMIT, sha, validate
-from release_catalog import REPOSITORY, catalog_source
+from release_catalog import Catalog, REPOSITORY, catalog_source
 
 HOST, PACKAGE = REPOSITORY.split("/", 1)
 API = f"https://{HOST}/v2/{PACKAGE}"
@@ -87,9 +87,10 @@ class Registry:
         return labels["org.opencontainers.image.revision"], manifest["layers"]
 
     def candidate(self, channel):
-        revision, (_, payload, metadata) = self.catalog_layers(catalog_source(channel).split(":")[-1])
+        revision, (release_set, payload, metadata) = self.catalog_layers(catalog_source(channel).split(":")[-1])
+        catalog = Catalog.parse(self.file(release_set, "release-set.json", 65536))
         record = validate(json.loads(self.file(metadata, "code-release.json", 4096)))
-        if revision != record["revision"]:
+        if revision != catalog.revision or revision != record["revision"]:
             raise ValueError("code_catalog_revision")
         return record, payload
 
