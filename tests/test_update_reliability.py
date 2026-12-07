@@ -170,7 +170,7 @@ def test_install_rechecks_the_preview_before_switch(supervisor, monkeypatch, cha
         assert current and current != token
         bridge.submit("update", ["automedia"], plan_token=current)
         owner._consume()
-        install.assert_called_once_with(["automedia"])
+        install.assert_called_once_with()
 
 
 def test_wait_exposes_only_jobs_that_block_cutover(supervisor, monkeypatch, tmp_path):

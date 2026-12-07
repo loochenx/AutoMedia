@@ -167,6 +167,16 @@ assert archived["state"] == "completed" and Path(archived["local_strm_path"]).is
 (directory / "archive.sha256").write_text(
     hashlib.sha256(Path(archived["local_strm_path"]).read_bytes()).hexdigest()
 )
+stamp = datetime.now(timezone.utc).isoformat()
+conn.executemany(
+    """INSERT INTO job_run(id,module,kind,title,source,dedupe_key,state,failure_code,
+       created_at,updated_at,completed_at) VALUES (?,'system','strm_video_size_maintain',
+       '历史大小维护作业','acceptance',?,?,?,?,?,?)""",
+    [
+        ("fixture-retired-running", "fixture-retired-running", "running", None, stamp, stamp, None),
+        ("fixture-retired-failed", "fixture-retired-failed", "failed", "fixture-failure", stamp, stamp, stamp),
+    ],
+)
 conn.commit()
 with sqlite3.connect(directory / "copy.sqlite") as copy:
     conn.backup(copy)

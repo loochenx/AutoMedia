@@ -54,7 +54,7 @@ flowchart TD
 | 媒体流水线 | 推进选源、转存、整理与交付 | 任务、事件、交付凭据 | `services/pipeline*.py`、`pipeline_store/` |
 | 人工视频入库 | 识别人工入库目录，规划移动与同集处理 | 导入结果、STRM、待处理组 | `services/temp_import*.py`、`job_center/temp_import_jobs.py` |
 | 维护与调度 | 扫描、补建 STRM、刮削、临时目录整理、预热等 | 可追踪的后台作业 | `job_center/`、`routes/operations.py` |
-| 原视频大小 | 独立取证与历史查询 | 大小证据 | `services/video_size_*`、`strm_video_sizes.py` |
+| 原视频大小 | 独立取证与历史查询 | 大小证据 | `job_center/video_size_jobs.py`、`services/strm_video_sizes.py` |
 | 播放端接入 | Rex 协议、Agent 原生入口与签名解析 | 订阅列表、直链跳转 | `routes/moviepilot.py`、`services/agent_playback*.py`、`main.py` |
 | 运维与通知 | 配置、账号、风控、状态、日志、通知和发布恢复 | 可诊断状态与恢复手段 | `runtime.py`、`security.py`、`notify.py`、项目根目录 `tools/` |
 

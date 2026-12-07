@@ -12,7 +12,7 @@ from app.contracts.system_updates import (
     UpdateInstallContext, UpdatePolicyMetadata, UpdateRequest, UpdateRun, UpdateRunDetails,
 )
 from app.update_channel import read_channel_file
-from update_feedback import Delegated, UpdateCancelled, failure_for
+from update_feedback import UpdateCancelled, failure_for
 
 
 def now():
@@ -61,8 +61,6 @@ class UpdateOwner:
         for item in self.status.components:
             item.automatic = self.automatic_for(item.id)
         self.stop = threading.Event()
-        self.passive = threading.Event()
-        self.instance_health = False
 
     @property
     def release_channel(self):
@@ -76,8 +74,6 @@ class UpdateOwner:
         return self.suite_automatic if service in SUITE else service == 'pansou' and self.status.automatic
 
     def persist(self):
-        if self.passive.is_set():
-            return
         with self.guard:
             details = self.run_details()
             if details:
@@ -91,8 +87,11 @@ class UpdateOwner:
             run = self.status.run
             if run and run.phase in {'succeeded', 'failed'}:
                 entry = {'run': run.model_dump(mode='json'), 'operation': details.operation if details else None}
-                entry['run']['steps'] = [step for step in entry['run']['steps']
-                                         if step['service'] == 'automedia' and step['state'] in {'recovered', 'failed'}]
+                for step in entry['run']['steps']:
+                    if step['state'] not in {'recovered', 'failed'}:
+                        step['message'] = ''
+                if details and details.failure:
+                    entry['failure'] = details.failure.model_dump(mode='json', exclude={'message'})
                 history = [item for item in history if item['run']['id'] != str(run.id)] + [entry]
                 self.state['requestHistory'] = history[-100:]
             self.state["status"] = self.status.model_dump(mode="json")
@@ -135,10 +134,6 @@ class UpdateOwner:
 
     def heartbeat(self):
         with self.guard:
-            if self.instance_health:
-                atomic_json(Path('/tmp/updater-health.json'), {'pid': os.getpid(), 'container': os.environ.get('HOSTNAME'), 'heartbeat': now().isoformat()})
-            if self.passive.is_set():
-                return
             envelope = UpdateEnvelope(heartbeatAt=now(), status=self.status)
             waiting = self.supports_cancel and self.status.run and self.status.run.phase == "waiting_idle"
             policy = UpdatePolicyMetadata(heartbeatAt=envelope.heartbeatAt, suiteAutomatic=self.suite_automatic,
@@ -193,7 +188,7 @@ class UpdateOwner:
         try:
             with self.exclusive():
                 if request.operation == "policy":
-                    if self.nas_images and not request.services:
+                    if not request.services:
                         raise ValueError("nas_manages_image_updates")
                     if request.automatic is None or (request.services and (
                             len(request.services) != len(SUITE) or set(request.services) != set(SUITE))):
@@ -246,8 +241,6 @@ class UpdateOwner:
                 self.finish(True, "更新完成并通过验收" if request.operation == "update" else "版本检查完成" if request.operation == "check" else "自动更新设置已保存")
         except UpdateCancelled:
             self.finish(False, "更新已取消")
-        except Delegated:
-            return
         except Exception as error:
             self.record_failure(error)
             # The private log retains diagnostics; never leak credentials via API.
@@ -289,7 +282,7 @@ class UpdateOwner:
 
     def daily_check(self):
         self.execute(UpdateRequest(id=uuid4(), operation="check", createdAt=now()))
-        if self.passive.is_set() or not self.status.available or self.status.run.phase != "succeeded":
+        if not self.status.available or self.status.run.phase != "succeeded":
             return
         selected = self.automatic_services()
         if selected:
@@ -298,4 +291,4 @@ class UpdateOwner:
     def apply(self, selected):
         if selected != ["automedia"] or not self.code.target:
             raise ValueError("nas_manages_image_updates")
-        self.code.install(selected)
+        self.code.install()

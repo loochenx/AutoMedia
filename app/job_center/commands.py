@@ -7,7 +7,7 @@ import sqlite3
 from typing import Any, Dict, Protocol
 
 from app.pipeline_store import PipelineStore, iso
-from .constants import JOB_HISTORY_VISIBLE_SQL, PIPELINE_VISIBLE_SQL, is_resolved_job_history, is_retired_relay_failure
+from .constants import JOB_HISTORY_VISIBLE_SQL, PIPELINE_VISIBLE_SQL, is_resolved_job_history
 from .store import JobStore
 
 
@@ -87,15 +87,15 @@ class JobCommands:
             raise ValueError("历史子作业请从对应父作业重新执行")
         stored_id = job_id.removeprefix("job:")
         job = self.store.get(stored_id)
-        if is_retired_relay_failure(job):
-            raise ValueError("大小中继已移除；这条历史作业无需重试")
+        if job.get("retired_at"):
+            raise ValueError("这条作业已退役，仅供查阅")
         if is_resolved_job_history(self.conn, job):
             raise ValueError("该频道之后已同步成功；这条历史作业无需重试")
         if job["kind"] == "emby_sync":
             raise ValueError("旧 Emby 作业已保留，请扫描本地资产")
         if job["kind"] == "presentation_observe":
             raise ValueError("展示识别功能已停用")
-        if job["kind"] in {"strm_video_size_maintain", "strm_video_sizes"}:
+        if job["kind"] == "strm_video_sizes":
             if self.retry_video_size is None:
                 raise ValueError("视频大小重试服务不可用")
             result = self.retry_video_size(stored_id)

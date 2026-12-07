@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { DiagnosticDetails } from "../components/DiagnosticDetails";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -241,6 +242,7 @@ export function SystemUpdatesPage() {
         <Steps steps={visibleSteps} failure={failure?.message} />
         {skipped.length > 0 && <details><summary>已跳过 {skipped.length} 个组件</summary><Steps steps={skipped} /></details>}
         {run.phase === "failed" && run.message !== "更新已取消" && diagnostics && <CopyDiagnostics key={run.id} text={diagnostics} />}
+        {value.run?.id === run.id && <DiagnosticDetails url={`${path}/requests/${encodeURIComponent(run.id)}/diagnostics`} />}
         {run.steps?.some(step => step.message === "沿用当前数据") && <p className="muted">已恢复组件沿用当前数据。</p>}
         {run.phase === "waiting_idle" && value.drain && <p className="muted">待结束的任务 {value.drain.tasks} 项，作业 {value.drain.jobs} 项</p>}
         {run.phase === "waiting_idle" && value.blockers && <div className="update-blockers">

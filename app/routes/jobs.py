@@ -4,6 +4,8 @@ from fastapi import APIRouter, HTTPException, Query, Response
 
 from app.api_utils import redacted_http_error
 from app.contracts.api_responses import ClearFailedResponse, JobDetail, JobPage, JobSummaryResponse, JobTrack
+from app.contracts.diagnostics import DiagnosticReport
+from app.job_center.diagnostics import job_diagnostics
 from app.job_center.page_query import JobPageFilters, job_page_json
 
 
@@ -68,6 +70,17 @@ def create_router(services: Any) -> APIRouter:
             return services.job_read_model.detail(job_id)
         except KeyError:
             raise HTTPException(404, "作业不存在") from None
+
+    @router.get("/{job_id}/diagnostics", response_model=DiagnosticReport)
+    async def diagnostics(job_id: str, response: Response, download: bool = False):
+        try:
+            job = services.job_read_model.detail(job_id)
+        except KeyError:
+            raise HTTPException(404, "作业不存在") from None
+        if download:
+            response.headers["Content-Disposition"] = 'attachment; filename="automedia-job-diagnostics.json"'
+        response.headers["Cache-Control"] = "no-store"
+        return job_diagnostics(services.db_conn.connection(), job)
 
     @router.post("/{job_id}/retry")
     async def retry(job_id: str):

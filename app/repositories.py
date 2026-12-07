@@ -148,7 +148,7 @@ class CloudDriveRepo:
                      AND ((kind IN ('strm_generate','temp_organize','temp_import_apply') AND (
                             json_extract(metadata_json,'$.inventoryContext.driveId')=:drive OR
                             json_extract(metadata_json,'$.executionDriveId')=:drive))
-                       OR (kind IN ('strm_video_sizes','strm_video_size_maintain') AND EXISTS (
+                       OR (kind = 'strm_video_sizes' AND EXISTS (
                            SELECT 1 FROM json_each(metadata_json,'$.credentials') WHERE key=:drive)))
                    LIMIT 1""", {"drive": id},
             ).fetchone()

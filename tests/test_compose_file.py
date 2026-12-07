@@ -1,5 +1,4 @@
 """Canonical Compose paths survive projections, crashes and hostile inputs."""
-import copy
 import importlib
 import json
 import os
@@ -111,33 +110,3 @@ def test_symlink_inputs_and_journal_are_not_followed(module, inputs):
     with pytest.raises(RuntimeError, match='unsafe'):
         module.recover(root)
     assert target.read_bytes() == b'keep'
-
-
-def test_actual_container_creation_uses_one_file_and_checks_rendered_meaning(module, inputs):
-    controller = importlib.import_module('system_update_controller')
-    root, value, override = inputs
-    docker = controller.Docker(root, root / 'log')
-    calls = []
-    def call(*args, **kwargs):
-        calls.append(args)
-        if 'config' in args:
-            current = module.load((root / 'docker-compose.yml').read_bytes())
-            if args.count('-f') == 2:
-                current = copy.deepcopy(current)
-                current['services']['automedia'].update(module.load(override.read_bytes())['services']['automedia'])
-            return json.dumps(current).encode()
-        assert args.count('-f') == 1
-        assert str(root / 'docker-compose.yml') in args
-    docker.call = call
-    docker.compose('up', '-d', 'automedia', override=override)
-    assert module.load((root / 'docker-compose.yml').read_bytes()) == value
-    assert len(calls) == 3
-    calls.clear()
-    def wrong(*args, **kwargs):
-        if 'config' in args:
-            return json.dumps(value if args.count('-f') == 2 else {'services': {}}).encode()
-        pytest.fail('mismatched render started a container')
-    docker.call = wrong
-    with pytest.raises(RuntimeError, match='semantics_changed'):
-        docker.compose('up', '-d', 'automedia', override=override)
-    assert module.load((root / 'docker-compose.yml').read_bytes()) == value

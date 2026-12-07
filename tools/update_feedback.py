@@ -43,7 +43,7 @@ def failure_code(error: BaseException, phase: UpdatePhase) -> UpdateFailureCode:
         code = "deployment_changed"
     elif reason.startswith(("service_health_timeout", "主服务未就绪")):
         code = "service_unhealthy"
-    elif reason.startswith(("catalog_", "release_image_", "release_relay_", "release_updater_", "suite_catalog_")):
+    elif reason.startswith(("catalog_", "release_image_")):
         code = "incompatible_release"
     elif reason in {'unavailable_update_target', 'update_source_unavailable'}:
         code = "source_unavailable"
@@ -64,11 +64,6 @@ def failure_for(error: BaseException, run: UpdateRun, stage: UpdateStage | None)
     if error.args == ("install_plan_changed",):
         return UpdateFailure(code="deployment_changed", message=INSTALL_PLAN_CHANGED, phase=run.phase)
     return UpdateFailure(code=code, message=MESSAGES[code], phase=run.phase, stage=stage, service=service)
-
-
-class Delegated(BaseException):
-    """The daemon must yield ownership, not mark the accepted request complete."""
-
 
 
 class UpdateCancelled(Exception):

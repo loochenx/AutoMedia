@@ -78,44 +78,73 @@ def test_series_status_batch_is_bounded_and_preserves_unknown_values(tmp_path):
         conn.close()
 
 
-def test_retired_relay_failures_are_not_actionable_but_keep_history(tmp_path):
+def test_retirement_migration_archives_relay_jobs_and_preserves_history(tmp_path, monkeypatch):
     import pytest
+    from app import migrations
     from app.job_center.commands import JobCommands
+    from tools.nas_release import database_facts, migration_preserves_facts
 
-    with sqlite3.connect(tmp_path / "relay-history.sqlite") as conn:
+    live, before = tmp_path / "retirement.sqlite", tmp_path / "before.sqlite"
+    with sqlite3.connect(live) as conn:
         conn.row_factory = sqlite3.Row
-        Database.run_migrations(conn)
+        conn.execute("PRAGMA foreign_keys=ON")
+        legacy = [entry for entry in migrations.discover() if entry[0] < 118]
+        with monkeypatch.context() as patch:
+            patch.setattr(migrations, "discover", lambda: legacy)
+            Database.run_migrations(conn)
         store = JobStore(conn)
-        read = JobReadModel(conn, store)
-        commands = JobCommands(conn, read.tasks, store, read)
 
-        def fail(kind, code):
+        def add(kind, state, code):
             row = store.enqueue(module="system", kind=kind, title="fixture", source="test",
                                 target_id=uuid.uuid4().hex)["job"]
-            conn.execute("UPDATE job_run SET state='failed',failure_code=? WHERE id=?", (code, row["id"]))
-            return "job:" + row["id"]
+            conn.execute("UPDATE job_run SET state=?,failure_code=? WHERE id=?", (state, code, row["id"]))
+            return row["id"]
 
-        retired = fail("strm_video_size_maintain", "size_relay_migration_required")
-        current = fail("strm_video_size_maintain", "binding_root_unavailable")
-        unrelated = fail("runtime_maintenance", "size_relay_migration_required")
-        uncoded = fail("strm_video_size_maintain", None)
+        failed = add("strm_video_size_maintain", "failed", "size_relay_migration_required")
+        completed = add("strm_video_size_maintain", "succeeded", None)
+        running = add("strm_video_size_maintain", "running", None)
+        unrelated = add("runtime_maintenance", "failed", "size_relay_migration_required")
+        terminal_facts = {key: store.get(key) for key in (failed, completed)}
+        events = store.events(running)
+        conn.commit()
+        with sqlite3.connect(before) as snapshot:
+            conn.backup(snapshot)
 
-        summary = read.summary()
-        assert summary["modules"]["system"]["failed"] == 3
-        assert summary["attentionCount"] == summary["clearableFailedCount"] == 3
-        expected = {current, unrelated, uncoded}
-        assert {item["id"] for item in read.list(states=["failed"])["items"]} == expected
-        notifications = read.notifications()
-        assert notifications["unread"] == 3
-        assert {item["id"] for item in notifications["items"]} == expected
-        assert read.track([retired, current])["missingIds"] == [retired]
-        detail = read.detail(retired)
-        assert detail["error"]["code"] == "size_relay_migration_required"
-        assert detail["canRetry"] is False
-        with pytest.raises(ValueError, match="大小中继已移除"):
-            commands.retry(retired)
-        assert commands.clear_failed()["deletedJobs"] == 3
-        assert read.detail(retired)["state"] == "failed"
+        Database.run_migrations(conn)
+        trial = tuple(conn.iterdump())
+        Database.run_migrations(conn)
+        assert tuple(conn.iterdump()) == trial
+        columns, facts = database_facts(before)
+        assert migration_preserves_facts(before, live, columns, facts)
+        for key, original in terminal_facts.items():
+            archived = store.get(key)
+            assert archived.pop("retired_at")
+            assert archived == original
+
+        assert store.get(running)["state"] == "cancelled"
+        retirement_event = store.events(running)[-1]
+        assert store.events(running)[:-1] == events
+        assert (retirement_event["from_state"], retirement_event["to_state"]) == ("running", "cancelled")
+
+        read = JobReadModel(conn, store)
+        commands = JobCommands(conn, read.tasks, store, read)
+        assert read.summary()["attentionCount"] == 1
+        assert {item["id"] for item in read.notifications()["items"]} == {"job:" + unrelated}
+        archived_id = "job:" + failed
+        assert read.track([archived_id])["missingIds"] == [archived_id]
+        assert read.detail(archived_id)["error"]["code"] == "size_relay_migration_required"
+        assert read.detail(archived_id)["canRetry"] is False
+        with pytest.raises(ValueError, match="已退役"):
+            commands.retry(archived_id)
+        with pytest.raises(ValueError, match="已退役"):
+            store.retry(failed)
+
+        # An unrelated data rewrite cannot be hidden behind a retirement marker.
+        conn.execute("UPDATE job_run SET title='changed' WHERE id=?", (unrelated,))
+        conn.commit()
+        assert not migration_preserves_facts(before, live, columns, facts)
+        assert commands.clear_failed()["deletedJobs"] == 1
+        assert read.detail(archived_id)["state"] == "failed"
 
 
 def test_sync_alert_resolves_only_after_same_channel_and_mode_succeeds(tmp_path):

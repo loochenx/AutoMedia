@@ -445,7 +445,7 @@ export function updateStageLabel(value?: string | null): string {
     migration: "迁移当前数据", startup: "启动并检查服务" } as Record<string, string>)[value || ""] || "";
 }
 export function updateComponentLabel(value: string): string {
-  return ({ automedia: "AutoMedia", "drivemby-size-relay": "大小中继", "update-controller": "更新控制器", "drivemby-agent": "官方 Agent", pansou: "PanSou" } as Record<string, string>)[value] || value;
+  return ({ automedia: "AutoMedia", "drivemby-agent": "官方 Agent", pansou: "PanSou" } as Record<string, string>)[value] || value;
 }
 
 export function updateStepLabel(value: string): string {

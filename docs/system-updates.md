@@ -15,6 +15,13 @@
 2. 对仍有中继的部署，保留 Agent 身份和外部数据卷，将 Agent 的 `DRIVEMBY_URL` 和现有数据卷 `config.json` 中的 `drivembyUrl` 一同改为 `https://drivemby.com`。只改 Compose 环境变量不会覆盖已初始化的配置。验证 Agent 能直连官方上游，并能访问现有 STRM 使用的局域网或网桥回调地址。保留主服务、PanSou、媒体目录、签名密钥和原有端口。
 3. 按[三容器 Compose 模板](../compose.yaml)应用项目更新。核对管理与播放 `/readyz`、内外网播放（包括 Range 请求）、库绑定、播放器 ID 和回执，再清除项目内已停止的旧大小中继容器。不要清理卷或在本阶段删除历史镜像。
 
+可在切换前后运行只读预检。将 `--agent-config` 指向 Agent 实际数据卷中的 `config.json`，将签名播放链接放在仅本机可读的文件中。每个样本请求一字节，验收内外网时分别从对应网络运行。输出只包含检查结果。
+
+```sh
+python3 tools/nas_upgrade_preflight.py --agent-config /实际卷路径/config.json \
+  --playback-url-file /私有目录/播放样本.txt
+```
+
 首次安装时创建业务目录、外部卷及更新目录下的 `private`、`registry`、`channel/status`、`channel/requests`。业务进程以 UID 1000、GID 1001 读写数据、媒体与请求目录，并读取状态目录。私有目录限制为 0700。公开 GHCR 包可匿名读取，私有包凭据依旧使用权限 0600 的 `registry/config.json`；飞牛 Docker 拉取私有镜像需另配镜像仓库登录。NAS 的可选 HTTPS 代理继续配置在 `proxies.default.httpsProxy`，用于更新目录和代码包读取。
 
 公开镜像和模板只使用占位域名 `playback.example.invalid`。部署前请在本机填写自己的 `AUTOMEDIA_AGENT_PUBLIC_HOST`；升级现有项目时继续使用原来的播放域名，不要用示例配置覆盖现场。
@@ -31,4 +38,4 @@
 
 ## 正式版与 Beta
 
-正式版通过 main CI、镜像校验、数据库迁移、浏览器旧资源加载、故障回滚、Docker 重启和暂停镜像验收后，才推进正式发布指针。每次 NAS 升级从已通过验收的发布目录或 GitHub Actions 的 `nas-release-set` 获取发布提交及对应镜像摘要。新发布目录协议 4 只包含 `normal` 和 `hold` 两个不可变摘要，不再推送中继镜像。仓库模板默认使用 `ghcr.io/loochenx/automedia:latest` 供飞牛检查版本，Compose 不会每次启动都强制拉取；需要固定版本时设置 `AUTOMEDIA_RUNTIME_IMAGE` 为已验收的摘要。用 `latest` 安装前核对它仍指向本次待安装摘要，并保留同版暂停摘要。旧目录的协议 2/3 仅用于识别历史发布。Beta 由专用发布机运行 `tools/publish_beta.sh`，使用独立的 `release-beta` 目录，页面仅允许手动安装。正式版自动应用更新默认关闭。
+正式版通过 main CI、镜像校验、数据库迁移、浏览器旧资源加载、故障回滚、Docker 重启和暂停镜像验收后，才推进正式发布指针。每次 NAS 升级从已通过验收的发布目录或 GitHub Actions 的 `nas-release-set` 获取发布提交及对应镜像摘要。新发布目录协议 4 只包含 `normal` 和 `hold` 两个不可变摘要，不再推送中继镜像。仓库模板默认使用 `ghcr.io/loochenx/automedia:latest` 供飞牛检查版本，Compose 不会每次启动都强制拉取；需要固定版本时设置 `AUTOMEDIA_RUNTIME_IMAGE` 为已验收的摘要。用 `latest` 安装前核对它仍指向本次待安装摘要，并保留同版暂停摘要。当前更新器只读取协议 4。需要核对协议 2/3 的历史目录时，可使用[对应发布版本的目录工具](https://github.com/loochenx/AutoMedia/blob/f4c0f7b83c3844da80fd91fb20cc6621095dcf1f/tools/release_catalog.py)。Beta 由专用发布机运行 `tools/publish_beta.sh`，使用独立的 `release-beta` 目录，页面仅允许手动安装。正式版自动应用更新默认关闭。

@@ -4,23 +4,31 @@ import io
 import json
 import shutil
 import tarfile
+from pathlib import Path
+from datetime import datetime, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 import httpx
 import pytest
 
-from test_system_update_controller import controller_module, prepared, request  # noqa: F401
+from app.contracts.system_updates import UpdateRequest
+
+
+def request(operation, services=()):
+    return UpdateRequest(id=uuid4(), operation=operation, services=list(services), createdAt=datetime.now(timezone.utc))
 
 
 @pytest.fixture
-def releases(prepared, monkeypatch, tmp_path):  # noqa: F811
+def releases(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "tools"))
+    import runtime_supervisor as module
     import code_package as pkg
     import code_update as updates
     import code_registry as registry
 
-    owner, docker, module = prepared
     source = tmp_path / "source"
     for name in pkg.BASE_FILES | {"app/main.py", "WebFrontend/dist/index.html"}:
         path = source / name
@@ -42,39 +50,41 @@ def releases(prepared, monkeypatch, tmp_path):  # noqa: F811
         return record
 
     base = build(1)
-    owner.code.base = base
     monkeypatch.setattr(updates, "BASE_RECORD", tmp_path / base["revision"] / "code-release.json")
+    work = tmp_path / "update-state"
+    for folder in ("status", "requests"):
+        (work / "channel" / folder).mkdir(parents=True)
+    owner = module.Supervisor(work)
+    owner.state["runtimeBase"] = base["revision"]
+    mounted_db = tmp_path / "automedia.sqlite"
+    mounted_db.touch()
+    monkeypatch.setattr(module, "Path", lambda path: mounted_db if path == "/data/automedia.sqlite" else Path(path))
     monkeypatch.setattr(registry, "download", lambda layer, path: shutil.copyfile(records[layer], path))
-    catalog = {"schema": 1, "revision": base["revision"], "protocol": 2,
-               "images": {k: f"ghcr.io/loochenx/automedia@sha256:{str(i)*64}" for i, k in enumerate(
-                   ("normal", "hold", "relay", "updater"), 1)}}
-    images = {role: docker.containers[module.NAMES[service]]["Image"] for role, service in module.ROLE_SERVICE.items()}
-    (owner.private / "installed-release.json").write_text(json.dumps(dict(catalog=catalog, images=images)))
-    main = docker.containers["automedia"]
-    main["Config"]["Cmd"] = ["python", "/opt/automedia/start.py"]
-    main["Mounts"] = [dict(Destination="/run/automedia-updates/status", RW=False, Source=str(owner.channel/"status"))]
-    for image in images.values():
-        docker.images[image]["Config"]["Labels"]["org.opencontainers.image.version"] = base["version"]
     state = {"process": base, "target": base, "fail": None}
     monkeypatch.setattr(registry, "discover", lambda channel: (state["target"], state["target"]["revision"]))
-    original = docker.call
+    process_calls = []
 
-    def call(command, *args, **kwargs):
-        result = original(command, *args, **kwargs)
-        if command in {"restart", "start"}:
-            state["process"] = owner.code.active()
-        if command == "exec":
-            active = owner.code.active()
-            if active == state["fail"]:
-                raise RuntimeError("simulated_unhealthy_release")
-            return json.dumps([state["process"]["backend"], active["index"], state["process"]["revision"]]).encode()
-        return result
-    monkeypatch.setattr(docker, "call", call)
-    monkeypatch.setattr(updates.Release, "require_idle", lambda self: None)
-    return SimpleNamespace(owner=owner, state=state, build=build, base=base, docker=docker, source=source, module=module)
+    def start(code):
+        process_calls.append("start")
+        state["process"] = code.active()
+
+    def stop(_code):
+        process_calls.append("stop")
+
+    def probe(code, *, local=False):
+        active = code.active()
+        if active == state["fail"]:
+            raise ValueError("simulated_unhealthy_release")
+        return state["process"]["backend"], active["index"], state["process"]["revision"]
+
+    monkeypatch.setattr(module.ProcessCode, "start", start)
+    monkeypatch.setattr(module.ProcessCode, "stop", stop)
+    monkeypatch.setattr(module.ProcessCode, "probe", probe)
+    monkeypatch.setattr(module.ProcessCode, "require_idle", lambda self: None)
+    return SimpleNamespace(owner=owner, state=state, build=build, base=base, process_calls=process_calls, source=source, module=module)
 
 
-def test_ui_then_backend_then_failed_backend_and_restart_recovery(releases):
+def test_ui_then_backend_then_failed_backend_and_restart_recovery(releases, monkeypatch):
     ctx = releases
     owner = ctx.owner
     ui = ctx.build(2)
@@ -84,8 +94,7 @@ def test_ui_then_backend_then_failed_backend_and_restart_recovery(releases):
     owner.execute(request("update", ["automedia"]))
     assert owner.status.run.phase == "succeeded" and owner.status.suiteVersion == "v1.0.2"
     assert owner.code.active() == ui and ctx.state["process"] == ctx.base
-    assert not any(call[0] in {"stop", "restart", "start", "compose"} for call in ctx.docker.calls)
-    assert not any(call[0] == "pull" and "automedia" in call[1] for call in ctx.docker.calls)
+    assert ctx.process_calls == []
 
     backend = ctx.build(3, backend=True)
     ctx.state["target"] = backend
@@ -93,12 +102,15 @@ def test_ui_then_backend_then_failed_backend_and_restart_recovery(releases):
     owner.execute(request("update", ["automedia"]))
     assert owner.status.run.phase == "succeeded" and ctx.state["process"] == backend
     assert owner.code.active() == backend
-    assert ctx.docker.calls.count(("stop", "--time", "60", "automedia")) == 1
+    assert ctx.process_calls == ["stop", "start"]
 
     failed = ctx.build(4, backend=True)
     ctx.state.update(target=failed, fail=failed)
     owner.execute(request("check"))
-    owner.execute(request("update", ["automedia"]))
+    with monkeypatch.context() as scope:
+        scope.setattr(owner.code, "verify", Mock(side_effect=RuntimeError("simulated_unhealthy_release")))
+        scope.setattr(owner.code, "verify_recovery", Mock(return_value=backend["revision"]))
+        owner.execute(request("update", ["automedia"]))
     assert owner.status.run.phase == "failed" and owner.status.available
     assert owner.run_details().failure.service == "automedia"
     assert owner.code.app_step().state == "recovered"
@@ -111,14 +123,15 @@ def test_ui_then_backend_then_failed_backend_and_restart_recovery(releases):
     owner.begin_request(request("update", ["automedia"]))
     owner.save_transaction(dict(kind="code", previous=backend["revision"], base=ctx.base["revision"], restart=True))
     code_update.point(owner.code.folder, "current", failed["revision"])
-    restarted = ctx.module.Controller(owner.root, owner.work, owner.media, docker=ctx.docker)
-    restarted.recover_interrupted()
+    restarted = ctx.module.Supervisor(owner.work)
+    restarted.boot()
     assert restarted.code.active() == backend and restarted.state["transaction"] is None
     assert restarted.code.app_step().state == "recovered"
 
 
 def test_unverified_rollback_keeps_journal_and_locks_updates(releases, monkeypatch):
     ctx = releases
+    monkeypatch.setattr(ctx.owner.code, "verify", Mock(side_effect=RuntimeError("unhealthy")))
     broken = ctx.build(2, backend=True)
     ctx.state.update(target=broken, fail=broken)
     monkeypatch.setattr(ctx.owner.code, "verify_recovery", Mock(side_effect=RuntimeError("unhealthy")))
@@ -129,8 +142,7 @@ def test_unverified_rollback_keeps_journal_and_locks_updates(releases, monkeypat
     assert ctx.owner.run_details().failure.phase == "validating"
 
 
-@pytest.mark.parametrize("restart_during_cleanup", [False, True])
-def test_resume_verifies_journal_target_before_cleanup(releases, restart_during_cleanup):
+def test_resume_verifies_journal_target_before_cleanup(releases):
     from code_update import point
     ctx = releases
     owner = ctx.owner
@@ -141,16 +153,14 @@ def test_resume_verifies_journal_target_before_cleanup(releases, restart_during_
     journal = owner.state["transaction"]
     assert journal["verified"] and journal["target"] == ui["revision"]
     point(owner.code.folder, "current", None)
-    restarted = ctx.module.Controller(owner.root, owner.work, owner.media, docker=ctx.docker)
+    restarted = ctx.module.Supervisor(owner.work)
     with pytest.raises(RuntimeError, match="code_recovery_target_changed"):
-        restarted.recover_interrupted()
+        restarted.boot()
     assert restarted.state["transaction"] == journal and restarted.status.run.phase != "succeeded"
     point(owner.code.folder, "current", ui["revision"])
-    if restart_during_cleanup:
-        ctx.docker.call("restart", "automedia")
-    restarted.recover_interrupted()
+    restarted.boot()
     assert restarted.status.run.phase == "succeeded" and restarted.state["transaction"] is None
-    assert ctx.state["process"] == (ui if restart_during_cleanup else ctx.base)
+    assert ctx.state["process"] == ui
 
 
 def test_restarted_backend_requires_target_process_even_with_matching_digests(releases, monkeypatch):
@@ -158,15 +168,15 @@ def test_restarted_backend_requires_target_process_even_with_matching_digests(re
     ctx = releases
     backend = ctx.build(2, backend=True)
     ctx.state["target"] = backend
-    original = ctx.docker.call
+    original = ctx.owner.code.probe
 
-    def wrong_process(command, *args, **kwargs):
-        result = original(command, *args, **kwargs)
-        if command == "exec" and ctx.owner.code.active() == backend:
-            return json.dumps([backend["backend"], backend["index"], ctx.base["revision"]]).encode()
-        return result
+    def wrong_process(*, local=False):
+        backend_hash, index, revision = original(local=local)
+        if ctx.owner.code.active() == backend:
+            return backend_hash, index, ctx.base["revision"]
+        return backend_hash, index, revision
 
-    monkeypatch.setattr(ctx.docker, "call", wrong_process)
+    monkeypatch.setattr(ctx.owner.code, "probe", wrong_process)
     with patch.object(code_update, "time", monotonic=iter([0, 121, 122]).__next__):
         ctx.owner.execute(request("update", ["automedia"]))
     assert ctx.owner.status.run.phase == "failed" and ctx.owner.code.active() == ctx.base
@@ -185,7 +195,7 @@ def test_only_publish_tools_are_excluded_from_runtime(releases):
     for path in publish_scripts:
         path.unlink()
     assert ctx.build(2) == original
-    for name in ("tools/system_update_controller.py", "tools/start_application.py", "tools/release_catalog.py",
+    for name in ("tools/runtime_supervisor.py", "tools/start_application.py", "tools/release_catalog.py",
                  "app/migrations/new.py", "requirements.txt", "compose.yaml"):
         path = ctx.source / name
         path.parent.mkdir(exist_ok=True)
@@ -196,23 +206,24 @@ def test_only_publish_tools_are_excluded_from_runtime(releases):
         original = changed
 
 
-def test_incompatible_runtime_and_channel_downgrade(releases, monkeypatch):
+def test_incompatible_runtime_and_channel_downgrade(releases):
     ctx = releases
     ctx.state["target"] = ctx.build(2)
     ctx.owner.execute(request("update", ["automedia"]))
     ctx.state["target"] = ctx.base
     ctx.owner.execute(request("check"))
-    assert not any(c.canUpdate for c in ctx.owner.status.components if c.id in ctx.module.SUITE)
+    assert not any(c.canUpdate for c in ctx.owner.status.components if c.id == "automedia")
     migration = ctx.source / "app/migrations/new.py"
     migration.parent.mkdir()
     migration.touch()
     incompatible = ctx.build(3)
     assert incompatible["runtime"] != ctx.base["runtime"]
     ctx.state["target"] = incompatible
-    calls = []
-    monkeypatch.setattr(ctx.owner, "image_catalog", lambda pull: (calls.append(pull), "image fallback"))
     ctx.owner.execute(request("check"))
-    assert calls == [True] and ctx.owner.code.target is None
+    assert ctx.owner.code.target is None
+    assert ctx.owner.status.components[0].method == "nas"
+    assert ctx.owner.status.components[0].latestVersion == incompatible["version"]
+    assert not ctx.owner.status.components[0].canUpdate
 
 
 def test_unverified_archive_cannot_switch(releases):
@@ -229,7 +240,8 @@ def test_unverified_archive_cannot_switch(releases):
     assert not (ctx.source / "escape").exists()
 
 
-def test_registry_reads_pinned_layers_without_forwarding_reader_token(releases, tmp_path, monkeypatch):
+@pytest.mark.parametrize("protocol", [3, 4])
+def test_registry_validates_the_release_protocol_without_forwarding_reader_token(releases, tmp_path, monkeypatch, protocol):
     import code_registry as reg
     record = releases.base
     blobs = {}
@@ -250,7 +262,12 @@ def test_registry_reads_pinned_layers_without_forwarding_reader_token(releases, 
     config = blob(json.dumps({"config": {"Labels": {"io.automedia.role": "catalog",
         "org.opencontainers.image.revision": record["revision"]}}}).encode())
     package = layer("app-code.zip", b"fixture")
-    manifest = blob(json.dumps(dict(config=config, layers=[{}, package, layer("code-release.json", json.dumps(record).encode())])).encode())
+    release_set = layer("release-set.json", json.dumps({
+        "schema": 1, "protocol": protocol, "revision": record["revision"],
+        "images": {role: f"{reg.HOST}/{reg.PACKAGE}@sha256:" + str(index) * 64
+                   for index, role in enumerate(("normal", "hold") if protocol == 4 else ("normal", "hold", "relay"), 1)},
+    }).encode())
+    manifest = blob(json.dumps(dict(config=config, layers=[release_set, package, layer("code-release.json", json.dumps(record).encode())])).encode())
     def serve(req):
         if req.url.host == "storage.example":
             assert "authorization" not in req.headers
@@ -270,6 +287,10 @@ def test_registry_reads_pinned_layers_without_forwarding_reader_token(releases, 
     client = httpx.Client(transport=httpx.MockTransport(serve))
     with patch.object(reg.httpx, "Client", return_value=client) as factory, reg.open_registry(30) as reader:
         factory.assert_called_once_with(timeout=30, proxy=proxy)
+        if protocol == 3:
+            with pytest.raises(ValueError, match="catalog_contract_invalid"):
+                reader.candidate("stable")
+            return
         actual, descriptor = reader.candidate("stable")
         assert actual == record and reader.file(descriptor, "app-code.zip", 1024) == b"fixture"
         blobs[descriptor["digest"]] = b"changed"
@@ -277,37 +298,12 @@ def test_registry_reads_pinned_layers_without_forwarding_reader_token(releases, 
             reader.file(descriptor, "app-code.zip", 1024)
 
 
-def test_nas_project_uses_installed_image_set_without_legacy_receipt(releases, monkeypatch):
-    import code_registry
-    from release_catalog import Catalog, ROLE_SERVICE
-    ctx = releases
-    owner, docker = ctx.owner, ctx.docker
-    owner.nas_images = True
-    receipt = owner.private / "installed-release.json"
-    installed = json.loads(receipt.read_bytes())
-    receipt.unlink()
-    catalog = Catalog.parse(json.dumps(installed["catalog"]).encode())
-    for role in ROLE_SERVICE:
-        image = docker.images[installed["images"][role]]
-        image.update(Architecture="amd64", Os="linux")
-        image["Config"]["Labels"].update({"org.opencontainers.image.revision": catalog.revision, "io.automedia.role": role})
-        image["Config"]["Entrypoint"] = {
-            "normal": None, "updater": ["python", "/controller/system_update_controller.py"],
-            "relay": ["/usr/local/sbin/automedia-relay-init.sh", "python", "-m", "app.services.drivemby_size_relay"],
-        }[role]
-        docker.images[catalog.images[role]] = image
-    monkeypatch.setattr(code_registry, "installed_catalog", lambda base: catalog)
-    monkeypatch.setattr(owner, "image_catalog", lambda *a, **kw: pytest.fail("NAS owns images"))
-    ctx.state["target"] = ctx.build(2)
-    owner.execute(request("update", ["automedia"]))
-    assert owner.status.run.phase == "succeeded" and owner.status.suiteVersion == "v1.0.2"
-    assert [(c.id, c.method) for c in owner.status.components] == [("automedia", "web")]
-    assert not any(call[0] == "pull" for call in docker.calls)
-    ctx.state["target"] = dict(ctx.build(3), runtime="e"*64)
+def test_hold_image_disables_code_installation_even_with_a_valid_base(releases, monkeypatch):
+    owner = releases.owner
+    releases.state["target"] = releases.build(2)
+    monkeypatch.setenv("AUTOMEDIA_CODE_DISABLED", "true")
     owner.execute(request("check"))
-    assert not owner.status.components[0].canUpdate and owner.status.components[0].method == "nas"
-    docker.containers["automedia-drivemby-size-relay"]["Image"] = "unknown"
-    assert not owner.code.deployed()
+    assert not owner.code.deployed() and not owner.status.components[0].canUpdate
 
 
 @pytest.mark.parametrize("credential", [None, "expired"])

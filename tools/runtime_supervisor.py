@@ -39,6 +39,7 @@ def migrate(data, revision):
     from app.config import AppPaths
     from app.db import Database
     from app.migrations import discover
+    from app.migrations.v118_retire_size_relay_jobs import RETIRED_JOB_KIND, VERSION as retirement_version
 
     AppPaths.check_legacy_database()
     path = data / "automedia.sqlite"
@@ -72,10 +73,11 @@ def migrate(data, revision):
                 return
             release = object.__new__(Release)
             release.root = data.parent
-            if "v117_episode_identity_cutover" not in applied and "v117_episode_identity_cutover" in expected:
-                release.require_idle(migrating_episode_tasks=True)
-            else:
-                release.require_idle()
+            pending_versions = expected - applied
+            release.require_idle(
+                migrating_episode_tasks="v117_episode_identity_cutover" in pending_versions,
+                retiring_job_kind=RETIRED_JOB_KIND if retirement_version in pending_versions else None,
+            )
             with tempfile.TemporaryDirectory(dir=data, prefix=".migration-") as tmp:
                 snapshot = Path(tmp) / "snapshot"
                 snapshot.mkdir(mode=0o700)
@@ -171,7 +173,6 @@ class ProcessCode(CodeUpdates):
 
 
 class Supervisor(UpdateOwner):
-    nas_images = True
     supports_cancel = True
     supports_install_context = True
     root = Path("/")

@@ -51,7 +51,7 @@ class JobStore:
                 self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
 
     def _check_drive_bindings(self, kind: str, metadata: dict) -> None:
-        if kind in {"strm_video_sizes", "strm_video_size_maintain"}:
+        if kind == "strm_video_sizes":
             for drive_id in metadata.get("credentials", {}):
                 require_drive_for_binding(self.conn, drive_id)
         elif kind in {"strm_generate", "temp_organize", "temp_import_apply"}:
@@ -362,11 +362,6 @@ class JobStore:
     def request_cancel(self, job_id: str) -> Dict[str, Any]:
         with write_transaction(self.conn):
             job = self.get(job_id)
-            if job['kind'] == 'strm_video_size_maintain' and self.conn.execute(
-                "SELECT 1 FROM video_size_publication WHERE job_id=? AND state IN ('prepared','switched')",
-                (job_id,),
-            ).fetchone():
-                raise ValueError('大小清单已进入发布恢复阶段，请等待本轮确认完成；可停用自动维护以停止后续任务')
             if job["state"] == "queued":
                 return self.finish(job_id, "cancelled", "排队作业已取消")
             if job["state"] not in {"running", "waiting_retry", "waiting_user"}:
@@ -404,6 +399,8 @@ class JobStore:
         try:
             with write_transaction(self.conn):
                 job = self.get(job_id)
+                if job.get("retired_at"):
+                    raise ValueError("这条作业已退役，仅供查阅")
                 if job["state"] != "failed":
                     raise ValueError("仅失败作业可以重试")
                 active = self.conn.execute(

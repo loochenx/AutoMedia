@@ -87,9 +87,10 @@ class Registry:
         return labels["org.opencontainers.image.revision"], manifest["layers"]
 
     def candidate(self, channel):
-        revision, (_, payload, metadata) = self.catalog_layers(catalog_source(channel).split(":")[-1])
+        revision, (release_set, payload, metadata) = self.catalog_layers(catalog_source(channel).split(":")[-1])
+        catalog = Catalog.parse(self.file(release_set, "release-set.json", 65536))
         record = validate(json.loads(self.file(metadata, "code-release.json", 4096)))
-        if revision != record["revision"]:
+        if revision != catalog.revision or revision != record["revision"]:
             raise ValueError("code_catalog_revision")
         return record, payload
 
@@ -109,17 +110,6 @@ def open_registry(timeout):
 def discover(channel):
     with open_registry(30) as registry:
         return registry.candidate(channel)
-
-
-def installed_catalog(base):
-    prefix = "release-beta-" if "-beta." in base["version"] else "release-"
-    with open_registry(30) as registry:
-        revision, (release_set, _, metadata) = registry.catalog_layers(prefix + base["revision"])
-        catalog = Catalog.parse(registry.file(release_set, "release-set.json", 65536))
-        if (catalog.revision != revision or revision != base["revision"]
-                or validate(json.loads(registry.file(metadata, "code-release.json", 4096))) != base):
-            raise ValueError("nas_image_catalog_mismatch")
-        return catalog
 
 
 def download(descriptor, path):

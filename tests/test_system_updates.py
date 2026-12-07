@@ -122,7 +122,7 @@ def test_policy_receipt_cannot_be_reused_for_a_different_scope(tmp_path):
 
 
 @pytest.mark.parametrize('services', [
-    ['automedia'], ['pansou'], ['drivemby-agent'],
+    ['pansou'], ['drivemby-agent'], ['drivemby-size-relay'], ['update-controller'],
     ['automedia', 'automedia', 'update-controller'], [*sorted(SUITE_UPDATE_SERVICES), 'pansou'],
 ])
 def test_policy_mailbox_rejects_partial_or_mixed_suite_scopes(services):
@@ -500,3 +500,28 @@ def test_install_route_requires_the_displayed_plan_and_ignores_stale_owner_metad
         assert "planToken" not in client.get("/system/updates").json()
         assert client.post("/system/updates/run", json={"services": ["automedia"]}).status_code == 202
         assert "planToken" not in json.loads(mailbox.read_text())
+
+
+def test_diagnostic_export_uses_terminal_history_and_cannot_create_a_receipt(tmp_path):
+    from uuid import uuid4
+
+    service, envelope = bridge_at(tmp_path / "channel")
+    key = str(uuid4())
+    started = envelope["heartbeatAt"]
+    envelope["status"]["run"] = {"id": key, "phase": "restarting", "services": ["automedia"], "startedAt": started}
+    (service.channel / "status/current.json").write_text(json.dumps(envelope))
+    recorded = {**envelope["status"]["run"], "phase": "failed", "finishedAt": started, "message": "secret=private"}
+    (service.channel / "status/request-history.json").write_text(json.dumps([{
+        "run": {**recorded, "steps": [{"service": "automedia", "state": "recovered", "message": "https://115.com/s/private"}]},
+        "operation": "update", "failure": {"stage": "validating", "code": "code_release_health_failed"},
+    }]))
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(system_updates=service)))
+    with TestClient(app) as client:
+        result = client.get(f"/system/updates/requests/{key}/diagnostics?download=true")
+        assert result.status_code == 200 and "attachment" in result.headers["content-disposition"]
+        assert result.json()["id"] == key
+        assert [row["state"] for row in result.json()["entries"]] == ["queued", "failed", "recovered"]
+        assert "private" not in result.text
+        assert client.get(f"/system/updates/requests/{uuid4()}/diagnostics").status_code == 404
+    assert not list((service.channel / "requests").iterdir())

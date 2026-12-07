@@ -589,8 +589,7 @@ def test_overview_native_json_preserves_canonical_nulls_defaults_and_extra_field
         raw={'configured_path':str(Path(engine.config.localMediaRoot).absolute()),'roots':query.roots(),
              'active_jobs':[dict(row) for row in conn.execute("SELECT id,kind,state,target_id FROM job_run WHERE kind IN ('asset_root_register','asset_inventory_scan') AND state IN ('queued','running','waiting_retry') ORDER BY created_at")],
              'recent_jobs':[dict(row) for row in conn.execute("SELECT id,kind,state,target_id,failure_code FROM job_run WHERE kind IN ('asset_root_register','asset_inventory_scan') ORDER BY created_at DESC LIMIT 20")],
-             'mode':'filesystem','automation_enabled':True,'inventory_source':'filesystem',
-             'video_size_maintenance_available':False}
+             'mode':'filesystem','automation_enabled':True,'inventory_source':'filesystem'}
     expected=InventoryOverview.model_validate(to_camel(raw)).model_dump(mode='json',by_alias=True,exclude_unset=True)
     application=FastAPI()
     application.include_router(create_router(SimpleNamespace(config=engine.config,db_conn=SimpleNamespace(connection=lambda:conn))))
@@ -669,7 +668,7 @@ def test_retired_size_maintenance_cannot_schedule_or_queue_work(inventory):
     )))
     route = f"/api/v1/assets/roots/{library.root_id}/video-size-maintenance"
     with TestClient(app) as client:
-        assert client.get("/api/v1/assets/overview").json()["videoSizeMaintenanceAvailable"] is False
-        assert client.put(route, json={"enabled": True, "autoPublish": True}).status_code == 410
-        assert client.post(route + "/run", json={"renewAll": True}).status_code == 410
+        assert "videoSizeMaintenanceAvailable" not in client.get("/api/v1/assets/overview").json()
+        assert client.put(route, json={"enabled": True, "autoPublish": True}).status_code == 404
+        assert client.post(route + "/run", json={"renewAll": True}).status_code == 404
     assert conn.execute("SELECT count(*) FROM job_run WHERE kind='strm_video_size_maintain'").fetchone()[0] == 0

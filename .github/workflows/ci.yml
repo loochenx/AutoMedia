@@ -63,7 +63,7 @@ jobs:
           cache: pip
       # 整个 .venv 一起缓存，不只是 pip 的下载缓存：requirements-dev.txt 是带 hash
       # 的锁文件，内容没变就一定是同一套包，重装一遍纯属仪式。
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         id: venv
         with:
           path: .venv
@@ -72,7 +72,7 @@ jobs:
         run: make setup-backend
       # mypy 增量缓存。key 带上源码 hash 是为了改完代码能存新的一份，restore-keys
       # 让它退回上一次的——增量检查要的就是那份旧的。
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: needs.changes.outputs.backend != 'web'
         with:
           path: .mypy_cache
@@ -132,7 +132,7 @@ jobs:
         working-directory: WebFrontend
       - name: Save failed browser traces and page snapshots
         if: failure() && steps.browser_tests.outcome == 'failure'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-failures-${{ github.run_attempt }}
           path: |
@@ -148,8 +148,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
         with:
           context: .
           tags: automedia:ci

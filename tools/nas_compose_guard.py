@@ -37,12 +37,6 @@ def effective_config(config: dict) -> dict:
     config = copy.deepcopy(config)
     defaults = {
         "automedia": {"AUTOMEDIA_ADMIN_USERNAME": "automedia", "AUTOMEDIA_BRIDGE_IP": "172.17.0.1"},
-        "drivemby-size-relay": {"DRIVEMBY_AGENT_LAN_IP": "192.168.0.4", "DRIVEMBY_AGENT_BRIDGE_IP": "172.17.0.1"},
-        "update-controller": {
-            "AUTOMEDIA_INSTALL_ROOT": "/vol1/1000/Docker/automedia",
-            "AUTOMEDIA_UPDATE_ROOT": "/vol1/1000/Docker/automedia-updates",
-            "AUTOMEDIA_MEDIA_ROOT": "/vol1/1000/Media",
-        },
     }
     for name, values in defaults.items():
         service = config["services"].get(name)
