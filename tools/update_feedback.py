@@ -66,10 +66,5 @@ def failure_for(error: BaseException, run: UpdateRun, stage: UpdateStage | None)
     return UpdateFailure(code=code, message=MESSAGES[code], phase=run.phase, stage=stage, service=service)
 
 
-class Delegated(BaseException):
-    """The daemon must yield ownership, not mark the accepted request complete."""
-
-
-
 class UpdateCancelled(Exception):
     """The owner stopped waiting for idle before any cutover."""

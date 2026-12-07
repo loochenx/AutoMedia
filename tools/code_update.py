@@ -15,20 +15,9 @@ from app.contracts.system_updates import UpdateStep
 from update_feedback import UpdateCancelled
 from code_package import REVISION, extract, validate
 import code_registry
-from nas_release import Release
-from release_catalog import Catalog, ROLE_SERVICE, catalog_source
+from release_catalog import catalog_source
 
 BASE_RECORD = Path("/opt/automedia/code-release.json")
-PROBE = """
-import hashlib, json, urllib.request
-def read(path):
-    return urllib.request.urlopen('http://127.0.0.1:1158/' + path, timeout=4).read()
-health = json.loads(read('readyz'))
-assert health['ready']
-print(json.dumps([health['codeBackend'], hashlib.sha256(read('')).hexdigest(), health['codeProcess']]))
-"""
-
-
 def sync_dir(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -85,47 +74,6 @@ class CodeUpdates:
         if record["revision"] != revision or record["runtime"] != self.base["runtime"]:
             raise ValueError("invalid_active_code")
         return record
-
-    def deployed(self):
-        if not self.base:
-            return False
-        images = {}
-        if self.owner.nas_images:
-            cached = self.owner.state.get("nasBaseCatalog")
-            try:
-                if cached and cached.get("revision") == self.base["revision"]:
-                    catalog = Catalog.parse(json.dumps(cached).encode())
-                else:
-                    catalog = code_registry.installed_catalog(self.base)
-                    self.owner.state["nasBaseCatalog"] = catalog.payload()
-                for role in ROLE_SERVICE:
-                    image = self.owner.docker.image(catalog.images[role])
-                    catalog.validate_image(role, image)
-                    images[role] = image["Id"]
-            except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
-                    EOFError, tarfile.TarError):
-                return False
-        else:
-            try:
-                installed = json.loads((self.owner.private / "installed-release.json").read_bytes())
-                revision = Catalog.parse(json.dumps(installed["catalog"]).encode()).revision
-                if revision != self.base["revision"]:
-                    return False
-                images = installed["images"]
-            except (OSError, ValueError, KeyError, TypeError):
-                return False
-        for role, service in ROLE_SERVICE.items():
-            name = "automedia" if role == "normal" else "automedia-" + service
-            container = self.owner.docker.inspect(name)
-            if container["Image"] != images.get(role):
-                return False
-            if role == "normal":
-                if container["Config"].get("Cmd") != ["python", "/opt/automedia/start.py"]:
-                    return False
-                if not any(m["Destination"] == "/run/automedia-updates/status" and not m["RW"]
-                           and m["Source"] == str(self.owner.channel / "status") for m in container["Mounts"]):
-                    return False
-        return True
 
     def discover(self, pull, *, deployed, strict=False):
         self.target = self.layer = None
@@ -192,25 +140,6 @@ class CodeUpdates:
                 tree.rename(dest)
                 sync_dir(self.folder)
 
-    def probe(self):
-        result = self.owner.docker.call("exec", "automedia", "python", "-c", PROBE,
-                                      timeout=12, capture=True, max_bytes=2048)
-        return json.loads(result)
-
-    def stop(self):
-        self.owner.docker.call("stop", "--time", "60", "automedia")
-
-    def start(self):
-        self.owner.docker.call("start", "automedia")
-
-    def require_idle(self):
-        release = object.__new__(Release)
-        release.root = self.owner.root
-        release.require_idle()
-
-    def restart(self):
-        self.owner.docker.call("restart", "--time", "60", "automedia")
-
     def verify(self, record, *, restarted, probe=None):
         probe = probe or self.probe
         deadline = time.monotonic() + 120
@@ -226,9 +155,6 @@ class CodeUpdates:
             if time.monotonic() >= deadline:
                 raise RuntimeError("code_release_health_failed")
             time.sleep(1)
-
-    def verify_recovery(self, record, *, restarted):
-        return self.verify(record, restarted=restarted)
 
     def app_step(self):
         steps = self.owner.status.run.steps
@@ -262,14 +188,6 @@ class CodeUpdates:
         self.recovered(active)
         self.owner.save_transaction(None)
 
-    def resume_verified(self, transaction):
-        if not self.deployed() or transaction["base"] != self.base["revision"]:
-            raise RuntimeError("code_recovery_base_changed")
-        if read_pointer(self.folder, "current") != transaction["target"]:
-            raise RuntimeError("code_recovery_target_changed")
-        transaction["process"] = self.verify(self.active(), restarted=transaction["restart"])
-        self.complete(transaction)
-
     def complete(self, transaction):
         owner = self.owner
         keep = {transaction["target"], transaction["previous"], transaction["process"]}
@@ -278,22 +196,16 @@ class CodeUpdates:
                 shutil.rmtree(path)
         owner.status.available = True
         owner.status.reason = None
-        if transaction["official"]:
-            from upstream_batch import begin_upstreams
-            begin_upstreams(owner, transaction["official"], preserve_steps=True)
-        else:
-            owner.refresh(pull=False)
-            # Publish the terminal result and clear the journal in the same persist.
-            owner.state["transaction"] = None
-            owner.finish(True, "应用代码更新完成并通过验收")
+        owner.refresh(pull=False)
+        # Publish the terminal result and clear the journal in the same persist.
+        owner.state["transaction"] = None
+        owner.finish(True, "应用代码更新完成并通过验收")
 
-    def install(self, selected):
+    def install(self):
         owner = self.owner
         before, target = self.active(), self.target
         owner.status.run.targetVersion = target["version"]
-        owner.status.run.steps = [UpdateStep(service=s, state="skipped" if s in
-            ("update-controller", "drivemby-size-relay") else "pending") for s in selected]
-        official = {"pansou": owner.docker.image("ghcr.io/fish2018/pansou-web:latest")["Id"]} if "pansou" in selected else {}
+        owner.status.run.steps = [UpdateStep(service="automedia")]
         if before["revision"] != target["revision"]:
             step = self.app_step()
             step.state = "running"
@@ -330,13 +242,9 @@ class CodeUpdates:
                 self.recover(transaction)
                 raise
             step.state = "succeeded"
-            transaction.update(verified=True, process=process, official=official)
+            transaction.update(verified=True, process=process)
             owner.save_transaction(transaction)
             self.complete(transaction)
-        elif official:
-            from upstream_batch import begin_upstreams
-            self.app_step().state = "skipped"
-            begin_upstreams(owner, official, preserve_steps=True)
         else:
             self.app_step().state = "skipped"
             owner.finish(True, "应用已是最新版本")

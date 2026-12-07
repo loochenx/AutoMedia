@@ -81,7 +81,7 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
   await expect(page.locator(".action-notice.error")).toHaveCount(0);
 });
 
-test("一键更新排除 Agent 并只提交一次，刷新后继续显示交接进度", async ({ page }, testInfo) => {
+test("一键更新排除已退役的组件并只提交一次，刷新后继续显示交接进度", async ({ page }, testInfo) => {
   let posts = 0;
   let phase: string | null = null;
   const startedAt = new Date().toISOString();
@@ -94,7 +94,7 @@ test("一键更新排除 Agent 并只提交一次，刷新后继续显示交接�
     else if (pathname === "/api/v1/system/updates/run") {
       posts++;
       expect(route.request().headers()["x-csrf-token"]).toBe("test");
-      expect(route.request().postDataJSON()).toEqual({ services: ["automedia", "pansou", "drivemby-size-relay", "update-controller"] });
+      expect(route.request().postDataJSON()).toEqual({ services: ["automedia", "pansou"] });
       phase = "handing_over";
       await route.fulfill({ status: 202, json: { requestId: id } });
       return;
@@ -206,7 +206,7 @@ test("会话明确失效时清除缓存并回到登录，不开放更新界面",
   expect(protectedReads).toBe(0);
 });
 
-test("320px 下失败原因、混合版本及恢复结果可读", async ({ page }, testInfo) => {
+test("320px 下失败原因、当前版本及历史恢复结果可读", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 740 });
   const id = "10000000-0000-0000-0000-000000000004";
   const startedAt = new Date().toISOString();
@@ -227,7 +227,7 @@ test("320px 下失败原因、混合版本及恢复结果可读", async ({ page 
   await page.goto("/manage/updates");
   await expect(page.getByRole("heading", { name: "更新失败" })).toBeVisible();
   await expect(page.getByText("失败阶段：验证恢复镜像")).toBeVisible();
-  await expect(page.getByText("版本未统一")).toBeVisible();
+  await expect(page.getByText("版本未统一")).toHaveCount(0);
   await expect(page.getByText("已恢复组件沿用当前数据。")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
   await page.getByText("更新设置", { exact: true }).click();

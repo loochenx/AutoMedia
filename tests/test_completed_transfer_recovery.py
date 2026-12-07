@@ -291,3 +291,72 @@ def test_http_contract_versions_and_old_client_payload(recovery):
         # compares both snapshots around the fresh provider read.
         resumed = client.post(path + '/confirm-file', json={'fileId': r.source['id']})
         assert resumed.status_code == 200 and resumed.json()['state'] == 'pending_organize'
+
+
+@pytest.mark.parametrize(("state", "reason", "action"), [
+    ("pending_search", "identity_coordinates_review", "choose_source_or_mapping"),
+    ("transferring", "identity_original_transfer_review", "reconcile_provider"),
+    ("pending_search", "identity_delivery_terms_missing", "review_delivery_configuration"),
+    ("waiting_resource", None, "wait_for_resource"),
+])
+def test_offline_audit_distinguishes_v2_review_from_normal_waiting(recovery, state, reason, action):
+    from tools.task_recovery_audit import audit
+
+    task_id = recovery.task["id"]
+    recovery.conn.execute(
+        "UPDATE pipeline_task SET state=?, delivery_hold_reason=? WHERE id=?", (state, reason, task_id),
+    )
+    if reason:
+        recovery.conn.execute(
+            "INSERT INTO episode_identity_review(task_id,reason,detail_code) VALUES (?,?,'synthetic')",
+            (task_id, reason),
+        )
+    before = recovery.conn.total_changes
+    report = audit(recovery.conn)
+    if reason:
+        assert report["waiting"] == []
+        row, = report["items"]
+        assert row["holdCode"] == reason and row["identityDetailCode"] == "synthetic"
+        assert row["holdReason"]
+    else:
+        assert report["items"] == []
+        row, = report["waiting"]
+    assert row["id"] == task_id and row["action"] == action
+    assert recovery.conn.total_changes == before
+    recovery.client.list.assert_not_called()
+
+
+def test_diagnostics_correlates_saved_transfer_facts_without_sharing_secrets(recovery):
+    from app.job_center.diagnostics import job_diagnostics
+
+    r = recovery
+    task_id, transfer_id = r.task["id"], r.transfer["id"]
+    checked = iso(utcnow())
+    r.conn.execute("UPDATE transfer_job SET provider_checked_at=? WHERE id=?", (checked, transfer_id))
+    # This models a migrated original request whose current task no longer has a transfer pointer.
+    r.conn.execute("UPDATE pipeline_task SET transfer_job_id=NULL WHERE id=?", (task_id,))
+    r.conn.execute("DELETE FROM transfer_job_task WHERE task_id=?", (task_id,))
+    r.conn.execute(
+        """INSERT INTO episode_cutover_request(transfer_id,drive_id,source_hash,files_json)
+           VALUES(?,?,?,'[]')""", (transfer_id, r.context.drive_id, r.transfer["share_hash"]),
+    )
+    r.conn.execute("INSERT INTO episode_cutover_owner(task_id,transfer_id) VALUES(?,?)", (task_id, transfer_id))
+    r.conn.execute(
+        """INSERT INTO pipeline_event(id,task_id,subscription_id,stage,from_state,to_state,level,detail,created_at)
+           VALUES('test-event',?,?,'transfer','failed','failed','warning',?,?)""",
+        (task_id, r.task['subscription_id'], "password=fixture-password https://115.com/s/private-share", checked),
+    )
+    before = r.conn.total_changes
+    report = job_diagnostics(r.conn, {
+        "id": "media:" + task_id, "domainTaskId": task_id, "updatedAt": checked, "state": "failed",
+        "events": [{"id": "test-event", "createdAt": checked, "toState": "failed",
+                    "detail": "password=fixture-password", "shareUrl": "https://115.com/s/private-share",
+                    "accessCode": "fixture-code"}],
+    })
+    assert report.taskId == task_id
+    assert any(row.id == transfer_id and row.at == checked and row.stage == "provider_check" for row in report.entries)
+    assert any(row.id == "test-event" for row in report.entries)
+    assert all(secret not in report.model_dump_json() for secret in
+               ("fixture-password", "private-share", "fixture-code", r.source["path"], r.source["pickcode"]))
+    assert r.conn.total_changes == before
+    r.client.list.assert_not_called()

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from app.contracts.diagnostics import DiagnosticEntry, DiagnosticReport
 from app.contracts.system_updates import (
     ACTIVE_UPDATE_PHASES, INSTALL_PLAN_CHANGED, MANAGED_UPDATE_SERVICES, SUITE_UPDATE_SERVICES, ReleaseChannel, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
     UpdateInstallContext, UpdateOperation, UpdatePolicyMetadata, UpdateRequest, UpdateRequestReceipt, UpdateRun, UpdateRunDetails, UpdateServiceID,
@@ -146,28 +147,48 @@ class SystemUpdates:
             os.fsync(directory)
             return UpdateAccepted(requestId=request_id)
 
+    def _recorded_run(self, request_id: UUID):
+        status = self.status()
+        run, operation, failure = None, None, {}
+        if status.run and status.run.id == request_id:
+            run = status.run
+            if status.runDetails:
+                operation = status.runDetails.operation
+                if status.runDetails.failure:
+                    failure = status.runDetails.failure.model_dump(exclude={"message"})
+        if run is None or run.phase in ACTIVE_UPDATE_PHASES:
+            try:
+                history = json.loads(read_channel_file(self.channel / "status", "request-history.json", 512 * 1024))
+                if not isinstance(history, list) or len(history) > 100:
+                    raise ValueError("invalid_update_history")
+                entry = next((entry for entry in history if entry.get("run", {}).get("id") == str(request_id)), None)
+                if entry:
+                    terminal = UpdateRun.model_validate(entry["run"])
+                    if terminal.phase in {"succeeded", "failed"}:
+                        run, operation = terminal, entry.get("operation")
+                        failure = entry.get("failure") or {}
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+        return run, operation, failure
+
+    def diagnostics(self, request_id: UUID) -> DiagnosticReport | None:
+        run, operation, failure = self._recorded_run(request_id)
+        if run is None:
+            return None
+        key = str(request_id)
+        entries = [
+            DiagnosticEntry(source="update", id=key, at=run.startedAt.isoformat(), stage=operation, state="queued"),
+            DiagnosticEntry(source="update", id=key, at=run.finishedAt.isoformat() if run.finishedAt else None,
+                            state=run.phase, stage=failure.get("stage"), code=failure.get("code")),
+        ]
+        entries.extend(DiagnosticEntry(source="update", id=key, stage=step.service, state=step.state) for step in run.steps)
+        return DiagnosticReport(id=key, entries=entries)
+
     def request_status(self, request_id: UUID) -> UpdateRequestReceipt:
         from app.services.update_receipts import ReceiptStore
         store = ReceiptStore(self.channel / "requests")
         with store.locked():
-            status = self.status()
-            run, operation = None, None
-            if status.run and status.run.id == request_id:
-                run = status.run
-                operation = status.runDetails.operation if status.runDetails else None
-            if run is None or run.phase in ACTIVE_UPDATE_PHASES:
-                try:
-                    history = json.loads(read_channel_file(self.channel / "status", "request-history.json", 512 * 1024))
-                    if not isinstance(history, list) or len(history) > 100:
-                        raise ValueError("invalid_update_history")
-                    entry = next((entry for entry in history if entry.get("run", {}).get("id") == str(request_id)), None)
-                    if entry:
-                        terminal = UpdateRun.model_validate(entry['run'])
-                        if terminal.phase in {'succeeded', 'failed'}:
-                            run = terminal
-                            operation = entry.get('operation')
-                except (OSError, ValueError, TypeError, AttributeError):
-                    pass
+            run, operation, _ = self._recorded_run(request_id)
             if run:
                 run.message = redact_sensitive(run.message)
                 for step in run.steps:

@@ -436,32 +436,6 @@ class ResourcePage(TransportModel):
     total: int | None = None
 
 
-class VideoSizeJobSummary(TransportModel):
-    jobId: str
-    state: str
-
-
-class VideoSizePublicationSummary(TransportModel):
-    generation: str
-    state: str
-    relayConfirmedAt: str | None
-
-
-class VideoSizeMaintenanceSummary(TransportModel):
-    enabled: bool
-    autoPublish: bool
-    state: str
-    coverageCount: int
-    strmCount: int
-    pendingCount: int
-    observedAt: str | None
-    earliestExpiresAt: str | None
-    nextCheckAt: str | None
-    lastError: str | None
-    lastJob: VideoSizeJobSummary | None
-    publication: VideoSizePublicationSummary | None
-
-
 class ResourceStats(TransportModel):
     suspectedCount: int | None = None
     restoredCount: int | None = None

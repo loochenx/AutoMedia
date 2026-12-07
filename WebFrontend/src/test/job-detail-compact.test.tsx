@@ -199,7 +199,7 @@ describe("任务详情", () => {
       completedAt: "2026-08-31T13:07:00+00:00",
     });
 
-    const link = await screen.findByRole("link", { name: "查看相关日志" });
+    const link = await screen.findByRole("link", { name: "查看同期运行日志" });
     expect(link).toHaveAttribute(
       "href",
       "/jobs?view=logs&since=2026-08-31T13%3A00%3A00%2B00%3A00&until=2026-08-31T13%3A07%3A00%2B00%3A00",
@@ -214,8 +214,24 @@ describe("任务详情", () => {
       startedAt: "2026-08-31T13:00:00+00:00",
     });
 
-    const link = await screen.findByRole("link", { name: "查看相关日志" });
+    const link = await screen.findByRole("link", { name: "查看同期运行日志" });
     expect(link.getAttribute("href")).not.toContain("until=");
+  });
+
+  it("展开后按任务标识读取关联诊断，导出使用同一份记录", async () => {
+    mountDetail({ id: "media:task-a", kind: "media_pipeline", module: "media", title: "转存核对",
+      state: "failed", events: [] });
+    const summary = await screen.findByText("关联诊断");
+    const fetcher = vi.mocked(fetch);
+    expect(fetcher).not.toHaveBeenCalledWith(expect.stringContaining("/diagnostics"), expect.anything());
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify({
+      id: "media:task-a", entries: [{ source: "transfer", id: "transfer-a", stage: "provider_receipt", state: "accepted" }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    fireEvent.click(summary);
+    expect(await screen.findByText("transfer-a")).toBeVisible();
+    expect(screen.getByRole("link", { name: "导出脱敏诊断" })).toHaveAttribute(
+      "href", "/api/v1/jobs/media%3Atask-a/diagnostics?download=true",
+    );
   });
 
   it("系统作业没有进度条，阶段名留在标题下面", async () => {

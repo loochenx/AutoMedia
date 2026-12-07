@@ -1,3 +1,6 @@
+# check=skip=InvalidDefaultArgInFrom
+
+# The build supplies the verified runtime image through this required argument.
 # Inherit the published normal image, including its exact layers and revision.
 ARG AUTOMEDIA_RUNTIME_IMAGE
 FROM ${AUTOMEDIA_RUNTIME_IMAGE}

@@ -15,9 +15,9 @@ UpdateServiceID = Annotated[
     Literal["automedia", "drivemby-agent", "drivemby-size-relay", "pansou", "update-controller"],
     BeforeValidator(_normalize_legacy_service_id),
 ]
-ManagedUpdateServiceID = Literal["automedia", "drivemby-size-relay", "pansou", "update-controller"]
+ManagedUpdateServiceID = Literal["automedia", "pansou"]
 MANAGED_UPDATE_SERVICES = frozenset(get_args(ManagedUpdateServiceID))
-SUITE_UPDATE_SERVICES: frozenset[ManagedUpdateServiceID] = frozenset({"automedia", "drivemby-size-relay", "update-controller"})
+SUITE_UPDATE_SERVICES: frozenset[ManagedUpdateServiceID] = frozenset({"automedia"})
 ReleaseChannel = Literal["stable", "beta"]
 UpdateOperation = Literal["check", "update", "policy"]
 UpdatePhase = Literal[

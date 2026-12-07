@@ -390,7 +390,6 @@ class InventoryOverview(TransportModel):
     roots: list[InventoryRoot]
     activeJobs: list[InventoryJob]
     recentJobs: list[InventoryJob]
-    videoSizeMaintenanceAvailable: bool = False
 
 
 class AssetIdentity(TransportModel):

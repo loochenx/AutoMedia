@@ -9,7 +9,7 @@ import tarfile
 import httpx
 
 from code_package import LIMIT, sha, validate
-from release_catalog import Catalog, REPOSITORY, catalog_source
+from release_catalog import REPOSITORY, catalog_source
 
 HOST, PACKAGE = REPOSITORY.split("/", 1)
 API = f"https://{HOST}/v2/{PACKAGE}"
@@ -109,17 +109,6 @@ def open_registry(timeout):
 def discover(channel):
     with open_registry(30) as registry:
         return registry.candidate(channel)
-
-
-def installed_catalog(base):
-    prefix = "release-beta-" if "-beta." in base["version"] else "release-"
-    with open_registry(30) as registry:
-        revision, (release_set, _, metadata) = registry.catalog_layers(prefix + base["revision"])
-        catalog = Catalog.parse(registry.file(release_set, "release-set.json", 65536))
-        if (catalog.revision != revision or revision != base["revision"]
-                or validate(json.loads(registry.file(metadata, "code-release.json", 4096))) != base):
-            raise ValueError("nas_image_catalog_mismatch")
-        return catalog
 
 
 def download(descriptor, path):

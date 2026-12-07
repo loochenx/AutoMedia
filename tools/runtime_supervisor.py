@@ -171,7 +171,6 @@ class ProcessCode(CodeUpdates):
 
 
 class Supervisor(UpdateOwner):
-    nas_images = True
     supports_cancel = True
     supports_install_context = True
     root = Path("/")

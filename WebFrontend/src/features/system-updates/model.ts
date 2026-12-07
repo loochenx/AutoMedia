@@ -8,11 +8,11 @@ export type UpdateOperation = "check" | "update" | "policy";
 export const updateQueryKey = ["system-updates"];
 export const updateStatusFreshMs = 5000;
 export const activeUpdatePhases = new Set(["queued", "checking", "pulling", "waiting_idle", "backing_up", "validating", "updating", "restarting", "handing_over", "recovering", "cleaning"]);
-export const suiteServices = new Set(["automedia", "drivemby-size-relay", "update-controller"]);
+export const suiteServices = new Set(["automedia"]);
 export const managedUpdateServices = new Set([...suiteServices, "pansou"]);
 export const updateCacheKey = "automedia.update-run.v1";
 const requestIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const serviceIds = new Set([...managedUpdateServices, "drivemby-agent"]);
+const serviceIds = new Set([...managedUpdateServices, "drivemby-agent", "drivemby-size-relay", "update-controller"]);
 const stepStates = new Set(["pending", "running", "succeeded", "failed", "recovered", "skipped"]);
 
 type SavedRun = { run: UpdateRun; operation?: UpdateOperation };

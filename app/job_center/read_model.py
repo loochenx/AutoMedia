@@ -722,7 +722,7 @@ class JobReadModel:
             **({"subscriptionId": row["target_id"]} if row["kind"] == "subscription_reconcile"
                and row.get("target_type") == "subscription" and row.get("target_id") not in {None, "all"} else {}),
             "canRetry": row["state"] == "failed" and not is_resolved_job_history(self.conn, row)
-            and row["kind"] not in {"emby_sync", "presentation_observe"},
+            and row["kind"] not in {"emby_sync", "presentation_observe", "strm_video_size_maintain"},
             "canCancel": row["state"] in ACTIVE_STATES,
             "cancelRequested": bool(row.get("cancel_requested")),
             "error": (

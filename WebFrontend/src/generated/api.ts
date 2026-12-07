@@ -242,41 +242,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/assets/roots/{root_id}/video-size-maintenance": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Video Size Maintenance */
-        get: operations["video_size_maintenance_api_v1_assets_roots__root_id__video_size_maintenance_get"];
-        /** Video Size Maintenance Schedule */
-        put: operations["video_size_maintenance_schedule_api_v1_assets_roots__root_id__video_size_maintenance_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/assets/roots/{root_id}/video-size-maintenance/run": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Maintain Video Sizes */
-        post: operations["maintain_video_sizes_api_v1_assets_roots__root_id__video_size_maintenance_run_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/assets/roots/{root_id}/video-sizes": {
         parameters: {
             query?: never;
@@ -857,6 +822,23 @@ export interface paths {
         put?: never;
         /** Cancel */
         post: operations["cancel_api_v1_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/jobs/{job_id}/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Diagnostics */
+        get: operations["diagnostics_api_v1_jobs__job_id__diagnostics_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1996,6 +1978,23 @@ export interface paths {
         put?: never;
         /** Cancel */
         post: operations["cancel_api_v1_system_updates_requests__request_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/updates/requests/{request_id}/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Diagnostics */
+        get: operations["diagnostics_api_v1_system_updates_requests__request_id__diagnostics_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3209,6 +3208,33 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** DiagnosticEntry */
+        DiagnosticEntry: {
+            /** At */
+            at?: string | null;
+            /** Code */
+            code?: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "job" | "task" | "transfer" | "delivery" | "update";
+            /** Stage */
+            stage?: string | null;
+            /** State */
+            state?: string | null;
+        };
+        /** DiagnosticReport */
+        DiagnosticReport: {
+            /** Entries */
+            entries: components["schemas"]["DiagnosticEntry"][];
+            /** Id */
+            id: string;
+            /** Taskid */
+            taskId?: string | null;
+        };
         /** DiscoveryDetailResponse */
         DiscoveryDetailResponse: {
             /** Firstairdate */
@@ -3798,11 +3824,6 @@ export interface components {
             recentJobs: components["schemas"]["InventoryJob"][];
             /** Roots */
             roots: components["schemas"]["InventoryRoot"][];
-            /**
-             * Videosizemaintenanceavailable
-             * @default false
-             */
-            videoSizeMaintenanceAvailable?: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -7423,7 +7444,7 @@ export interface components {
             /** Plantoken */
             planToken?: string | null;
             /** Services */
-            services: ("automedia" | "drivemby-size-relay" | "pansou" | "update-controller")[];
+            services: ("automedia" | "pansou")[];
         };
         /** UpdateStep */
         UpdateStep: {
@@ -7461,68 +7482,6 @@ export interface components {
         VideoSizeCollectionRequest: {
             /** Selectedrefs */
             selectedRefs?: string[] | null;
-        };
-        /** VideoSizeJobSummary */
-        VideoSizeJobSummary: {
-            /** Jobid */
-            jobId: string;
-            /** State */
-            state: string;
-        } & {
-            [key: string]: unknown;
-        };
-        /** VideoSizeMaintenanceRequest */
-        VideoSizeMaintenanceRequest: {
-            /**
-             * Renewall
-             * @default false
-             */
-            renewAll?: boolean;
-        };
-        /** VideoSizeMaintenanceSummary */
-        VideoSizeMaintenanceSummary: {
-            /** Autopublish */
-            autoPublish: boolean;
-            /** Coveragecount */
-            coverageCount: number;
-            /** Earliestexpiresat */
-            earliestExpiresAt: string | null;
-            /** Enabled */
-            enabled: boolean;
-            /** Lasterror */
-            lastError: string | null;
-            lastJob: components["schemas"]["VideoSizeJobSummary"] | null;
-            /** Nextcheckat */
-            nextCheckAt: string | null;
-            /** Observedat */
-            observedAt: string | null;
-            /** Pendingcount */
-            pendingCount: number;
-            publication: components["schemas"]["VideoSizePublicationSummary"] | null;
-            /** State */
-            state: string;
-            /** Strmcount */
-            strmCount: number;
-        } & {
-            [key: string]: unknown;
-        };
-        /** VideoSizePublicationSummary */
-        VideoSizePublicationSummary: {
-            /** Generation */
-            generation: string;
-            /** Relayconfirmedat */
-            relayConfirmedAt: string | null;
-            /** State */
-            state: string;
-        } & {
-            [key: string]: unknown;
-        };
-        /** VideoSizeScheduleRequest */
-        VideoSizeScheduleRequest: {
-            /** Autopublish */
-            autoPublish: boolean;
-            /** Enabled */
-            enabled: boolean;
         };
     };
     responses: never;
@@ -7967,107 +7926,6 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    video_size_maintenance_api_v1_assets_roots__root_id__video_size_maintenance_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                root_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["VideoSizeMaintenanceSummary"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    video_size_maintenance_schedule_api_v1_assets_roots__root_id__video_size_maintenance_put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                root_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["VideoSizeScheduleRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    maintain_video_sizes_api_v1_assets_roots__root_id__video_size_maintenance_run_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                root_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["VideoSizeMaintenanceRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            410: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9157,6 +9015,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    diagnostics_api_v1_jobs__job_id__diagnostics_get: {
+        parameters: {
+            query?: {
+                download?: boolean;
+            };
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticReport"];
                 };
             };
             /** @description Validation Error */
@@ -11348,6 +11239,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateAccepted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    diagnostics_api_v1_system_updates_requests__request_id__diagnostics_get: {
+        parameters: {
+            query?: {
+                download?: boolean;
+            };
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticReport"];
                 };
             };
             /** @description Validation Error */

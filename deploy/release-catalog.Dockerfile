@@ -1,3 +1,6 @@
+# check=skip=InvalidDefaultArgInFrom
+
+# The build supplies the verified runtime image through this required argument.
 ARG AUTOMEDIA_RUNTIME_IMAGE
 FROM ${AUTOMEDIA_RUNTIME_IMAGE} AS runtime
 FROM scratch

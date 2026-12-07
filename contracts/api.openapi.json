@@ -1469,6 +1469,107 @@
         "title": "DashboardTmdbConnection",
         "type": "object"
       },
+      "DiagnosticEntry": {
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "job",
+              "task",
+              "transfer",
+              "delivery",
+              "update"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          }
+        },
+        "required": [
+          "source",
+          "id"
+        ],
+        "title": "DiagnosticEntry",
+        "type": "object"
+      },
+      "DiagnosticReport": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/DiagnosticEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "taskId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taskid"
+          }
+        },
+        "required": [
+          "id",
+          "entries"
+        ],
+        "title": "DiagnosticReport",
+        "type": "object"
+      },
       "DiscoveryDetailResponse": {
         "additionalProperties": true,
         "properties": {
@@ -3543,11 +3644,6 @@
             },
             "title": "Roots",
             "type": "array"
-          },
-          "videoSizeMaintenanceAvailable": {
-            "default": false,
-            "title": "Videosizemaintenanceavailable",
-            "type": "boolean"
           }
         },
         "required": [
@@ -16451,9 +16547,7 @@
             "items": {
               "enum": [
                 "automedia",
-                "drivemby-size-relay",
-                "pansou",
-                "update-controller"
+                "pansou"
               ],
               "type": "string"
             },
@@ -16567,194 +16661,6 @@
           }
         },
         "title": "VideoSizeCollectionRequest",
-        "type": "object"
-      },
-      "VideoSizeJobSummary": {
-        "additionalProperties": true,
-        "properties": {
-          "jobId": {
-            "title": "Jobid",
-            "type": "string"
-          },
-          "state": {
-            "title": "State",
-            "type": "string"
-          }
-        },
-        "required": [
-          "jobId",
-          "state"
-        ],
-        "title": "VideoSizeJobSummary",
-        "type": "object"
-      },
-      "VideoSizeMaintenanceRequest": {
-        "properties": {
-          "renewAll": {
-            "default": false,
-            "title": "Renewall",
-            "type": "boolean"
-          }
-        },
-        "title": "VideoSizeMaintenanceRequest",
-        "type": "object"
-      },
-      "VideoSizeMaintenanceSummary": {
-        "additionalProperties": true,
-        "properties": {
-          "autoPublish": {
-            "title": "Autopublish",
-            "type": "boolean"
-          },
-          "coverageCount": {
-            "title": "Coveragecount",
-            "type": "integer"
-          },
-          "earliestExpiresAt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Earliestexpiresat"
-          },
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "lastError": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Lasterror"
-          },
-          "lastJob": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/VideoSizeJobSummary"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "nextCheckAt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Nextcheckat"
-          },
-          "observedAt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Observedat"
-          },
-          "pendingCount": {
-            "title": "Pendingcount",
-            "type": "integer"
-          },
-          "publication": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/VideoSizePublicationSummary"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "state": {
-            "title": "State",
-            "type": "string"
-          },
-          "strmCount": {
-            "title": "Strmcount",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "enabled",
-          "autoPublish",
-          "state",
-          "coverageCount",
-          "strmCount",
-          "pendingCount",
-          "observedAt",
-          "earliestExpiresAt",
-          "nextCheckAt",
-          "lastError",
-          "lastJob",
-          "publication"
-        ],
-        "title": "VideoSizeMaintenanceSummary",
-        "type": "object"
-      },
-      "VideoSizePublicationSummary": {
-        "additionalProperties": true,
-        "properties": {
-          "generation": {
-            "title": "Generation",
-            "type": "string"
-          },
-          "relayConfirmedAt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Relayconfirmedat"
-          },
-          "state": {
-            "title": "State",
-            "type": "string"
-          }
-        },
-        "required": [
-          "generation",
-          "state",
-          "relayConfirmedAt"
-        ],
-        "title": "VideoSizePublicationSummary",
-        "type": "object"
-      },
-      "VideoSizeScheduleRequest": {
-        "properties": {
-          "autoPublish": {
-            "title": "Autopublish",
-            "type": "boolean"
-          },
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "enabled",
-          "autoPublish"
-        ],
-        "title": "VideoSizeScheduleRequest",
         "type": "object"
       }
     }
@@ -17642,137 +17548,6 @@
           }
         },
         "summary": "Schedule"
-      }
-    },
-    "/api/v1/assets/roots/{root_id}/video-size-maintenance": {
-      "get": {
-        "operationId": "video_size_maintenance_api_v1_assets_roots__root_id__video_size_maintenance_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "root_id",
-            "required": true,
-            "schema": {
-              "title": "Root Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoSizeMaintenanceSummary"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Video Size Maintenance"
-      },
-      "put": {
-        "operationId": "video_size_maintenance_schedule_api_v1_assets_roots__root_id__video_size_maintenance_put",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "root_id",
-            "required": true,
-            "schema": {
-              "title": "Root Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/VideoSizeScheduleRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "410": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Video Size Maintenance Schedule"
-      }
-    },
-    "/api/v1/assets/roots/{root_id}/video-size-maintenance/run": {
-      "post": {
-        "operationId": "maintain_video_sizes_api_v1_assets_roots__root_id__video_size_maintenance_run_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "root_id",
-            "required": true,
-            "schema": {
-              "title": "Root Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/VideoSizeMaintenanceRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "410": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Maintain Video Sizes"
       }
     },
     "/api/v1/assets/roots/{root_id}/video-sizes": {
@@ -19442,6 +19217,55 @@
           }
         },
         "summary": "Cancel"
+      }
+    },
+    "/api/v1/jobs/{job_id}/diagnostics": {
+      "get": {
+        "operationId": "diagnostics_api_v1_jobs__job_id__diagnostics_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "download",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Download",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosticReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Diagnostics"
       }
     },
     "/api/v1/jobs/{job_id}/retry": {
@@ -22586,6 +22410,56 @@
           }
         },
         "summary": "Cancel"
+      }
+    },
+    "/api/v1/system/updates/requests/{request_id}/diagnostics": {
+      "get": {
+        "operationId": "diagnostics_api_v1_system_updates_requests__request_id__diagnostics_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "download",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Download",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosticReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Diagnostics"
       }
     },
     "/api/v1/system/updates/requests/{request_id}/resolve": {

@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { DiagnosticDetails } from "../components/DiagnosticDetails";
 import { Pause, RefreshCw } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, post, safeExternalUrl } from "../api";
@@ -106,7 +107,8 @@ export function JobDetailPage() {
         </section>}
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
         {originalTransfer && <Link className="button-link" to={`/jobs/${encodeURIComponent(originalTransfer.id)}`}>{originalTransfer.title}</Link>}
-        {windowStart && <Link className="button-link job-log-link" to={`/jobs?${logWindow}`}>查看相关日志</Link>}
+        {windowStart && <Link className="button-link job-log-link" to={`/jobs?${logWindow}`}>查看同期运行日志</Link>}
+        <DiagnosticDetails url={`/api/v1/jobs/${encodeURIComponent(job.id)}/diagnostics`} />
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>
           <p className="muted">功能：{job.functionLabel || "系统作业"}</p>

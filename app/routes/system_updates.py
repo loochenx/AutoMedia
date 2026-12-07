@@ -5,8 +5,9 @@ from collections.abc import Sequence
 from typing import Annotated, Protocol
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Response
 
+from app.contracts.diagnostics import DiagnosticReport
 from app.contracts.system_updates import (
     INSTALL_PLAN_CHANGED, SUITE_UPDATE_SERVICES, ReleaseChannel, SystemUpdateView, UpdateAccepted, UpdateOperation, UpdatePolicy, UpdateRequestReceipt, UpdateSelection,
     UpdateServiceID,
@@ -79,5 +80,15 @@ def create_router(services: UpdateServices) -> APIRouter:
             return await asyncio.to_thread(services.system_updates.request_status, request_id)
         except (OSError, ValueError) as exc:
             raise HTTPException(503, detail="请求状态暂不可用") from exc
+
+    @router.get("/system/updates/requests/{request_id}/diagnostics", response_model=DiagnosticReport)
+    async def diagnostics(request_id: UUID, response: Response, download: bool = False):
+        report = await asyncio.to_thread(services.system_updates.diagnostics, request_id)
+        if report is None:
+            raise HTTPException(404, detail="未找到该更新请求的诊断记录")
+        if download:
+            response.headers["Content-Disposition"] = 'attachment; filename="automedia-update-diagnostics.json"'
+        response.headers["Cache-Control"] = "no-store"
+        return report
 
     return router

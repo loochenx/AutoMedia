@@ -262,7 +262,7 @@ it("未知版本或不可更新时不显示最新", async () => {
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
 });
 
-it("一键更新排除旧执行器返回的 Agent，默认策略修改仍作用于 PanSou", async () => {
+it("一键更新排除已退役的组件，默认策略修改仍作用于 PanSou", async () => {
   const fetchMock = mount({ ...base, components: [
     ...base.components,
     ...["automedia", "drivemby-size-relay", "update-controller", "drivemby-agent"].map(id => ({
@@ -277,7 +277,7 @@ it("一键更新排除旧执行器返回的 Agent，默认策略修改仍作用�
   fireEvent.click(update);
   await screen.findByRole("heading", { name: "已排队" });
   const body = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/run'))?.[1]?.body;
-  expect(JSON.parse(String(body)).services).toEqual(["pansou", "automedia", "drivemby-size-relay", "update-controller"]);
+  expect(JSON.parse(String(body)).services).toEqual(["pansou", "automedia"]);
 });
 
 it("只有 Agent 可更新时不开放一键更新", async () => {

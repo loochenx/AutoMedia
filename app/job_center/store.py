@@ -362,11 +362,6 @@ class JobStore:
     def request_cancel(self, job_id: str) -> Dict[str, Any]:
         with write_transaction(self.conn):
             job = self.get(job_id)
-            if job['kind'] == 'strm_video_size_maintain' and self.conn.execute(
-                "SELECT 1 FROM video_size_publication WHERE job_id=? AND state IN ('prepared','switched')",
-                (job_id,),
-            ).fetchone():
-                raise ValueError('大小清单已进入发布恢复阶段，请等待本轮确认完成；可停用自动维护以停止后续任务')
             if job["state"] == "queued":
                 return self.finish(job_id, "cancelled", "排队作业已取消")
             if job["state"] not in {"running", "waiting_retry", "waiting_user"}:

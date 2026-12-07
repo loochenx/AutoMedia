@@ -120,7 +120,7 @@ def test_retired_size_maintenance_still_requires_management_csrf(monkeypatch):
             assert method(url, json=payload).status_code == 403
             assert method(url, json=payload, headers={'X-CSRF-Token': 'incorrect-token'}).status_code == 403
             response = method(url, json=payload, headers={'X-CSRF-Token': csrf})
-            assert response.status_code == 410 and response.json()['detail'] == '原视频大小维护已停用'
+            assert response.status_code == 404
     finally:
         client.__exit__(None, None, None)
 
