@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.contracts.assets import InventoryBlockReason
 from app.domain import TaskState
 
 JobState = Literal["queued", "running", "waiting_user", "waiting_resource", "waiting_retry", "succeeded", "completed", "adopted", "failed", "cancelled"]
@@ -18,6 +19,13 @@ AssetPresence = Literal["present", "missing_candidate", "missing_confirmed"]
 
 class TransportModel(BaseModel):
     model_config = ConfigDict(extra="allow")
+
+
+class SubscriptionInventoryBlock(TransportModel):
+    reason: InventoryBlockReason
+    rootId: str | None = None
+    lastCompleteAt: str | None = None
+    reconcileJobId: str | None = None
 
 
 class Pan115Connection(BaseModel):
@@ -271,6 +279,7 @@ class SubscriptionListItem(SubscriptionResponse):
     expectedCount: int | None = None
     presentCount: int | None = None
     inventoryState: Literal["current", "unavailable"] | None = None
+    inventoryBlock: SubscriptionInventoryBlock | None = None
 
 
 class EpisodeAlias(TransportModel):
@@ -325,6 +334,7 @@ class SubscriptionDetail(SubscriptionResponse):
     presentCount: int | None = None
     missingCount: int | None = None
     inventoryState: Literal["current", "unavailable"] | None = None
+    inventoryBlock: SubscriptionInventoryBlock | None = None
     movieTask: SubscriptionEpisode | None = None
 
 

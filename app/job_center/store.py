@@ -277,13 +277,14 @@ class JobStore:
         failure_code: Optional[str] = None,
         failure_detail: Optional[str] = None,
         next_run_at: Optional[str] = None,
+        stage: Optional[str] = None,
     ) -> Dict[str, Any]:
         if state not in TERMINAL_STATES | {"waiting_user", "waiting_retry"}:
             raise ValueError("invalid terminal state")
         job = self.get(job_id)
         now = iso()
         completed = now if state in TERMINAL_STATES else None
-        final_stage = (
+        final_stage = stage or (
             job.get("stage")
             if state in {"failed", "waiting_user", "waiting_retry"}
             else state

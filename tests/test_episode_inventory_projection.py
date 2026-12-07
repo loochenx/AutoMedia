@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -14,6 +15,7 @@ from app.application.inventory_reconciliation import adopt_local_assets, missing
 from app.config import AppPaths
 from app.contracts.episode_identity import EpisodeIdentityError
 from app.episode_store import EpisodeCache
+from app.job_center import JobCenter
 from app.job_center.constants import _JobDeferred
 from app.job_center.episode_identity_jobs import EpisodeIdentityJobs, EpisodeIdentityJobDependencies
 from app.job_center.store import JobStore
@@ -22,6 +24,7 @@ from app.services.episode_identity.inventory_backfill import backfill_inventory_
 from app.services.filesystem_catalog.library import AssetLibraryQuery
 from app.services.library_inventory import InventoryUnavailable
 from app.services.strm import build_strm_url
+from job_fixtures import pipeline_double
 from test_episode_identity_context import bound as bound
 from test_episode_task_creation import enable
 from test_pipeline_delivery_context import delivery as delivery
@@ -146,6 +149,65 @@ def test_backfill_is_resumable_and_never_publishes_a_stale_or_cancelled_page(bou
         backfill_inventory_page(conn,library.root_id,scan,checkpoint=lambda:None)
     with pytest.raises(InventoryUnavailable):
         library.present_episodes(229192)
+
+
+def test_reconcile_waits_across_backfill_retries_and_uses_the_current_scan(bound, monkeypatch):
+    conn, engine, old, alias, _ = enable(bound, monkeypatch)
+    with conn:
+        conn.execute("UPDATE pipeline_task SET state='cancelled' WHERE id=?", (old["id"],))
+    _file(engine, 229192, 1, 54)
+    library = engine.snapshots.local_reader()
+    old_scan = _scan(conn, library)
+    cache = EpisodeCache(conn)
+    episodes = [{"season": 2, "episode": 1, "air_date": "2000-01-01"}]
+    cache.replace_tmdb_episodes(987654, episodes)
+    cache.record_subscription_schedule(987654, {2: 1}, 2, "Ended")
+    cache.record_series_status(987654, "Ended")
+    engine.tmdb = SimpleNamespace(
+        tv_show_details=AsyncMock(return_value=SimpleNamespace(
+            expected_episodes={2: 1}, last_aired_season=2, status="Ended", first_air_date=None, poster_path=None,
+        )),
+        season_episodes=AsyncMock(return_value=episodes),
+    )
+    center = JobCenter(conn, pipeline_double(conn, engine), SimpleNamespace())
+    job_id = center.enqueue_reconcile(alias["id"], "scheduled")["jobId"]
+
+    for _ in range(6):
+        asyncio.run(center._worker_step("system"))
+        job = center.store.get(job_id)
+        assert (job["state"], job["failure_code"]) == ("waiting_retry", "identity_inventory_backfill_pending")
+        with conn:
+            conn.execute("UPDATE job_run SET next_run_at=? WHERE id=?", (iso(), job_id))
+    assert [task["id"] for task in engine.store.list_tasks(subscription_id=alias["id"])] == [old["id"]]
+
+    current_scan = _scan(conn, library)
+    with pytest.raises(EpisodeIdentityError, match="identity_inventory_scan_changed"):
+        backfill_inventory_page(conn, library.root_id, old_scan, checkpoint=lambda: None)
+    backfill_inventory_page(conn, library.root_id, current_scan, checkpoint=lambda: None)
+
+    adopt = engine.reconciliation._adopt
+    latest_scan = None
+
+    async def publish_during_adoption(reader, subscription, snapshot):
+        nonlocal latest_scan
+        count = await adopt(reader, subscription, snapshot)
+        if latest_scan is None:
+            latest_scan = _scan(conn, library)
+        return count
+
+    monkeypatch.setattr(engine.reconciliation, "_adopt", publish_during_adoption)
+    asyncio.run(center._worker_step("system"))
+    job = center.store.get(job_id)
+    assert (job["state"], job["failure_code"]) == ("waiting_retry", "inventory_not_current")
+    assert latest_scan and latest_scan != current_scan
+    backfill_inventory_page(conn, library.root_id, latest_scan, checkpoint=lambda: None)
+    with conn:
+        conn.execute("UPDATE job_run SET next_run_at=? WHERE id=?", (iso(), job_id))
+    asyncio.run(center._worker_step("system"))
+    assert center.store.get(job_id)["state"] == "succeeded"
+    assert library.present_episodes(987654) == {(2, 1)}
+    assert [task["id"] for task in engine.store.list_tasks(subscription_id=alias["id"])] == [old["id"]]
+    assert conn.execute("SELECT COUNT(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize('case', ['reuse','quality','leased','two_versions','replace','changed_mapping'])

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, Status, useConfirm, SegmentedFilter } from "../components/UI";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
@@ -40,7 +40,8 @@ export function AssetInventoryPage() {
   const client = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
-  const [rootId, setRootId] = useState("");
+  const [params, setParams] = useSearchParams();
+  const rootId = params.get("root");
   const [scanChoice, setScanChoice] = useState({ rootId: "", scanId: "" });
   const [issuePage, setIssuePage] = useState({ scanId: "", offset: 0 });
   const [assetPage, setAssetPage] = useState({ key: "", offset: 0 });
@@ -54,7 +55,8 @@ export function AssetInventoryPage() {
     refetchOnWindowFocus: true,
   });
   const roots = overview.data?.roots || [];
-  const root = roots.find((item) => item.id === rootId) || roots[0];
+  const root = roots.find((item) => item.id === rootId)
+    || roots.find((item) => item.path === overview.data?.configuredPath) || roots[0];
   const scanning = !!overview.data?.activeJobs.some(job => job.targetId === root?.id);
   const scans = useQuery({
     queryKey: ["asset-inventory", "scans", root?.id, scanning], enabled: !!root,
@@ -114,7 +116,11 @@ export function AssetInventoryPage() {
       {root && <>
         <section className="panel">
           <div className="panel-head"><h2>媒体目录</h2></div>
-          {roots.length > 1 && <label>选择目录<select aria-label="选择媒体目录" value={root.id} onChange={(event) => setRootId(event.target.value)}>
+          {roots.length > 1 && <label>选择目录<select aria-label="选择媒体目录" value={root.id} onChange={(event) => {
+            const next = new URLSearchParams(params);
+            next.set("root", event.target.value);
+            setParams(next, { replace: true });
+          }}>
             {roots.map((item) => <option value={item.id} key={item.id}>{item.path}</option>)}
           </select></label>}
           <p className="break-all">{root.path}</p>

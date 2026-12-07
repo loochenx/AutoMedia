@@ -5,6 +5,12 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 
+InventoryBlockReason = Literal[
+    "not_configured", "binding_unavailable", "scan_required", "scan_in_progress",
+    "scan_stale", "scan_review", "scan_changed", "identity_backfill_pending",
+]
+
+
 @dataclass(frozen=True, slots=True)
 class MediaIdentity:
     kind: Literal["movie", "tv"]

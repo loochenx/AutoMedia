@@ -29,7 +29,6 @@ from app.services.pan115_guard import (
 )
 from app.job_center.operations import OPERATIONS_BY_ID
 from app.services.local_media import LocalMediaWrites
-from app.services.library_inventory import InventoryUnavailable
 from app.services.season_alias import (
     AliasRuleStore,
 )
@@ -1235,7 +1234,7 @@ class JobCenter:
                 logger.exception("Could not release cancelled unified job %s", job["id"])
             raise
         except Exception as exc:
-            if self._defer_reconcile_inventory_error(job, exc) or self._defer_reconcile_network_error(job, exc):
+            if self._defer_reconcile_network_error(job, exc):
                 return
             logger.exception("Unified job %s failed", job["id"])
             self.store.finish(
@@ -1248,35 +1247,17 @@ class JobCenter:
                 failure_detail=safe_error_text(exc),
             )
 
-    def _defer_reconcile_inventory_error(self, job: dict, exc: Exception) -> bool:
-        if (job["kind"] != "subscription_reconcile" or not isinstance(exc, InventoryUnavailable)
-                or exc.code not in {"inventory_not_current", "inventory_binding_unavailable", "inventory_file_changed"}):
-            return False
-        subscription = self.pipeline.subscription_repo.get(job["target_id"])
-        if (not subscription or not subscription["enabled"] or subscription["archived_at"]
-                or not subscription["reconcile_token"] or job.get("mode") != f"scope:{subscription['reconcile_token']}"):
-            return False
-        if self.store.cancelled(job["id"]):
-            self.store.finish(job["id"], "cancelled", "已取消订阅核对")
-        else:
-            delay = min(300, 30 * 2 ** min(4, max(0, int(job["attempt_count"]) - 1)))
-            self.store.finish(
-                job["id"], "waiting_retry", "库存暂不可用，稍后继续核对",
-                failure_code=exc.code, failure_detail=safe_error_text(exc),
-                next_run_at=iso(utcnow() + timedelta(seconds=delay)),
-            )
-        return True
-
     def _defer_reconcile_network_error(self, job: dict, exc: Exception) -> bool:
+        if job['kind'] != 'subscription_reconcile':
+            return False
         code = failure_code_for(exc)
-        if (job['kind'] != 'subscription_reconcile'
-                or code not in {'provider_timeout', 'provider_unreachable'}
-                or int(job['attempt_count']) >= 3):
+        attempts = int(job['attempt_count']) - int(_json(job.get('metadata_json')).get('inventoryRetryAttempts', 0))
+        if code not in {'provider_timeout', 'provider_unreachable'} or attempts >= 3:
             return False
         if self.store.cancelled(job['id']):
             self.store.finish(job['id'], 'cancelled', '已取消订阅核对')
             return True
-        delay = 60 * 2 ** max(0, int(job['attempt_count']) - 1)
+        delay = 60 * 2 ** max(0, attempts - 1)
         self.store.finish(job['id'], 'waiting_retry', '外部服务暂时无法连接，稍后继续核对',
                           failure_code=code, failure_detail=safe_error_text(exc),
                           next_run_at=iso(utcnow() + timedelta(seconds=delay)))

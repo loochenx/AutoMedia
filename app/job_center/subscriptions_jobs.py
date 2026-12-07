@@ -102,14 +102,18 @@ class SubscriptionJobs:
             indeterminate=False,
         )
         errors: list[Exception] = []
+        inventory_wait: InventoryUnavailable | None = None
         for index, subscription in enumerate(subscriptions, 1):
             self.dependencies.checkpoint(job["id"])
             try:
                 if metadata.get("classifyResources") and not continuing_seasons:
                     self.dependencies.resources.classify_subscription_work(subscription)
                 result = await self.reconcile_subscription(job, subscription, force=mode == "refresh" and not continuing_seasons)
-            except InventoryUnavailable:
-                raise
+            except InventoryUnavailable as exc:
+                inventory_wait = exc
+                if job["target_id"] != "all" or exc.code != "identity_inventory_backfill_pending":
+                    break
+                continue
             except (httpx.HTTPError, ValueError, TimeoutError) as exc:
                 if job["target_id"] != "all":
                     raise
@@ -160,7 +164,17 @@ class SubscriptionJobs:
                 completed.add(subscription["id"])
                 metadata["completedSubscriptionIds"] = sorted(completed)
                 self.dependencies.jobs.update_metadata(job["id"], metadata)
-        if errors:
+        if inventory_wait is not None:
+            self.dependencies.checkpoint(job["id"])
+            attempts = int(metadata.get("inventoryRetryAttempts", 0))
+            delay = min(600, 30 * 2 ** min(5, attempts))
+            self.dependencies.jobs.update_metadata(job["id"], {**metadata, "inventoryRetryAttempts": attempts + 1})
+            self.dependencies.jobs.finish(
+                job["id"], "waiting_retry", "等待库存恢复后继续缺集核对",
+                stage="inventory", failure_code=inventory_wait.code, failure_detail=str(inventory_wait),
+                next_run_at=iso(utcnow() + timedelta(seconds=delay)),
+            )
+        elif errors:
             raise next((exc for exc in errors if failure_code_for(exc) in {"provider_timeout", "provider_unreachable"}), errors[0])
 
     async def restart_subscription(self, job: Dict[str, Any]) -> None:
@@ -203,7 +217,16 @@ class SubscriptionJobs:
         self.dependencies.checkpoint(job["id"])
         self.dependencies.jobs.progress(job["id"], "reconcile", "核对订阅缺失内容", 3, 4)
         # 重新开始是用户亲手按的：哪怕这部剧已经完结收齐，也要整套重来一遍。
-        await self.reconcile_subscription(job, subscription, force=True)
+        try:
+            await self.reconcile_subscription(job, subscription, force=True)
+        except InventoryUnavailable as exc:
+            if exc.code != "identity_inventory_backfill_pending" or int(job["attempt_count"]) >= 5:
+                raise
+            self.dependencies.jobs.finish(
+                job["id"], "waiting_retry", "等待当前库存编号核对完成",
+                failure_code=exc.code, next_run_at=iso(utcnow() + timedelta(seconds=30 * int(job["attempt_count"]))),
+            )
+            raise _JobDeferred from None
         self.dependencies.checkpoint(job["id"])
         self.dependencies.jobs.progress(job["id"], "prewarm", "强制刷新 PanSou 资源", 4, 4)
         await self.run_prewarm(
@@ -218,14 +241,7 @@ class SubscriptionJobs:
         force: bool = False,
     ) -> dict:
         # Record the actual tasks returned by reconciliation, irrespective of existing history.
-        try:
-            result = await self.dependencies.reconcile_subscription(subscription, force=force)
-        except InventoryUnavailable as exc:
-            if exc.code != 'identity_inventory_backfill_pending' or int(job['attempt_count']) >= 5:
-                raise
-            self.dependencies.jobs.finish(job['id'],'waiting_retry','等待当前库存编号核对完成',
-                failure_code=exc.code,next_run_at=iso(utcnow()+timedelta(seconds=30*int(job['attempt_count']))))
-            raise _JobDeferred from None
+        result = await self.dependencies.reconcile_subscription(subscription, force=force)
         for task in result.get("createdTasks", []):
             self.dependencies.jobs.relate(
                 job["id"], "pipeline_task", task["id"], "related",

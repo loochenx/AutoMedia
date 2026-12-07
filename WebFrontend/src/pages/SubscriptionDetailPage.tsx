@@ -6,7 +6,7 @@ import { api, post } from "../api";
 import { EpisodeIdentityMapping } from "../components/EpisodeIdentityPanel";
 import { MediaOverview } from "../components/MediaOverview";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, OffsetPager, PageHeader, Status, useConfirm } from "../components/UI";
-import { useActionFeedback } from "../hooks";
+import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import type { components } from "../generated/api";
 import type { EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode } from "../types";
 import { dateTimeLabel, episodeStatusLabel } from "../uiLabels";
@@ -14,6 +14,7 @@ import { PackFillDialog } from "./packParts";
 import { listUrl } from "./detailNav";
 import { subscriptionPresentation } from "./subscriptionParts";
 import { EpisodeCard, EpisodeSection, episodeBucket, LIBRARY_STATES } from "./subscription/EpisodeGrid";
+import { SubscriptionInventoryNotice } from "./subscription/SubscriptionInventoryNotice";
 import { candidateDialogTitle, filesDialogTitle, SubscriptionCandidates, TransferFilePicker } from "./subscription/TransferFilePicker";
 
 export { episodeBucket };
@@ -51,6 +52,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyOffset, setHistoryOffset] = useState(0);
   const focusEpisode = params.get("episode");
+  const visibleInventoryPoll = useVisiblePollInterval(15000);
   const back = (
     <DetailBackLink to={listUrl("/subscriptions", params)}>
       {params.get("discover") === "1" ? "返回搜索结果" : "返回我的订阅"}
@@ -60,6 +62,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     queryKey: ["subscription", subscriptionId],
     queryFn: ({ signal }) => api<SubscriptionDetail>(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { signal }),
     enabled: Boolean(subscriptionId),
+    refetchInterval: query => query.state.data?.inventoryState === "unavailable" ? visibleInventoryPoll : false,
   });
   const history = useQuery({
     queryKey: ["subscription-history", subscriptionId, historyOffset],
@@ -159,9 +162,13 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       icon: <RefreshCw size={16} />,
       hint: "只比这一部：TMDB 上有、库里没有的集排进检索。",
       primary: true,
-      disabled: action.busy,
+      disabled: action.busy || Boolean(detail.data.inventoryBlock?.reconcileJobId),
       onSelect: () => void action.run(
-        () => post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/reconcile`), "已安排核对",
+        async () => {
+          const result = await post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/reconcile`);
+          if (!inventoryAvailable) await refresh();
+          return result;
+        }, inventoryAvailable ? "已安排核对" : "已排队，库存恢复后继续核对",
       ),
     }] : []),
     ...(active ? [{
@@ -295,6 +302,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       <div className="detail-stack">
+        {!inventoryAvailable && <SubscriptionInventoryNotice block={detail.data.inventoryBlock} />}
         <MediaOverview label="订阅概况" title={detail.data.title} poster={detail.data.posterURL}>
           <div className="media-overview-meta">
             {badge && <Status {...badge} />}
