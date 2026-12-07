@@ -189,6 +189,24 @@ def frozen_output_task(task: dict) -> dict:
     return output_task_projection(task,context)
 
 
+def frozen_episode_output(task: dict) -> dict[str, int] | None:
+    """Expose differing output coordinates from the recorded task only."""
+    if task.get("media_kind") != "tv":
+        return None
+    try:
+        projected = frozen_output_task(task)
+        coordinate = projected["tmdb_id"], projected["season"], projected["episode"]
+        if coordinate == (task["tmdb_id"], task["season"], task["episode"]):
+            return None
+        tmdb_id, season, episode = coordinate
+        if not all(type(value) is int for value in coordinate):
+            return None
+        return {"tmdbId": tmdb_id, "season": season, "episode": episode}
+    except (TypeError, ValueError, KeyError, AttributeError):
+        # A damaged envelope must not prevent inspection of a historical task.
+        return None
+
+
 def _episode_binding_naming(context: FrozenDeliveryContextV2) -> dict:
     from uuid import UUID
     try:

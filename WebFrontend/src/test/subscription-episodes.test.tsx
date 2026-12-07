@@ -183,6 +183,19 @@ describe("分集网格", () => {
 describe("两套编号", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+  it("保留订阅定位并标出当前整理编号", async () => {
+    renderPage("/subscriptions/sub-1?episode=2x1", {
+      ...detail,
+      episodes: [{
+        season: 2, episode: 1, status: "completed",
+        episodeOutput: { tmdbId: 229192, season: 1, episode: 54 },
+      }],
+    });
+    expect(await screen.findByText("S02E01")).toBeInTheDocument();
+    expect(screen.getByText("当前整理编号 S01E54 · TMDB 229192")).toBeInTheDocument();
+    expect(document.querySelector('[data-episode="2x1"]')).toHaveClass("is-focused");
+  });
+
   // 《一念永恒》的资源全按 S03E49 命名。卡片上只有 S01E155 时，为什么某个包
   // 能对上，界面上一个字都看不出来。
   it("有对照的那一集，把资源里的写法作为别名写出来", async () => {

@@ -5,6 +5,9 @@ const observation = {
   path: "电影/这是一个用于检查窄屏长路径换行的作品名称（2026） {tmdb-12345}/movie.strm",
   sha256: "abc123".repeat(10), status: "unidentified", identity: null,
 };
+const episodeObservation = {
+  ...observation, status: "verified", identity: { kind: "tv", tmdbId: 987654, season: 2, episode: 1 },
+};
 
 for (const empty of [false, true]) {
   test(empty ? "首次登记明确确认挂载再排队" : "资产问题、版本和后台扫描在各尺寸可用", async ({ page }, testInfo) => {
@@ -28,8 +31,11 @@ for (const empty of [false, true]) {
         active = true; body = { jobId: "job-1", state: "queued" };
       } else if (pathname.endsWith("/scans")) body = [scan];
       else if (pathname.endsWith("/issues")) body = { total: 1, items: [{ path: observation.path, reason: "identity_conflict" }] };
-      else if (pathname.endsWith("/versions")) body = [{ id: "v1", createdAt: scan.finishedAt, observation }];
-      else if (pathname.endsWith("/assets")) body = { total: 1, items: [{ id: "asset-1", versionId: "v1", state: "present", observation }] };
+      else if (pathname.endsWith("/versions")) body = [{ id: "v1", createdAt: scan.finishedAt, observation: episodeObservation }];
+      else if (pathname.endsWith("/assets")) body = { total: 1, items: [{
+        id: "asset-1", versionId: "v1", state: "present", observation: episodeObservation,
+        episodeOutput: { tmdbId: 229192, season: 1, episode: 54 },
+      }] };
       await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
     });
     await page.goto("/maintenance/assets");
@@ -42,8 +48,12 @@ for (const empty of [false, true]) {
       await expect.poll(() => registered).toBe(true);
     } else {
       await expect(page.getByText("媒体身份冲突", { exact: true })).toBeVisible();
+      await expect(page.getByText("文件编号 S02E01 · TMDB 987654 · 文件存在")).toBeVisible();
+      await expect(page.getByText("当前整理编号 S01E54 · TMDB 229192")).toBeVisible();
       await page.getByRole("button", { name: "查看版本" }).click();
       await expect(page.getByRole("heading", { name: "版本记录" })).toBeVisible();
+      await expect(page.getByText("文件编号 S02E01 · TMDB 987654", { exact: true })).toBeVisible();
+      await expect(page.getByText("当前整理编号 S01E54 · TMDB 229192")).toHaveCount(1);
       await expect(page.getByText("abc123abc123", { exact: true })).toBeVisible();
       await page.getByRole("button", { name: "扫描目录", exact: true }).click();
       await expect(page.getByRole("button", { name: "扫描目录", exact: true })).toBeDisabled();

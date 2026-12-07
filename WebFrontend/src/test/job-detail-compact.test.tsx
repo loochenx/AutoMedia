@@ -31,6 +31,18 @@ function mountDetail(job: Record<string, unknown>) {
 }
 
 describe("任务详情", () => {
+  it("展示任务记录的整理编号并按订阅编号返回", async () => {
+    mountDetail({
+      id: "media:task-1", kind: "media_pipeline", module: "media", title: "沧元图 S02E01",
+      state: "succeeded", pipelineState: "completed", completionPolicy: "asset_delivery_v1",
+      subscriptionId: "sub-1", season: 2, episode: 1, events: [],
+      episodeOutput: { tmdbId: 229192, season: 1, episode: 54 },
+    });
+    expect(await screen.findByText("任务整理编号 S01E54 · TMDB 229192")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查看订阅" }));
+    expect(await screen.findByText(/episode=2x1/)).toBeInTheDocument();
+  });
+
   it("进度条是五个阶段，当前那段单独标出来", () => {
     const { container } = render(<PipelineSteps current="transferring" completionPolicy="asset_delivery_v1" />);
     const steps = [...container.querySelectorAll(".stepper li")];

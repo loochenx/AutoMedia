@@ -9,15 +9,11 @@ import type {
   PackScanDetail as PackScanResult,
   PackScanResumable as Resumable,
 } from "../types";
-import { fileSizeLabel, packRowStatusLabel } from "../uiLabels";
+import { episodeCode, fileSizeLabel, packRowStatusLabel } from "../uiLabels";
 
 export type { Resumable };
 
 type Choice = { fileId: string; checked: boolean };
-
-export function episodeCode(season: number, episode: number) {
-  return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
-}
 
 /**
  * 一集有多个候选文件时，路径里共有的那一段区分不了任何东西。去掉全部候选共有的

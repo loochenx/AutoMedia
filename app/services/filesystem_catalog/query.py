@@ -112,12 +112,36 @@ class CatalogQuery:
             (*params, max(1, min(limit, 200)), max(0, offset)),
         ).fetchall()
         provenance = version_provenance(self.conn, [row["current_version_id"] for row in rows])
-        return {"root": root, "total": total, "items": [
+        items = [
             {"id": row["id"], "version_id": row["current_version_id"], "state": row["state"],
              "missing_since": row["missing_since"], "missing_count": row["missing_count"],
              "observation": json.loads(row["observation_json"]),
              "provenance": provenance[row["current_version_id"]]} for row in rows
-        ]}
+        ]
+        if root["inventory_state"] == "current":
+            tv_assets = {
+                item["id"]: item for item in items if item["state"] == "present"
+                and isinstance(observation := item["observation"], dict) and observation.get("status") == "verified"
+                and isinstance(identity := observation.get("identity"), dict) and identity.get("kind") == "tv"
+            }
+            if tv_assets:
+                self._add_episode_outputs(root_id, tv_assets)
+        return {"root": root, "total": total, "items": items}
+
+    def _add_episode_outputs(self, root_id: str, assets: dict[str, dict]) -> None:
+        from app.services.episode_identity.inventory_projection import inventory_projection
+        from app.services.filesystem_catalog.library import library_source
+
+        source = library_source(asset_ids_filter=True) + inventory_projection(request_coordinates=False, filter_tmdb=False)
+        for row in self.conn.execute(source + """SELECT id,output_tmdb_id,output_season,output_episode
+            FROM inventory JOIN verified USING(id)
+            WHERE inventory.episode_id IS NOT NULL AND (inventory.output_tmdb_id != verified.tmdb_id
+                OR inventory.output_season != verified.season OR inventory.output_episode != verified.episode)""",
+            {"root": root_id, "asset_ids": json.dumps(list(assets))},
+        ):
+            assets[row["id"]]["episode_output"] = {
+                "tmdb_id": row["output_tmdb_id"], "season": row["output_season"], "episode": row["output_episode"],
+            }
 
     def scans(self, root_id: str, *, limit: int = 100, offset: int = 0) -> list[dict]:
         self.store.root(root_id)

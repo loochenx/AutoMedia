@@ -3495,6 +3495,16 @@
       "InventoryAsset": {
         "additionalProperties": true,
         "properties": {
+          "episodeOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeEpisodeOutput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -4181,6 +4191,16 @@
               }
             ],
             "title": "Episodeholdreason"
+          },
+          "episodeOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeEpisodeOutput"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "error": {
             "anyOf": [
@@ -11875,6 +11895,16 @@
             "title": "Episode",
             "type": "integer"
           },
+          "episodeOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeEpisodeOutput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "failure": {
             "anyOf": [
               {
@@ -13505,6 +13535,16 @@
               }
             ],
             "title": "Episodeholdreason"
+          },
+          "episodeOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeEpisodeOutput"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "failureCode": {
             "anyOf": [

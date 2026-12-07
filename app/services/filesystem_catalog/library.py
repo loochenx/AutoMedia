@@ -13,7 +13,7 @@ from app.services.episode_identity.inventory_projection import inventory_project
 # Malformed identity fields remain unresolved rather than being coerced to IDs.
 # A JSON pair keeps scan/path keys exact without SQLite's row-value IN null scan.
 def library_source(*, identity_filters: tuple[str, ...] = (), asset_id_filter: bool = False,
-                   related_tmdb_filter: bool = False) -> str:
+                   related_tmdb_filter: bool = False, asset_ids_filter: bool = False) -> str:
     if set(identity_filters) - {"kind", "tmdb_id"}:
         raise ValueError("invalid_identity_filter")
     where = " AND ".join(f"json_extract(data,'$.identity.{field}')=:{field}" for field in identity_filters) or "1=1"
@@ -25,6 +25,8 @@ def library_source(*, identity_filters: tuple[str, ...] = (), asset_id_filter: b
     observation_sql = """CASE WHEN json_valid(COALESCE(o.observation_json,v.observation_json))
         THEN COALESCE(o.observation_json,v.observation_json) ELSE '{}' END"""
     asset_filter = 'AND a.id=:asset_id' if asset_id_filter else ''
+    if asset_ids_filter:
+        asset_filter += ' AND a.id IN (SELECT value FROM json_each(:asset_ids))'
     return f"""
 WITH issue_paths AS MATERIALIZED (
     SELECT DISTINCT i.scan_id,i.path FROM asset_scan_issue i
