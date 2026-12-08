@@ -6830,7 +6830,7 @@
             "title": "Code"
           },
           "holdImage": {
-            "pattern": "^ghcr\\.io/loochenx/automedia:(?:beta-)?hold-[a-f0-9]{40}$",
+            "pattern": "^(?:ghcr|docker)\\.io/loochenx/automedia:(?:beta-)?hold-[a-f0-9]{40}$",
             "title": "Holdimage",
             "type": "string"
           },

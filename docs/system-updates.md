@@ -28,7 +28,7 @@ python3 tools/nas_upgrade_preflight.py --agent-config /实际卷路径/config.js
 
 ## 更新与恢复
 
-更新器沿用原来的请求 ID、回执、去重记录、历史和独占锁。网页和业务进程只访问只读状态及可写请求通道。私有目录的父目录仅允许启动程序进入，仓库凭据通过只读挂载提供。更新器从 GHCR 核对发布记录、运行环境指纹及压缩包摘要，再切换发布指针。
+更新器沿用原来的请求 ID、回执、去重记录、历史和独占锁。网页和业务进程只访问只读状态及可写请求通道。私有目录的父目录仅允许启动程序进入，仓库凭据通过只读挂载提供。更新器从镜像指定的发布仓库核对发布记录、运行环境指纹及压缩包摘要，再切换发布指针。
 
 「检查并更新」用同一个请求检查并安装最新兼容应用包。已有待更新版本时，「安装应用更新」按页面所示版本执行。候选内容或更新方式变化后，需要重新确认安装预览。
 
@@ -70,3 +70,9 @@ docker run --rm --network none --read-only --user 1000:1001 \
 ## 正式版与 Beta
 
 正式版通过 main CI、镜像校验、数据库迁移、浏览器旧资源加载、故障回滚、Docker 重启和暂停镜像验收后，才推进正式发布指针。每次 NAS 升级从已通过验收的发布目录或 GitHub Actions 的 `nas-release-set` 获取发布提交及对应镜像摘要。新发布目录协议 4 只包含 `normal` 和 `hold` 两个不可变摘要，不再推送中继镜像。仓库模板默认使用 `ghcr.io/loochenx/automedia:latest` 供飞牛检查版本，Compose 不会每次启动都强制拉取；需要固定版本时设置 `AUTOMEDIA_RUNTIME_IMAGE` 为已验收的摘要。用 `latest` 安装前核对它仍指向本次待安装摘要，并保留同版暂停摘要。当前更新器只读取协议 4。需要核对协议 2/3 的历史目录时，可使用[对应发布版本的目录工具](https://github.com/loochenx/AutoMedia/blob/f4c0f7b83c3844da80fd91fb20cc6621095dcf1f/tools/release_catalog.py)。Beta 由专用发布机运行 `tools/publish_beta.sh`，使用独立的 `release-beta` 目录，页面仅允许手动安装。正式版自动应用更新默认关闭。
+
+### Docker Hub 正式版
+
+在 Docker Hub 创建私有仓库 `loochenx/automedia`。把有推送权限的令牌存为 GitHub Actions Secret `DOCKERHUB_TOKEN`，再设置仓库的 Actions Variable `AUTOMEDIA_PUBLISH_DOCKER_HUB=true`。下一次正式发布会单独验收 Docker Hub 的正常镜像、暂停镜像和热更新目录，再推进该仓库的正式标签。验收后的摘要保存在 `nas-release-set-dockerhub`。
+
+在飞牛登录 Docker Hub，使用 `AUTOMEDIA_RUNTIME_IMAGE=docker.io/loochenx/automedia:latest` 或本次发布中对应的正常镜像摘要。更新器的 `registry/config.json` 使用独立的只读凭据，Docker Hub 登录项采用 `https://index.docker.io/v1/` 键。Docker Hub 镜像的正式应用更新从 Docker Hub 下载，Beta 继续从 GHCR 下载。

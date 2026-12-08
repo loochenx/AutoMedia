@@ -153,12 +153,14 @@ export function SystemUpdatesPage() {
   const officials = components.filter(component => !suiteServices.has(component.id));
   const mixed = value?.suiteVersion === null && new Set(suite.map(component => component.currentVersion)).size > 1;
   const suiteCurrent = value?.suiteVersion ?? (mixed ? null : suite[0]?.currentVersion);
-  const method = suite.find(component => component.id === "automedia")?.method;
+  const automedia = suite.find(component => component.id === "automedia");
+  const method = automedia?.method;
   const suiteTarget = value?.targetVersion || suite[0]?.latestVersion;
   const targetLabel = updateVersionLabel(suiteTarget);
   const nasRequired = method === "nas" && targetLabel !== "未知版本" && targetLabel !== updateVersionLabel(suiteCurrent);
+  const registry = automedia?.source?.startsWith("docker.io/loochenx/automedia:") ? "docker.io" : "ghcr.io";
   const nasImage = nasRequired && value?.releaseChannel !== "beta" && /^v(?:\d+\.){2}\d+$/.test(targetLabel)
-    ? `ghcr.io/loochenx/automedia:${targetLabel}` : null;
+    ? `${registry}/loochenx/automedia:${targetLabel}` : null;
   const suiteLabel = nasRequired ? updateAvailabilityLabels.nas
     : method === "nas" ? (targetLabel === "未知版本" ? updateAvailabilityLabels.unchecked : updateAvailabilityLabels.latest)
     : availability(suite);

@@ -21,7 +21,7 @@ from app.contracts.system_updates import ACTIVE_UPDATE_PHASES, UpdateBlockers, U
 from app.update_channel import cancel_path, cutover_lock
 from code_update import BASE_RECORD, REVISION, CodeUpdates, on_release_channel, point, read_pointer, release_version
 from nas_release import Release, ReleaseBusy
-from release_catalog import catalog_source
+from release_catalog import REPOSITORY, catalog_source, release_repository
 from update_owner import UpdateOwner, now
 from update_feedback import UpdateCancelled
 
@@ -203,13 +203,15 @@ class Supervisor(UpdateOwner):
             else:
                 point(folder, "current", journal["previous"])
                 point(folder, "previous", journal.get("previousAssets"))
-        # A previous project may have left discovery state for another image base.
-        if self.state.get("runtimeBase") != code.base["revision"]:
+        base_changed = self.state.get("runtimeBase") != code.base["revision"]
+        if base_changed:
             subprocess.run([sys.executable, "-I", __file__, "--migrate"], check=True, **CHILD)
+        repository = release_repository()
+        if base_changed or self.state.get("runtimeRepository", REPOSITORY) != repository:
             self.state.pop("codeCandidate", None)
             self.state.pop("registryRetryAt", None)
-            self.state["runtimeBase"] = code.base["revision"]
             self.status.checkedAt = None
+        self.state.update(runtimeBase=code.base["revision"], runtimeRepository=repository)
         code.start()
         active = code.active()
         process = code.verify_recovery(active, restarted=True)

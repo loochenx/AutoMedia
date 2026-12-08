@@ -85,6 +85,31 @@ def test_local_readiness_keeps_running_without_remote_agent(monkeypatch):
     assert asyncio.run(main.readiness(local=True)).status_code == 503
 
 
+def test_switching_registry_on_same_release_discards_the_cached_install_plan(supervisor, monkeypatch):
+    from release_catalog import DOCKER_HUB_REPOSITORY
+    from update_owner import now
+
+    owner = supervisor
+    owner.state.update(runtimeBase=owner.code.base["revision"], codeCandidate=["stable", owner.code.base, {}],
+                       registryRetryAt=now().isoformat())
+    owner.status.checkedAt = now()
+    database = owner.work / "automedia.sqlite"
+    database.touch()
+    monkeypatch.setattr("runtime_supervisor.Path", lambda _: database)
+    monkeypatch.setattr(owner.code, "start", Mock())
+    monkeypatch.setattr(owner.code, "verify_recovery", Mock())
+    migration = Mock()
+    monkeypatch.setattr("runtime_supervisor.subprocess.run", migration)
+    monkeypatch.setenv("AUTOMEDIA_RELEASE_REPOSITORY", DOCKER_HUB_REPOSITORY)
+
+    owner.boot()
+
+    migration.assert_not_called()
+    assert owner.status.checkedAt is None and owner.plan_token is None
+    assert not {"codeCandidate", "registryRetryAt"} & owner.state.keys()
+    assert owner.status.components[0].source == f"{DOCKER_HUB_REPOSITORY}:release-latest"
+
+
 def test_registry_failure_keeps_successful_metadata_and_retries_same_day(supervisor, monkeypatch):
     owner = supervisor
     source = Mock(return_value=(owner.code.base, {"fixture": True}))

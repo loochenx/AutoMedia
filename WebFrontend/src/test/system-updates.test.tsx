@@ -535,6 +535,15 @@ it.each([
     .toBe(JSON.stringify({ services: ["automedia"], planToken })));
 });
 
+it("飞牛升级提示使用当前镜像的 Docker Hub 发布源", async () => {
+  mount({ ...base, releaseChannel: "stable", components: [{ ...base.components[0],
+    id: "automedia", name: "AutoMedia", method: "nas", currentVersion: "v4.0.55", latestVersion: "v4.0.56",
+    source: "docker.io/loochenx/automedia:release-latest", updateAvailable: false, canUpdate: false,
+  }] });
+  fireEvent.click(await screen.findByText("目标镜像"));
+  expect(screen.getByText("docker.io/loochenx/automedia:v4.0.56")).toBeVisible();
+});
+
 it("等待时可以打开具体任务和作业", async () => {
   mount({ ...base, run: { id: "wait", phase: "waiting_idle", services: ["automedia"], startedAt: new Date().toISOString() },
     drain: { tasks: 7, jobs: 1 }, blockers: { taskIds: ["pipeline-1"], jobIds: ["job-1"] } });
