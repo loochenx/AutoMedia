@@ -73,6 +73,6 @@ docker run --rm --network none --read-only --user 1000:1001 \
 
 ### Docker Hub 正式版
 
-在 Docker Hub 创建私有仓库 `loochenx/automedia`。把有推送权限的令牌存为 GitHub Actions Secret `DOCKERHUB_TOKEN`，再设置仓库的 Actions Variable `AUTOMEDIA_PUBLISH_DOCKER_HUB=true`。下一次正式发布会单独验收 Docker Hub 的正常镜像、暂停镜像和热更新目录，再推进该仓库的正式标签。验收后的摘要保存在 `nas-release-set-dockerhub`。
+在 Docker Hub 创建仓库 `loochenx/automedia`。把有推送权限的令牌存为 GitHub Actions Secret `DOCKERHUB_TOKEN`，再设置仓库的 Actions Variable `AUTOMEDIA_PUBLISH_DOCKER_HUB=true`。下一次正式发布会单独验收 Docker Hub 的正常镜像、暂停镜像和热更新目录，再推进该仓库的正式标签。验收后的摘要保存在 `nas-release-set-dockerhub`。
 
-在飞牛登录 Docker Hub，使用 `AUTOMEDIA_RUNTIME_IMAGE=docker.io/loochenx/automedia:latest` 或本次发布中对应的正常镜像摘要。更新器的 `registry/config.json` 使用独立的只读凭据，Docker Hub 登录项采用 `https://index.docker.io/v1/` 键。Docker Hub 镜像的正式应用更新从 Docker Hub 下载，Beta 继续从 GHCR 下载。
+在飞牛使用 `AUTOMEDIA_RUNTIME_IMAGE=docker.io/loochenx/automedia:latest` 或本次发布中对应的正常镜像摘要。公开仓库的镜像和正式热更新包可匿名读取。私有仓库需要在飞牛登录 Docker Hub，并在更新器的 `registry/config.json` 里配置独立的只读凭据，Docker Hub 登录项采用 `https://index.docker.io/v1/` 键。Docker Hub 镜像的正式应用更新从 Docker Hub 下载，Beta 继续从 GHCR 下载。
