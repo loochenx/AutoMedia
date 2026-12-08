@@ -1,5 +1,6 @@
 import asyncio
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,7 +8,9 @@ import httpx
 import pytest
 
 from app.application.subscription_commands import SubscriptionCommands
+from app.application.asset_inventory import scan_root
 from app.application.subscription_progress import progress_status, subscription_progress
+from app.config import AppPaths
 from app.job_center import JobCenter
 from app.job_center.read_model import JobReadModel
 from app.pipeline_store import iso, utcnow
@@ -108,6 +111,54 @@ def test_scope_resume_retries_when_inventory_becomes_current(tmp_path):
     assert center.store.get(job_id)["state"] == "succeeded"
     assert engine.subscription_repo.get(sub["id"])["reconcile_token"] is None
     assert engine.store.acquire_next()["id"] == task["id"]
+    conn.close()
+
+
+def test_manual_reconcile_waits_for_remounted_media_and_new_scan(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    with conn:
+        sub = {**movie_subscription("manual-inventory-wait"), "release_date": "2000-01-01"}
+        engine.subscription_repo.add(sub)
+    center = JobCenter(conn, pipeline_double(conn, engine), SimpleNamespace())
+    job_id = center.enqueue_reconcile(sub["id"], "manual")["jobId"]
+    library = engine.snapshots.local_reader()
+    path = Path(library.configured_path)
+    original = path.with_name("unmounted")
+    path.rename(original)
+    path.mkdir()
+
+    asyncio.run(center._worker_step("system"))
+    waiting = center.store.get(job_id)
+    assert (waiting["state"], waiting["stage"], waiting["failure_code"]) == (
+        "waiting_retry", "inventory", "inventory_binding_unavailable",
+    )
+    assert engine.store.list_tasks(subscription_id=sub["id"]) == []
+    assert center.enqueue_reconcile(sub["id"], "manual")["jobId"] == job_id
+
+    path.rmdir()
+    original.rename(path)
+    initial_scan = library.facts()["scanId"]
+    with conn:
+        conn.execute("UPDATE asset_scan SET finished_at=? WHERE id=?", (iso(utcnow() - timedelta(hours=1)), initial_scan))
+        conn.execute("UPDATE job_run SET next_run_at=? WHERE id=?", (iso(), job_id))
+    asyncio.run(center._worker_step("system"))
+    assert center.store.get(job_id)["state"] == "waiting_retry"
+    assert center.store.get(job_id)["failure_code"] == "inventory_not_current"
+    assert engine.store.list_tasks(subscription_id=sub["id"]) == []
+
+    new_scan = scan_root(conn, library.root_id, signing_key=AppPaths.STRM_KEY.read_bytes())
+    assert new_scan["status"] == "published" and new_scan["id"] != initial_scan
+    with conn:
+        conn.execute("UPDATE job_run SET next_run_at=? WHERE id=?", (iso(), job_id))
+    # A new worker instance resumes the durable original job.
+    center = JobCenter(conn, pipeline_double(conn, engine), SimpleNamespace())
+    asyncio.run(center._worker_step("system"))
+    assert center.store.get(job_id)["state"] == "succeeded"
+    task, = engine.store.list_tasks(subscription_id=sub["id"])
+    assert task["state"] == "pending_search"
+    assert asyncio.run(engine.reconcile_subscription(engine.subscription_repo.get(sub["id"])))["created"] == 0
+    assert [item["id"] for item in engine.store.list_tasks(subscription_id=sub["id"])] == [task["id"]]
+    assert conn.execute("SELECT COUNT(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
     conn.close()
 
 

@@ -6,9 +6,9 @@ import { api, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
-import { PipelineSteps, childTypeLabel, episodeReviewLabel, formatDuration, isFinishedJob, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemantics, taskStateLabel } from "../features/jobs/presentation";
+import { PipelineSteps, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../features/jobs/presentation";
 import type { JobDetail } from "../types";
-import { dateTimeLabel, pipelineStageLabel, providerStateLabel, transferStateLabel } from "../uiLabels";
+import { dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, transferStateLabel } from "../uiLabels";
 
 export function JobDetailPage() {
   const { jobId = "" } = useParams();
@@ -20,7 +20,12 @@ export function JobDetailPage() {
     queryKey: ["job", jobId],
     queryFn: ({ signal }) => api<JobDetail>(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { signal }),
     enabled: Boolean(jobId),
-    refetchInterval: query => query.state.status === "error" || document.hidden || isFinishedJob(query.state.data?.state) ? false : 3000,
+    refetchInterval: query => {
+      const job = query.state.data;
+      if (query.state.status === "error" || document.hidden) return false;
+      if (job && tracksOriginalTransfer(job) && job.transferState !== "completed") return 10000;
+      return isFinishedJob(job?.state) ? false : 3000;
+    },
     refetchOnWindowFocus: true,
   });
   const act = async (path: string) => {
@@ -45,7 +50,9 @@ export function JobDetailPage() {
   const job = detail.data;
   const originalTransfer = job.relatedTasks?.find((item) => item.relation === "original_transfer");
   const semantics = taskSemantics(job);
-  const reviewLabel = episodeReviewLabel(job);
+  const review = episodeReviewAction(job);
+  const originalTransferReview = tracksOriginalTransfer(job);
+  const diagnosticUrl = `/api/v1/jobs/${encodeURIComponent(job.id)}/diagnostics`;
   const currentReason = job.error?.message || job.deliveryHoldReason || job.providerMessage || job.assetDeliveryReason;
   // 用任务起止时间定位日志；运行中的任务仅限定起点。
   const logWindow = new URLSearchParams({ view: "logs" });
@@ -64,20 +71,27 @@ export function JobDetailPage() {
           {/* 媒体任务由步骤条展示阶段，避免重复。 */}
           {job.kind !== "media_pipeline" && <strong>{pipelineStageLabel(job.stage)}</strong>}
         </div>
+        {job.episodeOutput && <p className="muted">任务整理编号 {episodeOutputLabel(job.episodeOutput)}</p>}
         {job.error && (
           <section className="failure-panel" role="alert">
             <p className="failure-message">{job.error.message || (job.error.code ? `作业执行失败（${job.error.code}）` : "作业执行失败")}</p>
           </section>
         )}
         {!job.error && currentReason && <p className="job-current-reason">{currentReason}</p>}
-        {(job.canSelectCandidate || job.canRetry || job.canCancel || (job.module === "media" && job.subscriptionId)) && <div className="button-row job-next-actions" aria-label="下一步操作">
-          {job.subscriptionId && job.canSelectCandidate && <button className="primary" onClick={() => navigate(subscriptionUrl(job, { candidates: true }))}>选源</button>}
-          {job.canRetry && !reviewLabel && (
-            <button className="primary" disabled={action.busy} onClick={() => requestJobRetry(job, confirmation.ask,
+        {(review || originalTransferReview || job.canSelectCandidate || job.canRetry || job.canCancel || (job.module === "media" && job.subscriptionId)) && <div className="button-row job-next-actions" aria-label="下一步操作">
+          {review && !review.record && <button className="primary" onClick={() => navigate(review.href)}>{review.label}</button>}
+          {!review && job.subscriptionId && job.canSelectCandidate && <button className="primary" onClick={() => navigate(subscriptionUrl(job, "candidates"))}>选源</button>}
+          {job.canRetry && (!review || job.deliveryHeld) && (
+            <button className={review ? undefined : "primary"} disabled={action.busy} onClick={() => requestJobRetry(job, confirmation.ask,
               () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}><RefreshCw size={16} />{jobRetryLabel(job)}</button>
           )}
-          {job.canCancel && !reviewLabel && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={16} />安全取消</button>}
-          {job.module === "media" && job.subscriptionId && <button className={reviewLabel ? "primary" : undefined} onClick={() => navigate(subscriptionUrl(job))}>{reviewLabel || "查看订阅"}</button>}
+          {job.canCancel && !review && <button disabled={action.busy} onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}><Pause size={16} />安全取消</button>}
+          {originalTransferReview && <button className={review?.record ? "primary" : undefined} disabled={action.busy}
+            onClick={() => void action.run(() => Promise.all([
+              detail.refetch({ throwOnError: true }),
+              queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
+            ]), "已刷新原转存记录")}><RefreshCw size={16} />刷新原转存状态</button>}
+          {(!review || review.record) && job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
         </div>}
         {job.transferState && <details className="transfer-status panel secondary-details">
           <summary>{job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")}详情<span className="disclosure-meta">{transferStateLabel(job.transferState)}</span></summary>
@@ -94,6 +108,7 @@ export function JobDetailPage() {
             {job.targetDir && <><span>临时目录</span><strong>{job.targetDir}</strong></>}
             {job.elapsedSeconds != null && <><span>已等待</span><strong>{formatDuration(job.elapsedSeconds)}</strong></>}
             {job.nextCheckAt && <><span>下次检查</span><strong>{dateTimeLabel(job.nextCheckAt)}</strong></>}
+            {job.lastReceiveCheckedAt && <><span>上次核对</span><strong>{dateTimeLabel(job.lastReceiveCheckedAt)}</strong></>}
             {job.sharedTransfer && <><span>共享季包</span><strong>{`${job.relatedEpisodeCount || 0} 集共用一次转存`}</strong></>}
           </div>
         </details>}
@@ -108,7 +123,7 @@ export function JobDetailPage() {
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
         {originalTransfer && <Link className="button-link" to={`/jobs/${encodeURIComponent(originalTransfer.id)}`}>{originalTransfer.title}</Link>}
         {windowStart && <Link className="button-link job-log-link" to={`/jobs?${logWindow}`}>查看同期运行日志</Link>}
-        <DiagnosticDetails url={`/api/v1/jobs/${encodeURIComponent(job.id)}/diagnostics`} />
+        <DiagnosticDetails key={`${job.id}:${originalTransferReview}`} url={diagnosticUrl} showOriginalTransfer={originalTransferReview} />
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>
           <p className="muted">功能：{job.functionLabel || "系统作业"}</p>

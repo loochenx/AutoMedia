@@ -63,6 +63,19 @@ describe("分集网格", () => {
     expect(within(overview).getByText("5 集")).toBeInTheDocument();
   });
 
+  it("库存未知时显示具体原因、对应目录和等待中的核对作业", async () => {
+    renderPage("/subscriptions/sub-1", {
+      ...detail, inventoryState: "unavailable", missingCount: null, presentCount: null,
+      inventoryBlock: { reason: "scan_stale", rootId: "tracked-root", reconcileJobId: "job:waiting" },
+    });
+    const notice = within(await screen.findByRole("region", { name: "库存核对" }));
+    expect(notice.getByText("库存扫描已过期，请重新扫描")).toBeInTheDocument();
+    expect(notice.getByRole("link", { name: "查看扫描与媒体目录" })).toHaveAttribute("href", "/library/assets?root=tracked-root");
+    expect(notice.getByRole("link", { name: "查看等待库存的核对作业" })).toHaveAttribute("href", "/jobs/job%3Awaiting");
+    expect(screen.getByRole("button", { name: "缺集核对" })).toBeDisabled();
+    expect(within(screen.getByRole("region", { name: "订阅概况" })).queryByText("缺少")).toBeNull();
+  });
+
   it("新一季的订阅概况不计入其他季或播出日期未知的分集", async () => {
     renderPage("/subscriptions/sub-1", {
       ...detail, season: 3, startEpisode: 2, status: "queued",
@@ -182,6 +195,19 @@ describe("分集网格", () => {
 
 describe("两套编号", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("保留订阅定位并标出当前整理编号", async () => {
+    renderPage("/subscriptions/sub-1?episode=2x1", {
+      ...detail,
+      episodes: [{
+        season: 2, episode: 1, status: "completed",
+        episodeOutput: { tmdbId: 229192, season: 1, episode: 54 },
+      }],
+    });
+    expect(await screen.findByText("S02E01")).toBeInTheDocument();
+    expect(screen.getByText("当前整理编号 S01E54 · TMDB 229192")).toBeInTheDocument();
+    expect(document.querySelector('[data-episode="2x1"]')).toHaveClass("is-focused");
+  });
 
   // 《一念永恒》的资源全按 S03E49 命名。卡片上只有 S01E155 时，为什么某个包
   // 能对上，界面上一个字都看不出来。

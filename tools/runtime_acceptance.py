@@ -155,6 +155,17 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
            "--entrypoint", "python", normal, "-I", "/accept.py", "seed")
     base = json.loads(docker("run", "--rm", "--network", "none", "--tmpfs", "/data",
                              "--entrypoint", "cat", normal, str(RECORD)))
+    database = data / "automedia.sqlite"
+    with closing(sqlite3.connect(database)) as conn:
+        # Model a consistent SQLite backup on an offline, read-only mount.
+        assert conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+    before = database.read_bytes()
+    inspection = ["--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp:mode=1777", "--user", "1000:1001",
+                  "-v", f"{data}:/data:ro", "--entrypoint", "python", normal, "-I", "/opt/automedia/supervisor.py"]
+    preflight = json.loads(docker("run", *inspection, "--migration-preflight"))
+    assert preflight["state"] == "ready" and preflight["targetRevision"] == base["revision"]
+    assert preflight["targetVersion"] == base["version"] and len(preflight["pendingMigrations"]) >= 2
+    assert database.read_bytes() == before and not (data / ".automedia-migration-receipt.json").exists()
     channel = "beta" if "-beta." in base["version"] else "stable"
     retained = str(uuid4())
     old_request = str(uuid4())
@@ -206,6 +217,9 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
     browser_process = None
     try:
         wait(lambda: terminal() and view()["components"][0]["canUpdate"])
+        migration = json.loads(docker("run", *inspection, "--migration-receipt"))
+        assert migration["state"] == "succeeded" and migration["targetRevision"] == base["revision"]
+        assert migration["pendingMigrations"] == preflight["pendingMigrations"]
         assert json.loads((status / "install-context.json").read_bytes())["planToken"]
         assert facts() == {"before-cutover"}
         history = json.loads((status / "request-history.json").read_bytes())
@@ -317,7 +331,8 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
         assert facts() == {"before-cutover", "after-cutover"}
         return {"webProcessPreserved": True, "badBackendRolledBack": True, "retrySucceeded": True, "drainCancelled": True,
                 "dataPreserved": True, "registry": not offline, "daemonRestart": restart_daemon,
-                "browser": bool(browser), "hold": bool(hold), "journalRecovery": ["pending", "verified"]}
+                "browser": bool(browser), "hold": bool(hold), "journalRecovery": ["pending", "verified"],
+                "imagePreflight": True, "migrationReceipt": True}
     finally:
         if browser_process and browser_process.poll() is None:
             browser_process.kill()

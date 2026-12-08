@@ -250,12 +250,15 @@ def safe_search_backoff(task: dict, *, now: datetime | None = None) -> bool:
 
 def safe_scheduled_job(job: dict, *, now: datetime | None = None) -> bool:
     """A future job with no active work can keep its schedule across a release."""
-    if (job.get("state") != "queued"
+    inventory_wait = (job.get("kind"), job.get("state"), job.get("stage")) == (
+        "subscription_reconcile", "waiting_retry", "inventory",
+    ) and bool(job.get("failure_code")) and not job.get("cancel_requested")
+    if ((job.get("state") != "queued" and not inventory_wait)
             or not {"started_at", "lease_until", "next_run_at"} <= job.keys()
             or job["lease_until"]):
         return False
     # Telegram sync defers with its cursor saved and its worker lease released.
-    if job["started_at"] and (job.get("kind"), job.get("stage")) != ("telegram_sync", "sync"):
+    if job["started_at"] and not inventory_wait and (job.get("kind"), job.get("stage")) != ("telegram_sync", "sync"):
         return False
     try:
         following = datetime.fromisoformat(str(job["next_run_at"] or ""))
@@ -263,6 +266,40 @@ def safe_scheduled_job(job: dict, *, now: datetime | None = None) -> bool:
                 and following > (now or datetime.now(timezone.utc)) + timedelta(minutes=5))
     except (TypeError, ValueError):
         return False
+
+
+def require_idle(conn: sqlite3.Connection, *, migrating_episode_tasks: bool = False,
+                 retiring_job_kind: str | None = None):
+    conn.row_factory = sqlite3.Row
+    def blockers(query, safe):
+        count, ids = 0, []
+        for row in conn.execute(query):
+            item = dict(row)
+            if safe(item):
+                continue
+            count += 1
+            key = item.get("id")
+            if len(ids) < 5 and isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", key):
+                ids.append(key)
+        return count, ids
+
+    tasks, task_ids = blockers("SELECT * FROM pipeline_task WHERE state NOT IN "
+                               "('completed','adopted','cancelled','failed','waiting_resource')",
+                               lambda row: safe_search_backoff(row) or safe_held_search(row) or (
+                                   migrating_episode_tasks and row.get("media_kind") == "tv"
+                                   and row.get("completion_policy") == "asset_delivery_v1"
+                                   and row.get("state") in (
+                                       "pending_search", "searching", "pending_transfer", "transferring", "awaiting_selection",
+                                       "pending_organize", "organizing", "pending_strm", "generating_strm",
+                                       "pending_delivery", "awaiting_delivery")))
+    jobs, job_ids = blockers(
+        "SELECT * FROM job_run WHERE state IN ('running','queued','waiting_retry')",
+        lambda row: (retiring_job_kind is not None and row.get("kind") == retiring_job_kind)
+        or safe_scheduled_job(row),
+    )
+    if tasks or jobs:
+        raise ReleaseBusy("存在在途任务或排队作业，未开始切换", tasks=tasks, jobs=jobs,
+                          task_ids=task_ids, job_ids=job_ids)
 
 
 class Release:
@@ -311,36 +348,7 @@ class Release:
     def require_idle(self, *, migrating_episode_tasks: bool = False, retiring_job_kind: str | None = None):
         with closing(sqlite3.connect((self.root / "data/automedia.sqlite").as_uri() + "?mode=ro", uri=True)) as conn:
             conn.execute("PRAGMA query_only=ON")
-            conn.row_factory = sqlite3.Row
-            def blockers(query, safe):
-                count, ids = 0, []
-                for row in conn.execute(query):
-                    item = dict(row)
-                    if safe(item):
-                        continue
-                    count += 1
-                    key = item.get("id")
-                    if len(ids) < 5 and isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", key):
-                        ids.append(key)
-                return count, ids
-
-            tasks, task_ids = blockers("SELECT * FROM pipeline_task WHERE state NOT IN "
-                                       "('completed','adopted','cancelled','failed','waiting_resource')",
-                                       lambda row: safe_search_backoff(row) or safe_held_search(row) or (
-                                           migrating_episode_tasks and row.get("media_kind") == "tv"
-                                           and row.get("completion_policy") == "asset_delivery_v1"
-                                           and row.get("state") in (
-                                               "pending_search", "searching", "pending_transfer", "transferring", "awaiting_selection",
-                                               "pending_organize", "organizing", "pending_strm", "generating_strm",
-                                               "pending_delivery", "awaiting_delivery")))
-            jobs, job_ids = blockers(
-                "SELECT * FROM job_run WHERE state IN ('running','queued','waiting_retry')",
-                lambda row: (retiring_job_kind is not None and row.get("kind") == retiring_job_kind)
-                or safe_scheduled_job(row),
-            )
-        if tasks or jobs:
-            raise ReleaseBusy("存在在途任务或排队作业，未开始切换", tasks=tasks, jobs=jobs,
-                              task_ids=task_ids, job_ids=job_ids)
+            require_idle(conn, migrating_episode_tasks=migrating_episode_tasks, retiring_job_kind=retiring_job_kind)
 
     def use_image(self, image: str):
         self.run(["docker", "image", "tag", image, self.control["alias"]])

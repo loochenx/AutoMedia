@@ -1,12 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, Status, useConfirm, SegmentedFilter } from "../components/UI";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import {
   assetInventoryLabels, assetIssueLabel, assetObservationLabels, assetPresenceLabels,
-  assetRootHealthLabels, assetScanLabels, dateTimeLabel, stateLabel,
+  assetRootHealthLabels, assetScanLabels, dateTimeLabel, episodeCode, episodeOutputLabel, stateLabel,
 } from "../uiLabels";
 
 import type {
@@ -32,7 +32,7 @@ function identityLabel(observation: Observation): string {
   const identity = observation.identity;
   if (!identity) return "身份待核对";
   return identity.kind === "tv"
-    ? `剧集 · TMDB ${identity.tmdbId} · S${String(identity.season).padStart(2, "0")}E${String(identity.episode).padStart(2, "0")}`
+    ? `文件编号 ${identity.season != null && identity.episode != null ? `${episodeCode(identity.season, identity.episode)} · ` : ""}TMDB ${identity.tmdbId}`
     : `电影 · TMDB ${identity.tmdbId}`;
 }
 
@@ -40,7 +40,8 @@ export function AssetInventoryPage() {
   const client = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
-  const [rootId, setRootId] = useState("");
+  const [params, setParams] = useSearchParams();
+  const rootId = params.get("root");
   const [scanChoice, setScanChoice] = useState({ rootId: "", scanId: "" });
   const [issuePage, setIssuePage] = useState({ scanId: "", offset: 0 });
   const [assetPage, setAssetPage] = useState({ key: "", offset: 0 });
@@ -54,7 +55,8 @@ export function AssetInventoryPage() {
     refetchOnWindowFocus: true,
   });
   const roots = overview.data?.roots || [];
-  const root = roots.find((item) => item.id === rootId) || roots[0];
+  const root = roots.find((item) => item.id === rootId)
+    || roots.find((item) => item.path === overview.data?.configuredPath) || roots[0];
   const scanning = !!overview.data?.activeJobs.some(job => job.targetId === root?.id);
   const scans = useQuery({
     queryKey: ["asset-inventory", "scans", root?.id, scanning], enabled: !!root,
@@ -114,7 +116,11 @@ export function AssetInventoryPage() {
       {root && <>
         <section className="panel">
           <div className="panel-head"><h2>媒体目录</h2></div>
-          {roots.length > 1 && <label>选择目录<select aria-label="选择媒体目录" value={root.id} onChange={(event) => setRootId(event.target.value)}>
+          {roots.length > 1 && <label>选择目录<select aria-label="选择媒体目录" value={root.id} onChange={(event) => {
+            const next = new URLSearchParams(params);
+            next.set("root", event.target.value);
+            setParams(next, { replace: true });
+          }}>
             {roots.map((item) => <option value={item.id} key={item.id}>{item.path}</option>)}
           </select></label>}
           <p className="break-all">{root.path}</p>
@@ -169,7 +175,9 @@ export function AssetInventoryPage() {
             options={[["all", "全部文件"], ["quarantined", "待核对"], ["missing_candidate", "疑似缺失"], ["missing_confirmed", "已确认缺失"]]} /></div>
           {assets.isLoading ? <Loading /> : assets.error ? <ErrorState error={assets.error} /> : !assets.data?.items.length ? <Empty>没有符合条件的文件</Empty> : <>
             <div className="list">{assets.data.items.map((asset) => <article className="list-row asset-row" key={asset.id}>
-              <div><strong className="break-all">{asset.observation.path}</strong><p className="muted">{identityLabel(asset.observation)} · {assetPresenceLabels[asset.state] || "待核对"}</p><Provenance items={asset.provenance} /></div>
+              <div><strong className="break-all">{asset.observation.path}</strong><p className="muted">{identityLabel(asset.observation)} · {assetPresenceLabels[asset.state] || "待核对"}</p>
+                {asset.episodeOutput && <p className="muted">当前整理编号 {episodeOutputLabel(asset.episodeOutput)}</p>}
+                <Provenance items={asset.provenance} /></div>
               <button onClick={() => setVersionChoice({ rootId: root.id, assetId: asset.id })}>查看版本</button>
             </article>)}</div>
             <OffsetPager label="资产文件分页" limit={PAGE_SIZE} total={assets.data.total} offset={assetOffset} onChange={(offset) => setAssetPage({ key: assetKey, offset })} />

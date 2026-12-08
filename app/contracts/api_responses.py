@@ -8,7 +8,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.contracts.assets import InventoryBlockReason
 from app.domain import TaskState
+
+from .episode_api import NativeEpisodeOutput
 
 JobState = Literal["queued", "running", "waiting_user", "waiting_resource", "waiting_retry", "succeeded", "completed", "adopted", "failed", "cancelled"]
 JobFunction = Literal["search", "transfer", "organize", "strm", "delivery", "sync", "system"]
@@ -18,6 +21,13 @@ AssetPresence = Literal["present", "missing_candidate", "missing_confirmed"]
 
 class TransportModel(BaseModel):
     model_config = ConfigDict(extra="allow")
+
+
+class SubscriptionInventoryBlock(TransportModel):
+    reason: InventoryBlockReason
+    rootId: str | None = None
+    lastCompleteAt: str | None = None
+    reconcileJobId: str | None = None
 
 
 class Pan115Connection(BaseModel):
@@ -58,6 +68,7 @@ class TaskResponse(TaskStatus):
     title: str
     season: int
     episode: int
+    episodeOutput: NativeEpisodeOutput | None = None
     state: TaskState
     retryable: bool
     createdAt: str
@@ -191,6 +202,7 @@ class JobDetail(JobSummary):
     events: list[JobEvent]
     children: list[JobRelation]
     relatedTasks: list[JobRelation]
+    episodeOutput: NativeEpisodeOutput | None = None
 
 
 class JobPage(TransportModel):
@@ -271,6 +283,7 @@ class SubscriptionListItem(SubscriptionResponse):
     expectedCount: int | None = None
     presentCount: int | None = None
     inventoryState: Literal["current", "unavailable"] | None = None
+    inventoryBlock: SubscriptionInventoryBlock | None = None
 
 
 class EpisodeAlias(TransportModel):
@@ -281,6 +294,7 @@ class EpisodeAlias(TransportModel):
 class SubscriptionEpisode(TransportModel):
     season: int
     episode: int
+    episodeOutput: NativeEpisodeOutput | None = None
     title: str | None = None
     aliases: list[EpisodeAlias] = Field(default_factory=list)
     airDate: str | None = None
@@ -325,6 +339,7 @@ class SubscriptionDetail(SubscriptionResponse):
     presentCount: int | None = None
     missingCount: int | None = None
     inventoryState: Literal["current", "unavailable"] | None = None
+    inventoryBlock: SubscriptionInventoryBlock | None = None
     movieTask: SubscriptionEpisode | None = None
 
 
@@ -422,6 +437,7 @@ class InventoryAsset(TransportModel):
     state: AssetPresence
     observation: AssetObservationResponse
     provenance: list[AssetProvenance] = Field(default_factory=list)
+    episodeOutput: NativeEpisodeOutput | None = None
 
 
 class InventoryAssetPage(TransportModel):

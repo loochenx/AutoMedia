@@ -31,6 +31,18 @@ function mountDetail(job: Record<string, unknown>) {
 }
 
 describe("任务详情", () => {
+  it("展示任务记录的整理编号并按订阅编号返回", async () => {
+    mountDetail({
+      id: "media:task-1", kind: "media_pipeline", module: "media", title: "沧元图 S02E01",
+      state: "succeeded", pipelineState: "completed", completionPolicy: "asset_delivery_v1",
+      subscriptionId: "sub-1", season: 2, episode: 1, events: [],
+      episodeOutput: { tmdbId: 229192, season: 1, episode: 54 },
+    });
+    expect(await screen.findByText("任务整理编号 S01E54 · TMDB 229192")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查看订阅" }));
+    expect(await screen.findByText(/episode=2x1/)).toBeInTheDocument();
+  });
+
   it("进度条是五个阶段，当前那段单独标出来", () => {
     const { container } = render(<PipelineSteps current="transferring" completionPolicy="asset_delivery_v1" />);
     const steps = [...container.querySelectorAll(".stepper li")];
@@ -110,7 +122,7 @@ describe("任务详情", () => {
     mountDetail({
       id: "job-file", kind: "media_pipeline", module: "media", title: "示例剧集 S01E08",
       state: "failed", pipelineState: "failed", season: 1, episode: 8,
-      subscriptionId: "sub-1", canRetry: true, canCancel: true, events: [],
+      subscriptionId: "sub-1", domainTaskId: "task-8", canRetry: true, canCancel: true, events: [],
       completionPolicy: "asset_delivery_v1", error: {
         code: "file_target_conflict", message: "原转存文件与本集不匹配",
       },
@@ -119,7 +131,40 @@ describe("任务详情", () => {
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
     expect(screen.queryByRole("button", { name: "安全取消" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "前往指认文件" }));
-    expect(await screen.findByText("?episode=1x8")).toBeInTheDocument();
+    expect(await screen.findByText("?episode=1x8&task=task-8&action=files")).toBeInTheDocument();
+  });
+
+  it("编号待核对直接打开本集的映射", async () => {
+    mountDetail({
+      id: "media:task-54", kind: "media_pipeline", module: "media", title: "示例剧集",
+      state: "waiting_user", season: 1, episode: 54, subscriptionId: "sub-1", domainTaskId: "task-54",
+      deliveryHeld: true, deliveryHoldCode: "identity_coordinates_review", canRetry: true, events: [],
+    });
+    expect(await screen.findByRole("button", { name: "恢复交付" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "核对编号" }));
+    expect(await screen.findByText("?episode=1x54&action=mapping")).toBeInTheDocument();
+  });
+
+  it("通过只读刷新显示原转存晚到的回执", async () => {
+    const job = { id: "media:task-late", kind: "media_pipeline", module: "media", title: "转存超时",
+      state: "failed", season: 2, episode: 1, subscriptionId: "sub-1", domainTaskId: "task-late",
+      error: { code: "transfer_timeout" }, events: [] };
+    mountDetail(job);
+    let receiptArrived = false;
+    const fetcher = vi.mocked(fetch);
+    fetcher.mockImplementation(async (input) => new Response(JSON.stringify(String(input).endsWith("/diagnostics") ? {
+      id: job.id, entries: [{ id: "original-115", source: "transfer",
+        stage: receiptArrived ? "provider_receipt" : "submit_authorized" }],
+    } : job), { headers: { "Content-Type": "application/json" } }));
+    expect(await screen.findByText("已取得提交许可")).toBeInTheDocument();
+    receiptArrived = true;
+    fireEvent.click(screen.getByRole("button", { name: "刷新原转存状态" }));
+    expect(await screen.findByText("115 回执")).toBeInTheDocument();
+    expect(screen.getByText("original-115")).toBeInTheDocument();
+    expect(fetcher.mock.calls.every(([url, init]) => !init?.method || init.method === "GET"
+      ? !String(url).includes("verify=true") : false)).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "核对原转存" }));
+    expect(await screen.findByText("?episode=2x1&task=task-late&action=check-transfer")).toBeInTheDocument();
   });
 
   it("资产策略缺少交付回执时保持待核对，不把完成状态当成交付成功", async () => {

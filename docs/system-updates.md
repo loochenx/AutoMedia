@@ -36,6 +36,29 @@ python3 tools/nas_upgrade_preflight.py --agent-config /实际卷路径/config.js
 
 新镜像第一次打开已有数据库时检查迁移版本。需要迁移时，先在 SQLite 一致性副本上执行目标迁移，核对完整性、外键和已有业务事实，再迁移当前数据库。切换或验收中断时，保留 `/data/.automedia-migration`，下次启动使用同一份原始事实继续核对。失败现场使用同提交的兼容暂停镜像处理，见[恢复说明](nas-release-recovery.md)。
 
+## 镜像升级预检与回执
+
+切换前可用即将安装的正常镜像进行只读预检。将 `NORMAL_IMAGE` 设为本次发布的正常镜像摘要，`DATA_DIR` 设为原项目的数据库挂载目录。为两份临时 SQLite 副本准备独立的 `SCRATCH_DIR`，确保 UID 1000 可写并有足够空间。
+
+```sh
+docker run --rm --network none --read-only --user 1000:1001 \
+  --mount "type=bind,src=$DATA_DIR,dst=/data,readonly" \
+  --mount "type=bind,src=$SCRATCH_DIR,dst=/tmp" \
+  --entrypoint python "$NORMAL_IMAGE" -I /opt/automedia/supervisor.py --migration-preflight
+```
+
+JSON 输出包含目标版本、待应用迁移及阻塞的任务或作业。退出码 0 表示通过，75 表示受阻，1 表示检查失败。预检使用当时的数据库快照，镜像启动时会复核。只读挂载无法打开 SQLite 的 WAL 时，可用完整的一致性备份运行预检。
+
+启动迁移会把阶段和结果保存到数据卷的 `.automedia-migration-receipt.json`。管理页的「系统更新 → 镜像迁移回执」可以查看结果并复制诊断。网页未启动时，读取原数据卷上的回执文件，或用同一目标镜像查看：
+
+```sh
+docker run --rm --network none --read-only --user 1000:1001 \
+  --mount "type=bind,src=$DATA_DIR,dst=/data,readonly" \
+  --entrypoint python "$NORMAL_IMAGE" -I /opt/automedia/supervisor.py --migration-receipt
+```
+
+`resume_target` 表示保留检查点，使用同一目标镜像继续。 `retry_target` 表示排除在途作业、空间或权限问题后重试。 `review_required` 表示需要先核对现场和回执。回执中的 `holdImage` 指向同一发布的暂停镜像。若数据卷暂时无法写入，迁移子进程仍会把回执输出到容器日志。
+
 ## 正式版与 Beta
 
 正式版通过 main CI、镜像校验、数据库迁移、浏览器旧资源加载、故障回滚、Docker 重启和暂停镜像验收后，才推进正式发布指针。每次 NAS 升级从已通过验收的发布目录或 GitHub Actions 的 `nas-release-set` 获取发布提交及对应镜像摘要。新发布目录协议 4 只包含 `normal` 和 `hold` 两个不可变摘要，不再推送中继镜像。仓库模板默认使用 `ghcr.io/loochenx/automedia:latest` 供飞牛检查版本，Compose 不会每次启动都强制拉取；需要固定版本时设置 `AUTOMEDIA_RUNTIME_IMAGE` 为已验收的摘要。用 `latest` 安装前核对它仍指向本次待安装摘要，并保留同版暂停摘要。当前更新器只读取协议 4。需要核对协议 2/3 的历史目录时，可使用[对应发布版本的目录工具](https://github.com/loochenx/AutoMedia/blob/f4c0f7b83c3844da80fd91fb20cc6621095dcf1f/tools/release_catalog.py)。Beta 由专用发布机运行 `tools/publish_beta.sh`，使用独立的 `release-beta` 目录，页面仅允许手动安装。正式版自动应用更新默认关闭。

@@ -5,6 +5,7 @@ import sqlite3
 from datetime import datetime
 from typing import Any, Dict, Optional
 from app.application.delivery_reservation import DeliveryReservationService
+from app.application.pipeline_delivery_context import frozen_episode_output
 from app.contracts.task_status import (
     can_select_task_candidate, requires_episode_source_review, task_failure_message, task_status_fields,
 )
@@ -313,6 +314,8 @@ class MediaJobProjection:
     def detail(self, task_id: str) -> Dict[str, Any]:
         task = self.tasks.get_task(task_id)
         item = self.item(task, include_transfer=True)
+        if (output := frozen_episode_output(task)) is not None:
+            item["episodeOutput"] = output
         item.update(
             {
                 "events": [

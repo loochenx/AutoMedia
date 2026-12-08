@@ -6,21 +6,34 @@ import sqlite3
 import pytest
 
 
-def test_committed_migration_cannot_skip_failed_verification(tmp_path, monkeypatch):
+@pytest.fixture
+def data(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "tools"))
-    from app import migrations
     from app.config import AppPaths
-    from app.db import Database
-    from runtime_supervisor import migrate
 
     data = tmp_path / "data"
     data.mkdir()
-    database = data / "automedia.sqlite"
-    monkeypatch.setattr(AppPaths, "DB", database)
+    for name in ("ROOT", "DB", "LOGS", "CACHE", "STRM", "BACKUP"):
+        monkeypatch.setattr(AppPaths, name, data if name == "ROOT" else data / getattr(AppPaths, name).name)
+    return data
+
+
+def initialize_before(monkeypatch, version):
+    from app import migrations
+    from app.db import Database
+
     with monkeypatch.context() as initial:
-        discovered = [entry for entry in migrations.discover() if entry[0] < 115]
+        discovered = [entry for entry in migrations.discover() if entry[0] < version]
         initial.setattr(migrations, "discover", lambda: discovered)
         Database.initialize()
+
+
+def test_committed_migration_cannot_skip_failed_verification(data, monkeypatch):
+    from app.db import Database
+    from nas_migration import migrate, preflight, read_receipt
+
+    initialize_before(monkeypatch, 115)
+    database = data / "automedia.sqlite"
     with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute("CREATE TABLE fixture(id TEXT PRIMARY KEY)")
         conn.execute("INSERT INTO fixture VALUES('issued')")
@@ -31,15 +44,71 @@ def test_committed_migration_cannot_skip_failed_verification(tmp_path, monkeypat
             with closing(sqlite3.connect(database)) as conn, conn:
                 conn.execute("DELETE FROM fixture")
         fault.setattr(Database, "initialize", corrupt)
-        with pytest.raises(RuntimeError, match="live_migration_changed_facts"):
-            migrate(data, "a" * 40)
-    with pytest.raises(RuntimeError, match="migration_checkpoint_mismatch"):
-        migrate(data, "b" * 40)
-    with pytest.raises(RuntimeError, match="live_migration_changed_facts"):
-        migrate(data, "a" * 40)
+        failure = migrate(data, "a" * 40, "v4.0.51")
+        assert (failure.state, failure.stage, failure.code) == ("failed", "verify", "live_migration_changed_facts")
+        assert failure == read_receipt(data)
+    wrong_target = preflight(data, "b" * 40, "v4.0.52")
+    assert wrong_target.code == "migration_checkpoint_mismatch"
+    assert wrong_target.nextStep == "review_required"
+    assert migrate(data, "b" * 40, "v4.0.52").code == "migration_checkpoint_mismatch"
+    assert migrate(data, "a" * 40, "v4.0.51").code == "live_migration_changed_facts"
     assert (data / ".automedia-migration/before.sqlite").is_file()
 
+def test_target_preflight_reports_inflight_job_without_touching_data(data, monkeypatch):
+    from app.job_center.store import JobStore
+    from nas_migration import migrate, preflight, read_receipt
 
+    initialize_before(monkeypatch, 118)
+    database = data / "automedia.sqlite"
+    with closing(sqlite3.connect(database)) as conn:
+        conn.row_factory = sqlite3.Row
+        job = JobStore(conn).enqueue(module="system", kind="runtime_maintenance", source="test", title="私有作业")["job"]
+        backup = tuple(conn.iterdump())
+    proof = preflight(data, "a" * 40, "v4.0.51")
+    assert (proof.state, proof.stage, proof.code, proof.jobs) == ("blocked", "idle", "busy", 1)
+    assert proof.blockers.jobIds == [job["id"]]
+    assert proof.pendingMigrations == ["v118_retire_size_relay_jobs"]
+    assert "私有作业" not in proof.model_dump_json()
+    assert read_receipt(data) is None and not (data / ".automedia-migration").exists()
+    assert migrate(data, "a" * 40, "v4.0.51").blockers == proof.blockers
+    assert read_receipt(data).nextStep == "retry_target"
+    with closing(sqlite3.connect(database)) as conn:
+        assert tuple(conn.iterdump()) == backup
+
+
+def test_restart_resumes_original_checkpoint_and_exposes_latest_receipt(data, monkeypatch):
+    from app.db import Database
+    from app.services.system_updates import SystemUpdates
+    from nas_migration import migrate, preflight, read_receipt
+
+    initialize_before(monkeypatch, 118)
+    database = data / "automedia.sqlite"
+    original = database.read_bytes()
+    proof = preflight(data, "a" * 40, "v4.0.51")
+    assert proof.state == "ready" and proof.pendingMigrations == ["v118_retire_size_relay_jobs"]
+    assert database.read_bytes() == original
+    assert read_receipt(data) is None
+
+    initialize = Database.initialize
+    with monkeypatch.context() as fault:
+        def interrupt():
+            initialize()
+            raise KeyboardInterrupt
+        fault.setattr(Database, "initialize", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            migrate(data, "a" * 40, "v4.0.51")
+    interrupted = read_receipt(data)
+    assert (interrupted.state, interrupted.stage, interrupted.nextStep) == ("running", "apply", "resume_target")
+    resume = preflight(data, "a" * 40, "v4.0.51")
+    assert (resume.state, resume.code, resume.nextStep) == ("blocked", "migration_pending", "resume_target")
+
+    finished = migrate(data, "a" * 40, "v4.0.51")
+    assert finished.state == "succeeded" and finished.resumed
+    assert finished.holdImage == f"ghcr.io/loochenx/automedia:hold-{'a' * 40}"
+    assert finished.pendingMigrations == proof.pendingMigrations
+    assert not (data / ".automedia-migration").exists()
+    assert SystemUpdates(data / "offline-channel").status().nasMigration == finished
+    assert migrate(data, "a" * 40, "v4.0.51").pendingMigrations == proof.pendingMigrations
 
 @pytest.mark.parametrize("extra,remove,rejected", [
     ("v12_telegram_source", None, False),
@@ -47,26 +116,19 @@ def test_committed_migration_cannot_skip_failed_verification(tmp_path, monkeypat
     ("v12_telegram_source", "v13_telegram_sources", True),
     ("v999_future_release", None, True),
 ])
-def test_legacy_telegram_records_require_both_current_migrations(tmp_path, monkeypatch, extra, remove, rejected):
-    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "tools"))
-    from app.config import AppPaths
+def test_legacy_telegram_records_require_both_current_migrations(data, extra, remove, rejected):
     from app.db import Database
-    from runtime_supervisor import migrate
+    from nas_migration import migrate
 
-    data = tmp_path / "data"
-    data.mkdir()
     database = data / "automedia.sqlite"
-    monkeypatch.setattr(AppPaths, "DB", database)
     Database.initialize()
     with closing(sqlite3.connect(database)) as conn, conn:
         conn.execute("INSERT INTO schema_migration VALUES (?, '2025-01-01')", (extra,))
         if remove:
             conn.execute("DELETE FROM schema_migration WHERE version = ?", (remove,))
         before = set(conn.execute("SELECT * FROM schema_migration"))
-    if rejected:
-        with pytest.raises(RuntimeError, match="database_requires_newer_image"):
-            migrate(data, "a" * 40)
-    else:
-        migrate(data, "a" * 40)
+    receipt = migrate(data, "a" * 40, "v4.0.51")
+    assert receipt.code == ("database_requires_newer_image" if rejected else None)
+    assert receipt.state == ("failed" if rejected else "succeeded")
     with closing(sqlite3.connect(database)) as conn:
         assert set(conn.execute("SELECT * FROM schema_migration")) == before

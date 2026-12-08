@@ -675,6 +675,19 @@ def test_telegram_sync_requires_an_explicit_unleased_deferral(changes, expected)
     assert release.safe_scheduled_job(job, now=now) is expected
 
 
+def test_inventory_wait_only_allows_cutover_with_a_safe_retry_window():
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    job = dict(kind="subscription_reconcile", stage="inventory", state="waiting_retry", failure_code="inventory_not_current",
+               started_at=now.isoformat(), lease_until=None, next_run_at="2026-11-12T00:09:00+00:00")
+    assert release.safe_scheduled_job(job, now=now)
+    assert not release.safe_scheduled_job({**job, "next_run_at": "2026-11-12T00:05:00+00:00"}, now=now)
+    assert not release.safe_scheduled_job({**job, "lease_until": "2026-11-12T00:01:00+00:00"}, now=now)
+    assert not release.safe_scheduled_job({**job, "stage": "reconcile"}, now=now)
+    assert not release.safe_scheduled_job({**job, "cancel_requested": 1}, now=now)
+
+
 @pytest.mark.parametrize('deferred', [False, True])
 def test_future_job_survives_backup_and_cutover_unchanged(prepared, deferred):
     from datetime import datetime, timedelta, timezone

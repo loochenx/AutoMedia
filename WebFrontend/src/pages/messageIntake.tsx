@@ -10,8 +10,8 @@ import type {
   MessageLinkRow as LinkRow,
   MessagePreviewResponse as Preview,
 } from "../types";
-import { linkKindLabel } from "../uiLabels";
-import { episodeCode, PackFillDialog, type Resumable } from "./packParts";
+import { episodeCode, linkKindLabel } from "../uiLabels";
+import { PackFillDialog, type Resumable } from "./packParts";
 
 type PickableSubscription = {
   id: string;

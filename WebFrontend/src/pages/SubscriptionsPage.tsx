@@ -9,6 +9,7 @@ import type { SubscriptionListItem } from "../types";
 import { subscriptionStatusLabels } from "../uiLabels";
 import { detailUrl, legacyDetailUrl, listUrl } from "./detailNav";
 import { subscriptionPresentation, subscriptionSegment } from "./subscriptionParts";
+import { SubscriptionInventoryNotice } from "./subscription/SubscriptionInventoryNotice";
 
 const segments: Array<[value: string, label: string]> = [
   ["", "全部"], ["tracking", subscriptionStatusLabels.tracking], ["missing", subscriptionStatusLabels.missing],
@@ -71,6 +72,7 @@ export function SubscriptionsPage() {
     return matchesKeyword(item, keyword);
   });
   const wall = usePosterListReturn(listUrl("/subscriptions", params), items.length);
+  const waitingInventory = list.data?.find(item => item.inventoryState === "unavailable");
 
   if (legacyId) return <Navigate replace to={legacyDetailUrl("/subscriptions", params)} />;
   if (discover) return <Navigate replace to={addSubscriptionUrl(params)} />;
@@ -109,6 +111,7 @@ export function SubscriptionsPage() {
           onChange={(value) => update("status", value)}
         />}
       </FilterBar>
+      {!archived && waitingInventory && <SubscriptionInventoryNotice block={waitingInventory.inventoryBlock} />}
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
         <>
           {items.length ? (

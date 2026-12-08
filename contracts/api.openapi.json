@@ -3495,6 +3495,16 @@
       "InventoryAsset": {
         "additionalProperties": true,
         "properties": {
+          "episodeOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeEpisodeOutput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -4181,6 +4191,16 @@
               }
             ],
             "title": "Episodeholdreason"
+          },
+          "episodeOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeEpisodeOutput"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "error": {
             "anyOf": [
@@ -6774,6 +6794,147 @@
           }
         },
         "title": "MetadataRebuild",
+        "type": "object"
+      },
+      "NasMigrationReport": {
+        "additionalProperties": false,
+        "description": "Read-only preflight output and the durable receipt for an image migration.",
+        "properties": {
+          "blockers": {
+            "$ref": "#/components/schemas/UpdateBlockers"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "legacy_database",
+                  "database_missing",
+                  "database_unreadable",
+                  "database_requires_newer_image",
+                  "busy",
+                  "candidate_schema_mismatch",
+                  "candidate_migration_changed_facts",
+                  "migration_checkpoint_mismatch",
+                  "live_migration_changed_facts",
+                  "migration_pending",
+                  "storage_full",
+                  "permission_denied",
+                  "migration_failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "holdImage": {
+            "pattern": "^ghcr\\.io/loochenx/automedia:(?:beta-)?hold-[a-f0-9]{40}$",
+            "title": "Holdimage",
+            "type": "string"
+          },
+          "jobs": {
+            "minimum": 0.0,
+            "title": "Jobs",
+            "type": "integer"
+          },
+          "nextStep": {
+            "anyOf": [
+              {
+                "enum": [
+                  "retry_target",
+                  "resume_target",
+                  "review_required"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextstep"
+          },
+          "pendingMigrations": {
+            "items": {
+              "maxLength": 96,
+              "pattern": "^v[0-9]+_[a-z0-9_]+$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Pendingmigrations",
+            "type": "array"
+          },
+          "resumed": {
+            "default": false,
+            "title": "Resumed",
+            "type": "boolean"
+          },
+          "schemaVersion": {
+            "const": 1,
+            "default": 1,
+            "title": "Schemaversion",
+            "type": "integer"
+          },
+          "stage": {
+            "enum": [
+              "inspect",
+              "idle",
+              "snapshot",
+              "candidate",
+              "checkpoint",
+              "apply",
+              "verify",
+              "complete"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "ready",
+              "running",
+              "blocked",
+              "failed",
+              "succeeded"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "targetRevision": {
+            "pattern": "^[a-f0-9]{40}$",
+            "title": "Targetrevision",
+            "type": "string"
+          },
+          "targetVersion": {
+            "maxLength": 48,
+            "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+(?:-beta\\.[a-f0-9]{12})?$",
+            "title": "Targetversion",
+            "type": "string"
+          },
+          "tasks": {
+            "minimum": 0.0,
+            "title": "Tasks",
+            "type": "integer"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "title": "Updatedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tasks",
+          "jobs",
+          "blockers",
+          "targetRevision",
+          "targetVersion",
+          "holdImage",
+          "state",
+          "stage",
+          "updatedAt"
+        ],
+        "title": "NasMigrationReport",
         "type": "object"
       },
       "NativeEpisodeItem": {
@@ -11586,6 +11747,16 @@
             "title": "Id",
             "type": "string"
           },
+          "inventoryBlock": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionInventoryBlock"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "inventoryState": {
             "anyOf": [
               {
@@ -11875,6 +12046,16 @@
             "title": "Episode",
             "type": "integer"
           },
+          "episodeOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeEpisodeOutput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "failure": {
             "anyOf": [
               {
@@ -12029,6 +12210,63 @@
         "title": "SubscriptionHistory",
         "type": "object"
       },
+      "SubscriptionInventoryBlock": {
+        "additionalProperties": true,
+        "properties": {
+          "lastCompleteAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastcompleteat"
+          },
+          "reason": {
+            "enum": [
+              "not_configured",
+              "binding_unavailable",
+              "scan_required",
+              "scan_in_progress",
+              "scan_stale",
+              "scan_review",
+              "scan_changed",
+              "identity_backfill_pending"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "reconcileJobId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reconcilejobid"
+          },
+          "rootId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rootid"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "SubscriptionInventoryBlock",
+        "type": "object"
+      },
       "SubscriptionListItem": {
         "additionalProperties": true,
         "properties": {
@@ -12129,6 +12367,16 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "inventoryBlock": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionInventoryBlock"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "inventoryState": {
             "anyOf": [
@@ -12575,6 +12823,16 @@
             "default": 24,
             "title": "Intervalhours",
             "type": "integer"
+          },
+          "nasMigration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NasMigrationReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "planToken": {
             "anyOf": [
@@ -13505,6 +13763,16 @@
               }
             ],
             "title": "Episodeholdreason"
+          },
+          "episodeOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeEpisodeOutput"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "failureCode": {
             "anyOf": [
@@ -16643,7 +16911,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "4.0.51"
+    "version": "4.0.52"
   },
   "openapi": "3.1.0",
   "paths": {

@@ -39,7 +39,8 @@ def missing_plan(conn: sqlite3.Connection, library: FilesystemLibrary, subscript
                 "present": sorted(present), "expected": sorted(progress.expected), "missing": sorted(progress.missing)}
 
 
-def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary | None, subscriptions: list[dict]) -> list[dict]:
+def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary | None, subscriptions: list[dict],
+                        *, inventory_block: dict[str, str] | None = None) -> list[dict]:
     with library.catalog.snapshot() if library else nullcontext():
         states: dict[str, Any] = {}
         presence: dict[tuple[str, int], set[tuple[int, int]]] = {}
@@ -47,8 +48,8 @@ def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary | N
         try:
             if library:
                 states, presence, posters = library.presence_snapshot({(sub["kind"], sub["tmdb_id"]) for sub in subscriptions})
-        except InventoryUnavailable:
-            pass
+        except InventoryUnavailable as exc:
+            inventory_block = exc.public_block()
         tasks = {
             row["subscription_id"]: (row["total"], row["active"])
             for row in conn.execute(
@@ -85,6 +86,7 @@ def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary | N
                                              schedules.get(tmdb_id), statuses.get(tmdb_id))
             total, active = tasks.get(subscription["id"], (0, 0))
             result.append({**subscription, "task_count": total, "active_count": active,
+                **({"inventory_block": inventory_block} if inventory_block else {}),
                 "expected_count": len(progress.expected),
                 "missing_count": len(progress.missing) if states else None,
                 "present_count": len(progress.expected & present) if states else None,

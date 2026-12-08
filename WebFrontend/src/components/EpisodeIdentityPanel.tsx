@@ -13,14 +13,25 @@ type Pair = NonNullable<AssociationCommand["pairs"]>[number];
 const coordinate = (value: Pair["source"]) => episodeCoordinateLabel(value.season, value.episode);
 const sameCoordinate = (a: Pair["source"], b: Pair["source"]) => a.tmdbId === b.tmdbId && a.season === b.season && a.episode === b.episode;
 
+function associationResultMessage(result: AssociationAccepted) {
+  const status = result.state === "withdrawn" ? "关联已撤回" : "作品关联已保存";
+  return `${status}。待重新匹配 ${result.rematch ?? 0} 项，暂停核对 ${result.held ?? 0} 项，未受影响 ${result.unchanged ?? 0} 项。`;
+}
+
 export function EpisodeIdentityMapping({ tmdbId }: { tmdbId: number }) {
+  const [receipt, setReceipt] = useState("");
   const query = useQuery({ queryKey: ["episode-work", tmdbId], queryFn: () => api<EpisodeWorkView>(`/api/v1/episode-identities/${tmdbId}`) });
   if (query.isPending) return <Loading />;
   if (query.error) return <ErrorState error={query.error} />;
-  return <EpisodeIdentityPanel key={query.data.seriesId} work={query.data} />;
+  return <>
+    <ActionNotice feedback={receipt ? { tone: "success", message: receipt } : null} />
+    <EpisodeIdentityPanel key={query.data.seriesId} work={query.data} onAssociationResult={setReceipt} />
+  </>;
 }
 
-export function EpisodeIdentityPanel({ work }: { work: EpisodeWorkView }) {
+export function EpisodeIdentityPanel({ work, onAssociationResult }: {
+  work: EpisodeWorkView; onAssociationResult?: (message: string) => void;
+}) {
   const client = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
@@ -69,6 +80,7 @@ export function EpisodeIdentityPanel({ work }: { work: EpisodeWorkView }) {
   async function save() {
     if (!current || !pairsCurrent || !ready || !reviewed) return;
     await action.run(async () => {
+      onAssociationResult?.("");
       const payload: AssociationCommand = { primaryTmdbId: reviewed.primary, secondaryTmdbId: reviewed.secondary,
         confirmedPrimaryTmdbId: reviewed.primary, expectedPrimaryRevision: reviewed.primaryRevision,
         expectedSecondaryRevision: reviewed.secondaryRevision, pairs };
@@ -76,9 +88,10 @@ export function EpisodeIdentityPanel({ work }: { work: EpisodeWorkView }) {
       if (!command.current || command.current.body !== body) command.current = { body, id: crypto.randomUUID() };
       const result = await api<AssociationAccepted>(`/api/v1/episode-identities/associations/${command.current.id}`, { method: "PUT", body });
       setPairs([]); setReviewed(null); setSource(null); setTarget(null); setSecondaryId(null); setInput(""); markSaved();
+      onAssociationResult?.(associationResultMessage(result));
       await refresh();
       return result;
-    }, "作品关联已保存，后台将核对受影响的需求", { commitDraft: true });
+    }, onAssociationResult ? undefined : associationResultMessage, { commitDraft: true });
   }
   return <section className="episode-identity-panel" aria-label="作品与逐集对应">
     <h2>作品与逐集对应</h2>
@@ -96,11 +109,13 @@ export function EpisodeIdentityPanel({ work }: { work: EpisodeWorkView }) {
       {link.state === "active" && <button className="quiet" disabled={!work.commandsEnabled || action.busy} onClick={() => confirmation.ask({
         title: "撤回作品关联", message: "撤回后保留历史身份与文件。有执行记录的受影响任务暂停核对，尚未执行的需求重新匹配。",
         confirmLabel: "撤回关联", onConfirm: () => void action.run(async () => {
+          onAssociationResult?.("");
           const result = await api<AssociationAccepted>(`/api/v1/episode-identities/associations/${link.id}/withdraw`, {
             method: "PUT", body: JSON.stringify({ expectedRevision: link.revision }),
           });
+          onAssociationResult?.(associationResultMessage(result));
           await refresh(); return result;
-        }, "关联已撤回，原有执行记录已保留"),
+        }, onAssociationResult ? undefined : associationResultMessage),
       })}>撤回关联</button>}
     </div>)}</div>}
     {work.associationsTruncated && <p role="status">关联较多，请从对应条目继续核对。</p>}

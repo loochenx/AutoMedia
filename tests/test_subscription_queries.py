@@ -1,5 +1,6 @@
 """Subscription read models preserve scope, unknown inventory and owner transactions."""
 
+from datetime import timedelta
 import sqlite3
 from types import SimpleNamespace
 
@@ -10,6 +11,9 @@ from fastapi.testclient import TestClient
 from app.application.subscription_queries import SubscriptionQueries
 from app.config import AppConfig
 from app.db import Database
+from app.job_center import JobCenter
+from app.job_center.read_model import JobReadModel
+from app.pipeline_store import iso, utcnow
 from app.repositories import SubscriptionRepo
 from app.routes.subscriptions import create_router
 from test_library_inventory import inventory as inventory
@@ -61,6 +65,7 @@ def test_subscription_http_preserves_archive_filters_and_unknown_counts(connecti
     assert {row["id"] for row in rows} == expected
     assert all(row["missingCount"] is None and row["status"] is None for row in rows)
     assert all(row["inventoryState"] == "unavailable" for row in rows)
+    assert all(row["inventoryBlock"] == {"reason": "not_configured"} for row in rows)
     assert all(type(row["enabled"]) is bool for row in rows)
     assert connection.total_changes == before
 
@@ -78,15 +83,41 @@ def test_subscription_reads_join_the_owner_transaction_without_committing(connec
 
 
 def test_read_model_uses_current_inventory_configuration_without_caching_presence(inventory):
-    conn, engine, _library, _target, _nfo = inventory
+    conn, engine, library, _, _ = inventory
     add_subscription(conn, "local-movie", 901)
     queries = SubscriptionQueries(conn, lambda: engine.config)
     current = next(row for row in queries.list() if row["id"] == "local-movie")
     assert current["missing_count"] == 0 and current["movie_present"] == 1
+    synced_at = library.facts()["syncedAt"]
     engine.config.localMediaRoot += "-unmounted"
     unavailable = next(row for row in queries.list() if row["id"] == "local-movie")
     assert unavailable["missing_count"] is None
     assert unavailable["inventory_state"] == "unavailable"
+    assert unavailable["inventory_block"] == {
+        "reason": "binding_unavailable", "rootId": library.root_id, "lastCompleteAt": synced_at,
+    }
+
+
+def test_subscription_details_keep_blocker_and_waiting_job_without_a_missing_count(inventory):
+    from job_fixtures import pipeline_double
+
+    conn, engine, library, _, _ = inventory
+    add_subscription(conn, "stale", 901)
+    center = JobCenter(conn, pipeline_double(conn, engine), SimpleNamespace())
+    job_id = center.enqueue_reconcile("stale", "manual")["jobId"]
+    scan_id = library.facts()["scanId"]
+    old_scan = iso(utcnow() - timedelta(hours=1))
+    with conn:
+        conn.execute("UPDATE asset_scan SET finished_at=? WHERE id=?", (old_scan, scan_id))
+    center.store.finish(job_id, "waiting_retry", "库存已过期", stage="inventory", failure_code="inventory_not_current",
+                        next_run_at=iso(utcnow() + timedelta(minutes=1)))
+    queries = SubscriptionQueries(conn, lambda: engine.config)
+    found = queries.detail("stale", jobs=JobReadModel(conn, center.store),
+                           prewarm_state=lambda *_: {}, refresh_state=lambda *_: {})
+    assert found["inventoryBlock"] == {
+        "reason": "scan_stale", "rootId": library.root_id, "lastCompleteAt": old_scan, "reconcileJobId": f"job:{job_id}",
+    }
+    assert found["inventoryState"] == "unavailable" and found["missingCount"] is None
 
 
 def test_archived_history_paginates_visible_settled_tasks_on_the_request_connection(connection):

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Dict, List
 from app.api_utils import public_poster_url, to_camel
 from app.application.delivery_reservation import DeliveryReservationService
 from app.application.inventory_reconciliation import subscription_counts
+from app.application.pipeline_delivery_context import frozen_episode_output
 from app.application.subscription_progress import progress_status, schedule_seasons, subscription_progress
 from app.config import AppConfig
 from app.contracts.episodes import AirState, schedule_state
@@ -19,6 +20,7 @@ from app.pipeline_store.common import _task_dict
 from app.repositories import SubscriptionRepo
 from app.security import redact_sensitive
 from app.services.episode_eligibility import PRE_TRANSFER
+from app.services.episode_identity.inventory_projection import catalog_coordinates
 from app.services.library_inventory import InventoryUnavailable, LibraryInventory
 from app.services.season_alias import SeasonAliasStore, untranslate
 
@@ -90,8 +92,8 @@ class SubscriptionQueries:
             return []
         try:
             library = LibraryInventory(self.conn, self.config).local_reader()
-        except InventoryUnavailable:
-            library = None
+        except InventoryUnavailable as exc:
+            return subscription_counts(self.conn, None, subscriptions, inventory_block=exc.public_block())
         return subscription_counts(self.conn, library, subscriptions)
 
     def history(self, subscription_id: str, offset: int, limit: int) -> dict | None:
@@ -102,8 +104,14 @@ class SubscriptionQueries:
                 AND state IN {SETTLED_STATE_SQL} ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?""",
             (subscription_id, limit + 1, offset),
         ).fetchall()
-        return {"items": to_camel([_task_dict(row) for row in rows[:limit]]),
-                "nextOffset": offset + limit if len(rows) > limit else None}
+        items = []
+        for row in rows[:limit]:
+            task = _task_dict(row)
+            item = to_camel(task)
+            if (output := frozen_episode_output(task)) is not None:
+                item["episodeOutput"] = output
+            items.append(item)
+        return {"items": items, "nextOffset": offset + limit if len(rows) > limit else None}
 
     def detail(
         self, subscription_id: str, *, jobs: JobReadModel,
@@ -123,7 +131,7 @@ class SubscriptionQueries:
         manifest = episode_cache.subscription_schedule(tmdb_id) if is_series else None
         cached = episode_cache.cached_episodes(tmdb_id) if is_series else []
         series_status = episode_cache.series_status(tmdb_id) if is_series else None
-        usable_inventory = True
+        inventory_block = None
         poster = public_poster_url(subscription.get("poster_path"))
         present = set()
         try:
@@ -138,8 +146,16 @@ class SubscriptionQueries:
             if not poster and is_series:
                 media = library.media_by_tmdb(tmdb_id, subscription["kind"])
                 poster = public_poster_url((media or {}).get("poster_url"))
-        except InventoryUnavailable:
-            usable_inventory = False
+        except InventoryUnavailable as exc:
+            inventory_block = exc.public_block()
+            pending = self.conn.execute(
+                """SELECT id FROM job_run WHERE kind='subscription_reconcile' AND target_id=?
+                   AND stage='inventory' AND state='waiting_retry' ORDER BY updated_at DESC LIMIT 1""",
+                (subscription_id,),
+            ).fetchone()
+            if pending:
+                inventory_block["reconcileJobId"] = f"job:{pending['id']}"
+        usable_inventory = inventory_block is None
         progress = subscription_progress(subscription, cached, present, manifest, series_status)
         active_subscription = subscription["enabled"] and subscription["archived_at"] is None and subscription["reconcile_token"] is None
         seasons = schedule_seasons(manifest)
@@ -218,6 +234,13 @@ class SubscriptionQueries:
                     row.update(fields)
                 else:
                     row.update({"status": task["state"], **fields})
+        if by_key:
+            outputs = catalog_coordinates(self.conn, requested_tmdb_id=tmdb_id)
+            for (season, episode), row in by_key.items():
+                coordinate = tmdb_id, season, episode
+                output = outputs.get(coordinate)
+                if output is not None and output != coordinate:
+                    row["episodeOutput"] = {"tmdbId": output[0], "season": output[1], "episode": output[2]}
         active = [
             task for task in tasks if task["state"] not in FINISHED_STATE_VALUES
             and not task.get("episode_hold_reason") and not task.get("delivery_hold_reason")
@@ -230,6 +253,7 @@ class SubscriptionQueries:
             **to_camel(subscription), "posterURL": poster,
             "status": progress_status(subscription["kind"], progress) if usable_inventory else None,
             "inventoryState": "current" if usable_inventory else "unavailable",
+            **({"inventoryBlock": inventory_block} if inventory_block else {}),
             "tasks": to_camel(tasks), "movieTask": movie_task,
             "episodes": [by_key[key] for key in sorted(by_key)],
             "activeTaskCount": len(active), "expectedCount": len(progress.expected),

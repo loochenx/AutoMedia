@@ -3771,6 +3771,7 @@ export interface components {
         };
         /** InventoryAsset */
         InventoryAsset: {
+            episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
             /** Id */
             id: string;
             observation: components["schemas"]["AssetObservationResponse"];
@@ -3996,6 +3997,7 @@ export interface components {
             episodeHeld?: boolean;
             /** Episodeholdreason */
             episodeHoldReason?: ("scheduled" | "unknown") | null;
+            episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
             error?: components["schemas"]["Failure"] | null;
             /** Events */
             events: components["schemas"]["JobEvent"][];
@@ -4716,6 +4718,55 @@ export interface components {
              * @default false
              */
             force?: boolean;
+        };
+        /**
+         * NasMigrationReport
+         * @description Read-only preflight output and the durable receipt for an image migration.
+         */
+        NasMigrationReport: {
+            blockers: components["schemas"]["UpdateBlockers"];
+            /** Code */
+            code?: ("legacy_database" | "database_missing" | "database_unreadable" | "database_requires_newer_image" | "busy" | "candidate_schema_mismatch" | "candidate_migration_changed_facts" | "migration_checkpoint_mismatch" | "live_migration_changed_facts" | "migration_pending" | "storage_full" | "permission_denied" | "migration_failed") | null;
+            /** Holdimage */
+            holdImage: string;
+            /** Jobs */
+            jobs: number;
+            /** Nextstep */
+            nextStep?: ("retry_target" | "resume_target" | "review_required") | null;
+            /** Pendingmigrations */
+            pendingMigrations?: string[];
+            /**
+             * Resumed
+             * @default false
+             */
+            resumed?: boolean;
+            /**
+             * Schemaversion
+             * @default 1
+             * @constant
+             */
+            schemaVersion?: 1;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "inspect" | "idle" | "snapshot" | "candidate" | "checkpoint" | "apply" | "verify" | "complete";
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "ready" | "running" | "blocked" | "failed" | "succeeded";
+            /** Targetrevision */
+            targetRevision: string;
+            /** Targetversion */
+            targetVersion: string;
+            /** Tasks */
+            tasks: number;
+            /**
+             * Updatedat
+             * Format: date-time
+             */
+            updatedAt: string;
         };
         /** NativeEpisodeItem */
         NativeEpisodeItem: {
@@ -6117,6 +6168,7 @@ export interface components {
             firstAirDate?: string | null;
             /** Id */
             id: string;
+            inventoryBlock?: components["schemas"]["SubscriptionInventoryBlock"] | null;
             /** Inventorystate */
             inventoryState?: ("current" | "unavailable") | null;
             /**
@@ -6195,6 +6247,7 @@ export interface components {
             canSelectCandidate: boolean;
             /** Episode */
             episode: number;
+            episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
             failure?: components["schemas"]["Failure"] | null;
             /** Failurestage */
             failureStage?: string | null;
@@ -6231,6 +6284,22 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** SubscriptionInventoryBlock */
+        SubscriptionInventoryBlock: {
+            /** Lastcompleteat */
+            lastCompleteAt?: string | null;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "not_configured" | "binding_unavailable" | "scan_required" | "scan_in_progress" | "scan_stale" | "scan_review" | "scan_changed" | "identity_backfill_pending";
+            /** Reconcilejobid */
+            reconcileJobId?: string | null;
+            /** Rootid */
+            rootId?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** SubscriptionListItem */
         SubscriptionListItem: {
             /** Activetaskcount */
@@ -6256,6 +6325,7 @@ export interface components {
             firstAirDate?: string | null;
             /** Id */
             id: string;
+            inventoryBlock?: components["schemas"]["SubscriptionInventoryBlock"] | null;
             /** Inventorystate */
             inventoryState?: ("current" | "unavailable") | null;
             /**
@@ -6381,6 +6451,7 @@ export interface components {
              * @constant
              */
             intervalHours?: 24;
+            nasMigration?: components["schemas"]["NasMigrationReport"] | null;
             /** Plantoken */
             planToken?: string | null;
             /** Reason */
@@ -6605,6 +6676,7 @@ export interface components {
             episodeHeld?: boolean;
             /** Episodeholdreason */
             episodeHoldReason?: ("scheduled" | "unknown") | null;
+            episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
             /** Failurecode */
             failureCode?: string | null;
             /** Failuredetail */

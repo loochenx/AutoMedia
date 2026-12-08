@@ -106,9 +106,28 @@ con = connect()
 assert json.dumps(saved(con), default=str) == (root / "before.json").read_text()
 con.close()
 sys.path.insert(0, "/app/tools")
-from runtime_supervisor import migrate
+from nas_migration import migrate, preflight, read_receipt
 
-migrate(root, "cutover-container")
+revision = "c" * 40
+proof = preflight(root, revision, "v4.0.51")
+assert "v118_retire_size_relay_jobs" in proof.pendingMigrations
+if sys.argv[2] == "interrupt-committed":
+    assert proof.state == "ready" and read_receipt(root) is None
+    initialize = Database.initialize
+
+    def stop_after_commit():
+        initialize()
+        os._exit(74)
+
+    Database.initialize = stop_after_commit
+    migrate(root, revision, "v4.0.51")
+    raise AssertionError("live migration interruption not reached")
+
+assert proof.state == "blocked" and proof.nextStep == "resume_target"
+assert read_receipt(root).stage == "apply"
+receipt = migrate(root, revision, "v4.0.51")
+assert receipt.state == "succeeded" and receipt.resumed and receipt.pendingMigrations == proof.pendingMigrations
+assert read_receipt(root) == receipt
 con = connect()
 converted = saved(con)
 assert json.dumps(converted, default=str) == (root / "before.json").read_text()
