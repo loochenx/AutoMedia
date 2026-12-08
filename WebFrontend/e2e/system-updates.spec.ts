@@ -310,13 +310,14 @@ test("提交断线后刷新仍能确认原请求，未送达时允许手动重�
 });
 
 
-test("检查到镜像新版后提供飞牛步骤和对应的正式镜像", async ({ page }) => {
+test("检查并更新发现镜像新版时，提供飞牛步骤和对应的正式镜像", async ({ page }) => {
   const checkedAt = new Date().toISOString();
   const revision = "a".repeat(40);
   let checkId: string | undefined;
   await page.route("**/api/v1/**", async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith("/updates/check")) {
+    if (path.endsWith("/updates/run")) {
+      expect(route.request().postDataJSON()).toEqual({ services: ["automedia"], checkFirst: true });
       checkId = route.request().headers()["x-update-request-id"];
       await route.fulfill({ status: 202, json: { requestId: checkId } });
       return;
@@ -331,20 +332,22 @@ test("检查到镜像新版后提供飞牛步骤和对应的正式镜像", async
           updatedAt: checkedAt, holdImage: `ghcr.io/loochenx/automedia:hold-${revision}`,
           pendingMigrations: ["v118_retire_size_relay_jobs"], tasks: 0, jobs: 0, blockers: {} },
         run: checkId ? { id: checkId, phase: "succeeded", services: [], startedAt: checkedAt } : null,
-        runDetails: checkId ? { runId: checkId, operation: "check", phase: "succeeded", updatedAt: checkedAt } : null }
+        runDetails: checkId ? { runId: checkId, operation: "update", phase: "succeeded", updatedAt: checkedAt } : null }
       : { items: [] } });
   });
   await page.goto("/manage/updates");
   await expect(page.getByText("最新", { exact: true })).toBeVisible();
   await expect(page.getByText("最近一次迁移 · 迁移已验证")).toBeVisible();
   await expect(page.getByText("已核对 1 项迁移。")).toBeHidden();
-  await page.getByRole("button", { name: "检查更新" }).click();
+  await page.getByRole("button", { name: "检查并更新" }).click();
   await expect(page.getByText("需在飞牛更新")).toBeVisible();
   await expect(page.getByRole("link", { name: "查看飞牛升级步骤" })).toHaveAttribute("href", /#飞牛镜像升级$/);
+  await expect(page.getByRole("button", { name: "检查并更新" })).toBeEnabled();
   await expect(page.getByRole("button", { name: /一键更新|安装应用更新/ })).toHaveCount(0);
-  await page.getByText("镜像地址与预检").click();
+  await expect(page.getByText("新镜像启动时会自动核对数据库并执行所需迁移。")).toBeVisible();
+  await page.getByText("目标镜像", { exact: true }).click();
   await expect(page.getByText("ghcr.io/loochenx/automedia:v4.0.54", { exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: "查看数据库预检步骤" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "更新完成" })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 

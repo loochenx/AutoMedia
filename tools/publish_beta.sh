@@ -75,11 +75,14 @@ catalog_labels=$(docker image inspect --format '{{index .Config.Labels "org.open
 container=$(docker create --network none --entrypoint /not-executed "$catalog_digest")
 trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf -- "$stage"' EXIT
 docker cp "$container:/release-set.json" "$stage/published.json"
+docker cp "$container:/code-release.json" "$stage/code-release.json"
 cmp "$stage/catalog/release-set.json" "$stage/published.json"
+runtime_tag=$(PYTHONPATH=tools python3 -c 'from publish_release_set import compatibility_tag; import sys; print(compatibility_tag(*sys.argv[1:]))' \
+    "$stage/code-release.json" "$revision" "$version")
 docker rm "$container" >/dev/null
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "output/beta-$revision"
 sudo python3 tools/runtime_acceptance.py --disposable-beta-vm --catalog "$stage/published.json" \
     --browser "$(command -v node)" "$(cd WebFrontend && node -p "require('playwright').chromium.executablePath()")" \
     --registry-config "$reader_config" --output "output/beta-$revision/acceptance.json"
-docker buildx imagetools create --prefer-index=false -t "$image:release-beta" "$catalog_digest"
+docker buildx imagetools create --prefer-index=false -t "$image:$runtime_tag" -t "$image:release-beta" "$catalog_digest"

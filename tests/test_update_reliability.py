@@ -24,6 +24,7 @@ def supervisor(tmp_path, monkeypatch):
     owner = Supervisor(tmp_path)
     owner.code.base = dict(schema=1, revision="a" * 40, version="v4.0.43",
                            index="2" * 64, package="3" * 64, runtime="4" * 64, backend="5" * 64)
+    monkeypatch.setattr("code_registry.discover_compatible", lambda *_: None)
     return owner
 
 
@@ -171,6 +172,39 @@ def test_install_rechecks_the_preview_before_switch(supervisor, monkeypatch, cha
         bridge.submit("update", ["automedia"], plan_token=current)
         owner._consume()
         install.assert_called_once_with()
+
+
+@pytest.mark.parametrize("candidate", ["current", "compatible", "image"])
+def test_one_request_refreshes_and_only_installs_a_compatible_update(supervisor, monkeypatch, candidate):
+    owner = supervisor
+    bridge = SystemUpdates(owner.channel)
+    source = Mock(return_value=(owner.code.base, {"fixture": True}))
+    monkeypatch.setattr("code_registry.discover", source)
+    owner.execute(request("check"))
+    assert bridge.status().planToken is None
+    target = dict(owner.code.base)
+    if candidate != "current":
+        target.update(revision="c" * 40, version="v4.0.44")
+    if candidate == "image":
+        target["runtime"] = "d" * 64
+    source.return_value = target, {"fixture": True}
+    install = Mock()
+    monkeypatch.setattr(owner.code, "install", install)
+
+    intent = bridge.submit("update", ["automedia"], check_first=True, request_id=uuid4())
+    assert bridge.submit("update", ["automedia"], check_first=True, request_id=intent.requestId) == intent
+    with pytest.raises(UpdateConflict):
+        bridge.submit("update", ["automedia"], request_id=intent.requestId)
+    assert owner._consume()
+    assert source.call_count == 2
+    assert owner.status.run.id == intent.requestId
+    if candidate == "compatible":
+        install.assert_called_once_with()
+    else:
+        install.assert_not_called()
+        assert owner.status.run.phase == "succeeded" and owner.status.run.services == []
+    if candidate == "image":
+        assert bridge.status().components[0].method == "nas"
 
 
 def test_wait_exposes_only_jobs_that_block_cutover(supervisor, monkeypatch, tmp_path):

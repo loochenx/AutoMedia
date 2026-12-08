@@ -224,11 +224,18 @@ class UpdateOwner:
                     # Reuse a recent checked set, but always revalidate local images.
                     # Explicit checks and stale/absent snapshots still use the registry.
                     checked = self.status.checkedAt
-                    reuse = (request.operation == "update" and checked is not None and not self.state.get("registryRetryAt")
+                    reuse = (request.operation == "update" and not request.checkFirst
+                             and checked is not None and not self.state.get("registryRetryAt")
                              and timedelta(0) <= now() - checked <= timedelta(minutes=15))
-                    self.phase("checking", "核对已检查的更新镜像" if reuse else "检查已配置的发布源")
+                    self.phase("checking", "核对待安装版本" if reuse else "检查已配置的发布源")
                     self.refresh(pull=not reuse)
                     if request.operation == "update":
+                        if request.checkFirst:
+                            app = next((item for item in self.status.components if item.id == "automedia"), None)
+                            if app is None or app.method not in ("web", "backend") or not (app.canUpdate and app.updateAvailable):
+                                self.status.run.services = []
+                                self.finish(True, "当前已是最新版" if app and app.canUpdate else "没有可安装的应用更新")
+                                return
                         if request.planToken is not None and request.planToken != self.plan_token:
                             raise ValueError("install_plan_changed")
                         allowed = {item.id for item in self.status.components if item.canUpdate}

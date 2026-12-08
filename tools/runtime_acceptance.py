@@ -200,17 +200,18 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
     def terminal():
         run = view().get("run")
         return run if run and run["phase"] in ("failed", "succeeded") else None
-    def begin(operation):
+    def begin(operation, *, check_first=False):
         program = ("from app.services.system_updates import SystemUpdates;from pathlib import Path;"
                    "print(SystemUpdates(Path('/run/automedia-updates')).submit(" + repr(operation)
-                   + (", ['automedia']" if operation == "update" else "") + ").requestId)")
+                   + (", ['automedia']" if operation == "update" else "")
+                   + (", check_first=True" if check_first else "") + ").requestId)")
         return docker("exec", "-u", "1000:1001", name, "python", "-c", program).decode().strip()
     def finish(accepted, expected):
         run = wait(lambda: (run if (run := terminal()) and run["id"] == accepted else None))
         if run["phase"] != expected:
             raise AssertionError(f"Request ended in {run['phase']}: {run['message']}")
-    def submit(operation, expected="succeeded"):
-        finish(begin(operation), expected)
+    def submit(operation, expected="succeeded", *, check_first=False):
+        finish(begin(operation, check_first=check_first), expected)
     def child():
         return docker("exec", name, "python", "-c",
             "from pathlib import Path;ps=[p for p in Path('/proc').glob('[0-9]*') "
@@ -284,8 +285,7 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
         rollback_request = None
         for target, expected in (("bad", "failed"), ("backend", "succeeded")):
             (fixture / "target").write_text(target)
-            submit("check")
-            submit("update", expected)
+            submit("update", expected, check_first=True)
             if target == "bad":
                 rollback = terminal()
                 rollback_request = rollback["id"]

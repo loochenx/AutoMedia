@@ -19,7 +19,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), "/app"]
 import code_registry
 from app.contracts.system_updates import ACTIVE_UPDATE_PHASES, UpdateBlockers, UpdateComponent, UpdateDrain, UpdateIdleReport
 from app.update_channel import cancel_path, cutover_lock
-from code_update import BASE_RECORD, REVISION, CodeUpdates, point, read_pointer
+from code_update import BASE_RECORD, REVISION, CodeUpdates, on_release_channel, point, read_pointer, release_version
 from nas_release import Release, ReleaseBusy
 from release_catalog import catalog_source
 from update_owner import UpdateOwner, now
@@ -154,18 +154,14 @@ class Supervisor(UpdateOwner):
             target = self.code.target
             self.code.component(item, active)
             item.method = "web" if target["backend"] == active["backend"] else "backend"
-            def version(record):
-                return tuple(map(int, record["version"][1:].split("-")[0].split(".")))
-            beta = "-beta." in target["version"]
-            if (beta != (self.release_channel == "beta") or version(target) < version(active)
-                    or (version(target) == version(active) and beta and "-beta." not in active["version"])):
+            if not on_release_channel(target, self.release_channel) or release_version(target) < release_version(active):
                 item.canUpdate = False
                 item.reason = "所选通道版本较低或不匹配，请重新检查"
         elif saved and saved[0] == self.release_channel:
-            item.latestVersion = saved[1]["version"]
-            item.reason = "此版本需到飞牛更新镜像"
-        else:
-            item.reason = "请检查发布源和镜像读取权限"
+            latest = saved[1]
+            if on_release_channel(latest, self.release_channel) and release_version(latest) >= release_version(active):
+                item.latestVersion = latest["version"]
+                item.reason = "此版本需到飞牛更新镜像"
         with self.guard:
             self.plan_token = None
             if item.updateAvailable and item.canUpdate:
@@ -270,7 +266,7 @@ def main():
         release = object.__new__(Release)
         release.root = Path("/")
         try:
-            release.require_idle()
+            release.require_idle(preserve_paused_transfers=True)
         except ReleaseBusy as busy:
             report = UpdateIdleReport(tasks=busy.tasks, jobs=busy.jobs,
                                     blockers=UpdateBlockers(taskIds=busy.task_ids, jobIds=busy.job_ids))

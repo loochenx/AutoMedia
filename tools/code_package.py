@@ -19,6 +19,8 @@ BASE_FILES = {
 }
 PUBLISH_ONLY = {"tools/publish_beta.sh", "tools/publish_release_set.py",
                 "tools/registry_tag_exists.sh", "tools/runtime_acceptance.py"}
+# These HTTP transport models are loaded by the replaceable application, not the supervisor.
+HTTP_CONTRACTS = {"app/contracts/api_responses.py", "app/contracts/api_console.py"}
 
 
 def sha(data):
@@ -64,7 +66,9 @@ def pack(source, destination, revision, version):
             digest = sha(data)
             if name.startswith("app/"):
                 backend[name] = digest
-            if (name in BASE_FILES or name in {"app/__init__.py", "app/services/__init__.py"} or name.startswith(("deploy/", "tools/", "app/migrations/", "app/contracts/"))
+            if (name in BASE_FILES or name in {"app/__init__.py", "app/services/__init__.py"}
+                    or name.startswith(("deploy/", "tools/", "app/migrations/"))
+                    or (name.startswith("app/contracts/") and name not in HTTP_CONTRACTS)
                     or name.startswith("app/") and not code_path(name)):
                 compatibility[name] = digest
     record = dict(schema=1, revision=revision, version=version, backend=fingerprints(backend),

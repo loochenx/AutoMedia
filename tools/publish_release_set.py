@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 import subprocess
 
-from release_catalog import Catalog, PROTOCOL, REPOSITORY
+from code_package import validate
+from release_catalog import Catalog, PROTOCOL, REPOSITORY, runtime_catalog_tag
 
 
 def resolve(reference):
@@ -14,6 +15,14 @@ def resolve(reference):
     if not found:
         raise ValueError('published_digest_missing')
     return REPOSITORY + '@' + found[1]
+
+
+def compatibility_tag(record_path, revision, version):
+    record = validate(json.loads(Path(record_path).read_bytes()))
+    if record['revision'] != revision or record['version'] != version:
+        raise ValueError('published_code_release_mismatch')
+    channel = 'beta' if '-beta.' in version else 'stable'
+    return runtime_catalog_tag(channel, record['runtime'])
 
 
 def main():

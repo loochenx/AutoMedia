@@ -18,6 +18,17 @@ import code_registry
 from release_catalog import catalog_source
 
 BASE_RECORD = Path("/opt/automedia/code-release.json")
+
+
+def release_version(record):
+    number, _, beta = record["version"][1:].partition("-beta.")
+    return (*map(int, number.split(".")), not beta)
+
+
+def on_release_channel(record, channel):
+    return ("-beta." in record["version"]) == (channel == "beta")
+
+
 def sync_dir(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -80,20 +91,35 @@ class CodeUpdates:
         if not deployed or os.environ.get("AUTOMEDIA_RELEASE_CATALOG"):
             return
         channel = self.owner.release_channel
+        runtime = self.base["runtime"]
         if pull:
             try:
                 record, layer = code_registry.discover(channel)
+                compatible = None
+                if record["runtime"] != runtime:
+                    compatible = code_registry.discover_compatible(channel, runtime)
             except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError) as error:
                 if strict:
                     raise RuntimeError("update_source_unavailable") from error
                 self.owner.state.pop("codeCandidate", None)
                 return  # Older catalogs and installations retain the image path.
-            self.owner.state["codeCandidate"] = [channel, record, layer]
+            saved = [channel, record, layer]
+            if compatible:
+                saved.append(compatible)
+            self.owner.state["codeCandidate"] = saved
         saved = self.owner.state.get("codeCandidate")
         if saved and saved[0] == channel:
-            record = validate(saved[1])
-            if record["runtime"] == self.base["runtime"]:
-                self.target, self.layer = record, saved[2]
+            _, record, layer, *compatible = saved
+            record = validate(record)
+            if record["runtime"] == runtime:
+                self.target, self.layer = record, layer
+            elif compatible:
+                fallback, fallback_layer = compatible[0]
+                fallback = validate(fallback)
+                if (fallback["runtime"] == runtime and on_release_channel(fallback, channel)
+                        and on_release_channel(record, channel)
+                        and release_version(self.active()) < release_version(fallback) <= release_version(record)):
+                    self.target, self.layer = fallback, fallback_layer
 
     def component(self, item, active):
         release = self.target

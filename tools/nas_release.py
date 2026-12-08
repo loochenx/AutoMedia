@@ -269,7 +269,8 @@ def safe_scheduled_job(job: dict, *, now: datetime | None = None) -> bool:
 
 
 def require_idle(conn: sqlite3.Connection, *, migrating_episode_tasks: bool = False,
-                 retiring_job_kind: str | None = None, preserve_unleased_transfers: bool = False):
+                 retiring_job_kind: str | None = None, preserve_unleased_transfers: bool = False,
+                 preserve_paused_transfers: bool = False):
     conn.row_factory = sqlite3.Row
     def blockers(query, safe):
         count, ids = 0, []
@@ -283,9 +284,17 @@ def require_idle(conn: sqlite3.Connection, *, migrating_episode_tasks: bool = Fa
                 ids.append(key)
         return count, ids
 
+    def paused_transfer(row):
+        return (preserve_paused_transfers and row.get("state") == "transferring"
+                and row.get("delivery_hold_reason") and "lease_until" in row and row["lease_until"] is None
+                and row.get("transfer_job_id") and conn.execute(
+                    "SELECT 1 FROM transfer_job WHERE id=? AND state='completed' AND receive_phase='completed'",
+                    (row["transfer_job_id"],),
+                ).fetchone() is not None)
+
     tasks, task_ids = blockers("SELECT * FROM pipeline_task WHERE state NOT IN "
                                "('completed','adopted','cancelled','failed','waiting_resource')",
-                               lambda row: safe_search_backoff(row) or safe_held_search(row) or (
+                               lambda row: safe_search_backoff(row) or safe_held_search(row) or paused_transfer(row) or (
                                    preserve_unleased_transfers and row.get("state") == "transferring"
                                    and row.get("failure_code") == "file_not_matched"
                                    and "lease_until" in row and row["lease_until"] is None) or (
@@ -348,10 +357,12 @@ class Release:
             time.sleep(1)
         raise RuntimeError("主服务未就绪，详情保留在本批日志中")
 
-    def require_idle(self, *, migrating_episode_tasks: bool = False, retiring_job_kind: str | None = None):
+    def require_idle(self, *, migrating_episode_tasks: bool = False, retiring_job_kind: str | None = None,
+                     preserve_paused_transfers: bool = False):
         with closing(sqlite3.connect((self.root / "data/automedia.sqlite").as_uri() + "?mode=ro", uri=True)) as conn:
             conn.execute("PRAGMA query_only=ON")
-            require_idle(conn, migrating_episode_tasks=migrating_episode_tasks, retiring_job_kind=retiring_job_kind)
+            require_idle(conn, migrating_episode_tasks=migrating_episode_tasks, retiring_job_kind=retiring_job_kind,
+                         preserve_paused_transfers=preserve_paused_transfers)
 
     def use_image(self, image: str):
         self.run(["docker", "image", "tag", image, self.control["alias"]])

@@ -407,6 +407,33 @@ def test_search_backoff_rejects_unknown_old_schema():
     assert not release.safe_search_backoff({'state':'pending_search','next_run_at':'2099-01-01T00:00:00+00:00'})
 
 
+@pytest.mark.parametrize("lease,hold,receive,blocked", [
+    (None, "delivery_binding_changed", "completed", False),
+    ("2099-01-01T00:00:00Z", "delivery_binding_changed", "completed", True),
+    (None, None, "completed", True),
+    (None, "delivery_binding_changed", "submitted", True),
+])
+def test_application_switch_preserves_only_confirmed_paused_transfers(lease, hold, receive, blocked):
+    with sqlite3.connect(":memory:") as conn:
+        conn.executescript("""
+            CREATE TABLE pipeline_task(id TEXT, state TEXT, lease_until TEXT, delivery_hold_reason TEXT, transfer_job_id TEXT);
+            CREATE TABLE transfer_job(id TEXT, state TEXT, receive_phase TEXT);
+            CREATE TABLE job_run(id TEXT, state TEXT);
+        """)
+        conn.execute("INSERT INTO pipeline_task VALUES('paused','transferring',?,?,'original')", (lease, hold))
+        conn.execute("INSERT INTO transfer_job VALUES('original','completed',?)", (receive,))
+        conn.execute("PRAGMA query_only=ON")
+        before = tuple(conn.iterdump())
+        with pytest.raises(release.ReleaseBusy):
+            release.require_idle(conn)
+        if blocked:
+            with pytest.raises(release.ReleaseBusy):
+                release.require_idle(conn, preserve_paused_transfers=True)
+        else:
+            release.require_idle(conn, preserve_paused_transfers=True)
+        assert tuple(conn.iterdump()) == before
+
+
 @pytest.mark.parametrize("hold", ["delivery_hold_reason", "episode_hold_reason"])
 @pytest.mark.parametrize("clear_before_switch", [False, True])
 def test_held_untouched_search_survives_cutover_unchanged(prepared, hold, clear_before_switch):

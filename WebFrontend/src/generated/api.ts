@@ -7517,6 +7517,11 @@ export interface components {
         };
         /** UpdateSelection */
         UpdateSelection: {
+            /**
+             * Checkfirst
+             * @default false
+             */
+            checkFirst?: boolean;
             /** Plantoken */
             planToken?: string | null;
             /** Services */

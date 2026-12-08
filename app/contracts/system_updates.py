@@ -83,6 +83,13 @@ PlanToken = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 class UpdateSelection(UpdateModel):
     planToken: PlanToken | None = None
     services: list[ManagedUpdateServiceID] = Field(min_length=1, max_length=5)
+    checkFirst: bool = False
+
+    @model_validator(mode="after")
+    def valid_check_first(self):
+        if self.checkFirst and (self.planToken is not None or self.services != ["automedia"]):
+            raise ValueError("invalid_check_first")
+        return self
 
 
 class UpdatePolicy(UpdateModel):
@@ -103,6 +110,7 @@ class UpdateAccepted(UpdateModel):
 
 class UpdateRequest(UpdateModel):
     planToken: PlanToken | None = None
+    checkFirst: bool = False
     id: UUID
     operation: UpdateOperation
     services: list[UpdateServiceID] = Field(default_factory=list, max_length=5)
@@ -112,6 +120,8 @@ class UpdateRequest(UpdateModel):
 
     @model_validator(mode="after")
     def valid_operation(self):
+        if self.checkFirst and (self.operation != "update" or self.planToken is not None or self.services != ["automedia"]):
+            raise ValueError("invalid_check_first")
         if self.planToken is not None and (self.operation != "update" or self.services != ["automedia"]):
             raise ValueError("invalid_install_plan")
         if self.operation == "update":
