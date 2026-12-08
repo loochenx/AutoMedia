@@ -706,12 +706,16 @@
 
 .update-component > div { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
 
-.update-run .section-heading, .update-versions .section-heading { flex-wrap: wrap; gap: var(--s-2); }
+.update-run .section-heading, .update-versions .section-heading, .update-migration-warning .section-heading { flex-wrap: wrap; gap: var(--s-2); }
 
-.update-run h2, .install-preview h2 { margin: 0; }
+.update-run h2 { margin: 0; }
 
-.install-preview, .update-diagnostics, .update-blockers { display: grid; gap: var(--s-2); }
+.install-preview, .update-path, .update-diagnostics, .update-blockers { display: grid; gap: var(--s-3); }
+.install-preview, .update-path { margin-top: var(--s-4); padding-top: var(--s-4); border-top: 1px solid var(--line); }
 .install-preview p { margin: 0; }
+.update-path > a { justify-self: start; min-height: 48px; background: var(--primary); color: var(--primary-fg); border-color: var(--primary-line); font-weight: 600; }
+.update-path > a:hover { background: var(--primary-hover); }
+.update-migration-warning { border-color: var(--warning-line); }
 .update-diagnostics { justify-items: start; }
 .update-diagnostics label, .update-diagnostics textarea { width: 100%; }
 .update-blockers { margin-bottom: var(--s-3); overflow-wrap: anywhere; }
@@ -724,7 +728,7 @@
 
 .update-steps li p { flex-basis: 100%; margin: 0; }
 
-.update-suite { padding: var(--s-3) 0; border-bottom: 1px solid var(--line); margin-bottom: var(--s-3); }
+.update-suite:has(+ .list) { padding-bottom: var(--s-3); border-bottom: 1px solid var(--line); margin-bottom: var(--s-3); }
 
 .suite-version { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-2) var(--s-3); }
 
