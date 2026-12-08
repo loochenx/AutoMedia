@@ -7,7 +7,7 @@ import { ApiError, copyText, timedApi } from "../api";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { SystemUpdateStatus, UpdateAccepted, UpdateRequestReceipt } from "../types";
-import { dateTimeLabel, updateComponentLabel, updatePhaseLabel, updateStageLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
+import { dateTimeLabel, nasMigrationCodeLabels, nasMigrationStageLabels, nasMigrationStateLabels, updateComponentLabel, updatePhaseLabel, updateStageLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
 import { activeUpdatePhases, createUpdateRequestId, elapsedLabel, fetchUpdateStatus, managedUpdateServices, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, readUpdateIntent, saveUpdateIntent, type UpdateIntent, type UpdateOperation, type UpdateRun } from "../features/system-updates/model";
 
 type Component = NonNullable<SystemUpdateStatus["components"]>[number];
@@ -54,6 +54,33 @@ function CopyDiagnostics({ text }: { text: string }) {
     {result === "copied" && <span role="status">已复制</span>}
     {result === "manual" && <label>请手动复制诊断信息<textarea readOnly rows={5} value={text} onFocus={event => event.target.select()} /></label>}
   </div>;
+}
+
+function NasMigrationReceipt({ receipt }: { receipt: NonNullable<SystemUpdateStatus["nasMigration"]> }) {
+  const recovery = receipt.nextStep === "resume_target" ? "可重新启动同一目标镜像继续核对。"
+    : receipt.nextStep === "review_required" ? "请保留现场，核对迁移记录后恢复。"
+    : receipt.nextStep === "retry_target" ? "排除阻塞后可重试目标镜像。" : null;
+  return <section className="panel" aria-label="镜像迁移回执">
+    <div className="section-heading">
+      <h2>镜像迁移回执</h2>
+      <Status value={receipt.state === "succeeded" ? "succeeded" : "warning"} label={nasMigrationStateLabels[receipt.state]} />
+    </div>
+    <p>{updateVersionLabel(receipt.targetVersion)} · {nasMigrationStageLabels[receipt.stage]} · {dateTimeLabel(receipt.updatedAt)}</p>
+    {receipt.state === "succeeded" && <p>{receipt.pendingMigrations?.length
+      ? `已核对 ${receipt.pendingMigrations.length} 项迁移${receipt.resumed ? "，已从中断处继续" : ""}。`
+      : "数据库已是目标结构。"}</p>}
+    {receipt.code && <p>{nasMigrationCodeLabels[receipt.code]}</p>}
+    {(receipt.tasks > 0 || receipt.jobs > 0) && <p>待结束的任务 {receipt.tasks} 项，作业 {receipt.jobs} 项</p>}
+    {(receipt.blockers.taskIds?.length || receipt.blockers.jobIds?.length) ? <div className="update-blockers">
+      {receipt.blockers.taskIds?.map(id => <Link key={`media:${id}`} to={`/jobs/media:${encodeURIComponent(id)}`}>任务 {id}</Link>)}
+      {receipt.blockers.jobIds?.map(id => <Link key={`job:${id}`} to={`/jobs/job:${encodeURIComponent(id)}`}>作业 {id}</Link>)}
+    </div> : null}
+    {recovery && <p>{recovery}</p>}
+    <details><summary>恢复镜像与诊断</summary>
+      <p className="break-all">同版本暂停镜像 {receipt.holdImage}</p>
+      <CopyDiagnostics text={JSON.stringify(receipt, null, 2)} />
+    </details>
+  </section>;
 }
 
 export function SystemUpdatesPage() {
@@ -233,6 +260,12 @@ export function SystemUpdatesPage() {
           <p>{eligible.some(id => suiteServices.has(id)) ? "当前执行器将在安装时核对套件，服务可能短暂中断。" : "更新所选组件时，该组件可能短暂中断。"}</p>
         </>}
       </section>}
+      {method === "nas" && suiteTarget && suiteTarget !== suiteCurrent && <section className="panel" aria-label="镜像升级预检">
+        <h2>镜像升级预检</h2>
+        <p>目标版本 {updateVersionLabel(suiteTarget)}。在飞牛切换镜像前，用目标镜像核对数据库和在途作业。</p>
+        <a href="https://github.com/loochenx/AutoMedia/blob/main/docs/system-updates.md#镜像升级预检与回执" target="_blank" rel="noreferrer">查看预检命令</a>
+      </section>}
+      {value.nasMigration && <NasMigrationReceipt receipt={value.nasMigration} />}
       {run && !(run.phase === "succeeded" && operation !== "update") && <section className="panel update-run" aria-labelledby="update-run-heading">
         <div className="section-heading"><h2 aria-live="polite" id="update-run-heading">{title}</h2></div>
         {run.message && run.message !== title && !failure && <p>{run.message}</p>}

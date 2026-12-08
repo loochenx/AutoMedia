@@ -19,26 +19,28 @@ export function childTypeLabel(type?: string) {
   } as Record<string, string>)[type || ""] || type || "关联任务";
 }
 
-// The candidate list lives on the subscription page, which is the only place
-// that knows which episode it belongs to; a job links into that dialog rather
-// than rendering a second copy of it.
+type SubscriptionAction = "candidates" | "mapping" | "files" | "check-transfer";
+
 export function subscriptionUrl(
   job: { subscriptionId?: string | null; season?: number | null; episode?: number | null; domainTaskId?: string | null },
-  options?: { candidates?: boolean },
+  action?: SubscriptionAction,
 ) {
   const params = new URLSearchParams();
   if (job.season != null && job.episode != null) params.set("episode", `${job.season}x${job.episode}`);
-  if (options?.candidates && job.domainTaskId) {
+  if (action === "mapping") {
+    params.set("action", action);
+  } else if (action && job.domainTaskId) {
     params.set("task", job.domainTaskId);
-    params.set("action", "candidates");
+    params.set("action", action);
   }
   const query = params.toString();
   return `/subscriptions/${encodeURIComponent(job.subscriptionId || "")}${query ? `?${query}` : ""}`;
 }
 
-type RetryableJob = Pick<JobSummary, "canResubmit" | "deliveryHeld">;
+type RetryableJob = Pick<JobSummary, "canResubmit" | "deliveryHeld" | "deliveryHoldCode">;
 
 export function jobRetryLabel(job: RetryableJob) {
+  if (job.deliveryHeld && job.deliveryHoldCode === "identity_original_transfer_review") return "继续核对原转存";
   return job.canResubmit ? "重新提交转存" : job.deliveryHeld ? "恢复交付" : "重试";
 }
 
@@ -110,15 +112,41 @@ export function taskSemantics(job: DeliverySummary) {
   };
 }
 
-export function episodeReviewLabel(job: Pick<JobSummary, "kind" | "state" | "error" | "deliveryHeld" | "subscriptionId" | "season" | "episode">) {
-  if (job.kind !== "media_pipeline" || job.state !== "failed" || job.deliveryHeld
-    || !job.subscriptionId || job.season == null || !job.episode) return null;
-  const code = job.error?.code;
-  if (code === "transfer_timeout") return "核对原转存";
-  if (code && ["file_not_matched", "file_identity_unconfirmed", "file_target_conflict"].includes(code)) {
-    return "前往指认文件";
+const mappingReviewCodes = new Set([
+  "identity_coordinates_review", "identity_candidate_source_changed", "identity_candidate_not_resolved",
+  "original_file_target_unconfirmed", "original_file_interpretation_withdrawn", "original_file_mapping_changed",
+]);
+const originalTransferReviewCodes = new Set([
+  "identity_original_transfer_review", "identity_mapping_changed", "resource_evidence_changed",
+  "original_transfer_failed", "original_file_content_changed",
+]);
+
+type ReviewJob = Pick<JobSummary, "kind" | "state" | "error" | "deliveryHeld" | "deliveryHoldCode" |
+  "subscriptionId" | "season" | "episode" | "domainTaskId" | "id">;
+
+export function episodeReviewAction(job: ReviewJob) {
+  if (job.kind !== "media_pipeline") return null;
+  const code = (job.deliveryHeld ? job.deliveryHoldCode : job.error?.code) || job.error?.code || "";
+  if ((job.deliveryHeld || job.state === "failed" || job.state === "cancelled") && originalTransferReviewCodes.has(code)) {
+    return { label: "核对原转存", href: jobDetailUrl(job.id), record: true };
+  }
+  if (job.subscriptionId && job.episode && (job.deliveryHeld ? mappingReviewCodes.has(code) : job.state === "failed" && code === "season_unknown")) {
+    return { label: "核对编号", href: subscriptionUrl(job, "mapping"), record: false };
+  }
+  if (job.state === "failed" && !job.deliveryHeld && job.subscriptionId && job.domainTaskId) {
+    if (code === "transfer_timeout") {
+      return { label: "核对原转存", href: subscriptionUrl(job, "check-transfer"), record: false };
+    }
+    if (["file_not_matched", "file_identity_unconfirmed", "file_target_conflict"].includes(code)) {
+      return { label: "前往指认文件", href: subscriptionUrl(job, "files"), record: false };
+    }
   }
   return null;
+}
+
+export function tracksOriginalTransfer(job: ReviewJob) {
+  return job.kind === "media_pipeline" &&
+    (episodeReviewAction(job)?.record === true || job.error?.code === "transfer_timeout");
 }
 
 export function PipelineSteps({ current, completionPolicy, assetDeliveryStatus }: {

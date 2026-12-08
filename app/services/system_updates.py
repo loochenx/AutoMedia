@@ -8,13 +8,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from app.config import AppPaths
 from app.contracts.diagnostics import DiagnosticEntry, DiagnosticReport
 from app.contracts.system_updates import (
-    ACTIVE_UPDATE_PHASES, INSTALL_PLAN_CHANGED, MANAGED_UPDATE_SERVICES, SUITE_UPDATE_SERVICES, ReleaseChannel, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
+    ACTIVE_UPDATE_PHASES, INSTALL_PLAN_CHANGED, MANAGED_UPDATE_SERVICES, SUITE_UPDATE_SERVICES, NasMigrationReport, ReleaseChannel, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
     UpdateInstallContext, UpdateOperation, UpdatePolicyMetadata, UpdateRequest, UpdateRequestReceipt, UpdateRun, UpdateRunDetails, UpdateServiceID,
 )
 from app.security import redact_sensitive
-from app.update_channel import cancel_path, cutover_lock, read_channel_file
+from app.update_channel import NAS_MIGRATION_RECEIPT, cancel_path, cutover_lock, read_channel_file
 
 
 class UpdateUnavailable(ValueError):
@@ -36,6 +37,16 @@ class SystemUpdates:
         self.channel = channel
 
     def status(self, *, now: datetime | None = None) -> SystemUpdateView:
+        status = self._status(now=now)
+        try:
+            status.nasMigration = NasMigrationReport.model_validate_json(
+                read_channel_file(AppPaths.ROOT, NAS_MIGRATION_RECEIPT, self.MAX_STATUS_BYTES)
+            )
+        except (OSError, ValueError):
+            pass
+        return status
+
+    def _status(self, *, now: datetime | None = None) -> SystemUpdateView:
         try:
             if not self.channel.is_absolute() or self.channel.is_symlink():
                 raise ValueError("invalid_update_channel")

@@ -140,6 +140,12 @@ export const providerStateLabels: Record<string, string> = {
   queued: "排队中",
 };
 
+export const transferDiagnosticStageLabels: Record<string, string> = {
+  created: "已创建", submit_authorized: "已取得提交许可", submitted: "已提交",
+  provider_check: "已核对 115 状态", receive_check: "已核对接收结果",
+  provider_terminal: "115 处理结束", provider_receipt: "115 回执",
+};
+
 export const sourceLabels: Record<string, string> = {
   manual: "手动",
   scheduled: "定时",
@@ -444,6 +450,32 @@ export function updateStageLabel(value?: string | null): string {
     normal_probe: "验证正常镜像", hold_probe: "验证恢复镜像", cutover_backup: "准备切换",
     migration: "迁移当前数据", startup: "启动并检查服务" } as Record<string, string>)[value || ""] || "";
 }
+
+export const nasMigrationStateLabels = {
+  ready: "预检通过", running: "迁移中", blocked: "等待处理", failed: "迁移未完成", succeeded: "迁移已验证",
+};
+
+export const nasMigrationStageLabels = {
+  inspect: "检查数据库", idle: "核对在途作业", snapshot: "创建数据库副本", candidate: "验证副本迁移",
+  checkpoint: "核对恢复检查点", apply: "迁移当前数据库", verify: "核对迁移结果", complete: "检查完成",
+};
+
+export const nasMigrationCodeLabels = {
+  legacy_database: "检测到旧名称的数据库，请核对数据库文件和挂载。",
+  database_missing: "找不到当前安装的数据库，请核对数据卷。",
+  database_unreadable: "无法读取数据库或确认已应用的迁移。",
+  database_requires_newer_image: "数据库已应用目标镜像不认识的迁移。",
+  busy: "仍有在途任务或排队作业。",
+  candidate_schema_mismatch: "数据库副本的迁移版本不符合目标镜像。",
+  candidate_migration_changed_facts: "数据库副本迁移后的业务记录核对失败。",
+  migration_checkpoint_mismatch: "保存的检查点与目标镜像或原始快照不匹配。",
+  live_migration_changed_facts: "当前数据库迁移后的业务记录核对失败。",
+  migration_pending: "检测到同版本尚未完成的数据库迁移。",
+  storage_full: "存储空间不足。",
+  permission_denied: "目标目录不可访问，请核对数据卷权限。",
+  migration_failed: "数据库预检或迁移未完成。",
+};
+
 export function updateComponentLabel(value: string): string {
   return ({ automedia: "AutoMedia", "drivemby-agent": "官方 Agent", pansou: "PanSou" } as Record<string, string>)[value] || value;
 }

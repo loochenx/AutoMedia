@@ -16,7 +16,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 FROM python-builder AS code-bundle
 WORKDIR /release
 COPY app/ app/
-COPY tools/code_package.py tools/start_application.py tools/runtime_supervisor.py tools/update_owner.py tools/code_update.py tools/code_registry.py tools/nas_release.py tools/release_catalog.py tools/update_feedback.py tools/
+COPY tools/code_package.py tools/start_application.py tools/runtime_supervisor.py tools/update_owner.py tools/code_update.py tools/code_registry.py tools/nas_release.py tools/nas_migration.py tools/release_catalog.py tools/update_feedback.py tools/
 COPY deploy/ deploy/
 COPY Dockerfile .dockerignore requirements.txt compose.yaml ./
 COPY --from=frontend /frontend/dist/ WebFrontend/dist/
@@ -43,7 +43,7 @@ COPY app/ /app/app/
 COPY --from=frontend /frontend/dist/ /app/WebFrontend/dist/
 COPY tools/start_application.py /opt/automedia/start.py
 COPY --chmod=0444 tools/runtime_supervisor.py /opt/automedia/supervisor.py
-COPY --chmod=0444 tools/update_owner.py tools/code_update.py tools/code_package.py tools/code_registry.py tools/nas_release.py tools/release_catalog.py tools/update_feedback.py /opt/automedia/
+COPY --chmod=0444 tools/update_owner.py tools/code_update.py tools/code_package.py tools/code_registry.py tools/nas_release.py tools/nas_migration.py tools/release_catalog.py tools/update_feedback.py /opt/automedia/
 
 COPY --from=code-bundle /code/ /opt/automedia/
 COPY compose.yaml /opt/automedia/compose.yaml

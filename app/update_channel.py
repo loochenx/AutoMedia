@@ -12,6 +12,9 @@ import time
 from uuid import UUID
 
 
+NAS_MIGRATION_RECEIPT = ".automedia-migration-receipt.json"
+
+
 def read_channel_file(parent: Path, name: str, limit: int) -> bytes:
     directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:

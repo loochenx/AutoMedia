@@ -189,6 +189,23 @@ it("没有新版本时不提交无效更新", async () => {
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
 });
 
+it("展示镜像预检目标和迁移阻塞回执，不提交应用更新", async () => {
+  const revision = "c".repeat(40);
+  const requests = mount({ ...base, available: false, connected: false, suiteVersion: "v4.0.51", targetVersion: "v4.0.52",
+    components: [{ id: "automedia", name: "AutoMedia", currentVersion: "v4.0.51", latestVersion: "v4.0.52",
+      method: "nas", canUpdate: false, updateAvailable: true }],
+    nasMigration: { schemaVersion: 1, state: "blocked", stage: "idle", code: "busy", nextStep: "retry_target",
+      targetVersion: "v4.0.52", targetRevision: revision, holdImage: `ghcr.io/loochenx/automedia:hold-${revision}`,
+      tasks: 1, jobs: 0, blockers: { taskIds: ["original-task"], jobIds: [] }, updatedAt: base.checkedAt },
+  });
+  expect(await screen.findByRole("heading", { name: "镜像升级预检" })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "镜像迁移回执" })).toBeVisible();
+  expect(screen.getByText("仍有在途任务或排队作业。")).toBeVisible();
+  expect(screen.getByRole("link", { name: "任务 original-task" })).toHaveAttribute("href", "/jobs/media:original-task");
+  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(requests.mock.calls.every(([_, init]) => !init?.method)).toBe(true);
+});
+
 it("展示正式版本号，不展示旧提交哈希或镜像摘要", async () => {
   const commit = "a".repeat(40);
   const digest = "sha256:" + "b".repeat(64);

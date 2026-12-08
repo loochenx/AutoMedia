@@ -10,7 +10,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { configureApi, post, timedApi } from "../api";
 import { ActionNotice, useConfirm } from "../components/UI";
 import type { AsyncJobResponse, JobSummary } from "../types";
-import { episodeReviewLabel, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "../features/jobs/presentation";
+import { episodeReviewAction, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "../features/jobs/presentation";
 import { pipelineStageLabel, stateLabel as localizedStateLabel } from "../uiLabels";
 import { useAuth } from "./AuthContext";
 import { useActionFeedback } from "../hooks";
@@ -228,6 +228,8 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   const dismiss = (id: string) =>
     setTracked((current) => current.filter((item) => item.id !== id));
   const open = (item: JobSummary) => {
+    const review = episodeReviewAction(item);
+    if (review) return navigate(review.href);
     if (item.id.startsWith("media:") && item.subscriptionId) {
       navigate(subscriptionUrl(item));
     } else {
@@ -287,7 +289,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
               {sorted.length > 3 && <p className="muted">+{sorted.length - 3}</p>}
               <div className="job-float-actions">
                 <button onClick={() => navigate("/jobs")}>任务中心</button>
-                {retryJob?.canRetry && !episodeReviewLabel(retryJob) && (
+                {retryJob?.canRetry && !episodeReviewAction(retryJob) && (
                   <button
                     disabled={action.busy}
                     onClick={() => requestJobRetry(retryJob, confirmation.ask, () =>
