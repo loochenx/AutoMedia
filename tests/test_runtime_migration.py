@@ -5,6 +5,23 @@ import sqlite3
 
 import pytest
 
+from tools.runtime_acceptance import recovered_update_ready, wait
+
+
+def test_acceptance_waits_for_component_refresh_after_recovery(monkeypatch):
+    from tools import runtime_acceptance
+
+    monkeypatch.setattr(runtime_acceptance.time, "sleep", lambda _: None)
+    run = {"id": "pending-recovery", "phase": "succeeded"}
+    states = iter([
+        {"run": run, "components": []},
+        {"run": run, "components": [{"id": "pansou", "canUpdate": True}]},
+        {"run": {"id": "daily-check", "phase": "succeeded"},
+         "components": [{"id": "automedia", "canUpdate": True}]},
+    ])
+    assert wait(lambda: recovered_update_ready(next(states))) is True
+    assert next(states, None) is None
+
 
 @pytest.fixture
 def data(tmp_path, monkeypatch):

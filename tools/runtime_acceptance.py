@@ -134,6 +134,13 @@ def wait(read, *, seconds=150):
     raise TimeoutError("runtime_acceptance_timeout")
 
 
+def recovered_update_ready(status):
+    run = status.get("run") or {}
+    # Boot persists the finished recovery before publishing the refreshed component list.
+    return (run.get("phase") in {"failed", "succeeded"}
+            and any(item["id"] == "automedia" and item["canUpdate"] for item in status["components"]))
+
+
 def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, offline=False):
     name = "automedia-accept-" + uuid4().hex[:16]
     store = root / "store"
@@ -216,7 +223,7 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
     docker("run", "-d", *args, "--entrypoint", "python", normal, "-I", "/accept.py", "serve")
     browser_process = None
     try:
-        wait(lambda: terminal() and view()["components"][0]["canUpdate"])
+        wait(lambda: recovered_update_ready(view()))
         migration = json.loads(docker("run", *inspection, "--migration-receipt"))
         assert migration["state"] == "succeeded" and migration["targetRevision"] == base["revision"]
         assert migration["pendingMigrations"] == preflight["pendingMigrations"]
