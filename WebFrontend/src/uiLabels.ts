@@ -74,6 +74,7 @@ export const episodeStatusLabels: Record<string, string> = {
   generating_strm: "生成 STRM",
   pending_delivery: "待交付",
   awaiting_delivery: "待确认",
+  delivery_held: "交付暂停",
   completed: "已入库",
   adopted: "已入库",
   failed: "失败",

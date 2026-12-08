@@ -1,5 +1,7 @@
 import { type RefObject } from "react";
+import { Link } from "react-router-dom";
 import { Empty, FilterBar, SegmentedFilter, Status } from "../../components/UI";
+import { jobDetailUrl } from "../../features/jobs/presentation";
 import type { SubscriptionEpisode } from "../../types";
 import { episodeAliasLabel, episodeCode, episodeOutputLabel, episodeStatusLabel, pipelineStageLabel } from "../../uiLabels";
 
@@ -21,7 +23,7 @@ const IDLE_STATES = new Set(["not_aired", "air_date_unknown", "not_in_library", 
 
 export function episodeBucket(episode: SubscriptionEpisode): string {
   if (LIBRARY_STATES.has(episode.status)) return "library";
-  if (ATTENTION_STATES.has(episode.status)
+  if (episode.deliveryHeld || ATTENTION_STATES.has(episode.status)
     || episode.canRetry || episode.canSelectCandidate || episode.canResearch) return "attention";
   if (IDLE_STATES.has(episode.status) || !episode.taskId) return "pending";
   return "running";
@@ -112,7 +114,12 @@ export function EpisodeCard({
   busy: boolean;
 } & EpisodeTaskActions) {
   const taskId = episode.taskId;
+  const statusLabel = episodeStatusLabel(episode.deliveryHeld ? "delivery_held" : episode.status);
+  const stageLabel = episode.failureStage ? pipelineStageLabel(episode.failureStage) : "";
+  const failureMessage = episode.deliveryHeld ? episode.deliveryHoldReason : episode.failure?.message;
   const canCheckTransfer = episode.status === "failed" && episode.failure?.code === "transfer_timeout";
+  const canAct = episode.deliveryHeld || episode.canRetry || episode.canCancel || episode.canSelectCandidate
+    || episode.canResearch || episode.canConfirmFile || canCheckTransfer;
   const aliasLabel = episodeAliasLabel(episode.aliases);
   return (
     <div
@@ -122,21 +129,23 @@ export function EpisodeCard({
       <div className="episode-head">
         {!movie && <strong>{episodeCode(episode.season, episode.episode)}</strong>}
         {(episode.inventoryState !== "unknown" || episode.taskId || episode.airState !== "due")
-          && <Status value={episode.status} label={episodeStatusLabel(episode.status)} />}
+          && <Status value={episode.deliveryHeld ? "warning" : episode.status} label={statusLabel} />}
       </div>
       {episode.episodeOutput && <p className="episode-alias">当前整理编号 {episodeOutputLabel(episode.episodeOutput)}</p>}
       {aliasLabel && <p className="episode-alias">{aliasLabel}</p>}
       {!movie && episode.airDate && <p className="episode-alias">计划播出：{episode.airDate}</p>}
-      {episode.functionLabel && <p>{episode.functionLabel}{episode.failureStage ? ` · ${pipelineStageLabel(episode.failureStage)}` : ""}</p>}
-      {episode.failure?.message && <EpisodeFailure message={episode.failure.message} />}
-      {taskId && (episode.canRetry || episode.canCancel || episode.canSelectCandidate || episode.canResearch || episode.canConfirmFile || canCheckTransfer) && (
+      {!episode.deliveryHeld && episode.functionLabel && <p>{episode.functionLabel}{stageLabel && stageLabel !== episode.functionLabel ? ` · ${stageLabel}` : ""}</p>}
+      {failureMessage && <EpisodeFailure message={failureMessage} />}
+      {taskId && canAct && (
         <div className="episode-actions">
-          {episode.canSelectCandidate && <button className="primary" onClick={() => onSelectSource(episode)}>选源</button>}
-          {episode.canConfirmFile && <button className="primary" onClick={() => onConfirmFile(episode)}>指认文件</button>}
-          {canCheckTransfer && <button onClick={() => onConfirmFile(episode)}>核对原文件</button>}
-          {episode.canRetry && <button disabled={busy} onClick={() => onRetry(taskId)}>重试</button>}
-          {episode.canCancel && <button disabled={busy} onClick={() => onCancel(taskId)}>取消本次任务</button>}
-          {episode.canResearch && <button disabled={busy} onClick={() => onResearch(taskId)}>重新匹配</button>}
+          {episode.deliveryHeld ? <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)}>查看任务</Link> : <>
+            {episode.canSelectCandidate && <button className="primary" onClick={() => onSelectSource(episode)}>选源</button>}
+            {episode.canConfirmFile && <button className="primary" onClick={() => onConfirmFile(episode)}>指认文件</button>}
+            {canCheckTransfer && <button onClick={() => onConfirmFile(episode)}>核对原文件</button>}
+            {episode.canRetry && <button disabled={busy} onClick={() => onRetry(taskId)}>重试</button>}
+            {episode.canCancel && <button disabled={busy} onClick={() => onCancel(taskId)}>取消本次任务</button>}
+            {episode.canResearch && <button disabled={busy} onClick={() => onResearch(taskId)}>重新匹配</button>}
+          </>}
         </div>
       )}
     </div>

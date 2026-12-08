@@ -12042,6 +12042,22 @@
             "title": "Canselectcandidate",
             "type": "boolean"
           },
+          "deliveryHeld": {
+            "default": false,
+            "title": "Deliveryheld",
+            "type": "boolean"
+          },
+          "deliveryHoldReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deliveryholdreason"
+          },
           "episode": {
             "title": "Episode",
             "type": "integer"
@@ -16911,7 +16927,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "4.0.53"
+    "version": "4.0.54"
   },
   "openapi": "3.1.0",
   "paths": {
