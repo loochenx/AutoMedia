@@ -24,6 +24,10 @@ jobs:
       (contains(github.event.workflow_run.head_commit.message, '[release]') ||
        startsWith(github.event.workflow_run.head_commit.message, 'Release v'))
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        registry: ${{ fromJSON(vars.AUTOMEDIA_PUBLISH_DOCKER_HUB == 'true' && '["ghcr.io", "docker.io"]' || '["ghcr.io"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,18 +37,24 @@ jobs:
         id: release
         env:
           REVISION: ${{ github.event.workflow_run.head_sha }}
+          REGISTRY: ${{ matrix.registry }}
         run: |
-          # Use the same package as the NAS update controller.
-          image=$(python3 -c 'from tools.release_catalog import REPOSITORY; print(REPOSITORY)')
-          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "image=$REGISTRY/loochenx/automedia" >> "$GITHUB_OUTPUT"
           echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
           echo "version=v$(python3 -c 'import runpy; print(runpy.run_path("app/version.py")["VERSION"])')" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
+        if: matrix.registry == 'ghcr.io'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v4
+        if: matrix.registry == 'docker.io'
+        with:
+          registry: docker.io
+          username: loochenx
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Protect released version numbers
         env:
           IMAGE: ${{ steps.release.outputs.image }}
@@ -87,11 +97,13 @@ jobs:
           build-args: |
             AUTOMEDIA_REVISION=${{ steps.release.outputs.revision }}
             AUTOMEDIA_VERSION=${{ steps.release.outputs.version }}
+            AUTOMEDIA_RELEASE_REPOSITORY=${{ steps.release.outputs.image }}
           tags: ${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
           cache-from: |
             type=gha,scope=release
+            type=gha,scope=release-dockerhub
             type=gha,scope=buildkit
-          cache-to: type=gha,mode=max,scope=release
+          cache-to: type=gha,mode=max,scope=${{ matrix.registry == 'docker.io' && 'release-dockerhub' || 'release' }}
       - name: Publish compatible paused runtime
         if: steps.existing.outputs.hold != 'true'
         uses: docker/build-push-action@v7
@@ -112,7 +124,7 @@ jobs:
           CATALOG_EXISTS: ${{ steps.existing.outputs.catalog }}
         run: |
           mkdir -p /tmp/automedia-release-catalog
-          python3 tools/publish_release_set.py --revision "$REVISION" --output /tmp/automedia-release-catalog/release-set.json
+          python3 tools/publish_release_set.py --repository "$IMAGE" --revision "$REVISION" --output /tmp/automedia-release-catalog/release-set.json
           read -r normal_digest hold_digest < <(python3 -c 'import json; i=json.load(open("/tmp/automedia-release-catalog/release-set.json"))["images"]; print(i["normal"], i["hold"])')
           for digest in "$normal_digest" "$hold_digest"; do
             docker pull "$digest"
@@ -161,12 +173,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: suite-acceptance
+          name: ${{ matrix.registry == 'docker.io' && 'suite-acceptance-dockerhub' || 'suite-acceptance' }}
           path: /tmp/automedia-suite-integration*
       - name: Retain tested NAS release set
         uses: actions/upload-artifact@v7
         with:
-          name: nas-release-set
+          name: ${{ matrix.registry == 'docker.io' && 'nas-release-set-dockerhub' || 'nas-release-set' }}
           path: /tmp/automedia-release-catalog/published.json
           if-no-files-found: error
       - name: Publish update pointer

@@ -59,7 +59,7 @@ def releases(monkeypatch, tmp_path):
     mounted_db = tmp_path / "automedia.sqlite"
     mounted_db.touch()
     monkeypatch.setattr(module, "Path", lambda path: mounted_db if path == "/data/automedia.sqlite" else Path(path))
-    monkeypatch.setattr(registry, "download", lambda layer, path: shutil.copyfile(records[layer], path))
+    monkeypatch.setattr(registry, "download", lambda layer, path, **_: shutil.copyfile(records[layer], path))
     state = {"process": base, "target": base, "fail": None}
     monkeypatch.setattr(registry, "discover", lambda channel: (state["target"], state["target"]["revision"]))
     monkeypatch.setattr(registry, "discover_compatible", Mock(side_effect=lambda *_: state.get("compatible")))
@@ -281,9 +281,17 @@ def test_unverified_archive_cannot_switch(releases):
 
 
 @pytest.mark.parametrize("protocol", [3, 4])
-def test_registry_validates_the_release_protocol_without_forwarding_reader_token(releases, tmp_path, monkeypatch, protocol):
+@pytest.mark.parametrize("registry", ["ghcr.io", "docker.io"])
+def test_registry_validates_the_release_protocol_without_forwarding_reader_token(releases, tmp_path, monkeypatch, protocol, registry):
     import code_registry as reg
     from release_catalog import runtime_catalog_tag
+
+    repository = f"{registry}/loochenx/automedia"
+    monkeypatch.setenv("AUTOMEDIA_RELEASE_REPOSITORY", repository)
+    config_key = "https://index.docker.io/v1/" if registry == "docker.io" else registry
+    token_host = "auth.docker.io" if registry == "docker.io" else registry
+    manifest_host = "registry-1.docker.io" if registry == "docker.io" else registry
+    service = "registry.docker.io" if registry == "docker.io" else registry
     record = releases.base
     matching = runtime_catalog_tag("stable", record["runtime"])
     wrong = runtime_catalog_tag("stable", "0" * 64)
@@ -307,7 +315,7 @@ def test_registry_validates_the_release_protocol_without_forwarding_reader_token
     package = layer("app-code.zip", b"fixture")
     release_set = layer("release-set.json", json.dumps({
         "schema": 1, "protocol": protocol, "revision": record["revision"],
-        "images": {role: f"{reg.HOST}/{reg.PACKAGE}@sha256:" + str(index) * 64
+        "images": {role: f"{repository}@sha256:" + str(index) * 64
                    for index, role in enumerate(("normal", "hold") if protocol == 4 else ("normal", "hold", "relay"), 1)},
     }).encode())
     manifest = blob(json.dumps(dict(config=config, layers=[release_set, package, layer("code-release.json", json.dumps(record).encode())])).encode())
@@ -316,8 +324,11 @@ def test_registry_validates_the_release_protocol_without_forwarding_reader_token
             assert "authorization" not in req.headers
             return httpx.Response(200, content=blobs[req.url.path[1:]])
         if req.url.path == "/token":
+            assert req.url.host == token_host
+            assert dict(req.url.params) == {"service": service, "scope": "repository:loochenx/automedia:pull"}
             assert req.headers["authorization"] == "Basic fixture"
             return httpx.Response(200, json={"token": "reader"})
+        assert req.url.host == manifest_host
         assert req.headers["authorization"] == "Bearer reader"
         key = req.url.path.split("/")[-1]
         if key in {"release-latest", matching, wrong}:
@@ -327,7 +338,7 @@ def test_registry_validates_the_release_protocol_without_forwarding_reader_token
         return httpx.Response(307, headers={"Location": "https://storage.example/" + key})
     auth = tmp_path / "reader.json"
     proxy = "http://proxy.example:3128"
-    auth.write_text(json.dumps({"auths": {reg.HOST: {"auth": "fixture"}}, "proxies": {"default": {"httpsProxy": proxy}}}))
+    auth.write_text(json.dumps({"auths": {config_key: {"auth": "fixture"}}, "proxies": {"default": {"httpsProxy": proxy}}}))
     monkeypatch.setattr(reg, "CONFIG", auth)
     client = httpx.Client(transport=httpx.MockTransport(serve))
     with patch.object(reg.httpx, "Client", return_value=client) as factory, reg.open_registry(30) as reader:
@@ -339,7 +350,7 @@ def test_registry_validates_the_release_protocol_without_forwarding_reader_token
         actual, descriptor = reader.candidate("stable")
         assert actual == record and reader.file(descriptor, "app-code.zip", 1024) == b"fixture"
         assert reader.candidate("stable", runtime=record["runtime"]) == (actual, descriptor)
-        assert reader.candidate("beta", runtime=record["runtime"]) is None
+        assert reader.candidate("stable", runtime="1" * 64) is None
         with pytest.raises(ValueError, match="code_catalog_runtime"):
             reader.candidate("stable", runtime="0" * 64)
         blobs[descriptor["digest"]] = b"changed"
@@ -371,12 +382,15 @@ def test_hold_image_disables_code_installation_even_with_a_valid_base(releases, 
 @pytest.mark.parametrize("credential", [None, "expired"])
 def test_public_registry_can_check_without_credentials_or_after_expiry(tmp_path, monkeypatch, credential):
     import code_registry as reg
+    from release_catalog import DOCKER_HUB_REPOSITORY
+
+    monkeypatch.setenv("AUTOMEDIA_RELEASE_REPOSITORY", DOCKER_HUB_REPOSITORY)
 
     seen = []
 
     def serve(request):
-        assert request.url.host == reg.HOST and request.url.path == "/token"
-        assert request.url.params["scope"] == f"repository:{reg.PACKAGE}:pull"
+        assert request.url.host == "ghcr.io" and request.url.path == "/token"
+        assert request.url.params["scope"] == "repository:loochenx/automedia:pull"
         authorization = request.headers.get("authorization")
         seen.append(authorization)
         if authorization:
@@ -385,9 +399,9 @@ def test_public_registry_can_check_without_credentials_or_after_expiry(tmp_path,
 
     config = tmp_path / "reader.json"
     if credential:
-        config.write_text(json.dumps({"auths": {reg.HOST: {"auth": credential}}}))
+        config.write_text(json.dumps({"auths": {"ghcr.io": {"auth": credential}}}))
     monkeypatch.setattr(reg, "CONFIG", config)
     client = httpx.Client(transport=httpx.MockTransport(serve))
-    with patch.object(reg.httpx, "Client", return_value=client), reg.open_registry(30) as registry:
+    with patch.object(reg.httpx, "Client", return_value=client), reg.open_registry(30, channel="beta") as registry:
         assert registry.token == "anonymous-fixture"
     assert seen == (["Basic expired", None] if credential else [None])

@@ -1,4 +1,4 @@
-"""Fetch immutable code payloads over HTTPS using anonymous or configured GHCR read access."""
+"""Fetch immutable code payloads over HTTPS from the configured release repository."""
 from contextlib import contextmanager
 import io
 import json
@@ -9,10 +9,12 @@ import tarfile
 import httpx
 
 from code_package import LIMIT, sha, validate
-from release_catalog import Catalog, REPOSITORY, catalog_source, runtime_catalog_tag
+from release_catalog import Catalog, DOCKER_HUB_REPOSITORY, REPOSITORY, catalog_source, release_repository, runtime_catalog_tag
 
-HOST, PACKAGE = REPOSITORY.split("/", 1)
-API = f"https://{HOST}/v2/{PACKAGE}"
+REGISTRIES = {
+    REPOSITORY: ("ghcr.io", "ghcr.io", "https://ghcr.io/token", "ghcr.io"),
+    DOCKER_HUB_REPOSITORY: ("registry-1.docker.io", "registry.docker.io", "https://auth.docker.io/token", "https://index.docker.io/v1/"),
+}
 ACCEPT = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
                     "application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json"))
 
@@ -21,10 +23,14 @@ CONFIG = Path("/registry/config.json")
 
 
 class Registry:
-    def __init__(self, client, auth):
+    def __init__(self, client, repository, auths):
         self.client = client
-        token_url = f"https://{HOST}/token"
-        params = {"service": HOST, "scope": f"repository:{PACKAGE}:pull"}
+        self.repository = repository
+        self.host, service, token_url, auth_key = REGISTRIES[repository]
+        package = repository.split("/", 1)[1]
+        auth = auths.get(auth_key, {}).get("auth")
+        self.api = f"https://{self.host}/v2/{package}"
+        params = {"service": service, "scope": f"repository:{package}:pull"}
         response = client.get(token_url, params=params,
                               headers={"Authorization": "Basic " + auth} if auth else {})
         if auth and response.status_code in (401, 403):
@@ -34,7 +40,7 @@ class Registry:
         self.token = response.json()["token"]
 
     def get(self, endpoint, *, limit, digest=None):
-        url = API + "/" + endpoint
+        url = self.api + "/" + endpoint
         headers = {"Accept": ACCEPT, "Authorization": "Bearer " + self.token}
         for _ in range(4):
             with self.client.stream("GET", url, headers=headers) as response:
@@ -42,7 +48,7 @@ class Registry:
                     next_url = response.url.join(response.headers["location"])
                     if next_url.scheme != "https" or next_url.username or next_url.password:
                         raise ValueError("invalid_registry_redirect")
-                    if next_url.host != HOST:
+                    if next_url.netloc != self.host.encode():
                         headers = {}
                     url = str(next_url)
                     continue
@@ -98,7 +104,7 @@ class Registry:
         if layers is None:
             return None
         revision, (release_set, payload, metadata) = layers
-        catalog = Catalog.parse(self.file(release_set, "release-set.json", 65536))
+        catalog = Catalog.parse(self.file(release_set, "release-set.json", 65536), repository=self.repository)
         record = validate(json.loads(self.file(metadata, "code-release.json", 4096)))
         if revision != catalog.revision or revision != record["revision"]:
             raise ValueError("code_catalog_revision")
@@ -108,27 +114,27 @@ class Registry:
 
 
 @contextmanager
-def open_registry(timeout):
+def open_registry(timeout, *, channel="stable"):
     try:
         config = json.loads(CONFIG.read_bytes())
     except FileNotFoundError:
         config = {}
     proxy = config.get("proxies", {}).get("default", {}).get("httpsProxy")
-    auth = config.get("auths", {}).get(HOST, {}).get("auth")
+    repository = release_repository(channel)
     with httpx.Client(timeout=timeout, proxy=proxy) as client:
-        yield Registry(client, auth)
+        yield Registry(client, repository, config.get("auths", {}))
 
 
 def discover(channel):
-    with open_registry(30) as registry:
+    with open_registry(30, channel=channel) as registry:
         return registry.candidate(channel)
 
 
 def discover_compatible(channel, runtime):
-    with open_registry(30) as registry:
+    with open_registry(30, channel=channel) as registry:
         return registry.candidate(channel, runtime=runtime)
 
 
-def download(descriptor, path):
-    with open_registry(60) as registry:
+def download(descriptor, path, *, channel):
+    with open_registry(60, channel=channel) as registry:
         path.write_bytes(registry.file(descriptor, "app-code.zip", LIMIT))

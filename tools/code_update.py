@@ -143,7 +143,7 @@ class CodeUpdates:
         with tempfile.TemporaryDirectory(dir=self.folder, prefix=".stage-") as tmp:
             tmp = Path(tmp)
             payload = tmp / "app-code.zip"
-            code_registry.download(self.layer, payload)
+            code_registry.download(self.layer, payload, channel=self.owner.release_channel)
             tree = tmp / "tree"
             tree.mkdir()
             extract(payload, tree, target)

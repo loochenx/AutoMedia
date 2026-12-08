@@ -204,7 +204,7 @@ class NasMigrationReport(UpdateIdleReport):
     schemaVersion: Literal[1] = 1
     targetRevision: Annotated[str, Field(pattern=r"^[a-f0-9]{40}$")]
     targetVersion: Annotated[str, Field(pattern=r"^v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[a-f0-9]{12})?$", max_length=48)]
-    holdImage: Annotated[str, Field(pattern=r"^ghcr\.io/loochenx/automedia:(?:beta-)?hold-[a-f0-9]{40}$")]
+    holdImage: Annotated[str, Field(pattern=r"^(?:ghcr|docker)\.io/loochenx/automedia:(?:beta-)?hold-[a-f0-9]{40}$")]
     state: Literal["ready", "running", "blocked", "failed", "succeeded"]
     stage: NasMigrationStage
     code: NasMigrationCode | None = None

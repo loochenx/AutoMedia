@@ -6830,7 +6830,7 @@
             "title": "Code"
           },
           "holdImage": {
-            "pattern": "^ghcr\\.io/loochenx/automedia:(?:beta-)?hold-[a-f0-9]{40}$",
+            "pattern": "^(?:ghcr|docker)\\.io/loochenx/automedia:(?:beta-)?hold-[a-f0-9]{40}$",
             "title": "Holdimage",
             "type": "string"
           },
@@ -16932,7 +16932,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "4.0.55"
+    "version": "4.0.56"
   },
   "openapi": "3.1.0",
   "paths": {

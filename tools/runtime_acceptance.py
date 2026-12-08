@@ -75,6 +75,8 @@ def inside(mode):
         return
     if mode != "serve":
         raise ValueError("unknown_acceptance_mode")
+    from release_catalog import release_repository
+
     discover, download = code_registry.discover, code_registry.download
     def candidate(channel):
         kind = (FIXTURE / "target").read_text()
@@ -82,17 +84,17 @@ def inside(mode):
             return json.loads((FIXTURE / (kind + ".json")).read_bytes()), {"fixture": kind}
         if (FIXTURE / "offline").exists():
             return base, {"fixture": kind}
-        code_registry.catalog_source = lambda _: "ghcr.io/loochenx/automedia:release-" + (
+        code_registry.catalog_source = lambda _: f"{release_repository(channel)}:release-" + (
             "beta-" if "-beta." in base["version"] else "") + base["revision"]
         record, layer = discover(channel)
         assert record == base
         return record, layer
-    def payload(layer, path):
+    def payload(layer, path, *, channel):
         if "fixture" in layer:
             source = package if layer["fixture"] == "base" else FIXTURE / (layer["fixture"] + ".zip")
             shutil.copyfile(source, path)
         else:
-            download(layer, path)
+            download(layer, path, channel=channel)
     def checkpoint(phase):
         marker = FIXTURE / "fault"
         if marker.exists() and marker.read_text() == phase:
@@ -172,6 +174,8 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
     preflight = json.loads(docker("run", *inspection, "--migration-preflight"))
     assert preflight["state"] == "ready" and preflight["targetRevision"] == base["revision"]
     assert preflight["targetVersion"] == base["version"] and len(preflight["pendingMigrations"]) >= 2
+    if "@sha256:" in normal:
+        assert preflight["holdImage"].split(":", 1)[0] == normal.split("@", 1)[0]
     assert database.read_bytes() == before and not (data / ".automedia-migration-receipt.json").exists()
     channel = "beta" if "-beta." in base["version"] else "stable"
     retained = str(uuid4())
