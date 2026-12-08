@@ -13,7 +13,9 @@ from app.application.pipeline_delivery_context import frozen_episode_output
 from app.application.subscription_progress import progress_status, schedule_seasons, subscription_progress
 from app.config import AppConfig
 from app.contracts.episodes import AirState, schedule_state
-from app.contracts.task_status import can_select_task_candidate, requires_episode_source_review, task_failure_message
+from app.contracts.task_status import (
+    can_select_task_candidate, requires_episode_source_review, task_failure_message, task_status_fields,
+)
 from app.domain import FINISHED_STATE_VALUES, SETTLED_STATE_SQL, subscription_includes_episode, subscription_titles
 from app.episode_store import EpisodeCache
 from app.pipeline_store.common import _task_dict
@@ -31,11 +33,13 @@ if TYPE_CHECKING:
 def task_episode_fields(jobs: JobReadModel, task: Dict[str, Any]) -> Dict[str, Any]:
     state = str(task.get("state") or "")
     function = jobs.pipeline_function(task)
+    delivery = task_status_fields(task)
+    delivery_held = delivery["deliveryHeld"]
     source_review = requires_episode_source_review(task)
     can_cancel = state in {
         "pending_search", "waiting_resource", "awaiting_selection", "pending_transfer",
         "failed",
-    } and not source_review
+    } and not (source_review or delivery_held)
     # 待选源 is the one state that is guaranteed to hold candidates: 等待资源
     # is entered precisely because the catalog matched nothing, so offering
     # 选源 there only ever opened an empty chooser.  That episode gets
@@ -43,7 +47,7 @@ def task_episode_fields(jobs: JobReadModel, task: Dict[str, Any]) -> Dict[str, A
     can_select = can_select_task_candidate(task) and not (
         DeliveryReservationService.requires_manual_reconciliation(task)
     )
-    can_research = state == "waiting_resource"
+    can_research = state == "waiting_resource" and not delivery_held
     # 「一个文件也对不上」是唯一一条能靠人指认文件走出去的失败：包已经完整收在
     # 手里，缺的只是「哪一个是这一集」这个答案。
     can_confirm_file = (
@@ -51,10 +55,8 @@ def task_episode_fields(jobs: JobReadModel, task: Dict[str, Any]) -> Dict[str, A
         and not task.get("delivery_hold_reason")
     )
     retryable = bool(task.get("retryable")) and not (
-        DeliveryReservationService.requires_manual_reconciliation(task)
+        delivery_held or source_review or DeliveryReservationService.requires_manual_reconciliation(task)
     )
-    if source_review and not task.get("delivery_hold_reason"):
-        retryable = False
     failure = None
     if task.get("failure_code") or task.get("failure_detail"):
         failure = {
@@ -66,6 +68,8 @@ def task_episode_fields(jobs: JobReadModel, task: Dict[str, Any]) -> Dict[str, A
         "pipelineState": state,
         "function": function,
         "functionLabel": jobs.pipeline_function_label(task),
+        **({"deliveryHeld": True,
+            "deliveryHoldReason": redact_sensitive(delivery["deliveryHoldReason"])[:500]} if delivery_held else {}),
         "failureStage": task.get("failure_stage"),
         "retryable": retryable,
         "canRetry": retryable,

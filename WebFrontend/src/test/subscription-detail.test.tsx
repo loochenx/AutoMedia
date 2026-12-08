@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -59,6 +59,28 @@ describe("订阅详情的分集定位", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("交付暂停的分集显示当前原因和任务入口，归入需要处理", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => response({ ...detail, episodes: [{
+      season: 1, episode: 195, status: "transferring", functionLabel: "转存", taskId: "task-195",
+      deliveryHeld: true, deliveryHoldReason: "目录绑定已变，待核对", canRetry: true,
+      failure: { code: "file_not_matched", message: "未匹配到本集视频，请核对文件或换源。" },
+    }] })));
+    renderPage("/subscriptions/sub-1");
+
+    const card = (await screen.findByText("S01E195")).closest<HTMLElement>(".episode")!;
+    expect(within(card).getByText("交付暂停")).toHaveClass("status-warning");
+    expect(within(card).getByText("目录绑定已变，待核对")).toBeVisible();
+    expect(within(card).getByRole("link", { name: "查看任务" })).toHaveAttribute("href", "/jobs/media%3Atask-195");
+    expect(within(card).queryByText("转存中")).toBeNull();
+    expect(within(card).queryByText(/未匹配到本集视频/)).toBeNull();
+    expect(within(card).queryByRole("button", { name: "重试" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "进行中" }));
+    expect(screen.queryByText("S01E195")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "需要处理" }));
+    expect(screen.getByText("S01E195")).toBeVisible();
   });
 
   it("按任务链接带来的 episode 参数高亮并滚动到该集", async () => {

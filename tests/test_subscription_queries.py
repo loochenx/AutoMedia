@@ -13,6 +13,7 @@ from app.config import AppConfig
 from app.db import Database
 from app.job_center import JobCenter
 from app.job_center.read_model import JobReadModel
+from app.job_center.store import JobStore
 from app.pipeline_store import iso, utcnow
 from app.repositories import SubscriptionRepo
 from app.routes.subscriptions import create_router
@@ -118,6 +119,42 @@ def test_subscription_details_keep_blocker_and_waiting_job_without_a_missing_cou
         "reason": "scan_stale", "rootId": library.root_id, "lastCompleteAt": old_scan, "reconcileJobId": f"job:{job_id}",
     }
     assert found["inventoryState"] == "unavailable" and found["missingCount"] is None
+
+
+def test_subscription_episode_http_distinguishes_paused_delivery_from_file_review(connection):
+    SubscriptionRepo(connection).add({
+        "id": "series", "title": "Series", "kind": "tv", "tmdb_id": 901, "season": 1,
+    })
+    with connection:
+        connection.executemany(
+            """INSERT INTO pipeline_task(id,subscription_id,tmdb_id,media_kind,title,season,episode,state,
+                   completion_policy,delivery_hold_reason,failure_stage,failure_code,retryable,created_at,updated_at)
+               VALUES(?,'series',901,'tv','Series',1,?,?,'asset_delivery_v1',?,'transfer',?,?,?,?)""",
+            [
+                ("held", 195, "transferring", "delivery_binding_changed", "file_not_matched", 1, "2026-12-03", "2026-12-03"),
+                ("review", 200, "failed", None, "file_identity_unconfirmed", 0, "2026-12-03", "2026-12-03"),
+            ],
+        )
+    queries = SubscriptionQueries(connection, AppConfig)
+    jobs = JobReadModel(connection, JobStore(connection))
+
+    def detail(subscription_id):
+        return queries.detail(subscription_id, jobs=jobs, prewarm_state=lambda *_: {}, refresh_state=lambda *_: {})
+
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(subscription_detail=detail)), prefix="/api/v1")
+    before = connection.total_changes
+    with TestClient(app) as client:
+        response = client.get("/api/v1/subscriptions/series")
+    assert response.status_code == 200
+    held, review = response.json()["episodes"]
+    assert held["episode"] == 195 and held["status"] == held["pipelineState"] == "transferring"
+    assert held["deliveryHeld"] is True and held["deliveryHoldReason"] == "目录绑定已变，待核对"
+    assert held["failure"]["code"] == "file_not_matched"
+    assert not any(held[name] for name in ("canRetry", "canCancel", "canSelectCandidate", "canResearch", "canConfirmFile"))
+    assert review["episode"] == 200 and review["status"] == "failed" and review["canConfirmFile"] is True
+    assert "deliveryHeld" not in review and "deliveryHoldReason" not in review
+    assert connection.total_changes == before
 
 
 def test_archived_history_paginates_visible_settled_tasks_on_the_request_connection(connection):

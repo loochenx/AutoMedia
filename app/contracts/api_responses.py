@@ -307,6 +307,8 @@ class SubscriptionEpisode(TransportModel):
     pipelineState: TaskState | None = None
     function: str | None = None
     functionLabel: str | None = None
+    deliveryHeld: bool = False
+    deliveryHoldReason: str | None = None
     failureStage: str | None = None
     retryable: bool
     canRetry: bool

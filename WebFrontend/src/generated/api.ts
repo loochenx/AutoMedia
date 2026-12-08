@@ -6245,6 +6245,13 @@ export interface components {
             canRetry: boolean;
             /** Canselectcandidate */
             canSelectCandidate: boolean;
+            /**
+             * Deliveryheld
+             * @default false
+             */
+            deliveryHeld?: boolean;
+            /** Deliveryholdreason */
+            deliveryHoldReason?: string | null;
             /** Episode */
             episode: number;
             episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
