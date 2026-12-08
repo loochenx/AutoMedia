@@ -129,6 +129,19 @@ def test_ui_then_backend_then_failed_backend_and_restart_recovery(releases, monk
     assert restarted.code.app_step().state == "recovered"
 
 
+def test_http_contract_changes_keep_the_baked_runtime_compatible(releases):
+    ctx = releases
+    response_models = ctx.source / "app/contracts/api_responses.py"
+    response_models.parent.mkdir()
+    response_models.write_text("class SubscriptionEpisode: pass")
+    application = ctx.build(2)
+    assert application["runtime"] == ctx.base["runtime"]
+    assert application["backend"] != ctx.base["backend"]
+
+    (response_models.parent / "system_updates.py").write_text("class UpdateRequest: pass")
+    assert ctx.build(3)["runtime"] != application["runtime"]
+
+
 def test_unverified_rollback_keeps_journal_and_locks_updates(releases, monkeypatch):
     ctx = releases
     monkeypatch.setattr(ctx.owner.code, "verify", Mock(side_effect=RuntimeError("unhealthy")))

@@ -29,8 +29,11 @@ def create_router(services: UpdateServices) -> APIRouter:
 
     async def submit(operation: UpdateOperation, selected: Sequence[UpdateServiceID] | None = None,
                      *, automatic: bool | None = None, channel: ReleaseChannel | None = None, request_id: UUID | None = None,
-                     plan_token: str | None = None):
+                     plan_token: str | None = None, check_first: bool = False):
         try:
+            if check_first:
+                return await asyncio.to_thread(services.system_updates.submit, operation, selected,
+                                               check_first=True, request_id=request_id)
             if plan_token is not None:
                 return await asyncio.to_thread(services.system_updates.submit, operation, selected,
                                                plan_token=plan_token, request_id=request_id)
@@ -56,7 +59,8 @@ def create_router(services: UpdateServices) -> APIRouter:
     @router.post("/system/updates/run", status_code=202, response_model=UpdateAccepted,
                  response_model_exclude_unset=True)
     async def update(payload: UpdateSelection, request_id: Annotated[UUID | None, Header(alias="X-Update-Request-ID")] = None):
-        return await submit("update", payload.services, request_id=request_id, plan_token=payload.planToken)
+        return await submit("update", payload.services, request_id=request_id, plan_token=payload.planToken,
+                            check_first=payload.checkFirst)
 
     @router.put("/system/updates/policy", status_code=202, response_model=UpdateAccepted,
                 response_model_exclude_unset=True)

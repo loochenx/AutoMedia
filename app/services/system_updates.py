@@ -217,14 +217,17 @@ class SystemUpdates:
 
     def submit(self, operation: UpdateOperation, services: Sequence[UpdateServiceID] | None = None,
                *, automatic: bool | None = None, channel: ReleaseChannel | None = None, request_id: UUID | None = None,
-               plan_token: str | None = None) -> UpdateAccepted:
+               plan_token: str | None = None, check_first: bool = False) -> UpdateAccepted:
         if request_id is None:
-            return self._submit(operation, services, channel=channel, automatic=automatic, plan_token=plan_token)
+            return self._submit(operation, services, channel=channel, automatic=automatic, plan_token=plan_token,
+                                check_first=check_first)
         from app.services.update_receipts import ReceiptStore
         store = ReceiptStore(self.channel / "requests")
         payload: dict[str, object] = {"operation": operation, "services": list(dict.fromkeys(services or [])), "automatic": automatic}
         if plan_token is not None:
             payload["planToken"] = plan_token
+        if check_first:
+            payload["checkFirst"] = True
         if channel is not None:
             payload["channel"] = channel
         with store.locked():
@@ -237,7 +240,8 @@ class SystemUpdates:
             # Interruption here is ambiguous, never permission to resubmit.
             store.write(request_id, {"state": "prepared", "payload": payload})
             try:
-                result = self._submit(operation, services, channel=channel, automatic=automatic, request_id=request_id, plan_token=plan_token)
+                result = self._submit(operation, services, channel=channel, automatic=automatic, request_id=request_id,
+                                      plan_token=plan_token, check_first=check_first)
             except (UpdateUnavailable, UpdateConflict):
                 store.write(request_id, {"state": "not_received"})
                 raise
@@ -247,7 +251,7 @@ class SystemUpdates:
     def _submit(
         self, operation: UpdateOperation, services: Sequence[UpdateServiceID] | None = None,
         *, automatic: bool | None = None, channel: ReleaseChannel | None = None, request_id: UUID | None = None,
-        plan_token: str | None = None,
+        plan_token: str | None = None, check_first: bool = False,
     ) -> UpdateAccepted:
         status = self.status()
         if not status.available:
@@ -255,7 +259,11 @@ class SystemUpdates:
         if status.run and status.run.phase in ACTIVE_UPDATE_PHASES:
             raise UpdateConflict("已有更新正在进行")
         selected = list(dict.fromkeys(services or []))
-        if operation == "update":
+        if check_first:
+            if (operation != "update" or selected != ["automedia"] or plan_token is not None
+                    or not any(item.id == "automedia" and item.method is not None for item in status.components)):
+                raise UpdateUnavailable("当前更新服务不支持检查并更新")
+        elif operation == "update":
             if plan_token is not None and (plan_token != status.planToken or selected != ["automedia"]):
                 raise UpdatePlanChanged(INSTALL_PLAN_CHANGED)
             if ("planToken" in status.model_fields_set and status.planToken is None
@@ -276,7 +284,7 @@ class SystemUpdates:
             raise UpdateUnavailable("当前更新控制器不支持切换通道")
         request = UpdateRequest(
             id=request_id or uuid4(), operation=operation, services=selected,
-            channel=channel, planToken=plan_token, automatic=automatic, createdAt=datetime.now(timezone.utc),
+            channel=channel, planToken=plan_token, checkFirst=check_first, automatic=automatic, createdAt=datetime.now(timezone.utc),
         )
         directory = os.open(self.channel / "requests", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         name = f".{request.id}.tmp"
@@ -285,6 +293,8 @@ class SystemUpdates:
             try:
                 with os.fdopen(fd, "w") as stream:
                     excluded = {key for key in ("channel", "planToken") if getattr(request, key) is None}
+                    if not check_first:
+                        excluded.add("checkFirst")
                     json.dump(request.model_dump(mode="json", exclude=excluded), stream)
                     stream.flush()
                     os.fsync(stream.fileno())

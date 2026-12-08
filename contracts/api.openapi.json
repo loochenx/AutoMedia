@@ -16797,6 +16797,11 @@
       "UpdateSelection": {
         "additionalProperties": false,
         "properties": {
+          "checkFirst": {
+            "default": false,
+            "title": "Checkfirst",
+            "type": "boolean"
+          },
           "planToken": {
             "anyOf": [
               {

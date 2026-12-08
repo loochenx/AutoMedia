@@ -164,8 +164,6 @@ class Supervisor(UpdateOwner):
         elif saved and saved[0] == self.release_channel:
             item.latestVersion = saved[1]["version"]
             item.reason = "此版本需到飞牛更新镜像"
-        else:
-            item.reason = "请检查发布源和镜像读取权限"
         with self.guard:
             self.plan_token = None
             if item.updateAvailable and item.canUpdate:
@@ -270,7 +268,7 @@ def main():
         release = object.__new__(Release)
         release.root = Path("/")
         try:
-            release.require_idle()
+            release.require_idle(preserve_paused_transfers=True)
         except ReleaseBusy as busy:
             report = UpdateIdleReport(tasks=busy.tasks, jobs=busy.jobs,
                                     blockers=UpdateBlockers(taskIds=busy.task_ids, jobIds=busy.job_ids))
