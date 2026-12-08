@@ -189,20 +189,24 @@ it("没有新版本时不提交无效更新", async () => {
   expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
 });
 
-it("展示镜像预检目标和迁移阻塞回执，不提交应用更新", async () => {
+it("优先显示镜像迁移阻塞和恢复动作，保留完整任务链接", async () => {
   const revision = "c".repeat(40);
+  const task = "7f5d7965-675c-41bd-9222-e93d81cb13b0";
   const requests = mount({ ...base, available: false, connected: false, suiteVersion: "v4.0.51", targetVersion: "v4.0.52",
     components: [{ id: "automedia", name: "AutoMedia", currentVersion: "v4.0.51", latestVersion: "v4.0.52",
-      method: "nas", canUpdate: false, updateAvailable: true }],
+      method: "nas", canUpdate: false, updateAvailable: false }],
     nasMigration: { schemaVersion: 1, state: "blocked", stage: "idle", code: "busy", nextStep: "retry_target",
       targetVersion: "v4.0.52", targetRevision: revision, holdImage: `ghcr.io/loochenx/automedia:hold-${revision}`,
-      tasks: 1, jobs: 0, blockers: { taskIds: ["original-task"], jobIds: [] }, updatedAt: base.checkedAt },
+      tasks: 1, jobs: 0, blockers: { taskIds: [task], jobIds: [] }, updatedAt: base.checkedAt },
   });
-  expect(await screen.findByRole("heading", { name: "镜像升级预检" })).toBeVisible();
-  expect(screen.getByRole("heading", { name: "镜像迁移回执" })).toBeVisible();
+  const migration = await screen.findByRole("heading", { name: "镜像迁移回执" });
+  const versions = screen.getByRole("heading", { name: "组件版本" });
+  expect(migration.compareDocumentPosition(versions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByText("1 个任务待结束")).toBeVisible();
   expect(screen.getByText("仍有在途任务或排队作业。")).toBeVisible();
-  expect(screen.getByRole("link", { name: "任务 original-task" })).toHaveAttribute("href", "/jobs/media:original-task");
-  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.getByRole("link", { name: "任务 7f5d7965…13b0" })).toHaveAttribute("href", `/jobs/media:${task}`);
+  expect(screen.getByText("排除阻塞后，在飞牛重试目标镜像。")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /一键更新|安装应用更新/ })).toBeNull();
   expect(requests.mock.calls.every(([_, init]) => !init?.method)).toBe(true);
 });
 
@@ -526,7 +530,7 @@ it.each([
   const fetchMock = mount({ ...base, planToken, components: [{ ...base.components[0], id: "automedia",
     name: "AutoMedia", method, currentVersion: "v4.0.44", latestVersion: "v4.0.45" }] });
   await screen.findByText(description);
-  fireEvent.click(screen.getByRole("button", { name: "一键更新" }));
+  fireEvent.click(screen.getByRole("button", { name: "安装应用更新" }));
   await waitFor(() => expect(fetchMock.mock.calls.find(([url]) => String(url).endsWith("/run"))?.[1]?.body)
     .toBe(JSON.stringify({ services: ["automedia"], planToken })));
 });

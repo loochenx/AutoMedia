@@ -7,11 +7,12 @@ import { ApiError, copyText, timedApi } from "../api";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import type { SystemUpdateStatus, UpdateAccepted, UpdateRequestReceipt } from "../types";
-import { dateTimeLabel, nasMigrationCodeLabels, nasMigrationStageLabels, nasMigrationStateLabels, updateComponentLabel, updatePhaseLabel, updateStageLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
+import { dateTimeLabel, nasMigrationCodeLabels, nasMigrationStageLabels, nasMigrationStateLabels, updateAvailabilityLabels, updateComponentLabel, updatePhaseLabel, updateStageLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
 import { activeUpdatePhases, createUpdateRequestId, elapsedLabel, fetchUpdateStatus, managedUpdateServices, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, readUpdateIntent, saveUpdateIntent, type UpdateIntent, type UpdateOperation, type UpdateRun } from "../features/system-updates/model";
 
 type Component = NonNullable<SystemUpdateStatus["components"]>[number];
 const path = "/api/v1/system/updates";
+const updateGuide = "https://github.com/loochenx/AutoMedia/blob/main/docs/system-updates.md";
 
 function versionRange(current?: string | null, latest?: string | null) {
   const from = updateVersionLabel(current);
@@ -20,16 +21,17 @@ function versionRange(current?: string | null, latest?: string | null) {
 }
 
 function availability(components: Component[]) {
-  if (components.some(item => !item.canUpdate)) return "不可更新";
-  if (components.some(item => item.updateAvailable)) return "有更新";
-  return components.every(item => item.latestVersion && updateVersionLabel(item.currentVersion) !== "未知版本" && updateVersionLabel(item.latestVersion) !== "未知版本") ? "最新" : "待检查";
+  if (components.some(item => !item.canUpdate)) return updateAvailabilityLabels.unavailable;
+  if (components.some(item => item.updateAvailable)) return updateAvailabilityLabels.available;
+  return components.every(item => item.latestVersion && updateVersionLabel(item.currentVersion) !== "未知版本" && updateVersionLabel(item.latestVersion) !== "未知版本")
+    ? updateAvailabilityLabels.latest : updateAvailabilityLabels.unchecked;
 }
 
 function VersionRow({ component }: { component: Component }) {
   const label = availability([component]);
   return <article className="list-row update-component">
     <div><strong>{component.name}</strong><p>{versionRange(component.currentVersion, component.latestVersion)}</p>{component.reason && <p>{component.reason}</p>}</div>
-    <Status value={label === "最新" ? "ok" : "warning"} label={label} />
+    <Status value={label === updateAvailabilityLabels.latest ? "ok" : "warning"} label={label} />
   </article>;
 }
 
@@ -44,42 +46,61 @@ function Steps({ steps, failure }: { steps: RunStep[]; failure?: string }) {
   </li>)}</ul>;
 }
 
-function CopyDiagnostics({ text }: { text: string }) {
+function CopyUpdateText({ text, label = "诊断信息" }: { text: string; label?: string }) {
   const [result, setResult] = useState<"copied" | "manual" | null>(null);
   return <div className="update-diagnostics">
     <button type="button" onClick={async () => {
       try { await copyText(text); setResult("copied"); }
       catch { setResult("manual"); }
-    }}>复制诊断信息</button>
+    }}>复制{label}</button>
     {result === "copied" && <span role="status">已复制</span>}
-    {result === "manual" && <label>请手动复制诊断信息<textarea readOnly rows={5} value={text} onFocus={event => event.target.select()} /></label>}
+    {result === "manual" && <label>请手动复制{label}<textarea readOnly rows={5} value={text} onFocus={event => event.target.select()} /></label>}
   </div>;
 }
 
+function shortTaskId(id: string) {
+  return id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+}
+
 function NasMigrationReceipt({ receipt }: { receipt: NonNullable<SystemUpdateStatus["nasMigration"]> }) {
-  const recovery = receipt.nextStep === "resume_target" ? "可重新启动同一目标镜像继续核对。"
+  const recovery = receipt.nextStep === "resume_target" ? "在飞牛重新启动同一目标镜像，继续核对。"
     : receipt.nextStep === "review_required" ? "请保留现场，核对迁移记录后恢复。"
-    : receipt.nextStep === "retry_target" ? "排除阻塞后可重试目标镜像。" : null;
-  return <section className="panel" aria-label="镜像迁移回执">
+    : receipt.nextStep === "retry_target" ? "排除阻塞后，在飞牛重试目标镜像。" : null;
+  const metadata = <p className="muted">{updateVersionLabel(receipt.targetVersion)} · {nasMigrationStageLabels[receipt.stage]} · {dateTimeLabel(receipt.updatedAt)}</p>;
+  const diagnostics = <details>
+    <summary>恢复镜像与诊断</summary>
+    <p className="break-all">同版本暂停镜像 {receipt.holdImage}</p>
+    <CopyUpdateText text={JSON.stringify(receipt, null, 2)} />
+  </details>;
+  if (receipt.state === "succeeded") return <details className="panel update-settings">
+    <summary>最近一次迁移 · {nasMigrationStateLabels.succeeded}</summary>
+    {metadata}
+    <p>{receipt.pendingMigrations?.length
+      ? `已核对 ${receipt.pendingMigrations.length} 项迁移${receipt.resumed ? "，已从中断处继续" : ""}。`
+      : "数据库已是目标结构。"}</p>
+    {diagnostics}
+  </details>;
+
+  const blockingTasks = [
+    ...(receipt.blockers.taskIds ?? []).map(id => ({ id, kind: "media", label: "任务" })),
+    ...(receipt.blockers.jobIds ?? []).map(id => ({ id, kind: "job", label: "作业" })),
+  ];
+  const counts = [receipt.tasks ? `${receipt.tasks} 个任务` : "", receipt.jobs ? `${receipt.jobs} 个作业` : ""].filter(Boolean);
+  const needsAttention = receipt.state === "blocked" || receipt.state === "failed";
+  return <section className={needsAttention ? "panel update-migration-warning" : "panel"} aria-label="镜像迁移回执">
     <div className="section-heading">
       <h2>镜像迁移回执</h2>
-      <Status value={receipt.state === "succeeded" ? "succeeded" : "warning"} label={nasMigrationStateLabels[receipt.state]} />
+      <Status value={receipt.state === "failed" ? "failed" : receipt.state === "ready" ? "ok" : "warning"} label={nasMigrationStateLabels[receipt.state]} />
     </div>
-    <p>{updateVersionLabel(receipt.targetVersion)} · {nasMigrationStageLabels[receipt.stage]} · {dateTimeLabel(receipt.updatedAt)}</p>
-    {receipt.state === "succeeded" && <p>{receipt.pendingMigrations?.length
-      ? `已核对 ${receipt.pendingMigrations.length} 项迁移${receipt.resumed ? "，已从中断处继续" : ""}。`
-      : "数据库已是目标结构。"}</p>}
     {receipt.code && <p>{nasMigrationCodeLabels[receipt.code]}</p>}
-    {(receipt.tasks > 0 || receipt.jobs > 0) && <p>待结束的任务 {receipt.tasks} 项，作业 {receipt.jobs} 项</p>}
-    {(receipt.blockers.taskIds?.length || receipt.blockers.jobIds?.length) ? <div className="update-blockers">
-      {receipt.blockers.taskIds?.map(id => <Link key={`media:${id}`} to={`/jobs/media:${encodeURIComponent(id)}`}>任务 {id}</Link>)}
-      {receipt.blockers.jobIds?.map(id => <Link key={`job:${id}`} to={`/jobs/job:${encodeURIComponent(id)}`}>作业 {id}</Link>)}
-    </div> : null}
+    {counts.length > 0 && <p><strong>{counts.join("、")}待结束</strong></p>}
+    {blockingTasks.length > 0 ? <nav className="update-actions" aria-label="查看阻塞任务">
+      {blockingTasks.map(({ id, kind, label }) => <Link className="button-link" key={`${kind}:${id}`}
+        to={`/jobs/${kind}:${encodeURIComponent(id)}`}>{label} {shortTaskId(id)}</Link>)}
+    </nav> : counts.length > 0 && <Link className="button-link" to="/jobs">查看任务</Link>}
     {recovery && <p>{recovery}</p>}
-    <details><summary>恢复镜像与诊断</summary>
-      <p className="break-all">同版本暂停镜像 {receipt.holdImage}</p>
-      <CopyDiagnostics text={JSON.stringify(receipt, null, 2)} />
-    </details>
+    {metadata}
+    {diagnostics}
   </section>;
 }
 
@@ -125,7 +146,7 @@ export function SystemUpdatesPage() {
   const fresh = !disconnected && !status.isPending;
   const operation = runOperation(value) || (pending?.id === run?.id ? pending?.operation : undefined);
   const components = value?.components?.filter(component => managedUpdateServices.has(component.id)) || [];
-  const eligible = components.filter(component => component.canUpdate && component.updateAvailable).map(component => component.id);
+  const eligible = components.filter(component => component.method !== "nas" && component.canUpdate && component.updateAvailable).map(component => component.id);
   const details = value?.runDetails?.runId === run?.id ? value?.runDetails : null;
   const suite = components.filter(component => suiteServices.has(component.id));
   const officials = components.filter(component => !suiteServices.has(component.id));
@@ -133,6 +154,13 @@ export function SystemUpdatesPage() {
   const suiteCurrent = value?.suiteVersion ?? (mixed ? null : suite[0]?.currentVersion);
   const method = suite.find(component => component.id === "automedia")?.method;
   const suiteTarget = value?.targetVersion || suite[0]?.latestVersion;
+  const targetLabel = updateVersionLabel(suiteTarget);
+  const nasRequired = method === "nas" && targetLabel !== "未知版本" && targetLabel !== updateVersionLabel(suiteCurrent);
+  const nasImage = nasRequired && value?.releaseChannel !== "beta" && /^v(?:\d+\.){2}\d+$/.test(targetLabel)
+    ? `ghcr.io/loochenx/automedia:${targetLabel}` : null;
+  const suiteLabel = nasRequired ? updateAvailabilityLabels.nas
+    : method === "nas" ? (targetLabel === "未知版本" ? updateAvailabilityLabels.unchecked : updateAvailabilityLabels.latest)
+    : availability(suite);
 
   useEffect(() => {
     if (value && fresh) {
@@ -228,7 +256,18 @@ export function SystemUpdatesPage() {
     (suiteServices.has(item.id) && eligible.some(id => suiteServices.has(id))));
   const previewReady = value?.planToken !== null;
   const preview = fresh && previewReady && value?.available && !running && eligible.length > 0;
+  const applicationUpdate = (method === "web" || method === "backend") && eligible.length === 1 && eligible[0] === "automedia";
+  const showInstallAction = !!method && eligible.length > 0;
   const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
+  const migration = value?.nasMigration;
+  const installButton = <button type="button" className="primary"
+    disabled={!fresh || !previewReady || !value?.available || !eligible.length || running || action.busy || !!unconfirmedAt}
+    aria-busy={submitting === "update" || (running && operation === "update")}
+    aria-describedby={preview ? "install-preview" : undefined}
+    onClick={() => submit("run", { services: eligible, planToken: value?.planToken ?? undefined })}>
+    {(submitting === "update" || (running && operation === "update")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
+    {applicationUpdate ? "安装应用更新" : "一键更新"}
+  </button>;
 
   return <>
     <PageHeader title="系统更新" extra={<div className="update-actions">
@@ -238,34 +277,14 @@ export function SystemUpdatesPage() {
         {(submitting === "check" || (running && operation === "check")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
         {disconnected || unconfirmedAt ? "重新连接" : run?.phase === "failed" ? "重新检查" : "检查更新"}
       </button>
-      <button type="button" className="primary" disabled={!fresh || !previewReady || !value?.available || !eligible.length || running || action.busy || !!unconfirmedAt}
-        aria-busy={submitting === "update" || (running && operation === "update")}
-        aria-describedby={preview ? "install-preview" : undefined}
-        onClick={() => submit("run", { services: eligible, planToken: value?.planToken ?? undefined })}>
-        {(submitting === "update" || (running && operation === "update")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}一键更新
-      </button>
+      {!method && installButton}
     </div>} />
     <ActionNotice feedback={action.feedback} />
     {status.isPending && !value ? <Loading /> : status.isError && !value ? <ErrorState error={status.error} /> : value && <div className="detail-stack">
+      {migration && migration.state !== "succeeded" && <NasMigrationReceipt key={migration.targetRevision} receipt={migration} />}
       {disconnected && <p role="status" className="form-callout">{noResponse ? `正在重连${run ? "，已保留最后进度" : ""}。` : value.reason || "更新控制器离线。"}</p>}
       {!value.available && !disconnected && <p role="status" className="form-callout">{value.reason || "更新服务暂不可用"}</p>}
       {fresh && !running && !previewReady && eligible.length > 0 && <p role="status">安装预览暂不可用，请重新检查更新。</p>}
-      {preview && <section className="panel install-preview" id="install-preview" aria-label="安装预览">
-        <h2>安装预览</h2>
-        {method === "web" || method === "backend" ? <>
-          <strong>AutoMedia · {versionRange(suiteCurrent, suiteTarget)}</strong>
-          <p>{method === "web" ? "只更新网页，刷新页面生效。后台任务继续运行。" : "等待在途任务结束后重启 AutoMedia，页面会短暂断开。"}</p>
-        </> : <>
-          <strong>{previewComponents.map(item => item.name).join(" · ")}</strong>
-          <p>{eligible.some(id => suiteServices.has(id)) ? "当前执行器将在安装时核对套件，服务可能短暂中断。" : "更新所选组件时，该组件可能短暂中断。"}</p>
-        </>}
-      </section>}
-      {method === "nas" && suiteTarget && suiteTarget !== suiteCurrent && <section className="panel" aria-label="镜像升级预检">
-        <h2>镜像升级预检</h2>
-        <p>目标版本 {updateVersionLabel(suiteTarget)}。在飞牛切换镜像前，用目标镜像核对数据库和在途作业。</p>
-        <a href="https://github.com/loochenx/AutoMedia/blob/main/docs/system-updates.md#镜像升级预检与回执" target="_blank" rel="noreferrer">查看预检命令</a>
-      </section>}
-      {value.nasMigration && <NasMigrationReceipt receipt={value.nasMigration} />}
       {run && !(run.phase === "succeeded" && operation !== "update") && <section className="panel update-run" aria-labelledby="update-run-heading">
         <div className="section-heading"><h2 aria-live="polite" id="update-run-heading">{title}</h2></div>
         {run.message && run.message !== title && !failure && <p>{run.message}</p>}
@@ -274,7 +293,7 @@ export function SystemUpdatesPage() {
         <p className="muted">{run.finishedAt ? dateTimeLabel(run.finishedAt) : `用时 ${elapsedLabel(run.startedAt, clock)}`}</p>
         <Steps steps={visibleSteps} failure={failure?.message} />
         {skipped.length > 0 && <details><summary>已跳过 {skipped.length} 个组件</summary><Steps steps={skipped} /></details>}
-        {run.phase === "failed" && run.message !== "更新已取消" && diagnostics && <CopyDiagnostics key={run.id} text={diagnostics} />}
+        {run.phase === "failed" && run.message !== "更新已取消" && diagnostics && <CopyUpdateText key={run.id} text={diagnostics} />}
         {value.run?.id === run.id && <DiagnosticDetails url={`${path}/requests/${encodeURIComponent(run.id)}/diagnostics`} />}
         {run.steps?.some(step => step.message === "沿用当前数据") && <p className="muted">已恢复组件沿用当前数据。</p>}
         {run.phase === "waiting_idle" && value.drain && <p className="muted">待结束的任务 {value.drain.tasks} 项，作业 {value.drain.jobs} 项</p>}
@@ -297,14 +316,34 @@ export function SystemUpdatesPage() {
         {!!suite.length && <div className="update-suite">
           <div className="list-row suite-version">
             <div><h3>{method ? "AutoMedia" : "自建套件"}</h3><p>{mixed ? "版本未统一" : versionRange(suiteCurrent, suiteTarget)}</p></div>
-            <Status value={availability(suite) === "最新" ? "ok" : "warning"} label={availability(suite)} />
+            <Status value={suiteLabel === updateAvailabilityLabels.latest ? "ok" : "warning"} label={suiteLabel} />
             {!mixed && suite.length > 1 && <p className="suite-components">{suite.map(component => component.name).join(" · ")}</p>}
           </div>
           {mixed && suite.map(component => <VersionRow key={component.id} component={component} />)}
-          {[...new Set(suite.map(component => component.reason).filter(Boolean))].map(reason => <p className="muted" key={reason}>{reason}</p>)}
+          {[...new Set(suite.map(component => component.reason).filter(reason => reason && !(method === "nas" && reason === "此版本需到飞牛更新镜像")))].map(reason => <p className="muted" key={reason}>{reason}</p>)}
         </div>}
-        <div className="list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>
+        {officials.length > 0 && <div className="list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>}
+        {nasRequired && <section className="update-path" aria-label="飞牛镜像升级">
+          <a className="button-link primary" href={`${updateGuide}#飞牛镜像升级`} target="_blank" rel="noreferrer">查看飞牛升级步骤</a>
+          <details>
+            <summary>{nasImage ? "镜像地址与预检" : "数据库预检"}</summary>
+            {nasImage && <><p className="break-all"><code>{nasImage}</code></p><CopyUpdateText key={nasImage} text={nasImage} label="镜像地址" /></>}
+            <p><a href={`${updateGuide}#镜像升级预检与回执`} target="_blank" rel="noreferrer">查看数据库预检步骤</a></p>
+          </details>
+        </section>}
+        {(preview || showInstallAction) && <section className="install-preview" aria-label="安装预览">
+          {preview && <div id="install-preview">
+            {applicationUpdate
+              ? <p>{method === "web" ? "只更新网页，刷新页面生效。后台任务继续运行。" : "等待在途任务结束后重启 AutoMedia，页面会短暂断开。"}</p>
+              : <>
+                <strong>{previewComponents.map(item => item.name).join(" · ")}</strong>
+                <p>{eligible.some(id => suiteServices.has(id)) ? "当前执行器将在安装时核对套件，服务可能短暂中断。" : "更新所选组件时，该组件可能短暂中断。"}</p>
+              </>}
+          </div>}
+          {showInstallAction && <div className="update-actions">{installButton}</div>}
+        </section>}
       </section>
+      {migration?.state === "succeeded" && <NasMigrationReceipt key={migration.targetRevision} receipt={migration} />}
       <details className="panel update-settings"><summary>更新设置</summary>
         {value.releaseChannel && <label>{method ? "应用更新通道" : "自建套件更新通道"}
           <select value={value.releaseChannel} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
@@ -312,9 +351,9 @@ export function SystemUpdatesPage() {
             <option value="stable">正式版</option><option value="beta">Beta（手动安装）</option>
           </select>
         </label>}
-        <h3>自动更新</h3>
+        {!method && <h3>自动更新</h3>}
         <div className="form-grid">
-          <SwitchField label={method ? "AutoMedia" : "自建套件"} checked={value.suiteAutomatic ?? false} disabled={value.releaseChannel === "beta" || value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}
+          <SwitchField label={method ? "自动更新应用代码" : "自建套件"} checked={value.suiteAutomatic ?? false} disabled={value.releaseChannel === "beta" || value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { target: "suite", automatic })} />
           {!method && <SwitchField label="PanSou" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { automatic })} />}

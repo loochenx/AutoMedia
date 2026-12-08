@@ -470,6 +470,10 @@ export function updateStageLabel(value?: string | null): string {
     migration: "迁移当前数据", startup: "启动并检查服务" } as Record<string, string>)[value || ""] || "";
 }
 
+export const updateAvailabilityLabels = {
+  latest: "最新", unchecked: "待检查", available: "有更新", unavailable: "不可更新", nas: "需在飞牛更新",
+};
+
 export const nasMigrationStateLabels = {
   ready: "预检通过", running: "迁移中", blocked: "等待处理", failed: "迁移未完成", succeeded: "迁移已验证",
 };
