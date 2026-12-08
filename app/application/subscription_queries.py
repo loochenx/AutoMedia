@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Dict, List
 from app.api_utils import public_poster_url, to_camel
 from app.application.delivery_reservation import DeliveryReservationService
 from app.application.inventory_reconciliation import subscription_counts
+from app.application.pipeline_delivery_context import frozen_episode_output
 from app.application.subscription_progress import progress_status, schedule_seasons, subscription_progress
 from app.config import AppConfig
 from app.contracts.episodes import AirState, schedule_state
@@ -19,6 +20,7 @@ from app.pipeline_store.common import _task_dict
 from app.repositories import SubscriptionRepo
 from app.security import redact_sensitive
 from app.services.episode_eligibility import PRE_TRANSFER
+from app.services.episode_identity.inventory_projection import catalog_coordinates
 from app.services.library_inventory import InventoryUnavailable, LibraryInventory
 from app.services.season_alias import SeasonAliasStore, untranslate
 
@@ -102,8 +104,14 @@ class SubscriptionQueries:
                 AND state IN {SETTLED_STATE_SQL} ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?""",
             (subscription_id, limit + 1, offset),
         ).fetchall()
-        return {"items": to_camel([_task_dict(row) for row in rows[:limit]]),
-                "nextOffset": offset + limit if len(rows) > limit else None}
+        items = []
+        for row in rows[:limit]:
+            task = _task_dict(row)
+            item = to_camel(task)
+            if (output := frozen_episode_output(task)) is not None:
+                item["episodeOutput"] = output
+            items.append(item)
+        return {"items": items, "nextOffset": offset + limit if len(rows) > limit else None}
 
     def detail(
         self, subscription_id: str, *, jobs: JobReadModel,
@@ -226,6 +234,13 @@ class SubscriptionQueries:
                     row.update(fields)
                 else:
                     row.update({"status": task["state"], **fields})
+        if by_key:
+            outputs = catalog_coordinates(self.conn, requested_tmdb_id=tmdb_id)
+            for (season, episode), row in by_key.items():
+                coordinate = tmdb_id, season, episode
+                output = outputs.get(coordinate)
+                if output is not None and output != coordinate:
+                    row["episodeOutput"] = {"tmdbId": output[0], "season": output[1], "episode": output[2]}
         active = [
             task for task in tasks if task["state"] not in FINISHED_STATE_VALUES
             and not task.get("episode_hold_reason") and not task.get("delivery_hold_reason")

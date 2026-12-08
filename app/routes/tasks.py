@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
 from app.api_utils import redacted_http_error, to_camel
+from app.application.pipeline_delivery_context import frozen_episode_output
 from app.contracts.api_console import (
     AsyncJobAccepted,
     CandidateCheckResult,
@@ -59,7 +60,10 @@ def create_router(services: Any) -> APIRouter:
     async def task_detail(task_id: str):
         try: task = services.api_pipeline.store.get_task(task_id)
         except KeyError: raise HTTPException(404, "任务不存在") from None
-        return {**to_camel(task), "events": to_camel(services.api_pipeline.store.events(task_id)), "candidates": to_camel(services.api_pipeline.store.candidates(task_id))}
+        item = to_camel(task)
+        if (output := frozen_episode_output(task)) is not None:
+            item["episodeOutput"] = output
+        return {**item, "events": to_camel(services.api_pipeline.store.events(task_id)), "candidates": to_camel(services.api_pipeline.store.candidates(task_id))}
 
     @router.post("/tasks/{task_id}/retry", response_model=TaskActionResult, response_model_exclude_unset=True)
     async def retry_task(task_id: str):

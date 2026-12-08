@@ -1,3 +1,5 @@
+import type { components } from "./generated/api";
+
 export const stateLabels: Record<string, string> = {
   moved: "已移动",
   ready: "就绪",
@@ -258,11 +260,16 @@ export function episodeAliasLabel(
   aliases?: { season: number; episode: number }[] | null,
 ): string {
   if (!aliases?.length) return "";
-  const spelled = aliases.map(
-    ({ season, episode }) =>
-      `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`,
-  );
+  const spelled = aliases.map(({ season, episode }) => episodeCode(season, episode));
   return `别名：${spelled.join("、")}`;
+}
+
+export function episodeCode(season: number, episode: number): string {
+  return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
+}
+
+export function episodeOutputLabel(output: components["schemas"]["NativeEpisodeOutput"]): string {
+  return `${episodeCode(output.season, output.episode)} · TMDB ${output.tmdbId}`;
 }
 
 export function packRowStatusLabel(value?: string | null): string {

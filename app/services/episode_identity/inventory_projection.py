@@ -31,15 +31,18 @@ _OUTPUT_UNIQUE = '''NOT EXISTS (SELECT 1 FROM episode_external_alias other WHERE
     AND NOT EXISTS (SELECT 1 FROM episode_content_redirect redirect WHERE redirect.episode_id=e.id AND redirect.state='active')'''
 
 
-def catalog_coordinates(conn: sqlite3.Connection, tmdb_id: int | None = None) -> dict[tuple[int,int,int],tuple[int,int,int]]:
+def catalog_coordinates(conn: sqlite3.Connection, tmdb_id: int | None = None, *,
+                        requested_tmdb_id: int | None = None) -> dict[tuple[int,int,int],tuple[int,int,int]]:
     """Translate each known demand coordinate after applying its original scope."""
-    if not projection_enabled(conn,tmdb_id):
+    if not projection_enabled(conn, requested_tmdb_id if requested_tmdb_id is not None else tmdb_id):
         return {}
     target = 'AND output.tmdb_id=?' if tmdb_id is not None else ''
+    requested = 'AND native.tmdb_id=?' if requested_tmdb_id is not None else ''
+    params = tuple(value for value in (tmdb_id, requested_tmdb_id) if value is not None)
     return {(row[0],row[1],row[2]):(row[3],row[4],row[5]) for row in conn.execute(f'''SELECT
         native.tmdb_id,native.season,native.episode,output.tmdb_id,output.season,output.episode
         FROM episode_external_alias native {_OUTPUT_JOINS}
-        WHERE native.state='active' AND {_OUTPUT_UNIQUE} {target}''', (tmdb_id,) if tmdb_id is not None else ())}
+        WHERE native.state='active' AND {_OUTPUT_UNIQUE} {target} {requested}''', params)}
 
 
 def inventory_projection(*, request_coordinates: bool, filter_tmdb: bool) -> str:

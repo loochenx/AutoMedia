@@ -1,7 +1,7 @@
 import { type RefObject } from "react";
 import { Empty, FilterBar, SegmentedFilter, Status } from "../../components/UI";
 import type { SubscriptionEpisode } from "../../types";
-import { episodeAliasLabel, episodeStatusLabel, pipelineStageLabel } from "../../uiLabels";
+import { episodeAliasLabel, episodeCode, episodeOutputLabel, episodeStatusLabel, pipelineStageLabel } from "../../uiLabels";
 
 const EPISODE_BUCKETS: Array<[value: string, label: string]> = [
   ["all", "全部"], ["attention", "需要处理"], ["running", "进行中"],
@@ -120,10 +120,11 @@ export function EpisodeCard({
       data-episode={`${episode.season}x${episode.episode}`}
     >
       <div className="episode-head">
-        {!movie && <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>}
+        {!movie && <strong>{episodeCode(episode.season, episode.episode)}</strong>}
         {(episode.inventoryState !== "unknown" || episode.taskId || episode.airState !== "due")
           && <Status value={episode.status} label={episodeStatusLabel(episode.status)} />}
       </div>
+      {episode.episodeOutput && <p className="episode-alias">当前整理编号 {episodeOutputLabel(episode.episodeOutput)}</p>}
       {aliasLabel && <p className="episode-alias">{aliasLabel}</p>}
       {!movie && episode.airDate && <p className="episode-alias">计划播出：{episode.airDate}</p>}
       {episode.functionLabel && <p>{episode.functionLabel}{episode.failureStage ? ` · ${pipelineStageLabel(episode.failureStage)}` : ""}</p>}

@@ -9,7 +9,7 @@ import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAct
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import type { components } from "../generated/api";
 import type { EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode } from "../types";
-import { dateTimeLabel, episodeStatusLabel } from "../uiLabels";
+import { dateTimeLabel, episodeCode, episodeOutputLabel, episodeStatusLabel } from "../uiLabels";
 import { PackFillDialog } from "./packParts";
 import { listUrl } from "./detailNav";
 import { subscriptionPresentation } from "./subscriptionParts";
@@ -370,8 +370,9 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
             <>
               {history.data.items.length ? <ul>
                 {history.data.items.map((task) => <li key={task.id}>
-                  {isSeries && `S${String(task.season).padStart(2, "0")}E${String(task.episode).padStart(2, "0")} · `}
+                  {isSeries && `${episodeCode(task.season, task.episode)} · `}
                   {episodeStatusLabel(task.state)} · {dateTimeLabel(task.updatedAt)}
+                  {task.episodeOutput && <span className="muted"> · 任务整理编号 {episodeOutputLabel(task.episodeOutput)}</span>}
                 </li>)}
               </ul> : <Empty>暂无任务历史</Empty>}
               <OffsetPager

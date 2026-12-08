@@ -3771,6 +3771,7 @@ export interface components {
         };
         /** InventoryAsset */
         InventoryAsset: {
+            episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
             /** Id */
             id: string;
             observation: components["schemas"]["AssetObservationResponse"];
@@ -3996,6 +3997,7 @@ export interface components {
             episodeHeld?: boolean;
             /** Episodeholdreason */
             episodeHoldReason?: ("scheduled" | "unknown") | null;
+            episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
             error?: components["schemas"]["Failure"] | null;
             /** Events */
             events: components["schemas"]["JobEvent"][];
@@ -6245,6 +6247,7 @@ export interface components {
             canSelectCandidate: boolean;
             /** Episode */
             episode: number;
+            episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
             failure?: components["schemas"]["Failure"] | null;
             /** Failurestage */
             failureStage?: string | null;
@@ -6673,6 +6676,7 @@ export interface components {
             episodeHeld?: boolean;
             /** Episodeholdreason */
             episodeHoldReason?: ("scheduled" | "unknown") | null;
+            episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
             /** Failurecode */
             failureCode?: string | null;
             /** Failuredetail */

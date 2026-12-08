@@ -8,7 +8,7 @@ import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
 import { PipelineSteps, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../features/jobs/presentation";
 import type { JobDetail } from "../types";
-import { dateTimeLabel, pipelineStageLabel, providerStateLabel, transferStateLabel } from "../uiLabels";
+import { dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, transferStateLabel } from "../uiLabels";
 
 export function JobDetailPage() {
   const { jobId = "" } = useParams();
@@ -71,6 +71,7 @@ export function JobDetailPage() {
           {/* 媒体任务由步骤条展示阶段，避免重复。 */}
           {job.kind !== "media_pipeline" && <strong>{pipelineStageLabel(job.stage)}</strong>}
         </div>
+        {job.episodeOutput && <p className="muted">任务整理编号 {episodeOutputLabel(job.episodeOutput)}</p>}
         {job.error && (
           <section className="failure-panel" role="alert">
             <p className="failure-message">{job.error.message || (job.error.code ? `作业执行失败（${job.error.code}）` : "作业执行失败")}</p>

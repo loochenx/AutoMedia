@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.contracts.assets import InventoryBlockReason
 from app.domain import TaskState
 
+from .episode_api import NativeEpisodeOutput
+
 JobState = Literal["queued", "running", "waiting_user", "waiting_resource", "waiting_retry", "succeeded", "completed", "adopted", "failed", "cancelled"]
 JobFunction = Literal["search", "transfer", "organize", "strm", "delivery", "sync", "system"]
 JobModule = Literal["media", "resources", "sync", "system"]
@@ -66,6 +68,7 @@ class TaskResponse(TaskStatus):
     title: str
     season: int
     episode: int
+    episodeOutput: NativeEpisodeOutput | None = None
     state: TaskState
     retryable: bool
     createdAt: str
@@ -199,6 +202,7 @@ class JobDetail(JobSummary):
     events: list[JobEvent]
     children: list[JobRelation]
     relatedTasks: list[JobRelation]
+    episodeOutput: NativeEpisodeOutput | None = None
 
 
 class JobPage(TransportModel):
@@ -290,6 +294,7 @@ class EpisodeAlias(TransportModel):
 class SubscriptionEpisode(TransportModel):
     season: int
     episode: int
+    episodeOutput: NativeEpisodeOutput | None = None
     title: str | None = None
     aliases: list[EpisodeAlias] = Field(default_factory=list)
     airDate: str | None = None
@@ -432,6 +437,7 @@ class InventoryAsset(TransportModel):
     state: AssetPresence
     observation: AssetObservationResponse
     provenance: list[AssetProvenance] = Field(default_factory=list)
+    episodeOutput: NativeEpisodeOutput | None = None
 
 
 class InventoryAssetPage(TransportModel):
