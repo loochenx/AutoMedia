@@ -93,6 +93,46 @@ def test_target_preflight_reports_inflight_job_without_touching_data(data, monke
         assert tuple(conn.iterdump()) == backup
 
 
+@pytest.mark.parametrize(("first_pending", "lease_until", "failure_code", "blocked"), [
+    (118, None, "file_not_matched", False),
+    (118, "2099-01-01T00:00:00Z", "file_not_matched", True),
+    (118, None, None, True),
+    (117, None, "file_not_matched", True),
+])
+def test_relay_retirement_preserves_unleased_file_mismatch(data, monkeypatch, first_pending, lease_until,
+                                                        failure_code, blocked):
+    from nas_migration import migrate, preflight
+
+    initialize_before(monkeypatch, first_pending)
+    database = data / "automedia.sqlite"
+    stamp = "2026-12-03T16:13:08Z"
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("INSERT INTO subscription(id,tmdb_id,kind,title,created_at) VALUES('sub',901,'movie','Film',?)",
+                     (stamp,))
+        conn.execute(
+            """INSERT INTO pipeline_task(id,subscription_id,tmdb_id,media_kind,title,state,
+                   failure_code,lease_until,next_run_at,created_at,updated_at)
+               VALUES('transfer','sub',901,'movie','Film','transferring',?,?,?,?,?)""",
+            (failure_code, lease_until, stamp, stamp, stamp),
+        )
+        conn.execute(
+            "INSERT INTO pipeline_event(id,task_id,subscription_id,stage,created_at) VALUES('event','transfer','sub','transfer',?)",
+            (stamp,),
+        )
+        task = conn.execute("SELECT * FROM pipeline_task").fetchone()
+        event = conn.execute("SELECT * FROM pipeline_event").fetchone()
+    proof = preflight(data, "a" * 40, "v4.0.53")
+    receipt = migrate(data, "a" * 40, "v4.0.53")
+    assert proof.state == ("blocked" if blocked else "ready")
+    assert receipt.state == ("blocked" if blocked else "succeeded")
+    assert proof.blockers.taskIds == receipt.blockers.taskIds == (["transfer"] if blocked else [])
+    with closing(sqlite3.connect(database)) as conn:
+        assert conn.execute("SELECT * FROM pipeline_task").fetchone() == task
+        assert conn.execute("SELECT * FROM pipeline_event").fetchone() == event
+        assert bool(conn.execute("SELECT 1 FROM schema_migration WHERE version='v118_retire_size_relay_jobs'")
+                    .fetchone()) is (not blocked)
+
+
 def test_restart_resumes_original_checkpoint_and_exposes_latest_receipt(data, monkeypatch):
     from app.db import Database
     from app.services.system_updates import SystemUpdates

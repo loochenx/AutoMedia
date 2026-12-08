@@ -136,6 +136,8 @@ def _check_idle(live: sqlite3.Connection, report: NasMigrationReport) -> None:
     require_idle(
         live, migrating_episode_tasks=cutover_version in report.pendingMigrations,
         retiring_job_kind=RETIRED_JOB_KIND if retirement_version in report.pendingMigrations else None,
+        # Relay retirement preserves the pipeline tables and requires no transfer recovery.
+        preserve_unleased_transfers=report.pendingMigrations == [retirement_version],
     )
 
 
