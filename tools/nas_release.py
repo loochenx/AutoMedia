@@ -269,7 +269,7 @@ def safe_scheduled_job(job: dict, *, now: datetime | None = None) -> bool:
 
 
 def require_idle(conn: sqlite3.Connection, *, migrating_episode_tasks: bool = False,
-                 retiring_job_kind: str | None = None):
+                 retiring_job_kind: str | None = None, preserve_unleased_transfers: bool = False):
     conn.row_factory = sqlite3.Row
     def blockers(query, safe):
         count, ids = 0, []
@@ -286,6 +286,9 @@ def require_idle(conn: sqlite3.Connection, *, migrating_episode_tasks: bool = Fa
     tasks, task_ids = blockers("SELECT * FROM pipeline_task WHERE state NOT IN "
                                "('completed','adopted','cancelled','failed','waiting_resource')",
                                lambda row: safe_search_backoff(row) or safe_held_search(row) or (
+                                   preserve_unleased_transfers and row.get("state") == "transferring"
+                                   and row.get("failure_code") == "file_not_matched"
+                                   and "lease_until" in row and row["lease_until"] is None) or (
                                    migrating_episode_tasks and row.get("media_kind") == "tv"
                                    and row.get("completion_policy") == "asset_delivery_v1"
                                    and row.get("state") in (
