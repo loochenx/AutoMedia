@@ -48,6 +48,12 @@ def catalog_source(channel: str) -> str:
     return source
 
 
+def runtime_catalog_tag(channel: str, runtime: str) -> str:
+    if channel not in ('stable', 'beta') or not re.fullmatch(r'[a-f0-9]{64}', runtime):
+        raise ValueError('runtime_catalog_tag_invalid')
+    return f'release-runtime-{channel}-{runtime}'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--revision', required=True)

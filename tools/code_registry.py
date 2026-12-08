@@ -9,7 +9,7 @@ import tarfile
 import httpx
 
 from code_package import LIMIT, sha, validate
-from release_catalog import Catalog, REPOSITORY, catalog_source
+from release_catalog import Catalog, REPOSITORY, catalog_source, runtime_catalog_tag
 
 HOST, PACKAGE = REPOSITORY.split("/", 1)
 API = f"https://{HOST}/v2/{PACKAGE}"
@@ -71,8 +71,14 @@ class Registry:
                     return archive.extractfile(member).read()
         raise ValueError("catalog_code_file_missing")
 
-    def catalog_layers(self, tag):
-        manifest = json.loads(self.get("manifests/" + tag, limit=262144))
+    def catalog_layers(self, tag, *, optional=False):
+        try:
+            raw = self.get("manifests/" + tag, limit=262144)
+        except httpx.HTTPStatusError as error:
+            if optional and error.response.status_code == 404:
+                return None
+            raise
+        manifest = json.loads(raw)
         if "manifests" in manifest:
             (platform,) = [m for m in manifest["manifests"] if m.get("platform", {}).get("os") == "linux"
                            and m["platform"].get("architecture") == "amd64"]
@@ -86,12 +92,18 @@ class Registry:
             raise ValueError("catalog_without_code")
         return labels["org.opencontainers.image.revision"], manifest["layers"]
 
-    def candidate(self, channel):
-        revision, (release_set, payload, metadata) = self.catalog_layers(catalog_source(channel).split(":")[-1])
+    def candidate(self, channel, *, runtime=None):
+        tag = runtime_catalog_tag(channel, runtime) if runtime is not None else catalog_source(channel).split(":")[-1]
+        layers = self.catalog_layers(tag, optional=runtime is not None)
+        if layers is None:
+            return None
+        revision, (release_set, payload, metadata) = layers
         catalog = Catalog.parse(self.file(release_set, "release-set.json", 65536))
         record = validate(json.loads(self.file(metadata, "code-release.json", 4096)))
         if revision != catalog.revision or revision != record["revision"]:
             raise ValueError("code_catalog_revision")
+        if runtime is not None and runtime != record["runtime"]:
+            raise ValueError("code_catalog_runtime")
         return record, payload
 
 
@@ -110,6 +122,11 @@ def open_registry(timeout):
 def discover(channel):
     with open_registry(30) as registry:
         return registry.candidate(channel)
+
+
+def discover_compatible(channel, runtime):
+    with open_registry(30) as registry:
+        return registry.candidate(channel, runtime=runtime)
 
 
 def download(descriptor, path):

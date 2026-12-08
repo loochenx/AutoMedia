@@ -24,6 +24,7 @@ def supervisor(tmp_path, monkeypatch):
     owner = Supervisor(tmp_path)
     owner.code.base = dict(schema=1, revision="a" * 40, version="v4.0.43",
                            index="2" * 64, package="3" * 64, runtime="4" * 64, backend="5" * 64)
+    monkeypatch.setattr("code_registry.discover_compatible", lambda *_: None)
     return owner
 
 

@@ -260,7 +260,7 @@ export function SystemUpdatesPage() {
   const applicationUpdate = (method === "web" || method === "backend") && eligible.length === 1 && eligible[0] === "automedia";
   const showInstallAction = !!method && previewReady && eligible.length > 0;
   const reconnecting = disconnected || !!unconfirmedAt;
-  const checkAndInstall = !!method && !reconnecting && !nasRequired && !showInstallAction;
+  const checkAndInstall = !!method && !reconnecting && !showInstallAction;
   const checking = checkAndInstall ? "update" : "check";
   const installed = run?.phase === "succeeded" && operation === "update" && run.services.length > 0;
   const finishedCheck = run?.phase === "succeeded" && (operation === "check" || operation === "update" && !installed);
@@ -278,7 +278,7 @@ export function SystemUpdatesPage() {
   return <>
     <PageHeader title="系统更新" extra={<div className="update-actions">
       <button key={reconnecting ? "reconnect" : "check"} type="button"
-        className={checkAndInstall ? "primary" : undefined}
+        className={checkAndInstall && !nasRequired ? "primary" : undefined}
         disabled={action.busy || (!reconnecting && (!value?.available || running))}
         aria-busy={submitting === checking || (running && operation === checking)}
         aria-describedby={checkAndInstall && !running ? "check-and-install-impact" : undefined}

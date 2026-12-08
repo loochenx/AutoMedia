@@ -62,6 +62,7 @@ def releases(monkeypatch, tmp_path):
     monkeypatch.setattr(registry, "download", lambda layer, path: shutil.copyfile(records[layer], path))
     state = {"process": base, "target": base, "fail": None}
     monkeypatch.setattr(registry, "discover", lambda channel: (state["target"], state["target"]["revision"]))
+    monkeypatch.setattr(registry, "discover_compatible", Mock(side_effect=lambda *_: state.get("compatible")))
     process_calls = []
 
     def start(code):
@@ -239,6 +240,32 @@ def test_incompatible_runtime_and_channel_downgrade(releases):
     assert not ctx.owner.status.components[0].canUpdate
 
 
+def test_one_click_updates_current_runtime_before_recommending_image(releases):
+    from code_registry import discover_compatible
+
+    ctx = releases
+    compatible = ctx.build(2, backend=True)
+    migration = ctx.source / "app/migrations/new.py"
+    migration.parent.mkdir()
+    migration.touch()
+    latest = ctx.build(3)
+    ctx.state.update(target=latest, compatible=(compatible, compatible["revision"]))
+
+    ctx.owner.execute(request("update", ["automedia"]).model_copy(update={"checkFirst": True}))
+
+    discover_compatible.assert_called_once_with("stable", ctx.base["runtime"])
+    assert ctx.owner.status.run.phase == "succeeded"
+    assert ctx.owner.code.active() == compatible
+    assert ctx.state["process"] == compatible
+    item = ctx.owner.status.components[0]
+    assert (item.currentVersion, item.latestVersion, item.method) == ("v1.0.2", "v1.0.3", "nas")
+    assert not item.canUpdate and ctx.owner.plan_token is None
+
+    ctx.owner.execute(request("check"))
+    assert ctx.owner.code.target is None
+    assert ctx.owner.status.components[0].method == "nas"
+
+
 def test_unverified_archive_cannot_switch(releases):
     import code_package
     ctx = releases
@@ -256,7 +283,10 @@ def test_unverified_archive_cannot_switch(releases):
 @pytest.mark.parametrize("protocol", [3, 4])
 def test_registry_validates_the_release_protocol_without_forwarding_reader_token(releases, tmp_path, monkeypatch, protocol):
     import code_registry as reg
+    from release_catalog import runtime_catalog_tag
     record = releases.base
+    matching = runtime_catalog_tag("stable", record["runtime"])
+    wrong = runtime_catalog_tag("stable", "0" * 64)
     blobs = {}
 
     def blob(content):
@@ -290,8 +320,10 @@ def test_registry_validates_the_release_protocol_without_forwarding_reader_token
             return httpx.Response(200, json={"token": "reader"})
         assert req.headers["authorization"] == "Bearer reader"
         key = req.url.path.split("/")[-1]
-        if key == "release-latest":
+        if key in {"release-latest", matching, wrong}:
             return httpx.Response(200, json={"manifests": [dict(manifest, platform=dict(os="linux", architecture="amd64"))]})
+        if key.startswith("release-runtime-"):
+            return httpx.Response(404)
         return httpx.Response(307, headers={"Location": "https://storage.example/" + key})
     auth = tmp_path / "reader.json"
     proxy = "http://proxy.example:3128"
@@ -306,9 +338,26 @@ def test_registry_validates_the_release_protocol_without_forwarding_reader_token
             return
         actual, descriptor = reader.candidate("stable")
         assert actual == record and reader.file(descriptor, "app-code.zip", 1024) == b"fixture"
+        assert reader.candidate("stable", runtime=record["runtime"]) == (actual, descriptor)
+        assert reader.candidate("beta", runtime=record["runtime"]) is None
+        with pytest.raises(ValueError, match="code_catalog_runtime"):
+            reader.candidate("stable", runtime="0" * 64)
         blobs[descriptor["digest"]] = b"changed"
         with pytest.raises(ValueError, match="digest"):
             reader.file(descriptor, "app-code.zip", 1024)
+
+
+def test_release_publisher_labels_only_the_verified_runtime(releases):
+    from publish_release_set import compatibility_tag
+
+    record = releases.base
+    metadata = releases.source.parent / record["revision"] / "code-release.json"
+    assert compatibility_tag(metadata, record["revision"], record["version"]) == f'release-runtime-stable-{record["runtime"]}'
+    with pytest.raises(ValueError, match="published_code_release_mismatch"):
+        compatibility_tag(metadata, "0" * 40, record["version"])
+    beta = f'{record["version"]}-beta.{record["revision"][:12]}'
+    metadata.write_text(json.dumps(dict(record, version=beta)))
+    assert compatibility_tag(metadata, record["revision"], beta) == f'release-runtime-beta-{record["runtime"]}'
 
 
 def test_hold_image_disables_code_installation_even_with_a_valid_base(releases, monkeypatch):

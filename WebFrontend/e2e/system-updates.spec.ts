@@ -342,6 +342,7 @@ test("检查并更新发现镜像新版时，提供飞牛步骤和对应的正�
   await page.getByRole("button", { name: "检查并更新" }).click();
   await expect(page.getByText("需在飞牛更新")).toBeVisible();
   await expect(page.getByRole("link", { name: "查看飞牛升级步骤" })).toHaveAttribute("href", /#飞牛镜像升级$/);
+  await expect(page.getByRole("button", { name: "检查并更新" })).toBeEnabled();
   await expect(page.getByRole("button", { name: /一键更新|安装应用更新/ })).toHaveCount(0);
   await expect(page.getByText("新镜像启动时会自动核对数据库并执行所需迁移。")).toBeVisible();
   await page.getByText("目标镜像", { exact: true }).click();

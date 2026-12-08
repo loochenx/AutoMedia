@@ -136,11 +136,15 @@ jobs:
           container=$(docker create --network none --entrypoint /not-executed "$catalog_digest")
           trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
           docker cp "$container:/release-set.json" /tmp/automedia-release-catalog/published.json
+          docker cp "$container:/code-release.json" /tmp/automedia-release-catalog/code-release.json
           cmp /tmp/automedia-release-catalog/release-set.json /tmp/automedia-release-catalog/published.json
+          runtime_tag=$(PYTHONPATH=tools python3 -c 'from publish_release_set import compatibility_tag; import sys; print(compatibility_tag(*sys.argv[1:]))' \
+            /tmp/automedia-release-catalog/code-release.json "$REVISION" "$VERSION")
           docker rm "$container" >/dev/null
           trap - EXIT
           echo "normal_digest=$normal_digest" >> "$GITHUB_OUTPUT"
           echo "catalog_digest=$catalog_digest" >> "$GITHUB_OUTPUT"
+          echo "runtime_tag=$runtime_tag" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -173,11 +177,12 @@ jobs:
           VERSION: ${{ steps.release.outputs.version }}
           NORMAL_DIGEST: ${{ steps.verify.outputs.normal_digest }}
           CATALOG_DIGEST: ${{ steps.verify.outputs.catalog_digest }}
+          RUNTIME_TAG: ${{ steps.verify.outputs.runtime_tag }}
         run: |
           # An older CI run finishing late must never move latest backwards.
           current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [ "$current" = "$REVISION" ]; then
             docker buildx imagetools create --tag "$IMAGE:$VERSION" "$NORMAL_DIGEST"
             docker buildx imagetools create --tag "$IMAGE:latest" "$NORMAL_DIGEST"
-            docker buildx imagetools create --tag "$IMAGE:release-latest" "$CATALOG_DIGEST"
+            docker buildx imagetools create --tag "$IMAGE:$RUNTIME_TAG" --tag "$IMAGE:release-latest" "$CATALOG_DIGEST"
           fi
