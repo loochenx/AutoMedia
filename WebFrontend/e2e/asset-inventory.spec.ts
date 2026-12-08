@@ -10,6 +10,7 @@ for (const empty of [false, true]) {
   test(empty ? "首次登记明确确认挂载再排队" : "资产问题、版本和后台扫描在各尺寸可用", async ({ page }, testInfo) => {
     let active = false;
     let registered = false;
+    const root = { id: "root-1", path: "/media", health: "healthy", reason: "", inventoryState: "unknown", counts: { present: 2956 }, quarantinedCount: 46, issueCount: 46, publishedScanId: scan.id, latestScan: scan, lastCompleteAt: scan.finishedAt, isFresh: true, schedule: { enabled: 0, intervalSeconds: 900, nextScanAt: null } };
     await page.route("**/api/v1/**", async (route) => {
       const request = route.request();
       const { pathname } = new URL(request.url());
@@ -18,13 +19,14 @@ for (const empty of [false, true]) {
       else if (pathname === "/api/v1/system/status") body = { components: { database: { ready: true } } };
       else if (pathname === "/api/v1/jobs/track") body = { items: [], missingIds: [] };
       else if (pathname === "/api/v1/assets/overview") body = {
-        configuredPath: "/media", activeJobs: active ? [{ id: "job-1", kind: "asset_inventory_scan", targetId: "root-1", state: "queued" }] : [], recentJobs: [],
-        roots: empty ? [] : [{ id: "root-1", path: "/media", health: "healthy", reason: "", inventoryState: "unknown", counts: { present: 2956 }, quarantinedCount: 46, issueCount: 46, publishedScanId: scan.id, latestScan: scan, lastCompleteAt: scan.finishedAt, isFresh: true, schedule: { enabled: 0, intervalSeconds: 900, nextScanAt: null } }],
+        configuredPath: empty ? "/media" : "/other-media", activeJobs: active ? [{ id: "job-1", kind: "asset_inventory_scan", targetId: "root-1", state: "queued" }] : [], recentJobs: [],
+        roots: empty ? [] : [{ ...root, id: "other-root", path: "/other-media" }, root],
       };
       else if (pathname === "/api/v1/assets/register") {
         expect(request.postDataJSON()).toEqual({ configuredPath: "/media", mountConfirmed: true });
         registered = true; body = { jobId: "register-1", state: "queued" };
       } else if (pathname.endsWith("/scan")) {
+        expect(pathname).toContain("/roots/root-1/");
         active = true; body = { jobId: "job-1", state: "queued" };
       } else if (pathname.endsWith("/scans")) body = [scan];
       else if (pathname.endsWith("/issues")) body = { total: 1, items: [{ path: observation.path, reason: "identity_conflict" }] };
@@ -32,7 +34,7 @@ for (const empty of [false, true]) {
       else if (pathname.endsWith("/assets")) body = { total: 1, items: [{ id: "asset-1", versionId: "v1", state: "present", observation }] };
       await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
     });
-    await page.goto("/maintenance/assets");
+    await page.goto(empty ? "/maintenance/assets" : "/library/assets?root=root-1");
     await expect(page.getByRole("heading", { name: "本地资产索引" })).toBeVisible();
     if (empty) {
       await page.getByRole("button", { name: "确认并登记" }).click();
@@ -41,6 +43,7 @@ for (const empty of [false, true]) {
       await page.getByRole("button", { name: "已确认挂载，登记目录" }).click();
       await expect.poll(() => registered).toBe(true);
     } else {
+      await expect(page.getByRole("combobox", { name: "选择媒体目录" })).toHaveValue("root-1");
       await expect(page.getByText("媒体身份冲突", { exact: true })).toBeVisible();
       await page.getByRole("button", { name: "查看版本" }).click();
       await expect(page.getByRole("heading", { name: "版本记录" })).toBeVisible();

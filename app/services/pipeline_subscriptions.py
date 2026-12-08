@@ -16,7 +16,7 @@ from app.episode_store import EpisodeCache
 from app.api_utils import tmdb_poster_path
 from app.application.pipeline_delivery_context import DeliveryContextError
 from app.pipeline_store import PipelineStore, iso, utcnow
-from app.services.library_inventory import InventoryUnavailable, LibraryInventory
+from app.services.library_inventory import FilesystemLibrary, InventoryUnavailable, LibraryInventory
 from app.services.episode_identity.inventory_projection import projection_enabled
 from app.services.pipeline_search import SearchStage
 from app.services.episode_eligibility import EpisodeEligibility
@@ -135,7 +135,6 @@ class SubscriptionReconciliation:
             return adopt_local_assets(self.conn, self.store, library, subscription, snapshot=snapshot)
 
         from app.file_work import filesystem_work
-        from app.services.library_inventory import FilesystemLibrary
 
         def adopt(own, stop):
             def checkpoint():
@@ -145,6 +144,20 @@ class SubscriptionReconciliation:
             return adopt_local_assets(own, PipelineStore(own), reader, subscription, snapshot=snapshot, checkpoint=checkpoint)
 
         return await filesystem_work(self.conn, lambda: None, adopt)
+
+    def _current_scope(self, previous: dict) -> dict | None:
+        current = self.subscription_repo.get(previous["id"])
+        if (not current or not current["enabled"] or current["archived_at"]
+                or any(current[key] != previous.get(key) for key in ("season", "start_episode", "reconcile_token"))):
+            return None
+        return current
+
+    def _require_current_inventory_selection(self, library: FilesystemLibrary) -> None:
+        configured = self.snapshots.local_reader()
+        if (configured.root_id, configured.binding_version, configured.configured_path) != (
+            library.root_id, library.binding_version, library.configured_path
+        ):
+            raise InventoryUnavailable("inventory_not_current", root_id=configured.root_id)
 
     async def reconcile_subscription(
         self,
@@ -186,11 +199,11 @@ class SubscriptionReconciliation:
                 refreshed = True
 
         # A command may have changed scope while TMDB was being fetched.
-        current = self.subscription_repo.get(subscription["id"])
-        if (not current or not current["enabled"] or current["archived_at"]
-                or any(current[key] != subscription.get(key) for key in ("season", "start_episode", "reconcile_token"))):
+        current = self._current_scope(subscription)
+        if current is None:
             return {**outcome, "adopted": adopted, "scopeChanged": True}
         subscription = current
+        self._require_current_inventory_selection(library)
         if refreshed:
             # Reuse the inventory snapshot unless a scan or binding change
             # invalidated it while a provider request was in progress.
@@ -201,16 +214,22 @@ class SubscriptionReconciliation:
                 state, files = snapshot
                 present = {(row["season"] or 0, row["episode"] or 0) for row in files}
                 adopted += await self._adopt(library, subscription, snapshot)
+                current = self._current_scope(subscription)
+                if current is None:
+                    return {**outcome, "adopted": adopted, "scopeChanged": True}
+                subscription = current
+                self._require_current_inventory_selection(library)
+                library.require_snapshot(state)
             progress = subscription_progress(
                 subscription, cache.cached_episodes(tmdb_id), present, cache.subscription_schedule(tmdb_id), status,
             )
 
+        missing = progress.missing
+        if not refreshed and (missing or progress.complete or subscription.get("reconcile_token")):
+            library.require_snapshot(state)
         if not force and not refreshed and progress.complete and not subscription.get("reconcile_token"):
             return {**outcome, "adopted": adopted, "settled": True}
 
-        missing = progress.missing
-        if not refreshed and (missing or subscription.get("reconcile_token")):
-            library.require_snapshot(state)
         EpisodeEligibility(self.conn).reconcile(subscription["id"])
         # Preserve the date already chosen by the subscriber for file naming.
         naming = {**subscription, "first_air_date": subscription.get("first_air_date") or first_air_date}

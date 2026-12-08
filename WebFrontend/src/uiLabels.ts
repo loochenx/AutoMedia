@@ -52,6 +52,7 @@ export const pipelineStageLabels: Record<string, string> = {
   clear: "清理中",
   classify: "归类中",
   reconcile: "缺集核对",
+  inventory: "库存核对",
   prewarm: "资源预热",
 };
 
@@ -302,6 +303,17 @@ export const assetRootHealthLabels: Record<string, string> = {
 };
 export const assetInventoryLabels: Record<string, string> = {
   initializing: "尚无完整索引", current: "索引有效", stale: "索引已过期", unknown: "库存待核对",
+};
+
+export const subscriptionInventoryBlockLabels = {
+  not_configured: "请先登记并选用本地媒体目录",
+  binding_unavailable: "媒体目录挂载或绑定不可用，请核对原目录",
+  scan_required: "尚无完整的库存扫描，请先扫描媒体目录",
+  scan_in_progress: "正在扫描媒体目录，等待完整库存",
+  scan_stale: "库存扫描已过期，请重新扫描",
+  scan_review: "本地库存有问题项，请核对扫描结果",
+  scan_changed: "本地库存扫描或文件已变化，等待重新核对",
+  identity_backfill_pending: "正在核对当前库存的剧集编号",
 };
 export const assetScanLabels: Record<string, string> = {
   running: "正在扫描", staged: "等待发布", published: "已发布", incomplete: "扫描不完整",

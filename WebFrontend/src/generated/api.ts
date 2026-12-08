@@ -6166,6 +6166,7 @@ export interface components {
             firstAirDate?: string | null;
             /** Id */
             id: string;
+            inventoryBlock?: components["schemas"]["SubscriptionInventoryBlock"] | null;
             /** Inventorystate */
             inventoryState?: ("current" | "unavailable") | null;
             /**
@@ -6280,6 +6281,22 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** SubscriptionInventoryBlock */
+        SubscriptionInventoryBlock: {
+            /** Lastcompleteat */
+            lastCompleteAt?: string | null;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "not_configured" | "binding_unavailable" | "scan_required" | "scan_in_progress" | "scan_stale" | "scan_review" | "scan_changed" | "identity_backfill_pending";
+            /** Reconcilejobid */
+            reconcileJobId?: string | null;
+            /** Rootid */
+            rootId?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** SubscriptionListItem */
         SubscriptionListItem: {
             /** Activetaskcount */
@@ -6305,6 +6322,7 @@ export interface components {
             firstAirDate?: string | null;
             /** Id */
             id: string;
+            inventoryBlock?: components["schemas"]["SubscriptionInventoryBlock"] | null;
             /** Inventorystate */
             inventoryState?: ("current" | "unavailable") | null;
             /**

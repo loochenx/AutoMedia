@@ -12,6 +12,7 @@ from app.api_utils import public_poster_url
 from app.domain import FINISHED_STATE_VALUES, library_snapshot_status
 from app.pipeline_store import iso, utcnow
 from app.episode_store import EpisodeCache
+from app.contracts.assets import InventoryBlockReason
 from app.contracts.episodes import AirState, schedule_state
 from app.services.filesystem_catalog.binding import verify_binding
 from app.services.filesystem_catalog.library import library_source
@@ -22,11 +23,41 @@ from app.services.filesystem_catalog.store import CatalogStateError, CatalogStor
 from app.services.episode_identity.inventory_projection import catalog_coordinates, inventory_projection, projection_enabled, projection_ready
 
 
+_BLOCK_REASONS: dict[str, InventoryBlockReason] = {
+    "inventory_not_configured": "not_configured",
+    "inventory_source_not_local": "not_configured",
+    "inventory_binding_unavailable": "binding_unavailable",
+    "inventory_identity_unavailable": "scan_review",
+    "identity_inventory_backfill_pending": "identity_backfill_pending",
+}
+_BLOCK_MESSAGES: dict[InventoryBlockReason, str] = {
+    "not_configured": "请先登记并选用本地媒体目录",
+    "binding_unavailable": "媒体目录挂载或绑定不可用，请核对原目录",
+    "scan_required": "尚无完整的库存扫描，请先扫描媒体目录",
+    "scan_in_progress": "正在扫描媒体目录，等待完整库存",
+    "scan_stale": "库存扫描已过期，请重新扫描",
+    "scan_review": "本地库存有问题项，请核对扫描结果",
+    "scan_changed": "本地库存扫描或文件已变化，等待重新核对",
+    "identity_backfill_pending": "正在核对当前库存的剧集编号，请稍后重试",
+}
+
+
 class InventoryUnavailable(ValueError):
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, reason: InventoryBlockReason | None = None,
+                 root_id: str | None = None, last_complete_at: str | None = None):
         self.code = code
-        super().__init__('正在核对当前库存的剧集编号，请稍后重试' if code == 'identity_inventory_backfill_pending'
-                         else '本地库存暂不可用，请检查媒体目录并重新扫描')
+        self.reason = reason or _BLOCK_REASONS.get(code, "scan_changed")
+        self.root_id = root_id
+        self.last_complete_at = last_complete_at
+        super().__init__(_BLOCK_MESSAGES[self.reason])
+
+    def public_block(self) -> dict[str, str]:
+        block: dict[str, str] = {"reason": self.reason}
+        if self.root_id is not None:
+            block["rootId"] = self.root_id
+        if self.last_complete_at is not None:
+            block["lastCompleteAt"] = self.last_complete_at
+        return block
 
 
 def inventory_config(value: Any) -> dict:
@@ -57,23 +88,37 @@ class FilesystemLibrary(EpisodeCache):
     def require_current(self) -> dict:
         try:
             state = self.catalog.root(self.root_id, include_local_changes=False)
-            if state["inventory_state"] != "current" or state["health"] != "healthy":
-                raise InventoryUnavailable("inventory_not_current")
-            self._require_binding()
-            return state
         except (CatalogStateError, CatalogReadError, OSError):
-            raise InventoryUnavailable("inventory_binding_unavailable") from None
+            raise InventoryUnavailable("inventory_binding_unavailable", root_id=self.root_id) from None
+        try:
+            self._require_binding()
+        except InventoryUnavailable as exc:
+            exc.last_complete_at = state["last_complete_at"]
+            raise
+        if state["inventory_state"] != "current" or state["health"] != "healthy":
+            reason: InventoryBlockReason
+            if (state["latest_scan"] or {}).get("status") in {"running", "staged"}:
+                reason = "scan_in_progress"
+            elif state["inventory_state"] == "initializing":
+                reason = "scan_required"
+            elif state["inventory_state"] == "stale":
+                reason = "scan_stale"
+            else:
+                reason = "scan_review"
+            raise InventoryUnavailable("inventory_not_current", reason=reason, root_id=self.root_id,
+                                       last_complete_at=state["last_complete_at"])
+        return state
 
     def _require_binding(self, root: dict | None = None) -> None:
         try:
             if root is None:
                 root = CatalogStore(self.conn).root(self.root_id)
             if root["binding_version"] != self.binding_version or root["path"] != self.configured_path:
-                raise InventoryUnavailable("inventory_not_current")
+                raise InventoryUnavailable("inventory_not_current", reason="binding_unavailable", root_id=self.root_id)
             with RootReader(Path(root["path"])) as reader:
                 verify_binding(reader, root)
         except (CatalogStateError, CatalogReadError, OSError):
-            raise InventoryUnavailable("inventory_binding_unavailable") from None
+            raise InventoryUnavailable("inventory_binding_unavailable", root_id=self.root_id) from None
 
     def facts(self) -> dict:
         state = self.require_current()
@@ -109,14 +154,15 @@ class FilesystemLibrary(EpisodeCache):
                                  {"kind": "tv", "tmdb_id": tmdb_id, "root": self.root_id}).fetchone() is not None
 
     def _projected_files(self, kind: str | None = None, tmdb_id: int | None = None,
-                         *, all_request_coordinates: bool = False) -> list[dict] | None:
+                         *, all_request_coordinates: bool = False, last_complete_at: str | None = None) -> list[dict] | None:
         if kind == 'movie' or not projection_enabled(self.conn, None if all_request_coordinates else tmdb_id):
             return None
         if not projection_ready(self.conn, self.root_id):
             # An empty verified TV inventory cannot contain an alias under a different TMDB.
             if not self._has_related_files(tmdb_id):
                 return self._query_files(kind, tmdb_id) if kind != "tv" else []
-            raise InventoryUnavailable('identity_inventory_backfill_pending')
+            raise InventoryUnavailable("identity_inventory_backfill_pending", root_id=self.root_id,
+                                       last_complete_at=last_complete_at)
         values = {key: value for key, value in {'kind':kind, 'tmdb_id':tmdb_id}.items() if value is not None}
         where = ' AND '.join(f'{key}=:{key}' for key in values) or '1=1'
         source = library_source(identity_filters=('kind',) if kind else (),related_tmdb_filter=tmdb_id is not None) + inventory_projection(
@@ -128,7 +174,7 @@ class FilesystemLibrary(EpisodeCache):
     def verified_media_snapshot(self, kind: str, tmdb_id: int) -> tuple[dict, list[dict]]:
         with self.catalog.snapshot():
             state = self.require_current()
-            projected = self._projected_files(kind, tmdb_id)
+            projected = self._projected_files(kind, tmdb_id, last_complete_at=state["last_complete_at"])
             return state, projected if projected is not None else self._query_files(kind, tmdb_id)
 
     def verified_episode_file(self, tmdb_id: int, episode_id: str) -> dict | None:
@@ -138,7 +184,7 @@ class FilesystemLibrary(EpisodeCache):
             if not projection_enabled(self.conn, tmdb_id) or not projection_ready(self.conn, self.root_id):
                 if not self._has_related_files(tmdb_id):
                     return None
-                raise InventoryUnavailable("identity_inventory_backfill_pending")
+                raise InventoryUnavailable("identity_inventory_backfill_pending", root_id=self.root_id)
             source = library_source(identity_filters=("kind",), related_tmdb_filter=True) + inventory_projection(
                 request_coordinates=False, filter_tmdb=False)
             row = self.conn.execute(source + """
@@ -155,11 +201,11 @@ class FilesystemLibrary(EpisodeCache):
         try:
             root = CatalogStore(self.conn).root(self.root_id)
         except CatalogStateError:
-            raise InventoryUnavailable("inventory_binding_unavailable") from None
+            raise InventoryUnavailable("inventory_binding_unavailable", root_id=self.root_id) from None
         if (utcnow() >= datetime.fromisoformat(state["fresh_until"]) or any(
             root[key] != state[key] for key in ("published_scan_id", "binding_version", "change_seq", "health")
         )):
-            raise InventoryUnavailable("inventory_not_current")
+            raise InventoryUnavailable("inventory_not_current", root_id=self.root_id)
         self._require_binding(root)
         return root
 
@@ -169,7 +215,7 @@ class FilesystemLibrary(EpisodeCache):
             state = self.require_current()
             presence: dict[tuple[str, int], set[tuple[int, int]]] = {}
             representatives: dict[tuple, dict] = {}
-            projected = self._projected_files(all_request_coordinates=True)
+            projected = self._projected_files(all_request_coordinates=True, last_complete_at=state["last_complete_at"])
             if projected is None:
                 for row, data in self._presence_rows(poster_keys):
                     assert data.identity is not None

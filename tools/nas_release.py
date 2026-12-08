@@ -250,12 +250,15 @@ def safe_search_backoff(task: dict, *, now: datetime | None = None) -> bool:
 
 def safe_scheduled_job(job: dict, *, now: datetime | None = None) -> bool:
     """A future job with no active work can keep its schedule across a release."""
-    if (job.get("state") != "queued"
+    inventory_wait = (job.get("kind"), job.get("state"), job.get("stage")) == (
+        "subscription_reconcile", "waiting_retry", "inventory",
+    ) and bool(job.get("failure_code")) and not job.get("cancel_requested")
+    if ((job.get("state") != "queued" and not inventory_wait)
             or not {"started_at", "lease_until", "next_run_at"} <= job.keys()
             or job["lease_until"]):
         return False
     # Telegram sync defers with its cursor saved and its worker lease released.
-    if job["started_at"] and (job.get("kind"), job.get("stage")) != ("telegram_sync", "sync"):
+    if job["started_at"] and not inventory_wait and (job.get("kind"), job.get("stage")) != ("telegram_sync", "sync"):
         return False
     try:
         following = datetime.fromisoformat(str(job["next_run_at"] or ""))

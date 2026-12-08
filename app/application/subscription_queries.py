@@ -90,8 +90,8 @@ class SubscriptionQueries:
             return []
         try:
             library = LibraryInventory(self.conn, self.config).local_reader()
-        except InventoryUnavailable:
-            library = None
+        except InventoryUnavailable as exc:
+            return subscription_counts(self.conn, None, subscriptions, inventory_block=exc.public_block())
         return subscription_counts(self.conn, library, subscriptions)
 
     def history(self, subscription_id: str, offset: int, limit: int) -> dict | None:
@@ -123,7 +123,7 @@ class SubscriptionQueries:
         manifest = episode_cache.subscription_schedule(tmdb_id) if is_series else None
         cached = episode_cache.cached_episodes(tmdb_id) if is_series else []
         series_status = episode_cache.series_status(tmdb_id) if is_series else None
-        usable_inventory = True
+        inventory_block = None
         poster = public_poster_url(subscription.get("poster_path"))
         present = set()
         try:
@@ -138,8 +138,16 @@ class SubscriptionQueries:
             if not poster and is_series:
                 media = library.media_by_tmdb(tmdb_id, subscription["kind"])
                 poster = public_poster_url((media or {}).get("poster_url"))
-        except InventoryUnavailable:
-            usable_inventory = False
+        except InventoryUnavailable as exc:
+            inventory_block = exc.public_block()
+            pending = self.conn.execute(
+                """SELECT id FROM job_run WHERE kind='subscription_reconcile' AND target_id=?
+                   AND stage='inventory' AND state='waiting_retry' ORDER BY updated_at DESC LIMIT 1""",
+                (subscription_id,),
+            ).fetchone()
+            if pending:
+                inventory_block["reconcileJobId"] = f"job:{pending['id']}"
+        usable_inventory = inventory_block is None
         progress = subscription_progress(subscription, cached, present, manifest, series_status)
         active_subscription = subscription["enabled"] and subscription["archived_at"] is None and subscription["reconcile_token"] is None
         seasons = schedule_seasons(manifest)
@@ -230,6 +238,7 @@ class SubscriptionQueries:
             **to_camel(subscription), "posterURL": poster,
             "status": progress_status(subscription["kind"], progress) if usable_inventory else None,
             "inventoryState": "current" if usable_inventory else "unavailable",
+            **({"inventoryBlock": inventory_block} if inventory_block else {}),
             "tasks": to_camel(tasks), "movieTask": movie_task,
             "episodes": [by_key[key] for key in sorted(by_key)],
             "activeTaskCount": len(active), "expectedCount": len(progress.expected),

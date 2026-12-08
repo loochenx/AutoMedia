@@ -11727,6 +11727,16 @@
             "title": "Id",
             "type": "string"
           },
+          "inventoryBlock": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionInventoryBlock"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "inventoryState": {
             "anyOf": [
               {
@@ -12170,6 +12180,63 @@
         "title": "SubscriptionHistory",
         "type": "object"
       },
+      "SubscriptionInventoryBlock": {
+        "additionalProperties": true,
+        "properties": {
+          "lastCompleteAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastcompleteat"
+          },
+          "reason": {
+            "enum": [
+              "not_configured",
+              "binding_unavailable",
+              "scan_required",
+              "scan_in_progress",
+              "scan_stale",
+              "scan_review",
+              "scan_changed",
+              "identity_backfill_pending"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "reconcileJobId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reconcilejobid"
+          },
+          "rootId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rootid"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "SubscriptionInventoryBlock",
+        "type": "object"
+      },
       "SubscriptionListItem": {
         "additionalProperties": true,
         "properties": {
@@ -12270,6 +12337,16 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "inventoryBlock": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubscriptionInventoryBlock"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "inventoryState": {
             "anyOf": [
