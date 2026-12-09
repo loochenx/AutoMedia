@@ -130,12 +130,26 @@ def create_router(services: Any) -> APIRouter:
     async def transfer_files(task_id: str, verify: bool = False):
         """本次转存回来的视频文件，供人指认哪一个是这一集。"""
         try:
-            result = {
-                "files": services.api_pipeline.unmatched_transfer_files(task_id),
-                "recovery": to_camel(asdict(services.api_pipeline.transfer_recovery.review(task_id))),
-            }
+            recovery = services.api_pipeline.transfer_recovery
+            conn = recovery.conn
+            own_snapshot = not conn.in_transaction
+            if own_snapshot:
+                conn.execute("BEGIN")
+            try:
+                review = recovery.review(task_id)
+                result = {
+                    "files": services.api_pipeline.unmatched_transfer_files(task_id),
+                    "recovery": to_camel(asdict(review)),
+                }
+                if not verify and review.transfer_id:
+                    related = recovery.related_file_tasks(review.transfer_id)
+                    if related:
+                        result["relatedFileTasks"] = to_camel(related)
+            finally:
+                if own_snapshot:
+                    conn.rollback()
             if verify:
-                result['remoteCheck'] = to_camel(asdict(await services.api_pipeline.transfer_recovery.inspect_remote(task_id)))
+                result['remoteCheck'] = to_camel(asdict(await recovery.inspect_remote(task_id)))
             return result
         except KeyError:
             raise HTTPException(404, "任务不存在") from None

@@ -15,7 +15,7 @@ import { listUrl } from "./detailNav";
 import { subscriptionPresentation } from "./subscriptionParts";
 import { EpisodeCard, EpisodeSection, episodeBucket, LIBRARY_STATES } from "./subscription/EpisodeGrid";
 import { SubscriptionInventoryNotice } from "./subscription/SubscriptionInventoryNotice";
-import { candidateDialogTitle, filesDialogTitle, SubscriptionCandidates, TransferFilePicker } from "./subscription/TransferFilePicker";
+import { candidateDialogTitle, fileReviewSuccessMessage, SubscriptionCandidates, TransferFileDialog } from "./subscription/TransferFilePicker";
 
 const refreshResultLabels: Record<string, string> = {
   eligible: "等待刷新",
@@ -86,15 +86,17 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     scrolledTo.current = focusEpisode;
     card.scrollIntoView({ block: "center", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   }, [focusEpisode, episodesLoaded]);
-  const refresh = async () => {
+  const refresh = async (fileTask?: components["schemas"]["TransferFileReviewTask"]) => {
+    const updatedSubscriptionId = fileTask?.subscriptionId ?? subscriptionId;
+    const updatedTaskId = fileTask?.taskId ?? candidateTaskId;
     await Promise.all([
       client.invalidateQueries({ queryKey: ["subscriptions"] }),
-      client.invalidateQueries({ queryKey: ["subscription", subscriptionId], exact: true }),
-      client.invalidateQueries({ queryKey: ["subscription-history", subscriptionId] }),
+      client.invalidateQueries({ queryKey: ["subscription", updatedSubscriptionId], exact: true }),
+      client.invalidateQueries({ queryKey: ["subscription-history", updatedSubscriptionId] }),
       client.invalidateQueries({ queryKey: ["jobs"], refetchType: "none" }),
       client.invalidateQueries({ queryKey: ["job-summary"], refetchType: "none" }),
       client.invalidateQueries({ queryKey: ["dashboard"], refetchType: "none" }),
-      ...(candidateTaskId ? [client.invalidateQueries({ queryKey: ["job", `media:${candidateTaskId}`], exact: true })] : []),
+      ...(updatedTaskId ? [client.invalidateQueries({ queryKey: ["job", `media:${updatedTaskId}`], exact: true })] : []),
     ]);
   };
 
@@ -409,19 +411,18 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         </Dialog>
       )}
       {["files", "check-transfer"].includes(params.get("action") || "") && candidateTaskId && (
-        <Dialog title={params.get("action") === "check-transfer" ? "核对原下载目录" : filesDialogTitle(isSeries ? focusEpisode : null)} onClose={closeCandidates}>
-          <TransferFilePicker
-            taskId={candidateTaskId}
-            verify={params.get("action") === "check-transfer"}
-            onDone={refresh}
-            onConfirmed={(result) => {
-              closeCandidates();
-              const message = result === "adopted" ? "已核验并收编"
-                : result === "replaced" ? "已排队重新找源" : "文件已确认，整理中";
-              action.report({ tone: "success", message });
-            }}
-          />
-        </Dialog>
+        <TransferFileDialog
+          key={candidateTaskId}
+          taskId={candidateTaskId}
+          episode={isSeries ? focusEpisode : null}
+          verify={params.get("action") === "check-transfer"}
+          onClose={closeCandidates}
+          onDone={refresh}
+          onConfirmed={result => {
+            closeCandidates();
+            action.report({ tone: "success", message: fileReviewSuccessMessage(result) });
+          }}
+        />
       )}
       {params.get("action") === "candidates" && candidateTaskId && (
         <Dialog title={candidateDialogTitle(isSeries ? focusEpisode : null)} onClose={closeCandidates}>

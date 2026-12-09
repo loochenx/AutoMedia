@@ -65,3 +65,75 @@ for (const mode of ["resume", "timeout", "adopt"] as const) {
     expect(checks).toBe(1);
   });
 }
+
+for (const changed of [false, true]) {
+  test(changed ? "下一集的原转存变化时停止指认" : "同一原转存的分集在弹窗内逐集确认", async ({ page }) => {
+    const first = { taskId: "task-a", subscriptionId: "sub-a", title: "主订阅", season: 1, episode: 3 };
+    const second = { taskId: "task-b", subscriptionId: "sub-b", title: "另一订阅", season: 2, episode: 1,
+      episodeOutput: { tmdbId: 90001, season: 1, episode: 4 } };
+    const confirmed: string[] = [];
+    await page.route("**/api/v1/**", async route => {
+      const request = route.request();
+      const { pathname, search } = new URL(request.url());
+      let body: unknown = {};
+      if (pathname === "/api/v1/auth/session") body = { authenticated: true, csrfToken: "test" };
+      if (pathname === "/api/v1/jobs/track") body = { items: [], missingIds: [] };
+      if (pathname === "/api/v1/subscriptions/sub-a") body = {
+        id: "sub-a", title: "主订阅", tmdbId: 90001, kind: "tv", season: 1, enabled: true,
+        episodes: [{ ...first, status: confirmed.includes("task-a") ? "pending_organize" : "failed",
+          canConfirmFile: !confirmed.includes("task-a") }],
+      };
+      if (pathname.endsWith("/transfer-files")) {
+        expect(search).toBe("");
+        const taskId = pathname.split("/")[4];
+        const fileId = taskId === "task-a" ? "file-a" : "file-b";
+        body = {
+          files: [{ fileId, name: `${fileId}.mkv`, size: 1000 }],
+          recovery: { taskId, taskVersion: `${taskId}-version`, transferVersion: `transfer-${confirmed.length}`,
+            transferId: taskId === "task-b" && changed ? "different-transfer" : "original",
+            status: "ready", reason: "复核原文件", suggestedFileId: fileId },
+          relatedFileTasks: [first, second].filter(item => !confirmed.includes(item.taskId)),
+        };
+      }
+      if (request.method() === "POST") {
+        expect(pathname).toMatch(/^\/api\/v1\/tasks\/task-[ab]\/confirm-file$/);
+        const taskId = pathname.split("/")[4];
+        expect(request.postDataJSON()).toEqual({
+          fileId: taskId === "task-a" ? "file-a" : "file-b",
+          taskVersion: `${taskId}-version`, transferVersion: `transfer-${confirmed.length}`,
+        });
+        confirmed.push(taskId);
+        body = { id: taskId, state: "pending_organize", jobId: `media:${taskId}` };
+      }
+      await route.fulfill({ json: body });
+    });
+
+    await page.goto("/subscriptions/sub-a");
+    await page.getByRole("button", { name: "指认文件", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    const group = dialog.getByRole("combobox", { name: "同一转存的待指认分集" });
+    await expect(group).toHaveValue("task-a");
+    await expect(group.getByRole("option")).toHaveText(["主订阅 · S01E03", "另一订阅 · S02E01"]);
+    if (!changed) {
+      await group.selectOption("task-b");
+      await expect(dialog).toContainText("file-b.mkv");
+      await group.selectOption("task-a");
+      await expect(dialog).toContainText("file-a.mkv");
+      expect(confirmed).toEqual([]);
+    }
+    await dialog.getByRole("button", { name: "就是这个" }).click();
+    await expect(dialog).toHaveAccessibleName("另一订阅 · 为 S02E01 指认文件");
+    expect(confirmed).toEqual(["task-a"]);
+    if (changed) {
+      await expect(dialog).toContainText("本集的原转存已变化");
+      await expect(dialog.getByRole("button", { name: "就是这个" })).toHaveCount(0);
+      expect(confirmed).toEqual(["task-a"]);
+    } else {
+      await expect(dialog).toContainText("整理编号 S01E04");
+      await expect(dialog).toContainText("file-b.mkv");
+      await dialog.getByRole("button", { name: "就是这个" }).click();
+      await expect(dialog).toHaveCount(0);
+      expect(confirmed).toEqual(["task-a", "task-b"]);
+    }
+  });
+}

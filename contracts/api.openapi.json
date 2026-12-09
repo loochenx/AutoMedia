@@ -15986,6 +15986,13 @@
           "recovery": {
             "$ref": "#/components/schemas/TransferRecoveryReview"
           },
+          "relatedFileTasks": {
+            "items": {
+              "$ref": "#/components/schemas/TransferFileReviewTask"
+            },
+            "title": "Relatedfiletasks",
+            "type": "array"
+          },
           "remoteCheck": {
             "anyOf": [
               {
@@ -16002,6 +16009,50 @@
           "recovery"
         ],
         "title": "TransferFilePage",
+        "type": "object"
+      },
+      "TransferFileReviewTask": {
+        "additionalProperties": true,
+        "properties": {
+          "episode": {
+            "title": "Episode",
+            "type": "integer"
+          },
+          "episodeOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeEpisodeOutput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "season": {
+            "title": "Season",
+            "type": "integer"
+          },
+          "subscriptionId": {
+            "title": "Subscriptionid",
+            "type": "string"
+          },
+          "taskId": {
+            "title": "Taskid",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "subscriptionId",
+          "title",
+          "season",
+          "episode"
+        ],
+        "title": "TransferFileReviewTask",
         "type": "object"
       },
       "TransferRecoveryReview": {

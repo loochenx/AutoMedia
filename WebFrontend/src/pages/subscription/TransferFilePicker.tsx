@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
+import { useState } from "react";
 import { api, post } from "../../api";
-import { ActionNotice, Empty, ErrorState, Loading } from "../../components/UI";
+import { ActionNotice, Dialog, Empty, ErrorState, Loading } from "../../components/UI";
 import { useActionFeedback } from "../../hooks";
 import type { components } from "../../generated/api";
 import type { TaskCandidate } from "../../types";
-import { fileSizeLabel } from "../../uiLabels";
+import { episodeCode, episodeOutputLabel, fileSizeLabel } from "../../uiLabels";
 import { CandidateCard } from "../candidateParts";
 
 export function candidateDialogTitle(episode: string | null) {
@@ -14,22 +15,78 @@ export function candidateDialogTitle(episode: string | null) {
   return `为 S${season.padStart(2, "0")}E${number.padStart(2, "0")} 选择资源`;
 }
 
-export function filesDialogTitle(episode: string | null) {
+function filesDialogTitle(episode: string | null) {
   const [season, number] = (episode || "").split("x");
   if (!season || !number) return "指认转存回来的文件";
   return `为 S${season.padStart(2, "0")}E${number.padStart(2, "0")} 指认文件`;
 }
 
-export function TransferFilePicker({
+type ReviewTask = components["schemas"]["TransferFileReviewTask"];
+type ReviewTarget = { task: ReviewTask; transferId: string };
+type ReviewResult = "adopted" | "replaced";
+
+export function fileReviewSuccessMessage(result?: ReviewResult) {
+  if (result === "adopted") return "已核验并收编";
+  if (result === "replaced") return "已排队重新找源";
+  return "文件已确认，整理中";
+}
+
+export function TransferFileDialog({
+  taskId, episode, verify, onClose, onDone, onConfirmed,
+}: {
+  taskId: string;
+  episode: string | null;
+  verify: boolean;
+  onClose: () => void;
+  onDone: (task?: ReviewTask) => Promise<void>;
+  onConfirmed: (result?: ReviewResult) => void;
+}) {
+  const [target, setTarget] = useState<ReviewTarget>();
+  const [notice, setNotice] = useState("");
+  const activeTask = target?.task;
+  const activeTaskId = activeTask?.taskId ?? taskId;
+  const coordinate = activeTask ? (activeTask.episode ? `${activeTask.season}x${activeTask.episode}` : null) : episode;
+  const title = verify ? "核对原下载目录" : filesDialogTitle(coordinate);
+  return (
+    <Dialog title={activeTask ? `${activeTask.title} · ${title}` : title} onClose={onClose}>
+      {notice && <p role="status">{notice}</p>}
+      <TransferFilePicker
+        key={activeTaskId}
+        taskId={activeTaskId}
+        expectedTransferId={target?.transferId}
+        verify={verify}
+        onDone={() => onDone(activeTask)}
+        onSelectTask={next => {
+          setNotice("");
+          setTarget(next);
+        }}
+        onConfirmed={(result, next) => {
+          if (!next) {
+            onConfirmed(result);
+            return;
+          }
+          setNotice(fileReviewSuccessMessage(result));
+          setTarget(next);
+        }}
+      />
+    </Dialog>
+  );
+}
+
+function TransferFilePicker({
   taskId,
   onDone,
+  onSelectTask,
   onConfirmed,
   verify = false,
+  expectedTransferId,
 }: {
   taskId: string;
   verify?: boolean;
+  expectedTransferId?: string;
   onDone: () => Promise<void>;
-  onConfirmed: (result?: "adopted" | "replaced") => void;
+  onSelectTask: (next: ReviewTarget) => void;
+  onConfirmed: (result?: ReviewResult, next?: ReviewTarget) => void;
 }) {
   const files = useQuery({
     queryKey: ["transfer-files", taskId, verify],
@@ -37,6 +94,7 @@ export function TransferFilePicker({
       `/api/v1/tasks/${encodeURIComponent(taskId)}/transfer-files${verify ? "?verify=true" : ""}`,
       { signal },
     ),
+    refetchOnMount: "always",
     refetchOnWindowFocus: false,
     retry: false,
   });
@@ -45,6 +103,35 @@ export function TransferFilePicker({
   if (files.error) return <ErrorState error={files.error} />;
   const rows = files.data?.files || [];
   const recovery = files.data?.recovery;
+  if (expectedTransferId && recovery?.transferId !== expectedTransferId) {
+    return <Empty hint="请从任务中心重新打开本集。">本集的原转存已变化</Empty>;
+  }
+  const relatedTasks = files.data?.relatedFileTasks || [];
+  const otherTask = relatedTasks.find(task => task.taskId !== taskId);
+  const transferId = recovery?.transferId;
+  const group = !verify && otherTask && transferId ? (
+    <label className="field-group">
+      <span>同一转存的待指认分集</span>
+      <select value={taskId} disabled={action.busy || files.isFetching} onChange={event => {
+        const task = relatedTasks.find(item => item.taskId === event.target.value);
+        if (task) onSelectTask({ task, transferId });
+      }}>
+        {!relatedTasks.some(task => task.taskId === taskId) && <option value={taskId} disabled>当前任务</option>}
+        {relatedTasks.map(task => (
+          <option key={task.taskId} value={task.taskId}>
+            {task.title}{task.episode > 0 && ` · ${episodeCode(task.season, task.episode)}`}
+          </option>
+        ))}
+      </select>
+    </label>
+  ) : null;
+  const output = relatedTasks.find(task => task.taskId === taskId)?.episodeOutput;
+  const reviewContext = <>
+    {group}
+    {output && <p className="muted">整理编号 {episodeOutputLabel(output)}</p>}
+  </>;
+  const next = otherTask && transferId ? { task: otherTask, transferId } : undefined;
+  const busy = action.busy || files.isFetching;
   if (verify) {
     const remote = files.data?.remoteCheck;
     return <section>
@@ -56,8 +143,9 @@ export function TransferFilePicker({
   }
   if (recovery?.status === "adopt_existing") {
     return <section>
+      {reviewContext}
       <p>{recovery.reason}</p>
-      <button className="primary" disabled={action.busy} onClick={() => void (async () => {
+      <button className="primary" disabled={busy} onClick={() => void (async () => {
         const outcome = await action.run(async () => {
           await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/adopt-existing`, {
             fileId: recovery.suggestedFileId, taskVersion: recovery.taskVersion,
@@ -67,16 +155,17 @@ export function TransferFilePicker({
           await onDone();
           return true;
         });
-        if (outcome) onConfirmed("adopted");
+        if (outcome) onConfirmed("adopted", next);
       })()}>核验并收编已有文件</button>
       <ActionNotice feedback={action.feedback} />
     </section>;
   }
   if (!rows.length && !recovery?.canReplaceSource) {
-    return <Empty hint={recovery?.reason || "请核对原结果或换源。"}>未收到视频文件</Empty>;
+    return <>{reviewContext}<Empty hint={recovery?.reason || "请核对原结果或换源。"}>未收到视频文件</Empty></>;
   }
   return (
     <section className="candidate-section">
+      {reviewContext}
       {rows.length > 0 && <p>指认后按这一集的季集重命名入库，原文件名不参与命名。</p>}
       {recovery && rows.length > 0 && <p>{recovery.reason}</p>}
       {rows.map((file) => (
@@ -88,17 +177,18 @@ export function TransferFilePicker({
           </div>
           <button
             className="primary"
-            disabled={action.busy || (recovery != null && !["ready", "choose_file"].includes(recovery.status))}
+            disabled={busy || (recovery != null && !["ready", "choose_file"].includes(recovery.status))}
             onClick={() => void (async () => {
               const outcome = await action.run(async () => {
-                await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/confirm-file`, {
+                const result = await post<components["schemas"]["TaskActionResult"]>(`/api/v1/tasks/${encodeURIComponent(taskId)}/confirm-file`, {
                   fileId: file.fileId, taskVersion: recovery?.taskVersion,
                   transferVersion: recovery?.transferVersion ?? undefined,
                 });
                 await onDone();
+                if (result?.state === "failed") throw new Error("原文件仍待核对");
                 return true;
               });
-              if (outcome) onConfirmed();
+              if (outcome) onConfirmed(undefined, next);
             })()}
           >
             就是这个
@@ -107,7 +197,7 @@ export function TransferFilePicker({
       ))}
       {recovery?.canReplaceSource && recovery.transferVersion && <>
         <p>换源会为本集重新找资源，并保留原转存记录。</p>
-        <button disabled={action.busy} onClick={() => void (async () => {
+        <button disabled={busy} onClick={() => void (async () => {
           const outcome = await action.run(async () => {
             await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/replace-source`, {
               taskVersion: recovery.taskVersion,

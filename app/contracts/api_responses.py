@@ -111,10 +111,20 @@ class TransferRemoteCheck(TransportModel):
     providerSubmissionConfirmed: bool = False
 
 
+class TransferFileReviewTask(TransportModel):
+    taskId: str
+    subscriptionId: str
+    title: str
+    season: int
+    episode: int
+    episodeOutput: NativeEpisodeOutput | None = None
+
+
 class TransferFilePage(TransportModel):
     files: list[TransferredFile]
     recovery: TransferRecoveryReview
     remoteCheck: TransferRemoteCheck | None = None
+    relatedFileTasks: list[TransferFileReviewTask] = Field(default_factory=list)
 
 
 class JobProgress(TransportModel):
