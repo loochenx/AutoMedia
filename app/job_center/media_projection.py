@@ -11,6 +11,7 @@ from app.contracts.task_status import (
 )
 from app.domain import transfer_label, transfer_type_for_url
 from app.pipeline_store import PipelineStore, utcnow
+from app.pipeline_store.resource_waits import resource_waits
 from .constants import (
     FUNCTION_LABELS,
     PIPELINE_FUNCTIONS,
@@ -60,10 +61,12 @@ class MediaJobProjection:
 
     def items(self, tasks: list[dict]) -> list[dict]:
         delivery_times = self._delivery_times(tasks)
+        waits = resource_waits(self.conn, tasks)
         return [
             self.item(
                 task,
                 delivered_at=delivery_times.get((str(task.get("delivery_receipt_id") or ""), str(task["id"]))),
+                resource_wait=waits.get(task["id"]),
             )
             for task in tasks
         ]
@@ -179,7 +182,8 @@ class MediaJobProjection:
         }
 
     def item(
-        self, task: Dict[str, Any], include_transfer: bool = False, *, delivered_at: object = _UNFETCHED
+        self, task: Dict[str, Any], include_transfer: bool = False, *,
+        delivered_at: object = _UNFETCHED, resource_wait: object = _UNFETCHED,
     ) -> Dict[str, Any]:
         pipeline_state = task["state"]
         legacy_disabled = str(task.get("completion_policy") or "").startswith("legacy_")
@@ -275,6 +279,10 @@ class MediaJobProjection:
         if delivered_at is _UNFETCHED and isinstance(receipt_id, str) and receipt_id:
             delivered_at = self._delivery_times([task]).get((receipt_id, task["id"]))
         result.update(task_status_fields({**task, "asset_delivered_at": delivered_at}))
+        if resource_wait is _UNFETCHED:
+            resource_wait = resource_waits(self.conn, [task]).get(task["id"])
+        if resource_wait:
+            result["resourceWait"] = resource_wait
         if delivery_held:
             # Existing failure rendering is intentionally reused by the list,
             # detail and notification cards.  The hold reason is not a failed

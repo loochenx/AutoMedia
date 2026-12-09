@@ -19,6 +19,7 @@ from app.contracts.task_status import (
 from app.domain import FINISHED_STATE_VALUES, SETTLED_STATE_SQL, subscription_includes_episode, subscription_titles
 from app.episode_store import EpisodeCache
 from app.pipeline_store.common import _task_dict
+from app.pipeline_store.resource_waits import resource_waits
 from app.repositories import SubscriptionRepo
 from app.security import redact_sensitive
 from app.services.episode_eligibility import PRE_TRANSFER
@@ -162,6 +163,7 @@ class SubscriptionQueries:
         usable_inventory = inventory_block is None
         progress = subscription_progress(subscription, cached, present, manifest, series_status)
         active_subscription = subscription["enabled"] and subscription["archived_at"] is None and subscription["reconcile_token"] is None
+        waits = resource_waits(self.conn, tasks) if active_subscription else {}
         seasons = schedule_seasons(manifest)
 
         def in_scope(key: tuple[int, int]) -> bool:
@@ -207,12 +209,14 @@ class SubscriptionQueries:
         for task in reversed(tasks):
             key = (int(task["season"]), int(task["episode"]))
             fields = task_episode_fields(jobs, task)
+            wait = waits.get(task["id"])
             if not active_subscription and task["state"] in PRE_TRANSFER:
                 fields.update(canResearch=False, canSelectCandidate=False)
             if not is_series:
                 air_state = schedule_state(subscription.get("release_date"))
                 movie_task = {
                     "season": 0, "episode": 0, "status": task["state"], **fields,
+                    **({"resourceWait": wait} if wait and air_state != AirState.SCHEDULED else {}),
                     "airDate": subscription.get("release_date"), "aired": air_state == AirState.DUE,
                     "airState": air_state.value, "inventoryState": "present" if present else
                         "missing" if usable_inventory else "unknown",
@@ -232,11 +236,14 @@ class SubscriptionQueries:
                 "canConfirmFile": False, "failure": None,
             })
             if row["status"] != "completed":
+                row.pop("resourceWait", None)
                 held_by_schedule = row["airState"] != "due" and task["state"] in PRE_TRANSFER
                 if held_by_schedule:
                     fields.update(canRetry=False, canResearch=False, canSelectCandidate=False)
                     row.update(fields)
                 else:
+                    if wait:
+                        fields["resourceWait"] = wait
                     row.update({"status": task["state"], **fields})
         if by_key:
             outputs = catalog_coordinates(self.conn, requested_tmdb_id=tmdb_id)

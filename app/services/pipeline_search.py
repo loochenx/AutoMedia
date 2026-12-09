@@ -10,6 +10,7 @@ from app.application.delivery_reservation import DeliveryReservationError, Deliv
 from app.domain import TaskState, resource_access_code, resource_share_hash, resource_url_hash
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.pipeline_store.common import SHARED_NOT_RECEIVABLE_WINDOW
+from app.pipeline_store.resource_waits import NUMBERING_WAIT_DETAIL, NUMBERING_WAIT_STAGE
 from app.resource_catalog import ResourceCatalog
 from app.services.replacement_sources import replaced_source_keys, replacement_source_key
 
@@ -194,7 +195,7 @@ class SearchStage:
             return NO_LOCAL_RESOURCE
         label = "、".join(f"第 {season} 季" for season in seasons)
         return (
-            f"尚无该集经过核对的资源。本剧另有 {count} 条标着{label}的来源待核对编号，"
+            f"{NUMBERING_WAIT_DETAIL}本剧另有 {count} 条标着{label}的来源待核对编号，"
             f"不代表覆盖本集；可在「更多 → 剧集映射」核对"
         )
 
@@ -245,7 +246,7 @@ class SearchStage:
                 self.store.transition(
                     task["id"],
                     TaskState.WAITING_RESOURCE,
-                    "search",
+                    "search" if detail == NO_LOCAL_RESOURCE else NUMBERING_WAIT_STAGE,
                     detail,
                     quiet=self.store.last_event_detail(task["id"]) == detail,
                 )

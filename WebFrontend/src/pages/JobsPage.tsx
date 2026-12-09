@@ -7,8 +7,8 @@ import { useActionFeedback } from "../hooks";
 import type { components } from "../generated/api";
 import { readStored, writeStored } from "../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../types";
-import { dateTimeLabel, jobAttentionLabels, pipelineStageLabel, sourceLabel } from "../uiLabels";
-import { episodeReviewAction, jobDetailUrl, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "../features/jobs/presentation";
+import { dateTimeLabel, jobAttentionLabels, pipelineStageLabel, resourceWaitLabels, sourceLabel } from "../uiLabels";
+import { episodeReviewAction, jobDetailUrl, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskStateLabel } from "../features/jobs/presentation";
 import { LogsPanel } from "./logsParts";
 
 function jobMetadata(job: JobSummary, state: string) {
@@ -68,6 +68,7 @@ function JobProgress({ job }: { job: JobSummary }) {
 
 function jobReason(job: JobSummary): string {
   return job.error?.message || job.error?.code || job.deliveryHoldReason
+    || (job.resourceWait ? resourceWaitLabels[job.resourceWait.reason] : "")
     || job.providerMessage || job.assetDeliveryReason || "";
 }
 
@@ -292,6 +293,7 @@ export function JobsPage() {
               const state = taskStateLabel(job);
               const metadata = jobMetadata(job, state);
               const review = episodeReviewAction(job);
+              const nextAction = review || resourceWaitAction(job);
               return (
                 <article className="job-card" key={job.id}>
                   <div className="job-card-body">
@@ -299,14 +301,14 @@ export function JobsPage() {
                       <strong>{job.title}</strong><Status value={job.state} label={state} />
                     </button>
                     {metadata && <p className="job-metadata">{metadata}</p>}
-                    {jobReason(job) && <p className="job-failure">{jobReason(job)}</p>}
+                    {jobReason(job) && <p className={job.resourceWait ? "job-next-step" : "job-failure"}>{jobReason(job)}</p>}
                     {job.state === "waiting_retry" && job.nextRunAt && <p className="job-next-step">重试时间：{dateTimeLabel(job.nextRunAt)}</p>}
                     <JobProgress job={job} />
                   </div>
                   <div className="job-actions">
                     {job.canRetry && !review && <button className="primary" disabled={action.busy} onClick={() => requestJobRetry(job, confirmation.ask, () => void act(job.id, "retry"))}><RefreshCw size={15} />{jobRetryLabel(job)}</button>}
                     {job.canCancel && !review && <button disabled={action.busy} onClick={() => void act(job.id, "cancel")}><Pause size={15} />取消</button>}
-                    {review ? <button className="primary" onClick={() => navigate(review.href)}>{review.label}</button>
+                    {nextAction ? <button className="primary" onClick={() => navigate(nextAction.href)}>{nextAction.label}</button>
                       : job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job, job.canSelectCandidate ? "candidates" : undefined))}>{job.canSelectCandidate ? "选择资源" : "查看订阅"}</button>}
                   </div>
                 </article>

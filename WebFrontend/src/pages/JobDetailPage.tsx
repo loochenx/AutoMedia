@@ -6,9 +6,9 @@ import { api, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
-import { PipelineSteps, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobRetryLabel, requestJobRetry, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../features/jobs/presentation";
+import { PipelineSteps, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../features/jobs/presentation";
 import type { JobDetail } from "../types";
-import { dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, transferStateLabel } from "../uiLabels";
+import { dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, resourceWaitLabels, transferStateLabel } from "../uiLabels";
 
 export function JobDetailPage() {
   const { jobId = "" } = useParams();
@@ -51,9 +51,12 @@ export function JobDetailPage() {
   const originalTransfer = job.relatedTasks?.find((item) => item.relation === "original_transfer");
   const semantics = taskSemantics(job);
   const review = episodeReviewAction(job);
+  const waitAction = resourceWaitAction(job);
   const originalTransferReview = tracksOriginalTransfer(job);
   const diagnosticUrl = `/api/v1/jobs/${encodeURIComponent(job.id)}/diagnostics`;
-  const currentReason = job.error?.message || job.deliveryHoldReason || job.providerMessage || job.assetDeliveryReason;
+  const currentReason = job.error?.message || job.deliveryHoldReason
+    || (job.resourceWait ? resourceWaitLabels[job.resourceWait.reason] : "")
+    || job.providerMessage || job.assetDeliveryReason;
   // 用任务起止时间定位日志；运行中的任务仅限定起点。
   const logWindow = new URLSearchParams({ view: "logs" });
   const windowStart = job.startedAt || job.createdAt;
@@ -78,8 +81,10 @@ export function JobDetailPage() {
           </section>
         )}
         {!job.error && currentReason && <p className="job-current-reason">{currentReason}</p>}
+        {job.resourceWait?.retryAt && <p className="job-next-step">重试时间 {dateTimeLabel(job.resourceWait.retryAt)}</p>}
         {(review || originalTransferReview || job.canSelectCandidate || job.canRetry || job.canCancel || (job.module === "media" && job.subscriptionId)) && <div className="button-row job-next-actions" aria-label="下一步操作">
           {review && !review.record && <button className="primary" onClick={() => navigate(review.href)}>{review.label}</button>}
+          {!review && waitAction && <button className="primary" onClick={() => navigate(waitAction.href)}>{waitAction.label}</button>}
           {!review && job.subscriptionId && job.canSelectCandidate && <button className="primary" onClick={() => navigate(subscriptionUrl(job, "candidates"))}>选源</button>}
           {job.canRetry && (!review || job.deliveryHeld) && (
             <button className={review ? undefined : "primary"} disabled={action.busy} onClick={() => requestJobRetry(job, confirmation.ask,
@@ -91,7 +96,7 @@ export function JobDetailPage() {
               detail.refetch({ throwOnError: true }),
               queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
             ]), "已刷新原转存记录")}><RefreshCw size={16} />刷新原转存状态</button>}
-          {(!review || review.record) && job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
+          {(!review || review.record) && !waitAction && job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job))}>查看订阅</button>}
         </div>}
         {job.transferState && <details className="transfer-status panel secondary-details">
           <summary>{job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")}详情<span className="disclosure-meta">{transferStateLabel(job.transferState)}</span></summary>

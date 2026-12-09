@@ -54,6 +54,7 @@ export const pipelineStageLabels: Record<string, string> = {
   clear: "清理中",
   classify: "归类中",
   reconcile: "缺集核对",
+  resource_numbering: "资源编号",
   inventory: "库存核对",
   prewarm: "资源预热",
 };
@@ -97,6 +98,12 @@ export const jobAttentionLabels = {
   episode_mapping: "剧集编号",
   original_transfer: "原转存",
   original_file: "待指认文件",
+};
+
+export const resourceWaitLabels: Record<components["schemas"]["ResourceWait"]["reason"], string> = {
+  no_verified_resource: "暂无已核对资源",
+  source_numbering: "本剧有来源待核对编号",
+  link_backoff: "资源链接已判为失效",
 };
 
 // 手动补集的预览表：每一行说的是「这一集在这个包里是什么处境」。

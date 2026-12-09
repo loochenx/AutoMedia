@@ -155,6 +155,17 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   ).length;
   const bucket = params.get("ep")
     || (attentionCount > 0 && !focusEpisode ? "attention" : "all");
+  const refreshResources = () => void action.run(async () => {
+    const result = await post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/prewarm`);
+    await refresh();
+    return result;
+  }, "刷新已开始");
+  const openMapping = (episode?: SubscriptionEpisode) => setParams(current => {
+    const next = new URLSearchParams(current);
+    if (episode) next.set("episode", `${episode.season}x${episode.episode}`);
+    next.set("action", "mapping");
+    return next;
+  });
   const actions: HeaderAction[] = [
     ...(active ? [{
       key: "reconcile",
@@ -178,11 +189,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       hint: "只为这一部向 PanSou 查一轮，补充候选资源；不动 115。",
       overflow: true,
       disabled: action.busy,
-      onSelect: () => void action.run(async () => {
-        const result = await post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/prewarm`);
-        await refresh();
-        return result;
-      }, "刷新已开始"),
+      onSelect: refreshResources,
     }] : []),
     ...(active && waitingResource > 0 ? [{
       key: "pack-fill",
@@ -199,11 +206,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       icon: <Layers size={16} />,
       hint: "资源里的季号和集号是本订阅哪一集的别名；哪些同族条目的资源不归本订阅。",
       overflow: true,
-      onSelect: () => setParams((current) => {
-        const next = new URLSearchParams(current);
-        next.set("action", "mapping");
-        return next;
-      }),
+      onSelect: () => openMapping(),
     }] : []),
     ...(canEdit ? [{
       key: "pause",
@@ -262,6 +265,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   ];
 
   const taskActions = {
+    onReviewNumbering: openMapping,
+    onRefreshResources: active ? refreshResources : undefined,
     onRetry: (taskId: string) => void action.run(async () => {
       const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/retry`);
       await refresh();

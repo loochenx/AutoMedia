@@ -46,6 +46,11 @@ class Failure(TransportModel):
     message: str | None = None
 
 
+class ResourceWait(TransportModel):
+    reason: Literal["no_verified_resource", "source_numbering", "link_backoff"]
+    retryAt: str | None = None
+
+
 class TaskStatus(TransportModel):
     completionPolicy: str | None = None
     businessStage: str | None = None
@@ -155,6 +160,7 @@ class JobSummary(TaskStatus):
     canCancel: bool
     cancelRequested: bool
     error: Failure | None = None
+    resourceWait: ResourceWait | None = None
     subscriptionId: str | None = None
     season: int | None = None
     episode: int | None = None
@@ -327,6 +333,7 @@ class SubscriptionEpisode(TransportModel):
     canResearch: bool
     canConfirmFile: bool
     failure: Failure | None = None
+    resourceWait: ResourceWait | None = None
 
 
 class ResourceRefresh(TransportModel):

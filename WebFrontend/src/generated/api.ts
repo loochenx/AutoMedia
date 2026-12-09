@@ -4040,6 +4040,7 @@ export interface components {
             relatedTasks: components["schemas"]["JobRelation"][];
             /** Resourceid */
             resourceId?: string | null;
+            resourceWait?: components["schemas"]["ResourceWait"] | null;
             /** Season */
             season?: number | null;
             /** Shareurl */
@@ -4266,6 +4267,7 @@ export interface components {
             relatedEpisodeCount?: number | null;
             /** Resourceid */
             resourceId?: string | null;
+            resourceWait?: components["schemas"]["ResourceWait"] | null;
             /** Season */
             season?: number | null;
             /** Shareurl */
@@ -5718,6 +5720,18 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ResourceWait */
+        ResourceWait: {
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "no_verified_resource" | "source_numbering" | "link_backoff";
+            /** Retryat */
+            retryAt?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** ScanScheduleRequest */
         ScanScheduleRequest: {
             /** Enabled */
@@ -6269,6 +6283,7 @@ export interface components {
              */
             inventoryState?: "present" | "missing" | "unknown";
             pipelineState?: components["schemas"]["TaskState"] | null;
+            resourceWait?: components["schemas"]["ResourceWait"] | null;
             /** Retryable */
             retryable: boolean;
             /** Season */
