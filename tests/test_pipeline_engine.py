@@ -13,6 +13,7 @@ from current_pipeline import (
 )
 
 from app.config import AppPaths
+from app.application.subscription_queries import SubscriptionQueries
 from app.domain import (
     STATE_LABELS,
     TaskState,
@@ -20,6 +21,9 @@ from app.domain import (
     resource_url_hash,
 )
 from app.job_center import JobCenter
+from app.job_center.read_model import JobReadModel
+from app.job_center.store import JobStore
+from app.episode_store import EpisodeCache
 from app.profiling import TIMINGS
 from app.services.season_alias import AliasCandidate
 from app.pipeline_store import iso, utcnow
@@ -128,6 +132,47 @@ def test_waiting_for_a_resource_says_so_once_however_long_it_waits(tmp_path):
     assert details.count(engine._NO_LOCAL_RESOURCE) == 1
     assert "开始检索本地统一资源库" not in details
     assert "资源库已新增或完成分类，重新匹配本地资源" not in details
+    conn.close()
+
+
+def test_new_catalog_resource_wakes_the_same_unheld_episode_and_clears_its_wait_reason(tmp_path):
+    conn, engine = engine_for(tmp_path)
+    subscription = {
+        **movie_subscription("resource-wake"), "title": "测试追更", "original_title": None,
+        "kind": "tv", "tmdb_id": 904, "category": "剧集", "season": 1,
+    }
+    engine.subscription_repo.add(subscription)
+    EpisodeCache(conn).replace_tmdb_episodes(904, [
+        {"season": 1, "episode": number, "air_date": "2020-01-01"} for number in (7, 8)
+    ])
+    task, _ = engine.store.create_task(subscription, 1, 7)
+    held, _ = engine.store.create_task(subscription, 1, 8)
+    for item in (task, held):
+        asyncio.run(engine._search(item))
+    engine.store.set_fields(held["id"], episode_hold_reason="scheduled")
+    jobs = JobReadModel(conn, JobStore(conn), tasks=engine.store)
+    queries = SubscriptionQueries(conn, lambda: engine.config)
+
+    def episode():
+        data = queries.detail(subscription["id"], jobs=jobs, prewarm_state=lambda *_: {}, refresh_state=lambda _: {})
+        return next(row for row in data["episodes"] if row["episode"] == 7)
+
+    assert episode()["resourceWait"] == {"reason": "no_verified_resource"}
+    job_id = f"media:{task['id']}"
+    waiting_jobs = {item["id"]: item for item in jobs.list(states=["waiting_resource"])["items"]}
+    assert waiting_jobs[job_id]["resourceWait"] == episode()["resourceWait"]
+    assert "resourceWait" not in waiting_jobs[f"media:{held['id']}"]
+
+    engine.resources.ingest("pansou", "测试追更 S01E07 1080p", "https://115.com/s/wake-episode")
+    assert engine.classify_collected_resources()["woken"] == 1
+    assert engine.store.get_task(held["id"])["state"] == "waiting_resource"
+    requeued = engine.store.get_task(task["id"])
+    assert requeued["state"] == "pending_search"
+    assert "resourceWait" not in jobs.detail(job_id)
+    asyncio.run(engine._search(requeued))
+    assert jobs.detail(job_id)["pipelineState"] == "pending_transfer"
+    assert episode()["taskId"] == task["id"] and "resourceWait" not in episode()
+    assert not conn.execute("SELECT 1 FROM delivery_transfer_submit_guard").fetchone()
     conn.close()
 
 
@@ -385,12 +430,17 @@ def test_waiting_says_the_resources_are_there_but_unmapped(tmp_path):
     assert detail != engine._NO_LOCAL_RESOURCE
     assert "1 条标着第 2 季的来源" in detail
     assert "剧集映射" in detail
+    jobs = JobReadModel(conn, JobStore(conn), tasks=engine.store)
+    assert jobs.detail(f"media:{task['id']}")["resourceWait"] == {"reason": "source_numbering"}
 
     # 这句仍走原来那条去重：一条任务只说一次，不重演 pipeline_event 被复读撑到
     # 99.5% 那件事。
     engine.store.wake_waiting_resources(202020, "tv", 1)
     asyncio.run(engine._search(engine.store.get_task(task["id"])))
     assert [event["detail"] for event in engine.store.events(task["id"])].count(detail) == 1
+    with conn:
+        conn.execute("UPDATE pipeline_event SET stage='search' WHERE task_id=? AND stage='resource_numbering'", (task["id"],))
+    assert jobs.detail(f"media:{task['id']}")["resourceWait"] == {"reason": "source_numbering"}
     conn.close()
 
 
@@ -3946,6 +3996,10 @@ def test_a_wait_caused_by_a_dead_link_does_not_claim_the_catalog_is_empty(tmp_pa
     assert parse_iso(parked["next_run_at"]) == parse_iso(
         engine.store.active_link_health("https://115.com/s/wording-verdict")["expires_at"]
     )
+    jobs = JobReadModel(conn, JobStore(conn), tasks=engine.store)
+    assert jobs.detail(f"media:{task['id']}")["resourceWait"] == {
+        "reason": "link_backoff", "retryAt": parked["next_run_at"],
+    }
 
     # 判定一过期，这条资源回到排名里，话也跟着变回「选中了」。
     engine.store.cache_link_health([{
@@ -3955,6 +4009,7 @@ def test_a_wait_caused_by_a_dead_link_does_not_claim_the_catalog_is_empty(tmp_pa
     }])
     asyncio.run(engine._search(engine.store.get_task(task["id"])))
     assert engine.store.get_task(task["id"])["state"] == TaskState.PENDING_TRANSFER.value
+    assert "resourceWait" not in jobs.detail(f"media:{task['id']}")
     conn.close()
 
 

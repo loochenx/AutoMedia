@@ -149,6 +149,17 @@ export function tracksOriginalTransfer(job: ReviewJob) {
     (episodeReviewAction(job)?.record === true || job.error?.code === "transfer_timeout");
 }
 
+export function resourceWaitAction(job: JobSummary) {
+  if (!job.subscriptionId) return null;
+  if (job.resourceWait?.reason === "source_numbering" && job.episode) {
+    return { label: "核对资源编号", href: subscriptionUrl(job, "mapping") };
+  }
+  if (job.resourceWait?.reason === "no_verified_resource") {
+    return { label: "前往资源刷新", href: subscriptionUrl(job) };
+  }
+  return null;
+}
+
 export function PipelineSteps({ current, completionPolicy, assetDeliveryStatus }: {
   current?: string; completionPolicy?: string | null; assetDeliveryStatus?: string | null;
 }) {

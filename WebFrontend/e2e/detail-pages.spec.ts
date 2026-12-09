@@ -134,6 +134,51 @@ test("订阅详情是二级页面，可从列表进入并返回", async ({ page 
   await expect(page).toHaveURL(/\/subscriptions$/);
 });
 
+test("缺集等待原因区分资源刷新、编号核对和自动重试", async ({ page }) => {
+  const episodes = [
+    { episode: 6, status: "waiting_resource", resourceWait: { reason: "no_verified_resource" } },
+    { episode: 7, status: "waiting_resource", resourceWait: { reason: "source_numbering" } },
+    { episode: 8, status: "pending_search", resourceWait: { reason: "link_backoff", retryAt: "2026-12-10T08:30:00+08:00" } },
+  ].map(item => ({ ...item, season: 1, taskId: `task-${item.episode}`, aired: true, airState: "due" }));
+  await page.route("**/api/v1/jobs?*", route => route.fulfill({ json: {
+    items: episodes.map(item => ({
+      ...item, id: `media:${item.taskId}`, title: `将夜 第 ${item.episode} 集`, module: "media",
+      kind: "media_pipeline", subscriptionId: "sub-1", domainTaskId: item.taskId,
+      state: item.resourceWait.retryAt ? "waiting_retry" : "waiting_resource",
+      nextRunAt: item.resourceWait.retryAt,
+    })),
+  } }));
+  await page.route("**/api/v1/subscriptions/sub-1", route => route.fulfill({ json: { ...subscription, episodes } }));
+  const refreshes: string[] = [];
+  await page.route("**/api/v1/subscriptions/sub-1/prewarm", route => {
+    refreshes.push(route.request().method());
+    return route.fulfill({ json: { enqueued: 1 } });
+  });
+
+  await page.goto("/jobs?state=waiting");
+  await expect(page.getByText("暂无已核对资源")).toBeVisible();
+  await expect(page.getByText("资源链接已判为失效")).toBeVisible();
+  await expect(page.getByText(/^重试时间/)).toBeVisible();
+  await page.getByRole("button", { name: "核对资源编号" }).click();
+  await expect(page.getByRole("dialog", { name: "剧集映射" })).toBeVisible();
+  await expect(page).toHaveURL(/episode=1x7&action=mapping$/);
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+
+  const filter = page.getByRole("group", { name: "分集筛选" });
+  await filter.getByRole("button", { name: "需要处理" }).click();
+  await expect(page.getByText("S01E07")).toBeVisible();
+  await expect(page.getByText("S01E06")).toHaveCount(0);
+  await expect(page.getByText("S01E08")).toHaveCount(0);
+  await filter.getByRole("button", { name: "等待中" }).click();
+  await expect(page.getByText("S01E06")).toBeVisible();
+  await expect(page.getByText(/资源链接已判为失效.*重试时间/)).toBeVisible();
+  await expect(page.getByText("S01E07")).toHaveCount(0);
+  expect(refreshes).toEqual([]);
+  await page.getByRole("button", { name: "资源刷新", exact: true }).click();
+  await expect(page.getByText("刷新已开始")).toBeVisible();
+  expect(refreshes).toEqual(["POST"]);
+});
+
 test("缺集核对结束后才刷新当前订阅", async ({ page }) => {
   let completed = false;
   let detailReads = 0;

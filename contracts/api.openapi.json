@@ -4419,6 +4419,16 @@
             ],
             "title": "Resourceid"
           },
+          "resourceWait": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceWait"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "season": {
             "anyOf": [
               {
@@ -5300,6 +5310,16 @@
               }
             ],
             "title": "Resourceid"
+          },
+          "resourceWait": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceWait"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "season": {
             "anyOf": [
@@ -10296,6 +10316,36 @@
         "title": "ResourceValidationEvent",
         "type": "object"
       },
+      "ResourceWait": {
+        "additionalProperties": true,
+        "properties": {
+          "reason": {
+            "enum": [
+              "no_verified_resource",
+              "source_numbering",
+              "link_backoff"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "retryAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retryat"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "ResourceWait",
+        "type": "object"
+      },
       "ScanScheduleRequest": {
         "properties": {
           "enabled": {
@@ -12129,6 +12179,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/TaskState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resourceWait": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceWait"
               },
               {
                 "type": "null"

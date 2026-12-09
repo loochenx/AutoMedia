@@ -110,26 +110,19 @@ class PipelineStoreCandidates:
         if media_kind == "tv" and season:
             clauses.append("season = ?")
             params.append(int(season))
-        rows = self.conn.execute(
-            f"SELECT id, subscription_id, state FROM pipeline_task WHERE {' AND '.join(clauses)}",
-            params,
-        ).fetchall()
-        if not rows:
-            return 0
         now = iso()
         with self.conn:
-            for row in rows:
-                self.conn.execute(
-                    """UPDATE pipeline_task SET state = 'pending_search', next_run_at = ?,
-                       lease_until = NULL, updated_at = ? WHERE id = ?""",
-                    (now, now, row["id"]),
-                )
+            changed = self.conn.execute(
+                f"""UPDATE pipeline_task SET state = 'pending_search', next_run_at = ?,
+                    lease_until = NULL, updated_at = ? WHERE {' AND '.join(clauses)}""",
+                (now, now, *params),
+            ).rowcount
         # 这里不记事件。资源库每进一批新东西就唤醒一次，而绝大多数唤醒的结局
         # 是「还是没有」——记下来就是每隔几分钟往时间线里塞一句「重新匹配本地
         # 资源」。它说的是「我们又看了一眼」，不是「情况变了」，情况真变了下一
         # 步自己会说。这一句连同它前后那两句，曾经占了 pipeline_event 全表的
         # 99.5%（43.5 万行里的 43.4 万行）。
-        return len(rows)
+        return changed
 
     def candidates(self, task_id: str, internal: bool = False) -> List[Dict[str, Any]]:
         rows = self.conn.execute(
