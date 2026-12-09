@@ -330,8 +330,12 @@ test("检查并更新发现镜像新版时，提供飞牛步骤和对应的正�
   });
   await page.goto("/manage/updates");
   await expect(page.getByText("最新", { exact: true })).toBeVisible();
-  await expect(page.getByText("最近一次迁移 · 迁移已验证")).toBeVisible();
-  await expect(page.getByText("已核对 1 项迁移。")).toBeHidden();
+  const receipt = page.getByText("已核对 1 项迁移。");
+  await expect(receipt).toBeHidden();
+  const settings = page.getByText("更新设置", { exact: true });
+  await settings.click();
+  await expect(receipt).toBeVisible();
+  await settings.click();
   await page.getByRole("button", { name: "检查并更新" }).click();
   await expect(page.getByText("需在飞牛更新")).toBeVisible();
   await expect(page.getByRole("link", { name: "查看飞牛升级步骤" })).toHaveAttribute("href", /#飞牛镜像升级$/);
@@ -368,6 +372,7 @@ test("预览从网页更新变为后台重启时，须再次手动提交", async
   await page.goto("/manage/updates");
   const install = page.getByRole("button", { name: "安装应用更新" });
   const preview = page.getByRole("region", { name: "安装预览" });
+  await expect(page.getByRole("button", { name: "检查更新", exact: true })).toHaveCount(0);
   await expect(preview).toContainText("后台任务继续运行");
   await expect(install).toHaveAccessibleDescription(/后台任务继续运行/);
   await install.click();

@@ -57,7 +57,7 @@ docker run --rm --network none --read-only --user 1000:1001 \
 
 JSON 输出包含目标版本、待应用迁移及阻塞的任务或作业。退出码 0 表示通过，75 表示受阻，1 表示检查失败。预检使用当时的数据库快照，镜像启动时会复核。只读挂载无法打开 SQLite 的 WAL 时，可用完整的一致性备份运行预检。
 
-启动迁移会把阶段和结果保存到数据卷的 `.automedia-migration-receipt.json`。管理页的「系统更新 → 镜像迁移回执」可以查看结果并复制诊断。网页未启动时，读取原数据卷上的回执文件，或用同一目标镜像查看：
+启动迁移会把阶段和结果保存到数据卷的 `.automedia-migration-receipt.json`。异常回执显示在「系统更新」页，成功记录可在「更新设置」中查看。网页未启动时，读取原数据卷上的回执文件，或用同一目标镜像查看：
 
 ```sh
 docker run --rm --network none --read-only --user 1000:1001 \

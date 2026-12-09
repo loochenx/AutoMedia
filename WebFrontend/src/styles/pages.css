@@ -710,7 +710,7 @@
 
 .update-run h2 { margin: 0; }
 
-.install-preview, .update-path, .update-diagnostics, .update-blockers { display: grid; gap: var(--s-3); }
+.update-path, .update-diagnostics, .update-blockers { display: grid; gap: var(--s-3); }
 .install-preview, .update-path { margin-top: var(--s-4); padding-top: var(--s-4); border-top: 1px solid var(--line); }
 .install-preview p { margin: 0; }
 .update-path > a { justify-self: start; min-height: 48px; background: var(--primary); color: var(--primary-fg); border-color: var(--primary-line); font-weight: 600; }
@@ -720,7 +720,7 @@
 .update-diagnostics label, .update-diagnostics textarea { width: 100%; }
 .update-blockers { margin-bottom: var(--s-3); overflow-wrap: anywhere; }
 .update-settings summary, .update-run summary { cursor: pointer; }
-.update-settings[open] summary { margin-bottom: var(--s-4); }
+.update-settings[open] > summary { margin-bottom: var(--s-4); }
 
 .update-steps { list-style: none; padding: 0; margin: var(--s-4) 0; display: grid; gap: var(--s-3); }
 
@@ -735,8 +735,6 @@
 .suite-version .suite-components { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; font-size: var(--fs-2); }
 
 .update-suite h3, .update-suite p { margin: 0 0 var(--s-2); }
-
-.update-times { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-5); font-size: var(--fs-2); }
 
 .update-actions { display: flex; gap: var(--s-2); flex-wrap: wrap; }
 
