@@ -1,5 +1,57 @@
 import { expect, test } from "@playwright/test";
 
+test("处理原因筛选直达原任务、编号和文件核对", async ({ page }) => {
+  const base = { kind: "media_pipeline", module: "media", subscriptionId: "sub-review", season: 2, source: "subscription" };
+  const mapping = { ...base, id: "media:mapping", title: "第一集", episode: 1, state: "waiting_user",
+    deliveryHeld: true, deliveryHoldCode: "original_file_interpretation_withdrawn" };
+  const transfer = { ...base, id: "media:late", title: "第二集", episode: 2, state: "waiting_user",
+    deliveryHeld: true, deliveryHoldCode: "identity_original_transfer_review", events: [] };
+  const files = { ...base, id: "media:files", title: "第三集", episode: 3, state: "failed",
+    domainTaskId: "files", error: { code: "file_identity_unconfirmed" } };
+  const items = { episode_mapping: mapping, original_transfer: transfer, original_file: files };
+  let receipt = false;
+  const writes: string[] = [];
+  await page.route("**/api/v1/**", async route => {
+    const request = route.request();
+    const { pathname, searchParams } = new URL(request.url());
+    if (request.method() !== "GET") writes.push(pathname);
+    let body: unknown = {};
+    if (pathname === "/api/v1/auth/session") body = { authenticated: true, csrfToken: "test" };
+    else if (pathname === "/api/v1/jobs") {
+      const key = searchParams.get("attention") as keyof typeof items;
+      body = { items: key ? [items[key]] : Object.values(items) };
+    } else if (decodeURIComponent(pathname) === "/api/v1/jobs/media:late") body = transfer;
+    else if (pathname.endsWith("/diagnostics")) body = {
+      entries: [{ id: "original-115", source: "transfer", stage: receipt ? "provider_receipt" : "submit_authorized" }],
+    };
+    await route.fulfill({ json: body });
+  });
+
+  await page.goto("/jobs?state=attention");
+  const filter = page.getByRole("combobox", { name: "按处理原因筛选" });
+  await filter.selectOption("episode_mapping");
+  await expect(page.getByText("第一集", { exact: true })).toBeVisible();
+  await expect(page.getByText("第二集", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "核对编号" }).click();
+  await expect(page).toHaveURL(/\/subscriptions\/sub-review\?episode=2x1&action=mapping$/);
+
+  await page.goBack();
+  await expect(filter).toHaveValue("episode_mapping");
+  await filter.selectOption("original_file");
+  await page.getByRole("button", { name: "前往指认文件" }).click();
+  await expect(page).toHaveURL(/\/subscriptions\/sub-review\?episode=2x3&task=files&action=files$/);
+
+  await page.goBack();
+  await filter.selectOption("original_transfer");
+  await page.getByRole("button", { name: "核对原转存", exact: true }).click();
+  await expect(page).toHaveURL(/\/jobs\/media%3Alate$/);
+  await expect(page.getByText("已取得提交许可")).toBeVisible();
+  receipt = true;
+  await page.getByRole("button", { name: "刷新原转存状态" }).click();
+  await expect(page.getByText("115 回执")).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
 test("交付暂停保留原阶段，恢复被拒时继续暂停", async ({ page }, testInfo) => {
   let resumeRequests = 0;
   await page.route("**/api/v1/**", async (route) => {

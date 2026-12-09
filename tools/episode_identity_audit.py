@@ -8,11 +8,16 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-from typing import Iterator
 import sqlite3
 import sys
+from typing import Iterator
 
-from app.contracts.episode_identity import CoordinateQuery, EpisodeIdentityError, ResolutionStatus
+from app.application.pipeline_delivery_context import (
+    FrozenDeliveryContextV2, validate_episode_binding,
+)
+from app.contracts.delivery_reservation import DEFAULT_VERSION_INTENT
+from app.contracts.episode_identity import CoordinateQuery, EpisodeIdentityError, ResolutionStatus, digest
+from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL, PRE_TRANSFER
 from app.services.episode_identity import EpisodeResolver
 
 _MAX_CASES = 200
@@ -174,16 +179,103 @@ def audit_existing_reservations(database: Path, tmdb_id: int,
             )
         return report
 
+
+def audit_active_demand(database: Path) -> dict:
+    """Count active, cross-subscription demand using current identities and frozen scope."""
+    counts: Counter[str] = Counter()
+    groups = defaultdict(list)
+    with _snapshot(database) as conn:
+        rows = conn.execute(f"""
+            SELECT pipeline_task.*, r.id AS reservation_id, r.version_intent,
+                   r.phase AS reservation_phase, r.submit_attempt_count,
+                   r.transfer_job_id AS reserved_transfer_id,
+                   s.resolution AS requested_resolution, s.quality AS requested_quality
+              FROM pipeline_task
+              JOIN subscription s ON s.id=pipeline_task.subscription_id
+              LEFT JOIN delivery_reservation r ON r.id=pipeline_task.delivery_reservation_id
+             WHERE pipeline_task.media_kind='tv'
+               AND pipeline_task.completion_policy='asset_delivery_v1'
+               AND pipeline_task.state NOT IN ('completed','adopted','cancelled')
+               AND pipeline_task.history_hidden_at IS NULL
+               AND {ACTIVE_SUBSCRIPTION_SQL}
+             ORDER BY pipeline_task.id
+        """)
+        for row in rows:
+            task = dict(row)
+            try:
+                context = FrozenDeliveryContextV2(**json.loads(task.get('delivery_context_json') or '{}'))
+                if (context.schema, context.media_kind, context.tmdb_id, context.season, context.episode) != (
+                    2, 'tv', task['tmdb_id'], task['season'], task['episode'],
+                ):
+                    raise ValueError
+                if context.quality_policy_sha256 != digest({
+                    'resolution': task['requested_resolution'], 'quality': task['requested_quality'],
+                }):
+                    raise ValueError
+                if not conn.execute(
+                    "SELECT 1 FROM asset_root WHERE id=? AND binding_version=? AND path=?",
+                    (context.root_id, context.binding_version, context.local_root),
+                ).fetchone():
+                    raise ValueError
+                validate_episode_binding(conn, task, context)
+            except (TypeError, ValueError):
+                counts['unverified_identity_or_scope'] += 1
+                continue
+            intent = task['version_intent'] or (
+                f"explicit:{task['replaces_task_id']}" if task.get('replaces_task_id') else DEFAULT_VERSION_INTENT
+            )
+            frozen = asdict(context)
+            for field in ('tmdb_id', 'season', 'episode', 'mapping_revision'):
+                frozen.pop(field)
+            # Exact equality across the frozen delivery and quality fields. No
+            # settings hashes, filesystem paths or account IDs leave the audit.
+            key = (json.dumps(frozen, sort_keys=True), intent)
+            groups[key].append(task)
+            counts['verified_identity_and_scope'] += 1
+
+    overlaps = []
+    for demands in groups.values():
+        subscriptions = {task['subscription_id'] for task in demands}
+        if len(subscriptions) < 2:
+            continue
+        overlaps.append({
+            'scope': f'scope-{len(overlaps) + 1}',
+            'task_count': len(demands),
+            'subscription_count': len(subscriptions),
+            'reservation_count': len({task['reservation_id'] for task in demands if task['reservation_id']}),
+            'bound_or_progressed_task_count': sum(
+                bool(task['reserved_transfer_id'] or task['transfer_job_id'] or task['submit_attempt_count']
+                     or task['reservation_phase'] in ('reconcile_required', 'submitted', 'completed', 'failed')
+                     or task['cloud_file_id'] or task['delivery_receipt_id'] or task['local_strm_path']
+                     or task['state'] not in PRE_TRANSFER)
+                for task in demands
+            ),
+            'explicit_version': bool(demands[0]['replaces_task_id']
+                                     or demands[0]['version_intent'] not in (None, DEFAULT_VERSION_INTENT)),
+        })
+    return {
+        'source': 'active_demand',
+        'active_task_count': sum(counts.values()),
+        'counts_by_status': dict(counts),
+        'cross_subscription_group_count': len(overlaps),
+        'overlap_candidates': overlaps,
+        'requires_live_verification': True,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('database', type=Path, help='standalone SQLite backup, not the live database')
     parser.add_argument('cases', type=Path, nargs='?', help='JSON array of known episode coordinates')
     parser.add_argument('--tmdb-id', type=int, help='inspect recorded reservations for this linked series')
+    parser.add_argument('--active-demand', action='store_true', help='count active cross-subscription demand')
     args = parser.parse_args(argv)
-    if (args.cases is None) == (args.tmdb_id is None):
-        parser.error('provide either a cases file or --tmdb-id')
+    if sum((args.cases is not None, args.tmdb_id is not None, args.active_demand)) != 1:
+        parser.error('provide a cases file, --tmdb-id or --active-demand')
     try:
-        if args.cases is None:
+        if args.active_demand:
+            report = audit_active_demand(args.database)
+        elif args.cases is None:
             report = audit_existing_reservations(args.database, args.tmdb_id)
         else:
             with args.cases.open('rb') as stream:

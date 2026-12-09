@@ -7,7 +7,7 @@ import { useActionFeedback } from "../hooks";
 import type { components } from "../generated/api";
 import { readStored, writeStored } from "../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../types";
-import { dateTimeLabel, pipelineStageLabel, sourceLabel } from "../uiLabels";
+import { dateTimeLabel, jobAttentionLabels, pipelineStageLabel, sourceLabel } from "../uiLabels";
 import { episodeReviewAction, jobDetailUrl, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "../features/jobs/presentation";
 import { LogsPanel } from "./logsParts";
 
@@ -82,6 +82,8 @@ export function JobsPage() {
   ) || buckets[0];
   // 功能筛选按当前分段重置。旧链接的 module 值无法对应到当前功能，落到默认视图。
   const activeFunction = params.get("function") || "";
+  const reason = params.get("attention") || "";
+  const attention = bucket.key === "attention" && Object.hasOwn(jobAttentionLabels, reason) ? reason : "";
   // 兼容旧书签和任务追踪器发出的详情链接。
   const legacyJobId = params.get("job") || params.get("task");
   const queryClient = useQueryClient();
@@ -95,11 +97,12 @@ export function JobsPage() {
     refetchInterval: () => document.hidden ? false : 3000,
   });
   const list = useInfiniteQuery({
-    queryKey: ["jobs", bucket.key, activeFunction],
+    queryKey: ["jobs", bucket.key, activeFunction, attention],
     initialPageParam: "",
     queryFn: ({ pageParam, signal }) => api<CursorPage<JobSummary>>(
       `/api/v1/jobs?states=${bucket.states}&limit=100`
       + (activeFunction ? `&function=${encodeURIComponent(activeFunction)}` : "")
+      + (attention ? `&attention=${encodeURIComponent(attention)}` : "")
       + (pageParam ? `&cursor=${encodeURIComponent(pageParam)}` : ""),
       { signal },
     ),
@@ -134,10 +137,12 @@ export function JobsPage() {
     writeStored("automedia.jobs.state", key);
     setParams({ state: key });
   };
-  const selectFunction = (functionName: string) => {
-    setParams(functionName
-      ? { state: bucket.key, function: functionName }
-      : { state: bucket.key });
+  const selectFilters = (functionName: string, selectedAttention: string) => {
+    setParams({
+      state: bucket.key,
+      ...(functionName ? { function: functionName } : {}),
+      ...(selectedAttention ? { attention: selectedAttention } : {}),
+    });
   };
   const clearCompleted = () => void action.run(async () => {
       const result = await post<{
@@ -241,12 +246,12 @@ export function JobsPage() {
             </button>
           ))}
         </div>
-        {chips.length > 1 && (
+        {(chips.length > 1 || activeFunction) && (
           <div className="job-chips" aria-label="按功能筛选">
             <button
               aria-pressed={!activeFunction}
               className={activeFunction ? "" : "active"}
-              onClick={() => selectFunction("")}
+              onClick={() => selectFilters("", attention)}
             >
               全部
             </button>
@@ -255,11 +260,22 @@ export function JobsPage() {
                 key={chip.name}
                 aria-pressed={activeFunction === chip.name}
                 className={activeFunction === chip.name ? "active" : ""}
-                onClick={() => selectFunction(chip.name)}
+                onClick={() => selectFilters(chip.name, attention)}
               >
                 {chip.label} {chip.count}
               </button>
             ))}
+          </div>
+        )}
+        {bucket.key === "attention" && (
+          <div className="job-chips">
+            <select aria-label="按处理原因筛选" value={attention}
+              onChange={event => selectFilters(activeFunction, event.target.value)}>
+              <option value="">全部处理原因</option>
+              {Object.entries(jobAttentionLabels).map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
           </div>
         )}
         {backlog.map((queue) => (

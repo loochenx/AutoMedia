@@ -16902,7 +16902,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "4.0.57"
+    "version": "4.0.58"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -19249,6 +19249,27 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "attention",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "episode_mapping",
+                    "original_transfer",
+                    "original_file"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Attention"
             }
           }
         ],

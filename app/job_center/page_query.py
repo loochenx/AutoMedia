@@ -3,9 +3,12 @@
 from dataclasses import dataclass
 import sqlite3
 import threading
+from typing import Literal
 
 from app.contracts.api_responses import JobPage
 from app.file_work import READ_QUERY_PROGRESS_OPCODES, filesystem_work
+
+JobAttention = Literal["episode_mapping", "original_transfer", "original_file"]
 
 
 @dataclass(frozen=True)
@@ -16,6 +19,7 @@ class JobPageFilters:
     cursor: str | None = None
     limit: int = 100
     states: tuple[str, ...] = ()
+    attention: JobAttention | None = None
 
 
 async def job_page_json(conn: sqlite3.Connection, filters: JobPageFilters) -> bytes:
@@ -29,7 +33,7 @@ async def job_page_json(conn: sqlite3.Connection, filters: JobPageFilters) -> by
         try:
             page = JobReadModel(own, JobStore(own)).list(
                 module=filters.module, function=filters.function, source=filters.source,
-                cursor=filters.cursor, limit=filters.limit, states=filters.states,
+                cursor=filters.cursor, limit=filters.limit, states=filters.states, attention=filters.attention,
             )
             return JobPage.model_validate(page).model_dump_json(
                 by_alias=True, exclude_unset=True,

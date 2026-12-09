@@ -1,7 +1,9 @@
 """V2 is recoverable while execution is off; V1 facts keep their exact envelope."""
+from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import json
+import sqlite3
 
 import pytest
 
@@ -40,6 +42,46 @@ def test_creation_freezes_a_verified_identity_even_without_legacy_flags(bound):
     assert freeze_episode_context(conn,context,ep,snap,output_naming=naming,quality_policy={}).schema == 2
     conn.rollback()
     assert engine.store.get_task(task['id'])['delivery_context_json'] == task['delivery_context_json']
+
+
+def test_cross_subscription_audit_uses_current_identity_and_frozen_scope(bound, tmp_path, capsys):
+    from tools.episode_identity_audit import main
+
+    conn, engine, alias_task, _context, primary, *_ = bound
+    engine.store.create_task(primary, 1, 54)
+    upgraded = {**primary, 'id': 'higher-quality', 'season': 1, 'resolution': '2160p'}
+    engine.subscription_repo.add(upgraded)
+    engine.store.create_task(upgraded, 1, 54)
+    snapshot = tmp_path / 'audit.sqlite'
+
+    def audit():
+        with closing(sqlite3.connect(snapshot)) as copy:
+            conn.backup(copy)
+        before = snapshot.read_bytes()
+        assert main([str(snapshot), '--active-demand']) == 0
+        assert snapshot.read_bytes() == before
+        return json.loads(capsys.readouterr().out)
+
+    report = audit()
+    assert report['active_task_count'] == 3
+    assert report['counts_by_status'] == {'verified_identity_and_scope': 3}
+    assert report['cross_subscription_group_count'] == 1
+    assert report['overlap_candidates'] == [{
+        'scope': 'scope-1',
+        'task_count': 2,
+        'subscription_count': 2,
+        'reservation_count': 0,
+        'bound_or_progressed_task_count': 0,
+        'explicit_version': False,
+    }]
+    assert alias_task['id'] not in json.dumps(report)
+
+    with conn:
+        conn.execute("UPDATE episode_external_alias SET state='withdrawn' WHERE tmdb_id=987654")
+    report = audit()
+    assert report['counts_by_status'] == {'unverified_identity_or_scope': 1, 'verified_identity_and_scope': 2}
+    assert report['cross_subscription_group_count'] == 0
+    assert conn.execute('SELECT COUNT(*) FROM delivery_transfer_submit_guard').fetchone()[0] == 0
 
 
 def capture(bound):

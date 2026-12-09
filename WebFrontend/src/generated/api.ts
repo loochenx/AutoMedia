@@ -8922,6 +8922,7 @@ export interface operations {
                 source?: string | null;
                 cursor?: string | null;
                 limit?: number;
+                attention?: ("episode_mapping" | "original_transfer" | "original_file") | null;
             };
             header?: never;
             path?: never;

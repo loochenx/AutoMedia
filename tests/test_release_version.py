@@ -40,8 +40,9 @@ def test_source_and_package_versions_cannot_drift():
     assert 'AUTOMEDIA_VERSION=${{ steps.release.outputs.version }}' in workflow
     assert 'if [ "$actual" != "$VERSION $REVISION" ]; then' in workflow
     assert 'if [ "$actual" != "$REVISION" ]; then' in workflow
-    assert '--tag "$IMAGE:$VERSION" "$NORMAL_DIGEST"' in workflow
-    assert '--tag "$IMAGE:release-latest" "$CATALOG_DIGEST"' in workflow
+    assert 'publish_pointers(*sys.argv[1:])' in workflow
+    assert 'git/ref/heads/main' not in workflow
+    assert '    concurrency:\n      group: publish-runtime\n      queue: max' in workflow
 
 
 @pytest.mark.parametrize('labels,created,expected', [

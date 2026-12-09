@@ -125,3 +125,35 @@ def test_list_projection_matches_full_rows_for_every_task_state(conn):
     expected = {f"media:{row['id']}": reader.media.item(dict(row)) for row in conn.execute('SELECT * FROM pipeline_task')}
     page = reader.list(module='media', limit=200)
     assert {item['id']: item for item in page['items']} == expected
+
+
+def test_attention_reason_filters_before_cursor_and_preserves_task_history(conn):
+    conn.execute("INSERT INTO subscription(id,title,tmdb_id,kind,enabled,created_at) VALUES('series','剧集',229192,'tv',1,'2026-01-01')")
+    samples = (
+        ('withdrawn', 1, 'transferring', 'original_file_interpretation_withdrawn', None),
+        ('late', 2, 'transferring', 'identity_original_transfer_review', 'file_not_matched'),
+        ('timeout', 3, 'failed', None, 'transfer_timeout'),
+        ('file', 4, 'failed', None, 'file_identity_unconfirmed'),
+        ('other', 5, 'awaiting_selection', None, None),
+        ('archived', 6, 'cancelled', 'identity_original_transfer_review', None),
+    )
+    conn.executemany("""INSERT INTO pipeline_task
+        (id,episode,state,delivery_hold_reason,failure_code,subscription_id,tmdb_id,title,media_kind,
+         season,created_at,updated_at,completion_policy)
+        VALUES (?,?,?,?,?,'series',229192,'剧集','tv',1,'2026-01-01','2026-01-02','asset_delivery_v1')""", samples)
+    conn.commit()
+    before = tuple(conn.iterdump())
+    result = asyncio.run(job_page_json(conn, JobPageFilters(attention='original_transfer', limit=1)))
+    page = json.loads(result)
+    assert [item['id'] for item in page['items']] == ['media:late']
+    assert page['items'][0]['pipelineState'] == 'transferring'
+    next_page = json.loads(asyncio.run(job_page_json(
+        conn, JobPageFilters(attention='original_transfer', limit=1, cursor=page['nextCursor']),
+    )))
+    assert [item['id'] for item in next_page['items']] == ['media:timeout']
+    assert next_page['nextCursor'] is None
+    model = JobReadModel(conn, JobStore(conn))
+    assert [item['id'] for item in model.list(attention='episode_mapping')['items']] == ['media:withdrawn']
+    assert [item['id'] for item in model.list(attention='original_file')['items']] == ['media:file']
+    assert model.list(function='system', attention='original_transfer')['items'] == []
+    assert tuple(conn.iterdump()) == before
