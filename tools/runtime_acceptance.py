@@ -63,8 +63,7 @@ def inside(mode):
                     archive.writestr(name, body)
             payload = FIXTURE / (kind + ".zip")
             payload.write_bytes(buf.getvalue())
-            version = base["version"].split("-")[0] + ("-beta." + revision[:12] if "-beta." in base["version"] else "")
-            record = dict(base, revision=revision, version=version, index=sha(files["WebFrontend/dist/index.html"]),
+            record = dict(base, revision=revision, index=sha(files["WebFrontend/dist/index.html"]),
                           package=sha(payload.read_bytes()), backend=base["backend"] if kind == "web" else sha(files["app/main.py"]))
             (FIXTURE / (kind + ".json")).write_text(json.dumps(record))
             if kind == "web":
@@ -75,26 +74,25 @@ def inside(mode):
         return
     if mode != "serve":
         raise ValueError("unknown_acceptance_mode")
-    from release_catalog import release_repository
+    from release_catalog import REPOSITORY
 
     discover, download = code_registry.discover, code_registry.download
-    def candidate(channel):
+    def candidate():
         kind = (FIXTURE / "target").read_text()
         if kind != "base":
             return json.loads((FIXTURE / (kind + ".json")).read_bytes()), {"fixture": kind}
         if (FIXTURE / "offline").exists():
             return base, {"fixture": kind}
-        code_registry.catalog_source = lambda _: f"{release_repository(channel)}:release-" + (
-            "beta-" if "-beta." in base["version"] else "") + base["revision"]
-        record, layer = discover(channel)
+        code_registry.catalog_source = lambda: f"{REPOSITORY}:release-{base['revision']}"
+        record, layer = discover()
         assert record == base
         return record, layer
-    def payload(layer, path, *, channel):
+    def payload(layer, path):
         if "fixture" in layer:
             source = package if layer["fixture"] == "base" else FIXTURE / (layer["fixture"] + ".zip")
             shutil.copyfile(source, path)
         else:
-            download(layer, path, channel=channel)
+            download(layer, path)
     def checkpoint(phase):
         marker = FIXTURE / "fault"
         if marker.exists() and marker.read_text() == phase:
@@ -177,7 +175,6 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
     if "@sha256:" in normal:
         assert preflight["holdImage"].split(":", 1)[0] == normal.split("@", 1)[0]
     assert database.read_bytes() == before and not (data / ".automedia-migration-receipt.json").exists()
-    channel = "beta" if "-beta." in base["version"] else "stable"
     retained = str(uuid4())
     old_request = str(uuid4())
     old_base, old_target = (uuid4().hex + "0" * 8 for _ in range(2))
@@ -185,7 +182,7 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
     old_folder.mkdir()
     (old_folder / "current").symlink_to(old_target)
     (store / "private/state.json").write_text(json.dumps(dict(
-        releaseChannel=channel, handled=[retained],
+        handled=[retained],
         transaction=dict(kind="code", base=old_base, target=old_target, previous=None, restart=True, verified=True, official={}),
         status=dict(available=True, components=[], run=dict(id=old_request, phase="validating", services=["automedia"],
                                                              startedAt=datetime.now(timezone.utc).isoformat())))))
@@ -354,9 +351,7 @@ def exercise(root, normal, hold, registry, browser, *, restart_daemon=False, off
 def main():
     from release_catalog import Catalog
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--disposable-ci", action="store_true")
-    mode.add_argument("--disposable-beta-vm", action="store_true")
+    parser.add_argument("--disposable-ci", action="store_true", required=True)
     parser.add_argument("--catalog", type=Path, required=True)
     parser.add_argument("--registry-config", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -364,10 +359,8 @@ def main():
     args = parser.parse_args()
     if os.getuid() or os.environ.get("DOCKER_HOST") or os.environ.get("DOCKER_CONTEXT", "default") != "default":
         raise RuntimeError("disposable_local_runner_required")
-    if args.disposable_ci and os.environ.get("GITHUB_ACTIONS") != "true":
+    if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("disposable_ci_required")
-    if args.disposable_beta_vm:
-        subprocess.run(["systemd-detect-virt", "--vm", "--quiet"], check=True)
     if docker("ps", "-aq").strip():
         # BuildKit's buildx_buildkit container may be present on hosted runners.
         existing = docker("ps", "-a", "--format", "{{.Names}}").decode().splitlines()

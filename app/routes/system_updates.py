@@ -9,7 +9,7 @@ from fastapi import APIRouter, Header, HTTPException, Response
 
 from app.contracts.diagnostics import DiagnosticReport
 from app.contracts.system_updates import (
-    INSTALL_PLAN_CHANGED, SUITE_UPDATE_SERVICES, ReleaseChannel, SystemUpdateView, UpdateAccepted, UpdateOperation, UpdatePolicy, UpdateRequestReceipt, UpdateSelection,
+    INSTALL_PLAN_CHANGED, SUITE_UPDATE_SERVICES, SystemUpdateView, UpdateAccepted, UpdateOperation, UpdatePolicy, UpdateRequestReceipt, UpdateSelection,
     UpdateServiceID,
 )
 from app.services.system_updates import SystemUpdates, UpdateConflict, UpdatePlanChanged, UpdateUnavailable
@@ -28,7 +28,7 @@ def create_router(services: UpdateServices) -> APIRouter:
         return await asyncio.to_thread(services.system_updates.status)
 
     async def submit(operation: UpdateOperation, selected: Sequence[UpdateServiceID] | None = None,
-                     *, automatic: bool | None = None, channel: ReleaseChannel | None = None, request_id: UUID | None = None,
+                     *, automatic: bool | None = None, request_id: UUID | None = None,
                      plan_token: str | None = None, check_first: bool = False):
         try:
             if check_first:
@@ -37,9 +37,6 @@ def create_router(services: UpdateServices) -> APIRouter:
             if plan_token is not None:
                 return await asyncio.to_thread(services.system_updates.submit, operation, selected,
                                                plan_token=plan_token, request_id=request_id)
-            if channel is not None:
-                return await asyncio.to_thread(services.system_updates.submit, operation, selected,
-                                               automatic=automatic, channel=channel, request_id=request_id)
             if request_id is None:
                 return await asyncio.to_thread(services.system_updates.submit, operation, selected, automatic=automatic)
             return await asyncio.to_thread(services.system_updates.submit, operation, selected,
@@ -66,7 +63,7 @@ def create_router(services: UpdateServices) -> APIRouter:
                 response_model_exclude_unset=True)
     async def policy(payload: UpdatePolicy, request_id: Annotated[UUID | None, Header(alias="X-Update-Request-ID")] = None):
         selected = sorted(SUITE_UPDATE_SERVICES) if payload.target == "suite" else None
-        return await submit("policy", selected, automatic=payload.automatic, channel=payload.channel, request_id=request_id)
+        return await submit("policy", selected, automatic=payload.automatic, request_id=request_id)
 
     @router.post("/system/updates/requests/{request_id}/cancel", status_code=202, response_model=UpdateAccepted)
     async def cancel(request_id: UUID):

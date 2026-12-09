@@ -19,9 +19,9 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), "/app"]
 import code_registry
 from app.contracts.system_updates import ACTIVE_UPDATE_PHASES, UpdateBlockers, UpdateComponent, UpdateDrain, UpdateIdleReport
 from app.update_channel import cancel_path, cutover_lock
-from code_update import BASE_RECORD, REVISION, CodeUpdates, on_release_channel, point, read_pointer, release_version
+from code_update import BASE_RECORD, REVISION, CodeUpdates, is_stable_release, point, read_pointer, release_version
 from nas_release import Release, ReleaseBusy
-from release_catalog import REPOSITORY, catalog_source, release_repository
+from release_catalog import STABLE_CATALOG
 from update_owner import UpdateOwner, now
 from update_feedback import UpdateCancelled
 
@@ -147,25 +147,25 @@ class Supervisor(UpdateOwner):
             raise
         if pull:
             self.state.pop("registryRetryAt", None)
-        item = UpdateComponent(id="automedia", name="AutoMedia", source=catalog_source(self.release_channel),
+        item = UpdateComponent(id="automedia", name="AutoMedia", source=STABLE_CATALOG,
                                currentVersion=active["version"], automatic=self.suite_automatic, method="nas")
         saved = self.state.get("codeCandidate")
         if self.code.target:
             target = self.code.target
             self.code.component(item, active)
             item.method = "web" if target["backend"] == active["backend"] else "backend"
-            if not on_release_channel(target, self.release_channel) or release_version(target) < release_version(active):
+            if not is_stable_release(target) or release_version(target) < release_version(active):
                 item.canUpdate = False
-                item.reason = "所选通道版本较低或不匹配，请重新检查"
-        elif saved and saved[0] == self.release_channel:
+                item.reason = "发布版本较低或不匹配，请重新检查"
+        elif saved and saved[0] == "stable":
             latest = saved[1]
-            if on_release_channel(latest, self.release_channel) and release_version(latest) >= release_version(active):
+            if is_stable_release(latest) and release_version(latest) >= release_version(active):
                 item.latestVersion = latest["version"]
                 item.reason = "此版本需到飞牛更新镜像"
         with self.guard:
             self.plan_token = None
             if item.updateAvailable and item.canUpdate:
-                identity = [self.release_channel, active["revision"], item.method, self.code.target]
+                identity = [active["revision"], item.method, self.code.target]
                 self.plan_token = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
             self.status.components = [item]
             self.status.suiteVersion = active["version"]
@@ -203,15 +203,12 @@ class Supervisor(UpdateOwner):
             else:
                 point(folder, "current", journal["previous"])
                 point(folder, "previous", journal.get("previousAssets"))
-        base_changed = self.state.get("runtimeBase") != code.base["revision"]
-        if base_changed:
+        if self.state.get("runtimeBase") != code.base["revision"]:
             subprocess.run([sys.executable, "-I", __file__, "--migrate"], check=True, **CHILD)
-        repository = release_repository()
-        if base_changed or self.state.get("runtimeRepository", REPOSITORY) != repository:
             self.state.pop("codeCandidate", None)
             self.state.pop("registryRetryAt", None)
+            self.state["runtimeBase"] = code.base["revision"]
             self.status.checkedAt = None
-        self.state.update(runtimeBase=code.base["revision"], runtimeRepository=repository)
         code.start()
         active = code.active()
         process = code.verify_recovery(active, restarted=True)

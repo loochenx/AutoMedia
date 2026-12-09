@@ -9,9 +9,8 @@ from pathlib import Path
 import re
 
 
-REPOSITORY = 'ghcr.io/loochenx/automedia'
-DOCKER_HUB_REPOSITORY = 'docker.io/loochenx/automedia'
-REPOSITORIES = (REPOSITORY, DOCKER_HUB_REPOSITORY)
+REPOSITORY = 'docker.io/loochenx/automedia'
+STABLE_CATALOG = f'{REPOSITORY}:release-latest'
 ROLES = ('normal', 'hold')
 PROTOCOL = 4
 
@@ -23,7 +22,7 @@ class Catalog:
     protocol: int = PROTOCOL
 
     @classmethod
-    def parse(cls, raw: bytes, *, repository: str | None = None) -> Catalog:
+    def parse(cls, raw: bytes) -> Catalog:
         if len(raw) > 65536:
             raise ValueError('catalog_oversize')
         value = json.loads(raw)
@@ -34,12 +33,8 @@ class Catalog:
                 or not isinstance(value['images'], dict) or set(value['images']) != set(ROLES)):
             raise ValueError('catalog_contract_invalid')
         images = value['images']
-        normal = images['normal']
-        source = normal.split('@', 1)[0] if isinstance(normal, str) else None
-        if source not in REPOSITORIES or (repository is not None and source != repository):
-            raise ValueError('catalog_image_not_allowed')
         for reference in images.values():
-            if not isinstance(reference, str) or not re.fullmatch(re.escape(source) + r'@sha256:[a-f0-9]{64}', reference):
+            if not isinstance(reference, str) or not re.fullmatch(re.escape(REPOSITORY) + r'@sha256:[a-f0-9]{64}', reference):
                 raise ValueError('catalog_image_not_allowed')
         return cls(value['revision'], images, value['protocol'])
 
@@ -47,38 +42,28 @@ class Catalog:
         return {'schema': 1, 'revision': self.revision, 'protocol': self.protocol, 'images': self.images}
 
 
-def release_repository(channel: str = 'stable') -> str:
-    repository = os.environ.get('AUTOMEDIA_RELEASE_REPOSITORY', REPOSITORY)
-    if repository not in REPOSITORIES:
-        raise ValueError('release_repository_invalid')
-    return REPOSITORY if channel == 'beta' else repository
-
-
-def catalog_source(channel: str) -> str:
-    tag = {'stable': 'release-latest', 'beta': 'release-beta'}[channel]
-    repository = release_repository(channel)
-    source = os.environ.get('AUTOMEDIA_RELEASE_CATALOG') or f'{repository}:{tag}'
-    if not re.fullmatch(re.escape(repository) + r':(?:release-latest|release-beta|release-(?:beta-)?[a-f0-9]{40})', source):
+def catalog_source() -> str:
+    source = os.environ.get('AUTOMEDIA_RELEASE_CATALOG') or STABLE_CATALOG
+    if not re.fullmatch(re.escape(REPOSITORY) + r':release-(?:latest|[a-f0-9]{40})', source):
         raise ValueError('release_catalog_source_invalid')
     return source
 
 
-def runtime_catalog_tag(channel: str, runtime: str) -> str:
-    if channel not in ('stable', 'beta') or not re.fullmatch(r'[a-f0-9]{64}', runtime):
+def runtime_catalog_tag(runtime: str) -> str:
+    if not re.fullmatch(r'[a-f0-9]{64}', runtime):
         raise ValueError('runtime_catalog_tag_invalid')
-    return f'release-runtime-{channel}-{runtime}'
+    return f'release-runtime-stable-{runtime}'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--repository', choices=REPOSITORIES, default=REPOSITORY)
     parser.add_argument('--revision', required=True)
     for role in ROLES:
         parser.add_argument('--' + role, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     value = {'schema': 1, 'protocol': PROTOCOL, 'revision': args.revision,
-             'images': {role: args.repository + '@' + getattr(args, role) for role in ROLES}}
+             'images': {role: REPOSITORY + '@' + getattr(args, role) for role in ROLES}}
     catalog = Catalog.parse(json.dumps(value).encode())
     args.output.write_text(json.dumps(catalog.payload(), sort_keys=True))
 

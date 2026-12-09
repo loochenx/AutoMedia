@@ -153,14 +153,12 @@ export function SystemUpdatesPage() {
   const officials = components.filter(component => !suiteServices.has(component.id));
   const mixed = value?.suiteVersion === null && new Set(suite.map(component => component.currentVersion)).size > 1;
   const suiteCurrent = value?.suiteVersion ?? (mixed ? null : suite[0]?.currentVersion);
-  const automedia = suite.find(component => component.id === "automedia");
-  const method = automedia?.method;
+  const method = suite.find(component => component.id === "automedia")?.method;
   const suiteTarget = value?.targetVersion || suite[0]?.latestVersion;
   const targetLabel = updateVersionLabel(suiteTarget);
   const nasRequired = method === "nas" && targetLabel !== "未知版本" && targetLabel !== updateVersionLabel(suiteCurrent);
-  const registry = automedia?.source?.startsWith("docker.io/loochenx/automedia:") ? "docker.io" : "ghcr.io";
-  const nasImage = nasRequired && value?.releaseChannel !== "beta" && /^v(?:\d+\.){2}\d+$/.test(targetLabel)
-    ? `${registry}/loochenx/automedia:${targetLabel}` : null;
+  const nasImage = nasRequired && /^v(?:\d+\.){2}\d+$/.test(targetLabel)
+    ? `docker.io/loochenx/automedia:${targetLabel}` : null;
   const suiteLabel = nasRequired ? updateAvailabilityLabels.nas
     : method === "nas" ? (targetLabel === "未知版本" ? updateAvailabilityLabels.unchecked : updateAvailabilityLabels.latest)
     : availability(suite);
@@ -204,7 +202,7 @@ export function SystemUpdatesPage() {
     return () => clearInterval(timer);
   }, [running]);
 
-  const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; planToken?: string; checkFirst?: boolean; automatic?: boolean; target?: "suite"; channel?: "stable" | "beta" }) => void action.run(async () => {
+  const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; planToken?: string; checkFirst?: boolean; automatic?: boolean; target?: "suite" }) => void action.run(async () => {
     const kind = operation === "run" ? "update" : operation;
     const submitted: UpdateIntent = { id: createUpdateRequestId(), operation: kind, createdAt: Date.now() };
     setSubmitting(kind);
@@ -358,15 +356,9 @@ export function SystemUpdatesPage() {
       </section>
       {migration?.state === "succeeded" && <NasMigrationReceipt key={migration.targetRevision} receipt={migration} />}
       <details className="panel update-settings"><summary>更新设置</summary>
-        {value.releaseChannel && <label>{method ? "应用更新通道" : "自建套件更新通道"}
-          <select value={value.releaseChannel} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
-            onChange={event => submit("policy", { target: "suite", automatic: false, channel: event.target.value === "beta" ? "beta" : "stable" })}>
-            <option value="stable">正式版</option><option value="beta">Beta（手动安装）</option>
-          </select>
-        </label>}
         {!method && <h3>自动更新</h3>}
         <div className="form-grid">
-          <SwitchField label={method ? "自动更新应用代码" : "自建套件"} checked={value.suiteAutomatic ?? false} disabled={value.releaseChannel === "beta" || value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}
+          <SwitchField label={method ? "自动更新应用代码" : "自建套件"} checked={value.suiteAutomatic ?? false} disabled={value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { target: "suite", automatic })} />
           {!method && <SwitchField label="PanSou" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { automatic })} />}

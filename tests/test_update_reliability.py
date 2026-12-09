@@ -85,29 +85,25 @@ def test_local_readiness_keeps_running_without_remote_agent(monkeypatch):
     assert asyncio.run(main.readiness(local=True)).status_code == 503
 
 
-def test_switching_registry_on_same_release_discards_the_cached_install_plan(supervisor, monkeypatch):
-    from release_catalog import DOCKER_HUB_REPOSITORY
+def test_old_beta_state_and_queued_channel_request_do_not_restore_the_channel(supervisor):
     from update_owner import now
 
-    owner = supervisor
-    owner.state.update(runtimeBase=owner.code.base["revision"], codeCandidate=["stable", owner.code.base, {}],
-                       registryRetryAt=now().isoformat())
-    owner.status.checkedAt = now()
-    database = owner.work / "automedia.sqlite"
-    database.touch()
-    monkeypatch.setattr("runtime_supervisor.Path", lambda _: database)
-    monkeypatch.setattr(owner.code, "start", Mock())
-    monkeypatch.setattr(owner.code, "verify_recovery", Mock())
-    migration = Mock()
-    monkeypatch.setattr("runtime_supervisor.subprocess.run", migration)
-    monkeypatch.setenv("AUTOMEDIA_RELEASE_REPOSITORY", DOCKER_HUB_REPOSITORY)
+    supervisor.state.update(releaseChannel="beta", suiteAutomatic=True, codeCandidate=["beta"],
+                            registryRetryAt=now().isoformat(), retryAt=now().isoformat())
+    supervisor.status.checkedAt = now()
+    supervisor.persist()
+    owner = type(supervisor)(supervisor.work)
+    assert not {"releaseChannel", "codeCandidate", "registryRetryAt", "retryAt"} & owner.state.keys()
+    assert owner.status.checkedAt is None and not owner.suite_automatic
 
-    owner.boot()
-
-    migration.assert_not_called()
-    assert owner.status.checkedAt is None and owner.plan_token is None
-    assert not {"codeCandidate", "registryRetryAt"} & owner.state.keys()
-    assert owner.status.components[0].source == f"{DOCKER_HUB_REPOSITORY}:release-latest"
+    identifier = uuid4()
+    mailbox = owner.channel / "requests/request.json"
+    mailbox.write_text(json.dumps(dict(id=str(identifier), operation="policy", automatic=False,
+                                       services=["automedia"], channel="beta", createdAt=now().isoformat())))
+    assert owner._consume() and not mailbox.exists()
+    receipt = SystemUpdates(owner.channel).request_status(identifier)
+    assert receipt.state == "finished" and receipt.run.phase == "failed"
+    assert not owner.suite_automatic
 
 
 def test_registry_failure_keeps_successful_metadata_and_retries_same_day(supervisor, monkeypatch):
@@ -139,7 +135,7 @@ def test_cancel_idle_wait_is_fenced_from_cutover(supervisor, monkeypatch):
     bridge = SystemUpdates(owner.channel)
     update = request("update")
     candidate = dict(owner.code.base, revision="f" * 40, backend="f" * 64)
-    monkeypatch.setattr("code_registry.discover", lambda _: (candidate, {"fixture": True}))
+    monkeypatch.setattr("code_registry.discover", lambda: (candidate, {"fixture": True}))
     monkeypatch.setattr(owner.code, "stage", Mock())
     monkeypatch.setattr(owner.code, "stop", Mock())
 
@@ -171,7 +167,7 @@ def test_install_rechecks_the_preview_before_switch(supervisor, monkeypatch, cha
     owner = supervisor
     bridge = SystemUpdates(owner.channel)
     target = dict(owner.code.base, revision="b" * 40, version="v4.0.44")
-    monkeypatch.setattr("code_registry.discover", lambda _: (dict(target), {"fixture": True}))
+    monkeypatch.setattr("code_registry.discover", lambda: (dict(target), {"fixture": True}))
     install = Mock()
     monkeypatch.setattr(owner.code, "install", install)
     owner.execute(request("check"))

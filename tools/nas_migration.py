@@ -19,7 +19,7 @@ from app.migrations.v118_retire_size_relay_jobs import RETIRED_JOB_KIND, VERSION
 from app.update_channel import NAS_MIGRATION_RECEIPT, read_channel_file
 from code_update import sync_dir
 from nas_release import ReleaseBusy, database_facts, migration_preserves_facts, require_idle
-from release_catalog import release_repository
+from release_catalog import REPOSITORY
 from update_owner import atomic_json, now
 
 CHECKPOINT = ".automedia-migration"
@@ -34,9 +34,8 @@ class MigrationError(RuntimeError):
 
 
 def _report(revision: str, version: str) -> NasMigrationReport:
-    hold = "beta-hold" if "-beta." in version else "hold"
     return NasMigrationReport(
-        targetRevision=revision, targetVersion=version, holdImage=f"{release_repository()}:{hold}-{revision}",
+        targetRevision=revision, targetVersion=version, holdImage=f"{REPOSITORY}:hold-{revision}",
         state="running", stage="inspect", tasks=0, jobs=0, blockers=UpdateBlockers(), updatedAt=now(),
         nextStep="retry_target",
     )

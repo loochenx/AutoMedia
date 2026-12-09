@@ -22,7 +22,7 @@ python3 tools/nas_upgrade_preflight.py --agent-config /实际卷路径/config.js
   --playback-url-file /私有目录/播放样本.txt
 ```
 
-首次安装时创建业务目录、外部卷及更新目录下的 `private`、`registry`、`channel/status`、`channel/requests`。业务进程以 UID 1000、GID 1001 读写数据、媒体与请求目录，并读取状态目录。私有目录限制为 0700。公开 GHCR 包可匿名读取，私有包凭据依旧使用权限 0600 的 `registry/config.json`；飞牛 Docker 拉取私有镜像需另配镜像仓库登录。NAS 的可选 HTTPS 代理继续配置在 `proxies.default.httpsProxy`，用于更新目录和代码包读取。
+首次安装时创建业务目录、外部卷及更新目录下的 `private`、`registry`、`channel/status`、`channel/requests`。业务进程以 UID 1000、GID 1001 读写数据、媒体与请求目录，并读取状态目录。私有目录限制为 0700。NAS 的可选 HTTPS 代理继续配置在 `registry/config.json` 的 `proxies.default.httpsProxy`，用于更新目录和代码包读取。
 
 公开镜像和模板只使用占位域名 `playback.example.invalid`。部署前请在本机填写自己的 `AUTOMEDIA_AGENT_PUBLIC_HOST`；升级现有项目时继续使用原来的播放域名，不要用示例配置覆盖现场。
 
@@ -42,7 +42,7 @@ python3 tools/nas_upgrade_preflight.py --agent-config /实际卷路径/config.js
 
 ## 飞牛镜像升级
 
-在飞牛打开 Docker → Compose，进入原 `automedia` 项目。使用目标正式发布的正常镜像，保留现有配置、端口和数据挂载，通过飞牛构建或更新并启动。Beta 或需要固定版本时，使用同一发布目录的正常镜像摘要。遇到迁移失败时，查看回执或容器日志并按对应提示恢复。
+在飞牛打开 Docker → Compose，进入原 `automedia` 项目。使用目标正式发布的正常镜像，保留现有配置、端口和数据挂载，通过飞牛构建或更新并启动。需要固定版本时，使用同一发布目录的正常镜像摘要。遇到迁移失败时，查看回执或容器日志并按对应提示恢复。
 
 ## 镜像升级预检与回执
 
@@ -67,12 +67,8 @@ docker run --rm --network none --read-only --user 1000:1001 \
 
 `resume_target` 表示保留检查点，使用同一目标镜像继续。 `retry_target` 表示排除在途作业、空间或权限问题后重试。 `review_required` 表示需要先核对现场和回执。回执中的 `holdImage` 指向同一发布的暂停镜像。若数据卷暂时无法写入，迁移子进程仍会把回执输出到容器日志。
 
-## 正式版与 Beta
+## 正式版发布
 
-正式版通过 main CI、镜像校验、数据库迁移、浏览器旧资源加载、故障回滚、Docker 重启和暂停镜像验收后，才推进正式发布指针。每次 NAS 升级从已通过验收的发布目录或 GitHub Actions 的 `nas-release-set` 获取发布提交及对应镜像摘要。新发布目录协议 4 只包含 `normal` 和 `hold` 两个不可变摘要，不再推送中继镜像。仓库模板默认使用 `ghcr.io/loochenx/automedia:latest` 供飞牛检查版本，Compose 不会每次启动都强制拉取；需要固定版本时设置 `AUTOMEDIA_RUNTIME_IMAGE` 为已验收的摘要。用 `latest` 安装前核对它仍指向本次待安装摘要，并保留同版暂停摘要。当前更新器只读取协议 4。需要核对协议 2/3 的历史目录时，可使用[对应发布版本的目录工具](https://github.com/loochenx/AutoMedia/blob/f4c0f7b83c3844da80fd91fb20cc6621095dcf1f/tools/release_catalog.py)。Beta 由专用发布机运行 `tools/publish_beta.sh`，使用独立的 `release-beta` 目录，页面仅允许手动安装。正式版自动应用更新默认关闭。
+正式版通过 main CI、镜像校验、数据库迁移、浏览器旧资源加载、故障回滚、Docker 重启和暂停镜像验收后推进发布指针。发布目录协议 4 包含 `normal` 和 `hold` 两个不可变镜像摘要，也可以在 GitHub Actions 的 `nas-release-set-dockerhub` 里获取。Compose 默认使用 `docker.io/loochenx/automedia:latest`，通过飞牛检查镜像版本。需要固定版本时，将 `AUTOMEDIA_RUNTIME_IMAGE` 设置为已验收的正常镜像摘要，并保留同版暂停摘要。需要核对协议 2/3 的历史目录时，可使用[对应发布版本的目录工具](https://github.com/loochenx/AutoMedia/blob/f4c0f7b83c3844da80fd91fb20cc6621095dcf1f/tools/release_catalog.py)。
 
-### Docker Hub 正式版
-
-在 Docker Hub 创建仓库 `loochenx/automedia`。把有推送权限的令牌存为 GitHub Actions Secret `DOCKERHUB_TOKEN`，再设置仓库的 Actions Variable `AUTOMEDIA_PUBLISH_DOCKER_HUB=true`。下一次正式发布会单独验收 Docker Hub 的正常镜像、暂停镜像和热更新目录，再推进该仓库的正式标签。验收后的摘要保存在 `nas-release-set-dockerhub`。
-
-在飞牛使用 `AUTOMEDIA_RUNTIME_IMAGE=docker.io/loochenx/automedia:latest` 或本次发布中对应的正常镜像摘要。公开仓库的镜像和正式热更新包可匿名读取。私有仓库需要在飞牛登录 Docker Hub，并在更新器的 `registry/config.json` 里配置独立的只读凭据，Docker Hub 登录项采用 `https://index.docker.io/v1/` 键。Docker Hub 镜像的正式应用更新从 Docker Hub 下载，Beta 继续从 GHCR 下载。
+正式镜像和应用包可匿名读取。GitHub Actions 使用 Secret `DOCKERHUB_TOKEN` 推送到 `docker.io/loochenx/automedia`。正式版自动应用更新默认关闭。

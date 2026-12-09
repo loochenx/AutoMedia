@@ -53,7 +53,7 @@ def test_repository_check_uses_temporary_dummy_env_and_cleans_it(check_runtime):
     call, = calls
     assert call["env_file"] == "/dev/null" and call["project_dir"] == str(root)
     assert call["password"] == "check-only-password"
-    assert call["revision"] == "ghcr.io/loochenx/automedia:latest"
+    assert call["revision"] == "docker.io/loochenx/automedia:latest"
     assert call["pansou_env_exists"]
     assert not Path(call["pansou_env"]).exists()
     assert "private" not in result.stdout + result.stderr
@@ -106,7 +106,7 @@ def test_current_compose_runs_three_services_and_tracks_latest_by_default():
     compose = yaml.safe_load((Path(__file__).parents[1] / "compose.yaml").read_text())
     services = compose["services"]
     assert set(services) == {"automedia", "drivemby-agent", "pansou"}
-    assert services["automedia"]["image"] == "${AUTOMEDIA_RUNTIME_IMAGE:-ghcr.io/loochenx/automedia:latest}"
+    assert services["automedia"]["image"] == "${AUTOMEDIA_RUNTIME_IMAGE:-docker.io/loochenx/automedia:latest}"
     assert services["automedia"]["pull_policy"] == "missing"
     assert services["drivemby-agent"]["environment"]["DRIVEMBY_URL"] == "https://drivemby.com"
     assert "8099" not in json.dumps(services)

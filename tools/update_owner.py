@@ -57,18 +57,19 @@ class UpdateOwner:
         if self.state_path.exists():
             self.state = json.loads(self.state_path.read_text())
             self.status = SystemUpdateStatus.model_validate(self.state["status"])
+        if self.state.pop("releaseChannel", None) == "beta":
+            for key in ("codeCandidate", "registryRetryAt", "retryAt"):
+                self.state.pop(key, None)
+            self.state["suiteAutomatic"] = False
+            self.status.checkedAt = None
         self.status.components = [item for item in self.status.components if item.id in MANAGED_UPDATE_SERVICES]
         for item in self.status.components:
             item.automatic = self.automatic_for(item.id)
         self.stop = threading.Event()
 
     @property
-    def release_channel(self):
-        return self.state.get('releaseChannel', 'stable')
-
-    @property
     def suite_automatic(self):
-        return self.release_channel == 'stable' and self.state.get('suiteAutomatic') is True
+        return self.state.get('suiteAutomatic') is True
 
     def automatic_for(self, service):
         return self.suite_automatic if service in SUITE else service == 'pansou' and self.status.automatic
@@ -137,8 +138,7 @@ class UpdateOwner:
             envelope = UpdateEnvelope(heartbeatAt=now(), status=self.status)
             waiting = self.supports_cancel and self.status.run and self.status.run.phase == "waiting_idle"
             policy = UpdatePolicyMetadata(heartbeatAt=envelope.heartbeatAt, suiteAutomatic=self.suite_automatic,
-                                          canCancel=True if waiting else None, drain=self.drain_counts if waiting else None,
-                                          releaseChannel=None if os.environ.get('AUTOMEDIA_RELEASE_CATALOG') else self.release_channel)
+                                          canCancel=True if waiting else None, drain=self.drain_counts if waiting else None)
             if self.supports_install_context:
                 context = UpdateInstallContext(heartbeatAt=envelope.heartbeatAt, planToken=self.plan_token,
                                                blockers=self.blockers if waiting else None)
@@ -188,34 +188,14 @@ class UpdateOwner:
         try:
             with self.exclusive():
                 if request.operation == "policy":
+                    if request.channel is not None:
+                        self.finish(False, "更新通道已停用，请检查正式版更新")
+                        return
                     if not request.services:
                         raise ValueError("nas_manages_image_updates")
-                    if request.automatic is None or (request.services and (
-                            len(request.services) != len(SUITE) or set(request.services) != set(SUITE))):
+                    if request.automatic is None or len(request.services) != len(SUITE) or set(request.services) != set(SUITE):
                         raise ValueError("invalid_update_policy")
-                    if request.services:
-                        if request.channel is not None:
-                            if os.environ.get('AUTOMEDIA_RELEASE_CATALOG'):
-                                raise ValueError('release_catalog_is_pinned')
-                            if request.channel != self.release_channel:
-                                self.plan_token = None
-                                self.state['releaseChannel'] = request.channel
-                                self.state.pop('codeCandidate', None)
-                                self.state.pop('catalogSnapshot', None)
-                                self.catalog = self.catalog_error = None
-                                if self.status.checkedAt:
-                                    self.state['lastRegistryCheckAt'] = self.status.checkedAt.isoformat()
-                                self.status.checkedAt = self.status.targetVersion = None
-                                for item in self.status.components:
-                                    if item.id in SUITE:
-                                        item.updateAvailable = item.canUpdate = False
-                                        item.latestVersion = None
-                                        item.reason = '请检查所选通道的更新'
-                        if self.release_channel == 'beta' and request.automatic:
-                            raise ValueError('beta_requires_manual_update')
-                        self.state['suiteAutomatic'] = request.automatic
-                    else:
-                        self.status.automatic = request.automatic
+                    self.state['suiteAutomatic'] = request.automatic
                     for item in self.status.components:
                         item.automatic = self.automatic_for(item.id)
                 else:
