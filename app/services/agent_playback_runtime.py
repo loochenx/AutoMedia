@@ -19,9 +19,6 @@ class AuxiliaryServer(uvicorn.Server):
     def capture_signals(self) -> Iterator[None]:
         yield
 
-    def install_signal_handlers(self) -> None:
-        pass
-
 
 class AgentPlaybackSupervisor:
     def __init__(self, resolver: Resolver, limiter: Limiter) -> None:

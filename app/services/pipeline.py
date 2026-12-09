@@ -59,7 +59,6 @@ from app.services.pipeline_matching import (
     PipelineFileMatcher,
     file_sizes,
     observed_season_pack,
-    path_names_series,
     subscription_titles,
 )
 
@@ -895,8 +894,6 @@ class PipelineEngine:
         transfer: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         return self.file_matcher.select_file(task, files, transfer)
-
-    _path_names_series = staticmethod(path_names_series)
 
     def _subscription(self, subscription_id: str) -> Dict[str, Any]:
         return self.file_matcher.subscription(subscription_id)

@@ -51,7 +51,6 @@ from app.services.transfer_dependencies import TransferDependencies
 
 logger = logging.getLogger("pipeline")
 
-TRANSFER_CONFIRMATION_GRACE_SECONDS = 15 * 60
 TRANSFER_CONFIRMATION_DEADLINE_SECONDS = 90 * 60
 TRANSFER_UNCONFIRMED_MAX_CHECKS = 3
 TRANSFER_UNCONFIRMED_WINDOW_SECONDS = 10 * 60

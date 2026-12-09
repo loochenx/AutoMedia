@@ -2,9 +2,6 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./e2e",
-  // Playwright 一见到 CI 环境变量就把 worker 降到 1，于是 51 个测试在 CI 上排成
-  // 一队跑了 1.7 分钟，而 dev server 只花了 2.2 秒起来——那 100 秒全是白排的队。
-  // runner 是双核，就开两个。
   workers: process.env.CI ? 2 : 4,
   use: {
     baseURL: "http://127.0.0.1:4173",

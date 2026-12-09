@@ -21,7 +21,6 @@ ACTIVE_STATES = {
 TERMINAL_STATES = {"succeeded", "failed", "cancelled"}
 MODULES = ("media", "resources", "sync", "system")
 FUNCTIONS = ("search", "transfer", "organize", "strm", "delivery", "sync", "system")
-LANES = ("system", "resources", "sync")
 LANE_KINDS = {
     "system": {
         "subscription_reconcile", "subscription_restart", "batch_retry", "runtime_maintenance",

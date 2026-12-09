@@ -36,9 +36,6 @@ export default tseslint.config(
     files: ["**/*.{ts,tsx}"],
     rules: {
       "@typescript-eslint/no-explicit-any": "error",
-      // 测试代码里早就在用下划线前缀表示「故意不用」（mock 函数签名占位、
-      // 解构剔除某个字段），这里只是让规则认得这套既有约定，不是为了过
-      // lint 去改写测试的写法。
       "@typescript-eslint/no-unused-vars": [
         "error",
         {

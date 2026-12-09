@@ -60,11 +60,6 @@ class TelegramChannelEntityUnavailable(RuntimeError):
 class TelegramConnectionUnavailable(RuntimeError):
     pass
 
-TG_URL_RE = re.compile(
-    r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me)/[^\s<>'\"]+|"
-    r"tg://resolve\?[^\s<>'\"]+|^-100\d+$|^@\w+$",
-    re.I,
-)
 URL_ACCESS_RE = re.compile(
     r"(?i)([?&](?:password|pwd|passcode|access[_-]?code|accesscode|p)=)[^&#\s]+"
 )

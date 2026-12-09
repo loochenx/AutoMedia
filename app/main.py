@@ -121,7 +121,6 @@ class SPAStaticFiles(StaticFiles):
 services = ServiceProxy()
 security = SecurityManager()
 started_at = datetime.now().astimezone()
-_redirect_task: Optional[asyncio.Task] = None
 _redirect_server: Optional[uvicorn.Server] = None
 _file_log_handler: Optional[RotatingFileHandler] = None
 _redirect_hits: dict[str, collections.deque[float]] = {}
