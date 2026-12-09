@@ -665,11 +665,6 @@ export function Empty({ children, hint }: { children: ReactNode; hint?: ReactNod
   );
 }
 
-/**
- * `children` 是这次到底在等什么。有具体进度可说的地方（比如扫描一个分享目录，
- * 一秒读一个目录、要读几十个）就把那句话传进来——通用的「正在加载…」占着
- * 视觉中心、真正在动的那行字挤在框外面，是把层级说反了。
- */
 export function Loading({ children }: { children?: ReactNode }) {
   return <div className="empty loading-state" aria-live="polite">
     <div><LoaderCircle size={18} aria-hidden="true" /><span>{children || "正在加载…"}</span></div>

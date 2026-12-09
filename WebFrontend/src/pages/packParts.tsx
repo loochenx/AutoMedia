@@ -55,11 +55,6 @@ export function PackFillDialog({
   scanId?: string;
   onClose: () => void;
   onDone: () => Promise<void>;
-  /**
-   * 「换个链接」在批量补集里是死路：它落回「贴一个分享链接」那一屏，而那是另
-   * 一个功能的入口。宿主给了出口就用它的，没给就还是原来的行为——订阅详情页
-   * 那条路径一个字都不用改。
-   */
   onRestart?: { label: string; run: () => void };
 }) {
   const [params, setParams] = useSearchParams();
@@ -101,8 +96,6 @@ export function PackFillDialog({
     setChoices({});
   };
 
-  // 上一次扫描剩下的东西。扫描是分钟级的 115 目录读取，走开一次就再也回不去
-  // 才是原来的样子——作业还在，只是没有门。
   const resumable = useQuery({
     queryKey: ["pack-resume", subscriptionId],
     queryFn: () => api<{ scan: Resumable | null }>(

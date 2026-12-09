@@ -1277,19 +1277,6 @@ class SiblingStore:
                     picked.append(item)
         return picked[: int(limit)]
 
-    def known_owners(self, media_kind: str = "tv") -> set:
-        """已经搜过一轮同族条目、并且搜出东西来的那些号。
-
-        对账循环拿它判「这部剧要不要排一次探测」，一句 SQL 顶 76 次单查。
-        """
-
-        return {
-            int(row["tmdb_id"]) for row in self.conn.execute(
-                "SELECT DISTINCT tmdb_id FROM tmdb_sibling WHERE media_kind = ?",
-                (media_kind,),
-            ).fetchall()
-        }
-
     def set_state(
         self, tmdb_id: int, sibling_tmdb_id: int, state: str, media_kind: str = "tv"
     ) -> Optional[Dict[str, Any]]:

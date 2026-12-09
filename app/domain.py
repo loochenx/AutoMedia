@@ -124,10 +124,6 @@ FINISHED_STATE_SQL = "(" + ", ".join(
 # TMDB 的 status 原文照存，映射只在这里做一次。Canceled 是 TMDB 的拼法，
 # Cancelled 一并认下，免得哪天对面改拼写就把一整批剧读成还在追更。
 SERIES_ENDED_STATUSES = frozenset({"ended", "canceled", "cancelled"})
-# 媒体库列表在 SQL 里做同一个判断，从同一个集合长出来，别让两边各写一份。
-SERIES_ENDED_SQL = "(" + ", ".join(
-    f"'{value}'" for value in sorted(SERIES_ENDED_STATUSES)
-) + ")"
 
 
 def series_ended(status: Optional[str]) -> bool:
@@ -484,17 +480,6 @@ def has_auto_exclusion(value: str) -> bool:
     return any(word in source for word in AUTO_EXCLUSION_WORDS)
 
 
-# An ed2k filename carries spaces and apostrophes, so it cannot be matched by
-# a whitespace-terminated pattern.  Anchor on the URI's own pipe structure:
-# name, then the mandatory size and 32-hex hash fields.  Declared here because
-# both the link extractor and the structure parser need the same boundaries.
-
-
-# 一条链接从一段文字里被认出来，和这段文字是从 Telegram 抓的还是从人手里
-# 贴进来的没有关系。这几个正则和它们的边界规则原本私有在 telegram_source
-# 里，而 ED2K/MAGNET 的模式一直在这里——同一件事的正则劈成两半，谁改都得
-# 先找齐。搬到一起，Telegram 那边只留 entities / buttons / 按 carrier 去重
-# 这些真正属于它的部分。
 _SHARE_URL_RE = re.compile(
     r"(?:https?://)?(?:www\.)?(?:115\.com|115\.cn|115cdn\.com|115p\.com|"
     r"115cdn\.cn|anxia\.com)/s/[A-Za-z0-9_-]+(?:\?[^\s<>'\"]*)?|code115://[A-Za-z0-9_-]+",
@@ -1015,9 +1000,6 @@ class EpisodeFileMatcher:
         return winners[0] if len(winners) == 1 else None
 
 
-# 视频扩展名原本住在 ``app/services/organizer.py``，那个模块要 import
-# ``pan115``，而 ``pan115`` 又 import 本模块——判据要给引擎和迁移共用，只能
-# 落到最底下这一层。``organizer`` 仍旧导出同名常量，调用方一处不用改。
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".flv", ".wmv", ".m2ts", ".ts", ".rmvb"}
 
 OBSERVED_SEASON_SCAN = 20

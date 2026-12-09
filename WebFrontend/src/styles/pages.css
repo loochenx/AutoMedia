@@ -82,8 +82,6 @@
 
 .subscription-counts dd { margin: 4px 0 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
-.episode-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--s-3); }
-
 /* 284 集就是 284 张卡片。content-visibility 让屏幕外的那些不参与排版与绘制，
    contain-intrinsic-size 给它们一个占位高度，滚动条长度因此还是对的——这是浏览
    器自带的那一份虚拟滚动，不用引一个虚拟列表库，也不会跟 scrollIntoView 打架。 */
@@ -109,14 +107,7 @@
 
 .episode-failure[open] .failure-ellipsis { display: none; }
 
-.episode-failure > p { margin: var(--s-2) 0 0; }
-
-/* 多季订阅才折叠。摘要行本身就是分季的标题，所以它长得像小节标题而不是按钮。 */
-.episode-season + .episode-season { margin-top: var(--s-4); }
-
 .episode-season > summary { padding-block: var(--s-3); border-bottom: 1px solid var(--line); }
-
-.episode-season[open] > summary { margin-bottom: var(--s-3); }
 
 .candidate { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
 
@@ -128,33 +119,6 @@
 .candidate > div { display: grid; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
 
 .candidate > button { flex: none; }
-
-.candidate-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); margin-bottom: var(--s-3); }
-
-/* 输入框默认 width:100%，会把同排的按钮顶到下一行去——「粘一个 ID」和「加进去」
-   是一件事的两半，不该分两行站。 */
-.candidate-tools input { flex: 1 1 200px; width: auto; }
-
-.candidate-section { display: grid; gap: var(--s-3); }
-
-/* 季号对照一行有两个动作：应用和推翻。窄屏上让它们竖着排，别把摘要挤没。 */
-.candidate-actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--s-3); }
-
-.candidate-quality { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
-
-/* Only the channel name may be shortened; the time and trust score wrap to a
-   second line rather than disappear behind the ellipsis. */
-.candidate-origin { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-3) var(--s-4); min-width: 0; }
-
-.candidate-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.candidate-meta { flex: none; white-space: nowrap; }
-
-.candidate-origin a { flex: none; color: var(--accent); }
-
-.candidate-reasons { display: flex; flex-wrap: wrap; gap: var(--s-2); }
-
-.candidate-reasons span { padding: var(--s-1) var(--s-3); border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface-2); }
 
 /* 一条链接一张卡，卡内每行是它的一个去处。摊成平表也能勾，但会丢掉「这两行
    是同一条链接」——而那正是一段消息的真实结构。卡内的行复用 .pack-row，窄屏
@@ -174,56 +138,7 @@
 
 .work-tabs button.is-current { color: var(--text); border-color: var(--line-strong); background: var(--raised); }
 
-/* 剧集映射：一行一个 TMDB 条目、一个状态、一次点击。季号对照是映射完才产生的
-   词典内部结构，界面上不摆，所以这一行没有第二层。 */
-.mapping-list { display: grid; gap: var(--s-3); }
-
-.mapping-entry { display: grid; gap: var(--s-3); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
-
-.mapping-entry > header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s-3) var(--s-5); }
-
-.mapping-entry > header > .mapping-headline { display: grid; flex: 1 1 240px; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
-
-/* 三条同名的《一念永恒》，能一眼分开它们的只有海报。48px 够认出画面又不抢版面；
-   flex 不许它被压扁，缺图时 PosterImage 自己画占位。 */
-.mapping-poster { flex: none; width: 48px; aspect-ratio: 2 / 3; overflow: hidden; border-radius: var(--r-1); background: var(--surface-2); }
-
-.mapping-entry > header strong { font-size: var(--fs-4); }
-
-.mapping-entry p { margin: 0; color: var(--muted); font-size: var(--fs-2); }
-
-/* 手动补集的核对表：一行一集，勾选框和状态在两端，中间是这一集将要收下的文件。
-   文件名可以很长，所以只有它允许被压缩，勾选框和状态永远完整。 */
-.pack-panel { display: grid; gap: var(--s-4); }
-
-.pack-rows {
-  display: grid; gap: var(--s-3); max-height: max(200px, calc(min(80vh, 720px) - 280px));
-  overflow-y: auto; scrollbar-gutter: stable; padding: var(--s-3);
-  border: 1px solid var(--line-soft); border-radius: var(--r-1);
-}
-
 .pack-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
-
-.pack-row.is-picked { border-color: var(--accent-2); background: var(--surface-2); }
-
-.pack-pick { display: flex; align-items: center; gap: var(--s-3); }
-
-.pack-file { display: grid; gap: var(--s-2); min-width: 0; font-size: var(--fs-2); }
-
-.pack-file span { color: var(--muted); }
-
-.pack-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.pack-meta { display: grid; justify-items: end; gap: var(--s-2); font-size: var(--fs-1); }
-
-.pack-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s-3); }
-
-.pack-warn { margin: 0; color: var(--warning); font-size: var(--fs-2); }
-
-.link-card .pack-row { border: 0; padding: var(--s-2) var(--s-3); }
-
-/* 总账靠左，按钮靠右：读的是「会发生什么」，按的是「做不做」。 */
-.pack-tally { flex: 1 1 20em; margin-right: auto; align-self: center; }
 
 @media (max-width: 767px) {
   .subscription-counts { gap: 12px; }
@@ -313,26 +228,6 @@
 .resource-detail-tabs::-webkit-scrollbar { display: none; }
 
 .resource-tab-panel { display: grid; gap: var(--s-5); }
-
-.resource-original-title summary { color: var(--accent); cursor: pointer; }
-
-.resource-original-title p { max-height: 92px; margin: var(--s-3) 0 0; overflow: auto; color: var(--muted); line-height: 1.55; overflow-wrap: anywhere; }
-
-.resource-state-actions { padding-top: var(--s-2); border-top: 1px solid var(--line); }
-
-.resource-origin-list { gap: var(--s-3); }
-
-.resource-origin-list .origin-card { grid-template-columns: minmax(0, 1fr) auto auto auto; }
-
-.origin-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-
-.origin-card { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
-
-.origin-card p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-1); }
-
-.origin-card span { color: var(--muted-2); font-size: var(--fs-1); }
-
-.origin-card a { color: var(--accent); font-size: var(--fs-2); }
 
 @media (max-width: 1023px) {
   /* 同一行改成一张卡：标题独占一行，三个属性并排，状态与日期收在底边。 */
@@ -551,27 +446,6 @@
 
 .candidate-section { display: grid; gap: var(--s-3); }
 
-/* 季号对照一行有两个动作：应用和推翻。窄屏上让它们竖着排，别把摘要挤没。 */
-.candidate-actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--s-3); }
-
-/* 剧集映射：一行一个 TMDB 条目、一个状态、一次点击。季号对照是映射完才产生的
-   词典内部结构，界面上不摆，所以这一行没有第二层。 */
-.mapping-list { display: grid; gap: var(--s-3); }
-
-.mapping-entry { display: grid; gap: var(--s-3); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
-
-.mapping-entry > header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--s-3) var(--s-5); }
-
-.mapping-entry > header > .mapping-headline { display: grid; flex: 1 1 240px; gap: var(--s-2); min-width: 0; overflow-wrap: anywhere; }
-
-/* 三条同名的《一念永恒》，能一眼分开它们的只有海报。48px 够认出画面又不抢版面；
-   flex 不许它被压扁，缺图时 PosterImage 自己画占位。 */
-.mapping-poster { flex: none; width: 48px; aspect-ratio: 2 / 3; overflow: hidden; border-radius: var(--r-1); background: var(--surface-2); }
-
-.mapping-entry > header strong { font-size: var(--fs-4); }
-
-.mapping-entry p { margin: 0; color: var(--muted); font-size: var(--fs-2); }
-
 .candidate-quality { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
 
 /* Only the channel name may be shortened; the time and trust score wrap to a
@@ -631,22 +505,6 @@
 .origin-card span { color: var(--muted-2); font-size: var(--fs-1); }
 
 .origin-card a { color: var(--accent); font-size: var(--fs-2); }
-
-.mapping-panel { display: grid; gap: var(--s-4); margin-top: var(--s-6); padding-top: var(--s-5); border-top: 1px solid var(--line); }
-
-/* 计划与维护：一行就是一件能触发的事——名称、说明、这次跑成什么样在左，
-   状态与动作在右。说明得能换行，所以左半边要显式允许收缩。 */
-.op-main { min-width: 0; }
-
-.op-row .op-meta { margin-top: var(--s-2); color: var(--muted-2); font-size: var(--fs-2); }
-
-.op-failed { color: var(--danger-fg-2); font-weight: 700; }
-
-.action-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--s-4) var(--s-5); }
-
-.action-tiles > div { display: grid; justify-items: start; align-content: start; gap: var(--s-3); min-width: 0; }
-
-.action-tiles span { font-size: var(--fs-2); }
 
 /* .index-diagnostics / .stat-grid.compact 里的裸 div 一直没有规则：标签和数字是
    两个内联兄弟，渲染出来是「正文命中263」。这里给它一个自己的结构，别再借

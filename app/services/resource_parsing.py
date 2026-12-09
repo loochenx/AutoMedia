@@ -54,7 +54,6 @@ _RESOURCE_EPISODE_RE = re.compile(
     r"(?<![A-Za-z0-9@])(?:s\s*0*(\d{1,2})\s*)?e\s*0*(\d{1,3})\b|第\s*0*(\d{1,3})\s*[集话]",
     re.I,
 )
-_RESOURCE_CHINESE_EPISODE_RE = re.compile(r"第\s*0*(\d{1,3})\s*[集话]")
 _RESOURCE_UNSEASONED_EPISODE_RE = re.compile(r"(?<![\d第])0*(\d{1,3})\s*[集话](?!全)")
 _RESOURCE_CHINESE_SEASON_RE = re.compile(r"第\s*([一二三四五六七八九十]{1,3})\s*季")
 _CHINESE_DIGITS = {
@@ -557,9 +556,6 @@ def _parse_one_work(value: str, *, identity_claims: bool = False) -> ResourceStr
 
 def origin_works_json(structure: ResourceStructure) -> Optional[str]:
     """多作品资源的分段结果，写进 ``resource_origin.structured_works_json``。
-
-    单作品资源写 NULL——这一列的意思就是「这条资源装了不止一部作品」，分类看见
-    NULL 就照原来那条路走，2618 条现存资源一个字节都不动。
     """
 
     if len(structure.works) < 2:

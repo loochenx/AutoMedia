@@ -25,11 +25,6 @@ export type SubscriptionEpisode = components["schemas"]["SubscriptionEpisode"];
 export type SubscriptionDetail = components["schemas"]["SubscriptionDetail"];
 export type SubscriptionCreateResult = components["schemas"]["SubscriptionCreateResult"];
 
-export type TmdbSeasonShape = components["schemas"]["TmdbSeasonShape"];
-export type TmdbSibling = components["schemas"]["TmdbSibling"];
-export type SeasonAlias = components["schemas"]["SeasonAlias"];
-export type EpisodeMappingOverview = components["schemas"]["EpisodeMappingOverview"];
-
 export type DashboardResponse = components["schemas"]["DashboardResponse"];
 export type DashboardDrive = components["schemas"]["DashboardDrive"];
 

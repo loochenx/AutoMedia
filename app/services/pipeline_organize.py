@@ -47,12 +47,6 @@ class OrganizeStage:
         self.config = dependencies.config
         self.organizer = dependencies.organizer
 
-    # 一轮整理最多认领这么多条同目标目录的任务。每条要 2 次读（1 秒一次）加
-    # 1 次改名（3 秒一次），批尾再加一次合并搬运和一次核对，25 条约 129 秒，
-    # 对 acquire_next 的 180 秒租约还留着余量，也不至于让一个整季包把 worker
-    # 独占十几分钟。
-    ORGANIZE_BATCH_LIMIT = 25
-
     def _identity_file(self,task: Task,context: FrozenDeliveryContext) -> OriginalFileObservation | None:
         if not isinstance(context,FrozenDeliveryContextV2):
             return None
