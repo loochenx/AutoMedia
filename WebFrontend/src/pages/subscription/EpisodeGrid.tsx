@@ -3,28 +3,30 @@ import { Link } from "react-router-dom";
 import { Empty, FilterBar, SegmentedFilter, Status } from "../../components/UI";
 import { jobDetailUrl } from "../../features/jobs/presentation";
 import type { SubscriptionEpisode } from "../../types";
-import { episodeAliasLabel, episodeCode, episodeOutputLabel, episodeStatusLabel, pipelineStageLabel } from "../../uiLabels";
+import { dateTimeLabel, episodeAliasLabel, episodeCode, episodeOutputLabel, episodeStatusLabel, pipelineStageLabel, resourceWaitLabels } from "../../uiLabels";
 
 const EPISODE_BUCKETS: Array<[value: string, label: string]> = [
-  ["all", "全部"], ["attention", "需要处理"], ["running", "进行中"],
+  ["all", "全部"], ["attention", "需要处理"], ["waiting", "等待中"], ["running", "进行中"],
   ["library", "已入库"], ["pending", "未入库"],
 ];
 
 const BUCKET_EMPTY: Record<string, string> = {
   attention: "这一部没有等着人动手的分集",
+  waiting: "暂无等待中的分集",
   running: "没有正在跑的分集",
   library: "还没有入库的分集",
   pending: "没有还没安排的分集",
 };
 
 export const LIBRARY_STATES = new Set(["completed", "adopted"]);
-const ATTENTION_STATES = new Set(["failed", "awaiting_selection", "waiting_resource", "waiting_user"]);
+const ATTENTION_STATES = new Set(["failed", "awaiting_selection", "waiting_user"]);
 const IDLE_STATES = new Set(["not_aired", "air_date_unknown", "not_in_library", "cancelled"]);
 
 export function episodeBucket(episode: SubscriptionEpisode): string {
   if (LIBRARY_STATES.has(episode.status)) return "library";
   if (episode.deliveryHeld || ATTENTION_STATES.has(episode.status)
-    || episode.canRetry || episode.canSelectCandidate || episode.canResearch) return "attention";
+    || episode.canRetry || episode.canSelectCandidate || episode.resourceWait?.reason === "source_numbering") return "attention";
+  if (episode.status === "waiting_resource" || episode.resourceWait?.reason === "link_backoff") return "waiting";
   if (IDLE_STATES.has(episode.status) || !episode.taskId) return "pending";
   return "running";
 }
@@ -35,11 +37,13 @@ export type EpisodeTaskActions = {
   onResearch: (taskId: string) => void;
   onSelectSource: (episode: SubscriptionEpisode) => void;
   onConfirmFile: (episode: SubscriptionEpisode) => void;
+  onReviewNumbering: (episode: SubscriptionEpisode) => void;
+  onRefreshResources?: () => void;
 };
 
 export function EpisodeSection({
-  episodes, bucket, onBucket, focusEpisode, gridRef, busy,
-  onRetry, onCancel, onResearch, onSelectSource, onConfirmFile,
+  episodes, bucket, onBucket, focusEpisode, gridRef, busy, onRefreshResources,
+  ...actions
 }: {
   episodes: SubscriptionEpisode[];
   bucket: string;
@@ -67,11 +71,7 @@ export function EpisodeSection({
           episode={episode}
           focused={focusEpisode === `${episode.season}x${episode.episode}`}
           busy={busy}
-          onRetry={onRetry}
-          onCancel={onCancel}
-          onResearch={onResearch}
-          onSelectSource={onSelectSource}
-          onConfirmFile={onConfirmFile}
+          {...actions}
         />
       ))}
     </div>
@@ -81,6 +81,8 @@ export function EpisodeSection({
     <>
       <FilterBar>
         <SegmentedFilter label="分集筛选" value={bucket} options={EPISODE_BUCKETS} onChange={onBucket} />
+        {onRefreshResources && visible.some(episode => episode.resourceWait?.reason === "no_verified_resource")
+          && <button disabled={busy} onClick={onRefreshResources}>资源刷新</button>}
       </FilterBar>
       <div ref={gridRef}>
         {!visible.length ? (
@@ -107,6 +109,7 @@ export function EpisodeSection({
 
 export function EpisodeCard({
   episode, focused, busy, movie = false, onRetry, onCancel, onResearch, onSelectSource, onConfirmFile,
+  onReviewNumbering, onRefreshResources,
 }: {
   episode: SubscriptionEpisode;
   focused: boolean;
@@ -117,9 +120,12 @@ export function EpisodeCard({
   const statusLabel = episodeStatusLabel(episode.deliveryHeld ? "delivery_held" : episode.status);
   const stageLabel = episode.failureStage ? pipelineStageLabel(episode.failureStage) : "";
   const failureMessage = episode.deliveryHeld ? episode.deliveryHoldReason : episode.failure?.message;
+  const resourceWait = episode.resourceWait;
+  const refreshResources = resourceWait?.reason === "no_verified_resource" ? onRefreshResources : undefined;
+  const reviewNumbering = resourceWait?.reason === "source_numbering";
   const canCheckTransfer = episode.status === "failed" && episode.failure?.code === "transfer_timeout";
   const canAct = episode.deliveryHeld || episode.canRetry || episode.canCancel || episode.canSelectCandidate
-    || episode.canResearch || episode.canConfirmFile || canCheckTransfer;
+    || episode.canResearch || episode.canConfirmFile || canCheckTransfer || reviewNumbering || refreshResources;
   const aliasLabel = episodeAliasLabel(episode.aliases);
   return (
     <div
@@ -136,9 +142,13 @@ export function EpisodeCard({
       {!movie && episode.airDate && <p className="episode-alias">计划播出：{episode.airDate}</p>}
       {!episode.deliveryHeld && episode.functionLabel && <p>{episode.functionLabel}{stageLabel && stageLabel !== episode.functionLabel ? ` · ${stageLabel}` : ""}</p>}
       {failureMessage && <EpisodeFailure message={failureMessage} />}
+      {resourceWait && <p className="muted">{resourceWaitLabels[resourceWait.reason]}
+        {resourceWait.retryAt && ` · 重试时间 ${dateTimeLabel(resourceWait.retryAt)}`}</p>}
       {taskId && canAct && (
         <div className="episode-actions">
           {episode.deliveryHeld ? <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)}>查看任务</Link> : <>
+            {reviewNumbering && <button className="primary" onClick={() => onReviewNumbering(episode)}>核对资源编号</button>}
+            {refreshResources && <button disabled={busy} onClick={refreshResources}>资源刷新</button>}
             {episode.canSelectCandidate && <button className="primary" onClick={() => onSelectSource(episode)}>选源</button>}
             {episode.canConfirmFile && <button className="primary" onClick={() => onConfirmFile(episode)}>指认文件</button>}
             {canCheckTransfer && <button onClick={() => onConfirmFile(episode)}>核对原文件</button>}
