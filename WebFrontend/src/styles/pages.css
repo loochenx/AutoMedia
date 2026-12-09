@@ -107,8 +107,6 @@
 
 .episode-failure[open] .failure-ellipsis { display: none; }
 
-.episode-season > summary { padding-block: var(--s-3); border-bottom: 1px solid var(--line); }
-
 .candidate { display: flex; align-items: center; justify-content: space-between; gap: var(--s-5); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
 
 .candidate p { margin: var(--s-2) 0; color: var(--muted); font-size: var(--fs-1); }
@@ -137,8 +135,6 @@
 .work-tabs button { color: var(--muted); background: transparent; }
 
 .work-tabs button.is-current { color: var(--text); border-color: var(--line-strong); background: var(--raised); }
-
-.pack-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-4); padding: var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
 
 @media (max-width: 767px) {
   .subscription-counts { gap: 12px; }
@@ -466,9 +462,6 @@
    文件名可以很长，所以只有它允许被压缩，勾选框和状态永远完整。 */
 .pack-panel { display: grid; gap: var(--s-4); }
 
-/* 写死 46vh 的时候，屏幕再高也只显示 5 行，第 6 行从中间被切断、且没有任何边界
-   提示它下面还有内容。改成从弹窗自己的高度里扣掉标题栏、摘要、批量按钮和底部
-   按钮，剩下的都给行列表；再给它一圈边和一点内距，让「这是个能滚的框」看得见。 */
 .pack-rows { display: grid; gap: var(--s-3); max-height: max(200px, calc(min(80vh, 720px) - 280px)); overflow-y: auto; scrollbar-gutter: stable; padding: var(--s-3); border: 1px solid var(--line-soft); border-radius: var(--r-1); }
 
 .pack-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-4); padding: var(--s-4) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-1); }
@@ -506,9 +499,6 @@
 
 .origin-card a { color: var(--accent); font-size: var(--fs-2); }
 
-/* .index-diagnostics / .stat-grid.compact 里的裸 div 一直没有规则：标签和数字是
-   两个内联兄弟，渲染出来是「正文命中263」。这里给它一个自己的结构，别再借
-   .stat-grid——那个类的孩子应该是 <Stat>。 */
 .index-diagnostics { padding: var(--s-4); border: 1px solid var(--line-soft); border-radius: var(--r-1); background: var(--well); }
 
 .index-diagnostics > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-2); }

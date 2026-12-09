@@ -246,10 +246,6 @@ class PipelineEngine:
 
     async def _worker_loop(self) -> None:
         """一直转到 ``stop()``；任何一圈出的错都不许把循环本身带走。
-
-        以前只有 ``process`` 抛出的异常有人接。认领任务、或者下面那几个善后
-        分支自己再抛一次——SQLite 忙等超时就够了——异常就直接穿出协程，
-        流水线从此停工，只有重启容器才回得来。
         """
         while not self.closed:
             try:

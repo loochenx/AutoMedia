@@ -66,10 +66,6 @@ URL_ACCESS_RE = re.compile(
 RECENT_INDEX_BATCH_SIZE = 100
 RECENT_INDEX_PAGE_DELAY_SECONDS = 2
 CHANNEL_ENTITY_CACHE_SECONDS = 600
-# 增量同步多久轮一次。最初是 10 分钟，实测太密：近 7 天 2629 次增量同步里只有
-# 100 次（3%）真收到了新资源，其余每一次都照付一遍解频道实体、抢 Telegram 锁
-# 和收尾入库的开销——一天 432 轮，光 ``lock.telegram`` 就占住约 300 秒。1 小时
-# 把这笔开销砍到六分之一，同时让最忙那个频道的峰值小时刚好关在单轮里。
 INCREMENTAL_SYNC_INTERVAL = timedelta(hours=1)
 # 一轮增量同步最多读多少条。**间隔一拉长这个数就必须跟着涨**：最忙的那个频道
 # 日产 9546 条消息，500 条的老上限在 10 分钟一轮时就已经撞满过 14 次；改成一

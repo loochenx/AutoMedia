@@ -623,13 +623,6 @@ class JobReadModel:
 
     def resumable_pack_scan(self, subscription_id: str) -> Optional[Dict[str, Any]]:
         """The scan this subscription could pick up again, if there is one.
-
-        The checklist is the only surface that renders a scan's answer, and it
-        used to be reachable only through the ``?scan=`` the dialog had just
-        written.  Navigate away and the reading was stranded: the job had spent
-        minutes of the account's 115 rate budget and the door to its result was
-        gone.  Nothing marks a scan「已确认」-- what is still missing does that
-        job better, since it also survives confirming half a pack.
         """
 
         for job in self.store.recent_for_target("share_cherry_pick", subscription_id):
