@@ -521,14 +521,17 @@ it("只在执行器仍接受取消时提交当前批次", async () => {
 
 
 it.each([
-  ["web", "只更新网页，刷新页面生效。后台任务继续运行。"],
-  ["backend", "等待在途任务结束后重启 AutoMedia，页面会短暂断开。"],
+  ["web", "只更新网页，刷新后生效。后台任务继续运行。"],
+  ["backend", "任务结束后重启 AutoMedia，页面会短暂断开。"],
 ])("提交所展示的 %s 安装预览", async (method, description) => {
   const planToken = "a".repeat(64);
   const fetchMock = mount({ ...base, planToken, components: [{ ...base.components[0], id: "automedia",
     name: "AutoMedia", method, currentVersion: "v4.0.44", latestVersion: "v4.0.45" }] });
   await screen.findByText(description);
-  fireEvent.click(screen.getByRole("button", { name: "安装应用更新" }));
+  expect(screen.queryByRole("button", { name: "检查更新" })).not.toBeInTheDocument();
+  const install = screen.getByRole("button", { name: "安装应用更新" });
+  expect(install).toHaveAccessibleDescription(description);
+  fireEvent.click(install);
   await waitFor(() => expect(fetchMock.mock.calls.find(([url]) => String(url).endsWith("/run"))?.[1]?.body)
     .toBe(JSON.stringify({ services: ["automedia"], planToken })));
 });

@@ -80,13 +80,6 @@ export function runHeading(run: UpdateRun, operation?: UpdateOperation): string 
   return updatePhaseLabel(run.phase);
 }
 
-export function elapsedLabel(start: string, clock: number): string {
-  const minutes = Math.floor(Math.max(0, clock - Date.parse(start)) / 60_000);
-  if (!Number.isFinite(minutes)) return "—";
-  if (minutes < 1) return "不足 1 分钟";
-  return minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`;
-}
-
 export async function fetchUpdateStatus(signal: AbortSignal) {
   try {
     return await timedApi<SystemUpdateStatus>("/api/v1/system/updates", { signal });

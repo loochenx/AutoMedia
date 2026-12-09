@@ -8,7 +8,7 @@ import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } fr
 import { useActionFeedback } from "../hooks";
 import type { SystemUpdateStatus, UpdateAccepted, UpdateRequestReceipt } from "../types";
 import { dateTimeLabel, nasMigrationCodeLabels, nasMigrationStageLabels, nasMigrationStateLabels, updateAvailabilityLabels, updateComponentLabel, updatePhaseLabel, updateStageLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
-import { activeUpdatePhases, createUpdateRequestId, elapsedLabel, fetchUpdateStatus, managedUpdateServices, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, readUpdateIntent, saveUpdateIntent, type UpdateIntent, type UpdateOperation, type UpdateRun } from "../features/system-updates/model";
+import { activeUpdatePhases, createUpdateRequestId, fetchUpdateStatus, managedUpdateServices, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, readUpdateIntent, saveUpdateIntent, type UpdateIntent, type UpdateOperation, type UpdateRun } from "../features/system-updates/model";
 
 type Component = NonNullable<SystemUpdateStatus["components"]>[number];
 const path = "/api/v1/system/updates";
@@ -73,14 +73,14 @@ function NasMigrationReceipt({ receipt }: { receipt: NonNullable<SystemUpdateSta
     <CopyUpdateText text={JSON.stringify(receipt, null, 2)} />
     {receipt.state !== "succeeded" && <p><a href={`${updateGuide}#镜像升级预检与回执`} target="_blank" rel="noreferrer">查看迁移排查说明</a></p>}
   </details>;
-  if (receipt.state === "succeeded") return <details className="panel update-settings">
-    <summary>最近一次迁移 · {nasMigrationStateLabels.succeeded}</summary>
+  if (receipt.state === "succeeded") return <section>
+    <h3>最近一次迁移 · {nasMigrationStateLabels.succeeded}</h3>
     {metadata}
     <p>{receipt.pendingMigrations?.length
       ? `已核对 ${receipt.pendingMigrations.length} 项迁移${receipt.resumed ? "，已从中断处继续" : ""}。`
       : "数据库已是目标结构。"}</p>
     {diagnostics}
-  </details>;
+  </section>;
 
   const blockingTasks = [
     ...(receipt.blockers.taskIds ?? []).map(id => ({ id, kind: "media", label: "任务" })),
@@ -115,7 +115,6 @@ export function SystemUpdatesPage() {
   const [intent, setIntent] = useState<UpdateIntent | null>(readUpdateIntent);
   const [unconfirmedAt, setUnconfirmedAt] = useState<number | null>(() => readUpdateIntent()?.createdAt ?? null);
   const rememberIntent = (value: UpdateIntent | null) => { saveUpdateIntent(value); setIntent(value); };
-  const [clock, setClock] = useState(Date.now);
   const cachedStatus = useMemo<SystemUpdateStatus | undefined>(() => saved ? { available: false, connected: false, run: saved.run } : undefined, [saved]);
   const status = useQuery({
     queryKey: updateQueryKey,
@@ -196,12 +195,6 @@ export function SystemUpdatesPage() {
       }
     }
   }, [receipt.data, intent, client, report]);
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => { if (!document.hidden) setClock(Date.now()); }, 15_000);
-    return () => clearInterval(timer);
-  }, [running]);
-
   const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; planToken?: string; checkFirst?: boolean; automatic?: boolean; target?: "suite" }) => void action.run(async () => {
     const kind = operation === "run" ? "update" : operation;
     const submitted: UpdateIntent = { id: createUpdateRequestId(), operation: kind, createdAt: Date.now() };
@@ -248,7 +241,6 @@ export function SystemUpdatesPage() {
   const failure = details?.failure;
   const steps = run?.steps || [];
   const visibleSteps = steps.filter(step => step.state !== "skipped" || step.message);
-  const skipped = steps.filter(step => step.state === "skipped" && !step.message);
   const failureStage = failure ? updateStageLabel(failure.stage) || updatePhaseLabel(failure.phase) : null;
   const diagnostics = run && [`请求 ${run.id}`, failureStage, failure?.message, run.message,
     ...steps.filter(step => step.message).map(step => `${updateComponentLabel(step.service)} · ${step.message}`),
@@ -266,7 +258,7 @@ export function SystemUpdatesPage() {
   const finishedCheck = run?.phase === "succeeded" && (operation === "check" || operation === "update" && !installed);
   const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
   const migration = value?.nasMigration;
-  const installButton = <button type="button" className="primary"
+  const installButton = <button key="install" type="button" className="primary"
     disabled={!fresh || !previewReady || !value?.available || !eligible.length || running || action.busy || !!unconfirmedAt}
     aria-busy={submitting === "update" || (running && operation === "update")}
     aria-describedby={preview ? "install-preview" : undefined}
@@ -277,7 +269,7 @@ export function SystemUpdatesPage() {
 
   return <>
     <PageHeader title="系统更新" extra={<div className="update-actions">
-      <button key={reconnecting ? "reconnect" : "check"} type="button"
+      {showInstallAction && !reconnecting ? installButton : <button key={reconnecting ? "reconnect" : "check"} type="button"
         className={checkAndInstall && !nasRequired ? "primary" : undefined}
         disabled={action.busy || (!reconnecting && (!value?.available || running))}
         aria-busy={submitting === checking || (running && operation === checking)}
@@ -286,7 +278,7 @@ export function SystemUpdatesPage() {
           : checkAndInstall ? () => submit("run", { services: ["automedia"], checkFirst: true }) : () => submit("check")}>
         {(submitting === checking || (running && operation === checking)) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
         {reconnecting ? "重新连接" : checkAndInstall ? "检查并更新" : run?.phase === "failed" ? "重新检查" : "检查更新"}
-      </button>
+      </button>}
       {!method && installButton}
     </div>} />
     <ActionNotice feedback={action.feedback} />
@@ -300,9 +292,7 @@ export function SystemUpdatesPage() {
         {run.message && run.message !== title && !failure && <p>{run.message}</p>}
         {failure && <p className="job-failure">{failure.service ? `${updateComponentLabel(failure.service)}：` : ""}{failure.message}</p>}
         {failureStage && <p className="muted">失败阶段：{failureStage}</p>}
-        <p className="muted">{run.finishedAt ? dateTimeLabel(run.finishedAt) : `用时 ${elapsedLabel(run.startedAt, clock)}`}</p>
         <Steps steps={visibleSteps} failure={failure?.message} />
-        {skipped.length > 0 && <details><summary>已跳过 {skipped.length} 个组件</summary><Steps steps={skipped} /></details>}
         {run.phase === "failed" && run.message !== "更新已取消" && diagnostics && <CopyUpdateText key={run.id} text={diagnostics} />}
         {value.run?.id === run.id && <DiagnosticDetails url={`${path}/requests/${encodeURIComponent(run.id)}/diagnostics`} />}
         {run.steps?.some(step => step.message === "沿用当前数据") && <p className="muted">已恢复组件沿用当前数据。</p>}
@@ -316,10 +306,6 @@ export function SystemUpdatesPage() {
           {value.canCancel && <button type="button" disabled={!fresh || action.busy} onClick={() => cancelUpdate(run.id)}>取消本次更新</button>}
         </div>}
         {installed && <button type="button" onClick={() => window.location.reload()}>刷新页面</button>}
-        {details?.stageStartedAt && running && <div className="update-times muted">
-          <span>阶段开始 {dateTimeLabel(details.stageStartedAt)}</span>
-          {details.updatedAt && <span>最近进展 {dateTimeLabel(details.updatedAt)}</span>}
-        </div>}
       </section>}
       <section className="panel update-versions">
         <div className="section-heading"><h2>组件版本</h2><span className="muted" role="status">{finishedCheck ? "检查完成" : value.checkedAt ? `检查于 ${dateTimeLabel(value.checkedAt)}` : "尚未检查"}</span></div>
@@ -333,7 +319,7 @@ export function SystemUpdatesPage() {
           {[...new Set(suite.map(component => component.reason).filter(reason => reason && !(method === "nas" && reason === "此版本需到飞牛更新镜像")))].map(reason => <p className="muted" key={reason}>{reason}</p>)}
         </div>}
         {officials.length > 0 && <div className="list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>}
-        {checkAndInstall && !running && <p className="muted" id="check-and-install-impact">发现兼容版本后自动安装，可能短暂重启应用。</p>}
+        {checkAndInstall && !running && <p className="muted" id="check-and-install-impact">兼容更新会直接安装，可能短暂重启。</p>}
         {nasRequired && <section className="update-path" aria-label="飞牛镜像升级">
           <a className="button-link primary" href={`${updateGuide}#飞牛镜像升级`} target="_blank" rel="noreferrer">查看飞牛升级步骤</a>
           <p>新镜像启动时会自动核对数据库并执行所需迁移。</p>
@@ -342,19 +328,17 @@ export function SystemUpdatesPage() {
             <CopyUpdateText key={nasImage} text={nasImage} label="镜像地址" />
           </details>}
         </section>}
-        {(preview || showInstallAction) && <section className="install-preview" aria-label="安装预览">
-          {preview && <div id="install-preview">
+        {preview && <section className="install-preview" aria-label="安装预览">
+          <div id="install-preview">
             {applicationUpdate
-              ? <p>{method === "web" ? "只更新网页，刷新页面生效。后台任务继续运行。" : "等待在途任务结束后重启 AutoMedia，页面会短暂断开。"}</p>
+              ? <p>{method === "web" ? "只更新网页，刷新后生效。后台任务继续运行。" : "任务结束后重启 AutoMedia，页面会短暂断开。"}</p>
               : <>
                 <strong>{previewComponents.map(item => item.name).join(" · ")}</strong>
                 <p>{eligible.some(id => suiteServices.has(id)) ? "当前执行器将在安装时核对套件，服务可能短暂中断。" : "更新所选组件时，该组件可能短暂中断。"}</p>
               </>}
-          </div>}
-          {showInstallAction && <div className="update-actions">{installButton}</div>}
+          </div>
         </section>}
       </section>
-      {migration?.state === "succeeded" && <NasMigrationReceipt key={migration.targetRevision} receipt={migration} />}
       <details className="panel update-settings"><summary>更新设置</summary>
         {!method && <h3>自动更新</h3>}
         <div className="form-grid">
@@ -363,6 +347,7 @@ export function SystemUpdatesPage() {
           {!method && <SwitchField label="PanSou" checked={value.automatic ?? true} disabled={!fresh || !value.available || running || action.busy || !!unconfirmedAt}
             onChange={automatic => submit("policy", { automatic })} />}
         </div>
+        {migration?.state === "succeeded" && <NasMigrationReceipt key={migration.targetRevision} receipt={migration} />}
       </details>
     </div>}
   </>;
