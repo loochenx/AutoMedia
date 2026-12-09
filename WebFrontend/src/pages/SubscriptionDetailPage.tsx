@@ -17,8 +17,6 @@ import { EpisodeCard, EpisodeSection, episodeBucket, LIBRARY_STATES } from "./su
 import { SubscriptionInventoryNotice } from "./subscription/SubscriptionInventoryNotice";
 import { candidateDialogTitle, filesDialogTitle, SubscriptionCandidates, TransferFilePicker } from "./subscription/TransferFilePicker";
 
-export { episodeBucket };
-
 const refreshResultLabels: Record<string, string> = {
   eligible: "等待刷新",
   running: "正在刷新",
