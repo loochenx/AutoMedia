@@ -10,10 +10,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: publish-runtime
-  cancel-in-progress: false
-
 jobs:
   publish:
     if: >-
@@ -22,6 +18,9 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository &&
       (contains(github.event.workflow_run.head_commit.message, '[release]') ||
        startsWith(github.event.workflow_run.head_commit.message, 'Release v'))
+    concurrency:
+      group: publish-runtime
+      queue: max
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -169,18 +168,11 @@ jobs:
           if-no-files-found: error
       - name: Publish update pointer
         env:
-          IMAGE: ${{ steps.release.outputs.image }}
           REVISION: ${{ steps.release.outputs.revision }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.release.outputs.version }}
           NORMAL_DIGEST: ${{ steps.verify.outputs.normal_digest }}
           CATALOG_DIGEST: ${{ steps.verify.outputs.catalog_digest }}
           RUNTIME_TAG: ${{ steps.verify.outputs.runtime_tag }}
         run: |
-          # An older CI run finishing late must never move latest backwards.
-          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          if [ "$current" = "$REVISION" ]; then
-            docker buildx imagetools create --tag "$IMAGE:$VERSION" "$NORMAL_DIGEST"
-            docker buildx imagetools create --tag "$IMAGE:latest" "$NORMAL_DIGEST"
-            docker buildx imagetools create --tag "$IMAGE:$RUNTIME_TAG" --tag "$IMAGE:release-latest" "$CATALOG_DIGEST"
-          fi
+          PYTHONPATH=tools python3 -c 'from publish_release_set import publish_pointers; import sys; publish_pointers(*sys.argv[1:])' \
+            "$VERSION" "$REVISION" "$NORMAL_DIGEST" "$CATALOG_DIGEST" "$RUNTIME_TAG"

@@ -110,6 +110,7 @@ def test_management_read_models_and_validation_branches(monkeypatch):
         assert client.get("/api/v1/jobs?module=bad").status_code == 400
         assert client.get("/api/v1/jobs?state=bad").status_code == 400
         assert client.get("/api/v1/jobs?states=failed,bad").status_code == 400
+        assert client.get("/api/v1/jobs?attention=bad").status_code == 422
         assert client.get(
             "/api/v1/jobs?states=waiting_user,failed"
         ).status_code == 200

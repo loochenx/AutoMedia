@@ -93,6 +93,12 @@ export function episodeCoordinateLabel(season: number, episode: number): string 
   return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
 }
 
+export const jobAttentionLabels = {
+  episode_mapping: "剧集编号",
+  original_transfer: "原转存",
+  original_file: "待指认文件",
+};
+
 // 手动补集的预览表：每一行说的是「这一集在这个包里是什么处境」。
 export const packRowStatusLabels: Record<string, string> = {
   identity_review: "剧集身份待核对",

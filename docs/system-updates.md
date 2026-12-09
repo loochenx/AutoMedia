@@ -72,3 +72,5 @@ docker run --rm --network none --read-only --user 1000:1001 \
 正式版通过 main CI、镜像校验、数据库迁移、浏览器旧资源加载、故障回滚、Docker 重启和暂停镜像验收后推进发布指针。发布目录协议 4 包含 `normal` 和 `hold` 两个不可变镜像摘要，也可以在 GitHub Actions 的 `nas-release-set-dockerhub` 里获取。Compose 默认使用 `docker.io/loochenx/automedia:latest`，通过飞牛检查镜像版本。需要固定版本时，将 `AUTOMEDIA_RUNTIME_IMAGE` 设置为已验收的正常镜像摘要，并保留同版暂停摘要。需要核对协议 2/3 的历史目录时，可使用[对应发布版本的目录工具](https://github.com/loochenx/AutoMedia/blob/f4c0f7b83c3844da80fd91fb20cc6621095dcf1f/tools/release_catalog.py)。
 
 正式镜像和应用包可匿名读取。GitHub Actions 使用 Secret `DOCKERHUB_TOKEN` 推送到 `docker.io/loochenx/automedia`。正式版自动应用更新默认关闭。
+
+正式版通过门禁后发布自己的版本标签。发布作业排队执行，`latest` 和 `release-latest` 按正式版本前进，每条运行时兼容通道独立保留该通道的最新版。发布在标签更新之间中断时，重新运行同一发布作业可补齐。

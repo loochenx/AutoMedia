@@ -26,7 +26,36 @@ from .constants import (
     is_resolved_job_history,
 )
 from .media_projection import MediaJobProjection
+from .page_query import JobAttention
 from .store import JobStore
+
+
+# Keep the three filter options aligned with the console's recovery links.
+_ATTENTION_SQL = """
+CASE
+  WHEN state_group='waiting_user' AND delivery_hold_reason IN (
+      'identity_original_transfer_review', 'identity_mapping_changed', 'resource_evidence_changed',
+      'original_transfer_failed', 'original_file_content_changed'
+  ) THEN 'original_transfer'
+  WHEN state_group='waiting_user' AND subscription_id IS NOT NULL AND episode>0
+      AND delivery_hold_reason IN (
+          'identity_coordinates_review', 'identity_candidate_source_changed', 'identity_candidate_not_resolved',
+          'original_file_target_unconfirmed', 'original_file_interpretation_withdrawn', 'original_file_mapping_changed'
+      ) THEN 'episode_mapping'
+  WHEN state_group='failed' THEN CASE
+      WHEN failure_code IN (
+          'identity_original_transfer_review', 'identity_mapping_changed', 'resource_evidence_changed',
+          'original_transfer_failed', 'original_file_content_changed'
+      ) THEN 'original_transfer'
+      WHEN subscription_id IS NOT NULL THEN CASE
+          WHEN episode>0 AND failure_code='season_unknown' THEN 'episode_mapping'
+          WHEN failure_code='transfer_timeout' THEN 'original_transfer'
+          WHEN failure_code IN ('file_not_matched', 'file_identity_unconfirmed', 'file_target_conflict') THEN 'original_file'
+      END
+  END
+END
+"""
+
 
 class JobReadModel:
     def __init__(
@@ -317,6 +346,7 @@ class JobReadModel:
         states: Optional[Iterable[str]] = None,
         *,
         updated_after: str | None = None,
+        attention: JobAttention | None = None,
     ) -> Dict[str, Any]:
         bounded_limit = max(1, min(int(limit), 200))
         if function and function not in FUNCTIONS:
@@ -348,6 +378,9 @@ class JobReadModel:
             if function:
                 filters.append("function_group = ?")
                 values.append(function)
+            if attention:
+                filters.append(f"({_ATTENTION_SQL}) = ?")
+                values.append(attention)
             if updated_after:
                 filters.append("updated_at > ?")
                 values.append(updated_after)
@@ -403,7 +436,7 @@ class JobReadModel:
             job_function = function
         else:
             include_jobs = module != "media"
-        if include_jobs:
+        if include_jobs and attention is None:
             clauses: List[str] = [JOB_HISTORY_VISIBLE_SQL]
             params: List[Any] = []
             if module:
