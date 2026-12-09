@@ -27,7 +27,6 @@ RUN python tools/code_package.py /release /code "$AUTOMEDIA_REVISION" "$AUTOMEDI
 FROM python:3.12-slim AS final
 ARG AUTOMEDIA_REVISION=development
 ARG AUTOMEDIA_VERSION=development
-ARG AUTOMEDIA_RELEASE_REPOSITORY=ghcr.io/loochenx/automedia
 LABEL org.opencontainers.image.source="https://github.com/loochenx/AutoMedia" \
     org.opencontainers.image.title="AutoMedia" \
     org.opencontainers.image.version="${AUTOMEDIA_VERSION}" \
@@ -37,7 +36,6 @@ ENV VIRTUAL_ENV=/opt/venv \
     PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    AUTOMEDIA_RELEASE_REPOSITORY="${AUTOMEDIA_RELEASE_REPOSITORY}" \
     AUTOMEDIA_DATA_DIR=/data
 WORKDIR /app
 COPY --from=python-builder /opt/venv /opt/venv

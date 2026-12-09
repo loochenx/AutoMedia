@@ -224,11 +224,10 @@ it("展示正式版本号，不展示旧提交哈希或镜像摘要", async () =
   expect(document.body.textContent).not.toContain("ghcr.io");
 });
 
-it("正确展示并缓存 Beta 通道版本号，最新版显示最新而非待检查", async () => {
+it("正确展示并缓存历史预览版本号，最新版显示最新而非待检查", async () => {
   const beta = "v4.0.39-beta.0123456789ab";
   mount({
     ...base,
-    releaseChannel: "beta",
     suiteVersion: "v4.0.38",
     targetVersion: beta,
     components: [
@@ -246,7 +245,6 @@ it("正确展示并缓存 Beta 通道版本号，最新版显示最新而非待�
   localStorage.clear();
   mount({
     ...base,
-    releaseChannel: "beta",
     suiteVersion: beta,
     targetVersion: beta,
     components: [
@@ -536,7 +534,7 @@ it.each([
 });
 
 it("飞牛升级提示使用当前镜像的 Docker Hub 发布源", async () => {
-  mount({ ...base, releaseChannel: "stable", components: [{ ...base.components[0],
+  mount({ ...base, components: [{ ...base.components[0],
     id: "automedia", name: "AutoMedia", method: "nas", currentVersion: "v4.0.55", latestVersion: "v4.0.56",
     source: "docker.io/loochenx/automedia:release-latest", updateAvailable: false, canUpdate: false,
   }] });

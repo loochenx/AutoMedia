@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 from app.config import AppPaths
 from app.contracts.diagnostics import DiagnosticEntry, DiagnosticReport
 from app.contracts.system_updates import (
-    ACTIVE_UPDATE_PHASES, INSTALL_PLAN_CHANGED, MANAGED_UPDATE_SERVICES, SUITE_UPDATE_SERVICES, NasMigrationReport, ReleaseChannel, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
+    ACTIVE_UPDATE_PHASES, INSTALL_PLAN_CHANGED, MANAGED_UPDATE_SERVICES, SUITE_UPDATE_SERVICES, NasMigrationReport, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
     UpdateInstallContext, UpdateOperation, UpdatePolicyMetadata, UpdateRequest, UpdateRequestReceipt, UpdateRun, UpdateRunDetails, UpdateServiceID,
 )
 from app.security import redact_sensitive
@@ -82,8 +82,6 @@ class SystemUpdates:
                     status.canCancel = policy.canCancel
                 if policy.drain is not None:
                     status.drain = policy.drain
-                if policy.releaseChannel is not None:
-                    status.releaseChannel = policy.releaseChannel
             status.components = [component for component in status.components if component.id in MANAGED_UPDATE_SERVICES]
             for component in status.components:
                 if component.id == "automedia":
@@ -216,10 +214,10 @@ class SystemUpdates:
                 state="not_received" if record.get('state') == 'not_received' else "unconfirmed")
 
     def submit(self, operation: UpdateOperation, services: Sequence[UpdateServiceID] | None = None,
-               *, automatic: bool | None = None, channel: ReleaseChannel | None = None, request_id: UUID | None = None,
+               *, automatic: bool | None = None, request_id: UUID | None = None,
                plan_token: str | None = None, check_first: bool = False) -> UpdateAccepted:
         if request_id is None:
-            return self._submit(operation, services, channel=channel, automatic=automatic, plan_token=plan_token,
+            return self._submit(operation, services, automatic=automatic, plan_token=plan_token,
                                 check_first=check_first)
         from app.services.update_receipts import ReceiptStore
         store = ReceiptStore(self.channel / "requests")
@@ -228,8 +226,6 @@ class SystemUpdates:
             payload["planToken"] = plan_token
         if check_first:
             payload["checkFirst"] = True
-        if channel is not None:
-            payload["channel"] = channel
         with store.locked():
             previous = store.read(request_id)
             if previous:
@@ -240,7 +236,7 @@ class SystemUpdates:
             # Interruption here is ambiguous, never permission to resubmit.
             store.write(request_id, {"state": "prepared", "payload": payload})
             try:
-                result = self._submit(operation, services, channel=channel, automatic=automatic, request_id=request_id,
+                result = self._submit(operation, services, automatic=automatic, request_id=request_id,
                                       plan_token=plan_token, check_first=check_first)
             except (UpdateUnavailable, UpdateConflict):
                 store.write(request_id, {"state": "not_received"})
@@ -250,7 +246,7 @@ class SystemUpdates:
 
     def _submit(
         self, operation: UpdateOperation, services: Sequence[UpdateServiceID] | None = None,
-        *, automatic: bool | None = None, channel: ReleaseChannel | None = None, request_id: UUID | None = None,
+        *, automatic: bool | None = None, request_id: UUID | None = None,
         plan_token: str | None = None, check_first: bool = False,
     ) -> UpdateAccepted:
         status = self.status()
@@ -278,13 +274,9 @@ class SystemUpdates:
             if (set(selected) != SUITE_UPDATE_SERVICES or len(selected) != len(SUITE_UPDATE_SERVICES)
                     or status.suiteAutomatic is None):
                 raise UpdateUnavailable("更新控制器尚不支持自建套件自动更新，请先一键更新。")
-        if selected and operation == "policy" and automatic and status.releaseChannel == "beta":
-            raise UpdateUnavailable("Beta 通道仅支持手动安装")
-        if channel is not None and status.releaseChannel is None:
-            raise UpdateUnavailable("当前更新控制器不支持切换通道")
         request = UpdateRequest(
             id=request_id or uuid4(), operation=operation, services=selected,
-            channel=channel, planToken=plan_token, checkFirst=check_first, automatic=automatic, createdAt=datetime.now(timezone.utc),
+            planToken=plan_token, checkFirst=check_first, automatic=automatic, createdAt=datetime.now(timezone.utc),
         )
         directory = os.open(self.channel / "requests", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         name = f".{request.id}.tmp"
@@ -292,7 +284,7 @@ class SystemUpdates:
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
             try:
                 with os.fdopen(fd, "w") as stream:
-                    excluded = {key for key in ("channel", "planToken") if getattr(request, key) is None}
+                    excluded = {"planToken"} if plan_token is None else set()
                     if not check_first:
                         excluded.add("checkFirst")
                     json.dump(request.model_dump(mode="json", exclude=excluded), stream)

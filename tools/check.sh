@@ -40,7 +40,7 @@ require_python() {
 
 if wants backend; then
     echo "==> 0. Shell syntax"
-    bash -n tools/check.sh tools/deploy-nas.sh tools/publish_beta.sh tools/registry_tag_exists.sh
+    bash -n tools/check.sh tools/deploy-nas.sh tools/registry_tag_exists.sh
 
     require_python
 
@@ -127,7 +127,7 @@ with ExitStack() as cleanup:
         fixture = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="automedia-compose-check-")))
         (fixture / "pansou.env").write_text("")
         env_file = Path("/dev/null")
-        environment.update(AUTOMEDIA_RUNTIME_IMAGE="ghcr.io/loochenx/automedia:latest",
+        environment.update(AUTOMEDIA_RUNTIME_IMAGE="docker.io/loochenx/automedia:latest",
             AUTOMEDIA_ADMIN_PASSWORD="check-only-password", AUTOMEDIA_COOKIE_SECURE="false",
             PANSOU_ENV_FILE=str(fixture / "pansou.env"))
     configs = []

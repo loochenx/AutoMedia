@@ -67,7 +67,7 @@ STRM/NFO 维护使用持久化修改意图。资产页的“本地修改待核�
 
 `automedia` Compose 项目包含三个业务服务，沿用 Docker 默认 `bridge`。仓库根目录的 `compose.yaml` 是唯一源码模板，镜像和私有路径输入见 `deploy/runtime.env.example`。镜像中的模板位于 `/opt/automedia/compose.yaml`。NAS 使用安装目录中的 `docker-compose.yml`。
 
-AutoMedia 的 GitHub 仓库为 `loochenx/AutoMedia`，公开镜像仓库为 `ghcr.io/loochenx/automedia`。NAS 部署使用 `automedia` Compose 项目名与 `AUTOMEDIA_*` 环境变量。已有安装切换前须核对挂载路径、数据库和外部卷，详见[首次切换到三容器](system-updates.md#首次切换到三容器)。
+AutoMedia 的 GitHub 仓库为 `loochenx/AutoMedia`，公开镜像仓库为 `docker.io/loochenx/automedia`。NAS 部署使用 `automedia` Compose 项目名与 `AUTOMEDIA_*` 环境变量。已有安装切换前须核对挂载路径、数据库和外部卷，详见[首次切换到三容器](system-updates.md#首次切换到三容器)。
 
 | 服务 | 监听与入口 | 数据边界 |
 | --- | --- | --- |

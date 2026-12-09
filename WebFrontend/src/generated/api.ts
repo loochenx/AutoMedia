@@ -6463,8 +6463,6 @@ export interface components {
             planToken?: string | null;
             /** Reason */
             reason?: string | null;
-            /** Releasechannel */
-            releaseChannel?: ("stable" | "beta") | null;
             run?: components["schemas"]["UpdateRun"] | null;
             runDetails?: components["schemas"]["UpdateRunDetails"] | null;
             /** Suiteautomatic */
@@ -7428,8 +7426,6 @@ export interface components {
         UpdatePolicy: {
             /** Automatic */
             automatic: boolean;
-            /** Channel */
-            channel?: ("stable" | "beta") | null;
             /**
              * Target
              * @default pansou

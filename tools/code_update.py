@@ -15,7 +15,6 @@ from app.contracts.system_updates import UpdateStep
 from update_feedback import UpdateCancelled
 from code_package import REVISION, extract, validate
 import code_registry
-from release_catalog import catalog_source
 
 BASE_RECORD = Path("/opt/automedia/code-release.json")
 
@@ -25,8 +24,8 @@ def release_version(record):
     return (*map(int, number.split(".")), not beta)
 
 
-def on_release_channel(record, channel):
-    return ("-beta." in record["version"]) == (channel == "beta")
+def is_stable_release(record):
+    return "-beta." not in record["version"]
 
 
 def sync_dir(path):
@@ -90,25 +89,24 @@ class CodeUpdates:
         self.target = self.layer = None
         if not deployed or os.environ.get("AUTOMEDIA_RELEASE_CATALOG"):
             return
-        channel = self.owner.release_channel
         runtime = self.base["runtime"]
         if pull:
             try:
-                record, layer = code_registry.discover(channel)
+                record, layer = code_registry.discover()
                 compatible = None
                 if record["runtime"] != runtime:
-                    compatible = code_registry.discover_compatible(channel, runtime)
+                    compatible = code_registry.discover_compatible(runtime)
             except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, EOFError, tarfile.TarError) as error:
                 if strict:
                     raise RuntimeError("update_source_unavailable") from error
                 self.owner.state.pop("codeCandidate", None)
                 return  # Older catalogs and installations retain the image path.
-            saved = [channel, record, layer]
+            saved = ["stable", record, layer]
             if compatible:
                 saved.append(compatible)
             self.owner.state["codeCandidate"] = saved
         saved = self.owner.state.get("codeCandidate")
-        if saved and saved[0] == channel:
+        if saved and saved[0] == "stable":
             _, record, layer, *compatible = saved
             record = validate(record)
             if record["runtime"] == runtime:
@@ -116,8 +114,8 @@ class CodeUpdates:
             elif compatible:
                 fallback, fallback_layer = compatible[0]
                 fallback = validate(fallback)
-                if (fallback["runtime"] == runtime and on_release_channel(fallback, channel)
-                        and on_release_channel(record, channel)
+                if (fallback["runtime"] == runtime and is_stable_release(fallback)
+                        and is_stable_release(record)
                         and release_version(self.active()) < release_version(fallback) <= release_version(record)):
                     self.target, self.layer = fallback, fallback_layer
 
@@ -129,7 +127,6 @@ class CodeUpdates:
             item.updateAvailable = release["revision"] != active["revision"]
         else:
             item.latestVersion = item.currentVersion
-        item.source = catalog_source(self.owner.release_channel)
         item.canUpdate = True
 
     def stage(self):
@@ -143,7 +140,7 @@ class CodeUpdates:
         with tempfile.TemporaryDirectory(dir=self.folder, prefix=".stage-") as tmp:
             tmp = Path(tmp)
             payload = tmp / "app-code.zip"
-            code_registry.download(self.layer, payload, channel=self.owner.release_channel)
+            code_registry.download(self.layer, payload)
             tree = tmp / "tree"
             tree.mkdir()
             extract(payload, tree, target)

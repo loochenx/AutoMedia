@@ -2,7 +2,7 @@ name: automedia
 services:
   automedia:
     <<: &bridge {network_mode: bridge, restart: unless-stopped, pull_policy: missing}
-    image: "${AUTOMEDIA_RUNTIME_IMAGE:-ghcr.io/loochenx/automedia:latest}"
+    image: "${AUTOMEDIA_RUNTIME_IMAGE:-docker.io/loochenx/automedia:latest}"
     container_name: automedia
     command: [python, -I, /opt/automedia/supervisor.py]
     user: "0:0"

@@ -45,6 +45,16 @@ def initialize_before(monkeypatch, version):
         Database.initialize()
 
 
+def test_retired_beta_recovery_receipt_remains_readable(data):
+    from nas_migration import preflight
+
+    revision = "a" * 40
+    report = preflight(data, revision, "v4.0.56")
+    legacy = dict(report.model_dump(), targetVersion=f"v4.0.53-beta.{revision[:12]}",
+                  holdImage=f"ghcr.io/loochenx/automedia:beta-hold-{revision}")
+    assert type(report).model_validate(legacy).holdImage == legacy["holdImage"]
+
+
 def test_committed_migration_cannot_skip_failed_verification(data, monkeypatch):
     from app.db import Database
     from nas_migration import migrate, preflight, read_receipt
@@ -161,7 +171,7 @@ def test_restart_resumes_original_checkpoint_and_exposes_latest_receipt(data, mo
 
     finished = migrate(data, "a" * 40, "v4.0.51")
     assert finished.state == "succeeded" and finished.resumed
-    assert finished.holdImage == f"ghcr.io/loochenx/automedia:hold-{'a' * 40}"
+    assert finished.holdImage == f"docker.io/loochenx/automedia:hold-{'a' * 40}"
     assert finished.pendingMigrations == proof.pendingMigrations
     assert not (data / ".automedia-migration").exists()
     assert SystemUpdates(data / "offline-channel").status().nasMigration == finished

@@ -18,7 +18,6 @@ UpdateServiceID = Annotated[
 ManagedUpdateServiceID = Literal["automedia", "pansou"]
 MANAGED_UPDATE_SERVICES = frozenset(get_args(ManagedUpdateServiceID))
 SUITE_UPDATE_SERVICES: frozenset[ManagedUpdateServiceID] = frozenset({"automedia"})
-ReleaseChannel = Literal["stable", "beta"]
 UpdateOperation = Literal["check", "update", "policy"]
 UpdatePhase = Literal[
     "idle", "queued", "checking", "pulling", "waiting_idle", "backing_up",
@@ -95,13 +94,6 @@ class UpdateSelection(UpdateModel):
 class UpdatePolicy(UpdateModel):
     automatic: bool
     target: Literal["pansou", "suite"] = "pansou"
-    channel: ReleaseChannel | None = None
-
-    @model_validator(mode="after")
-    def channel_is_manual_suite_policy(self):
-        if self.channel is not None and (self.target != "suite" or self.automatic):
-            raise ValueError("invalid_channel_policy")
-        return self
 
 
 class UpdateAccepted(UpdateModel):
@@ -115,7 +107,8 @@ class UpdateRequest(UpdateModel):
     operation: UpdateOperation
     services: list[UpdateServiceID] = Field(default_factory=list, max_length=5)
     automatic: bool | None = None
-    channel: ReleaseChannel | None = None
+    # A queued request from an older owner can still contain a channel change.
+    channel: Literal["stable", "beta"] | None = Field(default=None, exclude=True)
     createdAt: AwareDatetime
 
     @model_validator(mode="after")
@@ -204,6 +197,7 @@ class NasMigrationReport(UpdateIdleReport):
     schemaVersion: Literal[1] = 1
     targetRevision: Annotated[str, Field(pattern=r"^[a-f0-9]{40}$")]
     targetVersion: Annotated[str, Field(pattern=r"^v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[a-f0-9]{12})?$", max_length=48)]
+    # Existing migration receipts can still point to the original recovery image.
     holdImage: Annotated[str, Field(pattern=r"^(?:ghcr|docker)\.io/loochenx/automedia:(?:beta-)?hold-[a-f0-9]{40}$")]
     state: Literal["ready", "running", "blocked", "failed", "succeeded"]
     stage: NasMigrationStage
@@ -233,7 +227,6 @@ class SystemUpdateView(SystemUpdateStatus):
     heartbeatAt: AwareDatetime | None = None
     runDetails: UpdateRunDetails | None = None
     suiteAutomatic: bool | None = None
-    releaseChannel: ReleaseChannel | None = None
     nasMigration: NasMigrationReport | None = None
 
 
@@ -244,7 +237,8 @@ class UpdatePolicyMetadata(UpdateModel):
     suiteAutomatic: bool
     canCancel: bool | None = None
     drain: UpdateDrain | None = None
-    releaseChannel: ReleaseChannel | None = None
+    # Old owners include this field in their capability file.
+    releaseChannel: Literal["stable", "beta"] | None = Field(default=None, exclude=True)
 
 
 class UpdateRequestReceipt(UpdateModel):

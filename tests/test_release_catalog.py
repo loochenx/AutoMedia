@@ -35,46 +35,26 @@ def test_invalid_catalog_rejected_before_docker(fault, catalog_module):
     with pytest.raises(ValueError): catalog_module.Catalog.parse(raw)
 
 
-def test_channel_catalogs_and_pinned_acceptance(catalog_module, monkeypatch):
+def test_catalog_source_and_pinned_acceptance(catalog_module, monkeypatch):
     monkeypatch.delenv('AUTOMEDIA_RELEASE_CATALOG', raising=False)
-    monkeypatch.delenv('AUTOMEDIA_RELEASE_REPOSITORY', raising=False)
-    repo = 'ghcr.io/loochenx/automedia'
-    assert catalog_module.catalog_source('stable') == repo + ':release-latest'
-    assert catalog_module.catalog_source('beta') == repo + ':release-beta'
+    assert catalog_module.catalog_source() == 'docker.io/loochenx/automedia:release-latest'
     monkeypatch.setenv('AUTOMEDIA_RELEASE_CATALOG', '')
-    assert catalog_module.catalog_source('stable') == repo + ':release-latest'
-    assert catalog_module.catalog_source('beta') == repo + ':release-beta'
-    pinned = repo + ':release-beta-' + 'b' * 40
+    assert catalog_module.catalog_source() == 'docker.io/loochenx/automedia:release-latest'
+    pinned = 'docker.io/loochenx/automedia:release-' + 'b' * 40
     monkeypatch.setenv('AUTOMEDIA_RELEASE_CATALOG', pinned)
-    assert catalog_module.catalog_source('beta') == pinned
-    monkeypatch.setenv('AUTOMEDIA_RELEASE_CATALOG', 'registry.invalid/project:release-beta')
-    with pytest.raises(ValueError, match='source_invalid'):
-        catalog_module.catalog_source('beta')
+    assert catalog_module.catalog_source() == pinned
+    for invalid in ('registry.invalid/project:release-latest', 'docker.io/loochenx/automedia:release-beta'):
+        monkeypatch.setenv('AUTOMEDIA_RELEASE_CATALOG', invalid)
+        with pytest.raises(ValueError, match='source_invalid'):
+            catalog_module.catalog_source()
 
 
-def test_docker_hub_catalog_keeps_both_images_in_its_own_repository(catalog_module, monkeypatch):
-    repository = catalog_module.DOCKER_HUB_REPOSITORY
-    monkeypatch.setenv('AUTOMEDIA_RELEASE_REPOSITORY', repository)
-    assert catalog_module.catalog_source('stable') == f'{repository}:release-latest'
-    assert catalog_module.catalog_source('beta') == f'{catalog_module.REPOSITORY}:release-beta'
-    value = payload(catalog_module)
-    for role in value['images']:
-        value['images'][role] = value['images'][role].replace(catalog_module.REPOSITORY, repository)
-    assert catalog_module.Catalog.parse(json.dumps(value).encode(), repository=repository).images == value['images']
-    with pytest.raises(ValueError, match='catalog_image_not_allowed'):
-        catalog_module.Catalog.parse(json.dumps(value).encode(), repository=catalog_module.REPOSITORY)
-    value['images']['hold'] = payload(catalog_module)['images']['hold']
-    with pytest.raises(ValueError, match='catalog_image_not_allowed'):
-        catalog_module.Catalog.parse(json.dumps(value).encode())
-
-
-@pytest.mark.parametrize('registry, beta', [('ghcr.io', True), ('docker.io', False)])
-def test_current_protocol_only_publishes_normal_and_compatible_hold(catalog_module, monkeypatch, tmp_path, registry, beta):
+def test_current_protocol_only_publishes_normal_and_compatible_hold(catalog_module, monkeypatch, tmp_path):
     import sys
     import publish_release_set
 
     references = []
-    repository = f'{registry}/loochenx/automedia'
+    repository = 'docker.io/loochenx/automedia'
 
     def resolve(reference):
         references.append(reference)
@@ -82,11 +62,10 @@ def test_current_protocol_only_publishes_normal_and_compatible_hold(catalog_modu
 
     revision, output = "a" * 40, tmp_path / "release-set.json"
     monkeypatch.setattr(publish_release_set, "resolve", resolve)
-    args = ["publish", "--repository", repository, "--revision", revision, "--output", str(output)]
-    monkeypatch.setattr(sys, "argv", [*args, "--beta"] if beta else args)
+    args = ["publish", "--revision", revision, "--output", str(output)]
+    monkeypatch.setattr(sys, "argv", args)
     publish_release_set.main()
-    prefix = "beta-" if beta else ""
-    assert references == [f"{repository}:{prefix}{role}-{revision}" for role in ("sha", "hold")]
+    assert references == [f"{repository}:{role}-{revision}" for role in ("sha", "hold")]
     record = catalog_module.Catalog.parse(output.read_bytes())
     assert record.protocol == 4 and set(record.images) == {"normal", "hold"}
 

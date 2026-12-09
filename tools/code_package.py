@@ -17,7 +17,7 @@ BASE_FILES = {
     "app/services/strm_video_sizes.py",
     "app/services/filesystem_catalog/__init__.py", "app/services/filesystem_catalog/reader.py",
 }
-PUBLISH_ONLY = {"tools/publish_beta.sh", "tools/publish_release_set.py",
+PUBLISH_ONLY = {"tools/publish_release_set.py",
                 "tools/registry_tag_exists.sh", "tools/runtime_acceptance.py"}
 # These HTTP transport models are loaded by the replaceable application, not the supervisor.
 HTTP_CONTRACTS = {"app/contracts/api_responses.py", "app/contracts/api_console.py"}

@@ -70,7 +70,7 @@ PR 和 main 推送按改动选择检查。后端改动检查 Python 与镜像，
 
 正式发版先统一递增 `app/version.py`、`pyproject.toml`、前端包及锁文件中的版本，再更新契约；提交或 PR 标题包含 `[release]`，也兼容 `Release v...` 提交。完整 CI 与镜像恢复验收通过后才更新发布指针。
 
-容器镜像包为 `ghcr.io/loochenx/automedia`。正式版使用 GitHub Actions 发布，Beta 在独立发布机本地验收并推送，默认订阅正式版。发布与首次切换步骤见[系统更新](docs/system-updates.md#正式版与-beta)。
+正式镜像由 GitHub Actions 发布到 `docker.io/loochenx/automedia`。发布与切换步骤见[系统更新](docs/system-updates.md#正式版发布)。
 
 NAS 常驻 AutoMedia、Drivemby Agent 和 PanSou。沿用原 bridge、端口和数据卷。飞牛负责镜像更新；管理页可热更新网页，或等待作业完成后重启单个业务进程。旧安装按[三容器切换步骤](docs/system-updates.md#首次切换到三容器)迁移。
 
