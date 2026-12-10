@@ -140,13 +140,20 @@ test("缺集等待原因区分资源刷新、编号核对和自动重试", async
     { episode: 7, status: "waiting_resource", resourceWait: { reason: "source_numbering" } },
     { episode: 8, status: "pending_search", resourceWait: { reason: "link_backoff", retryAt: "2026-12-10T08:30:00+08:00" } },
   ].map(item => ({ ...item, season: 1, taskId: `task-${item.episode}`, aired: true, airState: "due" }));
-  await page.route("**/api/v1/jobs?*", route => route.fulfill({ json: {
-    items: episodes.map(item => ({
+  await page.route("**/api/v1/jobs?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const items = episodes.map(item => ({
       ...item, id: `media:${item.taskId}`, title: `将夜 第 ${item.episode} 集`, module: "media",
       kind: "media_pipeline", subscriptionId: "sub-1", domainTaskId: item.taskId,
-      state: item.resourceWait.retryAt ? "waiting_retry" : "waiting_resource",
+      state: item.resourceWait.reason === "source_numbering" ? "waiting_user"
+        : item.resourceWait.retryAt ? "waiting_retry" : "waiting_resource",
       nextRunAt: item.resourceWait.retryAt,
-    })),
+    })).filter(item => params.get("states")?.split(",").includes(item.state)
+      && (!params.has("attention") || item.resourceWait.reason === "source_numbering"));
+    return route.fulfill({ json: { items } });
+  });
+  await page.route("**/api/v1/jobs/summary", route => route.fulfill({ json: {
+    functions: { search: { waitingUser: 1, waitingResource: 1, waitingRetry: 1 } },
   } }));
   await page.route("**/api/v1/subscriptions/sub-1", route => route.fulfill({ json: { ...subscription, episodes } }));
   const refreshes: string[] = [];
@@ -159,6 +166,11 @@ test("缺集等待原因区分资源刷新、编号核对和自动重试", async
   await expect(page.getByText("暂无已核对资源")).toBeVisible();
   await expect(page.getByText("资源链接已判为失效")).toBeVisible();
   await expect(page.getByText(/^重试时间/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "核对资源编号" })).toHaveCount(0);
+  await page.getByRole("button", { name: "需要处理 1" }).click();
+  await page.getByLabel("按处理原因筛选").selectOption("episode_mapping");
+  await expect(page).toHaveURL(/state=attention&attention=episode_mapping$/);
+  await expect(page.getByText("暂无已核对资源")).toHaveCount(0);
   await page.getByRole("button", { name: "核对资源编号" }).click();
   await expect(page.getByRole("dialog", { name: "剧集映射" })).toBeVisible();
   await expect(page).toHaveURL(/episode=1x7&action=mapping$/);

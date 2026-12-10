@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.domain import normalize_share_url
+from app.pipeline_store.resource_waits import NUMBERING_WAIT_EVENT_SQL, latest_task_event_sql
 
 from .operations import OPERATIONS, Operation
 from .constants import (
@@ -30,9 +31,25 @@ from .page_query import JobAttention
 from .store import JobStore
 
 
+_MEDIA_EVENT_FIELDS_SQL = f"""
+CASE WHEN task.state='cancelled' THEN (
+    {latest_task_event_sql('task.id', 'event.stage')}
+) END AS last_event_stage,
+CASE WHEN task.state='waiting_resource'
+    AND COALESCE(task.delivery_hold_reason, '')=''
+    AND COALESCE(task.episode_hold_reason, '')=''
+    AND COALESCE(task.lease_until, '')=''
+    AND substr(COALESCE(task.completion_policy, ''), 1, 7)<>'legacy_'
+THEN (
+    {latest_task_event_sql('task.id', NUMBERING_WAIT_EVENT_SQL)}
+) END AS source_numbering_wait
+"""
+_MEDIA_JOB_STATE_SQL = f"CASE WHEN source_numbering_wait THEN 'waiting_user' ELSE {PIPELINE_STATE_SQL} END"
+
 # Keep the three filter options aligned with the console's recovery links.
 _ATTENTION_SQL = """
 CASE
+  WHEN source_numbering_wait THEN 'episode_mapping'
   WHEN state_group='waiting_user' AND delivery_hold_reason IN (
       'identity_original_transfer_review', 'identity_mapping_changed', 'resource_evidence_changed',
       'original_transfer_failed', 'original_file_content_changed'
@@ -113,16 +130,12 @@ class JobReadModel:
         }
         pipeline_rows = self.conn.execute(
             f"""WITH base AS (
-                    SELECT task.*,
-                           CASE WHEN task.state='cancelled' THEN (SELECT event.stage FROM pipeline_event event
-                              WHERE event.task_id = task.id
-                              ORDER BY event.created_at DESC, event.id DESC
-                              LIMIT 1) END AS last_event_stage
+                    SELECT task.*, {_MEDIA_EVENT_FIELDS_SQL}
                       FROM pipeline_task task
                      WHERE {PIPELINE_VISIBLE_SQL}
                 ), mapped AS (
                     SELECT base.*,
-                           {PIPELINE_STATE_SQL} AS state_group,
+                           {_MEDIA_JOB_STATE_SQL} AS state_group,
                            {PIPELINE_FUNCTION_SQL} AS function_group
                       FROM base
                 )
@@ -407,15 +420,12 @@ class JobReadModel:
             rows = self.conn.execute(
                 f"""WITH base AS (
                       SELECT {", ".join("task." + name for name in MediaJobProjection.LIST_COLUMNS)},
-                             CASE WHEN task.state='cancelled' THEN (SELECT event.stage FROM pipeline_event event
-                                WHERE event.task_id = task.id
-                                ORDER BY event.created_at DESC, event.id DESC
-                                LIMIT 1) END AS last_event_stage
+                             {_MEDIA_EVENT_FIELDS_SQL}
                         FROM pipeline_task task
                        WHERE {PIPELINE_VISIBLE_SQL}
                     ), mapped AS (
                       SELECT base.*,
-                             {PIPELINE_STATE_SQL} AS state_group,
+                             {_MEDIA_JOB_STATE_SQL} AS state_group,
                              {PIPELINE_FUNCTION_SQL} AS function_group
                         FROM base
                     ),

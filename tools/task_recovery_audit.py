@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.repositories import SubscriptionRepo
 from app.contracts.task_status import task_status_fields
+from app.pipeline_store.resource_waits import resource_waits
 from app.services.pipeline_matching import PipelineFileMatcher
 from app.services.season_alias import SeasonAliasStore
 
@@ -37,8 +38,9 @@ def audit(conn: sqlite3.Connection) -> dict:
                               AND ({hold}
                                    OR t.state IN ('failed','pending_search','waiting_resource'))
                             ORDER BY t.id""")
-    for row in rows:
-        task = dict(row)
+    tasks = [dict(row) for row in rows]
+    waits = resource_waits(conn, tasks)
+    for task in tasks:
         item = {key: task.get(key) for key in ['id', 'title', 'season', 'episode', 'failure_code', 'updated_at']}
         item.update(state=task['state'], transferId=task.get('transfer_job_id'))
         status = task_status_fields(task)
@@ -57,11 +59,18 @@ def audit(conn: sqlite3.Connection) -> dict:
             items.append(item)
             continue
         if task['state'] in {'pending_search', 'waiting_resource'}:
+            wait = waits.get(task['id'])
+            if wait and wait['reason'] == 'source_numbering':
+                items.append(item | {'action': 'choose_source_or_mapping', 'resourceWait': wait,
+                                     'evidence': 'persisted_resource_wait'})
+                continue
             due = task.get('next_run_at')
             action = ('wait_for_resource' if task['state'] == 'waiting_resource'
                       else 'scheduled' if due and due > now else 'check_scheduler')
-            waiting.append({key: task[key] for key in ('id', 'title', 'season', 'episode', 'state', 'next_run_at')}
-                           | {'action': action})
+            entry = {key: task[key] for key in ('id', 'title', 'season', 'episode', 'state', 'next_run_at')}
+            if wait:
+                entry['resourceWait'] = wait
+            waiting.append(entry | {'action': action})
             continue
         if task['state'] != 'failed':
             continue

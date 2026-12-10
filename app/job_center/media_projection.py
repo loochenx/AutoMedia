@@ -197,6 +197,8 @@ class MediaJobProjection:
         )
         source_review = requires_episode_source_review(task)
         reservation_retry_blocked = source_review or DeliveryReservationService.requires_manual_reconciliation(task)
+        if resource_wait is _UNFETCHED:
+            resource_wait = resource_waits(self.conn, [task]).get(task["id"])
         if delivery_held:
             state = "waiting_user"
         elif pipeline_state in {"completed", "adopted"}:
@@ -208,9 +210,8 @@ class MediaJobProjection:
         elif pipeline_state == "awaiting_selection":
             state = "waiting_user"
         elif pipeline_state == "waiting_resource":
-            # 资源库一条候选都没匹配上，卡片上没有任何人能点的东西。说成
-            # 「等待人工」是在催一件人做不了的事——见 PIPELINE_STATE_SQL。
-            state = "waiting_resource"
+            numbering_review = isinstance(resource_wait, dict) and resource_wait.get("reason") == "source_numbering"
+            state = "waiting_user" if numbering_review else "waiting_resource"
         elif task.get("next_run_at"):
             state = "waiting_retry"
         elif task.get("lease_until") or pipeline_state in {
@@ -279,8 +280,6 @@ class MediaJobProjection:
         if delivered_at is _UNFETCHED and isinstance(receipt_id, str) and receipt_id:
             delivered_at = self._delivery_times([task]).get((receipt_id, task["id"]))
         result.update(task_status_fields({**task, "asset_delivered_at": delivered_at}))
-        if resource_wait is _UNFETCHED:
-            resource_wait = resource_waits(self.conn, [task]).get(task["id"])
         if resource_wait:
             result["resourceWait"] = resource_wait
         if delivery_held:
