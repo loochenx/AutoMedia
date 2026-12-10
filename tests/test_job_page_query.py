@@ -157,3 +157,68 @@ def test_attention_reason_filters_before_cursor_and_preserves_task_history(conn)
     assert [item['id'] for item in model.list(attention='original_file')['items']] == ['media:file']
     assert model.list(function='system', attention='original_transfer')['items'] == []
     assert tuple(conn.iterdump()) == before
+
+
+def test_numbering_wait_agrees_across_job_filters_counts_details_and_audit(conn):
+    from tools.task_recovery_audit import audit
+
+    conn.executemany("""INSERT INTO subscription(id,title,tmdb_id,kind,enabled,created_at)
+        VALUES(?,'剧集',?,'tv',?,'2026-01-01')""", [('active', 1, 1), ('paused', 2, 0)])
+    conn.executemany("""INSERT INTO pipeline_task
+        (id,episode,state,subscription_id,tmdb_id,episode_hold_reason,next_run_at,title,media_kind,
+         season,created_at,updated_at,completion_policy)
+        VALUES (?,?,?,?,?,?,?,'剧集','tv',1,'2026-01-01','2026-01-02','asset_delivery_v1')""", [
+        ('numbering', 1, 'waiting_resource', 'active', 1, None, None),
+        ('legacy-event', 2, 'waiting_resource', 'active', 1, None, None),
+        ('empty', 3, 'waiting_resource', 'active', 1, None, None),
+        ('link-backoff', 4, 'pending_search', 'active', 1, None, '2099-01-01T00:00:00+00:00'),
+        ('scheduled', 5, 'waiting_resource', 'active', 1, 'scheduled', None),
+        ('paused-task', 1, 'waiting_resource', 'paused', 2, None, None),
+    ])
+    conn.executemany("""INSERT INTO pipeline_event
+        (id,task_id,stage,to_state,level,detail,created_at)
+        VALUES (?,?,?,?,'info',?,?)""", [
+        ('current', 'numbering', 'resource_numbering', 'waiting_resource', '来源编号', '2026-01-02'),
+        ('old-format', 'legacy-event', 'search', 'waiting_resource', '尚无该集经过核对的资源。详情', '2026-01-02'),
+        ('superseded', 'empty', 'resource_numbering', 'waiting_resource', '来源编号', '2026-01-01'),
+        ('newer', 'empty', 'search', 'waiting_resource', '暂无资源', '2026-01-02'),
+        ('retry', 'link-backoff', 'link_check', 'pending_search', '链接失效', '2026-01-02'),
+        ('held', 'scheduled', 'resource_numbering', 'waiting_resource', '来源编号', '2026-01-02'),
+        ('inactive', 'paused-task', 'resource_numbering', 'waiting_resource', '来源编号', '2026-01-02'),
+    ])
+    conn.commit()
+    before = tuple(conn.iterdump())
+    model = JobReadModel(conn, JobStore(conn))
+    attention = model.list(states=['waiting_user', 'failed'])
+    assert [item['id'] for item in attention['items']] == ['media:legacy-event', 'media:numbering']
+    for item in attention['items']:
+        assert item['state'] == model.detail(item['id'])['state'] == 'waiting_user'
+        assert item['pipelineState'] == 'waiting_resource'
+        assert item['resourceWait'] == {'reason': 'source_numbering'}
+    waiting = model.list(states=['waiting_resource', 'waiting_retry'])
+    assert [item['id'] for item in waiting['items']] == [
+        'media:link-backoff', 'media:empty', 'media:paused-task', 'media:scheduled',
+    ]
+    summary = model.summary()
+    assert summary['attentionCount'] == summary['functions']['search']['waitingUser'] == 2
+    assert summary['functions']['search']['waitingResource'] == 3
+    assert summary['functions']['search']['waitingRetry'] == 1
+
+    first = json.loads(asyncio.run(job_page_json(
+        conn, JobPageFilters(states=('waiting_user', 'failed'), attention='episode_mapping', limit=1),
+    )))
+    second = json.loads(asyncio.run(job_page_json(conn, JobPageFilters(
+        states=('waiting_user', 'failed'), attention='episode_mapping', limit=1, cursor=first['nextCursor'],
+    ))))
+    assert [item['id'] for item in first['items'] + second['items']] == ['media:legacy-event', 'media:numbering']
+    assert second['nextCursor'] is None
+    report = audit(conn)
+    assert [(item['id'], item['action']) for item in report['items']] == [
+        ('legacy-event', 'choose_source_or_mapping'), ('numbering', 'choose_source_or_mapping'),
+    ]
+    waits = {item['id']: item for item in report['waiting']}
+    assert waits['empty']['resourceWait'] == {'reason': 'no_verified_resource'}
+    assert waits['link-backoff']['resourceWait'] == {'reason': 'link_backoff', 'retryAt': '2099-01-01T00:00:00+00:00'}
+    assert 'resourceWait' not in waits['scheduled']
+    assert waits['paused-task']['action'] == 'wait_for_resource'
+    assert tuple(conn.iterdump()) == before
