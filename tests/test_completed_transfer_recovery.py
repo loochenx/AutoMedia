@@ -82,6 +82,76 @@ def test_read_only_review_and_verified_resume_preserve_transfer_and_reservation(
     assert r.client.list.await_count == 1
 
 
+def test_file_review_groups_only_current_claims_of_the_completed_transfer(tmp_path, monkeypatch):
+    conn, engine = engine_for(tmp_path)
+    base = {**movie_subscription("whole"), "kind": "tv", "tmdb_id": 8001, "title": "分集核对"}
+    series = {**base, "season": None}
+    season = {**base, "id": "season", "season": 1}
+    engine.subscription_repo.add(series)
+    engine.subscription_repo.add(season)
+    provider = AsyncMock(side_effect=AssertionError("group review must use SQLite only"))
+    monkeypatch.setattr(engine, "_drive", provider)
+    reservations = DeliveryReservationService(conn)
+
+    def failed_task(subscription, episode, transfer):
+        task, _ = engine.store.create_task(subscription, 1, episode)
+        task = engine.store.set_fields(task["id"], state="pending_transfer")
+        context = engine._asset_delivery_context(task)
+        if transfer is None:
+            transfer = engine.store.find_or_create_transfer(
+                task["id"], f"https://115.com/s/group{episode}", context.drive_id, context.transfer_target_dir,
+            )
+            transfer = engine.store.update_transfer(transfer["id"], state="completed", receive_phase="completed")
+        else:
+            reused = engine.store.find_or_create_transfer(
+                task["id"], transfer["url"], context.drive_id, context.transfer_target_dir,
+            )
+            assert reused["id"] == transfer["id"]
+        decision = reservations.reserve(ReservationRequest(
+            task["id"], context.root_id, context.binding_version, context.drive_id,
+            "tv", task["tmdb_id"], 1, episode, transfer["share_hash"],
+        ))
+        reservations.bind_transfer(decision.reservation.id, task["id"], transfer["id"])
+        engine.store.fail(
+            task["id"], "transfer", "file_identity_unconfirmed", "原文件待核对", False, TaskState.PENDING_SEARCH,
+        )
+        return task["id"], transfer
+
+    first, transfer = failed_task(series, 1, None)
+    second, _ = failed_task(season, 2, transfer)
+    hidden, _ = failed_task(season, 3, transfer)
+    held, _ = failed_task(season, 4, transfer)
+    cancelled_claim, _ = failed_task(season, 5, transfer)
+    other, _ = failed_task(season, 6, None)
+    engine.store.set_fields(hidden, history_hidden_at=iso())
+    engine.store.set_fields(held, delivery_hold_reason="delivery_binding_changed")
+    with conn:
+        conn.execute("UPDATE delivery_reservation_claim SET state='cancelled' WHERE task_id=?", (cancelled_claim,))
+    before = conn.total_changes
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(api_pipeline=engine)))
+    with TestClient(app) as client:
+        response = client.get(f"/tasks/{first}/transfer-files")
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert page["recovery"]["transferId"] == transfer["id"]
+        assert page["relatedFileTasks"] == [
+            {"taskId": first, "subscriptionId": "whole", "title": "分集核对", "season": 1, "episode": 1},
+            {"taskId": second, "subscriptionId": "season", "title": "分集核对", "season": 1, "episode": 2},
+        ]
+        assert [item["taskId"] for item in client.get(f"/tasks/{other}/transfer-files").json()["relatedFileTasks"]] == [other]
+        assert conn.total_changes == before
+        assert not conn.in_transaction
+        provider.assert_not_called()
+
+        with conn:
+            conn.execute("UPDATE subscription SET enabled=0 WHERE id='season'")
+        assert [item["taskId"] for item in client.get(f"/tasks/{first}/transfer-files").json()["relatedFileTasks"]] == [first]
+        engine.store.update_transfer(transfer["id"], state="transferring")
+        assert "relatedFileTasks" not in client.get(f"/tasks/{first}/transfer-files").json()
+    conn.close()
+
+
 @pytest.mark.parametrize('change', ['missing', 'size', 'pickcode', 'path'])
 def test_missing_or_changed_remote_source_cannot_resume(recovery, change):
     r = recovery

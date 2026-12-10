@@ -7270,7 +7270,25 @@ export interface components {
             /** Files */
             files: components["schemas"]["TransferredFile"][];
             recovery: components["schemas"]["TransferRecoveryReview"];
+            /** Relatedfiletasks */
+            relatedFileTasks?: components["schemas"]["TransferFileReviewTask"][];
             remoteCheck?: components["schemas"]["TransferRemoteCheck"] | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TransferFileReviewTask */
+        TransferFileReviewTask: {
+            /** Episode */
+            episode: number;
+            episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
+            /** Season */
+            season: number;
+            /** Subscriptionid */
+            subscriptionId: string;
+            /** Taskid */
+            taskId: string;
+            /** Title */
+            title: string;
         } & {
             [key: string]: unknown;
         };

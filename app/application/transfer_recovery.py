@@ -10,18 +10,21 @@ from pathlib import PurePosixPath
 import sqlite3
 from typing import Any, Protocol
 
-from app.application.pipeline_delivery_context import DeliveryContextError, FrozenDeliveryContext, FrozenDeliveryContextV2, output_task_projection
+from app.application.pipeline_delivery_context import (
+    DeliveryContextError, FrozenDeliveryContext, FrozenDeliveryContextV2, frozen_episode_output, output_task_projection,
+)
 from app.application.completed_transfer_adoption import CompletedTransferAdoption
 from app.domain import TaskState
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.repositories import write_transaction
-from app.services.episode_eligibility import subscription_wants_task
+from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL, subscription_wants_task
 from app.services.library_inventory import FilesystemLibrary
 from app.services.organizer import VIDEO_EXTENSIONS
 from app.services.pan115 import CloudFile
 
 
 Row = dict[str, Any]
+FILE_REVIEW_FAILURES = ("file_not_matched", "file_identity_unconfirmed", "file_target_conflict")
 
 
 def replacement_target_present(conn: sqlite3.Connection, task: Row, context: FrozenDeliveryContext) -> bool:
@@ -132,7 +135,7 @@ class CompletedTransferRecovery:
 
     def _state(self, task_id: str) -> tuple[Row, Row, FrozenDeliveryContext]:
         task = self.store.get_task(task_id)
-        if task["state"] != "failed" or task.get("failure_code") not in {"file_not_matched","file_identity_unconfirmed","file_target_conflict"}:
+        if task["state"] != "failed" or task.get("failure_code") not in FILE_REVIEW_FAILURES:
             raise ValueError("任务当前不在原转存文件恢复边界")
         if task.get("delivery_hold_reason") or task.get("history_hidden_at"):
             raise ValueError("任务已暂停或归档，请先核对后恢复")
@@ -179,6 +182,35 @@ class CompletedTransferRecovery:
                 reservation["owner_task_id"], reservation["claim_updated_at"],
             )
         return task, transfer, context
+
+    def related_file_tasks(self, transfer_id: str) -> list[Row]:
+        """List active file reviews backed by the same completed receive and claims."""
+        rows = self.conn.execute(f"""
+            SELECT pipeline_task.id, pipeline_task.subscription_id, pipeline_task.title, pipeline_task.media_kind, pipeline_task.tmdb_id,
+                   pipeline_task.season, pipeline_task.episode, pipeline_task.delivery_context_json
+              FROM transfer_job
+              JOIN delivery_reservation reservation ON reservation.transfer_job_id=transfer_job.id
+              JOIN delivery_reservation_claim claim ON claim.reservation_id=reservation.id AND claim.state='active'
+              JOIN pipeline_task ON pipeline_task.id=claim.task_id
+                 AND pipeline_task.transfer_job_id=transfer_job.id
+                 AND pipeline_task.delivery_reservation_id=reservation.id
+             WHERE transfer_job.id=? AND transfer_job.state='completed' AND transfer_job.receive_phase='completed'
+               AND reservation.phase='completed' AND reservation.drive_id=transfer_job.drive_id
+               AND pipeline_task.state='failed' AND pipeline_task.failure_code IN (?,?,?)
+               AND pipeline_task.completion_policy='asset_delivery_v1'
+               AND pipeline_task.history_hidden_at IS NULL
+               AND pipeline_task.delivery_hold_reason IS NULL AND pipeline_task.episode_hold_reason IS NULL
+               AND {ACTIVE_SUBSCRIPTION_SQL}
+             ORDER BY pipeline_task.title, pipeline_task.season, pipeline_task.episode, pipeline_task.id
+        """, (transfer_id, *FILE_REVIEW_FAILURES))
+        tasks = []
+        for row in rows:
+            item = {key: row[key] for key in ("subscription_id", "title", "season", "episode")}
+            item["task_id"] = row["id"]
+            if (output := frozen_episode_output(dict(row))) is not None:
+                item["episodeOutput"] = output
+            tasks.append(item)
+        return tasks
 
     def review(self, task_id: str) -> RecoveryReview:
         task = self.store.get_task(task_id)
