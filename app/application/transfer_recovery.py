@@ -2,29 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from collections import deque
 from dataclasses import dataclass
 import json
 from pathlib import PurePosixPath
 import sqlite3
-from typing import Any, Protocol
+from typing import Any
 
 from app.application.pipeline_delivery_context import (
     DeliveryContextError, FrozenDeliveryContext, FrozenDeliveryContextV2, frozen_episode_output, output_task_projection,
 )
 from app.application.completed_transfer_adoption import CompletedTransferAdoption
+from app.application.completed_transfer_manifest import RecoveryDrive, verify_completed_manifest
 from app.domain import TaskState
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.repositories import write_transaction
 from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL, subscription_wants_task
 from app.services.library_inventory import FilesystemLibrary
 from app.services.organizer import VIDEO_EXTENSIONS
-from app.services.pan115 import CloudFile
 
 
 Row = dict[str, Any]
 FILE_REVIEW_FAILURES = ("file_not_matched", "file_identity_unconfirmed", "file_target_conflict")
+_manifest_checks: set[str] = set()
 
 
 def replacement_target_present(conn: sqlite3.Connection, task: Row, context: FrozenDeliveryContext) -> bool:
@@ -32,11 +34,6 @@ def replacement_target_present(conn: sqlite3.Connection, task: Row, context: Fro
     library = FilesystemLibrary(conn, context.root_id, context.binding_version, context.local_root)
     _, files = library.verified_media_snapshot("tv", output["tmdb_id"])
     return any((item["season"], item["episode"]) == (output["season"], output["episode"]) for item in files)
-
-
-class RecoveryDrive(Protocol):
-    async def list(self, path: str, *, strict: bool = False, fresh: bool = False,
-                   max_items: int | None = None) -> list[CloudFile]: ...
 
 
 @dataclass(frozen=True)
@@ -52,6 +49,7 @@ class RecoveryReview:
     local_asset_id: str | None = None
     local_asset_version_id: str | None = None
     can_replace_source: bool = False
+    can_recheck_files: bool = False
 
 
 @dataclass(frozen=True)
@@ -131,7 +129,7 @@ class CompletedTransferRecovery:
 
     @property
     def local_adoption(self) -> CompletedTransferAdoption:
-        return CompletedTransferAdoption(self.store,self._state,_proof)
+        return CompletedTransferAdoption(self.store,self._file_confirmation_state,_proof)
 
     def _state(self, task_id: str) -> tuple[Row, Row, FrozenDeliveryContext]:
         task = self.store.get_task(task_id)
@@ -221,8 +219,15 @@ class CompletedTransferRecovery:
             return RecoveryReview(*common, "reconcile", "先核对原下载与目标目录，不要重复提交转存", "transfer_timeout")
         try:
             task, transfer, context = self._state(task_id)
-            chosen = self.select(task, transfer.get("discovered_files") or [], transfer)
             common = (task_id, task["updated_at"], transfer["id"], transfer["updated_at"])
+            if self._needs_manifest_recheck(task, transfer, context):
+                can_recheck = self._can_recheck_manifest(task, transfer, context)
+                return RecoveryReview(
+                    *common, "blocked",
+                    "原转存文件清单不完整，请核对原下载" if can_recheck else "缺少原下载记录，请先核对原转存",
+                    "manifest_truncated", can_recheck_files=can_recheck,
+                )
+            chosen = self.select(task, transfer.get("discovered_files") or [], transfer)
             if chosen is None:
                 return RecoveryReview(
                     *common, "choose_file", "未找到唯一对应本集的文件，请核对原转存", "file_ambiguous",
@@ -240,11 +245,102 @@ class CompletedTransferRecovery:
             reason = "冻结目录、账号或密钥已变化，请先核对" if isinstance(exc, DeliveryContextError) else str(exc)
             return RecoveryReview(*common, "blocked", reason, code)
 
+    @staticmethod
+    def _needs_manifest_recheck(task: Row, transfer: Row, context: FrozenDeliveryContext) -> bool:
+        return (
+            isinstance(context, FrozenDeliveryContextV2)
+            and task.get("failure_code") in {"file_identity_unconfirmed", "file_target_conflict"}
+            and transfer.get("transfer_type") in {"magnet", "ed2k"}
+            and (transfer.get("submit_result") or {}).get("snapshotTruncated") is True
+        )
+
+    def _file_confirmation_state(self, task_id: str) -> tuple[Row, Row, FrozenDeliveryContext]:
+        task, transfer, context = self._state(task_id)
+        if self._needs_manifest_recheck(task, transfer, context):
+            raise ValueError("原转存文件清单不完整，请核对原下载后再指认")
+        return task, transfer, context
+
+    def _can_recheck_manifest(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> bool:
+        return (
+            self._needs_manifest_recheck(task, transfer, context)
+            and all(transfer.get(field) for field in ("provider_receive_id", "provider_target_cid", "submitted_at"))
+            and not task.get("episode_hold_reason")
+            and subscription_wants_task(self.conn, task["id"])
+        )
+
+    def _manifest_transfer(self, task: Row, transfer: Row) -> None:
+        from app.services.episode_identity.execution_files import original_received_transfer
+        from app.services.episode_identity.submission import received_submission
+
+        own_snapshot = not self.conn.in_transaction
+        if own_snapshot:
+            self.conn.execute("BEGIN")
+        try:
+            original = original_received_transfer(self.conn, task)
+            if original["updated_at"] != transfer["updated_at"]:
+                raise ValueError("原转存已变化，请刷新后重新核对")
+            _, submission = received_submission(self.conn, original, task["id"])
+            if submission.selected_file_ids:
+                raise ValueError("原下载只选取了部分文件，无法补齐整包清单")
+        finally:
+            if own_snapshot:
+                self.conn.rollback()
+
+    async def recheck_manifest(self, task_id: str, *, task_version: str, transfer_version: str) -> None:
+        task, transfer, context = self._state(task_id)
+        recorded = transfer.get("submit_result") or {}
+        previous = recorded.get("fileRecheck") or {}
+        if task["updated_at"] != task_version:
+            raise ValueError("任务已变化，请刷新后重新核对")
+        if (previous.get("checkedAt") == transfer["updated_at"]
+                and transfer_version in {transfer["updated_at"], previous.get("transferVersion")}):
+            return
+        if transfer["updated_at"] != transfer_version:
+            raise ValueError("原转存已变化，请刷新后重新核对")
+        if not self._can_recheck_manifest(task, transfer, context):
+            raise ValueError("缺少可核对的已完成原下载或文件清单无需补齐")
+        self._manifest_transfer(task, transfer)
+        transfer_id = transfer["id"]
+        if transfer_id in _manifest_checks:
+            raise ValueError("同一笔原转存正在核对，请稍后刷新")
+        _manifest_checks.add(transfer_id)
+        try:
+            _, client = self.drive(context.drive_id)
+            try:
+                async with asyncio.timeout(90):
+                    output, files = await verify_completed_manifest(client, transfer)
+            except TimeoutError:
+                raise ValueError("原转存核对超时，文件清单仍待核对") from None
+            with write_transaction(self.conn):
+                latest, latest_transfer, latest_context = self._state(task_id)
+                if (latest["updated_at"] != task_version or latest_transfer["id"] != transfer_id
+                        or latest_transfer["updated_at"] != transfer_version or latest_context != context
+                        or latest.get("_recovery_reservation_version") != task.get("_recovery_reservation_version")
+                        or not self._can_recheck_manifest(latest, latest_transfer, latest_context)):
+                    raise ValueError("核对期间任务、转存或配置已变化，请刷新")
+                self._manifest_transfer(latest, latest_transfer)
+                checked_at = iso()
+                result = {**recorded, "snapshotTruncated": False, "fileRecheck": {
+                    "transferVersion": transfer_version, "outputId": output.file_id, "outputSize": output.size,
+                    "previousFiles": transfer.get("discovered_files"), "checkedAt": checked_at,
+                }}
+                self.conn.execute(
+                    """UPDATE transfer_job SET discovered_files_json=?, submit_result_json=?, updated_at=? WHERE id=?""",
+                    (json.dumps(files, ensure_ascii=False), json.dumps(result, ensure_ascii=False), checked_at, transfer_id),
+                )
+        finally:
+            _manifest_checks.remove(transfer_id)
+
     def _require_replaceable(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> None:
         if self.conn.execute("SELECT 1 FROM episode_cutover_owner WHERE task_id=?", (task["id"],)).fetchone():
             raise ValueError("请在原转存任务中核对已接收文件")
         if (transfer.get("submit_result") or {}).get("snapshotTruncated"):
             raise ValueError("原转存文件清单不完整，请先核对目录")
+        if (transfer.get("submit_result") or {}).get("fileRecheck"):
+            from app.services.episode_identity.execution_files import received_files_exclude_target
+
+            if not received_files_exclude_target(self.conn, task, transfer):
+                raise ValueError("清单仍有视频编号待核对，暂不能确认本集缺失")
         if (
             task.get("media_kind") != "tv"
             or task.get("episode_hold_reason")
@@ -376,7 +472,7 @@ class CompletedTransferRecovery:
                 and current.get("transfer_job_id") == existing["transfer_id"]
                 and not current.get("delivery_hold_reason")):
             return current
-        task, transfer, context = self._state(task_id)
+        task, transfer, context = self._file_confirmation_state(task_id)
         if ((task_version is not None and task_version != task["updated_at"])
                 or (transfer_version is not None and transfer_version != transfer["updated_at"])):
             raise ValueError("任务或转存结果已变化，请刷新后重新核对")
@@ -392,7 +488,7 @@ class CompletedTransferRecovery:
             raise RuntimeError("transfer_recovery_requires_idle_connection")
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
-            latest, latest_transfer, latest_context = self._state(task_id)
+            latest, latest_transfer, latest_context = self._file_confirmation_state(task_id)
             if (latest["updated_at"] != task["updated_at"] or latest_transfer["updated_at"] != transfer["updated_at"]
                     or latest_context != context
                     or latest.get("_recovery_reservation_version") != task.get("_recovery_reservation_version")

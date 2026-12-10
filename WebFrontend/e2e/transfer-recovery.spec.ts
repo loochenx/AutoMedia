@@ -66,12 +66,17 @@ for (const mode of ["resume", "timeout", "adopt"] as const) {
   });
 }
 
-for (const changed of [false, true]) {
-  test(changed ? "下一集的原转存变化时停止指认" : "同一原转存的分集在弹窗内逐集确认", async ({ page }) => {
+for (const mode of ["normal", "changed", "recheck"] as const) {
+  const changed = mode === "changed";
+  const recheck = mode === "recheck";
+  test(changed ? "下一集的原转存变化时停止指认" : recheck ? "同一原转存复用补齐的清单并逐集确认" : "同一原转存的分集在弹窗内逐集确认", async ({ page }) => {
     const first = { taskId: "task-a", subscriptionId: "sub-a", title: "主订阅", season: 1, episode: 3 };
     const second = { taskId: "task-b", subscriptionId: "sub-b", title: "另一订阅", season: 2, episode: 1,
       episodeOutput: { tmdbId: 90001, season: 1, episode: 4 } };
     const confirmed: string[] = [];
+    let rechecked = !recheck;
+    let rechecks = 0;
+    const version = () => rechecked && recheck ? "transfer-rechecked" : `transfer-${confirmed.length}`;
     await page.route("**/api/v1/**", async route => {
       const request = route.request();
       const { pathname, search } = new URL(request.url());
@@ -88,19 +93,28 @@ for (const changed of [false, true]) {
         const taskId = pathname.split("/")[4];
         const fileId = taskId === "task-a" ? "file-a" : "file-b";
         body = {
-          files: [{ fileId, name: `${fileId}.mkv`, size: 1000 }],
-          recovery: { taskId, taskVersion: `${taskId}-version`, transferVersion: `transfer-${confirmed.length}`,
+          files: rechecked ? [{ fileId, name: `${fileId}.mkv`, size: 1000 }] : [],
+          recovery: { taskId, taskVersion: `${taskId}-version`, transferVersion: version(),
             transferId: taskId === "task-b" && changed ? "different-transfer" : "original",
-            status: "ready", reason: "复核原文件", suggestedFileId: fileId },
+            status: rechecked ? "ready" : "choose_file",
+            reason: rechecked ? "复核原文件" : "原转存文件清单不完整，请核对原下载",
+            suggestedFileId: rechecked ? fileId : undefined, canRecheckFiles: !rechecked },
           relatedFileTasks: [first, second].filter(item => !confirmed.includes(item.taskId)),
         };
+      }
+      if (pathname.endsWith("/recheck-transfer-files")) {
+        expect(request.method()).toBe("POST");
+        expect(request.postDataJSON()).toEqual({ taskVersion: "task-a-version", transferVersion: "transfer-0" });
+        rechecked = true;
+        rechecks += 1;
+        return route.fulfill({ status: 204 });
       }
       if (request.method() === "POST") {
         expect(pathname).toMatch(/^\/api\/v1\/tasks\/task-[ab]\/confirm-file$/);
         const taskId = pathname.split("/")[4];
         expect(request.postDataJSON()).toEqual({
           fileId: taskId === "task-a" ? "file-a" : "file-b",
-          taskVersion: `${taskId}-version`, transferVersion: `transfer-${confirmed.length}`,
+          taskVersion: `${taskId}-version`, transferVersion: version(),
         });
         confirmed.push(taskId);
         body = { id: taskId, state: "pending_organize", jobId: `media:${taskId}` };
@@ -114,6 +128,12 @@ for (const changed of [false, true]) {
     const group = dialog.getByRole("combobox", { name: "同一转存的待指认分集" });
     await expect(group).toHaveValue("task-a");
     await expect(group.getByRole("option")).toHaveText(["主订阅 · S01E03", "另一订阅 · S02E01"]);
+    if (recheck) {
+      await dialog.getByRole("button", { name: "核对原下载文件" }).click();
+      await expect(dialog).toContainText("file-a.mkv");
+      await expect(dialog.getByRole("button", { name: "核对原下载文件" })).toHaveCount(0);
+      expect(confirmed).toEqual([]);
+    }
     if (!changed) {
       await group.selectOption("task-b");
       await expect(dialog).toContainText("file-b.mkv");
@@ -135,5 +155,6 @@ for (const changed of [false, true]) {
       await expect(dialog).toHaveCount(0);
       expect(confirmed).toEqual(["task-a", "task-b"]);
     }
+    expect(rechecks).toBe(recheck ? 1 : 0);
   });
 }

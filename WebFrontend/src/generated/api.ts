@@ -2211,6 +2211,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{task_id}/recheck-transfer-files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Recheck Transfer Files */
+        post: operations["recheck_transfer_files_api_v1_tasks__task_id__recheck_transfer_files_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{task_id}/replace-source": {
         parameters: {
             query?: never;
@@ -5291,6 +5308,13 @@ export interface components {
             /** Uid */
             uid?: string | null;
         };
+        /** RecheckTransferFiles */
+        RecheckTransferFiles: {
+            /** Taskversion */
+            taskVersion: string;
+            /** Transferversion */
+            transferVersion: string;
+        };
         /** RegisterRequest */
         RegisterRequest: {
             /** Configuredpath */
@@ -7294,6 +7318,11 @@ export interface components {
         };
         /** TransferRecoveryReview */
         TransferRecoveryReview: {
+            /**
+             * Canrecheckfiles
+             * @default false
+             */
+            canRecheckFiles?: boolean;
             /**
              * Canreplacesource
              * @default false
@@ -11759,6 +11788,39 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TaskActionResult"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recheck_transfer_files_api_v1_tasks__task_id__recheck_transfer_files_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecheckTransferFiles"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

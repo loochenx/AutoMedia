@@ -13,6 +13,7 @@ from app.contracts.delivery_reservation import ReservationRequest
 from app.domain import TaskState, resource_share_hash
 from app.job_center.media_projection import MediaJobProjection
 from app.routes.tasks import create_router
+from app.services.pan115 import CloudFile, OfflineTaskOutput
 from current_pipeline import engine_for, movie_subscription, search_episode_pack
 
 
@@ -68,6 +69,127 @@ def mismatch(tmp_path, monkeypatch):
 
 def versions(r):
     return {"task_version": r.task["updated_at"], "transfer_version": r.transfer["updated_at"]}
+
+
+def _prepare_truncated_download(r, file_name):
+    r.task = r.engine.store.set_fields(r.task["id"], failure_code="file_identity_unconfirmed")
+    transfer = r.engine.store.update_transfer(
+        r.transfer["id"], submit_result={**r.transfer["submit_result"], "snapshotTruncated": True},
+    )
+    root = transfer["target_dir"]
+    output = CloudFile("1001", "原下载产物", root + "/原下载产物", 0, True, parent_id="staging")
+    video = CloudFile("1002", file_name, output.path + "/" + file_name, 100, False,
+                      pickcode="original", parent_id=output.id)
+    sibling = CloudFile("1003", "沧元图 S01E02.mkv", root + "/沧元图 S01E02.mkv", 100, False,
+                        pickcode="unrelated", parent_id="staging")
+    async def listing(path, directory_id, **kwargs):
+        if path == root:
+            assert directory_id == "staging"
+            return [output, sibling]
+        assert path == output.path
+        assert directory_id == output.id
+        return [video]
+    client = SimpleNamespace(list_bound_directory=AsyncMock(side_effect=listing),
+                             list=AsyncMock(return_value=[video]), offload=AsyncMock(),
+                             offline_task_output=AsyncMock(return_value=OfflineTaskOutput(output.id, 100)))
+    r.drive.return_value = ({"id": r.request.drive_id}, client)
+    return transfer, client, video
+
+
+@pytest.mark.parametrize(("file_name", "expected"), [
+    ("沧元图 S01E02.mkv", "resume"),
+    ("沧元图 S01E01.mkv", "replace"),
+    ("未编号视频.mkv", "review"),
+])
+def test_recheck_original_download_publishes_only_its_output_and_preserves_episode_guards(mismatch, file_name, expected):
+    r = mismatch
+    transfer, provider, video = _prepare_truncated_download(r, file_name)
+    related, _ = r.engine.store.create_task(r.sub, 1, 1)
+    r.engine.store.set_fields(related["id"], state="pending_transfer")
+    attached = r.engine.store.find_or_create_transfer(
+        related["id"], ORIGINAL, transfer["drive_id"], transfer["target_dir"],
+    )
+    assert attached["id"] == transfer["id"]
+    decision = r.reservations.reserve(replace(r.request, task_id=related["id"], episode=1))
+    r.reservations.bind_transfer(decision.reservation.id, related["id"], transfer["id"])
+    r.engine.store.fail(related["id"], "transfer", "file_identity_unconfirmed", "原文件待核对", False, TaskState.PENDING_SEARCH)
+    old_task = r.engine.store.get_task(r.task["id"])
+    permit, = r.conn.execute("SELECT * FROM delivery_transfer_submit_guard").fetchall()
+    original_reservation = r.reservations.dump(r.original.id)
+    path = f"/tasks/{r.task['id']}"
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(api_pipeline=r.engine)))
+    with TestClient(app) as client:
+        partial = client.get(path + "/transfer-files").json()
+        before = partial["recovery"]
+        assert before["canRecheckFiles"] and not before["canReplaceSource"]
+        assert not partial["files"]
+        provider.offline_task_output.assert_not_called()
+        payload = {key: before[key] for key in ("taskVersion", "transferVersion")}
+        assert client.post(path + "/confirm-file", json={**payload, "fileId": "earlier-episode"}).status_code == 409
+        provider.list.assert_not_called()
+        assert client.post(path + "/recheck-transfer-files", json={**payload, "taskVersion": "stale"}).status_code == 409
+        provider.offline_task_output.assert_not_called()
+        response = client.post(path + "/recheck-transfer-files", json=payload)
+        assert response.status_code == 204, response.text
+        assert provider.offline_task_output.await_count == 2
+        assert provider.list_bound_directory.await_count == 4
+        assert client.post(path + "/recheck-transfer-files", json=payload).status_code == 204
+        assert provider.list_bound_directory.await_count == 4
+        page = client.get(path + "/transfer-files").json()
+        review = page["recovery"]
+        assert [file["fileId"] for file in page["files"]] == [video.id]
+        assert review["transferVersion"] != before["transferVersion"]
+        assert not review["canRecheckFiles"]
+        related_page = client.get(f"/tasks/{related['id']}/transfer-files").json()
+        assert related_page["recovery"]["transferVersion"] == review["transferVersion"]
+        assert related_page["files"] == page["files"]
+        assert provider.list_bound_directory.await_count == 4
+        assert r.engine.store.get_task(r.task["id"]) == old_task
+        assert r.reservations.dump(r.original.id) == original_reservation
+        assert list(r.conn.execute("SELECT * FROM delivery_transfer_submit_guard")) == [permit]
+        updated = r.engine.store.get_transfer(transfer["id"])
+        assert updated["submit_result"]["fileRecheck"]["previousFiles"] == transfer["discovered_files"]
+        assert updated["submit_result"]["snapshotTruncated"] is False
+        fresh = {key: review[key] for key in ("taskVersion", "transferVersion")}
+        if expected == "resume":
+            assert review["suggestedFileId"] == video.id and not review["canReplaceSource"]
+            assert client.post(path + "/confirm-file", json={**payload, "fileId": video.id}).status_code == 409
+            response = client.post(path + "/confirm-file", json={**fresh, "fileId": video.id})
+            assert response.status_code == 200 and response.json()["state"] == "pending_organize", response.text
+        elif expected == "replace":
+            assert review["canReplaceSource"]
+            assert client.post(path + "/replace-source", json=fresh).status_code == 202
+        else:
+            assert not review["canReplaceSource"]
+            assert client.post(path + "/replace-source", json=fresh).status_code == 409
+    provider.offload.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["incomplete", "changed", "lost_scope"])
+def test_recheck_does_not_publish_mixed_or_incomplete_manifests(mismatch, failure):
+    r = mismatch
+    transfer, provider, video = _prepare_truncated_download(r, "沧元图 S01E02.mkv")
+    if failure == "incomplete":
+        provider.offline_task_output.return_value = OfflineTaskOutput("1001", 200)
+    else:
+        listing = provider.list_bound_directory.side_effect
+        async def change(path, directory_id, **kwargs):
+            rows = await listing(path, directory_id, **kwargs)
+            if path != transfer["target_dir"] and provider.list_bound_directory.await_count == 4:
+                if failure == "changed":
+                    return [CloudFile("999", video.name, video.path, 100, False,
+                                      pickcode="changed", parent_id=video.parent_id)]
+                r.engine.store.set_fields(r.task["id"], episode_hold_reason="scheduled")
+            return rows
+        provider.list_bound_directory.side_effect = change
+    with pytest.raises(ValueError, match="不一致|已变化"):
+        asyncio.run(r.engine.transfer_recovery.recheck_manifest(
+            r.task["id"], task_version=r.task["updated_at"], transfer_version=transfer["updated_at"],
+        ))
+    assert r.engine.store.get_transfer(transfer["id"]) == transfer
+    provider.offload.assert_not_called()
+    assert not r.conn.in_transaction
 
 
 def test_http_replacement_keeps_receipt_and_retries_are_idempotent(mismatch):

@@ -12,12 +12,14 @@ from app.services.pan115 import (
     Pan115OfflineRejectedError,
     CloudFile,
     Pan115DirectoryResponseError,
+    Pan115DirectoryError,
     Pan115AccessCodeError,
     Pan115Client,
     Pan115ShareNotReceivableError,
     Pan115ShareReceiveRejectedError,
     Pan115ShareInvalidError,
     Pan115ShareUncertainError,
+    OfflineTaskOutput,
     classify_share_failure,
     parse_offline_response,
     parse_share_receive_response,
@@ -77,6 +79,54 @@ def test_offline_task_status_reads_running_and_completed_shapes(monkeypatch):
     assert running["providerProgress"] == 40
     assert completed["state"] == "completed"
     assert CloudFile("1", "a", "/a", 2, False).to_dict()["isDirectory"] is False
+
+
+@pytest.mark.parametrize("second_status, duplicate", [(2, False), (12, False), (2, True)])
+def test_offline_task_output_uses_paginated_original_receipt(monkeypatch, second_status, duplicate):
+    client = Pan115Client("offline-original-output", "115", {})
+    original = {"info_hash": "receipt", "wp_path_id": "40", "add_time": 1760000000,
+                "status": second_status, "file_id": "430", "size": 123}
+    previous = original if duplicate else {**original, "add_time": 1750000000}
+    requests = []
+    async def request(method, _url, **kwargs):
+        page = int(kwargs["params"]["page"])
+        requests.append(page)
+        assert method == "GET" and kwargs["bypass_cache"]
+        return reply({"state": True, "page": page, "page_count": 2, "tasks": [
+            previous if page == 1 else original,
+        ]})
+    monkeypatch.setattr(client, "_request", request)
+    if second_status == 2 and not duplicate:
+        assert asyncio.run(client.offline_task_output("receipt", "40", "1760000000")) == OfflineTaskOutput("430", 123)
+    else:
+        with pytest.raises(ValueError, match="未确认完成|唯一"):
+            asyncio.run(client.offline_task_output("receipt", "40", "1760000000"))
+    assert requests == [1, 2]
+
+
+@pytest.mark.parametrize("change", [None, "repeat", "total", "directory"])
+def test_scoped_listing_requires_consistent_pages(monkeypatch, change):
+    client = Pan115Client("scoped-file-pages", "115", {})
+    lookup = AsyncMock(return_value="40")
+    monkeypatch.setattr(client, "_get_dir_id", lookup)
+    offsets = []
+    async def request(method, _url, **kwargs):
+        offset = int(kwargs["params"]["offset"])
+        offsets.append(offset)
+        assert method == "GET" and kwargs["bypass_cache"] and kwargs["params"]["cid"] == "40"
+        file_id = offset + 1 if change != "repeat" else 1
+        return reply({"state": True, "count": 3 if change == "total" and offset else 2,
+                      "cid": "88" if change == "directory" and offset else "40", "offset": offset,
+                      "data": [{"fid": str(file_id), "cid": "40", "n": f"{file_id}.mkv", "s": 1, "pc": "file"}]})
+    monkeypatch.setattr(client, "_request", request)
+    if change:
+        with pytest.raises(Pan115DirectoryError):
+            asyncio.run(client.list_bound_directory("/original", "40", max_items=100))
+    else:
+        files = asyncio.run(client.list_bound_directory("/original", "40", max_items=100))
+        assert [item.id for item in files] == ["1", "2"]
+    assert offsets == [0, 1]
+    lookup.assert_awaited_once_with("/original", fresh=True)
 
 
 def test_share_receive_uses_compatible_payload_and_marks_duplicate_for_reconciliation(monkeypatch):
