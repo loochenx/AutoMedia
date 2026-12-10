@@ -6,6 +6,7 @@ import sqlite3
 import hashlib
 import time
 from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
 from typing import Callable, List, Dict, Any, Optional, Sequence, Tuple
 from urllib.parse import parse_qs
 from app.domain import download_link_hash, safe_urlsplit
@@ -363,6 +364,14 @@ def _provider_row_timestamp(row: Dict[str, Any]) -> Optional[datetime]:
     return None
 
 
+def _nonnegative_provider_int(value: Any) -> int | None:
+    if type(value) is int:
+        return value if value >= 0 else None
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 20:
+        return int(value)
+    return None
+
+
 def _provider_receive_state(row: Dict[str, Any]) -> str:
     values: List[str] = []
     for key in ("state", "status", "receive_state", "receiveState", "result"):
@@ -710,6 +719,12 @@ class CloudFile:
             "pickcode": self.pickcode
         }
 
+@dataclass(frozen=True)
+class OfflineTaskOutput:
+    file_id: str
+    size: int
+
+
 class Pan115Client:
     # 115 caps a directory listing at 1000 rows per page.
     LIST_PAGE_SIZE = 1000
@@ -817,6 +832,18 @@ class Pan115Client:
         `max_items` stops row enumeration and pagination at the requested bound;
         callers needing completeness request one extra row to detect truncation.
         """
+        return await self._list_directory(path, strict=strict, fresh=fresh, max_items=max_items)
+
+    async def list_bound_directory(self, path: str, directory_id: str, *, max_items: int) -> List[CloudFile]:
+        """Read fresh pages and verify the directory ID and complete page counts."""
+        return await self._list_directory(
+            path, strict=True, fresh=True, max_items=max_items, expected_directory_id=directory_id,
+        )
+
+    async def _list_directory(
+        self, path: str, *, strict: bool, fresh: bool, max_items: int | None,
+        expected_directory_id: str | None = None,
+    ) -> List[CloudFile]:
         if max_items is not None and (type(max_items) is not int or max_items < 1):
             raise ValueError("目录读取上限须为正整数")
         headers = self._browser_headers()
@@ -828,10 +855,18 @@ class Pan115Client:
             if fresh
             else await self.get_dir_id(clean_p)
         )
+        if expected_directory_id is not None and cid != expected_directory_id:
+            raise Pan115DirectoryError("原转存目录身份已变化")
 
         files: List[CloudFile] = []
         offset = 0
+        expected_total = None
+        seen: set[str] = set()
+        pages = 0
         while True:
+            pages += 1
+            if expected_directory_id is not None and pages > 32:
+                raise Pan115DirectoryError("原转存目录超过分页核对范围")
             resp = await self._request(
                 "GET",
                 "https://webapi.115.com/files",
@@ -864,9 +899,20 @@ class Pan115Client:
                     raise Pan115DirectoryResponseError()
                 return []
 
-            rows = r.get("data") or []
+            rows = r.get("data") if expected_directory_id is not None else r.get("data") or []
             if not isinstance(rows, list):
                 raise Pan115DirectoryResponseError()
+            if expected_directory_id is not None:
+                count = _nonnegative_provider_int(r.get("count"))
+                response_offset = r.get("offset")
+                response_cid = r.get("cid")
+                if (count is None or expected_total not in (None, count)
+                        or (response_offset is not None and _nonnegative_provider_int(response_offset) != offset)
+                        or (response_cid not in (None, "") and str(response_cid) != cid)
+                        or offset + len(rows) > count
+                        or (not rows and offset < count)):
+                    raise Pan115DirectoryError("原转存目录分页结果不完整或已变化")
+                expected_total = count
             for row in rows:
                 if not isinstance(row, dict):
                     raise Pan115DirectoryResponseError()
@@ -932,6 +978,11 @@ class Pan115Client:
                 fid = str(fid_value)
                 fname = str(name_value or "")
                 fpath = clean_p.rstrip("/") + "/" + fname
+                if expected_directory_id is not None:
+                    parent = row.get("pid") if is_dir else row.get("cid")
+                    if fid in seen or (parent not in (None, "") and str(parent) != cid):
+                        raise Pan115DirectoryError("原转存目录条目重复或归属已变化")
+                    seen.add(fid)
                 files.append(CloudFile(
                     id=fid,
                     name=fname,
@@ -945,10 +996,17 @@ class Pan115Client:
                     return files
 
             offset += len(rows)
+            if expected_total is not None:
+                if offset == expected_total:
+                    break
+                continue
             total = int(r.get("count") or 0)
             if len(rows) < self.LIST_PAGE_SIZE or offset >= total:
                 break
-        return self._drop_recycled(files)
+        current = self._drop_recycled(files)
+        if expected_directory_id is not None and len(current) != len(files):
+            raise Pan115DirectoryError("原转存目录在核对期间发生变化")
+        return current
 
     async def folders(self, cid: str = "0") -> Dict[str, Any]:
         headers = self._browser_headers()
@@ -1991,6 +2049,64 @@ class Pan115Client:
         if original_records:
             return original_records[0]
         return {"found": False, "state": "not_found", "providerReceiveId": str(task_id)}
+
+    async def offline_task_output(self, task_id: str, target_id: str, submitted_at: str) -> OfflineTaskOutput:
+        """Read the output ID and size of one original, completed offline request."""
+        submitted = _parse_provider_timestamp(submitted_at)
+        if submitted is None:
+            raise ValueError("原下载缺少提交时间，无法核对产物")
+        records: list[dict[str, Any]] = []
+        expected_pages = None
+        for page in range(1, 21):
+            response = await self._request(
+                "GET", "https://clouddownload.115.com/",
+                params={"ac": "task_lists", "page": str(page), "page_size": "100"},
+                headers=self._browser_headers(), priority=10, bypass_cache=True,
+            )
+            try:
+                payload = response.json()
+            except (ValueError, TypeError) as exc:
+                raise Pan115DirectoryResponseError() from exc
+            if not isinstance(payload, dict) or payload.get("state") not in (True, 1):
+                raise Pan115DirectoryResponseError()
+            tasks = payload.get("tasks")
+            pages = _nonnegative_provider_int(payload.get("page_count"))
+            current_page = _nonnegative_provider_int(payload.get("page"))
+            if (not isinstance(tasks, list) or pages is None or current_page != page
+                    or expected_pages not in (None, pages) or (not tasks and page < pages)):
+                raise Pan115DirectoryError("115 原下载记录分页不完整或已变化")
+            expected_pages = pages
+            for task in tasks:
+                if not isinstance(task, dict):
+                    raise Pan115DirectoryResponseError()
+                ids = {str(task[key]) for key in ("task_id", "taskId", "info_hash", "infoHash", "id") if task.get(key)}
+                if task_id not in ids:
+                    continue
+                target = task.get("wp_path_id") or task.get("save_path_id")
+                created = _parse_provider_timestamp(task.get("add_time") or task.get("create_time")
+                                                     or task.get("created_at"))
+                if target and str(target) != target_id:
+                    continue
+                if created and abs((created - submitted).total_seconds()) > 1800:
+                    continue
+                if not target or not created:
+                    raise ValueError("115 原下载记录缺少目标目录或提交时间")
+                records.append(task)
+            if page >= pages:
+                break
+        else:
+            raise ValueError("115 原下载记录超过核对范围，请在下载记录中确认")
+        if len(records) != 1:
+            raise ValueError("115 未返回唯一的原下载记录，请先核对原下载")
+        record = records[0]
+        status = record.get("status")
+        if str(status) not in {"2", "11"} and not (isinstance(status, str) and _provider_state_token(status) == "completed"):
+            raise ValueError("115 原下载尚未确认完成，请先核对原下载")
+        file_id = _nonnegative_provider_int(record.get("file_id"))
+        size = _nonnegative_provider_int(record.get("size"))
+        if not file_id or not size:
+            raise ValueError("115 原下载记录缺少产物 ID 或总大小")
+        return OfflineTaskOutput(str(file_id), size)
 
     async def delete_file_id(self, fid: str, parent_cid: Optional[str] = None):
         """Move one file to the 115 recycle bin.

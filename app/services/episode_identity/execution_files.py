@@ -12,6 +12,7 @@ import sqlite3
 import threading
 
 from app.contracts.episode_identity import EpisodeIdentityError, utc_stamp
+from app.contracts.episode_source import ObservedFileMatch
 from app.application.pipeline_delivery_context import FrozenDeliveryContextV2, validate_episode_binding, frozen_output_task
 from app.domain import TaskState
 from app.domain import resource_share_hash,transfer_type_for_url
@@ -38,7 +39,7 @@ def validated_output_task(conn: sqlite3.Connection,task: dict) -> dict:
     return frozen_output_task(task)
 
 
-def _original_transfer(conn: sqlite3.Connection, task: dict, *, require_complete: bool = True) -> sqlite3.Row:
+def original_received_transfer(conn: sqlite3.Connection, task: dict, *, require_complete: bool = True) -> sqlite3.Row:
     transfer=conn.execute('''SELECT t.* FROM transfer_job t
         JOIN delivery_reservation r ON r.transfer_job_id=t.id
         JOIN delivery_reservation_claim c ON c.reservation_id=r.id
@@ -83,7 +84,7 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
     if context.get('schema')!=2:
         raise EpisodeIdentityError('identity_context_v2_required')
     validate_episode_binding(conn,task,FrozenDeliveryContextV2(**context))
-    transfer=_original_transfer(conn,task)
+    transfer=original_received_transfer(conn,task)
     raw=transfer['discovered_files_json'] or '[]'
     if len(raw.encode())>MAX_FILE_OBSERVATION_BYTES:
         raise EpisodeIdentityError('original_file_limit')
@@ -140,8 +141,8 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
     return False
 
 
-def select_received_file(conn: sqlite3.Connection,task: dict,files: list[dict],transfer: dict) -> dict | None:
-    """Read-only review of original files, including recovery previews."""
+def _preview_received_files(conn: sqlite3.Connection, task: dict, files: list[dict],
+                            transfer: dict) -> tuple[str, tuple[ObservedFileMatch, ...]] | None:
     own=not conn.in_transaction
     if own:conn.execute('BEGIN')
     try:
@@ -151,17 +152,35 @@ def select_received_file(conn: sqlite3.Connection,task: dict,files: list[dict],t
             WHERE o.task_id=? AND r.transfer_id=? AND o.source_json IS NULL AND NOT EXISTS(
                 SELECT 1 FROM episode_transfer_submission s WHERE s.transfer_job_id=r.transfer_id)""", (task['id'], transfer['id'])).fetchone():
             return None
-        original=_original_transfer(conn,task,require_complete=False)
+        original=original_received_transfer(conn,task,require_complete=False)
         if original['id']!=transfer['id'] or original['updated_at']!=transfer['updated_at']:
             return None
         source,_=received_submission(conn,original,task["id"])
         observed=capture_original_files(files,original['target_dir'])
         target=json.loads(task['delivery_context_json'])['episode_identity_id']
-        matches=resolve_original_files(conn,source,observed)
-        winners=[m.file.file_id for m in matches if m.state=='resolved' and m.episode_ids==(target,)]
-        return next((file for file in files if file['id']==winners[0]),None) if len(winners)==1 else None
+        return target, resolve_original_files(conn,source,observed)
     finally:
         if own:conn.rollback()
+
+
+def select_received_file(conn: sqlite3.Connection,task: dict,files: list[dict],transfer: dict) -> dict | None:
+    """Read-only review of original files, including recovery previews."""
+    preview = _preview_received_files(conn, task, files, transfer)
+    if preview is None:
+        return None
+    target, matches = preview
+    winners = [match.file.file_id for match in matches if match.state == "resolved" and match.episode_ids == (target,)]
+    return next((file for file in files if file["id"] == winners[0]), None) if len(winners) == 1 else None
+
+
+def received_files_exclude_target(conn: sqlite3.Connection, task: dict, transfer: dict) -> bool:
+    """Every video in the verified manifest must identify a different episode."""
+    preview = _preview_received_files(conn, task, transfer.get("discovered_files") or [], transfer)
+    if preview is None:
+        return False
+    target, matches = preview
+    videos = [match for match in matches if match.reason != "not_a_video"]
+    return bool(videos) and all(match.state == "resolved" and target not in match.episode_ids for match in videos)
 
 
 async def settle_received_files_async(conn: sqlite3.Connection, task_id: str, checkpoint: Callable[[],None]) -> bool:

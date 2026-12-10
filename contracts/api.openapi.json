@@ -8610,6 +8610,24 @@
         "title": "QRCookieExchangePayload",
         "type": "object"
       },
+      "RecheckTransferFiles": {
+        "properties": {
+          "taskVersion": {
+            "title": "Taskversion",
+            "type": "string"
+          },
+          "transferVersion": {
+            "title": "Transferversion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskVersion",
+          "transferVersion"
+        ],
+        "title": "RecheckTransferFiles",
+        "type": "object"
+      },
       "RegisterRequest": {
         "properties": {
           "configuredPath": {
@@ -16118,6 +16136,11 @@
       "TransferRecoveryReview": {
         "additionalProperties": true,
         "properties": {
+          "canRecheckFiles": {
+            "default": false,
+            "title": "Canrecheckfiles",
+            "type": "boolean"
+          },
           "canReplaceSource": {
             "default": false,
             "title": "Canreplacesource",
@@ -23370,6 +23393,48 @@
           }
         },
         "summary": "Confirm Transfer File"
+      }
+    },
+    "/api/v1/tasks/{task_id}/recheck-transfer-files": {
+      "post": {
+        "operationId": "recheck_transfer_files_api_v1_tasks__task_id__recheck_transfer_files_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecheckTransferFiles"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Recheck Transfer Files"
       }
     },
     "/api/v1/tasks/{task_id}/replace-source": {

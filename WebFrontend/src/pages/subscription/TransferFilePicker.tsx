@@ -126,12 +126,20 @@ function TransferFilePicker({
     </label>
   ) : null;
   const output = relatedTasks.find(task => task.taskId === taskId)?.episodeOutput;
+  const busy = action.busy || files.isFetching;
   const reviewContext = <>
     {group}
     {output && <p className="muted">整理编号 {episodeOutputLabel(output)}</p>}
+    {recovery?.canRecheckFiles && recovery.transferVersion && (
+      <button className="primary" disabled={busy} onClick={() => void action.run(async () => {
+        await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/recheck-transfer-files`, {
+          taskVersion: recovery.taskVersion, transferVersion: recovery.transferVersion,
+        });
+        await files.refetch({ throwOnError: true });
+      }, "已补齐原转存文件清单")}>核对原下载文件</button>
+    )}
   </>;
   const next = otherTask && transferId ? { task: otherTask, transferId } : undefined;
-  const busy = action.busy || files.isFetching;
   if (verify) {
     const remote = files.data?.remoteCheck;
     return <section>
@@ -161,7 +169,11 @@ function TransferFilePicker({
     </section>;
   }
   if (!rows.length && !recovery?.canReplaceSource) {
-    return <>{reviewContext}<Empty hint={recovery?.reason || "请核对原结果或换源。"}>未收到视频文件</Empty></>;
+    return <>{reviewContext}<Empty hint={recovery?.reason || "请核对原结果或换源。"}>
+      {recovery?.reasonCode === "manifest_truncated" ? "文件清单待核对" : "未收到视频文件"}
+    </Empty>
+      <ActionNotice feedback={action.feedback} />
+    </>;
   }
   return (
     <section className="candidate-section">
