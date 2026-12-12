@@ -2357,6 +2357,9 @@ class TelegramSourceService:
                     "DELETE FROM telegram_message WHERE channel_id = ?", (channel["id"],)
                 ).rowcount
                 self.conn.execute(
+                    "DELETE FROM telegram_history WHERE channel_id = ?", (channel["id"],)
+                )
+                self.conn.execute(
                     "UPDATE telegram_channel SET last_message_id = 0, last_synced_at = NULL WHERE id = ?",
                     (channel["id"],),
                 )
@@ -2365,6 +2368,7 @@ class TelegramSourceService:
                     "DELETE FROM resource_origin WHERE provider = 'telegram'"
                 ).rowcount
                 messages = self.conn.execute("DELETE FROM telegram_message").rowcount
+                self.conn.execute("DELETE FROM telegram_history")
                 self.conn.execute(
                     "UPDATE telegram_channel SET last_message_id = 0, last_synced_at = NULL"
                 )

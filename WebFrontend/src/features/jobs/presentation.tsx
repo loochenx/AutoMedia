@@ -15,6 +15,8 @@ export function childTypeLabel(type?: string) {
   return ({
     pipeline_task: "媒体任务",
     resource_fetch: "资源检索",
+    episode_gap_search: "缺集补搜",
+    resource_feed_sync: "订阅源更新",
     telegram_sync: "Telegram 同步",
   } as Record<string, string>)[type || ""] || type || "关联任务";
 }

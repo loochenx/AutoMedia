@@ -94,6 +94,24 @@ export function episodeCoordinateLabel(season: number, episode: number): string 
   return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
 }
 
+export const externalSourceErrors: Record<string, string> = {
+  unauthorized: "认证失败",
+  rate_limited: "请求受限，等待重试",
+  unavailable: "连接失败",
+  invalid_feed: "格式无法识别",
+  unsupported_search: "不支持关键词搜索",
+  too_large: "响应超限",
+  credentials_missing: "请重新填写地址和密钥",
+};
+
+export const gapGroupLabels = {
+  all: "全部",
+  waiting: "待补搜",
+  unavailable: "暂无资源",
+  review: "待核对",
+  processing: "处理中",
+};
+
 export const jobAttentionLabels = {
   episode_mapping: "剧集编号",
   original_transfer: "原转存",
@@ -185,7 +203,7 @@ export const operationLabels: Record<string, { name: string; hint: string }> = {
   },
   "resource.refresh": {
     name: "订阅资源刷新",
-    hint: "从 PanSou 补充候选。",
+    hint: "定时刷新电影资源，剧集按缺集情况分批补搜。关闭后停止自动补搜。",
   },
   "temp.organize.preview": {
     name: "整理 115 临时目录（预演）",
@@ -404,6 +422,8 @@ export function cronLabel(value?: string | null): string {
 export function sourceLabel(value?: string | null): string {
   if (!value) return "未知来源";
   if (value.startsWith("tg:")) return `Telegram · ${value.slice(3)}`;
+  if (value === "torznab") return "Torznab";
+  if (value === "rss") return "RSS / Atom";
   if (value === "pansou") return "PanSou";
   if (value === "telegram") return "Telegram";
   if (value.startsWith("manual")) return "手动";

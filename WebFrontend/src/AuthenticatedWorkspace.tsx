@@ -18,6 +18,7 @@ const TempImportHistoryPage = lazy(() => import("./pages/TempImportPage").then(m
 const MediaDetailPage = lazy(() => import("./pages/MediaDetailPage").then(module => ({ default: module.MediaDetailPage })));
 const ResourceDetailPage = lazy(() => import("./pages/ResourceDetailPage").then(module => ({ default: module.ResourceDetailPage })));
 const ResourcesPage = lazy(() => import("./pages/ResourcesPage").then(module => ({ default: module.ResourcesPage })));
+const SubscriptionGapsPage = lazy(() => import("./pages/SubscriptionGapsPage").then(module => ({ default: module.SubscriptionGapsPage })));
 const SubscriptionDetailPage = lazy(() => import("./pages/SubscriptionDetailPage").then(module => ({ default: module.SubscriptionDetailPage })));
 const SubscriptionsPage = lazy(() => import("./pages/SubscriptionsPage").then(module => ({ default: module.SubscriptionsPage })));
 const TmdbDetailPage = lazy(() => import("./pages/TmdbDetailPage").then(module => ({ default: module.TmdbDetailPage })));
@@ -56,6 +57,7 @@ export function AuthenticatedWorkspace() {
                 </Route>
                 <Route path="/library/:mediaId" element={<MediaDetailPage />} />
                 <Route path="/subscriptions" element={<SubscriptionsPage />} />
+                <Route path="/subscriptions/gaps" element={<SubscriptionGapsPage />} />
                 <Route path="/subscriptions/add" element={<AddSubscriptionPage />} />
                 <Route path="/subscriptions/tmdb/:mediaType/:tmdbId" element={<TmdbDetailPage />} />
                 <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />

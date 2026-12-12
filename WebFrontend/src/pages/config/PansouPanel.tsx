@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api, patch, post } from "../../api";
 import { ActionNotice, ErrorState, Loading, useConfirm } from "../../components/UI";
 import { useActionFeedback } from "../../hooks";
+import type { components } from "../../generated/api";
 import type { Settings } from "../../types";
 
 export function Pansou() {
@@ -16,6 +17,7 @@ export function Pansou() {
   const [draft, setAddress] = useState<string | null>(null);
   const address = draft ?? settings.data?.pansouAPIAddress ?? "";
   const [token, setToken] = useState("");
+  const [test, setTest] = useState<components["schemas"]["PansouTestResult"] | null>(null);
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
@@ -24,17 +26,27 @@ export function Pansou() {
         <h2>PanSou</h2>
         <button
           disabled={action.busy || !address.trim()}
-          onClick={() => void action.run(() => post("/api/v1/settings/test/pansou", { pansouAPIAddress: address.trim(), pansouToken: token }), "连接正常")}
+          onClick={() => {
+            setTest(null);
+            void action.run(async () => {
+              const result = await post<components["schemas"]["PansouTestResult"]>("/api/v1/settings/test/pansou", {
+                pansouAPIAddress: address.trim(), pansouToken: token,
+              });
+              setTest(result);
+            }, "连接正常");
+          }}
         >
           <Check size={16} />测试
         </button>
       </div>
       <form
         className="stack-form"
+        onChange={() => { setTest(null); action.clearFeedback(); }}
         onSubmit={(event) => {
           event.preventDefault();
           void action.run(async () => {
             const result = await patch("/api/v1/settings", { pansouAPIAddress: address.trim(), pansouToken: token });
+            setTest(null);
             setToken("");
             await settings.refetch();
             setAddress(null);
@@ -57,6 +69,7 @@ export function Pansou() {
                 confirmLabel: "清除 Token",
                 onConfirm: () => void action.run(async () => {
                   const result = await patch("/api/v1/settings", { clearPansouToken: true });
+                  setTest(null);
                   await settings.refetch();
                   return result;
                 }, "PanSou Token 已清除"),
@@ -69,6 +82,11 @@ export function Pansou() {
       </form>
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
+      {test && <details className="secondary-details">
+        <summary>插件 {test.pluginCount} 个 · 频道 {test.channelCount} 个</summary>
+        <p>插件 · {test.plugins?.join("、") || "未返回名称"}</p>
+        <p>频道 · {test.channels?.join("、") || "未返回名称"}</p>
+      </details>}
     </section>
   );
 }

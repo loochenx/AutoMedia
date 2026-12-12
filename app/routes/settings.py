@@ -68,6 +68,25 @@ class TelegramTest(BaseModel):
     httpProxy: Optional[str] = None
 
 
+def _pansou_names(health: dict[str, Any]) -> dict[str, list[str]]:
+    """Older PanSou servers expose only counts. Never echo raw channel/plugin objects."""
+    names: dict[str, list[str]] = {}
+    for key in ("plugin", "channel"):
+        values = health.get(f"{key}s", health.get(f"{key}_names"))
+        if not isinstance(values, list):
+            continue
+        labels = []
+        for item in values:
+            if isinstance(item, dict):
+                item = item.get("name") or item.get("title") or item.get("username")
+            if isinstance(item, str):
+                label = item.strip()
+                if label and label.isprintable() and "://" not in label:
+                    labels.append(label)
+        names[f"{key}s"] = list(dict.fromkeys(labels))
+    return names
+
+
 def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1/settings")
 
@@ -149,9 +168,13 @@ def create_router(services: Any) -> APIRouter:
         engine = PansouSearchEngine(payload.pansouAPIAddress.strip(), None, token)
         try:
             async with asyncio.timeout(10):
-                result = await engine.health()
-                channels = int(result.get("channels_count", result.get("channelCount", 0)) or 0)
-                plugins = int(result.get("plugin_count", result.get("pluginCount", 0)) or 0)
+                health = await engine.health()
+                result = health.get("data", health)
+                if not isinstance(result, dict):
+                    raise ValueError("invalid health response")
+                names = _pansou_names(result)
+                channels = int(result.get("channels_count", result.get("channelCount", len(names.get("channels", [])))) or 0)
+                plugins = int(result.get("plugin_count", result.get("pluginCount", len(names.get("plugins", [])))) or 0)
         except TimeoutError as exc:
             raise HTTPException(504, "盘搜连接超时") from exc
         except httpx.InvalidURL as exc:
@@ -166,6 +189,7 @@ def create_router(services: Any) -> APIRouter:
             "authEnabled": bool(result.get("auth_enabled", result.get("authEnabled", False))),
             "channelCount": channels,
             "pluginCount": plugins,
+            **names,
         }
 
     @router.post("/test/telegram", response_model=ServiceTestResult, response_model_exclude_unset=True)

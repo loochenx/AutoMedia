@@ -212,6 +212,8 @@ class PansouTestResult(ServiceTestResult):
     authEnabled: bool
     channelCount: int
     pluginCount: int
+    plugins: list[str] | None = None
+    channels: list[str] | None = None
 
 
 class PlayerSubscriptionSettingsResponse(TransportModel):
