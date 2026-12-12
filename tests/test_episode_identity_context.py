@@ -395,3 +395,23 @@ def test_latest_provider_schedule_overrides_stale_legacy_due_cache_before_permit
     conn.commit()
     assert service.get(reservation).submit_attempt_count == 0
     assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard').fetchone()[0] == 0
+
+
+def test_deep_gap_search_rotates_cross_season_and_continuous_queries(bound, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.job_center import JobCenter
+    from app.services.episode_gaps import Evidence
+
+    conn, engine, task, *_ = bound
+    engine.config.pansouAPIAddress = "https://pansou.invalid"
+    jobs = JobCenter(conn, engine, SimpleNamespace()).gap_jobs
+    search = AsyncMock(return_value=Evidence("PanSou", "", "", 0, "已检索"))
+    monkeypatch.setattr(jobs, "pansou", search)
+    sub = engine.subscription_repo.get(task["subscription_id"])
+    for attempt, suffix in enumerate(("总第54集", "S02E01")):
+        asyncio.run(jobs.discover({"mode": "deep"}, sub, {**task, "gap_attempts": attempt}, True))
+        assert search.await_args.args[1].endswith(suffix)
+    assert not conn.in_transaction

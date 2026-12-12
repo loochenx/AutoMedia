@@ -23,6 +23,7 @@ const MAX_AGE = 24 * 60 * 60 * 1000;
 function completionKeys(jobs: JobSummary[]) {
   const keys = new Set(["jobs", "job", "job-summary", "dashboard", "notifications"]);
   for (const job of jobs) {
+    if (job.kind === "episode_gap_review") keys.add("transfer-files");
     if (job.kind === "episode_gap_search" || job.kind === "resource_feed_sync") {
       ["subscriptions", "resources", "external-sources", "resource-stats"].forEach(key => keys.add(key));
     }

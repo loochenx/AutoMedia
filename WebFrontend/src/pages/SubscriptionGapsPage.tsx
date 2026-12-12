@@ -5,7 +5,7 @@ import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, Segm
 import { jobDetailUrl, subscriptionUrl } from "../features/jobs/presentation";
 import type { components } from "../generated/api";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
-import { dateTimeLabel, episodeCoordinateLabel, gapGroupLabels, sourceLabel } from "../uiLabels";
+import { dateTimeLabel, episodeCoordinateLabel, gapGroupLabels, linkKindLabel, sourceLabel } from "../uiLabels";
 import { SubscriptionSections } from "./subscription/SubscriptionSections";
 
 type Gap = components["schemas"]["GapItem"];
@@ -52,6 +52,17 @@ export function SubscriptionGapsPage() {
         <div>{data.inventoryBlocked} 个订阅等待库存核对，暂未计入缺集。</div>
         <Link className="button-link" to="/library/assets">查看库存</Link>
       </aside>}
+      {!!data.outcomes?.length && <details className="gap-outcomes">
+        <summary>渠道补集效果</summary>
+        <table>
+          <thead><tr><th>来源</th><th>当前覆盖</th><th>累计补齐</th></tr></thead>
+          <tbody>{data.outcomes.map((row, index) => <tr key={index}>
+            <th scope="row">{[sourceLabel(row.source), row.name].filter(Boolean).join(" · ")}</th>
+            <td>{row.indexed} 集</td><td>{row.delivered} 集</td>
+          </tr>)}</tbody>
+        </table>
+        <p>当前覆盖按缺集索引统计。累计补齐仅计有交付回执的补搜或换源剧集，各来源分别去重。</p>
+      </details>}
       <SegmentedFilter label="缺集状态" value={filter}
         options={filters.map(key => [key, `${gapGroupLabels[key]} ${data.counts[key]}`])}
         onChange={value => setParams(value === "all" ? {} : { filter: value })} />
@@ -66,6 +77,11 @@ export function SubscriptionGapsPage() {
                 <Status value={gap.group === "review" ? "warning" : gap.group} label={gapGroupLabels[gap.group]} />
               </div>
               <p>{gap.reason}</p>
+              {gap.alternatives && (gap.alternatives.length
+                ? <p>推荐来源 · {gap.alternatives.map(item =>
+                    [sourceLabel(item.source), item.resolution, linkKindLabel(item.kind)].filter(Boolean).join(" ")
+                  ).join("、")}</p>
+                : <p>资源库暂未找到可替代的来源</p>)}
               {gap.nextSearchAt && <p>下次补搜 {dateTimeLabel(gap.nextSearchAt)}</p>}
             </div>
             <div className="row-actions">

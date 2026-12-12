@@ -1287,6 +1287,7 @@ class JobCenter:
             "subscription_reconcile": self._reconcile,
             "subscription_restart": self._restart_subscription,
             "episode_gap_search": self.gap_jobs.search,
+            "episode_gap_review": self.gap_jobs.review,
             "resource_feed_sync": self.gap_jobs.feeds,
             "resource_prewarm": self._prewarm,
             "subscription_resource_refresh": self._resource_refresh,

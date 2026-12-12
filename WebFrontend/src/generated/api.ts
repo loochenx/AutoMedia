@@ -3910,8 +3910,19 @@ export interface components {
              */
             skip?: boolean;
         };
+        /** GapAlternative */
+        GapAlternative: {
+            /** Kind */
+            kind: string;
+            /** Resolution */
+            resolution: string | null;
+            /** Source */
+            source: string;
+        };
         /** GapItem */
         GapItem: {
+            /** Alternatives */
+            alternatives?: components["schemas"]["GapAlternative"][] | null;
             /** Cansearch */
             canSearch: boolean;
             /** Episode */
@@ -3953,6 +3964,8 @@ export interface components {
             inventoryBlocked: number;
             /** Items */
             items: components["schemas"]["GapItem"][];
+            /** Outcomes */
+            outcomes: components["schemas"]["SourceOutcome"][];
             /** Searchable */
             searchable: number;
             /** Total */
@@ -6260,6 +6273,17 @@ export interface components {
         SiblingState: {
             /** State */
             state: string;
+        };
+        /** SourceOutcome */
+        SourceOutcome: {
+            /** Delivered */
+            delivered: number;
+            /** Indexed */
+            indexed: number;
+            /** Name */
+            name: string | null;
+            /** Source */
+            source: string;
         };
         /** StartPreview */
         StartPreview: {

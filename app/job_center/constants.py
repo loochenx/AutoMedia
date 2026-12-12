@@ -30,7 +30,7 @@ LANE_KINDS = {
         "strm_video_sizes",
     },
     "resources": {
-        "episode_gap_search", "resource_feed_sync", "resource_prewarm", "subscription_resource_refresh", "pansou_search",
+        "episode_gap_search", "episode_gap_review", "resource_feed_sync", "resource_prewarm", "subscription_resource_refresh", "pansou_search",
         "resource_link_check", "resource_permanent_recheck", "share_cherry_pick",
         "season_alias_probe", "episode_metadata_sync", "episode_source_projection",
         "resource_reparse",

@@ -351,3 +351,77 @@ def test_replacement_is_refused_when_previous_facts_are_incomplete(mismatch, cas
     assert r.reservations.dump(r.original.id) == receipt
     assert r.conn.execute("SELECT COUNT(*) FROM pipeline_task WHERE replaces_task_id IS NOT NULL").fetchone()[0] == 0
     r.drive.assert_not_called()
+
+
+def test_gap_page_recommends_only_new_verified_sources_without_mutating_task(mismatch):
+    from app.services.episode_gap_query import gap_page
+
+    r = mismatch
+    for i, url in enumerate([ORIGINAL + "&tr=ignored", ALTERNATE, ALTERNATE + "&tr=ignored"]):
+        r.engine.resources.ingest("pansou", "沧元图 S01E02 1080p", url, source_key=f"source-{i}")
+    r.engine.search.eligible_candidates(r.task, r.sub, classify=True)
+    before = r.conn.total_changes
+    page = gap_page(r.conn, r.engine.snapshots, limit=30, offset=0, group="review", pipeline=r.engine)
+    item, = page["items"]
+    assert not item["canSearch"] and "确认缺少" in item["reason"]
+    assert [a["source"] for a in item["alternatives"]] == ["pansou"]
+    assert "magnet:" not in str(page)
+    assert page["outcomes"] == [
+        {"source": provider, "name": None, "indexed": 1, "delivered": 0}
+        for provider in ("pansou", "telegram")
+    ]
+    assert r.conn.total_changes == before
+    assert not r.conn.in_transaction
+    r.drive.assert_not_called()
+
+
+@pytest.mark.parametrize("file_name,should_search", [
+    ("沧元图 S01E01.mkv", True), ("沧元图 S01E02.mkv", False), ("未知视频.mkv", False),
+])
+def test_scheduled_manifest_review_only_discovers_proven_gaps(mismatch, monkeypatch, file_name, should_search):
+    from app.job_center import JobCenter
+    from app.job_center.gap_jobs import GapJobs
+    from app.services.episode_gap_query import gap_page
+
+    r = mismatch
+    transfer, provider, video = _prepare_truncated_download(r, file_name)
+    center = JobCenter(r.conn, r.engine, SimpleNamespace())
+    discover = AsyncMock(return_value=[])
+    monkeypatch.setattr(GapJobs, "discover", discover)
+    r.engine.config.resourcePrewarmScope = "disabled"
+    center.gap_jobs.enqueue_due()
+    assert center.store.acquire() is None
+    r.engine.config.resourcePrewarmScope = "missing"
+    center.gap_jobs.enqueue_due()
+    center.gap_jobs.enqueue_due()
+    job = center.store.acquire()
+    assert job["kind"] == "episode_gap_review"
+    page = gap_page(r.conn, r.engine.snapshots, limit=30, offset=0, group="review", pipeline=r.engine)
+    assert "不完整" in page["items"][0]["reason"]
+    provider.offline_task_output.assert_not_called()
+    asyncio.run(center._execute(job))
+    center.store.finish(job["id"], "succeeded", "完成")
+    center.gap_jobs.enqueue_due()
+    assert center.store.acquire() is None
+    assert provider.offline_task_output.await_count == 2
+    assert discover.await_count == int(should_search)
+    assert r.engine.store.get_transfer(transfer["id"])["discovered_files"][0]["id"] == video.id
+    assert r.engine.store.get_task(r.task["id"])["state"] == "failed"
+    assert r.conn.execute("SELECT count(*) FROM pipeline_task").fetchone()[0] == 1
+    provider.offload.assert_not_called()
+
+
+def test_scheduled_review_skips_paused_subscription_after_enqueue(mismatch):
+    from app.job_center import JobCenter
+
+    r = mismatch
+    _prepare_truncated_download(r, "沧元图 S01E01.mkv")
+    center = JobCenter(r.conn, r.engine, SimpleNamespace())
+    r.engine.config.resourcePrewarmScope = "missing"
+    center.gap_jobs.enqueue_due()
+    job = center.store.acquire()
+    with r.conn:
+        r.conn.execute("UPDATE subscription SET enabled=0 WHERE id=?", (r.sub["id"],))
+    asyncio.run(center._execute(job))
+    r.drive.assert_not_called()
+    assert r.engine.store.get_task(r.task["id"]) == r.task

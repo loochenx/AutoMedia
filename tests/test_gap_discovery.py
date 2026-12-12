@@ -135,7 +135,7 @@ def test_gap_routes_reject_stale_selection_and_redact_invalid_source(setup):
 
     conn, engine, center, task = setup
     services = SimpleNamespace(db_conn=SimpleNamespace(connection=lambda: conn),
-                               library=lambda: engine.snapshots, api_jobs=center)
+                               library=lambda: engine.snapshots, api_jobs=center, api_pipeline=engine)
     api = FastAPI()
     for route in (episode_gaps, external_sources):
         api.include_router(route.create_router(services))

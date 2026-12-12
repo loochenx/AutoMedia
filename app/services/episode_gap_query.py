@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from app.application.delivery_reservation import DeliveryReservationService
 from app.application.subscription_progress import Episode, subscription_progress
@@ -12,7 +12,12 @@ from app.contracts.task_status import requires_episode_source_review, task_statu
 from app.domain import SETTLED_STATE_SQL
 from app.pipeline_store.resource_waits import resource_waits
 from app.services.filesystem_catalog.query import CatalogQuery
+from app.services.gap_insights import review_gap, source_outcomes
 from app.services.library_inventory import InventoryUnavailable, LibraryInventory
+
+
+if TYPE_CHECKING:
+    from app.services.pipeline import PipelineEngine
 
 
 GapGroup = Literal["waiting", "unavailable", "review", "processing"]
@@ -151,12 +156,14 @@ def _load_history(conn: sqlite3.Connection, items: list[dict]) -> None:
 
 def gap_page(
     conn: sqlite3.Connection, inventory: LibraryInventory, *, limit: int, offset: int, group: GapFilter,
+    pipeline: PipelineEngine | None = None,
 ) -> dict:
     from app.services.episode_gaps import searchable_tasks
 
     counts = {"all": 0, "waiting": 0, "unavailable": 0, "review": 0, "processing": 0}
     searchable = 0
     items: list[dict] = []
+    gap_ids: list[str] = []
     with CatalogQuery(conn).snapshot():
         gaps, blocked = _missing(conn, inventory)
         if gaps:
@@ -167,6 +174,8 @@ def gap_page(
                 for season, episode in sorted(episodes):
                     task = tasks.get((sub["id"], season, episode))
                     task_id = task["id"] if task else None
+                    if task_id:
+                        gap_ids.append(task_id)
                     can_search = task_id in eligible
                     category, reason = _state(task, waits.get(task_id or '', {}), can_search)
                     searchable += int(can_search)
@@ -180,6 +189,10 @@ def gap_page(
                         "firstSeenAt": task["created_at"] if task else None,
                         "nextSearchAt": task["next_search_at"] if task and can_search else None, "searches": [],
                     })
+                    if (pipeline and task and requires_episode_source_review(task)
+                            and not task["episode_hold_reason"] and not task["delivery_hold_reason"]):
+                        review_gap(pipeline, task, sub, items[-1])
             _load_history(conn, items)
+        outcomes = source_outcomes(conn, gap_ids)
     return {"total": counts[group], "counts": counts, "inventoryBlocked": blocked,
-            "searchable": searchable, "items": items}
+            "searchable": searchable, "items": items, "outcomes": outcomes}
