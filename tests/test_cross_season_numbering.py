@@ -1,0 +1,107 @@
+"""A duplicated season start must not authorize automatic cross-season delivery."""
+import asyncio
+from dataclasses import replace
+
+import pytest
+
+from app.contracts.episode_identity import IndexEntry, resolution_leaf, utc_stamp
+from app.contracts.episode_metadata import ProviderGroup, ProviderSegment
+from app.contracts.episode_source import OriginalFileObservation
+from app.repositories import write_transaction
+from app.services.episode_identity import EpisodeIdentityStore, EpisodeResolver
+from app.services.episode_identity.candidates import proofs_for_target
+from app.services.episode_identity.files import resolve_original_files
+from app.services.episode_identity.source_store import EpisodeSourceStore
+from app.services.gap_insights import alternate_numbers, numbering_audit
+from test_episode_provider_publication import observation, published as published, republish, resolve
+from test_episode_source_replacement import mismatch as mismatch
+from test_episode_source_store import prepare
+
+
+def publish_split(conn):
+    value = observation()
+    group = ProviderGroup("split", 7, 1, 10, (ProviderSegment("two", 1, tuple(
+        replace(ep, order=i) for i, ep in enumerate(value.seasons[0].episodes[:10])
+    )),), utc_stamp(), None)
+    republish(conn, replace(value, groups=(group,)))
+
+
+def test_group_overlap_and_continuous_tail_are_both_ambiguous(published):
+    conn, _, claim, _ = published
+    before = resolve(conn, claim)
+    publish_split(conn)
+    result = resolve(conn, replace(claim, episodes=(1, 10, 11, 22, 37)))
+    assert result.status == "ambiguous" and not result.targets
+    for number in result.claim.episodes:
+        leaf = resolution_leaf(result, number)
+        assert leaf.status == "ambiguous" and leaf.reason == "cross_season_numbering"
+        assert not leaf.targets
+    conn.execute("BEGIN")
+    assert not EpisodeResolver(conn).validate(before)
+    conn.rollback()
+    for choice in (replace(claim, season=None, episodes=(53,)), replace(claim, season=1), replace(claim, mode="continuous")):
+        assert resolve(conn, choice).status == "resolved"
+
+
+def test_stale_target_and_original_files_require_an_exact_confirmation(published):
+    conn, _, _, _ = published
+    _, _, ids = prepare(published)
+    store = EpisodeSourceStore(conn)
+    with write_transaction(conn):
+        original = store.claim(ids[0], episodes=(2,))
+        proof = EpisodeResolver(conn).resolve(original)
+        EpisodeIdentityStore(conn).record_resolution(proof)
+        assert proofs_for_target(conn, proof.targets[0])
+    publish_split(conn)
+    with write_transaction(conn):
+        assert not proofs_for_target(conn, proof.targets[0])
+        claims = [store.claim(ids[0], episodes=(n,)) for n in (1, 2)]
+        assert all(r.status == "ambiguous" and not r.targets for r in EpisodeResolver(conn).resolve_many(claims))
+        files = [OriginalFileObservation(str(i), name, 100) for i, name in enumerate((
+            "[GM-Team][国漫][沧元图 第2季][2026][01][HEVC][GB][4K].mp4",
+            "沧元图 S02E02.mkv", "沧元图 EP02.mkv", "沧元图 S01E02.mkv",
+        ))]
+        results = resolve_original_files(conn, store.claim(ids[0]), files)
+        assert [m.reason for m in results] == ["cross_season_numbering"] * 3 + ["resolved"]
+        store.confirm(ids[0], expected_revision=1, mode="continuous", episodes=(2,))
+        source = store.claim(ids[0], episodes=(2,))
+        assert [m.state for m in resolve_original_files(conn, source, files[:2])] == ["ambiguous", "resolved"]
+
+
+def test_recovery_blocks_old_confirmation_before_contacting_drive(mismatch):
+    r = mismatch
+    with write_transaction(r.conn):
+        series = r.conn.execute("SELECT * FROM episode_series WHERE primary_tmdb_id=901").fetchone()
+        entries = [IndexEntry(scheme, season, a["episode"], a["episode_id"]) for a in r.conn.execute(
+            "SELECT * FROM episode_external_alias WHERE tmdb_id=901 AND season=1"
+        ) for scheme, season in (("seasonal", 2), ("continuous", 1))]
+        manifest = {"sources": [{"tmdbId": 901, "expectedSeasons": [1], "receivedSeasons": [1],
+                     "groupsComplete": True, "expectedEpisodeCounts": {"1": 2}, "receivedEpisodeCounts": {"1": 2}}],
+                    "continuousComplete": True, "seasonalComplete": True}
+        EpisodeIdentityStore(r.conn).publish(series["id"], series["revision"], entries, manifest=manifest, fetched_at=utc_stamp())
+    assert alternate_numbers(r.conn, r.task) == []
+    original = r.transfer["discovered_files"][0]
+    name = "沧元图 S02E02.mkv"
+    transfer = r.engine.store.update_transfer(r.transfer["id"], discovered_files=[
+        {**original, "name": name, "path": r.transfer["target_dir"] + "/" + name},
+    ])
+    recovery = r.engine.transfer_recovery
+    review = recovery.review(r.task["id"])
+    assert review.status == "blocked" and review.reason_code == "cross_season_numbering"
+    assert not review.suggested_file_id and not review.can_replace_source
+    with pytest.raises(ValueError, match="季号"):
+        asyncio.run(recovery.confirm(r.task["id"], original["id"], task_version=r.task["updated_at"],
+                                     transfer_version=transfer["updated_at"]))
+    # A valid first-season file in the same pack still wins. The other
+    # file cannot be adopted by submitting a stale suggestion directly.
+    valid = "沧元图 S01E02.mkv"
+    mixed = r.engine.store.update_transfer(transfer["id"], discovered_files=[
+        *transfer["discovered_files"],
+        {**original, "id": "valid", "name": valid, "path": transfer["target_dir"] + "/" + valid},
+    ])
+    assert recovery.review(r.task["id"]).suggested_file_id == "valid"
+    with pytest.raises(ValueError, match="季号"):
+        asyncio.run(recovery.local_adoption.adopt(r.task["id"], original["id"], task_version=r.task["updated_at"],
+            transfer_version=mixed["updated_at"], asset_id="old", asset_version_id="old-version"))
+    r.drive.assert_not_called()
+    assert numbering_audit(r.conn, limit=1, offset=0) == {"total": 0, "items": []}

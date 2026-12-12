@@ -20,8 +20,8 @@ from test_episode_identity_context import bound as bound
 from test_pipeline_delivery_context import delivery as delivery
 
 
-def ready(bound,monkeypatch):
-    conn,task,_,files=received(bound)
+def ready(bound,monkeypatch, *, name="沧元图 S02E01.mkv"):
+    conn,task,_,files=received(bound, names=(name,))
     asyncio.run(settle_received_files_async(conn,task['id'],lambda:None))
     engine=bound[1]
     file=files[0]
@@ -134,3 +134,29 @@ def test_gap_outcomes_credit_only_selected_source_after_delivery(bound, monkeypa
     assert source_outcomes(conn, []) == [
         {"source": "telegram", "name": None, "indexed": 0, "delivered": 1}
     ]
+
+
+def test_numbering_audit_uses_received_proof_and_never_rewrites_delivery(bound, monkeypatch):
+    from app.contracts.episode_identity import NativeCoordinate, IndexEntry, utc_stamp
+    from app.repositories import write_transaction
+    from app.services.episode_identity import EpisodeIdentityStore
+    from app.services.gap_insights import numbering_audit
+
+    conn, engine, task, _, stage, _ = ready(bound, monkeypatch, name="沧元图 S02E54.mkv")
+    asyncio.run(stage.run(engine.store.get_task(task["id"])))
+    local = deliver_pipeline_asset(conn, task["id"], config_getter=lambda: engine.config,
+                                   drives_getter=engine.drive_repo.fetch_all, signing_key_path=AppPaths.STRM_KEY)
+    assert numbering_audit(conn, limit=1, offset=0)["total"] == 0
+    with write_transaction(conn):
+        store = EpisodeIdentityStore(conn)
+        series = conn.execute("SELECT * FROM episode_series WHERE primary_tmdb_id=229192").fetchone()
+        first = store.register_native(NativeCoordinate(229192, 1, 1))
+        store.publish(series["id"], series["revision"], [IndexEntry("seasonal", 2, 1, first)],
+                      manifest={}, fetched_at=utc_stamp())
+    before = conn.total_changes, local.read_bytes()
+    assert numbering_audit(conn, limit=1, offset=0) == {"total": 1, "items": [
+        {"taskId": task["id"], "title": task["title"], "declaredSeason": 2, "outputSeason": 1, "episode": 54},
+    ]}
+    assert numbering_audit(conn, limit=1, offset=1) == {"total": 1, "items": []}
+    assert before == (conn.total_changes, local.read_bytes())
+    assert not conn.in_transaction

@@ -1560,6 +1560,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/subscriptions/gaps/numbering-audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Audit Numbering */
+        get: operations["audit_numbering_api_v1_subscriptions_gaps_numbering_audit_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/subscriptions/gaps/refresh": {
         parameters: {
             query?: never;
@@ -5152,6 +5169,13 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** NumberingAudit */
+        NumberingAudit: {
+            /** Items */
+            items: components["schemas"]["NumberingReview"][];
+            /** Total */
+            total: number;
+        };
         /** NumberingChoice */
         NumberingChoice: {
             /**
@@ -5179,6 +5203,19 @@ export interface components {
             sourceTmdbId?: number | null;
             /** Variantid */
             variantId?: string | null;
+        };
+        /** NumberingReview */
+        NumberingReview: {
+            /** Declaredseason */
+            declaredSeason: number;
+            /** Episode */
+            episode: number;
+            /** Outputseason */
+            outputSeason: number;
+            /** Taskid */
+            taskId: string;
+            /** Title */
+            title: string;
         };
         /** OperationDetail */
         OperationDetail: {
@@ -10927,6 +10964,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GapPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    audit_numbering_api_v1_subscriptions_gaps_numbering_audit_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NumberingAudit"];
                 };
             };
             /** @description Validation Error */

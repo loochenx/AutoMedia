@@ -23,6 +23,7 @@ from .files import (
     record_acquisition_conflict, record_original_observation, resolve_original_files,
     assert_task_file_evidence,
 )
+from .season_guard import CROSS_SEASON
 from .submission import received_submission
 from .store import EpisodeIdentityStore
 
@@ -190,6 +191,17 @@ def select_received_file(conn: sqlite3.Connection,task: dict,files: list[dict],t
     target, matches = preview
     winners = [match.file.file_id for match in matches if match.state == "resolved" and match.episode_ids == (target,)]
     return next((file for file in files if file["id"] == winners[0]), None) if len(winners) == 1 else None
+
+
+def received_numbering_conflict(conn: sqlite3.Connection, task: dict, transfer: dict, *, file_id: str | None = None) -> bool:
+    files = transfer.get("discovered_files") or []
+    if file_id is not None:
+        files = [item for item in files if item.get("id") == file_id]
+    preview = _preview_received_files(conn, task, transfer, files=files)
+    if preview is None:
+        return False
+    target, matches = preview
+    return any(match.reason == CROSS_SEASON and (file_id is not None or target in match.episode_ids) for match in matches)
 
 
 def received_files_exclude_target(conn: sqlite3.Connection, task: dict, transfer: dict) -> bool:

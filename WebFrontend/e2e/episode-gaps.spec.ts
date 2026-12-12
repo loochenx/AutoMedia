@@ -42,3 +42,28 @@ test("核对缺集时显示独立渠道回执与换源建议", async ({ page }) 
   await expect(page.getByRole("row", { name: /Telegram.*1 集.*3 集/ })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test("没有缺集时也能按需核查已入库编号", async ({ page }) => {
+  await installMobileFixtures(page);
+  await page.route("**/api/v1/subscriptions/gaps?*", route => route.fulfill({ json: {
+    total: 0, searchable: 0, inventoryBlocked: 0, items: [], outcomes: [],
+    counts: { all: 0, unavailable: 0, waiting: 0, review: 0, processing: 0 },
+  } }));
+  const offsets: string[] = [];
+  await page.route("**/api/v1/subscriptions/gaps/numbering-audit?*", route => {
+    const offset = new URL(route.request().url()).searchParams.get("offset")!;
+    offsets.push(offset);
+    return route.fulfill({ json: { total: 31, items: [{ taskId: "old", title: "将夜",
+      declaredSeason: 2, outputSeason: 1, episode: offset === "0" ? 1 : 31 }] } });
+  });
+  await page.goto("/subscriptions/gaps");
+  await expect(page.getByText("暂无已确认的缺集")).toBeVisible();
+  expect(offsets).toEqual([]);
+  await page.getByText("已入库编号核查").click();
+  await expect(page.getByText("原编号 S02E01 · 入库 S01E01")).toBeVisible();
+  await expect(page.getByRole("link", { name: "查看任务" })).toHaveAttribute("href", "/jobs/media%3Aold");
+  await page.getByRole("button", { name: "下一页" }).click();
+  await expect(page.getByText("原编号 S02E31 · 入库 S01E31")).toBeVisible();
+  expect(offsets).toEqual(["0", "30"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});

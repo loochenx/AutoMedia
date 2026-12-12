@@ -7775,6 +7775,27 @@
         "title": "NotificationsResponse",
         "type": "object"
       },
+      "NumberingAudit": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NumberingReview"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "items"
+        ],
+        "title": "NumberingAudit",
+        "type": "object"
+      },
       "NumberingChoice": {
         "additionalProperties": false,
         "properties": {
@@ -7864,6 +7885,39 @@
           "label"
         ],
         "title": "NumberingOption",
+        "type": "object"
+      },
+      "NumberingReview": {
+        "properties": {
+          "declaredSeason": {
+            "title": "Declaredseason",
+            "type": "integer"
+          },
+          "episode": {
+            "title": "Episode",
+            "type": "integer"
+          },
+          "outputSeason": {
+            "title": "Outputseason",
+            "type": "integer"
+          },
+          "taskId": {
+            "title": "Taskid",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "title",
+          "declaredSeason",
+          "outputSeason",
+          "episode"
+        ],
+        "title": "NumberingReview",
         "type": "object"
       },
       "OperationDetail": {
@@ -22388,6 +22442,59 @@
           }
         },
         "summary": "List Gaps"
+      }
+    },
+    "/api/v1/subscriptions/gaps/numbering-audit": {
+      "get": {
+        "operationId": "audit_numbering_api_v1_subscriptions_gaps_numbering_audit_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NumberingAudit"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Audit Numbering"
       }
     },
     "/api/v1/subscriptions/gaps/refresh": {

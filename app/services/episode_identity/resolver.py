@@ -13,6 +13,7 @@ from app.contracts.episode_identity import (
 from app.services.episode_evidence import origin_fingerprint
 from app.services.resource_parsing import PARSER_VERSION
 from app.contracts.episode_metadata import MAX_METADATA_AGE
+from .season_guard import CROSS_SEASON, season_collision
 from .store import EpisodeIdentityStore, coverage_complete
 
 def source_fingerprint(conn: sqlite3.Connection, origin_id: str) -> str | None:
@@ -120,6 +121,31 @@ class EpisodeResolver:
         return self._result(claim,status,reason,snapshot,matches)
 
     def _numbers(self,claim: SourceClaim | CoordinateQuery,series: sqlite3.Row | None,snapshot: sqlite3.Row | None,
+                 now: datetime, *, origin_id: str | None = None) -> tuple[ResolutionStatus,str,tuple[EpisodeMatch,...]]:
+        result = self._raw_numbers(claim, series, snapshot, now, origin_id=origin_id)
+        status, reason, matches = result
+        if not snapshot or claim.mode != "auto" or not claim.season or claim.season <= 1:
+            return result
+        # A group can repeat S01E01 as S02E01. Deduplicating identities then
+        # hides the ambiguity, even beyond the end of that group's segment.
+        collisions: dict[tuple[int, int], bool] = {}
+        guarded = []
+        for match in matches:
+            output = match.output
+            if output and not match.reason and output.episode == match.declared_episode:
+                key = (output.tmdb_id, output.season)
+                if key not in collisions:
+                    collisions[key] = season_collision(self.conn, snapshot["id"], claim.season, *key)
+                if collisions[key]:
+                    match = replace(match, reason=CROSS_SEASON, status=ResolutionStatus.AMBIGUOUS)
+            guarded.append(match)
+        if not any(collisions.values()):
+            return result
+        if status == ResolutionStatus.RESOLVED:
+            status, reason = ResolutionStatus.AMBIGUOUS, CROSS_SEASON
+        return status, reason, tuple(guarded)
+
+    def _raw_numbers(self,claim: SourceClaim | CoordinateQuery,series: sqlite3.Row | None,snapshot: sqlite3.Row | None,
                  now: datetime, *, origin_id: str | None = None) -> tuple[ResolutionStatus,str,tuple[EpisodeMatch,...]]:
         status,reason=ResolutionStatus.RESOLVED,'resolved'
         if series is None or not series['primary_tmdb_id']:

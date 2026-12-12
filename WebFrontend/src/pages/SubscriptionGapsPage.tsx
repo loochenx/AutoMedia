@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter, Status } from "../components/UI";
@@ -63,6 +64,7 @@ export function SubscriptionGapsPage() {
         </table>
         <p>当前覆盖按缺集索引统计。累计补齐仅计有交付回执的补搜或换源剧集，各来源分别去重。</p>
       </details>}
+      <NumberingAudit />
       <SegmentedFilter label="缺集状态" value={filter}
         options={filters.map(key => [key, `${gapGroupLabels[key]} ${data.counts[key]}`])}
         onChange={value => setParams(value === "all" ? {} : { filter: value })} />
@@ -110,5 +112,34 @@ function SearchHistory({ gap }: { gap: Gap }) {
       {" · "}{item.hits} 条 · {dateTimeLabel(item.checkedAt)}
       {(item.scope || item.query) && <><br />{[item.scope, item.query].filter(Boolean).join(" · ")}</>}
     </p>)}
+  </details>;
+}
+
+function NumberingAudit() {
+  const [open, setOpen] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const audit = useQuery({
+    queryKey: ["subscriptions", "gaps", "numbering-audit", offset],
+    queryFn: ({ signal }) => api<components["schemas"]["NumberingAudit"]>(
+      `${endpoint}/numbering-audit?limit=${limit}&offset=${offset}`, { signal }),
+    enabled: open,
+  });
+  const { data } = audit;
+  return <details className="gap-outcomes" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>已入库编号核查</summary>
+    {audit.isLoading && <Loading />}
+    {audit.error && <ErrorState error={audit.error} />}
+    {data && <>
+      <p>{data.total ? `${data.total} 个任务的跨季编号待核对` : "有原文件证据的入库任务中未发现跨季编号冲突"}。核查不会修改文件或重新转存。</p>
+      {data.items.map(row => <div className="list-row" key={row.taskId}>
+        <div>
+          <strong>{row.title}</strong>
+          <p>原编号 {episodeCoordinateLabel(row.declaredSeason, row.episode)} · 入库 {episodeCoordinateLabel(row.outputSeason, row.episode)}</p>
+        </div>
+        <Link className="button-link" to={jobDetailUrl(`media:${row.taskId}`)}>查看任务</Link>
+      </div>)}
+      <OffsetPager offset={offset} limit={limit} total={data.total} label="编号核查分页"
+        disabled={audit.isFetching} onChange={setOffset} />
+    </>}
   </details>;
 }

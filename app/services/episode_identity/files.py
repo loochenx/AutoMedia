@@ -19,6 +19,7 @@ from app.services.organizer import VIDEO_EXTENSIONS
 from app.services.share_pick import names_work
 from .declarations import parse_declarations
 from .resolver import EpisodeResolver
+from .season_guard import CROSS_SEASON, season_collision
 from .store import EpisodeIdentityStore
 from .source_store import EpisodeSourceStore
 
@@ -150,6 +151,9 @@ def resolve_file_coordinates(conn: sqlite3.Connection,series_id: str,files: Sequ
         value=resolver.resolve_coordinates(CoordinateQuery(series_id,tuple(sorted(numbers)),season,
             source.mode,source.source_tmdb_id,source.variant_id))
         lookup.update({(season,m.declared_episode):(value,m) for m in value.matches})
+    # A bare filename cannot clear an explicit season conflict in the frozen caption.
+    source_numbers = set(source.episodes) if source and source.mode == "auto" else set()
+    collisions: dict[tuple[int, int], bool] = {}
     for offset,query in enumerate(prepared):
         if query is None:
             continue
@@ -160,6 +164,14 @@ def resolve_file_coordinates(conn: sqlite3.Connection,series_id: str,files: Sequ
         value=coordinate_leaf(value,query.episodes[0])
         resolved=len(match.episode_ids)==1 and match.output is not None and match.reason is None
         selected=replace(value.query,episodes=query.episodes)
+        if (resolved and source and source.season and query.season is None and value.snapshot_id
+                and match.output and match.output.episode == match.declared_episode in source_numbers):
+            key = (match.output.tmdb_id, match.output.season)
+            if key not in collisions:
+                collisions[key] = season_collision(conn, value.snapshot_id, source.season, *key)
+            if collisions[key]:
+                results[offset] = ObservedFileMatch(files[offset], match.episode_ids, "ambiguous", CROSS_SEASON, selected)
+                continue
         dependency=digest([asdict(selected),asdict(match)])
         results[offset]=ObservedFileMatch(files[offset],match.episode_ids,'resolved' if resolved else value.status.value,
             'resolved' if resolved else match.reason or value.reason,selected,dependency)
@@ -265,6 +277,10 @@ def assert_task_file_evidence(conn: sqlite3.Connection,task_id: str) -> Original
     output=current.matches[0].output
     if output is None or (output.tmdb_id,output.season,output.episode)!=tuple(context.get(k) for k in ('output_tmdb_id','output_season','output_episode')):
         raise EpisodeIdentityError('original_file_output_changed')
+    if (query.season is None and source.mode == "auto" and source.season and current.snapshot_id
+            and output.episode == query.episodes[0] in source.episodes
+            and season_collision(conn, current.snapshot_id, source.season, output.tmdb_id, output.season)):
+        raise EpisodeIdentityError('original_file_mapping_changed')
     file=OriginalFileObservation(**value['file'])
     if file.file_id!=row['file_id']:
         raise EpisodeIdentityError('original_file_evidence_corrupt')

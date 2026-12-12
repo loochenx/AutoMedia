@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.services.episode_gap_query import GapFilter, GapGroup, gap_page, verified_gap_ids
 from app.services.episode_gaps import searchable_tasks
+from app.services.gap_insights import numbering_audit
 from app.services.library_inventory import InventoryUnavailable
 
 
@@ -54,6 +55,19 @@ class GapPage(BaseModel):
     outcomes: list[SourceOutcome]
 
 
+class NumberingReview(BaseModel):
+    taskId: str
+    title: str
+    declaredSeason: int
+    outputSeason: int
+    episode: int
+
+
+class NumberingAudit(BaseModel):
+    total: int
+    items: list[NumberingReview]
+
+
 class GapRefresh(BaseModel):
     taskIds: list[str] = Field(default_factory=list, max_length=500)
     deep: bool = False
@@ -70,6 +84,10 @@ def create_router(services: Any) -> APIRouter:
     async def list_gaps(limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0), filter: GapFilter = "all"):
         return gap_page(services.db_conn.connection(), services.library(), limit=limit, offset=offset, group=filter,
                         pipeline=services.api_pipeline)
+
+    @router.get("/numbering-audit", response_model=NumberingAudit)
+    async def audit_numbering(limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0)):
+        return numbering_audit(services.db_conn.connection(), limit=limit, offset=offset)
 
     @router.post("/refresh", response_model=GapJob)
     async def refresh_gaps(payload: GapRefresh):

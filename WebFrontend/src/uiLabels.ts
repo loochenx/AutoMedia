@@ -83,6 +83,7 @@ export const episodeStatusLabels: Record<string, string> = {
 };
 
 export function numberingStatusLabel(status: string, reason: string, unseasoned = false): string {
+  if (reason === "cross_season_numbering") return "跨季编号待核对";
   if (reason === "file_observation_conflict") return "文件观测冲突";
   if (["primary_tmdb_required", "native_output_coordinate_missing"].includes(reason)) return "主 TMDB／输出坐标待确认";
   if (reason === "source_changed") return "原始声明已变化";
