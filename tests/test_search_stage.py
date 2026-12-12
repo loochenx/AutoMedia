@@ -93,7 +93,7 @@ def test_auto_excluded_candidates_require_manual_selection(standalone, monkeypat
     ingest(stage)
     candidates, _ = stage.candidates_and_dead_links(task, subscription)
     assert candidates
-    monkeypatch.setattr(stage, "candidates_and_dead_links", lambda *args: ([{**candidates[0], "auto_excluded": True}], []))
+    monkeypatch.setattr(stage, "candidates_and_dead_links", lambda *args, **kwargs: ([{**candidates[0], "auto_excluded": True}], []))
     asyncio.run(stage.run(task))
     saved = stage.store.get_task(task["id"])
     assert saved["state"] == TaskState.AWAITING_SELECTION.value

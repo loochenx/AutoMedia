@@ -10,9 +10,12 @@ import pytest
 
 from app.application.delivery_reservation import DeliveryReservationService, DeliveryReservationError
 from app.contracts.delivery_reservation import ReservationRequest
+from app.contracts.episode_identity import NativeCoordinate
 from app.domain import TaskState, resource_share_hash
 from app.job_center.media_projection import MediaJobProjection
+from app.repositories import write_transaction
 from app.routes.tasks import create_router
+from app.services.episode_identity import EpisodeIdentityStore
 from app.services.pan115 import CloudFile, OfflineTaskOutput
 from current_pipeline import engine_for, movie_subscription, search_episode_pack
 
@@ -29,6 +32,8 @@ def mismatch(tmp_path, monkeypatch):
         "kind": "tv", "category": "动漫", "season": 1,
     }
     engine.subscription_repo.add(sub)
+    with write_transaction(conn):
+        EpisodeIdentityStore(conn).register_native(NativeCoordinate(sub["tmdb_id"], 1, 1))
     task, _ = engine.store.create_task(sub, 1, 2)
     search_episode_pack(engine, sub, [task], ORIGINAL, '沧元图 S01E02')
     provider = SimpleNamespace(ensure_dir_id=AsyncMock(return_value="staging"),list=AsyncMock(return_value=[]),
@@ -46,6 +51,7 @@ def mismatch(tmp_path, monkeypatch):
     }
     transfer = engine.store.update_transfer(
         transfer["id"], state="completed", receive_phase="completed", discovered_files=[old_file],
+        submit_result={**transfer["submit_result"], "snapshotTruncated": False},
     )
     reservations = DeliveryReservationService(conn)
     request = ReservationRequest(
@@ -284,22 +290,64 @@ def test_replacement_creation_rolls_back_the_original_state_on_failure(mismatch)
     assert r.engine.store.get_task(r.task["id"]) == r.task
 
 
-@pytest.mark.parametrize("case", ["timeout", "truncated", "existing_file", "stale_binding"])
+def test_replacement_revalidates_episode_identity_after_review(mismatch):
+    r = mismatch
+    recovery = r.engine.transfer_recovery
+    assert recovery.review(r.task["id"]).can_replace_source
+    receipt = r.reservations.dump(r.original.id)
+    with r.conn:
+        r.conn.execute(
+            "UPDATE episode_external_alias SET state='withdrawn' WHERE tmdb_id=? AND season=1 AND episode=1",
+            (r.task["tmdb_id"],),
+        )
+    with pytest.raises(ValueError, match="整包文件清单"):
+        recovery.replace_source(r.task["id"], **versions(r))
+    assert not recovery.review(r.task["id"]).can_replace_source
+    assert r.engine.store.get_task(r.task["id"]) == r.task
+    assert r.engine.store.get_transfer(r.transfer["id"]) == r.transfer
+    assert r.reservations.dump(r.original.id) == receipt
+    r.drive.assert_not_called()
+
+
+@pytest.mark.parametrize("case", [
+    "timeout", "truncated", "unknown_completeness", "empty", "unresolved_video", "multiple_matches",
+    "existing_file", "stale_binding",
+])
 def test_replacement_is_refused_when_previous_facts_are_incomplete(mismatch, case):
     r = mismatch
     if case == "timeout":
         r.task = r.engine.store.set_fields(r.task["id"], failure_code="transfer_timeout")
-    elif case == "truncated":
-        r.transfer = r.engine.store.update_transfer(r.transfer["id"], submit_result={"snapshotTruncated": True})
+    elif case in ("truncated", "unknown_completeness"):
+        result = dict(r.transfer["submit_result"])
+        if case == "truncated":
+            result["snapshotTruncated"] = True
+        else:
+            del result["snapshotTruncated"]
+        r.transfer = r.engine.store.update_transfer(r.transfer["id"], submit_result=result)
+    elif case in ("empty", "unresolved_video", "multiple_matches"):
+        files = list(r.transfer["discovered_files"])
+        if case == "empty":
+            files.clear()
+        else:
+            names = ["未编号.mkv"] if case == "unresolved_video" else ["沧元图.S01E02.mkv", "沧元图.S01E02.mp4"]
+            files.extend({
+                "id": name, "name": name, "path": f"{r.transfer['target_dir']}/{name}",
+                "size": 200000000, "pickcode": name,
+            } for name in names)
+        r.transfer = r.engine.store.update_transfer(r.transfer["id"], discovered_files=files)
+        r.task = r.engine.store.set_fields(r.task["id"], failure_code="file_identity_unconfirmed")
     elif case == "existing_file":
         r.task = r.engine.store.set_fields(r.task["id"], cloud_file_id="already-selected")
     else:
         with r.conn:
             r.conn.execute("UPDATE asset_root SET binding_version=binding_version+1")
     recovery = r.engine.transfer_recovery
+    receipt = r.reservations.dump(r.original.id)
     assert not recovery.review(r.task["id"]).can_replace_source
     with pytest.raises(ValueError):
         recovery.replace_source(r.task["id"], **versions(r))
     assert r.engine.store.get_task(r.task["id"])["state"] == "failed"
+    assert r.engine.store.get_transfer(r.transfer["id"]) == r.transfer
+    assert r.reservations.dump(r.original.id) == receipt
     assert r.conn.execute("SELECT COUNT(*) FROM pipeline_task WHERE replaces_task_id IS NOT NULL").fetchone()[0] == 0
     r.drive.assert_not_called()

@@ -421,11 +421,6 @@ class ResourceCatalog:
             force=force,
         )
 
-    def has_active_fetch(
-        self, provider: str, titles: Sequence[str], media_kind: str, season: int
-    ) -> bool:
-        return self._fetch.has_active_fetch(provider, titles, media_kind, season)
-
     def acquire_fetch(self, lease_seconds: int = 90) -> Optional[Dict[str, Any]]:
         return self._fetch.acquire_fetch(lease_seconds)
 

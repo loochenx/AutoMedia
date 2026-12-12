@@ -71,6 +71,29 @@ def _resolve_received_conflict(conn: sqlite3.Connection, task_id: str, episode_i
     })
 
 
+def _received_manifest(transfer: sqlite3.Row) -> list[dict]:
+    raw = transfer["discovered_files_json"] or "[]"
+    if len(raw.encode()) > MAX_FILE_OBSERVATION_BYTES:
+        raise EpisodeIdentityError("original_file_limit")
+    files = json.loads(raw)
+    if not isinstance(files, list) or any(not isinstance(file, dict) for file in files):
+        raise EpisodeIdentityError("original_file_evidence_corrupt")
+    return files
+
+
+def _complete_manifest(transfer: sqlite3.Row, selected_ids: tuple[str, ...]) -> bool:
+    # An exhaustive listing of a selected subset cannot prove whole-pack absence.
+    result = json.loads(transfer["submit_result_json"] or "{}")
+    return isinstance(result, dict) and result.get("snapshotTruncated") is False and not selected_ids
+
+
+def _videos_exclude_target(videos: list[ObservedFileMatch], target: str) -> bool:
+    return bool(videos) and all(
+        match.state == "resolved" and len(match.episode_ids) == 1 and target not in match.episode_ids
+        for match in videos
+    )
+
+
 def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint: Callable[[],None],selected_file_id: str | None=None) -> bool:
     """Caller owns the write transaction, including observation and transition."""
     if not conn.in_transaction:
@@ -85,12 +108,7 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
         raise EpisodeIdentityError('identity_context_v2_required')
     validate_episode_binding(conn,task,FrozenDeliveryContextV2(**context))
     transfer=original_received_transfer(conn,task)
-    raw=transfer['discovered_files_json'] or '[]'
-    if len(raw.encode())>MAX_FILE_OBSERVATION_BYTES:
-        raise EpisodeIdentityError('original_file_limit')
-    listed=json.loads(raw)
-    if not isinstance(listed,list):
-        raise EpisodeIdentityError('original_file_evidence_corrupt')
+    listed=_received_manifest(transfer)
     source,submission=received_submission(conn,transfer,task_id)
     files=capture_original_files(listed,transfer['target_dir'])
     matches=resolve_original_files(conn,source,files,checkpoint=checkpoint)
@@ -100,12 +118,8 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
         winners=[match for match in winners if match.file.file_id==selected_file_id]
         if len(winners)!=1:
             raise EpisodeIdentityError('original_file_target_unconfirmed')
-    result=json.loads(transfer['submit_result_json'] or '{}')
-    # Missing legacy completeness evidence cannot become an absence proof.
     selected_ids=submission.selected_file_ids
-    # Enumerating all *received* files is not a complete observation of a
-    # resource when only a selected subset was requested from that resource.
-    complete=result.get('snapshotTruncated') is False and not selected_ids
+    complete=_complete_manifest(transfer,selected_ids)
     observation=record_original_observation(conn,source,files,stage='received',complete=complete,transfer_job_id=transfer['id'])
     checkpoint()
     if len(winners)==1:
@@ -127,7 +141,7 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
              'pickcode':selected['pickcode'],'cloud_path':selected['path'],'attempt_count':0},commit=False)
         return True
     videos=[match for match in matches if match.reason!='not_a_video']
-    absent=complete and bool(videos) and all(match.state=='resolved' and target not in match.episode_ids for match in videos)
+    absent=complete and _videos_exclude_target(videos,target)
     contradicted=(len(selected_ids)==1 and len(videos)==1 and videos[0].state=='resolved' and target not in videos[0].episode_ids)
     if absent:
         record_acquisition_conflict(conn,observation,target,'complete_files_do_not_contain_target')
@@ -141,8 +155,9 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
     return False
 
 
-def _preview_received_files(conn: sqlite3.Connection, task: dict, files: list[dict],
-                            transfer: dict) -> tuple[str, tuple[ObservedFileMatch, ...]] | None:
+def _preview_received_files(conn: sqlite3.Connection, task: dict, transfer: dict,
+                            *, files: list[dict] | None = None) -> tuple[str, tuple[ObservedFileMatch, ...]] | None:
+    """Absence requires the persisted full manifest. A supplied list can only prove presence."""
     own=not conn.in_transaction
     if own:conn.execute('BEGIN')
     try:
@@ -152,10 +167,14 @@ def _preview_received_files(conn: sqlite3.Connection, task: dict, files: list[di
             WHERE o.task_id=? AND r.transfer_id=? AND o.source_json IS NULL AND NOT EXISTS(
                 SELECT 1 FROM episode_transfer_submission s WHERE s.transfer_job_id=r.transfer_id)""", (task['id'], transfer['id'])).fetchone():
             return None
-        original=original_received_transfer(conn,task,require_complete=False)
+        original=original_received_transfer(conn,task,require_complete=files is None)
         if original['id']!=transfer['id'] or original['updated_at']!=transfer['updated_at']:
             return None
-        source,_=received_submission(conn,original,task["id"])
+        source,submission=received_submission(conn,original,task["id"])
+        if files is None:
+            if not _complete_manifest(original, submission.selected_file_ids):
+                return None
+            files = _received_manifest(original)
         observed=capture_original_files(files,original['target_dir'])
         target=json.loads(task['delivery_context_json'])['episode_identity_id']
         return target, resolve_original_files(conn,source,observed)
@@ -165,7 +184,7 @@ def _preview_received_files(conn: sqlite3.Connection, task: dict, files: list[di
 
 def select_received_file(conn: sqlite3.Connection,task: dict,files: list[dict],transfer: dict) -> dict | None:
     """Read-only review of original files, including recovery previews."""
-    preview = _preview_received_files(conn, task, files, transfer)
+    preview = _preview_received_files(conn, task, transfer, files=files)
     if preview is None:
         return None
     target, matches = preview
@@ -175,12 +194,12 @@ def select_received_file(conn: sqlite3.Connection,task: dict,files: list[dict],t
 
 def received_files_exclude_target(conn: sqlite3.Connection, task: dict, transfer: dict) -> bool:
     """Every video in the verified manifest must identify a different episode."""
-    preview = _preview_received_files(conn, task, transfer.get("discovered_files") or [], transfer)
+    preview = _preview_received_files(conn, task, transfer)
     if preview is None:
         return False
     target, matches = preview
     videos = [match for match in matches if match.reason != "not_a_video"]
-    return bool(videos) and all(match.state == "resolved" and target not in match.episode_ids for match in videos)
+    return _videos_exclude_target(videos, target)
 
 
 async def settle_received_files_async(conn: sqlite3.Connection, task_id: str, checkpoint: Callable[[],None]) -> bool:

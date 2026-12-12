@@ -1,7 +1,6 @@
 from __future__ import annotations
 from typing import Callable
 import sqlite3
-import json
 from app.config import AppConfig
 from app.db import SubscriptionRepo
 from app.services.pipeline_capabilities import PipelineJobs
@@ -17,12 +16,15 @@ from app.domain import (
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.profiling import span
 from app.resource_catalog import ResourceCatalog
+from app.repositories import write_transaction
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL
 from app.services.pipeline_matching import (
     subscription_titles,
 )
-from app.services.replacement_sources import replaced_source_keys, replacement_source_key
+from app.services.pipeline_search import SearchStage
+from app.services.episode_identity.source_projection import project_waiting_series
+from app.services.episode_identity.source_wakeup import wake_source_targets
 
 
 logger = logging.getLogger("pipeline.resources")
@@ -49,10 +51,12 @@ class ResourceSupply:
         pansou: Callable[[], PansouSearchEngine | None],
         jobs: Callable[[], PipelineJobs | None],
         refresh_candidates: Callable[..., int],
+        search: Callable[[], SearchStage],
     ):
         self.conn, self.store, self.resources = conn, store, resources
         self.subscription_repo, self._config, self._pansou = subscriptions, config, pansou
         self._jobs = jobs
+        self._search = search
         self.refresh_awaiting_selection_candidates = refresh_candidates
         self._last_pansou_fetch_at: datetime | None = None
 
@@ -88,6 +92,7 @@ class ResourceSupply:
         reason: str = "subscription",
         max_jobs: int = 4,
         force: bool = False,
+        fetch_ids: list[str] | None = None,
     ) -> int:
         """Schedule conservative local-catalog misses for one subscription.
 
@@ -117,6 +122,8 @@ class ResourceSupply:
                 reason=reason,
                 force=force,
             )
+            if fetch_ids is not None and result["jobId"] and result["jobId"] not in fetch_ids:
+                fetch_ids.append(result["jobId"])
             # The budget is outbound queries, not subscriptions or cache hits.
             queued += int(bool(result.get("externalQuery")))
         return queued
@@ -130,20 +137,16 @@ class ResourceSupply:
     ) -> List[Dict[str, Any]]:
         """Build a deterministic title/season query plan without I/O."""
 
-        if force:
-            seasons = [int(season if season is not None else (subscription.get("season") or 0))]
-        else:
-            eligibility = self.resource_refresh_eligibility(subscription, season=season)
-            if not eligibility["eligible"]:
-                return []
-            seasons = eligibility["seasons"]
+        if not force and not self.resource_refresh_eligibility(subscription, season=season)["eligible"]:
+            return []
+        # PanSou sends only the keyword. One query covers every season.
+        target_season = int(season if season is not None else subscription.get("season") or 0)
         titles = subscription_titles(subscription, include_tmdb=False)[:3]
         english_title = subscription.get("tmdb_english_title")
         if english_title and english_title not in titles:
             titles.append(english_title)
         return [
             {"title": title, "season": target_season}
-            for target_season in seasons
             for title in titles
         ]
 
@@ -170,10 +173,13 @@ class ResourceSupply:
             }
         states = sorted(self._RESOURCE_SEARCH_STATES)
         tasks = self.conn.execute(
-            f"""SELECT tmdb_id,media_kind,season,episode,state,replaces_task_id,delivery_context_json FROM pipeline_task
+            f"""SELECT pipeline_task.*, b.episode_id, e.series_id FROM pipeline_task
+                LEFT JOIN episode_task_binding b ON b.task_id=pipeline_task.id
+                LEFT JOIN episode_identity e ON e.id=b.episode_id
                 WHERE subscription_id=? AND history_hidden_at IS NULL
                   AND state IN ({','.join('?' for _ in states)})
                   AND episode_hold_reason IS NULL AND delivery_hold_reason IS NULL
+                  AND completion_policy='asset_delivery_v1'
                   AND (? IS NULL OR season=?) AND {ACTIVE_SUBSCRIPTION_SQL}""",
             (subscription["id"], *states, season, season),
         ).fetchall()
@@ -182,32 +188,25 @@ class ResourceSupply:
         missing = 0
         seasons: set[int] = set()
         waiting = 0
+        search = self._search()
+        ready: dict[str, set[str]] = {}
         for task in tasks:
-            context = json.loads(task["delivery_context_json"] or "{}")
-            excluded = replaced_source_keys(self.conn, task["replaces_task_id"])
-            ranked = self.resources.structured_search(
-                int(task["tmdb_id"]),
-                task["media_kind"],
-                task["season"],
-                task["episode"],
-                subscription.get("resolution"),
-                subscription.get("quality"),
-                100 if excluded else 1,
-                episode_identity_id=context.get("episode_identity_id"),
-            )
-            if excluded:
-                ranked = [item for item in ranked if replacement_source_key(item["url"]) not in excluded]
-            invalid = self.store.known_invalid_resources(
-                [item["url"] for item in ranked if item.get("transfer_type") == "share"]
-            )
-            if any(
-                item.get("transfer_type") != "share" or item["share_hash"] not in invalid
-                for item in ranked
-            ):
+            ranked, _ = search.eligible_candidates(dict(task), subscription)
+            if any(not item.get("auto_excluded") for item in ranked):
+                if task["series_id"] and (
+                    task["state"] == "waiting_resource"
+                    or (task["state"] == "pending_search" and (task["next_run_at"] or "") > iso())
+                ):
+                    ready.setdefault(task["series_id"], set()).add(task["episode_id"])
                 continue
             missing += 1
             seasons.add(task["season"])
             waiting += int(task["state"] == TaskState.WAITING_RESOURCE.value)
+        # Older releases could finish projection without waking a task. Recheck
+        # eligible candidates under the write lock even if no new source arrives.
+        for series_id, targets in ready.items():
+            with write_transaction(self.conn):
+                wake_source_targets(self.conn, series_id, targets, checkpoint=lambda: None)
         if not missing:
             return {
                 "eligible": False,
@@ -254,22 +253,6 @@ class ResourceSupply:
                     subscription["id"],
                     result="skipped",
                     skip_reason=eligibility["reason"],
-                    evaluated=True,
-                )
-                continue
-            if any(
-                self.resources.has_active_fetch(
-                    "pansou",
-                    self._titles(subscription),
-                    subscription.get("kind") or "tv",
-                    target_season,
-                )
-                for target_season in eligibility["seasons"]
-            ):
-                self.record_resource_refresh(
-                    subscription["id"],
-                    result="skipped",
-                    skip_reason="active_query",
                     evaluated=True,
                 )
                 continue
@@ -385,9 +368,6 @@ class ResourceSupply:
         try:
             self._last_pansou_fetch_at = utcnow()
             hits = await engine.search(job["query_text"], int(job.get("season") or 0) or None)
-            query_id = self.resources.finish_fetch(job, "success", len(hits))
-            self.resources.ingest_pansou(query_id, hits)
-            self.classify_collected_resources(query=str(job.get("query_text") or ""))
         except PansouSearchError as exc:
             self.resources.finish_fetch(
                 job,
@@ -395,6 +375,12 @@ class ResourceSupply:
                 error_code="rate_limited" if exc.status_code == 429 else "unavailable",
                 retry_after=exc.retry_after,
             )
+            return
+        # A restart must expose either the full catalog result or a reclaimable fetch.
+        with write_transaction(self.conn):
+            query_id = self.resources.finish_fetch(job, "success", len(hits))
+            self.resources.ingest_pansou(query_id, hits)
+        self.classify_collected_resources(query=str(job.get("query_text") or ""))
 
     def classify_collected_resources(self, query: Optional[str] = None) -> Dict[str, int]:
         """Associate newly collected shares with known subscriptions only.
@@ -432,11 +418,10 @@ class ResourceSupply:
             if not added:
                 continue
             bound += added
-            woken += self.store.wake_waiting_resources(
-                int(subscription["tmdb_id"]),
-                subscription["kind"],
-                int(subscription.get("season") or 0) or None,
-            )
+            if subscription["kind"] == "tv":
+                woken += project_waiting_series(self.conn, int(subscription["tmdb_id"]))
+            else:
+                woken += self.store.wake_waiting_resources(int(subscription["tmdb_id"]), "movie")
             refreshed += self.refresh_awaiting_selection_candidates(
                 subscription,
                 season=int(subscription.get("season") or 0) or None,

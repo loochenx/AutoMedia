@@ -140,7 +140,6 @@ class JobCenter:
                 prewarm_allowed=self.pipeline.prewarm_allowed,
                 prewarm_subscription=self.pipeline.prewarm_subscription,
                 process_resource_fetch=self.pipeline.process_resource_fetch,
-                recent_resource_jobs=self._recent_resource_jobs,
                 reconcile_subscription=self.pipeline.reconcile_subscription,
                 record_resource_refresh=self._record_resource_refresh,
                 resources=self.pipeline.resources,
@@ -1469,16 +1468,6 @@ class JobCenter:
         if self.store.cancelled(job_id):
             self.store.finish(job_id, "cancelled", "作业已在安全检查点停止")
             raise _CancelledAtCheckpoint()
-
-    def _recent_resource_jobs(self, since: Optional[str]) -> List[str]:
-        if since:
-            rows = self.conn.execute(
-                "SELECT id FROM resource_fetch_job WHERE created_at >= ?",
-                (since,),
-            ).fetchall()
-        else:
-            rows = self.conn.execute("SELECT id FROM resource_fetch_job").fetchall()
-        return [row["id"] for row in rows]
 
     @staticmethod
     def _public(result: Dict[str, Any]) -> Dict[str, Any]:

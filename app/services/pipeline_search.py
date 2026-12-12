@@ -184,6 +184,14 @@ class SearchStage:
                     usable.append(item)
         return usable, dead
 
+    def eligible_candidates(
+        self, task: Task, subscription: Task, *, classify: bool = False,
+    ) -> tuple[list[Task], list[Task]]:
+        ranked, dead = self.candidates_and_dead_links(task, subscription, classify=classify)
+        if task.get("transfer_job_id") and not task.get("retry_transfer_id"):
+            ranked = self._without_rejected_shares(ranked, task["transfer_job_id"])
+        return ranked, dead
+
     def waiting_detail(self, subscription: Task) -> str:
         if subscription.get("kind") != "tv":
             return NO_LOCAL_RESOURCE
@@ -234,9 +242,7 @@ class SearchStage:
             return
         # Guessed seasons are checked at the transfer boundary by reading files.
         # This stage ranks local facts; it never starts a provider search.
-        ranked, dead_links = self.candidates_and_dead_links(task, subscription)
-        if task.get("transfer_job_id") and not task.get("retry_transfer_id"):
-            ranked = self._without_rejected_shares(ranked, task["transfer_job_id"])
+        ranked, dead_links = self.eligible_candidates(task, subscription, classify=True)
         candidates = self.store.replace_candidates(task["id"], ranked)
         if not candidates:
             if dead_links:

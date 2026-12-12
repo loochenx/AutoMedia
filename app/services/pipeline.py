@@ -123,6 +123,7 @@ class PipelineEngine:
             lambda: self._pansou(),
             lambda: self.job_center,
             self.refresh_awaiting_selection_candidates,
+            lambda: self.search,
         )
         self.manual_packs = ManualPacks(
             self.store,
@@ -507,6 +508,7 @@ class PipelineEngine:
         reason: str = "subscription",
         max_jobs: int = 4,
         force: bool = False,
+        fetch_ids: list[str] | None = None,
     ) -> int:
         return self.resource_supply.prewarm_subscription(
             subscription,
@@ -515,6 +517,7 @@ class PipelineEngine:
             reason=reason,
             max_jobs=max_jobs,
             force=force,
+            fetch_ids=fetch_ids,
         )
 
     def resource_prewarm_queries(
@@ -627,7 +630,7 @@ class PipelineEngine:
         *,
         classify: bool = True,
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        return self.search.candidates_and_dead_links(task, subscription, classify=classify)
+        return self.search.eligible_candidates(task, subscription, classify=classify)
 
     def refresh_task_candidates(self, task_id: str) -> Dict[str, Any]:
         """Refresh one manual-selection snapshot from the local resource catalog.

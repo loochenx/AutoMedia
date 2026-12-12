@@ -332,17 +332,13 @@ class CompletedTransferRecovery:
             _manifest_checks.remove(transfer_id)
 
     def _require_replaceable(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> None:
+        from app.services.episode_identity.execution_files import received_files_exclude_target
+
         if self.conn.execute("SELECT 1 FROM episode_cutover_owner WHERE task_id=?", (task["id"],)).fetchone():
             raise ValueError("请在原转存任务中核对已接收文件")
-        if (transfer.get("submit_result") or {}).get("snapshotTruncated"):
-            raise ValueError("原转存文件清单不完整，请先核对目录")
-        if (transfer.get("submit_result") or {}).get("fileRecheck"):
-            from app.services.episode_identity.execution_files import received_files_exclude_target
-
-            if not received_files_exclude_target(self.conn, task, transfer):
-                raise ValueError("清单仍有视频编号待核对，暂不能确认本集缺失")
         if (
             task.get("media_kind") != "tv"
+            or not isinstance(context, FrozenDeliveryContextV2)
             or task.get("episode_hold_reason")
             or not subscription_wants_task(self.conn, task["id"])
             or any(task.get(key) for key in (
@@ -351,6 +347,8 @@ class CompletedTransferRecovery:
             ))
         ):
             raise ValueError("本集已有文件处理或交付记录，或已超出当前订阅范围")
+        if not received_files_exclude_target(self.conn, task, transfer):
+            raise ValueError("请先核对整包文件清单和所有视频编号，确认本集缺失后再换源")
         other = self.conn.execute(
             """SELECT 1 FROM pipeline_task
                WHERE tmdb_id=? AND media_kind='tv' AND season=? AND episode=?
