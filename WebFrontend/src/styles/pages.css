@@ -344,6 +344,20 @@
 
 .config-panel { min-width: 0; }
 
+/* 缺集与来源的记录按需展开，长标题和域名在操作区之前换行。 */
+.gap-row, .source-row { flex-wrap: wrap; gap: var(--s-3); overflow-wrap: anywhere; }
+.gap-row > div:first-child, .source-row > div:first-child { flex: 1 1 280px; }
+.gap-row details, .source-row details { flex: 1 0 100%; min-width: 0; border-top: 1px solid var(--line-soft); }
+.gap-row summary, .source-row summary { color: var(--text-2); font-size: var(--fs-2); }
+.gap-row details strong { color: var(--text); }
+.gap-row details p + p { padding-top: var(--s-2); }
+
+@media (max-width: 767px) {
+  .gap-row > .row-actions, .source-row > .row-actions { width: 100%; }
+  .gap-row > .row-actions > * { flex: 1 1 40%; }
+  .source-row > .row-actions button { flex: 1; padding-inline: var(--s-2); }
+}
+
 .config-detail-layout { display: grid; grid-template-columns: 180px minmax(0, 1fr); align-items: start; gap: var(--s-6); }
 
 .config-detail-nav { display: grid; gap: var(--s-4); position: sticky; top: 84px; }

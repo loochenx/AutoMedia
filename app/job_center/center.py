@@ -37,6 +37,7 @@ from app.services.temp_import import (
 )
 from app.services.temp_import_run import TempImportRun, TempImportRunDependencies
 
+from .gap_jobs import GapJobs
 from .constants import (
     _CancelledAtCheckpoint,
     _JobDeferred,
@@ -490,6 +491,13 @@ class JobCenter:
                 progress_unit="阶段",
             )
         )
+
+    @property
+    def gap_jobs(self) -> GapJobs:
+        return GapJobs(self)
+
+    def enqueue_gap_search(self, task_ids: list[str] | None, deep: bool, source: str = "manual") -> str:
+        return self.gap_jobs.enqueue(task_ids, deep, source)
 
     def enqueue_resource_refresh(
         self,
@@ -1278,6 +1286,8 @@ class JobCenter:
             "strm_video_sizes": self.video_sizes.execute,
             "subscription_reconcile": self._reconcile,
             "subscription_restart": self._restart_subscription,
+            "episode_gap_search": self.gap_jobs.search,
+            "resource_feed_sync": self.gap_jobs.feeds,
             "resource_prewarm": self._prewarm,
             "subscription_resource_refresh": self._resource_refresh,
             "pansou_search": self._pansou_search,
@@ -1311,6 +1321,7 @@ class JobCenter:
         # PanSou callers behind one process-level lock even though they live
         # in different logical queues.
         pansou_kinds = {
+            "episode_gap_search",
             "resource_prewarm",
             "subscription_resource_refresh",
             "pansou_search",

@@ -94,7 +94,7 @@ def test_target_preflight_reports_inflight_job_without_touching_data(data, monke
     proof = preflight(data, "a" * 40, "v4.0.51")
     assert (proof.state, proof.stage, proof.code, proof.jobs) == ("blocked", "idle", "busy", 1)
     assert proof.blockers.jobIds == [job["id"]]
-    assert proof.pendingMigrations == ["v118_retire_size_relay_jobs"]
+    assert proof.pendingMigrations == ["v118_retire_size_relay_jobs", "v119_external_sources", "v120_telegram_history", "v121_episode_gap_search"]
     assert "私有作业" not in proof.model_dump_json()
     assert read_receipt(data) is None and not (data / ".automedia-migration").exists()
     assert migrate(data, "a" * 40, "v4.0.51").blockers == proof.blockers
@@ -152,7 +152,7 @@ def test_restart_resumes_original_checkpoint_and_exposes_latest_receipt(data, mo
     database = data / "automedia.sqlite"
     original = database.read_bytes()
     proof = preflight(data, "a" * 40, "v4.0.51")
-    assert proof.state == "ready" and proof.pendingMigrations == ["v118_retire_size_relay_jobs"]
+    assert proof.state == "ready" and proof.pendingMigrations == ["v118_retire_size_relay_jobs", "v119_external_sources", "v120_telegram_history", "v121_episode_gap_search"]
     assert database.read_bytes() == original
     assert read_receipt(data) is None
 

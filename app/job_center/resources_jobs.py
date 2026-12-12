@@ -120,6 +120,10 @@ class ResourceJobs:
         candidates = self.dependencies.resource_refresh_candidates(
             ignore_timing=bool(metadata.get("ignoreTiming")),
         )
+        if job.get("source") == "scheduled":
+            # TV gaps own a durable cadence. Do not bypass weekly standby
+            # with the legacy twice-daily PanSou sweep.
+            candidates = [s for s in candidates if s.get("kind") != "tv"]
         self.dependencies.jobs.progress(
             job["id"], "select", f"已评估 {len(candidates)} 个可刷新订阅",
             0, None, indeterminate=True,

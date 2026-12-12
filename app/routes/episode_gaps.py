@@ -1,0 +1,65 @@
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from app.services.episode_gap_query import GapFilter, GapGroup, gap_page, verified_gap_ids
+from app.services.episode_gaps import searchable_tasks
+
+
+class GapSearch(BaseModel):
+    source: str
+    query: str
+    scope: str
+    checkedAt: str
+    hits: int
+    status: str
+
+
+class GapItem(BaseModel):
+    subscriptionId: str
+    title: str
+    season: int
+    episode: int
+    taskId: str | None
+    group: GapGroup
+    reason: str
+    firstSeenAt: str | None
+    nextSearchAt: str | None
+    canSearch: bool
+    searches: list[GapSearch]
+
+
+class GapPage(BaseModel):
+    total: int
+    counts: dict[str, int]
+    inventoryBlocked: int
+    searchable: int
+    items: list[GapItem]
+
+
+class GapRefresh(BaseModel):
+    taskIds: list[str] = Field(default_factory=list, max_length=500)
+    deep: bool = False
+
+
+class GapJob(BaseModel):
+    jobId: str
+
+
+def create_router(services: Any) -> APIRouter:
+    router = APIRouter(prefix="/subscriptions/gaps")
+
+    @router.get("", response_model=GapPage)
+    async def list_gaps(limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0), filter: GapFilter = "all"):
+        return gap_page(services.db_conn.connection(), services.library(), limit=limit, offset=offset, group=filter)
+
+    @router.post("/refresh", response_model=GapJob)
+    async def refresh_gaps(payload: GapRefresh):
+        conn = services.db_conn.connection()
+        ids = verified_gap_ids(conn, services.library(), searchable_tasks(conn, payload.taskIds or None))
+        if not ids:
+            raise HTTPException(409, "暂无可补搜的缺集，请刷新库存和任务状态")
+        return GapJob(jobId=services.api_jobs.enqueue_gap_search(sorted(ids), payload.deep))
+
+    return router

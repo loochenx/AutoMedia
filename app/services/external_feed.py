@@ -1,0 +1,309 @@
+"""Bounded, read-only Torznab, RSS and Atom clients. Never follow item links."""
+
+import asyncio
+import ipaddress
+import re
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from urllib.parse import urlencode
+from xml.etree import ElementTree as ET
+
+import httpx
+
+from app.contracts.external_sources import ExternalSourceTest
+from app.domain import (
+    ResourceLinkReference,
+    download_link_filename,
+    download_link_hash,
+    download_link_size,
+    extract_resource_references,
+    is_115_share,
+    safe_urlsplit,
+    url_scheme,
+)
+from app.pipeline_store import iso, utcnow
+from app.security import redact_sensitive
+from app.services.pansou import PansouSearchEngine
+from app.services.replacement_sources import replacement_source_key
+from app.services.resource_labels import source_key
+
+MAX_BYTES = 4 * 1024 * 1024
+MAX_ITEMS = 1000
+_ERRORS = {
+    "invalid_address": (422, "请填写有效的 HTTP 或 HTTPS 地址"),
+    "invalid_token": (422, "请检查来源密钥"),
+    "credentials_missing": (409, "请重新填写来源地址和密钥"),
+    "not_found": (404, "来源不存在"),
+    "disabled": (409, "来源已停用"),
+    "changed": (409, "来源配置已变更"),
+    "unauthorized": (502, "来源认证失败，请检查密钥"),
+    "rate_limited": (429, "来源请求过于频繁，请稍后再试"),
+    "unavailable": (502, "无法连接来源，请检查地址和网络"),
+    "invalid_feed": (502, "无法识别来源返回的数据"),
+    "too_large": (502, "来源返回的数据过多，请缩小范围"),
+    "unsupported_search": (502, "来源不支持关键词搜索"),
+}
+
+
+class ExternalSourceError(RuntimeError):
+    def __init__(self, code: str, retry_at: str | None = None):
+        self.code = code
+        self.retry_at = retry_at
+        self.status, message = _ERRORS[code]
+        super().__init__(message)
+
+
+def public_address(source: ExternalSourceTest) -> str:
+    try:
+        url = httpx.URL(source.url)
+    except (httpx.InvalidURL, ValueError):
+        raise ExternalSourceError("invalid_address") from None
+    if (url.scheme not in {"http", "https"} or not url.host or url.userinfo
+            or url.fragment or "\\" in source.url or "%" in url.host or url.port == 0):
+        raise ExternalSourceError("invalid_address")
+    # Private NAS endpoints are supported. Reject special addresses including
+    # local metadata services and never redirect requests carrying credentials.
+    try:
+        ip = ipaddress.ip_address(url.host)
+    except ValueError:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", url.raw_host.decode()):
+            raise ExternalSourceError("invalid_address") from None
+    else:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+            raise ExternalSourceError("invalid_address")
+    if source.token and (not source.token.isascii() or not source.token.isprintable()):
+        raise ExternalSourceError("invalid_token")
+    return f"{url.scheme}://{url.netloc.decode()}"
+
+
+@dataclass(frozen=True)
+class Entry:
+    title: str
+    link: ResourceLinkReference
+    published: str | None
+
+
+@dataclass(frozen=True)
+class Feed:
+    entries: dict[str, Entry]
+    unsupported: int
+    etag: str | None
+    last_modified: str | None
+
+
+def _date(value: str) -> datetime | None:
+    try:
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            parsed = parsedate_to_datetime(value)
+        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+    except (OverflowError, TypeError, ValueError):
+        return None
+
+
+def _retry_after(value: str) -> str | None:
+    if re.fullmatch(r"\d{1,8}", value):
+        return iso(utcnow() + timedelta(seconds=int(value)))
+    date = _date(value)
+    return iso(date) if date else None
+
+
+class _SafeTree(ET.TreeBuilder):
+    def doctype(self, name: str, pubid: str, system: str) -> None:
+        raise ExternalSourceError("invalid_feed")
+
+
+def _xml(data: bytes) -> ET.Element:
+    try:
+        root = ET.fromstring(data, parser=ET.XMLParser(target=_SafeTree()))
+    except (ET.ParseError, LookupError, ValueError):
+        raise ExternalSourceError("invalid_feed") from None
+    for element in root.iter():
+        element.tag = element.tag.rsplit("}", 1)[-1].lower()
+        if element.tag == "error":
+            code = element.get("code")
+            if code in {"100", "101", "102", "401", "403"}:
+                raise ExternalSourceError("unauthorized")
+            if code in {"429", "910"}:
+                raise ExternalSourceError("rate_limited")
+            raise ExternalSourceError("unavailable")
+    return root
+
+
+def _caps(root: ET.Element) -> list[str]:
+    if root.tag != "caps":
+        raise ExternalSourceError("invalid_feed")
+    for name, mode in (("tv-search", "tvsearch"), ("search", "search")):
+        node = root.find(f"searching/{name}")
+        if node is None or node.get("available", "").lower() not in {"yes", "1", "true"}:
+            continue
+        params = {s.strip().lower() for s in node.get("supportedParams", "q").split(",")}
+        if "q" in params:
+            return [mode, *sorted(params & {"season", "ep"})]
+    raise ExternalSourceError("unsupported_search")
+
+
+def _values(item: ET.Element) -> Iterator[str]:
+    for part in item:
+        if part.tag in {"link", "enclosure", "magneturl", "guid"}:
+            value = (part.get("href") or part.get("url") or part.text or "").strip()
+        elif part.tag == "attr" and part.get("name", "").lower() == "magneturl":
+            value = part.get("value", "")
+        elif part.tag in {"description", "content", "encoded", "summary"}:
+            value = "".join(part.itertext())
+            if len(value) <= 32768:
+                # Avoid extracting lookalikes inside longer, unsupported URLs.
+                yield re.sub(r"https?://[^\s<>\"']+", lambda m: m[0] if is_115_share(m[0]) else " ", value)
+            for anchor in part.iter("a"):
+                yield anchor.get("href", "")
+            continue
+        else:
+            continue
+        if url_scheme(value) in {"magnet", "ed2k"} or is_115_share(value, allow_code115=True):
+            yield value
+
+
+def _canonical(ref: ResourceLinkReference) -> ResourceLinkReference | None:
+    raw = ref.url
+    if len(raw) > 8192:
+        return None
+    if is_115_share(raw, allow_code115=True):
+        parts = safe_urlsplit(raw)
+        code = parts.netloc if parts.scheme == "code115" else parts.path.rstrip("/").split("/")[-1]
+        if re.fullmatch(r"[a-zA-Z0-9_-]+", code):
+            return ResourceLinkReference(f"https://115cdn.com/s/{code}", ref.access_code)
+    if not download_link_hash(raw):
+        return None
+    if ref.transfer_type == "magnet":
+        # Keep filename evidence, never copy private tracker URLs or invent a
+        # filename from the caption. Base32 and hexadecimal identify one job.
+        digest = replacement_source_key(raw).split(":", 1)[1]
+        link = "magnet:?xt=urn:btih:" + digest
+        params = {}
+        if filename := download_link_filename(raw):
+            params["dn"] = filename
+        if size := download_link_size(raw):
+            params["xl"] = str(size)
+        if params:
+            link += "&" + urlencode(params)
+        return ResourceLinkReference(link, transfer_type="magnet")
+    if ref.transfer_type == "ed2k" and download_link_size(raw) and download_link_filename(raw):
+        return ResourceLinkReference("|".join(raw.split("|")[:5]) + "|/", transfer_type="ed2k")
+    return None
+
+
+def _feed(root: ET.Element, headers: httpx.Headers, source: ExternalSourceTest) -> Feed:
+    if root.tag == "rss" and (channel := root.find("channel")) is not None:
+        items = channel.findall("item")
+    elif root.tag == "feed":
+        items = root.findall("entry")
+    else:
+        raise ExternalSourceError("invalid_feed")
+    if len(items) > MAX_ITEMS:
+        raise ExternalSourceError("too_large")
+    entries: dict[str, Entry] = {}
+    unsupported = 0
+    secrets = [s for s in (source.token, *httpx.URL(source.url).params.values()) if s and len(s) >= 4]
+    for item in items:
+        title = redact_sensitive((item.findtext("title") or "").strip()[:512])
+        title = re.split(r"(?i)https?://|magnet:|ed2k:|code115:", title, maxsplit=1)[0].strip()
+        date = _date(item.findtext("pubdate") or item.findtext("published") or item.findtext("updated") or "")
+        found = False
+        for value in _values(item):
+            if not title or len(value) > 32768:
+                continue
+            for ref in extract_resource_references(value):
+                link = _canonical(ref)
+                if not link or any(s in title or s in link.url or s == link.access_code for s in secrets):
+                    continue
+                found = True
+                key = source_key(replacement_source_key(link.url))
+                if key not in entries or (link.access_code and not entries[key].link.access_code):
+                    entries[key] = Entry(title, link, iso(date) if date else None)
+                if len(entries) > MAX_ITEMS:
+                    raise ExternalSourceError("too_large")
+        unsupported += int(not found)
+
+    def validator(name: str) -> str | None:
+        value = headers.get(name, "")
+        if value and len(value) <= 512 and value.isascii() and value.isprintable() and not any(s in value for s in secrets):
+            return value
+        return None
+
+    return Feed(entries, unsupported, validator("etag"), validator("last-modified"))
+
+
+class FeedClient:
+    def __init__(self, source: ExternalSourceTest, proxy: str | None, checkpoint: Callable[[], None] | None):
+        address = public_address(source)
+        self.source = source
+        self.proxy = None if PansouSearchEngine._is_private_endpoint(address) else proxy or None
+        self.checkpoint = checkpoint
+
+    async def _get(
+        self, params: dict[str, str], validators: dict[str, str] | None = None,
+    ) -> tuple[ET.Element, httpx.Headers] | None:
+        url = httpx.URL(self.source.url)
+        headers = {"Accept-Encoding": "identity", **(validators or {})}
+        if token := self.source.token:
+            if self.source.kind == "torznab":
+                params["apikey"] = token
+            else:
+                headers["Authorization"] = f"Bearer {token}"
+        if params:
+            url = url.copy_merge_params(params)
+        if self.checkpoint:
+            self.checkpoint()
+        try:
+            async with asyncio.timeout(30), httpx.AsyncClient(
+                proxy=self.proxy, follow_redirects=False, trust_env=False, timeout=15,
+            ) as client, client.stream("GET", url, headers=headers) as response:
+                if response.status_code == 304 and validators:
+                    return None
+                if response.status_code in {401, 403}:
+                    raise ExternalSourceError("unauthorized")
+                if response.status_code in {429, 503}:
+                    raise ExternalSourceError(
+                        "rate_limited" if response.status_code == 429 else "unavailable",
+                        _retry_after(response.headers.get("retry-after", "")),
+                    )
+                if response.status_code != 200:
+                    raise ExternalSourceError("unavailable")
+                data = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=65536):
+                    if len(data) + len(chunk) > MAX_BYTES:
+                        raise ExternalSourceError("too_large")
+                    data.extend(chunk)
+                return _xml(bytes(data)), response.headers
+        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError):
+            raise ExternalSourceError("unavailable") from None
+
+    async def capabilities(self) -> list[str]:
+        response = await self._get({"t": "caps"})
+        assert response is not None
+        return _caps(response[0])
+
+    async def search(self, caps: list[str], query: str, season: int | None, episode: int | None) -> Feed:
+        params = {"t": caps[0], "q": query}
+        if caps[0] == "tvsearch":
+            if season is not None and "season" in caps:
+                params["season"] = str(season)
+            if episode is not None and "ep" in caps:
+                params["ep"] = str(episode)
+        response = await self._get(params)
+        assert response is not None
+        return _feed(*response, self.source)
+
+    async def poll(self, etag: str | None = None, modified: str | None = None) -> Feed | None:
+        validators = {}
+        if etag:
+            validators["If-None-Match"] = etag
+        if modified:
+            validators["If-Modified-Since"] = modified
+        response = await self._get({}, validators)
+        return _feed(*response, self.source) if response else None

@@ -709,6 +709,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/external-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List External Sources */
+        get: operations["list_external_sources_api_v1_external_sources_get"];
+        put?: never;
+        /** Add External Source */
+        post: operations["add_external_source_api_v1_external_sources_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/external-sources/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test External Source */
+        post: operations["test_external_source_api_v1_external_sources_test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/external-sources/{source_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete External Source */
+        delete: operations["delete_external_source_api_v1_external_sources__source_id__delete"];
+        options?: never;
+        head?: never;
+        /** Edit External Source */
+        patch: operations["edit_external_source_api_v1_external_sources__source_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/external-sources/{source_id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test Saved External Source */
+        post: operations["test_saved_external_source_api_v1_external_sources__source_id__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/jobs": {
         parameters: {
             query?: never;
@@ -1467,6 +1537,40 @@ export interface paths {
         put?: never;
         /** Add Subscription */
         post: operations["add_subscription_api_v1_subscriptions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/subscriptions/gaps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Gaps */
+        get: operations["list_gaps_api_v1_subscriptions_gaps_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/subscriptions/gaps/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Refresh Gaps */
+        post: operations["refresh_gaps_api_v1_subscriptions_gaps_refresh_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3704,6 +3808,85 @@ export interface components {
             /** Seriesid */
             seriesId: string;
         };
+        /** ExternalSourceCreate */
+        ExternalSourceCreate: {
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled?: boolean;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "torznab" | "rss";
+            /** Name */
+            name: string;
+            /** Token */
+            token?: string | null;
+            /** Url */
+            url: string;
+        };
+        /** ExternalSourceItem */
+        ExternalSourceItem: {
+            /** Address */
+            address: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Errorcode */
+            errorCode: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "torznab" | "rss";
+            /** Lastcheckedat */
+            lastCheckedAt: string | null;
+            /** Lastresultcount */
+            lastResultCount: number;
+            /** Lastsuccessat */
+            lastSuccessAt: string | null;
+            /** Name */
+            name: string;
+            /** Nextrunat */
+            nextRunAt: string | null;
+            /** Resourcecount */
+            resourceCount: number;
+            /** Tokenconfigured */
+            tokenConfigured: boolean;
+            /** Unsupportedcount */
+            unsupportedCount: number;
+        };
+        /** ExternalSourceTest */
+        ExternalSourceTest: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "torznab" | "rss";
+            /** Token */
+            token?: string | null;
+            /** Url */
+            url: string;
+        };
+        /** ExternalSourceUpdate */
+        ExternalSourceUpdate: {
+            /**
+             * Cleartoken
+             * @default false
+             */
+            clearToken?: boolean;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Name */
+            name?: string | null;
+            /** Token */
+            token?: string | null;
+            /** Url */
+            url?: string | null;
+        };
         /** Failure */
         Failure: {
             /** Code */
@@ -3726,6 +3909,79 @@ export interface components {
              * @default false
              */
             skip?: boolean;
+        };
+        /** GapItem */
+        GapItem: {
+            /** Cansearch */
+            canSearch: boolean;
+            /** Episode */
+            episode: number;
+            /** Firstseenat */
+            firstSeenAt: string | null;
+            /**
+             * Group
+             * @enum {string}
+             */
+            group: "waiting" | "unavailable" | "review" | "processing";
+            /** Nextsearchat */
+            nextSearchAt: string | null;
+            /** Reason */
+            reason: string;
+            /** Searches */
+            searches: components["schemas"]["GapSearch"][];
+            /** Season */
+            season: number;
+            /** Subscriptionid */
+            subscriptionId: string;
+            /** Taskid */
+            taskId: string | null;
+            /** Title */
+            title: string;
+        };
+        /** GapJob */
+        GapJob: {
+            /** Jobid */
+            jobId: string;
+        };
+        /** GapPage */
+        GapPage: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Inventoryblocked */
+            inventoryBlocked: number;
+            /** Items */
+            items: components["schemas"]["GapItem"][];
+            /** Searchable */
+            searchable: number;
+            /** Total */
+            total: number;
+        };
+        /** GapRefresh */
+        GapRefresh: {
+            /**
+             * Deep
+             * @default false
+             */
+            deep?: boolean;
+            /** Taskids */
+            taskIds?: string[];
+        };
+        /** GapSearch */
+        GapSearch: {
+            /** Checkedat */
+            checkedAt: string;
+            /** Hits */
+            hits: number;
+            /** Query */
+            query: string;
+            /** Scope */
+            scope: string;
+            /** Source */
+            source: string;
+            /** Status */
+            status: string;
         };
         /** GroupChoice */
         GroupChoice: {
@@ -5251,10 +5507,14 @@ export interface components {
             authEnabled: boolean;
             /** Channelcount */
             channelCount: number;
+            /** Channels */
+            channels?: string[] | null;
             /** Message */
             message: string;
             /** Plugincount */
             pluginCount: number;
+            /** Plugins */
+            plugins?: string[] | null;
             /** Status */
             status: string;
         } & {
@@ -8974,6 +9234,187 @@ export interface operations {
             };
         };
     };
+    list_external_sources_api_v1_external_sources_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalSourceItem"][];
+                };
+            };
+        };
+    };
+    add_external_source_api_v1_external_sources_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExternalSourceCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalSourceItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_external_source_api_v1_external_sources_test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExternalSourceTest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceTestResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_external_source_api_v1_external_sources__source_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_external_source_api_v1_external_sources__source_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExternalSourceUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalSourceItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_saved_external_source_api_v1_external_sources__source_id__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceTestResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     jobs_api_v1_jobs_get: {
         parameters: {
             query?: {
@@ -10429,6 +10870,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SubscriptionCreateResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_gaps_api_v1_subscriptions_gaps_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                filter?: "all" | "waiting" | "unavailable" | "review" | "processing";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GapPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refresh_gaps_api_v1_subscriptions_gaps_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GapRefresh"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GapJob"];
                 };
             };
             /** @description Validation Error */

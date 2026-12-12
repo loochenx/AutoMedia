@@ -367,7 +367,8 @@ class ResourceSupply:
             return
         try:
             self._last_pansou_fetch_at = utcnow()
-            hits = await engine.search(job["query_text"], int(job.get("season") or 0) or None)
+            hits = await engine.search(job["query_text"], int(job.get("season") or 0) or None,
+                                       **({"refresh": True} if job.get("reason") == "gap_deep" else {}))
         except PansouSearchError as exc:
             self.resources.finish_fetch(
                 job,

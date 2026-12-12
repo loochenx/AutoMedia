@@ -30,6 +30,8 @@ class DueSchedule(Protocol):
 
 class SchedulerJobs(Protocol):
     @property
+    def gap_jobs(self) -> DueSchedule: ...
+    @property
     def asset_catalog(self) -> DueSchedule: ...
     @property
     def episode_identity_jobs(self) -> DueSchedule: ...
@@ -70,7 +72,7 @@ class RuntimeScheduler:
             return
         current = now or utcnow()
         for name in (
-            "asset_catalog",
+            "asset_catalog", "gap_jobs",
             "episode_identity_jobs",
         ):
             try:

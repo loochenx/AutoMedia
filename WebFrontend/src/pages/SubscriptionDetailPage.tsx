@@ -51,7 +51,9 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const [historyOffset, setHistoryOffset] = useState(0);
   const focusEpisode = params.get("episode");
   const visibleInventoryPoll = useVisiblePollInterval(15000);
-  const back = (
+  const back = typeof returnState?.gapSearch === "string" ? (
+    <DetailBackLink to={listUrl("/subscriptions/gaps", new URLSearchParams(returnState.gapSearch))}>返回缺集管理</DetailBackLink>
+  ) : (
     <DetailBackLink to={listUrl("/subscriptions", params)}>
       {params.get("discover") === "1" ? "返回搜索结果" : "返回我的订阅"}
     </DetailBackLink>

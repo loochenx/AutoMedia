@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { usePosterListReturn } from "../components/posterReturn";
@@ -9,6 +9,7 @@ import type { SubscriptionListItem } from "../types";
 import { subscriptionStatusLabels } from "../uiLabels";
 import { detailUrl, legacyDetailUrl, listUrl } from "./detailNav";
 import { subscriptionPresentation, subscriptionSegment } from "./subscriptionParts";
+import { SubscriptionSections } from "./subscription/SubscriptionSections";
 import { SubscriptionInventoryNotice } from "./subscription/SubscriptionInventoryNotice";
 
 const segments: Array<[value: string, label: string]> = [
@@ -77,17 +78,9 @@ export function SubscriptionsPage() {
   if (legacyId) return <Navigate replace to={legacyDetailUrl("/subscriptions", params)} />;
   if (discover) return <Navigate replace to={addSubscriptionUrl(params)} />;
 
-  const activeParams = new URLSearchParams(params);
-  activeParams.delete("status");
-  const archivedParams = new URLSearchParams(activeParams);
-  archivedParams.set("status", "archived");
-
   return (
     <>
-      <nav className="module-section-nav" aria-label="订阅分区">
-        <Link to={archived ? listUrl("/subscriptions", activeParams) : listUrl("/subscriptions", params)} aria-current={!archived ? "page" : undefined}>订阅列表</Link>
-        <Link to={listUrl("/subscriptions", archivedParams)} aria-current={archived ? "page" : undefined}>{subscriptionStatusLabels.archived}</Link>
-      </nav>
+      <SubscriptionSections active={archived ? "archived" : "list"} />
       <PageHeader
         title={archived ? subscriptionStatusLabels.archived : "订阅"}
         actions={archived ? [] : [{

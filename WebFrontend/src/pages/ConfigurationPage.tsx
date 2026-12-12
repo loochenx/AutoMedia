@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Loading, PageHeader } from "../components/UI";
 
 const Drives = lazy(() => import("./config/Pan115Panel").then(module => ({ default: module.Drives })));
+const ExternalSources = lazy(() => import("./config/ExternalSourcesPanel").then(module => ({ default: module.ExternalSources })));
 const Pansou = lazy(() => import("./config/PansouPanel").then(module => ({ default: module.Pansou })));
 const TelegramAccount = lazy(() => import("./config/TelegramPanel").then(module => ({ default: module.TelegramAccount })));
 const TelegramChannels = lazy(() => import("./config/TelegramPanel").then(module => ({ default: module.TelegramChannels })));
@@ -20,6 +21,7 @@ const groups: Array<{ label: string; items: ConfigItem[] }> = [
       { tab: "player", label: "播放器订阅", render: () => <PlayerSubscriptionSettings /> },
       { tab: "pansou", label: "PanSou", render: () => <Pansou /> },
       { tab: "telegram", label: "Telegram 账号", render: () => <TelegramAccount /> },
+      { tab: "sources", label: "外部来源", render: () => <ExternalSources /> },
       { tab: "channels", label: "资源频道", render: () => <TelegramChannels /> },
       { tab: "bot", label: "入库通知 Bot", render: () => <TelegramBot /> },
     ],

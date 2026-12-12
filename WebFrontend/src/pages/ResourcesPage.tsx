@@ -103,6 +103,10 @@ export function ResourcesPage() {
       <PageHeader
         title="资源检索"
         actions={[{
+          key: "external-sources",
+          label: "外部来源",
+          onSelect: () => navigate("/config?tab=sources"),
+        }, {
           key: "message-intake",
           label: "批量补集",
           icon: <MessageSquarePlus size={16} />,
@@ -129,7 +133,7 @@ export function ResourcesPage() {
         filters={[
           { key: "cloudType", segmented: true, label: "网盘类型", value: filters.cloudType, onChange: (value) => update("cloudType", value), options: [["", "全部网盘"], ["115", "115 网盘"]] },
           { key: "transferType", segmented: true, label: "传输类型", value: filters.transferType, onChange: (value) => update("transferType", value), options: [["", "全部类型"], ["share", "115 分享"], ["ed2k", "电驴"], ["magnet", "磁力"]] },
-          { key: "provider", segmented: true, label: "资源来源", value: filters.provider, onChange: (value) => update("provider", value), options: [["", "全部来源"], ["pansou", "PanSou"], ["telegram", "Telegram"]] },
+          { key: "provider", segmented: true, label: "资源来源", value: filters.provider, onChange: (value) => update("provider", value), options: [["", "全部来源"], ["pansou", "PanSou"], ["telegram", "Telegram"], ["torznab", sourceLabel("torznab")], ["rss", sourceLabel("rss")]] },
           { key: "linkState", segmented: true, label: "链接状态", value: filters.linkState, onChange: (value) => update("linkState", value), options: [["", "全部状态"], ["ok", "可用"], ["unchecked", "待检测"], ["suspected_invalid", "疑似失效"], ["permanent_invalid", "永久失效"]] },
         ]}
         showApplied
@@ -148,7 +152,7 @@ export function ResourcesPage() {
           {refresh.rateLimitedUntil && Date.parse(refresh.rateLimitedUntil) > Date.now() && ` · 限流至 ${dateTimeLabel(refresh.rateLimitedUntil)}`}
         </p>}
       </details>
-      {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint="资源来自 PanSou 检索与 Telegram 频道索引，换个筛选条件再看看。">没有符合条件的资源</Empty> : (
+      {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint="换个筛选条件，或检查来源配置。">没有符合条件的资源</Empty> : (
         <ResourceResults items={items} onOpen={openResource} />
       )}
       <LoadMore
