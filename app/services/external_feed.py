@@ -170,7 +170,9 @@ def _values(item: ET.Element) -> Iterator[str]:
 
 def _canonical(ref: ResourceLinkReference) -> ResourceLinkReference | None:
     raw = ref.url
-    if len(raw) > 8192:
+    # Tracker lists may dominate a magnet. Bound the incoming field in
+    # _feed and apply the storage limit after stripping the trackers.
+    if len(raw) > 8192 and ref.transfer_type != "magnet":
         return None
     if is_115_share(raw, allow_code115=True):
         parts = safe_urlsplit(raw)
@@ -191,7 +193,7 @@ def _canonical(ref: ResourceLinkReference) -> ResourceLinkReference | None:
             params["xl"] = str(size)
         if params:
             link += "&" + urlencode(params)
-        return ResourceLinkReference(link, transfer_type="magnet")
+        return ResourceLinkReference(link, transfer_type="magnet") if len(link) <= 8192 else None
     if ref.transfer_type == "ed2k" and download_link_size(raw) and download_link_filename(raw):
         return ResourceLinkReference("|".join(raw.split("|")[:5]) + "|/", transfer_type="ed2k")
     return None
@@ -208,7 +210,13 @@ def _feed(root: ET.Element, headers: httpx.Headers, source: ExternalSourceTest) 
         raise ExternalSourceError("too_large")
     entries: dict[str, Entry] = {}
     unsupported = 0
-    secrets = [s for s in (source.token, *httpx.URL(source.url).params.values()) if s and len(s) >= 4]
+    # A title filter is expected to occur in the results. Keep unknown
+    # parameters private, including repeated values and explicit credentials.
+    secrets = {value for key, value in httpx.URL(source.url).params.multi_items()
+               if key.casefold() not in {"q", "query", "keyword", "keywords", "search"}
+               and len(value) >= 4}
+    if source.token:
+        secrets.add(source.token)
     for item in items:
         title = redact_sensitive((item.findtext("title") or "").strip()[:512])
         title = re.split(r"(?i)https?://|magnet:|ed2k:|code115:", title, maxsplit=1)[0].strip()

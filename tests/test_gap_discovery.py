@@ -145,3 +145,188 @@ def test_gap_routes_reject_stale_selection_and_redact_invalid_source(setup):
         assert client.post("/subscriptions/gaps/refresh", json={"taskIds": [task["id"]]}).json()["jobId"]
         result = client.post("/api/v1/external-sources", json={"url": "https://example.com/?token=private"})
         assert result.status_code == 422 and "private" not in result.text
+
+
+@pytest.mark.parametrize(("reason", "delay"), [
+    ("scan_in_progress", 30), ("identity_backfill_pending", 30), ("binding_unavailable", 900),
+])
+def test_inventory_block_releases_job_without_claiming_a_search(setup, monkeypatch, reason, delay):
+    from app.pipeline_store import parse_iso
+    from app.services.library_inventory import InventoryUnavailable
+
+    conn, engine, center, task = setup
+    discover = AsyncMock(return_value=[])
+    monkeypatch.setattr(type(center.gap_jobs), "discover", discover)
+    center.gap_jobs.enqueue_due()
+    job = center.store.acquire()
+    start = utcnow()
+    with monkeypatch.context() as blocked:
+        def unavailable():
+            raise InventoryUnavailable("inventory_not_current", reason=reason)
+        blocked.setattr(engine.snapshots, "local_reader", unavailable)
+        assert gap_page(conn, engine.snapshots, limit=30, offset=0, group="all")["inventoryBlocked"] == 1
+        asyncio.run(center._execute(job))
+    paused = center.store.get(job["id"])
+    assert paused["state"] == "waiting_retry" and not paused["lease_until"]
+    assert delay <= (parse_iso(paused["next_run_at"]) - start).total_seconds() <= delay + 5
+    discover.assert_not_awaited()
+    assert not conn.execute("SELECT 1 FROM episode_gap_plan").fetchone()
+    assert not conn.execute("SELECT 1 FROM episode_gap_search").fetchone()
+    center.gap_jobs.enqueue_due()
+    assert not center.store.acquire()
+    with conn:
+        conn.execute("UPDATE job_run SET next_run_at=NULL WHERE id=?", (job["id"],))
+    resumed = center.store.acquire()
+    assert resumed["id"] == job["id"]
+    asyncio.run(center._execute(resumed))
+    discover.assert_awaited_once()
+    assert discover.await_args.args[2]["id"] == task["id"]
+
+
+def test_only_complete_rounds_advance_the_retry_schedule(setup, monkeypatch):
+    from datetime import timedelta
+    from app.pipeline_store import iso, parse_iso
+    from app.services import episode_gaps as gaps
+
+    conn, _, _, task = setup
+    now = utcnow()
+    monkeypatch.setattr(gaps, "utcnow", lambda: now)
+    def check(facts, attempts, delay):
+        gaps.save_round(conn, gaps.searchable_tasks(conn), facts)
+        plan = conn.execute("SELECT * FROM episode_gap_plan WHERE task_id=?", (task["id"],)).fetchone()
+        assert plan["attempts"] == attempts
+        assert parse_iso(plan["next_search_at"]) == now + delay
+
+    check([], 0, timedelta(hours=2))
+    done = gaps.Evidence("PanSou", "测试剧", "全剧", 0, "已检索")
+    for _ in range(3):
+        page = gaps.Evidence("Telegram", "测试剧", "近 90 天", 0, "等待继续检索", False,
+                             iso(now + timedelta(seconds=2)))
+        check([done, page], 0, timedelta(minutes=5))
+        now += timedelta(minutes=5)
+    check([done], 1, timedelta(hours=2))
+    now += timedelta(hours=2)
+    check([done], 2, timedelta(hours=6))
+    now += timedelta(hours=6)
+    check([done], 3, timedelta(days=1))
+    now += timedelta(days=30)
+    check([done], 4, timedelta(days=7))
+
+
+@pytest.mark.parametrize("filter_name", ["keyword", "q", "Query", "search"])
+def test_feed_title_filter_is_public_but_credentials_remain_private(filter_name):
+    from app.contracts.external_sources import ExternalSourceTest
+    from app.services.external_feed import _feed
+
+    source = ExternalSourceTest(kind="rss", token="PRIVATE",
+                                url=f"https://example.org/?{filter_name}=Example&x=FIRST&x=SECOND")
+    titles = ["Example S01E01", "Example PRIVATE", "FIRST", "SECOND"]
+    items = "".join(f"<item><title>{title}</title><link>https://115.com/s/link{i}</link></item>"
+                    for i, title in enumerate(titles))
+    feed = _feed(_xml(f"<rss><channel>{items}</channel></rss>".encode()),
+                 httpx.Headers({"etag": "SECOND"}), source)
+    assert [entry.title for entry in feed.entries.values()] == [titles[0]]
+    assert feed.unsupported == 3 and feed.etag is None
+
+
+@pytest.mark.parametrize("first", ["rss", "telegram"])
+def test_cross_provider_download_identity_preserves_original_and_origins(setup, monkeypatch, first):
+    import base64
+    from app.domain import resource_share_hash
+    from app.services.external_sources import fetch_source
+
+    conn, engine, _, _ = setup
+    digest = "ab" * 20
+    base32 = base64.b32encode(bytes.fromhex(digest)).decode()
+    link = "magnet:?xt=urn:btih:" + digest
+    original = link + "&dn=Series.S01E01.mkv&tr=https://example.org/announce"
+    async def get(self, params, validators=None):
+        return _xml(f"<rss><channel><item><title>Series S01E01</title><link>{link}</link>"
+                    "</item></channel></rss>".encode()), httpx.Headers()
+
+    monkeypatch.setattr(FeedClient, "_get", get)
+    src = save_source(conn, ExternalSourceCreate(name="来源", kind="rss", url="https://example.org/rss"))
+    if first == "telegram":
+        engine.resources.ingest("telegram", "Series S01E01", original)
+    assert asyncio.run(fetch_source(conn, src["id"])) == 1
+    if first == "rss":
+        engine.resources.ingest("telegram", "Series S01E01", original)
+    rid, _ = engine.resources.ingest("pansou", "Series S01E01", "magnet:?xt=urn:btih:" + base32)
+    assert asyncio.run(fetch_source(conn, src["id"])) == 0
+    item, = conn.execute("SELECT * FROM resource_item")
+    assert rid == item["id"]
+    assert item["share_url"] == (original if first == "telegram" else link)
+    assert item["share_hash"] == resource_share_hash(item["share_url"])
+    assert sorted(row[0] for row in conn.execute(
+        "SELECT provider FROM resource_origin WHERE resource_id=?", (rid,),
+    )) == ["pansou", "rss", "telegram"]
+    other, _ = engine.resources.ingest("telegram", "Series S01E01", link[:-1] + "c")
+    assert other != rid
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_long_tracker_lists_are_stripped_before_the_storage_limit():
+    from app.contracts.external_sources import ExternalSourceTest
+    from app.services.external_feed import _feed
+
+    source = ExternalSourceTest(kind="rss", url="https://example.org/rss")
+    link = "magnet:?xt=urn:btih:" + "ab" * 20
+    trackers = "&amp;tr=https://example.org/private" * 380
+    xml = f"<rss><channel><item><title>Series S01E01</title><link>{link}{trackers}</link></item></channel></rss>"
+    feed = _feed(_xml(xml.encode()), httpx.Headers(), source)
+    entry, = feed.entries.values()
+    assert entry.link.url == link
+
+
+def test_download_index_survives_transaction_rollback_and_rowid_reuse(setup):
+    from app.transactions import repository_write
+
+    conn, engine, _, _ = setup
+    catalog = engine.resources
+    link = "magnet:?xt=urn:btih:" + "a" * 40
+    with pytest.raises(RuntimeError, match="abort"):
+        with repository_write(conn):
+            original, _ = catalog.ingest("pansou", "Series", link)
+            assert catalog.ingest("telegram", "Series", link + "&dn=test")[0] == original
+            raise RuntimeError("abort")
+    assert not conn.execute("SELECT 1 FROM resource_item").fetchone()
+    ed2k = "ed2k://|file|test.mkv|100|" + "b" * 32 + "|/"
+    replacement, _ = catalog.ingest("telegram", "Series", ed2k)
+    assert catalog.ingest("rss", "Series", ed2k.replace("test", "another"))[0] == replacement
+    assert catalog.ingest("rss", "Series", link + "&dn=different")[0] not in {original, replacement}
+    assert conn.execute("SELECT count(*) FROM resource_item").fetchone()[0] == 2
+
+
+def test_manual_batch_resumes_only_unfinished_subscriptions(setup, monkeypatch):
+    from app.services.episode_gaps import Evidence
+    from app.services.library_inventory import InventoryUnavailable
+
+    conn, engine, center, task = setup
+    sub = {**engine.subscription_repo.get(task["subscription_id"]), "id": "second",
+           "title": "另一部剧", "tmdb_id": 902}
+    engine.subscription_repo.add(sub)
+    other, _ = engine.store.create_task(sub, 1, 1)
+    asyncio.run(engine._search(other))
+    checked = []
+    async def discover(self, job, subscription, current, deep):
+        assert deep
+        checked.append(current["id"])
+        return [Evidence("PanSou", subscription["title"], "深度搜索", 0, "已检索")]
+
+    monkeypatch.setattr(type(center.gap_jobs), "discover", discover)
+    jid = center.enqueue_gap_search([task["id"], other["id"]], True)
+    reader = engine.snapshots.local_reader
+    with monkeypatch.context() as blocked:
+        def local_reader():
+            if checked:
+                raise InventoryUnavailable("inventory_not_current", reason="scan_in_progress")
+            return reader()
+        blocked.setattr(engine.snapshots, "local_reader", local_reader)
+        asyncio.run(center._worker_step(None))
+    assert center.store.get(jid)["state"] == "waiting_retry" and len(checked) == 1
+    with conn:
+        conn.execute("UPDATE job_run SET next_run_at=NULL WHERE id=?", (jid,))
+    asyncio.run(center._worker_step(None))
+    assert center.store.get(jid)["state"] == "succeeded"
+    assert len(checked) == 2 and set(checked) == {task["id"], other["id"]}

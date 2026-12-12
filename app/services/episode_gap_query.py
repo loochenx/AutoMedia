@@ -42,6 +42,10 @@ def _missing(
         else:
             _, presence, _ = library.presence_snapshot(set())
     except InventoryUnavailable:
+        # The list view can report a blocked count. A scoped verification must
+        # never tell a worker that an unreadable inventory has no gaps.
+        if subscription_ids is not None:
+            raise
         return [], len(subscriptions)
 
     ids = json.dumps(sorted(tmdb_ids))
