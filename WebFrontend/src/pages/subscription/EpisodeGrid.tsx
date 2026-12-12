@@ -146,6 +146,8 @@ export function EpisodeCard({
         {resourceWait.retryAt && ` · 重试时间 ${dateTimeLabel(resourceWait.retryAt)}`}</p>}
       {taskId && canAct && (
         <div className="episode-actions">
+          {episode.deliveryHeld && episode.canConfirmFile &&
+            <button className="primary" onClick={() => onConfirmFile(episode)}>核对原转存</button>}
           {episode.deliveryHeld ? <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)}>查看任务</Link> : <>
             {reviewNumbering && <button className="primary" onClick={() => onReviewNumbering(episode)}>核对资源编号</button>}
             {refreshResources && <button disabled={busy} onClick={refreshResources}>资源刷新</button>}

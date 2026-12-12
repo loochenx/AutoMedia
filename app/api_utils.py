@@ -54,6 +54,8 @@ def redacted_http_error(status_code: int, exc: BaseException) -> HTTPException:
     路由里把捕获到的异常原样 ``str(exc)`` 塞进 detail 会把密钥、token、分享码
     这类敏感内容直接回给前端，统一走这里再回传。
     """
+    if str(exc) == "delivery_binding_changed":
+        return HTTPException(status_code, "目录绑定已变，请核对原转存和媒体目录")
     return HTTPException(status_code, redact_sensitive(str(exc)))
 
 

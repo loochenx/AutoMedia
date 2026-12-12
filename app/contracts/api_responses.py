@@ -142,6 +142,7 @@ class JobProgress(TransportModel):
 
 
 class JobSummary(TaskStatus):
+    canReviewHeldTransfer: bool | None = None
     id: str
     module: JobModule
     function: JobFunction | None = None

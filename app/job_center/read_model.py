@@ -50,6 +50,9 @@ _MEDIA_JOB_STATE_SQL = f"CASE WHEN source_numbering_wait THEN 'waiting_user' ELS
 _ATTENTION_SQL = """
 CASE
   WHEN source_numbering_wait THEN 'episode_mapping'
+  WHEN state_group='waiting_user' AND delivery_hold_reason='delivery_binding_changed'
+       AND state='transferring' AND failure_code='file_not_matched'
+       AND delivery_reservation_id IS NOT NULL AND transfer_job_id IS NOT NULL THEN 'original_transfer'
   WHEN state_group='waiting_user' AND delivery_hold_reason IN (
       'identity_original_transfer_review', 'identity_mapping_changed', 'resource_evidence_changed',
       'original_transfer_failed', 'original_file_content_changed'

@@ -14,6 +14,9 @@ from typing import Any
 from app.application.pipeline_delivery_context import (
     DeliveryContextError, FrozenDeliveryContext, FrozenDeliveryContextV2, frozen_episode_output, output_task_projection,
 )
+from app.application.held_transfer import (
+    held_file_review, replacement_context, retire_held_task, verify_inherited_absence,
+)
 from app.application.completed_transfer_adoption import CompletedTransferAdoption
 from app.application.completed_transfer_manifest import RecoveryDrive, verify_completed_manifest
 from app.domain import TaskState
@@ -133,11 +136,14 @@ class CompletedTransferRecovery:
     def local_adoption(self) -> CompletedTransferAdoption:
         return CompletedTransferAdoption(self.store,self._file_confirmation_state,_proof)
 
-    def _state(self, task_id: str) -> tuple[Row, Row, FrozenDeliveryContext]:
+    def _state(self, task_id: str, *, held: FrozenDeliveryContextV2 | None = None) -> tuple[Row, Row, FrozenDeliveryContext]:
         task = self.store.get_task(task_id)
-        if task["state"] != "failed" or task.get("failure_code") not in FILE_REVIEW_FAILURES:
+        if held is not None:
+            if not held_file_review(task):
+                raise ValueError("原任务状态已变化，请重新核对")
+        elif task["state"] != "failed" or task.get("failure_code") not in FILE_REVIEW_FAILURES:
             raise ValueError("任务当前不在原转存文件恢复边界")
-        if task.get("delivery_hold_reason") or task.get("history_hidden_at"):
+        if (held is None and task.get("delivery_hold_reason")) or task.get("history_hidden_at"):
             raise ValueError("任务已暂停或归档，请先核对后恢复")
         lease = parse_iso(task.get("lease_until"))
         if lease and lease > utcnow():
@@ -147,7 +153,7 @@ class CompletedTransferRecovery:
         ).fetchone()
         if subscription is None or not subscription["enabled"] or subscription["archived_at"]:
             raise ValueError("订阅已暂停或归档，请先恢复订阅")
-        context = self.context(task)
+        context = held or self.context(task)
         if task.get('failure_code') == 'file_target_conflict' and not isinstance(context, FrozenDeliveryContextV2):
             raise ValueError('该任务缺少可核对的原始剧集身份')
         if not task.get("transfer_job_id"):
@@ -212,6 +218,12 @@ class CompletedTransferRecovery:
             tasks.append(item)
         return tasks
 
+    def _held_replacement(self, task: Row) -> tuple[Row, Row, FrozenDeliveryContext]:
+        old, fresh = replacement_context(self.store, task)
+        task, transfer, _ = self._state(task["id"], held=old)
+        self._require_replaceable(task, transfer, old)
+        return task, transfer, fresh
+
     def review(self, task_id: str) -> RecoveryReview:
         task = self.store.get_task(task_id)
         common = (task_id, task["updated_at"], task.get("transfer_job_id"), None)
@@ -219,6 +231,20 @@ class CompletedTransferRecovery:
             return RecoveryReview(*common, "choose_source", "季号或作品证据不足，请选择正确来源", "season_unknown")
         if task.get("failure_code") == "transfer_timeout":
             return RecoveryReview(*common, "reconcile", "先核对原下载与目标目录，不要重复提交转存", "transfer_timeout")
+        if held_file_review(task):
+            from app.services.filesystem_catalog.query import CatalogQuery
+            from app.contracts.episode_identity import EpisodeIdentityError
+            from app.services.library_inventory import InventoryUnavailable
+            try:
+                with CatalogQuery(self.conn).snapshot():
+                    task, transfer, _ = self._held_replacement(self.store.get_task(task_id))
+                    return RecoveryReview(task_id, task["updated_at"], transfer["id"], transfer["updated_at"],
+                        "blocked", "原转存清单不含本集，可保留原记录并换源补集", "held_transfer_missing",
+                        can_replace_source=True)
+            except (DeliveryContextError, EpisodeIdentityError, InventoryUnavailable, KeyError):
+                return RecoveryReview(*common, "blocked", "目录、库存或原转存证据待核对，暂不能换源", "held_transfer_unverified")
+            except ValueError as exc:
+                return RecoveryReview(*common, "blocked", str(exc), "held_transfer_unverified")
         try:
             task, transfer, context = self._state(task_id)
             common = (task_id, task["updated_at"], transfer["id"], transfer["updated_at"])
@@ -344,7 +370,9 @@ class CompletedTransferRecovery:
     def _require_replaceable(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> None:
         from app.services.episode_identity.execution_files import received_files_exclude_target
 
-        if self.conn.execute("SELECT 1 FROM episode_cutover_owner WHERE task_id=?", (task["id"],)).fetchone():
+        if held_file_review(task):
+            verify_inherited_absence(self.conn, task, transfer)
+        elif self.conn.execute("SELECT 1 FROM episode_cutover_owner WHERE task_id=?", (task["id"],)).fetchone():
             raise ValueError("请在原转存任务中核对已接收文件")
         if (
             task.get("media_kind") != "tv"
@@ -357,7 +385,7 @@ class CompletedTransferRecovery:
             ))
         ):
             raise ValueError("本集已有文件处理或交付记录，或已超出当前订阅范围")
-        if not received_files_exclude_target(self.conn, task, transfer):
+        if not held_file_review(task) and not received_files_exclude_target(self.conn, task, transfer):
             raise ValueError("请先核对整包文件清单和所有视频编号，确认本集缺失后再换源")
         other = self.conn.execute(
             """SELECT 1 FROM pipeline_task
@@ -379,18 +407,30 @@ class CompletedTransferRecovery:
         return True
 
     def replace_source(self, task_id: str, *, task_version: str, transfer_version: str) -> Row:
-        with write_transaction(self.conn):
+        from app.services.episode_identity.store import EpisodeIdentityStore
+        identities = EpisodeIdentityStore(self.conn)
+        with write_transaction(self.conn), identities.write():
             existing = self.conn.execute(
                 "SELECT id FROM pipeline_task WHERE replaces_task_id=?", (task_id,),
             ).fetchone()
             if existing is not None:
                 return self.store.get_task(existing["id"])
-            task, transfer, context = self._state(task_id)
+            task = self.store.get_task(task_id)
+            held = held_file_review(task)
+            if held:
+                task, transfer, context = self._held_replacement(task)
+            else:
+                task, transfer, context = self._state(task_id)
             if task["updated_at"] != task_version or transfer["updated_at"] != transfer_version:
                 raise ValueError("任务或转存结果已变化，请刷新后重新核对")
-            if self.select(task, transfer.get("discovered_files") or [], transfer) is not None:
-                raise ValueError("原转存已有本集匹配文件，请先核对该文件")
-            self._require_replaceable(task, transfer, context)
+            if held:
+                retire_held_task(self.conn, task)
+                self.store._add_event_locked(task_id, task["subscription_id"], "transfer", "transferring", "failed",
+                    "已核实原转存缺少本集，旧目录交付已停止，保留原文件及凭据")
+            else:
+                if self.select(task, transfer.get("discovered_files") or [], transfer) is not None:
+                    raise ValueError("原转存已有本集匹配文件，请先核对该文件")
+                self._require_replaceable(task, transfer, context)
             subscription = self.conn.execute(
                 "SELECT * FROM subscription WHERE id=?", (task["subscription_id"],),
             ).fetchone()
@@ -403,6 +443,18 @@ class CompletedTransferRecovery:
             )
             if not created or not replacement.get("delivery_context_json"):
                 raise ValueError("本集换源任务无法创建，请重新核对交付目录")
+            if held:
+                binding = self.conn.execute("""SELECT e.series_id,b.episode_id FROM episode_task_binding b
+                    JOIN episode_identity e ON e.id=b.episode_id JOIN episode_task_binding n ON n.episode_id=b.episode_id
+                    WHERE b.task_id=? AND n.task_id=? AND (b.output_tmdb_id,b.output_season,b.output_episode)
+                    =(n.output_tmdb_id,n.output_season,n.output_episode)""", (task_id, replacement["id"])).fetchone()
+                if not binding or replacement.get("delivery_hold_reason"):
+                    raise ValueError("剧集映射已变化，请重新核对")
+                self.context(replacement)
+                identities.record_event(binding["series_id"], "inherited_source_replaced", {
+                    "originalTask": task_id, "transfer": transfer["id"], "transferVersion": transfer_version,
+                    "replacement": replacement["id"], "episode": binding["episode_id"],
+                })
             return replacement
 
     async def inspect_remote(self, task_id: str) -> RecoveryRemoteCheck:

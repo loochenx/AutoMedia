@@ -139,6 +139,7 @@ function TransferFilePicker({
       }, "已补齐原转存文件清单")}>核对原下载文件</button>
     )}
   </>;
+  const held = recovery?.reasonCode === "held_transfer_missing" || recovery?.reasonCode === "held_transfer_unverified";
   const next = otherTask && transferId ? { task: otherTask, transferId } : undefined;
   if (verify) {
     const remote = files.data?.remoteCheck;
@@ -175,6 +176,9 @@ function TransferFilePicker({
       {rows.map(file => <p key={file.fileId}>{file.name}</p>)}
     </section>;
   }
+  if (held && !recovery?.canReplaceSource) {
+    return <section>{reviewContext}<p role="status">{recovery?.reason}</p></section>;
+  }
   if (!rows.length && !recovery?.canReplaceSource) {
     return <>{reviewContext}<Empty hint={recovery?.reason || "请核对原结果或换源。"}>
       {recovery?.reasonCode === "manifest_truncated" ? "文件清单待核对" : "未收到视频文件"}
@@ -185,7 +189,7 @@ function TransferFilePicker({
   return (
     <section className="candidate-section">
       {reviewContext}
-      {rows.length > 0 && <p>指认后按这一集的季集重命名入库，原文件名不参与命名。</p>}
+      {!held && rows.length > 0 && <p>指认后按这一集的季集重命名入库，原文件名不参与命名。</p>}
       {recovery && rows.length > 0 && <p>{recovery.reason}</p>}
       {rows.map((file) => (
         <article className="candidate" key={file.fileId}>
@@ -194,7 +198,7 @@ function TransferFilePicker({
             {recovery?.suggestedFileId === file.fileId && <p>与本集匹配</p>}
             <p>{fileSizeLabel(file.size)}</p>
           </div>
-          <button
+          {!held && <button
             className="primary"
             disabled={busy || (recovery != null && !["ready", "choose_file"].includes(recovery.status))}
             onClick={() => void (async () => {
@@ -211,11 +215,11 @@ function TransferFilePicker({
             })()}
           >
             就是这个
-          </button>
+          </button>}
         </article>
       ))}
       {recovery?.canReplaceSource && recovery.transferVersion && <>
-        <p>换源会为本集重新找资源，并保留原转存记录。</p>
+        <p>{held ? "将按当前目录为本集创建新任务，可能触发 115 转存。原文件和记录会保留。" : "换源会为本集重新找资源，并保留原转存记录。"}</p>
         <button disabled={busy} onClick={() => void (async () => {
           const outcome = await action.run(async () => {
             await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/replace-source`, {

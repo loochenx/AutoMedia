@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 from typing import Any, Dict, Optional
+from app.application.held_transfer import held_file_review
 from app.application.delivery_reservation import DeliveryReservationService
 from app.application.pipeline_delivery_context import frozen_episode_output
 from app.contracts.task_status import (
@@ -294,6 +295,10 @@ class MediaJobProjection:
                     or "交付已暂停，维护完成后可恢复"
                 ),
             }
+        if held_file_review(task):
+            result["canReviewHeldTransfer"] = True
+            result["canRetry"] = False
+            result["error"]["message"] = "旧任务的目录绑定已变，请核对原转存后换源"
         if include_transfer:
             transfer = self._transfer_summary(task)
             if transfer:

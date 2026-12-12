@@ -4565,6 +4565,17 @@
             "title": "Canretry",
             "type": "boolean"
           },
+          "canReviewHeldTransfer": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canreviewheldtransfer"
+          },
           "canSelectCandidate": {
             "default": false,
             "title": "Canselectcandidate",
@@ -5487,6 +5498,17 @@
           "canRetry": {
             "title": "Canretry",
             "type": "boolean"
+          },
+          "canReviewHeldTransfer": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canreviewheldtransfer"
           },
           "canSelectCandidate": {
             "default": false,
@@ -17662,7 +17684,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "5.0.3"
+    "version": "5.0.4"
   },
   "openapi": "3.1.0",
   "paths": {

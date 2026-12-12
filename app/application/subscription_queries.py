@@ -13,6 +13,7 @@ from app.application.pipeline_delivery_context import frozen_episode_output
 from app.application.subscription_progress import progress_status, schedule_seasons, subscription_progress
 from app.config import AppConfig
 from app.contracts.episodes import AirState, schedule_state
+from app.application.held_transfer import held_file_review
 from app.contracts.task_status import (
     can_select_task_candidate, requires_episode_source_review, task_failure_message, task_status_fields,
 )
@@ -51,7 +52,7 @@ def task_episode_fields(jobs: JobReadModel, task: Dict[str, Any]) -> Dict[str, A
     can_research = state == "waiting_resource" and not delivery_held
     # 「一个文件也对不上」是唯一一条能靠人指认文件走出去的失败：包已经完整收在
     # 手里，缺的只是「哪一个是这一集」这个答案。
-    can_confirm_file = (
+    can_confirm_file = held_file_review(task) or (
         state == "failed" and task.get("failure_code") in {"file_not_matched", "file_identity_unconfirmed", "file_target_conflict"}
         and not task.get("delivery_hold_reason")
     )

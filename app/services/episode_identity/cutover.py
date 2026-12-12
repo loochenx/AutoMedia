@@ -239,7 +239,19 @@ def prior_request(conn: sqlite3.Connection, transfer: sqlite3.Row, task_id: str)
     if conn.execute(
         """SELECT 1 FROM episode_cutover_owner o
         JOIN pipeline_task original ON original.id=o.task_id JOIN pipeline_task demand ON demand.id=?
-        WHERE original.id=demand.id OR original.id=demand.replaces_task_id OR (
+        WHERE original.id=demand.id OR (original.id=demand.replaces_task_id AND NOT EXISTS (
+            SELECT 1 FROM episode_identity_event ev
+            JOIN episode_task_binding b ON b.task_id=original.id
+            JOIN episode_task_binding n ON n.task_id=demand.id AND n.episode_id=b.episode_id
+            JOIN transfer_job t ON t.id=o.transfer_id AND t.id=original.transfer_job_id
+            WHERE original.state='cancelled' AND t.state='completed' AND t.receive_phase='completed'
+              AND original.subscription_id=demand.subscription_id AND ev.kind='inherited_source_replaced'
+              AND json_extract(ev.detail_json,'$.originalTask')=original.id
+              AND json_extract(ev.detail_json,'$.transfer')=t.id
+              AND json_extract(ev.detail_json,'$.transferVersion')=t.updated_at
+              AND json_extract(ev.detail_json,'$.replacement')=demand.id
+              AND json_extract(ev.detail_json,'$.episode')=b.episode_id
+        )) OR (
             original.state NOT IN ('completed','adopted','cancelled') AND (
                 (original.subscription_id,original.season,original.episode)=(demand.subscription_id,demand.season,demand.episode)
                 OR EXISTS (SELECT 1 FROM episode_task_binding a JOIN episode_task_binding b ON a.episode_id=b.episode_id

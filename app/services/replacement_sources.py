@@ -28,13 +28,19 @@ def replacement_source_key(url: str) -> str:
 def replaced_source_keys(conn: sqlite3.Connection, predecessor_id: str | None) -> set[str]:
     if predecessor_id is None:
         return set()
+    # The submission guard also rejects whole-source requests inherited on
+    # the same drive. Do not rank one ahead of a usable replacement.
     rows = conn.execute(
         """WITH RECURSIVE previous(id, replaces_task_id, transfer_job_id) AS (
                SELECT id, replaces_task_id, transfer_job_id FROM pipeline_task WHERE id=?
                UNION
                SELECT t.id, t.replaces_task_id, t.transfer_job_id FROM pipeline_task t
                JOIN previous p ON p.replaces_task_id=t.id
-           ) SELECT j.url FROM previous p JOIN transfer_job j ON j.id=p.transfer_job_id""",
+           ) SELECT j.url FROM previous p JOIN transfer_job j ON j.id=p.transfer_job_id
+           UNION SELECT j.url FROM previous p JOIN episode_cutover_owner o ON o.task_id=p.id
+           JOIN episode_cutover_request own ON own.transfer_id=o.transfer_id
+           JOIN episode_cutover_request prior ON prior.drive_id=own.drive_id AND prior.files_json='[]'
+           JOIN transfer_job j ON j.id=prior.transfer_id""",
         (predecessor_id,),
     )
     return {replacement_source_key(row["url"]) for row in rows}

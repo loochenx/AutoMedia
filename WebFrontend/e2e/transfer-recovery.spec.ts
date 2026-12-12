@@ -158,3 +158,41 @@ for (const mode of ["normal", "changed", "recheck"] as const) {
     expect(rechecks).toBe(recheck ? 1 : 0);
   });
 }
+
+test("旧交付暂停时核对错集，只允许逐集换源", async ({ page }) => {
+  const writes: string[] = [];
+  let replaced = false;
+  await page.route("**/api/v1/**", async route => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    let body: unknown = {};
+    if (pathname === "/api/v1/auth/session") body = { authenticated: true, csrfToken: "test" };
+    if (pathname === "/api/v1/jobs/track") body = { items: [], missingIds: [] };
+    if (pathname.endsWith("/subscriptions/held")) body = {
+      id: "held", title: "历史交付", kind: "tv", tmdbId: 901, season: 1, enabled: true,
+      episodes: [{ season: 1, episode: 195, taskId: replaced ? "new" : "original",
+        status: replaced ? "pending_search" : "transferring", deliveryHeld: !replaced, canConfirmFile: !replaced,
+        deliveryHoldReason: "目录绑定已变，待核对" }],
+    };
+    if (pathname.endsWith("/transfer-files")) body = {
+      files: [{ fileId: "old", name: "历史交付.S01E194.mkv", size: 100 }],
+      recovery: { status: "blocked", reasonCode: "held_transfer_missing", reason: "原转存清单不含本集",
+        taskVersion: "old-task", transferVersion: "old-transfer", canReplaceSource: true },
+    };
+    if (request.method() === "POST" && pathname.includes("/tasks/")) {
+      writes.push(pathname);
+      expect(request.postDataJSON()).toEqual({ taskVersion: "old-task", transferVersion: "old-transfer" });
+      replaced = true;
+      body = { id: "new", jobId: "media:new", state: "pending_search" };
+    }
+    await route.fulfill({ json: body });
+  });
+  await page.goto("/subscriptions/held");
+  await page.getByRole("button", { name: "核对原转存" }).click();
+  await expect(page.getByText("历史交付.S01E194.mkv")).toBeVisible();
+  await expect(page.getByRole("button", { name: "就是这个" })).toHaveCount(0);
+  expect(writes).toEqual([]);
+  await page.getByRole("button", { name: "换源补集" }).click();
+  await expect(page.getByText("已排队重新找源")).toBeVisible();
+  expect(writes).toEqual(["/api/v1/tasks/original/replace-source"]);
+});
