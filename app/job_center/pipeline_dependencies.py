@@ -7,6 +7,7 @@ keep live configuration and metadata clients visible after runtime reloads.
 from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Protocol
+from app.application.transfer_recovery import CompletedTransferRecovery
 from app.config import AppConfig
 from app.db import SubscriptionRepo
 from app.pipeline_store import PipelineStore
@@ -14,6 +15,7 @@ from app.resource_catalog import ResourceCatalog
 from app.services.library_inventory import LibraryInventory
 from app.services.organizer import AutoOrganizer
 from app.services.pan115 import Pan115Client
+from app.services.pipeline_search import SearchStage
 from app.services.season_alias import SeasonAliasStore
 from app.services.tmdb import TMDBClient
 
@@ -48,6 +50,12 @@ class JobServices(Protocol):
 
 
 class ResourceWork(Protocol):
+    @property
+    def transfer_recovery(self) -> CompletedTransferRecovery: ...
+
+    @property
+    def search(self) -> SearchStage: ...
+
     def classify_collected_resources(self, query: Optional[str] = None) -> Dict[str, int]: ...
 
     def default_drive(self) -> Tuple[Dict[str, Any], Pan115Client]: ...

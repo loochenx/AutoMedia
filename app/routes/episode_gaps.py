@@ -17,6 +17,19 @@ class GapSearch(BaseModel):
     status: str
 
 
+class GapAlternative(BaseModel):
+    source: str
+    kind: str
+    resolution: str | None
+
+
+class SourceOutcome(BaseModel):
+    source: str
+    name: str | None
+    indexed: int
+    delivered: int
+
+
 class GapItem(BaseModel):
     subscriptionId: str
     title: str
@@ -29,6 +42,7 @@ class GapItem(BaseModel):
     nextSearchAt: str | None
     canSearch: bool
     searches: list[GapSearch]
+    alternatives: list[GapAlternative] | None = None
 
 
 class GapPage(BaseModel):
@@ -37,6 +51,7 @@ class GapPage(BaseModel):
     inventoryBlocked: int
     searchable: int
     items: list[GapItem]
+    outcomes: list[SourceOutcome]
 
 
 class GapRefresh(BaseModel):
@@ -53,7 +68,8 @@ def create_router(services: Any) -> APIRouter:
 
     @router.get("", response_model=GapPage)
     async def list_gaps(limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0), filter: GapFilter = "all"):
-        return gap_page(services.db_conn.connection(), services.library(), limit=limit, offset=offset, group=filter)
+        return gap_page(services.db_conn.connection(), services.library(), limit=limit, offset=offset, group=filter,
+                        pipeline=services.api_pipeline)
 
     @router.post("/refresh", response_model=GapJob)
     async def refresh_gaps(payload: GapRefresh):

@@ -3557,8 +3557,52 @@
         "title": "FileOverride",
         "type": "object"
       },
+      "GapAlternative": {
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "kind",
+          "resolution"
+        ],
+        "title": "GapAlternative",
+        "type": "object"
+      },
       "GapItem": {
         "properties": {
+          "alternatives": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/GapAlternative"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alternatives"
+          },
           "canSearch": {
             "title": "Cansearch",
             "type": "boolean"
@@ -3683,6 +3727,13 @@
             "title": "Items",
             "type": "array"
           },
+          "outcomes": {
+            "items": {
+              "$ref": "#/components/schemas/SourceOutcome"
+            },
+            "title": "Outcomes",
+            "type": "array"
+          },
           "searchable": {
             "title": "Searchable",
             "type": "integer"
@@ -3697,7 +3748,8 @@
           "counts",
           "inventoryBlocked",
           "searchable",
-          "items"
+          "items",
+          "outcomes"
         ],
         "title": "GapPage",
         "type": "object"
@@ -11649,6 +11701,41 @@
         "title": "SiblingState",
         "type": "object"
       },
+      "SourceOutcome": {
+        "properties": {
+          "delivered": {
+            "title": "Delivered",
+            "type": "integer"
+          },
+          "indexed": {
+            "title": "Indexed",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "name",
+          "indexed",
+          "delivered"
+        ],
+        "title": "SourceOutcome",
+        "type": "object"
+      },
       "StartPreview": {
         "properties": {
           "after": {
@@ -17521,7 +17608,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "5.0.1"
+    "version": "5.0.2"
   },
   "openapi": "3.1.0",
   "paths": {

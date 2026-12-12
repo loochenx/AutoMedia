@@ -14,8 +14,11 @@ from app.pipeline_store import iso, utcnow
 from app.services.episode_gap_query import verified_gap_ids
 from app.services.episode_gaps import Evidence, age_days, enabled, has_due, save_round, searchable_tasks
 from app.services.external_sources import ExternalSourceError, enabled_sources, fetch_source
+from app.services.gap_insights import alternate_numbers
 from app.services.library_inventory import InventoryUnavailable
 from app.services.telegram_history import search_history
+
+from .gap_review import enqueue_review, review_transfer
 
 if TYPE_CHECKING:
     from .center import JobCenter
@@ -39,8 +42,13 @@ class GapJobs:
         if due_feeds(self.conn, now):
             self.center.store.enqueue(module="resources", kind="resource_feed_sync", title="订阅源更新",
                                       source="scheduled", target_type="feed", target_id="all", priority=65)
-        if self.automatic() and has_due(self.conn, now):
-            self.enqueue(None, False, "scheduled")
+        if self.automatic():
+            if has_due(self.conn, now):
+                self.enqueue(None, False, "scheduled")
+            enqueue_review(self, now)
+
+    async def review(self, job: dict) -> None:
+        await review_transfer(self, job)
 
     def enqueue(self, task_ids: list[str] | None, deep: bool, source: str) -> str:
         ids = sorted(set(task_ids or []))
@@ -111,7 +119,10 @@ class GapJobs:
         title = titles[index]
         facts = []
         if self.pipeline.config.pansouAPIAddress:
-            for query in (titles if deep else [title]):
+            queries = titles if deep else [title]
+            if deep and (numbers := alternate_numbers(self.conn, task)):
+                queries = [*(titles[index:] + titles[:index])[:7], f"{title} {numbers[attempt % len(numbers)]}"]
+            for query in queries:
                 facts.append(await self.pansou(job, query, sub.get("season") or 0, deep))
                 if not facts[-1].complete:
                     break
@@ -185,7 +196,8 @@ class GapJobs:
             save_round(self.conn, [t for t in current if t["id"] not in ids], [], blocked=True)
             selected = [t for t in current if t["id"] in ids]
             if selected:
-                facts = await self.discover(job, sub, selected[0], meta["deep"])
+                index = (selected[0]["gap_attempts"] or 0) % len(selected)
+                facts = await self.discover(job, sub, selected[index], meta["deep"])
                 self.center._checkpoint(job["id"])
                 save_round(self.conn, selected, facts)
             self.center.store.progress(job["id"], "search", f"已检查 {i} 个订阅", i, min(2, len(groups)))

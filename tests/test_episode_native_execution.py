@@ -119,3 +119,18 @@ def test_existing_name_does_not_authorize_deletion_without_current_asset_proof(b
     client.delete_file_id.assert_not_awaited()
     client.rename_file.assert_not_awaited()
     assert conn.execute('SELECT organizer_intent_json FROM pipeline_task WHERE id=?',(task['id'],)).fetchone()[0] is None
+
+
+def test_gap_outcomes_credit_only_selected_source_after_delivery(bound, monkeypatch):
+    from app.services.episode_gaps import Evidence, save_round
+    from app.services.gap_insights import source_outcomes
+
+    conn, engine, task, _, stage, _ = ready(bound, monkeypatch)
+    save_round(conn, [task], [Evidence("PanSou", "沧元图", "全剧", 12, "已检索")])
+    assert source_outcomes(conn, []) == []
+    asyncio.run(stage.run(engine.store.get_task(task["id"])))
+    deliver_pipeline_asset(conn, task["id"], config_getter=lambda: engine.config,
+                           drives_getter=engine.drive_repo.fetch_all, signing_key_path=AppPaths.STRM_KEY)
+    assert source_outcomes(conn, []) == [
+        {"source": "telegram", "name": None, "indexed": 0, "delivered": 1}
+    ]

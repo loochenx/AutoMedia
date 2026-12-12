@@ -345,6 +345,12 @@
 .config-panel { min-width: 0; }
 
 /* 缺集与来源的记录按需展开，长标题和域名在操作区之前换行。 */
+.gap-outcomes { overflow-wrap: anywhere; }
+.gap-outcomes table { width: 100%; margin-block: var(--s-2); border-collapse: collapse; font-size: var(--fs-2); }
+.gap-outcomes th, .gap-outcomes td { text-align: right; padding: var(--s-2); border-bottom: 1px solid var(--line-soft); }
+.gap-outcomes th:first-child { text-align: left; }
+.gap-outcomes :is(th, td):not(:first-child) { white-space: nowrap; }
+.gap-outcomes p { font-size: var(--fs-2); color: var(--text-2); }
 .gap-row, .source-row { flex-wrap: wrap; gap: var(--s-3); overflow-wrap: anywhere; }
 .gap-row > div:first-child, .source-row > div:first-child { flex: 1 1 280px; }
 .gap-row details, .source-row details { flex: 1 0 100%; min-width: 0; border-top: 1px solid var(--line-soft); }
