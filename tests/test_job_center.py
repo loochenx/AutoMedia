@@ -1121,12 +1121,13 @@ def test_all_job_handlers_and_read_model_variants(tmp_path):
             pipeline_store.create_task(item, 1, 1)
             return {"created": 1}
 
-        def prewarm_subscription(self, item, priority, reason, force):
+        def prewarm_subscription(self, item, priority, reason, force, fetch_ids):
             assert item["id"] == subscription["id"]
-            resources.schedule_fetch(
+            result = resources.schedule_fetch(
                 "pansou", item["title"], "tv", 1,
                 priority=priority, reason=reason, force=force,
             )
+            fetch_ids.append(result["jobId"])
 
         async def process_resource_fetch(self):
             with connection:

@@ -18,7 +18,7 @@ from app.services.episode_identity.publication import publish_observations
 from app.services.episode_identity.rematch import due_rematches
 from .constants import _JobDeferred, _CancelledAtCheckpoint, _json
 from .store import JobStore
-from app.services.episode_identity.source_projection import SourceProjectionPage,project_source_page
+from app.services.episode_identity.source_projection import SourceProjectionPage, due_origins_sql, project_source_page
 
 
 def enqueue_metadata_job(jobs: JobStore,tmdb_id: int,source: str='scheduled') -> dict:
@@ -132,19 +132,12 @@ class EpisodeIdentityJobs:
 
     def enqueue_source_due(self,now: datetime) -> list[str]:
         cutoff=iso(now-timedelta(hours=6))
-        rows=self.dependencies.conn.execute('''SELECT s.id FROM episode_series s
+        rows=self.dependencies.conn.execute(f'''SELECT s.id FROM episode_series s
             LEFT JOIN episode_source_projection p ON p.series_id=s.id WHERE s.active_snapshot_id IS NOT NULL
             AND EXISTS(SELECT 1 FROM subscription sub JOIN episode_external_series e ON e.tmdb_id=sub.tmdb_id
                 WHERE e.series_id=s.id AND sub.kind='tv' AND sub.enabled=1 AND sub.archived_at IS NULL)
-            AND (p.series_id IS NULL OR p.index_revision!=s.revision OR p.completed_at IS NULL OR EXISTS(
-                SELECT 1 FROM resource_origin o JOIN resource_media_binding b ON b.resource_id=o.resource_id
-                JOIN catalog_media m ON m.id=b.media_id JOIN episode_external_series e ON e.tmdb_id=m.tmdb_id
-                WHERE e.series_id=s.id AND (o.last_seen_at>p.completed_at OR b.updated_at>p.completed_at) AND b.match_state IN('auto','confirmed'))
-              OR EXISTS(SELECT 1 FROM episode_source_statement_head h JOIN resource_origin o ON o.id=h.origin_id
-                WHERE h.series_id=s.id AND h.active=1 AND NOT EXISTS(
-                  SELECT 1 FROM resource_media_binding b JOIN catalog_media m ON m.id=b.media_id
-                  JOIN episode_external_series e ON e.tmdb_id=m.tmdb_id WHERE b.resource_id=o.resource_id
-                  AND e.series_id=s.id AND m.media_kind='tv' AND b.match_state IN('auto','confirmed'))))
+            AND (p.series_id IS NULL OR p.index_revision!=s.revision OR p.completed_at IS NULL
+                 OR EXISTS({due_origins_sql("s.id", "p.completed_at")}))
             AND NOT EXISTS(SELECT 1 FROM job_run j WHERE j.kind='episode_source_projection' AND j.target_type='episode_series'
                 AND j.target_id=s.id AND (j.state IN('queued','running','waiting_user','waiting_retry')
                   OR j.state IN('failed','cancelled') AND j.updated_at>?)) ORDER BY s.updated_at,s.id LIMIT 25''',(cutoff,)).fetchall()
@@ -175,7 +168,8 @@ class EpisodeIdentityJobs:
                 raise
             self._defer(job,'episode_index_not_ready')
             return
-        deps.jobs.update_metadata(job['id'],{'processed':result.processed,'statements':result.statements,'issues':result.issues})
+        deps.jobs.update_metadata(job['id'],{'processed':result.processed,'statements':result.statements,
+                                             'issues':result.issues,'woken':result.woken})
         if result.remaining:
             deps.jobs.finish(job['id'],'waiting_retry','本页核对完成，继续下一页',next_run_at=iso(utcnow()+timedelta(seconds=1)))
             raise _JobDeferred

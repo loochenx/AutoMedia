@@ -99,10 +99,19 @@ class PipelineStoreCandidates:
     ) -> int:
         """Wake only tasks whose local catalog may now contain a resource."""
 
+        from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL
+
         clauses = [
             "state = 'waiting_resource'",
             "delivery_hold_reason IS NULL",
             "episode_hold_reason IS NULL",
+            "lease_until IS NULL AND history_hidden_at IS NULL",
+            "completion_policy='asset_delivery_v1'",
+            "transfer_job_id IS NULL AND delivery_reservation_id IS NULL",
+            "forced_candidate_id IS NULL AND selected_candidate_id IS NULL",
+            "cloud_file_id IS NULL AND transferred_cloud_file_id IS NULL",
+            "organizer_intent_json IS NULL AND delivery_intent_id IS NULL AND delivery_receipt_id IS NULL",
+            ACTIVE_SUBSCRIPTION_SQL,
             "tmdb_id = ?",
             "media_kind = ?",
         ]

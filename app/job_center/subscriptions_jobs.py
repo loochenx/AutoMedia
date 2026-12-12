@@ -41,7 +41,6 @@ class SubscriptionJobsDependencies:
     prewarm_allowed: Callable[[str], bool]
     prewarm_subscription: Callable[..., int]
     process_resource_fetch: Callable[[], Awaitable[None]]
-    recent_resource_jobs: Callable[..., list[str]]
     reconcile_subscription: Callable[..., Awaitable[dict]]
     record_resource_refresh: Callable[..., None]
     resources: ResourceCatalog
@@ -123,17 +122,17 @@ class SubscriptionJobs:
                     index, total,
                 )
                 continue
-            # Gated here rather than inside the handler so a disabled scope
-            # leaves no job rows behind that exist only to do nothing.
-            if (not result.get("scopeChanged") and not continuing_seasons and metadata.get("prewarmAfterReconcile")
-                    and self.dependencies.prewarm_allowed("subscription_initial")):
+            initial = metadata.get("prewarmAfterReconcile") and not continuing_seasons
+            discovered = result.get("created") and job.get("source") == "scheduled"
+            reason = "subscription_initial" if initial else "inventory_new_missing"
+            if (not result.get("scopeChanged") and (initial or discovered)
+                    and self.dependencies.prewarm_allowed(reason)):
                 prewarm = self.dependencies.enqueue_prewarm(
-                    subscription["id"], "subscription", "subscription_initial",
-                    force=False,
+                    subscription["id"], "subscription", reason, force=False,
                 )
                 self.dependencies.jobs.relate(
                     job["id"], "job_run", prewarm["jobId"], "related",
-                    "订阅创建后的条件资源预热",
+                    "订阅创建后的条件资源预热" if initial else "新缺集资源预热",
                 )
             retry_at = result.get("seasonRetryAt")
             note = "已核对"
@@ -273,23 +272,27 @@ class SubscriptionJobs:
         force: bool,
         reason: str,
     ) -> None:
-        before = set(self.dependencies.recent_resource_jobs(None))
         self.dependencies.jobs.progress(
             job["id"], "schedule", "生成标题和季度查询", 0, None,
             indeterminate=True,
         )
-        self.dependencies.prewarm_subscription(
-            subscription, priority=20,
-            reason=reason, force=force,
-        )
-        children = [
-            item for item in self.dependencies.recent_resource_jobs(job["started_at"])
-            if item not in before
-        ]
-        for child in children:
-            self.dependencies.jobs.relate(
-                job["id"], "resource_fetch", child, "blocking", "PanSou 查询"
-            )
+        # Resume the exact children after restart, even for a forced refresh.
+        # A retry of a failed search needs a new plan.
+        prior = self.dependencies.conn.execute(
+            """SELECT f.id,f.error_code FROM job_relation r JOIN resource_fetch_job f ON f.id=r.item_id
+               WHERE r.job_id=? AND r.item_type='resource_fetch' AND r.relation_type='blocking'""",
+            (job["id"],),
+        ).fetchall()
+        children = [row["id"] for row in prior] if not any(row["error_code"] for row in prior) else []
+        if not children:
+            with write_transaction(self.dependencies.conn):
+                self.dependencies.prewarm_subscription(
+                    subscription, priority=20, reason=reason, force=force, fetch_ids=children,
+                )
+                for child in children:
+                    self.dependencies.jobs.relate(
+                        job["id"], "resource_fetch", child, "blocking", "PanSou 查询"
+                    )
         total = len(children)
         if not total:
             self.dependencies.record_resource_refresh(
@@ -316,6 +319,8 @@ class SubscriptionJobs:
                     WHERE id IN ({','.join('?' for _ in children)})""",
                 children,
             ).fetchall()
+            if len(rows) != total:
+                raise RuntimeError("资源查询子记录不存在")
             completed = sum(row["state"] == "completed" for row in rows)
             self.dependencies.jobs.progress(
                 job["id"], "fetch", f"已完成 {completed}/{total} 个资源查询",

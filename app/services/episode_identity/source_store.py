@@ -255,6 +255,8 @@ class EpisodeSourceStore:
                               (utc_stamp(),statement_id))
             if proof.snapshot_id is not None:
                 EpisodeIdentityStore(self.conn).record_resolution(proof,confirmed_by='user')
+                from .source_wakeup import wake_source_targets
+                wake_source_targets(self.conn, claim.series_id, proof.targets, checkpoint=lambda: None)
             EpisodeIdentityStore(self.conn).record_event(claim.series_id,'source_interpretation_confirmed',
                 {'statementId':statement_id,'revision':expected_revision+1,'selection':{k:v for k,v in asdict(proposed).items() if k in ('mode','variant_id','source_tmdb_id')}})
             return {'statementId':statement_id,'revision':expected_revision+1,'status':proof.status.value}

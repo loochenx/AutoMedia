@@ -10,8 +10,9 @@ from uuid import uuid4
 import pytest
 
 from app.contracts.episode_identity import EpisodeIdentityError
+from app.pipeline_store import PipelineStore
 from app.services.episode_identity import EpisodeResolver
-from app.services.episode_identity.execution_files import settle_received_files,settle_received_files_async
+from app.services.episode_identity.execution_files import received_files_exclude_target,settle_received_files,settle_received_files_async
 from app.services.episode_identity.permit import attach_identity_proof
 from app.services.episode_identity.source_store import EpisodeSourceStore
 from test_episode_identity_context import bound as bound, prepared_permit
@@ -258,6 +259,9 @@ def test_selected_subset_never_becomes_an_absence_proof_for_the_whole_share(boun
     assert not asyncio.run(settle_received_files_async(conn,task['id'],lambda:None))
     observation=conn.execute("SELECT complete FROM episode_original_file_observation WHERE stage='received'").fetchone()
     assert observation['complete']==0
+    pipeline = PipelineStore(conn)
+    current = pipeline.get_task(task['id'])
+    assert not received_files_exclude_target(conn, current, pipeline.get_transfer(current['transfer_job_id']))
     conflict=conn.execute('SELECT * FROM episode_acquisition_conflict').fetchone()
     if selected_count==1:
         assert conflict and conflict['error_code']=='file_target_conflict'

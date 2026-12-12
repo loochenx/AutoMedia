@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import parse_qsl, quote, urlencode, urlunsplit
 
-from app.domain import safe_urlsplit
+from app.domain import is_115_share, safe_urlsplit
 
 import httpx
 
@@ -105,7 +105,9 @@ class PansouSearchEngine:
             headers=self._headers(),
         )
 
-    async def search(self, query: str, season: Optional[int] = None) -> List[ResourceHit]:
+    async def search(
+        self, query: str, season: Optional[int] = None, *, refresh: bool = False,
+    ) -> List[ResourceHit]:
         """Search PanSou for one work.  ``season`` narrows nothing and is ignored.
 
         PanSou matches every word of the keyword against the resource caption.
@@ -118,7 +120,7 @@ class PansouSearchEngine:
 
         payload = {
             "kw": pansou_keyword(query), "res": "merge", "src": "all",
-            "cloud_types": list(SEARCH_CLOUD_TYPES), "refresh": False,
+            "cloud_types": list(SEARCH_CLOUD_TYPES), "refresh": refresh,
         }
         async with self._client() as client:
             try:
@@ -239,41 +241,57 @@ class PansouSearchEngine:
         return {"disk_type": "115", "url": url, **({"password": password} if password else {})}
 
     @staticmethod
+    def _search_rows(payload: Any) -> list:
+        # Proxies may unwrap the API envelope. Only an explicit result container
+        # proves a successful empty search, even if HTTP returned 200.
+        data = payload
+        if isinstance(payload, dict):
+            code = str(payload.get("code", 0))
+            if code not in {"0", "200"} or payload.get("success") is False or payload.get("error"):
+                raise PansouSearchError("盘搜查询失败", 429 if code == "429" else None)
+            data = payload.get("data", payload)
+        if isinstance(data, list):
+            return data
+        if not isinstance(data, dict):
+            raise PansouSearchError("盘搜查询结果格式异常")
+        grouped = data.get("merged_by_type", data.get("mergedByType"))
+        if not isinstance(grouped, dict):
+            raise PansouSearchError("盘搜查询结果格式异常")
+        rows = []
+        for cloud_type in SEARCH_CLOUD_TYPES:
+            items = grouped.get(cloud_type, [])
+            if not isinstance(items, list):
+                raise PansouSearchError("盘搜查询结果格式异常")
+            rows.extend(items)
+        return rows
+
+    @staticmethod
     def _parse(payload: Any) -> List[ResourceHit]:
         hits: List[ResourceHit] = []
-        if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
-            data = payload["data"]
-            grouped = data.get("merged_by_type") or data.get("mergedByType")
-            if isinstance(grouped, dict):
-                for cloud_type in SEARCH_CLOUD_TYPES:
-                    for item in grouped.get(cloud_type, []) or []:
-                        if not isinstance(item, dict) or not item.get("url"):
-                            continue
-                        raw = str(item["url"])
-                        link = raw if raw.lower().startswith(("http", "magnet", "ed2k")) else f"code115://{raw}"
-                        password = str(item.get("password") or "").strip()
-                        # An access code belongs to a share and to nothing else.
-                        # An ed2k or magnet link carries its own fields between
-                        # pipes; a query string appended to it is not a password
-                        # but a corrupted link.
-                        share_link = link.lower().startswith(("http", "code115://"))
-                        if password and share_link:
-                            link += ("&" if "?" in link else "?") + f"password={quote(password)}"
-                        hits.append(ResourceHit(
-                            title=str(item.get("note") or item.get("title") or "115 资源"), link=link,
-                            source=str(item.get("source") or item.get("channel") or "盘搜"),
-                            published_at=str(item.get("datetime") or "") or None,
-                            work_title=str(item.get("work_title") or item.get("workTitle") or "") or None,
-                            password=password if (password and share_link) else None,
-                        ))
-                return hits
-        items = payload if isinstance(payload, list) else (payload or {}).get("data", []) if isinstance(payload, dict) else []
-        for item in items if isinstance(items, list) else []:
+        rows = PansouSearchEngine._search_rows(payload)
+        for item in rows:
             if not isinstance(item, dict):
                 continue
-            raw_value = item.get("url") or item.get("link") or item.get("path")
-            if raw_value:
-                raw = str(raw_value)
-                link = raw if raw.lower().startswith(("http", "magnet", "ed2k")) else f"code115://{raw}"
-                hits.append(ResourceHit(str(item.get("title") or item.get("name") or "115 资源"), link))
+            raw = item.get("url") or item.get("link") or item.get("path")
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            link = raw.strip()
+            if re.fullmatch(r"[a-zA-Z0-9_-]+", link):
+                link = f"code115://{link}"
+            share = is_115_share(link, allow_code115=True)
+            if not share and not link.lower().startswith(("magnet:?", "ed2k://")):
+                continue
+            password = str(item.get("password") or "").strip() if share else None
+            if password:
+                link += ("&" if "?" in link else "?") + f"password={quote(password)}"
+            hits.append(ResourceHit(
+                title=str(item.get("note") or item.get("title") or item.get("name") or "115 资源"),
+                link=link,
+                source=str(item.get("source") or item.get("channel") or "盘搜"),
+                published_at=str(item.get("datetime") or "") or None,
+                work_title=str(item.get("work_title") or item.get("workTitle") or "") or None,
+                password=password or None,
+            ))
+        if rows and not hits:
+            raise PansouSearchError("盘搜查询结果缺少可识别的链接")
         return hits

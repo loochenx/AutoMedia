@@ -267,32 +267,31 @@ class ResourceCatalogOrigins:
 
     def ingest_pansou(self, query_id: str, hits: Iterable[Any]) -> int:
         count = 0
-        with self.conn:
+        with repository_write(self.conn):
             self.conn.execute("DELETE FROM resource_query_result WHERE query_id = ?", (query_id,))
-        for rank, hit in enumerate(hits):
-            resource_id, origin_id = self.ingest(
-                "pansou",
-                hit.title,
-                hit.link,
-                source_key=_source_key(
+            for rank, hit in enumerate(hits):
+                resource_id, origin_id = self.ingest(
                     "pansou",
-                    str(hit.source or "").strip().casefold(),
-                    resource_share_hash(hit.link),
-                    hit.published_at,
-                ),
-                source_name=hit.source or "PanSou",
-                work_title=hit.work_title,
-                access_code=hit.password,
-                published_at=hit.published_at,
-                metadata={"queryId": query_id},
-            )
-            with self.conn:
+                    hit.title,
+                    hit.link,
+                    source_key=_source_key(
+                        "pansou",
+                        str(hit.source or "").strip().casefold(),
+                        resource_share_hash(hit.link),
+                        hit.published_at,
+                    ),
+                    source_name=hit.source or "PanSou",
+                    work_title=hit.work_title,
+                    access_code=hit.password,
+                    published_at=hit.published_at,
+                    metadata={"queryId": query_id},
+                )
                 self.conn.execute(
                     """INSERT OR REPLACE INTO resource_query_result
                        (query_id, resource_id, origin_id, rank) VALUES (?, ?, ?, ?)""",
                     (query_id, resource_id, origin_id, rank),
                 )
-            count += 1
+                count += 1
         return count
 
     def update_origin_access_code(

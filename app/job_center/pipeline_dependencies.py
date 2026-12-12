@@ -95,8 +95,9 @@ class SubscriptionWork(Protocol):
         season: Optional[int] = None,
         priority: int = 60,
         reason: str = "subscription",
-        max_jobs: int = 3,
+        max_jobs: int = 4,
         force: bool = False,
+        fetch_ids: list[str] | None = None,
     ) -> int: ...
 
     async def reconcile_subscription(

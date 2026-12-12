@@ -110,6 +110,9 @@ class ResourceJobs:
         leaving a large pending provider queue behind.
         """
 
+        if job.get("source") != "manual" and self.dependencies.config.resourcePrewarmScope == "disabled":
+            self.dependencies.jobs.progress(job["id"], "skipped", "已停用自动资源检索", 1, 1)
+            return
         if not self.dependencies.config.pansouAPIAddress:
             raise RuntimeError("PanSou 未配置，无法执行资源刷新")
         metadata = _json(job["metadata_json"])
