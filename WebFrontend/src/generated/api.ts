@@ -4261,6 +4261,8 @@ export interface components {
             canResubmit?: boolean;
             /** Canretry */
             canRetry: boolean;
+            /** Canreviewheldtransfer */
+            canReviewHeldTransfer?: boolean | null;
             /**
              * Canselectcandidate
              * @default false
@@ -4495,6 +4497,8 @@ export interface components {
             canResubmit?: boolean;
             /** Canretry */
             canRetry: boolean;
+            /** Canreviewheldtransfer */
+            canReviewHeldTransfer?: boolean | null;
             /**
              * Canselectcandidate
              * @default false

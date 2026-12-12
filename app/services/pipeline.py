@@ -190,6 +190,9 @@ class PipelineEngine:
         task = self.store.get_task(task_id)
         if task.get("completion_policy") != "asset_delivery_v1":
             raise ValueError("历史任务仅供查阅，请通过当前订阅创建任务")
+        from app.application.held_transfer import held_file_review
+        if held_file_review(task):
+            raise ValueError("旧任务的目录绑定已变，请先核对原转存")
         reason = task.get("delivery_hold_reason")
         if self.delivery_maintenance_hold:
             raise ValueError("新交付流程维护中，恢复兼容版本后才能继续")
