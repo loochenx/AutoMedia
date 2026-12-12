@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.services.episode_gap_query import GapFilter, GapGroup, gap_page, verified_gap_ids
 from app.services.episode_gaps import searchable_tasks
+from app.services.library_inventory import InventoryUnavailable
 
 
 class GapSearch(BaseModel):
@@ -57,7 +58,10 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/refresh", response_model=GapJob)
     async def refresh_gaps(payload: GapRefresh):
         conn = services.db_conn.connection()
-        ids = verified_gap_ids(conn, services.library(), searchable_tasks(conn, payload.taskIds or None))
+        try:
+            ids = verified_gap_ids(conn, services.library(), searchable_tasks(conn, payload.taskIds or None))
+        except InventoryUnavailable:
+            raise HTTPException(409, "库存尚未核实，请在库存核对完成后重试") from None
         if not ids:
             raise HTTPException(409, "暂无可补搜的缺集，请刷新库存和任务状态")
         return GapJob(jobId=services.api_jobs.enqueue_gap_search(sorted(ids), payload.deep))

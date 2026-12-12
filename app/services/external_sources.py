@@ -151,8 +151,8 @@ def _check_current(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
         raise ExternalSourceError("changed")
 
 
-def _ingest(conn: sqlite3.Connection, row: sqlite3.Row, feed: Feed) -> int:
-    catalog = ResourceCatalog(conn)
+def _ingest(catalog: ResourceCatalog, row: sqlite3.Row, feed: Feed) -> int:
+    conn = catalog.conn
     count = 0
     for key, entry in feed.entries.items():
         # A feed can republish the same link under a different GUID. Use
@@ -169,7 +169,8 @@ def _ingest(conn: sqlite3.Connection, row: sqlite3.Row, feed: Feed) -> int:
                 and previous["content_hash"] == digest):
             continue
         _, origin_id = catalog.ingest(
-            row["kind"], entry.title, previous["share_url"] if previous else entry.link.url,
+            row["kind"], entry.title,
+            previous["share_url"] if previous and entry.link.transfer_type == "share" else entry.link.url,
             source_key=source_key(row["id"], key), source_name=row["name"],
             access_code=entry.link.access_code, published_at=entry.published,
             transfer_type=entry.link.transfer_type,
@@ -207,8 +208,11 @@ async def fetch_source(
     episode: int | None = None,
     proxy: str | None = None,
     checkpoint: Callable[[], None] | None = None,
+    catalog: ResourceCatalog | None = None,
 ) -> int:
     """Fetch one source. The scheduler owns polling cadence and classification."""
+    if catalog is not None and catalog.conn is not conn:
+        raise ValueError("source_catalog_connection_mismatch")
     row = _get(conn, source_id)
     if not row["enabled"]:
         raise ExternalSourceError("disabled")
@@ -239,7 +243,7 @@ async def fetch_source(
     # The validators must never advance past a failed or interrupted ingest.
     with repository_write(conn):
         _check_current(conn, row)
-        count = _ingest(conn, row, feed) if feed else 0
+        count = _ingest(catalog or ResourceCatalog(conn), row, feed) if feed else 0
         now = utcnow()
         next_run = iso(now + POLL_INTERVAL) if row["kind"] == "rss" else None
         conn.execute(

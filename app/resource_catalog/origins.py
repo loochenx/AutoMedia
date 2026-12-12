@@ -22,6 +22,7 @@ from app.domain import (
     transfer_type_for_url,
 )
 from app.pipeline_store import iso, utcnow
+from app.services.replacement_sources import download_source_key
 from app.services.resource_coverage import ResourceCoverage
 from app.services.resource_parsing import PARSER_VERSION
 from app.services.resource_labels import (
@@ -44,6 +45,53 @@ class ResourceCatalogOrigins:
         self.conn = conn
         self.dependencies = dependencies
         self.coverage = coverage if coverage is not None else ResourceCoverage(conn)
+        self._downloads: dict[str, str] = {}
+        self._tail: tuple[int, str] | None = None
+
+    def _index_downloads(self) -> None:
+        """Index offline aliases lazily, without rewriting historical transfer hashes.
+
+        New items are appended. Check the cursor's UUID too, as SQLite can
+        reuse a rowid after a rollback or a Telegram cleanup.
+        """
+        tail = self.conn.execute("SELECT rowid,id FROM resource_item ORDER BY rowid DESC LIMIT 1").fetchone()
+        current = (tail[0], tail[1]) if tail else None
+        if current == self._tail:
+            return
+        if self._tail and not self.conn.execute(
+            "SELECT 1 FROM resource_item WHERE rowid=? AND id=?", self._tail,
+        ).fetchone():
+            self._downloads.clear()
+            self._tail = None
+        start = self._tail[0] if self._tail else 0
+        for row in self.conn.execute(
+            """SELECT rowid,id,share_url FROM resource_item NOT INDEXED
+               WHERE rowid>? AND transfer_type IN ('magnet','ed2k') ORDER BY rowid""", (start,),
+        ):
+            if key := download_source_key(row["share_url"]):
+                self._downloads.setdefault(key, row["id"])
+        self._tail = current
+
+    def _find_item(self, url: str, share_hash: str) -> sqlite3.Row | None:
+        row = self.conn.execute(
+            "SELECT id,share_url,transfer_type FROM resource_item WHERE share_hash=?",
+            (share_hash,),
+        ).fetchone()
+        if row or not (key := download_source_key(url)):
+            return row
+        self._index_downloads()
+        resource_id = self._downloads.get(key)
+        if not resource_id:
+            return None
+        row = self.conn.execute(
+            "SELECT id,share_url,transfer_type FROM resource_item WHERE id=?", (resource_id,),
+        ).fetchone()
+        if row is None:
+            # A non-tail row was removed. Another historical alias may remain.
+            self._downloads.clear()
+            self._tail = None
+            return self._find_item(url, share_hash)
+        return row
 
     def ingest(
         self,
@@ -83,15 +131,13 @@ class ResourceCatalogOrigins:
             else parse_download_link_structure(caption, share_url)
         )
         share_hash = resource_share_hash(share_url)
-        row = self.conn.execute(
-            "SELECT id, share_url, transfer_type FROM resource_item WHERE share_hash = ?",
-            (share_hash,),
-        ).fetchone()
-        resource_id = row["id"] if row else str(uuid.uuid4())
         origin_key = source_key or _source_key(
             provider, source_name, source_url, share_hash, title, published_at, access_code
         )
         with repository_write(self.conn):
+            row = self._find_item(share_url, share_hash)
+            resource_id = row["id"] if row else str(uuid.uuid4())
+            stored_url = preferred_share_url(row["share_url"], share_url) if row else normalize_share_url(share_url)
             if row:
                 self.conn.execute(
                     """UPDATE resource_item SET last_seen_at = ?, updated_at = ?,
@@ -102,7 +148,7 @@ class ResourceCatalogOrigins:
                     (
                         now,
                         now,
-                        preferred_share_url(row["share_url"], share_url),
+                        stored_url,
                         transfer_type,
                         title,
                         title,
@@ -143,7 +189,7 @@ class ResourceCatalogOrigins:
                     (
                         resource_id,
                         share_hash,
-                        normalize_share_url(share_url),
+                        stored_url,
                         transfer_type,
                         title,
                         work_title,
@@ -241,7 +287,7 @@ class ResourceCatalogOrigins:
                     iso(utcnow() + timedelta(days=90)) if provider == "pansou" else None,
                     resource_url_hash(
                         resource_url_with_access(
-                            normalize_share_url(share_url),
+                            stored_url,
                             (access_code or "").strip() or None,
                         )
                     ),

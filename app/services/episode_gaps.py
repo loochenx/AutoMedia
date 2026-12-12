@@ -102,7 +102,7 @@ def save_round(conn: sqlite3.Connection, tasks: list[dict], evidence: list[Evide
                 VALUES(?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET
                 next_search_at=excluded.next_search_at, last_search_at=COALESCE(excluded.last_search_at,last_search_at),
                 attempts=attempts+excluded.attempts, status=excluded.status""",
-                (tid, iso(deadline), iso(now) if evidence else None, int(not blocked), status))
+                (tid, iso(deadline), iso(now) if evidence else None, int(status == "unavailable"), status))
             conn.executemany("""INSERT INTO episode_gap_search(task_id,source,query,scope,checked_at,hits,status)
                                 VALUES(?,?,?,?,?,?,?)""",
                              [(tid, e.source, e.query, e.scope, iso(now), e.hits, e.status) for e in evidence])

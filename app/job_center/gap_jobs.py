@@ -14,6 +14,7 @@ from app.pipeline_store import iso, utcnow
 from app.services.episode_gap_query import verified_gap_ids
 from app.services.episode_gaps import Evidence, age_days, enabled, has_due, save_round, searchable_tasks
 from app.services.external_sources import ExternalSourceError, enabled_sources, fetch_source
+from app.services.library_inventory import InventoryUnavailable
 from app.services.telegram_history import search_history
 
 if TYPE_CHECKING:
@@ -66,7 +67,7 @@ class GapJobs:
         scope = "全剧" if title else "订阅更新"
         try:
             n = await fetch_source(self.conn, src["id"], query=title, proxy=self.pipeline.config.httpProxy,
-                                   checkpoint=check)
+                                   checkpoint=check, catalog=self.pipeline.resources)
         except ExternalSourceError as exc:
             return Evidence(src["name"], title or "", scope, 0, str(exc), False, exc.retry_at)
         if n:
@@ -168,7 +169,19 @@ class GapJobs:
             # Reclassify locally first, including sources collected before a crash.
             self.pipeline.resource_prewarm_queries(sub)
             current = searchable_tasks(self.conn, [t["id"] for t in group])
-            ids = verified_gap_ids(self.conn, self.pipeline.snapshots, current)
+            try:
+                ids = verified_gap_ids(self.conn, self.pipeline.snapshots, current)
+            except InventoryUnavailable as exc:
+                # Release the lane. Re-read eligibility and inventory when the
+                # job resumes, keeping only unfinished manual selections.
+                if manual and i > 1:
+                    remaining = [t["id"] for batch in list(groups.values())[i - 1:] for t in batch]
+                    self.center.store.update_metadata(job["id"], {**meta, "taskIds": remaining})
+                transient = exc.reason in {"scan_in_progress", "identity_backfill_pending"}
+                delay = timedelta(seconds=30) if transient else timedelta(minutes=15)
+                self.center.store.finish(job["id"], "waiting_retry", str(exc),
+                                         next_run_at=iso(utcnow() + delay))
+                return
             save_round(self.conn, [t for t in current if t["id"] not in ids], [], blocked=True)
             selected = [t for t in current if t["id"] in ids]
             if selected:
