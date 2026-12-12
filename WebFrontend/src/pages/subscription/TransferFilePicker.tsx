@@ -168,6 +168,13 @@ function TransferFilePicker({
       <ActionNotice feedback={action.feedback} />
     </section>;
   }
+  if (recovery?.reasonCode === "cross_season_numbering") {
+    return <section className="candidate-section">
+      {reviewContext}
+      <p role="status">{recovery.reason}</p>
+      {rows.map(file => <p key={file.fileId}>{file.name}</p>)}
+    </section>;
+  }
   if (!rows.length && !recovery?.canReplaceSource) {
     return <>{reviewContext}<Empty hint={recovery?.reason || "请核对原结果或换源。"}>
       {recovery?.reasonCode === "manifest_truncated" ? "文件清单待核对" : "未收到视频文件"}

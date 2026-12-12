@@ -248,6 +248,25 @@ describe("订阅详情的分集定位", () => {
     expect(JSON.parse(String(confirmed?.[1]?.body))).toEqual({ fileId: "f2", taskVersion: "task-v1", transferVersion: "transfer-v1" });
   });
 
+  it("跨季编号冲突时保留原文件名，停止指认和换源", async () => {
+    const blocked = { ...detail, episodes: [{
+      season: 1, episode: 9, status: "failed", taskId: "task-9", canConfirmFile: true,
+    }] };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/transfer-files")) return response({
+        files: [{ fileId: "f1", name: "一念永恒.S02E09.mkv", size: 900 }],
+        recovery: { status: "blocked", reason: "请先核对剧集映射", reasonCode: "cross_season_numbering" },
+      });
+      return response(blocked);
+    }));
+    renderPage("/subscriptions/sub-1");
+    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    expect(await screen.findByText("请先核对剧集映射")).toBeInTheDocument();
+    expect(screen.getByText("一念永恒.S02E09.mkv")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "就是这个" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "换源补集" })).not.toBeInTheDocument();
+  });
+
   it("库存已有原文件时核验收编，携带资产版本且不再整理", async () => {
     const existing = { ...detail, episodes: [{season: 2, episode: 9, status: "failed", taskId: "task-9", canConfirmFile: true}] };
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {

@@ -20,12 +20,14 @@ from app.domain import TaskState
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.repositories import write_transaction
 from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL, subscription_wants_task
+from app.services.episode_identity.season_guard import CROSS_SEASON
 from app.services.library_inventory import FilesystemLibrary
 from app.services.organizer import VIDEO_EXTENSIONS
 
 
 Row = dict[str, Any]
 FILE_REVIEW_FAILURES = ("file_not_matched", "file_identity_unconfirmed", "file_target_conflict")
+NUMBERING_WARNING = "原转存季号与入库编号冲突，请先核对剧集映射"
 _manifest_checks: set[str] = set()
 
 
@@ -229,6 +231,10 @@ class CompletedTransferRecovery:
                 )
             chosen = self.select(task, transfer.get("discovered_files") or [], transfer)
             if chosen is None:
+                if isinstance(context, FrozenDeliveryContextV2):
+                    from app.services.episode_identity.execution_files import received_numbering_conflict
+                    if received_numbering_conflict(self.conn, task, transfer):
+                        return RecoveryReview(*common, "blocked", NUMBERING_WARNING, CROSS_SEASON)
                 return RecoveryReview(
                     *common, "choose_file", "未找到唯一对应本集的文件，请核对原转存", "file_ambiguous",
                     can_replace_source=self._can_replace_source(task, transfer, context),
@@ -254,10 +260,14 @@ class CompletedTransferRecovery:
             and (transfer.get("submit_result") or {}).get("snapshotTruncated") is True
         )
 
-    def _file_confirmation_state(self, task_id: str) -> tuple[Row, Row, FrozenDeliveryContext]:
+    def _file_confirmation_state(self, task_id: str, file_id: str) -> tuple[Row, Row, FrozenDeliveryContext]:
         task, transfer, context = self._state(task_id)
         if self._needs_manifest_recheck(task, transfer, context):
             raise ValueError("原转存文件清单不完整，请核对原下载后再指认")
+        if isinstance(context, FrozenDeliveryContextV2):
+            from app.services.episode_identity.execution_files import received_numbering_conflict
+            if received_numbering_conflict(self.conn, task, transfer, file_id=file_id):
+                raise ValueError(NUMBERING_WARNING)
         return task, transfer, context
 
     def _can_recheck_manifest(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> bool:
@@ -470,7 +480,7 @@ class CompletedTransferRecovery:
                 and current.get("transfer_job_id") == existing["transfer_id"]
                 and not current.get("delivery_hold_reason")):
             return current
-        task, transfer, context = self._file_confirmation_state(task_id)
+        task, transfer, context = self._file_confirmation_state(task_id, file_id=file_id)
         if ((task_version is not None and task_version != task["updated_at"])
                 or (transfer_version is not None and transfer_version != transfer["updated_at"])):
             raise ValueError("任务或转存结果已变化，请刷新后重新核对")
@@ -486,7 +496,7 @@ class CompletedTransferRecovery:
             raise RuntimeError("transfer_recovery_requires_idle_connection")
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
-            latest, latest_transfer, latest_context = self._file_confirmation_state(task_id)
+            latest, latest_transfer, latest_context = self._file_confirmation_state(task_id, file_id=file_id)
             if (latest["updated_at"] != task["updated_at"] or latest_transfer["updated_at"] != transfer["updated_at"]
                     or latest_context != context
                     or latest.get("_recovery_reservation_version") != task.get("_recovery_reservation_version")

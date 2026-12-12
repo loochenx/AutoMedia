@@ -27,7 +27,7 @@ class CompletedTransferAdoption:
     def __init__(
         self,
         store: PipelineStore,
-        state: Callable[[str], Snapshot],
+        state: Callable[[str, str], Snapshot],
         source_proof: Callable[[dict], dict],
     ):
         self.store, self.conn, self.state, self.source_proof = (
@@ -142,7 +142,7 @@ class CompletedTransferAdoption:
         )
         if already is not None:
             return already
-        task, transfer, context = frozen = self.state(task_id)
+        task, transfer, context = frozen = self.state(task_id, file_id)
         if task["updated_at"] != task_version or transfer["updated_at"] != transfer_version:
             raise ValueError("任务或原转存已变化，请重新核对")
         if any(
@@ -166,7 +166,7 @@ class CompletedTransferAdoption:
             raise ValueError("已有资产或完整扫描证据已变化，请重新扫描核对")
 
         def checkpoint() -> None:
-            latest, latest_transfer, latest_context = self.state(task_id)
+            latest, latest_transfer, latest_context = self.state(task_id, file_id)
             if (
                 latest["updated_at"] != task_version
                 or latest_transfer["updated_at"] != transfer_version
