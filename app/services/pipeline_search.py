@@ -168,6 +168,11 @@ class SearchStage:
         if excluded:
             ranked = [item for item in ranked if replacement_source_key(item["url"]) not in excluded]
         if identity and task.get("replaces_task_id"):
+            from app.services.episode_identity.confirmed_pack import pinned_pack
+            pack = pinned_pack(self.store.conn, task)
+            if pack:
+                ranked = [item for item in ranked if item["resource_id"] == pack["resource"]
+                          and item["share_hash"] == pack["share"] and item["transfer_type"] == "magnet"]
             rank_replacement_claims(self.store.conn, identity, ranked)
         shares = [item for item in ranked if item.get("transfer_type") == "share"]
         invalid = self.store.known_invalid_resources([item["url"] for item in shares])

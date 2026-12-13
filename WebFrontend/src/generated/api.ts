@@ -5638,6 +5638,8 @@ export interface components {
         };
         /** ReplaceTransferSource */
         ReplaceTransferSource: {
+            /** Confirmedpackresourceid */
+            confirmedPackResourceId?: string | null;
             /** Taskversion */
             taskVersion: string;
             /** Transferversion */

@@ -9261,6 +9261,19 @@
       },
       "ReplaceTransferSource": {
         "properties": {
+          "confirmedPackResourceId": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmedpackresourceid"
+          },
           "taskVersion": {
             "title": "Taskversion",
             "type": "string"
@@ -17684,7 +17697,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "5.0.7"
+    "version": "5.0.8"
   },
   "openapi": "3.1.0",
   "paths": {
