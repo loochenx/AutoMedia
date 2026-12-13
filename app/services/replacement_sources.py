@@ -75,3 +75,25 @@ def rank_replacement_claims(conn: sqlite3.Connection, episode_id: str, ranked: l
             item["high_confidence"] = False
             item["match_reasons"].append("仅根据更新进度推算包含本集")
     ranked.sort(key=lambda item: not item["high_confidence"])
+
+
+def single_share_match(conn: sqlite3.Connection, task: dict, candidate: dict, listing: dict) -> str | None:
+    """Only the unique root file can authorize a progress-only replacement."""
+    from app.services.episode_identity.candidates import candidate_proof
+    from app.services.episode_identity.files import resolve_original_files
+    from app.services.episode_identity.manual_sources import capture_share_files
+    from app.services.filesystem_catalog.query import CatalogQuery
+
+    files = listing.get("files")
+    if (listing.get("truncated") or not isinstance(files, list) or len(files) != 1
+            or not isinstance(files[0], dict) or files[0].get("parents") != []):
+        return None
+    try:
+        with CatalogQuery(conn).snapshot():
+            proof = candidate_proof(conn, task, candidate)
+            match, = resolve_original_files(conn, proof.claim, capture_share_files(files))
+            if match.state == "resolved" and match.episode_ids == proof.targets:
+                return match.file.file_id
+    except ValueError:
+        return None
+    return None
