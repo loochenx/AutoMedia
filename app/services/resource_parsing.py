@@ -706,3 +706,15 @@ def parse_download_link_structure(value: str, url: str) -> ResourceStructure:
         works=(ResourceWorkCoverage(base.title, source.coverage_groups, source.season_guessed,
                                    source.episodes if source.season is None else ()),),
     )
+
+
+def progress_only_episode(value: str) -> int | None:
+    """Return the advertised update number only for an unambiguous progress post."""
+    text = claim_text(value)
+    updates = {int(match.group(1)) for match in _RESOURCE_UP_TO_EPISODE_RE.finditer(text)}
+    if len(updates) != 1:
+        return None
+    remaining = parse_resource_structure(_RESOURCE_UP_TO_EPISODE_RE.sub(" ", text), identity_claims=True)
+    if any(work.coverage_groups or work.unseasoned_episodes for work in remaining.works):
+        return None
+    return updates.pop() or None

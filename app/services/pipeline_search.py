@@ -12,7 +12,7 @@ from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.pipeline_store.common import SHARED_NOT_RECEIVABLE_WINDOW
 from app.pipeline_store.resource_waits import NUMBERING_WAIT_DETAIL, NUMBERING_WAIT_STAGE
 from app.resource_catalog import ResourceCatalog
-from app.services.replacement_sources import replaced_source_keys, replacement_source_key
+from app.services.replacement_sources import rank_replacement_claims, replaced_source_keys, replacement_source_key
 
 
 NO_LOCAL_RESOURCE = "资源库暂无已结构化且覆盖目标季集的资源；可在订阅详情预热或在资源库完成分类"
@@ -167,6 +167,8 @@ class SearchStage:
         excluded = replaced_source_keys(self.store.conn, task.get("replaces_task_id"))
         if excluded:
             ranked = [item for item in ranked if replacement_source_key(item["url"]) not in excluded]
+        if identity and task.get("replaces_task_id"):
+            rank_replacement_claims(self.store.conn, identity, ranked)
         shares = [item for item in ranked if item.get("transfer_type") == "share"]
         invalid = self.store.known_invalid_resources([item["url"] for item in shares])
         verdicts = self.store.dead_link_verdicts(
