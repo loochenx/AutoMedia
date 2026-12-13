@@ -44,3 +44,34 @@ def replaced_source_keys(conn: sqlite3.Connection, predecessor_id: str | None) -
         (predecessor_id,),
     )
     return {replacement_source_key(row["url"]) for row in rows}
+
+
+def rank_replacement_claims(conn: sqlite3.Connection, episode_id: str, ranked: list[dict]) -> None:
+    """Keep cumulative shares available behind sources that name the target."""
+    from app.services.resource_parsing import progress_only_episode
+
+    updates = {
+        item["origin_id"]: number
+        for item in ranked
+        if item.get("transfer_type") == "share" and item.get("origin_id")
+        and (number := progress_only_episode(item["title"])) is not None
+    }
+    if not updates:
+        return
+    # Compare the source's own numbering, never the output season/episode.
+    marks = ",".join("?" for _ in updates)
+    claims: dict[str, set[int]] = {}
+    for row in conn.execute(
+        f"""SELECT s.origin_id, t.claim_episode FROM episode_statement_target t
+            JOIN episode_source_statement s ON s.id=t.statement_id
+            JOIN episode_source_statement_head h ON h.statement_id=s.id AND h.active=1
+            WHERE t.episode_id=? AND s.origin_id IN ({marks})""",
+        (episode_id, *updates),
+    ):
+        claims.setdefault(row["origin_id"], set()).add(row["claim_episode"])
+    for item in ranked:
+        origin = item.get("origin_id")
+        if origin is not None and origin in updates and claims.get(origin) and updates[origin] not in claims[origin]:
+            item["high_confidence"] = False
+            item["match_reasons"].append("仅根据更新进度推算包含本集")
+    ranked.sort(key=lambda item: not item["high_confidence"])

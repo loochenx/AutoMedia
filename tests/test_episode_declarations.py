@@ -43,3 +43,21 @@ def test_legacy_projection_is_preserved_without_the_identity_boundary():
     assert before.season is None and before.works[0].unseasoned_episodes == (1,)
     with pytest.raises(EpisodeIdentityError,match='oversized'):
         parse_declarations('剧'*50000)
+
+
+@pytest.mark.parametrize("label", ["Episode 198 1080p HEVC AAC", "episode.0198.2160p", "Episode 198"])
+def test_original_english_episode_keeps_season_unknown(label):
+    name = f"[Group] A Record of a Mortal’s Journey to Immortality {label}.mkv"
+    parsed = parse_declarations(name, file_name=True)
+    assert [(d.season, d.episodes) for d in parsed] == [(None, (198,))]
+    assert not parse_declarations(name)
+
+
+@pytest.mark.parametrize("label", ["Episode 198-199", "Episode 198.5", "Episode 1080p", "Episode 198 & 199"])
+def test_english_episode_does_not_truncate_ambiguous_numbers(label):
+    assert not parse_declarations(f"Show {label}.mkv", file_name=True)
+
+
+def test_english_episode_preserves_contradictory_coordinates():
+    parsed = parse_declarations("Show S01E197 Episode 198 1080p.mkv", file_name=True)
+    assert {n for d in parsed for n in d.episodes} == {197, 198}

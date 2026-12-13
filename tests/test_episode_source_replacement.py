@@ -425,3 +425,34 @@ def test_scheduled_review_skips_paused_subscription_after_enqueue(mismatch):
     asyncio.run(center._execute(job))
     r.drive.assert_not_called()
     assert r.engine.store.get_task(r.task["id"]) == r.task
+
+
+@pytest.mark.parametrize("headline", ["沧元图 S01E02 1080p", "沧元图 第一季 更新至第2集 1080p"])
+def test_replacement_prefers_stated_episode_over_inferred_update_range(mismatch, headline):
+    r = mismatch
+    task = r.engine.transfer_recovery.replace_source(r.task["id"], **versions(r))
+    later = "https://115cdn.com/s/later?password=1234"
+    exact = "https://115cdn.com/s/exact?password=1234"
+    r.engine.resources.ingest("pansou", "沧元图 第一季【更3集】4K", later, source_key="later")
+    r.engine.resources.ingest("pansou", headline, exact, source_key="exact")
+    asyncio.run(r.engine.search.run(task))
+    candidates = r.engine.store.candidates(task["id"])
+    assert len(candidates) == 2
+    assert candidates[0]["selected"] and candidates[0]["high_confidence"]
+    assert candidates[0]["share_hash"] == resource_share_hash(exact)
+    assert not candidates[1]["high_confidence"]
+    assert not candidates[1]["auto_excluded"]
+    r.drive.assert_not_called()
+
+
+@pytest.mark.parametrize("caption", [
+    "沧元图 S01E02 更新至3集",
+    "沧元图 第1-3集 更新至3集",
+    "沧元图 更新至3集 全3集",
+    "沧元图 更新至3集 灵笼 更4集",
+    "沧元图 https://example.org/更3集",
+])
+def test_explicit_packs_and_mixed_captions_are_not_progress_only(caption):
+    from app.services.resource_parsing import progress_only_episode
+
+    assert progress_only_episode(caption) is None
