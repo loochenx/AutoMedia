@@ -200,3 +200,31 @@ def test_orphan_scan_tolerates_a_scope_with_no_local_folder_yet(tmp_path):
     plan = _plan(files, root, root / "剧集" / "新剧")
     assert [entry.action for entry in plan.entries] == [ACTION_CREATE]
     assert plan.orphans == []
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+def test_episode_folder_skips_unrelated_videos_without_orphaning_existing_files(tmp_path, scoped):
+    scope = Path("动漫/某剧 (2020) {tmdb-123}/Season 1")
+    folder = scope / "某剧.2020.S01E185.第185集.mp4"
+    (tmp_path / folder).mkdir(parents=True)
+    unrelated = tmp_path / folder / "Another.Movie.2024.strm"
+    unrelated.write_text("existing")
+    paths = [
+        folder / "Another.Movie.2024.mkv", folder / "某剧.S01E186.mp4",
+        folder / "extras/clip.mp4", folder / "某剧.S01E185E186.mkv",
+        folder / "某剧.S01E185.mkv", scope / "某剧.S01E186.mp4",
+    ]
+    plan = _plan([node(f"/Media/{path}") for path in paths], tmp_path, tmp_path / scope if scoped else None)
+    assert [entry.local_path for entry in plan.entries] == [
+        (tmp_path / path).with_suffix(".strm") for path in paths[-2:]
+    ]
+    assert plan.skipped_episode_mismatch == 4
+    assert not plan.orphans
+    assert unrelated.read_text() == "existing"
+
+
+def test_generation_preserves_movie_and_ordinary_pack_directories(tmp_path):
+    paths = ["电影/Example.mp4/Example.mkv", "剧集/某剧.S01E12/特典.mp4", "剧集/某剧/Season 1/某剧.S01E01.mkv"]
+    plan = _plan([node(f"/Media/{path}") for path in paths], tmp_path)
+    assert len(plan.entries) == len(paths)
+    assert not plan.skipped_episode_mismatch

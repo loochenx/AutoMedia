@@ -30,6 +30,17 @@ _INCOMPLETE = {
 }
 
 
+def filename_episode(stem: str) -> tuple[int, int] | None:
+    """Return only the single episode coordinate accepted by inventory."""
+    matches = list(_EPISODE.finditer(stem))
+    if not matches:
+        return None
+    match = matches[0]
+    if len(matches) > 1 or _EXTRA_EPISODE.search(stem[match.end():]):
+        raise CatalogReadError("multiple_episodes_unsupported")
+    return int(match[1]), int(match[2])
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -211,15 +222,7 @@ class FilesystemScanner:
         if movie is not None and show is not None:
             raise CatalogReadError("identity_conflict")
         season_folder = _SEASON_FOLDER.fullmatch(parent.name)
-        matches = list(_EPISODE.finditer(path.stem))
-        named_episode = None
-        if len(matches) == 1:
-            match = matches[0]
-            if _EXTRA_EPISODE.search(path.stem[match.end():]):
-                raise CatalogReadError("multiple_episodes_unsupported")
-            named_episode = (int(match[1]), int(match[2]))
-        elif matches:
-            raise CatalogReadError("multiple_episodes_unsupported")
+        named_episode = filename_episode(path.stem)
         folder_ids = {
             int(match[1]) for directory in (parent, *parent.parents)
             for match in TMDB_FOLDER_ID.finditer(directory.name)

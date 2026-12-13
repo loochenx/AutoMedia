@@ -236,6 +236,8 @@ class StrmJobs:
         )
         if counts["conflict"]:
             summary += f"，同名冲突 {counts['conflict']} 个"
+        if plan.skipped_episode_mismatch:
+            summary += f"，与单集目录编号不符或集号不明，跳过 {plan.skipped_episode_mismatch} 个"
         if plan.skipped_no_pickcode:
             summary += f"，无 pickcode 跳过 {plan.skipped_no_pickcode} 个"
         if scope:

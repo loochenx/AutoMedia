@@ -20,6 +20,7 @@ from app.services.organizer import VIDEO_EXTENSIONS
 from app.services.pan115 import CloudFile
 from app.services.strm import build_strm_url, parse_redirect_url
 from app.services.filesystem_catalog.reader import CatalogReadError, FileRead, RootReader
+from app.services.filesystem_catalog.scanner import filename_episode
 from app.services.strm_orphans import orphan_fingerprint
 
 # What the plan says should happen to one local path.
@@ -58,6 +59,7 @@ class StrmPlan:
     # on either would silently drop the other, so they are reported, not chosen.
     conflicts: List[Dict[str, str]] = field(default_factory=list)
     skipped_no_pickcode: int = 0
+    skipped_episode_mismatch: int = 0
 
     def counts(self) -> Dict[str, int]:
         tally = {
@@ -132,6 +134,25 @@ async def walk_cloud(
     return [e for e in entries if Path(e.name).suffix.lower() in VIDEO_EXTENSIONS]
 
 
+def _episode_folder_mismatch(relative: Path) -> bool:
+    """A directory named like an episode video may also contain unrelated files."""
+    for parent in relative.parents:
+        if parent.suffix.lower() not in VIDEO_EXTENSIONS:
+            continue
+        try:
+            coordinate = filename_episode(parent.stem)
+        except CatalogReadError:
+            # A multi-episode pack does not constrain its children to one episode.
+            continue
+        if coordinate is not None:
+            try:
+                if filename_episode(relative.stem) != coordinate:
+                    return True
+            except CatalogReadError:
+                return True
+    return False
+
+
 def build_plan(
     cloud_files: List[CloudFile],
     *,
@@ -184,6 +205,10 @@ def build_plan(
             })
             continue
         expected[local_path] = item.path
+        # Retain the cloud mapping for orphan detection even when writes are blocked.
+        if _episode_folder_mismatch(Path(relative)):
+            plan.skipped_episode_mismatch += 1
+            continue
         content = build_strm_url(base_url, item.path, item.pickcode, drive_id)
         action, observed = _classify_with_evidence(local_path, content)
         account(len(content.encode("utf-8")) + (observed.size if observed else 0)
