@@ -224,6 +224,11 @@ class CompletedTransferRecovery:
         self._require_replaceable(task, transfer, old)
         return task, transfer, fresh
 
+    def _cutover_owner(self, task_id: str) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM episode_cutover_owner WHERE task_id=?", (task_id,),
+        ).fetchone() is not None
+
     def review(self, task_id: str) -> RecoveryReview:
         task = self.store.get_task(task_id)
         common = (task_id, task["updated_at"], task.get("transfer_job_id"), None)
@@ -261,9 +266,13 @@ class CompletedTransferRecovery:
                     from app.services.episode_identity.execution_files import received_numbering_conflict
                     if received_numbering_conflict(self.conn, task, transfer):
                         return RecoveryReview(*common, "blocked", NUMBERING_WARNING, CROSS_SEASON)
+                replaceable = self._can_replace_source(task, transfer, context)
+                if replaceable and self._cutover_owner(task_id):
+                    return RecoveryReview(*common, "blocked", "原转存清单不含本集，可保留原记录并换源补集",
+                                          "held_transfer_missing", can_replace_source=True)
                 return RecoveryReview(
                     *common, "choose_file", "未找到唯一对应本集的文件，请核对原转存", "file_ambiguous",
-                    can_replace_source=self._can_replace_source(task, transfer, context),
+                    can_replace_source=replaceable,
                 )
             _proof(chosen)
             candidate = self.local_adoption.candidate(task,context)
@@ -370,10 +379,15 @@ class CompletedTransferRecovery:
     def _require_replaceable(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> None:
         from app.services.episode_identity.execution_files import received_files_exclude_target
 
-        if held_file_review(task):
+        inherited = held_file_review(task) or self._cutover_owner(task["id"])
+        if inherited:
+            if not held_file_review(task) and (
+                task["state"] != "failed" or task.get("failure_stage") != "transfer"
+                or task.get("failure_code") != "file_identity_unconfirmed"
+                or task.get("completion_policy") != "asset_delivery_v1"
+            ):
+                raise ValueError("请在原转存任务中核对已接收文件")
             verify_inherited_absence(self.conn, task, transfer)
-        elif self.conn.execute("SELECT 1 FROM episode_cutover_owner WHERE task_id=?", (task["id"],)).fetchone():
-            raise ValueError("请在原转存任务中核对已接收文件")
         if (
             task.get("media_kind") != "tv"
             or not isinstance(context, FrozenDeliveryContextV2)
@@ -385,7 +399,7 @@ class CompletedTransferRecovery:
             ))
         ):
             raise ValueError("本集已有文件处理或交付记录，或已超出当前订阅范围")
-        if not held_file_review(task) and not received_files_exclude_target(self.conn, task, transfer):
+        if not inherited and not received_files_exclude_target(self.conn, task, transfer):
             raise ValueError("请先核对整包文件清单和所有视频编号，确认本集缺失后再换源")
         other = self.conn.execute(
             """SELECT 1 FROM pipeline_task
@@ -400,9 +414,12 @@ class CompletedTransferRecovery:
             raise ValueError("当前库存已有本集，请先核对现有文件")
 
     def _can_replace_source(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> bool:
+        from app.services.filesystem_catalog.query import CatalogQuery
+
         try:
-            self._require_replaceable(task, transfer, context)
-        except ValueError:
+            with CatalogQuery(self.conn).snapshot():
+                self._require_replaceable(task, transfer, context)
+        except (ValueError, KeyError):
             return False
         return True
 
@@ -417,6 +434,7 @@ class CompletedTransferRecovery:
                 return self.store.get_task(existing["id"])
             task = self.store.get_task(task_id)
             held = held_file_review(task)
+            inherited = held or self._cutover_owner(task_id)
             if held:
                 task, transfer, context = self._held_replacement(task)
             else:
@@ -428,9 +446,12 @@ class CompletedTransferRecovery:
                 self.store._add_event_locked(task_id, task["subscription_id"], "transfer", "transferring", "failed",
                     "已核实原转存缺少本集，旧目录交付已停止，保留原文件及凭据")
             else:
+                if inherited:
+                    self._require_replaceable(task, transfer, context)
                 if self.select(task, transfer.get("discovered_files") or [], transfer) is not None:
                     raise ValueError("原转存已有本集匹配文件，请先核对该文件")
-                self._require_replaceable(task, transfer, context)
+                if not inherited:
+                    self._require_replaceable(task, transfer, context)
             subscription = self.conn.execute(
                 "SELECT * FROM subscription WHERE id=?", (task["subscription_id"],),
             ).fetchone()
@@ -443,7 +464,7 @@ class CompletedTransferRecovery:
             )
             if not created or not replacement.get("delivery_context_json"):
                 raise ValueError("本集换源任务无法创建，请重新核对交付目录")
-            if held:
+            if inherited:
                 binding = self.conn.execute("""SELECT e.series_id,b.episode_id FROM episode_task_binding b
                     JOIN episode_identity e ON e.id=b.episode_id JOIN episode_task_binding n ON n.episode_id=b.episode_id
                     WHERE b.task_id=? AND n.task_id=? AND (b.output_tmdb_id,b.output_season,b.output_episode)

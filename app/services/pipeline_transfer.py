@@ -32,7 +32,8 @@ from app.services.organizer import VIDEO_EXTENSIONS
 from app.services.episode_eligibility import EpisodeEligibility
 from app.services.library_inventory import InventoryUnavailable
 from app.services.candidate_evidence import require_candidate_evidence
-from app.services.replacement_sources import replaced_source_keys, replacement_source_key
+from app.services.resource_parsing import progress_only_episode
+from app.services.replacement_sources import replaced_source_keys, replacement_source_key, single_share_match
 from app.services.pan115 import (
     CloudFile,
     Pan115AccessCodeError,
@@ -434,6 +435,29 @@ class TransferStage:
             reuse_completed, reuse_transfer_id = self._completed_transfer_answers(
                 task, candidate["transfer_url"], drive["id"], target_dir=target_dir
             )
+        # A progress headline can describe a single newly posted file. Verify
+        # its original name before reserving a fresh replacement share.
+        checked_file_id = None
+        check_progress = bool(predecessor and transfer_type == "share"
+                              and progress_only_episode(candidate["title"]) is not None)
+        if (check_progress and reuse_transfer_id is None
+                and not task.get("transfer_job_id") and not task.get("delivery_reservation_id")):
+            try:
+                listing = await client.walk_share(candidate["transfer_url"], max_directories=1)
+            except (Pan115CircuitOpenError, Pan115TransientError, httpx.TransportError) as exc:
+                self.store.release(task["id"], utcnow() + timedelta(seconds=max(30, getattr(exc, "retry_after", None) or 0)))
+                return
+            except (Pan115AccessCodeError, Pan115ShareUncertainError, Pan115ShareInvalidError):
+                listing = {}
+            current = self.store.get_task(task["id"])
+            if (current["state"] != TaskState.PENDING_TRANSFER.value or current.get("delivery_hold_reason")
+                    or current.get("selected_candidate_id") != candidate["id"]):
+                return
+            checked_file_id = single_share_match(self.conn, current, candidate, listing)
+            if not checked_file_id:
+                self.store.fail(task["id"], "transfer", "season_unknown",
+                                "分享清单无法确认是本集单集，未转存，请选择其他来源", True, TaskState.PENDING_SEARCH)
+                return
         reservation_decision = None
         try:
             proof = None
@@ -562,7 +586,13 @@ class TransferStage:
                 try:
                     cid = await client.ensure_dir_id(target_dir)
                     if not file_ids and transfer_type_for_url(candidate["transfer_url"]) == "share":
+                        if check_progress and not checked_file_id:
+                            # A restarted or deferred reservation has no in-memory preflight.
+                            listing = await client.walk_share(candidate["transfer_url"], max_directories=1)
+                            checked_file_id = single_share_match(self.conn, task, candidate, listing)
                         file_ids = await client.share_root_file_ids(candidate["transfer_url"])
+                        if check_progress and (not checked_file_id or file_ids != [checked_file_id]):
+                            raise Pan115ShareUncertainError("分享文件已变化，未提交转存")
                     baseline = await self._snapshot_temp(client, target_dir)
                 except (Pan115CircuitOpenError, Pan115TransientError, httpx.TransportError) as exc:
                     delay = max(30, getattr(exc, "retry_after", None) or 0)
