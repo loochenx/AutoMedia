@@ -211,10 +211,20 @@ class EpisodeSourceStore:
 
     def confirmed_coordinates(self,claim: SourceClaim) -> set[int]:
         """A withdrawn interpretation must not keep disambiguating new writes."""
-        self.frozen_statement(claim)
+        statement = self.frozen_statement(claim)
+        numbers = set(claim.episodes)
+        # The submit permit records a single leaf. Only a fully confirmed
+        # continuous pack may disambiguate a sibling from that same statement.
+        if claim.mode == "continuous" and claim.season is None:
+            from .confirmed_pack import whole_pack
+            try:
+                if whole_pack(self.conn, claim):
+                    numbers = set(json.loads(statement["episodes_json"]))
+            except EpisodeIdentityError:
+                pass
         return {row['claim_episode'] for row in self.conn.execute(
             'SELECT * FROM episode_statement_choice WHERE statement_id=?',(claim.declaration_id,))
-            if row['claim_episode'] in claim.episodes
+            if row['claim_episode'] in numbers
             and (row['mode'],row['variant_id'],row['source_tmdb_id'])==(claim.mode,claim.variant_id,claim.source_tmdb_id)}
 
     def validate(self,claim: SourceClaim) -> None:

@@ -39,6 +39,9 @@ def _validate(conn: sqlite3.Connection, task_id: str, payload: dict) -> tuple[st
             or binding['episode_id'] not in current.targets or ctx.get('episode_identity_id')!=binding['episode_id']
             or not candidate or candidate['origin_id']!=claim.origin_id):
         raise EpisodeIdentityError('identity_evidence_changed')
+    if task["replaces_task_id"]:
+        from .confirmed_pack import check_pin
+        check_pin(conn, dict(task), dict(candidate), binding["episode_id"], claim)
     origin=conn.execute('SELECT * FROM resource_origin WHERE id=?',(claim.origin_id,)).fetchone()
     if origin is None or origin['resource_id']!=candidate['resource_id']:
         raise EpisodeIdentityError('identity_source_changed')

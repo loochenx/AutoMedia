@@ -23,6 +23,7 @@ from app.domain import TaskState
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.repositories import write_transaction
 from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL, subscription_wants_task
+from app.services.episode_identity.confirmed_pack import pinned_pack, validate_alternate
 from app.services.episode_identity.season_guard import CROSS_SEASON
 from app.services.library_inventory import FilesystemLibrary
 from app.services.organizer import VIDEO_EXTENSIONS
@@ -376,7 +377,8 @@ class CompletedTransferRecovery:
         finally:
             _manifest_checks.remove(transfer_id)
 
-    def _require_replaceable(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> None:
+    def _require_replaceable(self, task: Row, transfer: Row, context: FrozenDeliveryContext, *,
+                             confirmed_pack: str | None = None) -> str | None:
         from app.services.episode_identity.execution_files import received_files_exclude_target
 
         inherited = held_file_review(task) or self._cutover_owner(task["id"])
@@ -399,7 +401,12 @@ class CompletedTransferRecovery:
             ))
         ):
             raise ValueError("本集已有文件处理或交付记录，或已超出当前订阅范围")
-        if not inherited and not received_files_exclude_target(self.conn, task, transfer):
+        pack_hash = None
+        if confirmed_pack is not None:
+            if inherited:
+                raise ValueError("历史迁移任务请先核对原转存")
+            pack_hash = validate_alternate(self.conn, task, transfer, confirmed_pack)
+        elif not inherited and not received_files_exclude_target(self.conn, task, transfer):
             raise ValueError("请先核对整包文件清单和所有视频编号，确认本集缺失后再换源")
         other = self.conn.execute(
             """SELECT 1 FROM pipeline_task
@@ -412,6 +419,7 @@ class CompletedTransferRecovery:
             raise ValueError("本集已有换源任务，请先核对该任务")
         if replacement_target_present(self.conn, task, context):
             raise ValueError("当前库存已有本集，请先核对现有文件")
+        return pack_hash
 
     def _can_replace_source(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> bool:
         from app.services.filesystem_catalog.query import CatalogQuery
@@ -423,7 +431,8 @@ class CompletedTransferRecovery:
             return False
         return True
 
-    def replace_source(self, task_id: str, *, task_version: str, transfer_version: str) -> Row:
+    def replace_source(self, task_id: str, *, task_version: str, transfer_version: str,
+                       confirmed_pack: str | None = None) -> Row:
         from app.services.episode_identity.store import EpisodeIdentityStore
         identities = EpisodeIdentityStore(self.conn)
         with write_transaction(self.conn), identities.write():
@@ -431,10 +440,16 @@ class CompletedTransferRecovery:
                 "SELECT id FROM pipeline_task WHERE replaces_task_id=?", (task_id,),
             ).fetchone()
             if existing is not None:
-                return self.store.get_task(existing["id"])
+                child = self.store.get_task(existing["id"])
+                if (pinned_pack(self.conn, child) or {}).get("resource") != confirmed_pack:
+                    raise ValueError("已存在不同的换源任务，请刷新")
+                return child
             task = self.store.get_task(task_id)
             held = held_file_review(task)
             inherited = held or self._cutover_owner(task_id)
+            pack_hash = None
+            if inherited and confirmed_pack is not None:
+                raise ValueError("历史迁移任务请先核对原转存")
             if held:
                 task, transfer, context = self._held_replacement(task)
             else:
@@ -451,7 +466,7 @@ class CompletedTransferRecovery:
                 if self.select(task, transfer.get("discovered_files") or [], transfer) is not None:
                     raise ValueError("原转存已有本集匹配文件，请先核对该文件")
                 if not inherited:
-                    self._require_replaceable(task, transfer, context)
+                    pack_hash = self._require_replaceable(task, transfer, context, confirmed_pack=confirmed_pack)
             subscription = self.conn.execute(
                 "SELECT * FROM subscription WHERE id=?", (task["subscription_id"],),
             ).fetchone()
@@ -464,7 +479,7 @@ class CompletedTransferRecovery:
             )
             if not created or not replacement.get("delivery_context_json"):
                 raise ValueError("本集换源任务无法创建，请重新核对交付目录")
-            if inherited:
+            if inherited or pack_hash:
                 binding = self.conn.execute("""SELECT e.series_id,b.episode_id FROM episode_task_binding b
                     JOIN episode_identity e ON e.id=b.episode_id JOIN episode_task_binding n ON n.episode_id=b.episode_id
                     WHERE b.task_id=? AND n.task_id=? AND (b.output_tmdb_id,b.output_season,b.output_episode)
@@ -472,7 +487,9 @@ class CompletedTransferRecovery:
                 if not binding or replacement.get("delivery_hold_reason"):
                     raise ValueError("剧集映射已变化，请重新核对")
                 self.context(replacement)
-                identities.record_event(binding["series_id"], "inherited_source_replaced", {
+                kind = "confirmed_pack_replacement" if pack_hash else "inherited_source_replaced"
+                identities.record_event(binding["series_id"], kind, {
+                    **({"resource": confirmed_pack, "share": pack_hash} if pack_hash else {}),
                     "originalTask": task_id, "transfer": transfer["id"], "transferVersion": transfer_version,
                     "replacement": replacement["id"], "episode": binding["episode_id"],
                 })

@@ -48,6 +48,9 @@ def candidate_proof(conn: sqlite3.Connection,task: dict,candidate: dict) -> Reso
         raise EpisodeIdentityError('identity_candidate_not_resolved')
     if candidate.get('origin_evidence_sha256')!=proofs[0].claim.source_sha256:
         raise EpisodeIdentityError('identity_candidate_source_changed')
+    if task.get("replaces_task_id"):
+        from .confirmed_pack import check_pin
+        check_pin(conn, task, candidate, context["episode_identity_id"], proofs[0].claim)
     return proofs[0]
 
 

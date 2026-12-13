@@ -3,7 +3,7 @@ from dataclasses import asdict
 from contextlib import contextmanager
 
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api_utils import redacted_http_error, to_camel
 from app.application.pipeline_delivery_context import frozen_episode_output
@@ -42,6 +42,7 @@ class AdoptExistingFile(BaseModel):
 
 
 class ReplaceTransferSource(BaseModel):
+    confirmedPackResourceId: str | None = Field(default=None, min_length=1, max_length=128)
     taskVersion: str
     transferVersion: str
 
@@ -233,6 +234,7 @@ def create_router(services: Any) -> APIRouter:
         try:
             replacement = services.api_pipeline.transfer_recovery.replace_source(
                 task_id, task_version=payload.taskVersion, transfer_version=payload.transferVersion,
+                confirmed_pack=payload.confirmedPackResourceId,
             )
             return {**to_camel(replacement), "jobId": f"media:{replacement['id']}"}
         except KeyError:

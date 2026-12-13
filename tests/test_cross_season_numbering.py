@@ -68,7 +68,7 @@ def test_stale_target_and_original_files_require_an_exact_confirmation(published
         assert [m.state for m in resolve_original_files(conn, source, files[:2])] == ["ambiguous", "resolved"]
 
 
-def test_recovery_blocks_old_confirmation_before_contacting_drive(mismatch):
+def cross_season_transfer(mismatch):
     r = mismatch
     with write_transaction(r.conn):
         series = r.conn.execute("SELECT * FROM episode_series WHERE primary_tmdb_id=901").fetchone()
@@ -85,6 +85,13 @@ def test_recovery_blocks_old_confirmation_before_contacting_drive(mismatch):
     transfer = r.engine.store.update_transfer(r.transfer["id"], discovered_files=[
         {**original, "name": name, "path": r.transfer["target_dir"] + "/" + name},
     ])
+    return transfer
+
+
+def test_recovery_blocks_old_confirmation_before_contacting_drive(mismatch):
+    r = mismatch
+    transfer = cross_season_transfer(r)
+    original = r.transfer["discovered_files"][0]
     recovery = r.engine.transfer_recovery
     review = recovery.review(r.task["id"])
     assert review.status == "blocked" and review.reason_code == "cross_season_numbering"
@@ -105,3 +112,109 @@ def test_recovery_blocks_old_confirmation_before_contacting_drive(mismatch):
             transfer_version=mixed["updated_at"], asset_id="old", asset_version_id="old-version"))
     r.drive.assert_not_called()
     assert numbering_audit(r.conn, limit=1, offset=0) == {"total": 0, "items": []}
+
+
+def test_pack_confirmation_only_extends_to_confirmed_siblings(published):
+    conn, _, _, _ = published
+    _, _, ids = prepare(published, "沧元图 [01-03 Fin]", url="magnet:?xt=urn:btih:" + "a"*40)
+    store = EpisodeSourceStore(conn)
+    files = [OriginalFileObservation(str(n), f"沧元图 [{n:02d}].mkv", 100) for n in (1, 2, 3, 4)]
+    with write_transaction(conn):
+        store.confirm(ids[0], expected_revision=1, mode="continuous")
+        source = store.claim(ids[0], episodes=(2,))
+        assert store.confirmed_coordinates(source) == {1, 2, 3}
+        matches = resolve_original_files(conn, source, files)
+        assert [m.state for m in matches[:3]] == ["resolved"] * 3
+        assert matches[3].query.mode == "auto"
+        assert len({m.episode_ids for m in matches[:3]}) == 3
+        store.confirm(ids[0], expected_revision=2, mode="auto", episodes=(1,))
+        assert store.confirmed_coordinates(source) == {2}
+        assert resolve_original_files(conn, source, files)[0].state != "resolved"
+
+
+def test_explicit_pack_replacement_stays_pinned(mismatch):
+    from app.services.episode_identity.candidates import candidate_proof
+    from test_episode_source_replacement import ALTERNATE
+
+    r = mismatch
+    transfer = cross_season_transfer(r)
+    r.task = r.engine.store.set_fields(r.task["id"], failure_code="file_identity_unconfirmed")
+    resource, origin = r.engine.resources.ingest("pansou", "沧元图 [01-02 Fin] 1080p", ALTERNATE)
+    r.engine.resources.bind_work_identity(resource, r.sub)
+    with write_transaction(r.conn):
+        series = r.conn.execute("SELECT id FROM episode_series WHERE primary_tmdb_id=901").fetchone()[0]
+        sources = EpisodeSourceStore(r.conn)
+        statement, = sources.prepare(origin, series)
+    recovery = r.engine.transfer_recovery
+    versions = dict(task_version=r.task["updated_at"], transfer_version=transfer["updated_at"])
+    for selected in (None, "missing", resource):
+        with pytest.raises(ValueError):
+            recovery.replace_source(r.task["id"], confirmed_pack=selected, **versions)
+    assert not r.conn.execute("SELECT 1 FROM pipeline_task WHERE replaces_task_id IS NOT NULL").fetchone()
+    with write_transaction(r.conn):
+        sources.confirm(statement, expected_revision=1, mode="continuous")
+    child = recovery.replace_source(r.task["id"], confirmed_pack=resource, **versions)
+    assert recovery.replace_source(r.task["id"], confirmed_pack=resource, **versions)["id"] == child["id"]
+    with pytest.raises(ValueError):
+        recovery.replace_source(r.task["id"], confirmed_pack="other", **versions)
+    r.engine.resources.ingest("pansou", "沧元图 S01E02 4K", "magnet:?xt=urn:btih:" + "3"*40)
+    asyncio.run(r.engine.search.run(child))
+    candidate = r.engine.store.selected_candidate(child["id"])
+    assert candidate["resource_id"] == resource
+    with write_transaction(r.conn):
+        candidate_proof(r.conn, child, candidate)
+        sources.confirm(statement, expected_revision=2, mode="auto", episodes=(1,))
+        with pytest.raises(ValueError):
+            candidate_proof(r.conn, child, candidate)
+    r.drive.assert_not_called()
+
+
+def test_confirmed_sibling_reuses_single_completed_download(mismatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.services.episode_identity.execution_files import settle_received_files
+    from test_episode_source_replacement import ALTERNATE
+
+    r = mismatch
+    transfer = cross_season_transfer(r)
+    r.task = r.engine.store.set_fields(r.task["id"], failure_code="file_identity_unconfirmed")
+    resource, origin = r.engine.resources.ingest("pansou", "沧元图 [01-02 Fin] 1080p", ALTERNATE)
+    r.engine.resources.bind_work_identity(resource, r.sub)
+    with write_transaction(r.conn):
+        series = r.conn.execute("SELECT id FROM episode_series WHERE primary_tmdb_id=901").fetchone()[0]
+        sources = EpisodeSourceStore(r.conn)
+        statement, = sources.prepare(origin, series)
+        sources.confirm(statement, expected_revision=1, mode="continuous")
+    child = r.engine.transfer_recovery.replace_source(
+        r.task["id"], task_version=r.task["updated_at"], transfer_version=transfer["updated_at"],
+        confirmed_pack=resource,
+    )
+    client = SimpleNamespace(
+        ensure_dir_id=AsyncMock(return_value="staging"), list=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value={"provider_state": "pending", "provider_receive_id": "pack",
+                                       "target_cid": "staging"}),
+    )
+    r.drive.return_value = ({"id": r.request.drive_id}, client)
+    store = r.engine.store
+    asyncio.run(r.engine.search.run(child))
+    asyncio.run(r.engine._submit_transfer(store.get_task(child["id"])))
+    job = store.get_transfer(store.get_task(child["id"])["transfer_job_id"])
+    files = []
+    for n in (1, 2):
+        name = f"沧元图 [{n:02d}].mp4"
+        files.append({"id": str(n), "name": name, "path": job["target_dir"] + "/" + name,
+                      "size": 50000000, "pickcode": f"p{n}"})
+    store.update_transfer(job["id"], state="completed", receive_phase="completed",
+                          discovered_files=files, submit_result={"snapshotTruncated": False})
+    r.engine.transfer._sync_reservation_outcome(child["id"])
+    with write_transaction(r.conn):
+        assert settle_received_files(r.conn, child["id"], checkpoint=lambda: None)
+    sibling, _ = store.create_task(r.sub, 1, 1)
+    asyncio.run(r.engine.search.run(sibling))
+    asyncio.run(r.engine._submit_transfer(store.get_task(sibling["id"])))
+    assert store.get_task(sibling["id"])["transfer_job_id"] == job["id"]
+    with write_transaction(r.conn):
+        assert settle_received_files(r.conn, sibling["id"], checkpoint=lambda: None)
+    assert store.get_task(sibling["id"])["cloud_file_id"] == "1"
+    assert store.get_task(child["id"])["cloud_file_id"] == "2"
+    client.offload.assert_awaited_once()
