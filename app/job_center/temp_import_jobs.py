@@ -669,6 +669,8 @@ class TempImportJobs:
                         base_url=config.redirectBaseURL, drive_id=drive["id"],
                         orphan_root=local.parent, cancel_check=stop.is_set,
                     )
+                    if plan.skipped_episode_mismatch:
+                        raise ValueError("视频与单集目录编号不符或集号不明，请核对原文件")
                     entry = next((item for item in plan.entries if item.local_path == local), None)
                     if not entry or entry.action not in APPLY_SAFE | {"identical"}:
                         raise ValueError("STRM 位置由其他程序管理，请人工核对")
