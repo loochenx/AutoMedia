@@ -94,6 +94,16 @@ class TransferredFile(TransportModel):
 class ConfirmedTransferPack(TransportModel):
     resourceId: str
     title: str
+    canReuse: bool = False
+
+
+class TransferFileCheckOutcome(TransportModel):
+    status: Literal["pending", "failed", "unknown", "temporary"]
+    providerStatus: str | None = None
+    reason: str
+    checkedAt: str
+    attempts: int
+    finished: bool
 
 
 class TransferRecoveryReview(TransportModel):
@@ -110,6 +120,7 @@ class TransferRecoveryReview(TransportModel):
     canReplaceSource: bool = False
     canRecheckFiles: bool = False
     confirmedPacks: list[ConfirmedTransferPack] = Field(default_factory=list)
+    fileCheckOutcome: TransferFileCheckOutcome | None = None
 
 
 class TransferRemoteCheck(TransportModel):

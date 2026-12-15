@@ -398,6 +398,28 @@ def _provider_receive_state(row: Dict[str, Any]) -> str:
     return "unknown"
 
 
+class OfflineTaskReviewError(ValueError):
+    """One scoped inspection ended without a verifiable output."""
+
+    def __init__(self, message: str, status: str = "unknown", provider_status: str | None = None):
+        super().__init__(message)
+        self.status = status
+        self.provider_status = provider_status
+
+
+def _offline_output_status(raw: object) -> tuple[str, str | None]:
+    # Offline tasks use a different numeric vocabulary from share reception.
+    # Use only known codes; accepting arbitrary numeric/boolean values risks
+    # treating an unconfirmed original receipt as a completed transfer.
+    if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+        return "unknown", None
+    value = str(raw).strip().lower()
+    normalized = {"2": "completed", "11": "completed", "12": "pending", "9": "failed",
+                  "completed": "completed", "pending": "pending", "running": "pending",
+                  "failed": "failed", "完成": "completed", "下载中": "pending", "失败": "failed"}
+    return normalized.get(value, "unknown"), value if value in normalized or (value.isascii() and value.isdigit() and len(value) <= 8) else None
+
+
 def _provider_state_token(value: Any) -> str:
     """Normalize textual and common numeric receive states conservatively."""
     if isinstance(value, bool) or value in (None, ""):
@@ -2097,15 +2119,19 @@ class Pan115Client:
         else:
             raise ValueError("115 原下载记录超过核对范围，请在下载记录中确认")
         if len(records) != 1:
-            raise ValueError("115 未返回唯一的原下载记录，请先核对原下载")
+            raise OfflineTaskReviewError("115 未返回唯一的原下载记录，请先核对原下载")
         record = records[0]
-        status = record.get("status")
-        if str(status) not in {"2", "11"} and not (isinstance(status, str) and _provider_state_token(status) == "completed"):
-            raise ValueError("115 原下载尚未确认完成，请先核对原下载")
+        status, code = _offline_output_status(record.get("status"))
+        if status == "pending":
+            raise OfflineTaskReviewError("115 原下载仍在进行，尚未确认完成", status, code)
+        if status == "failed":
+            raise OfflineTaskReviewError("115 报告原下载失败，尚未核实是否有遗留文件", status, code)
+        if status != "completed":
+            raise OfflineTaskReviewError("115 返回的原下载状态无法识别，未确认完成", status, code)
         file_id = _nonnegative_provider_int(record.get("file_id"))
         size = _nonnegative_provider_int(record.get("size"))
         if not file_id or not size:
-            raise ValueError("115 原下载记录缺少产物 ID 或总大小")
+            raise OfflineTaskReviewError("115 原下载记录缺少产物 ID 或总大小")
         return OfflineTaskOutput(str(file_id), size)
 
     async def delete_file_id(self, fid: str, parent_cid: Optional[str] = None):

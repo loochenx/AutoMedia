@@ -6,7 +6,7 @@ import { ActionNotice, Dialog, Empty, ErrorState, Loading } from "../../componen
 import { useActionFeedback } from "../../hooks";
 import type { components } from "../../generated/api";
 import type { TaskCandidate } from "../../types";
-import { episodeCode, episodeOutputLabel, fileSizeLabel } from "../../uiLabels";
+import { dateTimeLabel, episodeCode, episodeOutputLabel, fileSizeLabel } from "../../uiLabels";
 import { CandidateCard } from "../candidateParts";
 
 export function candidateDialogTitle(episode: string | null) {
@@ -23,12 +23,13 @@ function filesDialogTitle(episode: string | null) {
 
 type ReviewTask = components["schemas"]["TransferFileReviewTask"];
 type ReviewTarget = { task: ReviewTask; transferId: string };
-type ReviewResult = "adopted" | "replaced" | "pack_replaced";
+type ReviewResult = "adopted" | "replaced" | "pack_replaced" | "pack_reused";
 const manifestSavedMessage = "已保存原下载清单";
 
 export function fileReviewSuccessMessage(result?: ReviewResult) {
   if (result === "adopted") return "已核验并收编";
   if (result === "replaced") return "已排队重新找源";
+  if (result === "pack_reused") return "已排队复用已有转存";
   if (result === "pack_replaced") return "已排队用所选合集补本集";
   return "文件已确认，整理中";
 }
@@ -146,6 +147,10 @@ function TransferFilePicker({
   const reviewContext = <>
     {group}
     {output && <p className="muted">整理编号 {episodeOutputLabel(output)}</p>}
+    {recovery?.fileCheckOutcome && <p role="status">
+      {recovery.fileCheckOutcome.finished ? "核查已结束：" : "最近一次核查："}
+      {recovery.fileCheckOutcome.reason} · {dateTimeLabel(recovery.fileCheckOutcome.checkedAt)}
+    </p>}
     {recovery?.canRecheckFiles && recovery.transferVersion && (
       <button className="primary" disabled={busy} onClick={() => void action.run(async () => {
         await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/recheck-transfer-files`, {
@@ -204,7 +209,9 @@ function TransferFilePicker({
             {packs.map(item => <option value={item.resourceId} key={item.resourceId}>{item.title}</option>)}
           </select>
         </label>
-        <p>仅补当前集。能复用时不再转存，否则可能发起 115 转存。</p>
+        {pack && <p>{pack.canReuse
+          ? "只复用已完成的转存；证据变化时停下，不会重新转存。"
+          : "未找到可复用的文件。新转存可能转入整包，仍只为当前集建任务。"}</p>}
         <button disabled={busy || !pack} onClick={() => void (async () => {
           if (!pack) return;
           const outcome = await action.run(async () => {
@@ -212,12 +219,13 @@ function TransferFilePicker({
               taskVersion: recovery.taskVersion,
               transferVersion: recovery.transferVersion,
               confirmedPackResourceId: pack.resourceId,
+              reuseOnly: Boolean(pack.canReuse),
             });
             await onDone();
             return true;
           });
-          if (outcome) onConfirmed("pack_replaced", next);
-        })()}>用所选合集补本集</button>
+          if (outcome) onConfirmed(pack.canReuse ? "pack_reused" : "pack_replaced", next);
+        })()}>{pack ? (pack.canReuse ? "复用已有转存" : "新转存补本集") : "选择合集后继续"}</button>
       </>}
       <ActionNotice feedback={action.feedback} />
     </section>;

@@ -267,7 +267,7 @@ describe("订阅详情的分集定位", () => {
     expect(screen.queryByRole("button", { name: "换源补集" })).not.toBeInTheDocument();
   });
 
-  it("只允许显式选择已确认的连续编号合集，且只提交当前集", async () => {
+  it.each([false, true])("只允许显式选择已确认合集，明确区分是否只复用：%s", async (canReuse) => {
     const blocked = { ...detail, episodes: [{
       season: 1, episode: 9, status: "failed", taskId: "task-9", canConfirmFile: true,
     }] };
@@ -277,7 +277,7 @@ describe("订阅详情的分集定位", () => {
         recovery: {
           status: "blocked", reason: "请先核对剧集映射", reasonCode: "cross_season_numbering",
           taskVersion: "task-v1", transferVersion: "transfer-v1",
-          confirmedPacks: [{ resourceId: "pack-1", title: "示例 [01-22 Fin]" }],
+          confirmedPacks: [{ resourceId: "pack-1", title: "示例 [01-22 Fin]", canReuse }],
         },
       });
       if (String(input).endsWith("/replace-source")) return response({ id: "task-new", state: "pending_search" });
@@ -286,19 +286,19 @@ describe("订阅详情的分集定位", () => {
     vi.stubGlobal("fetch", mock);
     renderPage("/subscriptions/sub-1");
     fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
-    const submit = await screen.findByRole("button", { name: "用所选合集补本集" });
-    expect(submit).toBeDisabled();
+    expect(await screen.findByRole("button", { name: "选择合集后继续" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "就是这个" })).not.toBeInTheDocument();
     expect(mock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
     fireEvent.change(screen.getByRole("combobox", { name: "已确认连续编号的合集" }), { target: { value: "pack-1" } });
+    const submit = screen.getByRole("button", { name: canReuse ? "复用已有转存" : "新转存补本集" });
     expect(submit).toBeEnabled();
     fireEvent.click(submit);
-    expect(await screen.findByText("已排队用所选合集补本集")).toBeVisible();
+    expect(await screen.findByText(canReuse ? "已排队复用已有转存" : "已排队用所选合集补本集")).toBeVisible();
     const writes = mock.mock.calls.filter(([, init]) => init?.method === "POST");
     expect(writes).toHaveLength(1);
     expect(writes[0]?.[0]).toBe("/api/v1/tasks/task-9/replace-source");
     expect(JSON.parse(String(writes[0]?.[1]?.body))).toEqual({
-      taskVersion: "task-v1", transferVersion: "transfer-v1", confirmedPackResourceId: "pack-1",
+      taskVersion: "task-v1", transferVersion: "transfer-v1", confirmedPackResourceId: "pack-1", reuseOnly: canReuse,
     });
   });
 
