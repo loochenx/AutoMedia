@@ -32,6 +32,15 @@ describe("OffsetPager", () => {
     expect(onChange).toHaveBeenCalledWith(30);
   });
 
+  it.each([[0, 0], [47, 30]])("数据缩到 %s 条时可以一键回到有结果的页", (total, lastOffset) => {
+    const onChange = vi.fn();
+    render(<OffsetPager offset={90} limit={30} total={total} onChange={onChange} />);
+    expect(screen.queryByText(/第 4 \/ /)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: total ? "返回最后一页" : "返回第一页" }));
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onChange).toHaveBeenCalledWith(lastOffset);
+  });
+
   it("支持未知总数的 hasNext 分页模式", () => {
     const onChange = vi.fn();
     render(<OffsetPager offset={25} limit={25} hasNext={false} onChange={onChange} />);

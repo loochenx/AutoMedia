@@ -196,3 +196,37 @@ test("旧交付暂停时核对错集，只允许逐集换源", async ({ page }) 
   await expect(page.getByText("已排队重新找源")).toBeVisible();
   expect(writes).toEqual(["/api/v1/tasks/original/replace-source"]);
 });
+
+test("原下载未确认时即时展示已保存的核查结论，只读取不再提交", async ({ page }) => {
+  let checked = false;
+  const writes: string[] = [];
+  await page.route("**/api/v1/**", route => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    if (request.method() === "POST") writes.push(pathname);
+    if (pathname === "/api/v1/auth/session") return route.fulfill({ json: { authenticated: true, csrfToken: "test" } });
+    if (pathname === "/api/v1/subscriptions/sub-review") return route.fulfill({ json: {
+      id: "sub-review", title: "核查验收", tmdbId: 90002, kind: "tv", season: 1, enabled: true,
+      episodes: [{ season: 1, episode: 47, taskId: "task-review", status: "failed", canConfirmFile: true }],
+    } });
+    if (pathname.endsWith("/recheck-transfer-files")) {
+      checked = true;
+      return route.fulfill({ status: 409, json: { detail: "原下载未确认" } });
+    }
+    if (pathname.endsWith("/transfer-files")) return route.fulfill({ json: { files: [], recovery: {
+      status: "blocked", reasonCode: "manifest_truncated", taskVersion: "task-v1", transferVersion: "transfer-v1",
+      reason: "原转存文件清单不完整", canRecheckFiles: true,
+      ...(checked ? { fileCheckOutcome: { status: "unknown", finished: true, attempts: 1,
+        checkedAt: "2026-12-15T13:00:00Z", reason: "115 没有返回唯一的原下载记录" } } : {}),
+    } } });
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/subscriptions/sub-review");
+  await page.getByRole("button", { name: "指认文件", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "核对原下载文件" }).click();
+  await expect(dialog.getByText("核查已结束：115 没有返回唯一的原下载记录", { exact: false })).toBeVisible();
+  await expect(dialog.getByText("未能确认原下载文件")).toBeVisible();
+  await expect(dialog.getByText("已保存原下载清单")).toHaveCount(0);
+  expect(writes).toEqual(["/api/v1/tasks/task-review/recheck-transfer-files"]);
+});

@@ -820,6 +820,14 @@ export function OffsetPager({
   const safeLimit = Math.max(1, limit);
   const page = Math.floor(Math.max(0, offset) / safeLimit) + 1;
   const totalPages = total !== undefined ? Math.max(1, Math.ceil(total / safeLimit)) : undefined;
+  if (total !== undefined && totalPages !== undefined && offset > 0 && offset >= total) {
+    return <nav className="offset-pager" aria-label={label}>
+      <span>当前页已无结果 · 共 {total} 条</span>
+      <button type="button" disabled={disabled} onClick={() => onChange((totalPages - 1) * safeLimit)}>
+        {totalPages === 1 ? "返回第一页" : "返回最后一页"}
+      </button>
+    </nav>;
+  }
   const canPrev = offset > 0;
   const canNext = hasNext !== undefined
     ? hasNext

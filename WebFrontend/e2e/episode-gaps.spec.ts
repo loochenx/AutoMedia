@@ -67,3 +67,21 @@ test("没有缺集时也能按需核查已入库编号", async ({ page }) => {
   expect(offsets).toEqual(["0", "30"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test("缺集列表缩减后从旧页码一键返回现有结果", async ({ page }) => {
+  await installMobileFixtures(page);
+  await page.route("**/api/v1/subscriptions/gaps?*", route => {
+    const offset = new URL(route.request().url()).searchParams.get("offset");
+    return route.fulfill({ json: {
+      total: 1, searchable: 1, inventoryBlocked: 0,
+      counts: { all: 1, unavailable: 1, waiting: 0, review: 0, processing: 0 },
+      items: offset === "0" ? [{ subscriptionId: "sub-1", title: "将夜", season: 1, episode: 2, taskId: "one",
+        group: "unavailable", reason: "尚未找到本集资源", canSearch: true, searches: [] }] : [],
+    } });
+  });
+  await page.goto("/subscriptions/gaps?offset=60");
+  await expect(page.getByText("本页已无缺集")).toBeVisible();
+  await expect(page.getByText("第 3 / 1 页 · 共 1 条")).toHaveCount(0);
+  await page.getByRole("button", { name: "返回第一页" }).click();
+  await expect(page.getByText("将夜 · S01E02")).toBeVisible();
+});
