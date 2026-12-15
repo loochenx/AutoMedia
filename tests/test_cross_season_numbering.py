@@ -147,13 +147,20 @@ def test_explicit_pack_replacement_stays_pinned(mismatch):
         statement, = sources.prepare(origin, series)
     recovery = r.engine.transfer_recovery
     versions = dict(task_version=r.task["updated_at"], transfer_version=transfer["updated_at"])
+    assert recovery.review(r.task["id"]).confirmed_packs == []
     for selected in (None, "missing", resource):
         with pytest.raises(ValueError):
             recovery.replace_source(r.task["id"], confirmed_pack=selected, **versions)
     assert not r.conn.execute("SELECT 1 FROM pipeline_task WHERE replaces_task_id IS NOT NULL").fetchone()
     with write_transaction(r.conn):
         sources.confirm(statement, expected_revision=1, mode="continuous")
+    review = recovery.review(r.task["id"])
+    assert review.reason_code == "cross_season_numbering" and not review.can_replace_source
+    assert review.confirmed_packs == [{"resource_id": resource, "title": "沧元图 [01-02 Fin] 1080p"}]
+    assert not r.conn.execute("SELECT 1 FROM pipeline_task WHERE replaces_task_id IS NOT NULL").fetchone()
+    r.drive.assert_not_called()
     child = recovery.replace_source(r.task["id"], confirmed_pack=resource, **versions)
+    assert recovery.review(r.task["id"]).confirmed_packs == []
     assert recovery.replace_source(r.task["id"], confirmed_pack=resource, **versions)["id"] == child["id"]
     with pytest.raises(ValueError):
         recovery.replace_source(r.task["id"], confirmed_pack="other", **versions)

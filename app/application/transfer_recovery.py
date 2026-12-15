@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import PurePosixPath
 import sqlite3
@@ -56,6 +56,7 @@ class RecoveryReview:
     local_asset_version_id: str | None = None
     can_replace_source: bool = False
     can_recheck_files: bool = False
+    confirmed_packs: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -266,7 +267,8 @@ class CompletedTransferRecovery:
                 if isinstance(context, FrozenDeliveryContextV2):
                     from app.services.episode_identity.execution_files import received_numbering_conflict
                     if received_numbering_conflict(self.conn, task, transfer):
-                        return RecoveryReview(*common, "blocked", NUMBERING_WARNING, CROSS_SEASON)
+                        return RecoveryReview(*common, "blocked", NUMBERING_WARNING, CROSS_SEASON,
+                            confirmed_packs=self._confirmed_pack_options(task, transfer, context))
                 replaceable = self._can_replace_source(task, transfer, context)
                 if replaceable and self._cutover_owner(task_id):
                     return RecoveryReview(*common, "blocked", "原转存清单不含本集，可保留原记录并换源补集",
@@ -420,6 +422,39 @@ class CompletedTransferRecovery:
         if replacement_target_present(self.conn, task, context):
             raise ValueError("当前库存已有本集，请先核对现有文件")
         return pack_hash
+
+    def _confirmed_pack_options(
+        self, task: Row, transfer: Row, context: FrozenDeliveryContextV2,
+    ) -> list[dict[str, str]]:
+        from app.services.episode_identity.candidates import proofs_for_target
+        from app.services.episode_identity.confirmed_pack import whole_pack
+        from app.services.filesystem_catalog.query import CatalogQuery
+
+        options: list[dict[str, str]] = []
+        seen: set[str] = set()
+        with CatalogQuery(self.conn).snapshot():
+            for proof in proofs_for_target(self.conn, context.episode_identity_id):
+                source = proof.claim
+                if not whole_pack(self.conn, source):
+                    continue
+                row = self.conn.execute(
+                    """SELECT r.id, r.title FROM resource_origin o JOIN resource_item r ON r.id=o.resource_id
+                       WHERE o.id=? AND r.transfer_type='magnet' AND r.permanent_state IS NULL""",
+                    (source.origin_id,),
+                ).fetchone()
+                if row is None or row["id"] in seen:
+                    continue
+                if len(seen) == 12:
+                    break
+                seen.add(row["id"])
+                try:
+                    self._require_replaceable(task, transfer, context, confirmed_pack=row["id"])
+                except (ValueError, KeyError):
+                    continue
+                options.append({"resource_id": row["id"], "title": row["title"]})
+                if len(options) == 5:
+                    break
+        return options
 
     def _can_replace_source(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> bool:
         from app.services.filesystem_catalog.query import CatalogQuery

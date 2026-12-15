@@ -23,12 +23,13 @@ function filesDialogTitle(episode: string | null) {
 
 type ReviewTask = components["schemas"]["TransferFileReviewTask"];
 type ReviewTarget = { task: ReviewTask; transferId: string };
-type ReviewResult = "adopted" | "replaced";
+type ReviewResult = "adopted" | "replaced" | "pack_replaced";
 const manifestSavedMessage = "已保存原下载清单";
 
 export function fileReviewSuccessMessage(result?: ReviewResult) {
   if (result === "adopted") return "已核验并收编";
   if (result === "replaced") return "已排队重新找源";
+  if (result === "pack_replaced") return "已排队用所选合集补本集";
   return "文件已确认，整理中";
 }
 
@@ -101,6 +102,7 @@ function TransferFilePicker({
   });
   const action = useActionFeedback();
   const [reloadAfterSave, setReloadAfterSave] = useState(false);
+  const [selectedPack, setSelectedPack] = useState("");
   const refreshSavedManifest = async () => {
     await files.refetch({ throwOnError: true });
     setReloadAfterSave(false);
@@ -185,10 +187,38 @@ function TransferFilePicker({
     </section>;
   }
   if (recovery?.reasonCode === "cross_season_numbering") {
+    const packs = recovery.confirmedPacks ?? [];
+    const pack = packs.find(item => item.resourceId === selectedPack);
     return <section className="candidate-section">
       {reviewContext}
       <p role="status">{recovery.reason}</p>
       {rows.map(file => <p key={file.fileId}>{file.name}</p>)}
+      {packs.length > 0 && recovery.transferVersion && <>
+        <label className="field-group">
+          <span>已确认连续编号的合集</span>
+          <select value={pack?.resourceId ?? ""} disabled={busy} onChange={event => {
+            action.clearFeedback();
+            setSelectedPack(event.target.value);
+          }}>
+            <option value="">选择合集</option>
+            {packs.map(item => <option value={item.resourceId} key={item.resourceId}>{item.title}</option>)}
+          </select>
+        </label>
+        <p>仅补当前集。能复用时不再转存，否则可能发起 115 转存。</p>
+        <button disabled={busy || !pack} onClick={() => void (async () => {
+          if (!pack) return;
+          const outcome = await action.run(async () => {
+            await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/replace-source`, {
+              taskVersion: recovery.taskVersion,
+              transferVersion: recovery.transferVersion,
+              confirmedPackResourceId: pack.resourceId,
+            });
+            await onDone();
+            return true;
+          });
+          if (outcome) onConfirmed("pack_replaced", next);
+        })()}>用所选合集补本集</button>
+      </>}
       <ActionNotice feedback={action.feedback} />
     </section>;
   }

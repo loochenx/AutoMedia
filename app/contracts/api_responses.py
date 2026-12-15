@@ -91,6 +91,11 @@ class TransferredFile(TransportModel):
     size: int
 
 
+class ConfirmedTransferPack(TransportModel):
+    resourceId: str
+    title: str
+
+
 class TransferRecoveryReview(TransportModel):
     taskId: str
     taskVersion: str
@@ -104,6 +109,7 @@ class TransferRecoveryReview(TransportModel):
     localAssetVersionId: str | None = None
     canReplaceSource: bool = False
     canRecheckFiles: bool = False
+    confirmedPacks: list[ConfirmedTransferPack] = Field(default_factory=list)
 
 
 class TransferRemoteCheck(TransportModel):

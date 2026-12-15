@@ -3187,6 +3187,15 @@ export interface components {
             /** Transferversion */
             transferVersion?: string | null;
         };
+        /** ConfirmedTransferPack */
+        ConfirmedTransferPack: {
+            /** Resourceid */
+            resourceId: string;
+            /** Title */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** ConnectionStatus */
         ConnectionStatus: {
             /** Pan115 */
@@ -7655,6 +7664,8 @@ export interface components {
              * @default false
              */
             canReplaceSource?: boolean;
+            /** Confirmedpacks */
+            confirmedPacks?: components["schemas"]["ConfirmedTransferPack"][];
             /** Localassetid */
             localAssetId?: string | null;
             /** Localassetversionid */

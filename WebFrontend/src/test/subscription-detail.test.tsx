@@ -267,6 +267,41 @@ describe("订阅详情的分集定位", () => {
     expect(screen.queryByRole("button", { name: "换源补集" })).not.toBeInTheDocument();
   });
 
+  it("只允许显式选择已确认的连续编号合集，且只提交当前集", async () => {
+    const blocked = { ...detail, episodes: [{
+      season: 1, episode: 9, status: "failed", taskId: "task-9", canConfirmFile: true,
+    }] };
+    const mock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).endsWith("/transfer-files")) return response({
+        files: [{ fileId: "f1", name: "示例.S02E09.mkv", size: 900 }],
+        recovery: {
+          status: "blocked", reason: "请先核对剧集映射", reasonCode: "cross_season_numbering",
+          taskVersion: "task-v1", transferVersion: "transfer-v1",
+          confirmedPacks: [{ resourceId: "pack-1", title: "示例 [01-22 Fin]" }],
+        },
+      });
+      if (String(input).endsWith("/replace-source")) return response({ id: "task-new", state: "pending_search" });
+      return response(blocked);
+    });
+    vi.stubGlobal("fetch", mock);
+    renderPage("/subscriptions/sub-1");
+    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    const submit = await screen.findByRole("button", { name: "用所选合集补本集" });
+    expect(submit).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "就是这个" })).not.toBeInTheDocument();
+    expect(mock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+    fireEvent.change(screen.getByRole("combobox", { name: "已确认连续编号的合集" }), { target: { value: "pack-1" } });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    expect(await screen.findByText("已排队用所选合集补本集")).toBeVisible();
+    const writes = mock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.[0]).toBe("/api/v1/tasks/task-9/replace-source");
+    expect(JSON.parse(String(writes[0]?.[1]?.body))).toEqual({
+      taskVersion: "task-v1", transferVersion: "transfer-v1", confirmedPackResourceId: "pack-1",
+    });
+  });
+
   it.each([false, true])("核对成功后仍显示回执和跨季冲突（首次刷新失败：%s）", async (refreshFails) => {
     const subscription = { ...detail, episodes: [{
       season: 1, episode: 47, status: "failed", taskId: "task-47", canConfirmFile: true,

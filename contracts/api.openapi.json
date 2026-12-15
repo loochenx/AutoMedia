@@ -795,6 +795,25 @@
         "title": "ConfirmTransferFile",
         "type": "object"
       },
+      "ConfirmedTransferPack": {
+        "additionalProperties": true,
+        "properties": {
+          "resourceId": {
+            "title": "Resourceid",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId",
+          "title"
+        ],
+        "title": "ConfirmedTransferPack",
+        "type": "object"
+      },
       "ConnectionStatus": {
         "properties": {
           "pan115": {
@@ -16806,6 +16825,13 @@
             "default": false,
             "title": "Canreplacesource",
             "type": "boolean"
+          },
+          "confirmedPacks": {
+            "items": {
+              "$ref": "#/components/schemas/ConfirmedTransferPack"
+            },
+            "title": "Confirmedpacks",
+            "type": "array"
           },
           "localAssetId": {
             "anyOf": [
