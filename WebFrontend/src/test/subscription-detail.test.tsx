@@ -372,6 +372,48 @@ describe("订阅详情的分集定位", () => {
     expect(screen.queryByText("已保存原下载清单")).not.toBeInTheDocument();
   });
 
+  it.each([false, true])("原下载核查非成功后读取已保存结论（读取出错：%s）", async (readFails) => {
+    const subscription = { ...detail, episodes: [{
+      season: 1, episode: 47, status: "failed", taskId: "task-47", canConfirmFile: true,
+    }] };
+    let reads = 0;
+    const recovery = {
+      reasonCode: "manifest_truncated", reason: "原转存文件清单不完整",
+      canRecheckFiles: true, taskVersion: "task-v1", transferVersion: "transfer-v1",
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/recheck-transfer-files")) return response({ detail: "原下载未确认" }, 409);
+      if (url.endsWith("/transfer-files")) {
+        reads += 1;
+        if (reads === 1) return response({ files: [], recovery });
+        if (reads === 2 && readFails) return response({ detail: "读取核查结果失败" }, 503);
+        return response({ files: [], recovery: { ...recovery, fileCheckOutcome: {
+          status: "unknown", reason: "115 没有返回唯一的原下载记录",
+          attempts: 1, finished: true, checkedAt: "2026-12-15T13:00:00Z",
+        } } });
+      }
+      return response(subscription);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPage("/subscriptions/sub-1");
+    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    fireEvent.click(await screen.findByRole("button", { name: "核对原下载文件" }));
+    if (readFails) {
+      expect(await screen.findByText(/暂时读不到最新结果/)).toBeVisible();
+      expect(screen.queryByRole("button", { name: "核对原下载文件" })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "刷新清单" }));
+    }
+    expect(await screen.findByText(/核查已结束：115 没有返回唯一的原下载记录/)).toBeVisible();
+    expect(screen.getByText("未能确认原下载文件")).toBeVisible();
+    expect(screen.queryByText("文件清单待核对")).not.toBeInTheDocument();
+    expect(screen.queryByText("已保存原下载清单")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "换源补集" })).not.toBeInTheDocument();
+    const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(writes.map(([url]) => url)).toEqual(["/api/v1/tasks/task-47/recheck-transfer-files"]);
+    expect(reads).toBe(readFails ? 3 : 2);
+  });
+
   it("库存已有原文件时核验收编，携带资产版本且不再整理", async () => {
     const existing = { ...detail, episodes: [{season: 2, episode: 9, status: "failed", taskId: "task-9", canConfirmFile: true}] };
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {

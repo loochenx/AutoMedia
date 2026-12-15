@@ -102,20 +102,25 @@ function TransferFilePicker({
     retry: false,
   });
   const action = useActionFeedback();
-  const [reloadAfterSave, setReloadAfterSave] = useState(false);
+  type RecheckResult = { manifestSaved: true } | { manifestSaved: false; error: unknown };
+  const [pendingRecheckRead, setPendingRecheckRead] = useState<RecheckResult | null>(null);
   const [selectedPack, setSelectedPack] = useState("");
-  const refreshSavedManifest = async () => {
+  const readRecheckResult = async (result: RecheckResult) => {
     await files.refetch({ throwOnError: true });
-    setReloadAfterSave(false);
+    setPendingRecheckRead(null);
+    if (!result.manifestSaved) throw result.error;
   };
   if (files.isLoading) return <Loading />;
   if (files.error) {
-    if (!reloadAfterSave) return <ErrorState error={files.error} />;
+    if (!pendingRecheckRead) return <ErrorState error={files.error} />;
     return <section>
-      <p role="status">清单已保存，但读取失败。刷新不会重新核对原下载。</p>
+      <p role="status">{pendingRecheckRead.manifestSaved
+        ? "清单已保存，但读取失败。刷新不会重新核对原下载。"
+        : "暂时读不到最新结果。刷新不会重新核对原下载。"}</p>
       <ErrorState error={files.error} />
-      <button disabled={action.busy || files.isFetching}
-        onClick={() => void action.run(refreshSavedManifest, manifestSavedMessage)}>刷新清单</button>
+      <button disabled={action.busy || files.isFetching} onClick={() => void action.run(
+        () => readRecheckResult(pendingRecheckRead), manifestSavedMessage,
+      )}>刷新清单</button>
     </section>;
   }
   const rows = files.data?.files || [];
@@ -153,11 +158,19 @@ function TransferFilePicker({
     </p>}
     {recovery?.canRecheckFiles && recovery.transferVersion && (
       <button className="primary" disabled={busy} onClick={() => void action.run(async () => {
-        await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/recheck-transfer-files`, {
-          taskVersion: recovery.taskVersion, transferVersion: recovery.transferVersion,
-        });
-        setReloadAfterSave(true);
-        await refreshSavedManifest();
+        let result: RecheckResult;
+        try {
+          await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/recheck-transfer-files`, {
+            taskVersion: recovery.taskVersion, transferVersion: recovery.transferVersion,
+          });
+          result = { manifestSaved: true };
+        } catch (error) {
+          // 115 没确认完成时，后端可能已保存核查结论再返回非 2xx。
+          // 只用 GET 读取结论，不能重跑核查或显示清单保存成功。
+          result = { manifestSaved: false, error };
+        }
+        setPendingRecheckRead(result);
+        await readRecheckResult(result);
       }, manifestSavedMessage)}>核对原下载文件</button>
     )}
   </>;
@@ -238,8 +251,10 @@ function TransferFilePicker({
     </section>;
   }
   if (!rows.length && !recovery?.canReplaceSource) {
-    return <>{reviewContext}<Empty hint={recovery?.reason || "请核对原结果或换源。"}>
-      {recovery?.reasonCode === "manifest_truncated" ? "文件清单待核对" : "未收到视频文件"}
+    const outcome = recovery?.fileCheckOutcome;
+    return <>{reviewContext}<Empty hint={outcome ? undefined : recovery?.reason || "请核对原结果或换源。"}>
+      {outcome?.finished ? "未能确认原下载文件"
+        : recovery?.reasonCode === "manifest_truncated" ? "文件清单待核对" : "未收到视频文件"}
     </Empty>
       <ActionNotice feedback={action.feedback} />
     </>;
