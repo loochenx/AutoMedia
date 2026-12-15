@@ -102,6 +102,30 @@ def _prepare_truncated_download(r, file_name):
     return transfer, client, video
 
 
+@pytest.mark.parametrize(("status", "checks", "finished"), [
+    ("pending", 2, False), ("pending", 3, True), ("failed", 1, True), ("unknown", 1, True),
+])
+def test_manifest_check_outcome_does_not_turn_missing_evidence_into_new_transfer(mismatch, status, checks, finished):
+    from app.services.pan115 import OfflineTaskReviewError
+
+    r = mismatch
+    transfer, provider, _ = _prepare_truncated_download(r, "沧元图 S01E02.mkv")
+    provider.offline_task_output.side_effect = OfflineTaskReviewError("原下载没有可核实的产物", status, "12")
+    recovery = r.engine.transfer_recovery
+    for _ in range(checks):
+        with pytest.raises(ValueError, match="没有可核实"):
+            asyncio.run(recovery.recheck_manifest(r.task["id"], task_version=r.task["updated_at"],
+                                                 transfer_version=transfer["updated_at"]))
+    review = recovery.review(r.task["id"])
+    assert review.file_check_outcome
+    assert review.file_check_outcome["attempts"] == checks
+    assert review.file_check_outcome["finished"] is finished
+    assert review.file_check_outcome["status"] == status
+    assert not review.can_replace_source and not review.confirmed_packs
+    provider.offload.assert_not_called()
+    provider.list_bound_directory.assert_not_called()
+
+
 @pytest.mark.parametrize(("file_name", "expected"), [
     ("沧元图 S01E02.mkv", "resume"),
     ("沧元图 S01E01.mkv", "replace"),

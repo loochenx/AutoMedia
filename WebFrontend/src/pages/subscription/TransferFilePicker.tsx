@@ -6,7 +6,7 @@ import { ActionNotice, Dialog, Empty, ErrorState, Loading } from "../../componen
 import { useActionFeedback } from "../../hooks";
 import type { components } from "../../generated/api";
 import type { TaskCandidate } from "../../types";
-import { episodeCode, episodeOutputLabel, fileSizeLabel } from "../../uiLabels";
+import { dateTimeLabel, episodeCode, episodeOutputLabel, fileSizeLabel } from "../../uiLabels";
 import { CandidateCard } from "../candidateParts";
 
 export function candidateDialogTitle(episode: string | null) {
@@ -23,11 +23,14 @@ function filesDialogTitle(episode: string | null) {
 
 type ReviewTask = components["schemas"]["TransferFileReviewTask"];
 type ReviewTarget = { task: ReviewTask; transferId: string };
-type ReviewResult = "adopted" | "replaced";
+type ReviewResult = "adopted" | "replaced" | "pack_replaced" | "pack_reused";
+const manifestSavedMessage = "已保存原下载清单";
 
 export function fileReviewSuccessMessage(result?: ReviewResult) {
   if (result === "adopted") return "已核验并收编";
   if (result === "replaced") return "已排队重新找源";
+  if (result === "pack_reused") return "已排队复用已有转存";
+  if (result === "pack_replaced") return "已排队用所选合集补本集";
   return "文件已确认，整理中";
 }
 
@@ -99,8 +102,22 @@ function TransferFilePicker({
     retry: false,
   });
   const action = useActionFeedback();
+  const [reloadAfterSave, setReloadAfterSave] = useState(false);
+  const [selectedPack, setSelectedPack] = useState("");
+  const refreshSavedManifest = async () => {
+    await files.refetch({ throwOnError: true });
+    setReloadAfterSave(false);
+  };
   if (files.isLoading) return <Loading />;
-  if (files.error) return <ErrorState error={files.error} />;
+  if (files.error) {
+    if (!reloadAfterSave) return <ErrorState error={files.error} />;
+    return <section>
+      <p role="status">清单已保存，但读取失败。刷新不会重新核对原下载。</p>
+      <ErrorState error={files.error} />
+      <button disabled={action.busy || files.isFetching}
+        onClick={() => void action.run(refreshSavedManifest, manifestSavedMessage)}>刷新清单</button>
+    </section>;
+  }
   const rows = files.data?.files || [];
   const recovery = files.data?.recovery;
   if (expectedTransferId && recovery?.transferId !== expectedTransferId) {
@@ -130,13 +147,18 @@ function TransferFilePicker({
   const reviewContext = <>
     {group}
     {output && <p className="muted">整理编号 {episodeOutputLabel(output)}</p>}
+    {recovery?.fileCheckOutcome && <p role="status">
+      {recovery.fileCheckOutcome.finished ? "核查已结束：" : "最近一次核查："}
+      {recovery.fileCheckOutcome.reason} · {dateTimeLabel(recovery.fileCheckOutcome.checkedAt)}
+    </p>}
     {recovery?.canRecheckFiles && recovery.transferVersion && (
       <button className="primary" disabled={busy} onClick={() => void action.run(async () => {
         await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/recheck-transfer-files`, {
           taskVersion: recovery.taskVersion, transferVersion: recovery.transferVersion,
         });
-        await files.refetch({ throwOnError: true });
-      }, "已补齐原转存文件清单")}>核对原下载文件</button>
+        setReloadAfterSave(true);
+        await refreshSavedManifest();
+      }, manifestSavedMessage)}>核对原下载文件</button>
     )}
   </>;
   const held = recovery?.reasonCode === "held_transfer_missing" || recovery?.reasonCode === "held_transfer_unverified";
@@ -170,14 +192,50 @@ function TransferFilePicker({
     </section>;
   }
   if (recovery?.reasonCode === "cross_season_numbering") {
+    const packs = recovery.confirmedPacks ?? [];
+    const pack = packs.find(item => item.resourceId === selectedPack);
     return <section className="candidate-section">
       {reviewContext}
       <p role="status">{recovery.reason}</p>
       {rows.map(file => <p key={file.fileId}>{file.name}</p>)}
+      {packs.length > 0 && recovery.transferVersion && <>
+        <label className="field-group">
+          <span>已确认连续编号的合集</span>
+          <select value={pack?.resourceId ?? ""} disabled={busy} onChange={event => {
+            action.clearFeedback();
+            setSelectedPack(event.target.value);
+          }}>
+            <option value="">选择合集</option>
+            {packs.map(item => <option value={item.resourceId} key={item.resourceId}>{item.title}</option>)}
+          </select>
+        </label>
+        {pack && <p>{pack.canReuse
+          ? "只复用已完成的转存；证据变化时停下，不会重新转存。"
+          : "未找到可复用的文件。新转存可能转入整包，仍只为当前集建任务。"}</p>}
+        <button disabled={busy || !pack} onClick={() => void (async () => {
+          if (!pack) return;
+          const outcome = await action.run(async () => {
+            await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/replace-source`, {
+              taskVersion: recovery.taskVersion,
+              transferVersion: recovery.transferVersion,
+              confirmedPackResourceId: pack.resourceId,
+              reuseOnly: Boolean(pack.canReuse),
+            });
+            await onDone();
+            return true;
+          });
+          if (outcome) onConfirmed(pack.canReuse ? "pack_reused" : "pack_replaced", next);
+        })()}>{pack ? (pack.canReuse ? "复用已有转存" : "新转存补本集") : "选择合集后继续"}</button>
+      </>}
+      <ActionNotice feedback={action.feedback} />
     </section>;
   }
   if (held && !recovery?.canReplaceSource) {
-    return <section>{reviewContext}<p role="status">{recovery?.reason}</p></section>;
+    return <section>
+      {reviewContext}
+      <p role="status">{recovery?.reason}</p>
+      <ActionNotice feedback={action.feedback} />
+    </section>;
   }
   if (!rows.length && !recovery?.canReplaceSource) {
     return <>{reviewContext}<Empty hint={recovery?.reason || "请核对原结果或换源。"}>

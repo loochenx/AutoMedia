@@ -231,6 +231,46 @@ async def settle_received_files_async(conn: sqlite3.Connection, task_id: str, ch
     return await filesystem_work(conn,checkpoint,settle)
 
 
+def strictly_reusable_pack(
+    conn: sqlite3.Connection, task: dict, share_hash: str, drive_id: str, target_dir: str,
+) -> tuple[str, str] | None:
+    """One guarded completed pack and one real matching video, no provider I/O."""
+    if not conn.in_transaction:
+        raise RuntimeError("identity_pack_requires_snapshot")
+    context = FrozenDeliveryContextV2(**json.loads(task.get("delivery_context_json") or "{}"))
+    validate_episode_binding(conn, task, context)
+    rows = conn.execute(
+        """SELECT t.* FROM transfer_job t
+           JOIN delivery_transfer_submit_guard g ON g.transfer_job_id=t.id
+           WHERE COALESCE(t.share_hash,t.url_hash)=? AND t.drive_id=? AND t.target_dir=?
+             AND t.transfer_type='magnet' AND t.state='completed' AND t.receive_phase='completed'
+           ORDER BY t.updated_at DESC,t.id LIMIT 26""", (share_hash, drive_id, target_dir),
+    ).fetchall()
+    if len(rows) > 25:
+        return None
+    proof: tuple[str, str] | None = None
+    for row in rows:
+        try:
+            source, submission = received_submission(conn, row, task["id"])
+            if not _complete_manifest(row, submission.selected_file_ids):
+                continue
+            listed = _received_manifest(row)
+            files = capture_original_files(listed, row["target_dir"])
+            hits = [match for match in resolve_original_files(conn, source, files)
+                    if match.state == "resolved" and match.episode_ids == (context.episode_identity_id,)]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if len(hits) != 1:
+            continue
+        if not any(file.get("id") == hits[0].file.file_id and isinstance(file.get("pickcode"), str)
+                   and file["pickcode"] for file in listed):
+            continue
+        if proof is not None:
+            return None
+        proof = row["id"], row["updated_at"]
+    return proof
+
+
 async def completed_identity_transfer(conn: sqlite3.Connection,task_id: str,url: str,drive_id: str,target_dir: str) -> tuple[bool,str | None]:
     """Bounded pack reuse uses original names and never the legacy scorer."""
     from .candidates import candidate_proof

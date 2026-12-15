@@ -795,6 +795,30 @@
         "title": "ConfirmTransferFile",
         "type": "object"
       },
+      "ConfirmedTransferPack": {
+        "additionalProperties": true,
+        "properties": {
+          "canReuse": {
+            "default": false,
+            "title": "Canreuse",
+            "type": "boolean"
+          },
+          "resourceId": {
+            "title": "Resourceid",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId",
+          "title"
+        ],
+        "title": "ConfirmedTransferPack",
+        "type": "object"
+      },
       "ConnectionStatus": {
         "properties": {
           "pan115": {
@@ -9274,6 +9298,11 @@
             ],
             "title": "Confirmedpackresourceid"
           },
+          "reuseOnly": {
+            "default": false,
+            "title": "Reuseonly",
+            "type": "boolean"
+          },
           "taskVersion": {
             "title": "Taskversion",
             "type": "string"
@@ -16712,6 +16741,57 @@
         "title": "TmdbSiblingsResponse",
         "type": "object"
       },
+      "TransferFileCheckOutcome": {
+        "additionalProperties": true,
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "checkedAt": {
+            "title": "Checkedat",
+            "type": "string"
+          },
+          "finished": {
+            "title": "Finished",
+            "type": "boolean"
+          },
+          "providerStatus": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Providerstatus"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "failed",
+              "unknown",
+              "temporary"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "checkedAt",
+          "attempts",
+          "finished"
+        ],
+        "title": "TransferFileCheckOutcome",
+        "type": "object"
+      },
       "TransferFilePage": {
         "additionalProperties": true,
         "properties": {
@@ -16806,6 +16886,23 @@
             "default": false,
             "title": "Canreplacesource",
             "type": "boolean"
+          },
+          "confirmedPacks": {
+            "items": {
+              "$ref": "#/components/schemas/ConfirmedTransferPack"
+            },
+            "title": "Confirmedpacks",
+            "type": "array"
+          },
+          "fileCheckOutcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransferFileCheckOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "localAssetId": {
             "anyOf": [
@@ -17697,7 +17794,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "5.0.8"
+    "version": "5.0.9"
   },
   "openapi": "3.1.0",
   "paths": {

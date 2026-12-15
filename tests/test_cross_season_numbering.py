@@ -147,13 +147,22 @@ def test_explicit_pack_replacement_stays_pinned(mismatch):
         statement, = sources.prepare(origin, series)
     recovery = r.engine.transfer_recovery
     versions = dict(task_version=r.task["updated_at"], transfer_version=transfer["updated_at"])
+    assert recovery.review(r.task["id"]).confirmed_packs == []
     for selected in (None, "missing", resource):
         with pytest.raises(ValueError):
             recovery.replace_source(r.task["id"], confirmed_pack=selected, **versions)
     assert not r.conn.execute("SELECT 1 FROM pipeline_task WHERE replaces_task_id IS NOT NULL").fetchone()
     with write_transaction(r.conn):
         sources.confirm(statement, expected_revision=1, mode="continuous")
+    review = recovery.review(r.task["id"])
+    assert review.reason_code == "cross_season_numbering" and not review.can_replace_source
+    assert review.confirmed_packs == [{"resource_id": resource, "title": "沧元图 [01-02 Fin] 1080p", "can_reuse": False}]
+    with pytest.raises(ValueError, match="未找到可唯一复用"):
+        recovery.replace_source(r.task["id"], confirmed_pack=resource, reuse_only=True, **versions)
+    assert not r.conn.execute("SELECT 1 FROM pipeline_task WHERE replaces_task_id IS NOT NULL").fetchone()
+    r.drive.assert_not_called()
     child = recovery.replace_source(r.task["id"], confirmed_pack=resource, **versions)
+    assert recovery.review(r.task["id"]).confirmed_packs == []
     assert recovery.replace_source(r.task["id"], confirmed_pack=resource, **versions)["id"] == child["id"]
     with pytest.raises(ValueError):
         recovery.replace_source(r.task["id"], confirmed_pack="other", **versions)
@@ -169,10 +178,11 @@ def test_explicit_pack_replacement_stays_pinned(mismatch):
     r.drive.assert_not_called()
 
 
-def test_confirmed_sibling_reuses_single_completed_download(mismatch):
+@pytest.mark.parametrize("evidence_changed", [False, True])
+def test_confirmed_sibling_reuses_single_completed_download(mismatch, evidence_changed):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
-    from app.services.episode_identity.execution_files import settle_received_files
+    from app.services.episode_identity.execution_files import settle_received_files, strictly_reusable_pack
     from test_episode_source_replacement import ALTERNATE
 
     r = mismatch
@@ -209,9 +219,36 @@ def test_confirmed_sibling_reuses_single_completed_download(mismatch):
     r.engine.transfer._sync_reservation_outcome(child["id"])
     with write_transaction(r.conn):
         assert settle_received_files(r.conn, child["id"], checkpoint=lambda: None)
-    sibling, _ = store.create_task(r.sub, 1, 1)
+    old_sibling, _ = store.create_task(r.sub, 1, 1)
+    context = r.engine._asset_delivery_context(old_sibling)
+    from app.domain import TaskState
+    store.transition(old_sibling["id"], TaskState.CANCELLED, "transfer", "测试等待替代任务")
+    sibling, created = store.create_task(r.sub, 1, 1, replaces=(old_sibling["id"], context))
+    assert created
+    completed = store.get_transfer(job["id"])
+    with write_transaction(r.conn):
+        exact = strictly_reusable_pack(r.conn, sibling, completed["share_hash"], completed["drive_id"], completed["target_dir"])
+        assert exact == (completed["id"], completed["updated_at"])
+        # Simulate the durable pin written atomically by the scheduling API.
+        binding = r.conn.execute(
+            "SELECT e.series_id,b.episode_id FROM episode_task_binding b JOIN episode_identity e ON e.id=b.episode_id WHERE b.task_id=?",
+            (sibling["id"],),
+        ).fetchone()
+        EpisodeIdentityStore(r.conn).record_event(binding["series_id"], "confirmed_pack_replacement", {
+            "resource": resource, "share": completed["share_hash"], "replacement": sibling["id"],
+            "episode": binding["episode_id"], "reuse": {"id": exact[0], "version": exact[1]},
+        })
+    sibling = store.get_task(sibling["id"])
     asyncio.run(r.engine.search.run(sibling))
+    if evidence_changed:
+        store.update_transfer(job["id"], discovered_files=[files[1]])
+    count_before = r.conn.execute("SELECT count(*) FROM transfer_job").fetchone()[0]
     asyncio.run(r.engine._submit_transfer(store.get_task(sibling["id"])))
+    assert r.conn.execute("SELECT count(*) FROM transfer_job").fetchone()[0] == count_before
+    client.offload.assert_awaited_once()
+    if evidence_changed:
+        assert store.get_task(sibling["id"])["failure_code"] == "reuse_evidence_changed"
+        return
     assert store.get_task(sibling["id"])["transfer_job_id"] == job["id"]
     with write_transaction(r.conn):
         assert settle_received_files(r.conn, sibling["id"], checkpoint=lambda: None)

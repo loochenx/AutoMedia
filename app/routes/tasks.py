@@ -43,6 +43,7 @@ class AdoptExistingFile(BaseModel):
 
 class ReplaceTransferSource(BaseModel):
     confirmedPackResourceId: str | None = Field(default=None, min_length=1, max_length=128)
+    reuseOnly: bool = False
     taskVersion: str
     transferVersion: str
 
@@ -234,7 +235,7 @@ def create_router(services: Any) -> APIRouter:
         try:
             replacement = services.api_pipeline.transfer_recovery.replace_source(
                 task_id, task_version=payload.taskVersion, transfer_version=payload.transferVersion,
-                confirmed_pack=payload.confirmedPackResourceId,
+                confirmed_pack=payload.confirmedPackResourceId, reuse_only=payload.reuseOnly,
             )
             return {**to_camel(replacement), "jobId": f"media:{replacement['id']}"}
         except KeyError:

@@ -428,9 +428,27 @@ class TransferStage:
         except (TypeError, ValueError) as exc:
             self._fail_reserved_task(task, str(exc), "任务冻结配置已变化，未请求 115")
             return
+        reuse_pin = None
+        reuse_transfer_id: str | None
         if task['media_kind'] == 'tv':
-            from app.services.episode_identity.execution_files import completed_identity_transfer
-            reuse_completed,reuse_transfer_id=await completed_identity_transfer(self.conn,task['id'],candidate['transfer_url'],drive['id'],target_dir)
+            from app.services.episode_identity.confirmed_pack import pinned_pack
+            from app.services.episode_identity.execution_files import completed_identity_transfer, strictly_reusable_pack
+            reuse_pin = (pinned_pack(self.conn, task) or {}).get("reuse")
+            if reuse_pin is not None:
+                from app.services.filesystem_catalog.query import CatalogQuery
+                try:
+                    with CatalogQuery(self.conn).snapshot():
+                        verified = strictly_reusable_pack(
+                            self.conn, task, resource_share_hash(candidate["transfer_url"]), drive["id"], target_dir,
+                        )
+                except (KeyError, TypeError, ValueError):
+                    verified = None
+                if verified is None or verified != (reuse_pin.get("id"), reuse_pin.get("version")):
+                    self._fail_reserved_task(task, "reuse_evidence_changed", "原转存文件证据已变化，未发起 115 转存")
+                    return
+                reuse_completed, reuse_transfer_id = True, verified[0]
+            else:
+                reuse_completed,reuse_transfer_id=await completed_identity_transfer(self.conn,task['id'],candidate['transfer_url'],drive['id'],target_dir)
         else:
             reuse_completed, reuse_transfer_id = self._completed_transfer_answers(
                 task, candidate["transfer_url"], drive["id"], target_dir=target_dir
@@ -492,6 +510,9 @@ class TransferStage:
             self._fail_reserved_task(task, str(code), "转存预留校验失败，已停止自动提交")
             return
         if reservation_decision is not None and reservation_decision.reservation.transfer_job_id:
+            if reuse_pin is not None and reservation_decision.reservation.transfer_job_id != reuse_transfer_id:
+                self._fail_reserved_task(task, "reuse_binding_conflict", "预留绑定了另一笔转存，未请求 115")
+                return
             transfer = self._link_reserved_transfer(
                 task, reservation_decision.reservation.transfer_job_id
             )
@@ -510,16 +531,20 @@ class TransferStage:
             self.store.release(task["id"], utcnow() + timedelta(seconds=30))
             return
         else:
-            transfer = self.store.find_or_create_transfer(
-                task["id"],
-                candidate["transfer_url"],
-                drive["id"],
-                target_dir,
-                reuse_unconfirmed_failure=False,
-                reuse_completed=reuse_completed,
-                reuse_transfer_id=reuse_transfer_id,
-                exclude_transfer_id=task.get("retry_transfer_id"),
-            )
+            if reuse_pin is not None:
+                assert reuse_transfer_id is not None  # Verified above. No creation path for reuse-only.
+                transfer = self._link_reserved_transfer(task, reuse_transfer_id)
+            else:
+                transfer = self.store.find_or_create_transfer(
+                    task["id"],
+                    candidate["transfer_url"],
+                    drive["id"],
+                    target_dir,
+                    reuse_unconfirmed_failure=False,
+                    reuse_completed=reuse_completed,
+                    reuse_transfer_id=reuse_transfer_id,
+                    exclude_transfer_id=task.get("retry_transfer_id"),
+                )
             if reservation_decision is not None:
                 if self._has_legacy_transfer_claim(transfer["id"], task["id"]):
                     self._fail_reserved_task(
@@ -535,6 +560,12 @@ class TransferStage:
                 except DeliveryReservationError as exc:
                     self._fail_reserved_task(task, exc.code, "转存记录绑定失败，已停止自动提交")
                     return
+        if reuse_pin is not None and (
+            transfer["id"] != reuse_pin["id"] or transfer["updated_at"] != reuse_pin["version"]
+            or transfer["state"] != "completed" or transfer.get("receive_phase") != "completed"
+        ):
+            self._fail_reserved_task(task, "reuse_evidence_changed", "原转存结果已变化，未发起 115 转存")
+            return
         self.store.set_fields(task["id"], retry_transfer_id=None)
         if transfer["state"] == "failed":
             if transfer.get("failure_code") in self.SHARED_TRANSFER_NOTES:

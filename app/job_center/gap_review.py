@@ -11,6 +11,11 @@ from app.services.episode_gap_query import verified_gap_ids
 from app.services.episode_gaps import save_round
 from app.services.gap_insights import recommendations
 from app.services.library_inventory import InventoryUnavailable
+from app.services.pan115 import Pan115DirectoryError
+from app.services.pan115_guard import (
+    Pan115CircuitOpenError, Pan115CredentialError, Pan115PermanentError,
+    Pan115RiskError, Pan115TransientError,
+)
 
 if TYPE_CHECKING:
     from .gap_jobs import GapJobs
@@ -41,6 +46,8 @@ def enqueue_review(jobs: GapJobs, now: datetime) -> None:
     row = conn.execute("SELECT j.id " + _REVIEW + """
         AND NOT EXISTS (SELECT 1 FROM job_run r WHERE r.kind='episode_gap_review'
                         AND r.target_id=j.id AND r.created_at>?)
+        AND NOT EXISTS (SELECT 1 FROM transfer_file_review_outcome o WHERE o.transfer_job_id=j.id
+                        AND o.transfer_version=j.updated_at AND o.finished=1)
         ORDER BY j.updated_at,j.id LIMIT 1""", (iso(now - timedelta(days=1)),)).fetchone()
     if row:
         jobs.center.store.enqueue(module="resources", kind="episode_gap_review", title="核对原转存",
@@ -72,8 +79,17 @@ async def review_transfer(jobs: GapJobs, job: dict) -> None:
                 continue
             review = recovery.review(task["id"])
             if review.can_recheck_files and review.transfer_version and review.transfer_id == job["target_id"]:
-                await recovery.recheck_manifest(task["id"], task_version=review.task_version,
-                                                transfer_version=review.transfer_version)
+                try:
+                    await recovery.recheck_manifest(task["id"], task_version=review.task_version,
+                                                    transfer_version=review.transfer_version)
+                except (ValueError, Pan115CircuitOpenError, Pan115CredentialError, Pan115PermanentError,
+                        Pan115RiskError, Pan115TransientError, Pan115DirectoryError):
+                    # Only swallow a recorded result for this exact generation;
+                    # a stale request, cancellation or programming error must not count.
+                    outcome = recovery.review(task["id"]).file_check_outcome
+                    if not outcome or outcome == review.file_check_outcome:
+                        raise
+                    jobs.center.store.progress(job["id"], "review", outcome["reason"])
                 check(job["id"])
                 tasks = _verified_tasks(jobs.conn, jobs, job["target_id"])
                 break
@@ -89,7 +105,9 @@ async def review_transfer(jobs: GapJobs, job: dict) -> None:
         if missing and task["subscription_id"] != missing[0]["subscription_id"]:
             continue
         review = recovery.review(task["id"])
-        if not review.can_replace_source or review.transfer_id != job["target_id"]:
+        # Discovery may run without authorization to replace. It indexes leads
+        # only, and must leave the original reservation and task untouched.
+        if review.transfer_id != job["target_id"] or not (review.can_replace_source or review.file_check_outcome):
             continue
         sub = engine.subscription_repo.get(task["subscription_id"])
         if sub and not recommendations(engine.search, task, sub):
@@ -106,8 +124,13 @@ async def review_transfer(jobs: GapJobs, job: dict) -> None:
         except InventoryUnavailable:
             return
         versions = {t["id"]: t["updated_at"] for t in missing}
-        current = [t for t in fresh if versions.get(t["id"]) == t["updated_at"]
-                   and recovery.review(t["id"]).can_replace_source and not recommendations(engine.search, t, sub)]
+        current = []
+        for task in fresh:
+            if versions.get(task["id"]) != task["updated_at"]:
+                continue
+            review = recovery.review(task["id"])
+            if (review.can_replace_source or review.file_check_outcome) and not recommendations(engine.search, task, sub):
+                current.append(task)
         if current:
             facts = await jobs.discover(job, sub, current[0], True)
             check(job["id"])

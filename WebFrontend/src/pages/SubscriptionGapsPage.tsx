@@ -65,7 +65,7 @@ export function SubscriptionGapsPage() {
         <p>当前覆盖按缺集索引统计。累计补齐仅计有交付回执的补搜或换源剧集，各来源分别去重。</p>
       </details>}
       <NumberingAudit />
-      <SegmentedFilter label="缺集状态" value={filter}
+      <SegmentedFilter label="按处理进度筛选" value={filter}
         options={filters.map(key => [key, `${gapGroupLabels[key]} ${data.counts[key]}`])}
         onChange={value => setParams(value === "all" ? {} : { filter: value })} />
       <ActionNotice feedback={action.feedback} />
@@ -76,7 +76,7 @@ export function SubscriptionGapsPage() {
             <div>
               <div className="row-actions">
                 <strong>{gap.title} · {episodeCoordinateLabel(gap.season, gap.episode)}</strong>
-                <Status value={gap.group === "review" ? "warning" : gap.group} label={gapGroupLabels[gap.group]} />
+                <Status value="warning" label="缺集" />
               </div>
               <p>{gap.reason}</p>
               {gap.alternatives && (gap.alternatives.length

@@ -83,7 +83,15 @@ def review_gap(engine: PipelineEngine, task: dict, subscription: dict, item: dic
     elif review.reason_code == CROSS_SEASON:
         item["reason"] = review.reason
     elif review.reason_code == "manifest_truncated":
-        item["reason"] = "原转存清单不完整，待核对原下载"
+        result = review.file_check_outcome
+        if result:
+            item["reason"] = ("核查已结束：" if result["finished"] else "") + result["reason"]
+            try:
+                item["alternatives"] = recommendations(engine.search, engine.store.get_task(task["id"]), subscription)
+            except (KeyError, ValueError):
+                pass
+        else:
+            item["reason"] = "原转存清单不完整，待核对原下载"
     elif review.status == "choose_file":
         item["reason"] = "原转存文件未能唯一匹配，暂不能换源"
 

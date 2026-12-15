@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import PurePosixPath
 import sqlite3
@@ -27,6 +27,11 @@ from app.services.episode_identity.confirmed_pack import pinned_pack, validate_a
 from app.services.episode_identity.season_guard import CROSS_SEASON
 from app.services.library_inventory import FilesystemLibrary
 from app.services.organizer import VIDEO_EXTENSIONS
+from app.services.pan115 import OfflineTaskReviewError, Pan115DirectoryError
+from app.services.pan115_guard import (
+    Pan115CircuitOpenError, Pan115CredentialError, Pan115PermanentError,
+    Pan115RiskError, Pan115TransientError,
+)
 
 
 Row = dict[str, Any]
@@ -56,6 +61,8 @@ class RecoveryReview:
     local_asset_version_id: str | None = None
     can_replace_source: bool = False
     can_recheck_files: bool = False
+    confirmed_packs: list[dict[str, str | bool]] = field(default_factory=list)
+    file_check_outcome: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -260,13 +267,15 @@ class CompletedTransferRecovery:
                     *common, "blocked",
                     "原转存文件清单不完整，请核对原下载" if can_recheck else "缺少原下载记录，请先核对原转存",
                     "manifest_truncated", can_recheck_files=can_recheck,
+                    file_check_outcome=self._file_check_outcome(transfer["id"], transfer["updated_at"]),
                 )
             chosen = self.select(task, transfer.get("discovered_files") or [], transfer)
             if chosen is None:
                 if isinstance(context, FrozenDeliveryContextV2):
                     from app.services.episode_identity.execution_files import received_numbering_conflict
                     if received_numbering_conflict(self.conn, task, transfer):
-                        return RecoveryReview(*common, "blocked", NUMBERING_WARNING, CROSS_SEASON)
+                        return RecoveryReview(*common, "blocked", NUMBERING_WARNING, CROSS_SEASON,
+                            confirmed_packs=self._confirmed_pack_options(task, transfer, context))
                 replaceable = self._can_replace_source(task, transfer, context)
                 if replaceable and self._cutover_owner(task_id):
                     return RecoveryReview(*common, "blocked", "原转存清单不含本集，可保留原记录并换源补集",
@@ -332,6 +341,36 @@ class CompletedTransferRecovery:
             if own_snapshot:
                 self.conn.rollback()
 
+    def _file_check_outcome(self, transfer_id: str, version: str) -> dict | None:
+        row = self.conn.execute(
+            """SELECT status, provider_status, reason, checked_at, attempts, finished
+               FROM transfer_file_review_outcome WHERE transfer_job_id=? AND transfer_version=?""",
+            (transfer_id, version),
+        ).fetchone()
+        return {**dict(row), "finished": bool(row["finished"])} if row is not None else None
+
+    def _record_file_check_outcome(
+        self, transfer_id: str, version: str, status: str, reason: str, provider_status: str | None = None,
+    ) -> None:
+        with write_transaction(self.conn):
+            # A newer original manifest must not inherit failed checks from
+            # an earlier generation; these rows never become provider facts.
+            current = self.conn.execute("SELECT updated_at FROM transfer_job WHERE id=?", (transfer_id,)).fetchone()
+            if current is None or current["updated_at"] != version:
+                return
+            previous = self._file_check_outcome(transfer_id, version)
+            attempts = (previous["attempts"] if previous else 0) + 1
+            finished = status in {"failed", "unknown"} or attempts >= 3
+            self.conn.execute(
+                """INSERT INTO transfer_file_review_outcome(
+                    transfer_job_id, transfer_version, attempts, status, provider_status, reason, checked_at, finished
+                ) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(transfer_job_id) DO UPDATE SET
+                    transfer_version=excluded.transfer_version, attempts=excluded.attempts, status=excluded.status,
+                    provider_status=excluded.provider_status, reason=excluded.reason,
+                    checked_at=excluded.checked_at, finished=excluded.finished""",
+                (transfer_id, version, attempts, status, provider_status, reason, iso(), int(finished)),
+            )
+
     async def recheck_manifest(self, task_id: str, *, task_version: str, transfer_version: str) -> None:
         task, transfer, context = self._state(task_id)
         recorded = transfer.get("submit_result") or {}
@@ -355,8 +394,22 @@ class CompletedTransferRecovery:
             try:
                 async with asyncio.timeout(90):
                     output, files = await verify_completed_manifest(client, transfer)
+            except OfflineTaskReviewError as exc:
+                self._record_file_check_outcome(transfer_id, transfer_version, exc.status, str(exc), exc.provider_status)
+                raise
             except TimeoutError:
-                raise ValueError("原转存核对超时，文件清单仍待核对") from None
+                reason = "原转存核对超时，未取得完整清单"
+                self._record_file_check_outcome(transfer_id, transfer_version, "temporary", reason)
+                raise ValueError(reason) from None
+            except (Pan115CircuitOpenError, Pan115RiskError, Pan115TransientError):
+                self._record_file_check_outcome(transfer_id, transfer_version, "temporary", "115 暂时无法核对")
+                raise
+            except (Pan115CredentialError, Pan115PermanentError, Pan115DirectoryError):
+                self._record_file_check_outcome(transfer_id, transfer_version, "unknown", "115 登录或原目录无法核对")
+                raise
+            except ValueError as exc:
+                self._record_file_check_outcome(transfer_id, transfer_version, "unknown", str(exc))
+                raise
             with write_transaction(self.conn):
                 latest, latest_transfer, latest_context = self._state(task_id)
                 if (latest["updated_at"] != task_version or latest_transfer["id"] != transfer_id
@@ -421,6 +474,43 @@ class CompletedTransferRecovery:
             raise ValueError("当前库存已有本集，请先核对现有文件")
         return pack_hash
 
+    def _confirmed_pack_options(
+        self, task: Row, transfer: Row, context: FrozenDeliveryContextV2,
+    ) -> list[dict[str, str | bool]]:
+        from app.services.episode_identity.candidates import proofs_for_target
+        from app.services.episode_identity.execution_files import strictly_reusable_pack
+        from app.services.episode_identity.confirmed_pack import whole_pack
+        from app.services.filesystem_catalog.query import CatalogQuery
+
+        options: list[dict[str, str | bool]] = []
+        seen: set[str] = set()
+        with CatalogQuery(self.conn).snapshot():
+            for proof in proofs_for_target(self.conn, context.episode_identity_id):
+                source = proof.claim
+                if not whole_pack(self.conn, source):
+                    continue
+                row = self.conn.execute(
+                    """SELECT r.id, r.title FROM resource_origin o JOIN resource_item r ON r.id=o.resource_id
+                       WHERE o.id=? AND r.transfer_type='magnet' AND r.permanent_state IS NULL""",
+                    (source.origin_id,),
+                ).fetchone()
+                if row is None or row["id"] in seen:
+                    continue
+                if len(seen) == 12:
+                    break
+                seen.add(row["id"])
+                try:
+                    pack_hash = self._require_replaceable(task, transfer, context, confirmed_pack=row["id"])
+                    can_reuse = bool(pack_hash and strictly_reusable_pack(
+                        self.conn, task, pack_hash, context.drive_id, context.transfer_target_dir,
+                    ))
+                except (ValueError, KeyError):
+                    continue
+                options.append({"resource_id": row["id"], "title": row["title"], "can_reuse": can_reuse})
+                if len(options) == 5:
+                    break
+        return options
+
     def _can_replace_source(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> bool:
         from app.services.filesystem_catalog.query import CatalogQuery
 
@@ -432,8 +522,11 @@ class CompletedTransferRecovery:
         return True
 
     def replace_source(self, task_id: str, *, task_version: str, transfer_version: str,
-                       confirmed_pack: str | None = None) -> Row:
+                       confirmed_pack: str | None = None, reuse_only: bool = False) -> Row:
+        from app.services.episode_identity.execution_files import strictly_reusable_pack
         from app.services.episode_identity.store import EpisodeIdentityStore
+        if reuse_only and confirmed_pack is None:
+            raise ValueError("仅复用时必须选择经核验的合集")
         identities = EpisodeIdentityStore(self.conn)
         with write_transaction(self.conn), identities.write():
             existing = self.conn.execute(
@@ -441,7 +534,8 @@ class CompletedTransferRecovery:
             ).fetchone()
             if existing is not None:
                 child = self.store.get_task(existing["id"])
-                if (pinned_pack(self.conn, child) or {}).get("resource") != confirmed_pack:
+                pin = pinned_pack(self.conn, child) or {}
+                if pin.get("resource") != confirmed_pack or bool(pin.get("reuse")) != reuse_only:
                     raise ValueError("已存在不同的换源任务，请刷新")
                 return child
             task = self.store.get_task(task_id)
@@ -467,6 +561,13 @@ class CompletedTransferRecovery:
                     raise ValueError("原转存已有本集匹配文件，请先核对该文件")
                 if not inherited:
                     pack_hash = self._require_replaceable(task, transfer, context, confirmed_pack=confirmed_pack)
+            reuse = None
+            if reuse_only:
+                if not pack_hash or not isinstance(context, FrozenDeliveryContextV2):
+                    raise ValueError("缺少可核验的合集证据，未排队")
+                reuse = strictly_reusable_pack(self.conn, task, pack_hash, context.drive_id, context.transfer_target_dir)
+                if reuse is None:
+                    raise ValueError("未找到可唯一复用的原文件，未新建转存")
             subscription = self.conn.execute(
                 "SELECT * FROM subscription WHERE id=?", (task["subscription_id"],),
             ).fetchone()
@@ -490,6 +591,7 @@ class CompletedTransferRecovery:
                 kind = "confirmed_pack_replacement" if pack_hash else "inherited_source_replaced"
                 identities.record_event(binding["series_id"], kind, {
                     **({"resource": confirmed_pack, "share": pack_hash} if pack_hash else {}),
+                    **({"reuse": {"id": reuse[0], "version": reuse[1]}} if reuse else {}),
                     "originalTask": task_id, "transfer": transfer["id"], "transferVersion": transfer_version,
                     "replacement": replacement["id"], "episode": binding["episode_id"],
                 })

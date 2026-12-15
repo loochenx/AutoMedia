@@ -3187,6 +3187,20 @@ export interface components {
             /** Transferversion */
             transferVersion?: string | null;
         };
+        /** ConfirmedTransferPack */
+        ConfirmedTransferPack: {
+            /**
+             * Canreuse
+             * @default false
+             */
+            canReuse?: boolean;
+            /** Resourceid */
+            resourceId: string;
+            /** Title */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** ConnectionStatus */
         ConnectionStatus: {
             /** Pan115 */
@@ -5640,6 +5654,11 @@ export interface components {
         ReplaceTransferSource: {
             /** Confirmedpackresourceid */
             confirmedPackResourceId?: string | null;
+            /**
+             * Reuseonly
+             * @default false
+             */
+            reuseOnly?: boolean;
             /** Taskversion */
             taskVersion: string;
             /** Transferversion */
@@ -7616,6 +7635,26 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** TransferFileCheckOutcome */
+        TransferFileCheckOutcome: {
+            /** Attempts */
+            attempts: number;
+            /** Checkedat */
+            checkedAt: string;
+            /** Finished */
+            finished: boolean;
+            /** Providerstatus */
+            providerStatus?: string | null;
+            /** Reason */
+            reason: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "failed" | "unknown" | "temporary";
+        } & {
+            [key: string]: unknown;
+        };
         /** TransferFilePage */
         TransferFilePage: {
             /** Files */
@@ -7655,6 +7694,9 @@ export interface components {
              * @default false
              */
             canReplaceSource?: boolean;
+            /** Confirmedpacks */
+            confirmedPacks?: components["schemas"]["ConfirmedTransferPack"][];
+            fileCheckOutcome?: components["schemas"]["TransferFileCheckOutcome"] | null;
             /** Localassetid */
             localAssetId?: string | null;
             /** Localassetversionid */
