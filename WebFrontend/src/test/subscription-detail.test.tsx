@@ -267,6 +267,76 @@ describe("订阅详情的分集定位", () => {
     expect(screen.queryByRole("button", { name: "换源补集" })).not.toBeInTheDocument();
   });
 
+  it.each([false, true])("核对成功后仍显示回执和跨季冲突（首次刷新失败：%s）", async (refreshFails) => {
+    const subscription = { ...detail, episodes: [{
+      season: 1, episode: 47, status: "failed", taskId: "task-47", canConfirmFile: true,
+    }] };
+    const incomplete = { files: [], recovery: {
+      reasonCode: "manifest_truncated", reason: "原转存文件清单不完整",
+      canRecheckFiles: true, taskVersion: "task-v1", transferVersion: "transfer-v1",
+    } };
+    const conflict = { files: [{ fileId: "f1", name: "示例.S02E17.mkv", size: 900 }], recovery: {
+      status: "blocked", reasonCode: "cross_season_numbering", reason: "请先核对剧集映射",
+    } };
+    let reads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/recheck-transfer-files")) return new Response(null, { status: 204 });
+      if (url.endsWith("/transfer-files")) {
+        reads += 1;
+        if (reads === 1) return response(incomplete);
+        if (refreshFails && reads === 2) return response({ detail: "暂时读取不到文件清单" }, 503);
+        return response(conflict);
+      }
+      return response(subscription);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPage("/subscriptions/sub-1");
+    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    fireEvent.click(await screen.findByRole("button", { name: "核对原下载文件" }));
+
+    if (refreshFails) {
+      expect(await screen.findByText(/清单已保存，但读取失败/)).toBeVisible();
+      expect(screen.getByRole("alert")).toHaveTextContent("暂时读取不到文件清单");
+      expect(screen.queryByRole("button", { name: "核对原下载文件" })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "刷新清单" }));
+    }
+    expect(await screen.findByText("已保存原下载清单")).toBeVisible();
+    expect(screen.getByText("请先核对剧集映射")).toBeVisible();
+    expect(screen.getByText("示例.S02E17.mkv")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "就是这个" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "换源补集" })).not.toBeInTheDocument();
+    const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.[0]).toBe("/api/v1/tasks/task-47/recheck-transfer-files");
+    expect(JSON.parse(String(writes[0]?.[1]?.body))).toEqual({ taskVersion: "task-v1", transferVersion: "transfer-v1" });
+  });
+
+  it("115 未确认原下载时显示具体原因，不出现保存成功或换源", async () => {
+    const subscription = { ...detail, episodes: [{
+      season: 1, episode: 47, status: "failed", taskId: "task-47", canConfirmFile: true,
+    }] };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/recheck-transfer-files")) {
+        return response({ detail: "115 原下载尚未确认完成，请先核对原下载" }, 409);
+      }
+      if (url.endsWith("/transfer-files")) return response({ files: [], recovery: {
+        reasonCode: "manifest_truncated", reason: "原转存文件清单不完整",
+        canRecheckFiles: true, taskVersion: "task-v1", transferVersion: "transfer-v1",
+      } });
+      return response(subscription);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPage("/subscriptions/sub-1");
+    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    fireEvent.click(await screen.findByRole("button", { name: "核对原下载文件" }));
+    expect(await screen.findByText("115 原下载尚未确认完成，请先核对原下载")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "刷新清单" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "换源补集" })).not.toBeInTheDocument();
+    expect(screen.queryByText("已保存原下载清单")).not.toBeInTheDocument();
+  });
+
   it("库存已有原文件时核验收编，携带资产版本且不再整理", async () => {
     const existing = { ...detail, episodes: [{season: 2, episode: 9, status: "failed", taskId: "task-9", canConfirmFile: true}] };
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {

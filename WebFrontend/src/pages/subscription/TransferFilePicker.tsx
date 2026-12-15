@@ -24,6 +24,7 @@ function filesDialogTitle(episode: string | null) {
 type ReviewTask = components["schemas"]["TransferFileReviewTask"];
 type ReviewTarget = { task: ReviewTask; transferId: string };
 type ReviewResult = "adopted" | "replaced";
+const manifestSavedMessage = "已保存原下载清单";
 
 export function fileReviewSuccessMessage(result?: ReviewResult) {
   if (result === "adopted") return "已核验并收编";
@@ -99,8 +100,21 @@ function TransferFilePicker({
     retry: false,
   });
   const action = useActionFeedback();
+  const [reloadAfterSave, setReloadAfterSave] = useState(false);
+  const refreshSavedManifest = async () => {
+    await files.refetch({ throwOnError: true });
+    setReloadAfterSave(false);
+  };
   if (files.isLoading) return <Loading />;
-  if (files.error) return <ErrorState error={files.error} />;
+  if (files.error) {
+    if (!reloadAfterSave) return <ErrorState error={files.error} />;
+    return <section>
+      <p role="status">清单已保存，但读取失败。刷新不会重新核对原下载。</p>
+      <ErrorState error={files.error} />
+      <button disabled={action.busy || files.isFetching}
+        onClick={() => void action.run(refreshSavedManifest, manifestSavedMessage)}>刷新清单</button>
+    </section>;
+  }
   const rows = files.data?.files || [];
   const recovery = files.data?.recovery;
   if (expectedTransferId && recovery?.transferId !== expectedTransferId) {
@@ -135,8 +149,9 @@ function TransferFilePicker({
         await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/recheck-transfer-files`, {
           taskVersion: recovery.taskVersion, transferVersion: recovery.transferVersion,
         });
-        await files.refetch({ throwOnError: true });
-      }, "已补齐原转存文件清单")}>核对原下载文件</button>
+        setReloadAfterSave(true);
+        await refreshSavedManifest();
+      }, manifestSavedMessage)}>核对原下载文件</button>
     )}
   </>;
   const held = recovery?.reasonCode === "held_transfer_missing" || recovery?.reasonCode === "held_transfer_unverified";
@@ -174,10 +189,15 @@ function TransferFilePicker({
       {reviewContext}
       <p role="status">{recovery.reason}</p>
       {rows.map(file => <p key={file.fileId}>{file.name}</p>)}
+      <ActionNotice feedback={action.feedback} />
     </section>;
   }
   if (held && !recovery?.canReplaceSource) {
-    return <section>{reviewContext}<p role="status">{recovery?.reason}</p></section>;
+    return <section>
+      {reviewContext}
+      <p role="status">{recovery?.reason}</p>
+      <ActionNotice feedback={action.feedback} />
+    </section>;
   }
   if (!rows.length && !recovery?.canReplaceSource) {
     return <>{reviewContext}<Empty hint={recovery?.reason || "请核对原结果或换源。"}>
