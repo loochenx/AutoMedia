@@ -654,12 +654,13 @@ export function SwitchField({
  * An empty list is the one screen a new user is guaranteed to read, so `hint`
  * carries the next step rather than another way of saying "nothing here".
  */
-export function Empty({ children, hint }: { children: ReactNode; hint?: ReactNode }) {
+export function Empty({ children, hint, action }: { children: ReactNode; hint?: ReactNode; action?: ReactNode }) {
   return (
     <div className="empty">
       <div>
         {children}
         {hint && <p className="empty-hint">{hint}</p>}
+        {action && <div className="empty-action">{action}</div>}
       </div>
     </div>
   );

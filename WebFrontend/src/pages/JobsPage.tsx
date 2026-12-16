@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Pause, RefreshCw, Trash2 } from "lucide-react";
+import { useEffect } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, LoadMore, PageHeader, Status, useConfirm } from "../components/UI";
@@ -76,15 +77,11 @@ export function JobsPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const view = params.get("view") === "logs" ? "logs" : "jobs";
-  const bucket = buckets.find(
-    (item) => item.key === (
-      params.get("state") || readStored("automedia.jobs.state")
-    ),
-  ) || buckets[0];
+  const requestedBucket = params.get("state");
+  const storedBucket = readStored("automedia.jobs.state");
   // 功能筛选按当前分段重置。旧链接的 module 值无法对应到当前功能，落到默认视图。
   const activeFunction = params.get("function") || "";
   const reason = params.get("attention") || "";
-  const attention = bucket.key === "attention" && Object.hasOwn(jobAttentionLabels, reason) ? reason : "";
   // 兼容旧书签和任务追踪器发出的详情链接。
   const legacyJobId = params.get("job") || params.get("task");
   const queryClient = useQueryClient();
@@ -97,6 +94,32 @@ export function JobsPage() {
     enabled: view === "jobs",
     refetchInterval: () => document.hidden ? false : 3000,
   });
+  const countOf = (functionName: string, keys: readonly (keyof JobCounts)[]) => {
+    const values = summary.data?.functions?.[functionName];
+    return keys.reduce<number>((total, key) => {
+      const value = values?.[key];
+      return total + (typeof value === "number" ? value : 0);
+    }, 0);
+  };
+  const bucketTotal = (keys: readonly (keyof JobCounts)[]) =>
+    functions.reduce((total, [name]) => total + countOf(name, keys), 0);
+  const hasAttention = bucketTotal(buckets[0].counts) > 0;
+  const explicitBucket = buckets.find(item => item.key === requestedBucket);
+  const fallbackBucket = buckets.find(item => item.key === storedBucket) || buckets[0];
+  const implicitBucket = hasAttention ? buckets[0] : fallbackBucket;
+  const bucket = explicitBucket || (requestedBucket ? buckets[0] : implicitBucket);
+  const chooseDefault = view === "jobs" && !requestedBucket && !legacyJobId;
+  const loadingDefault = chooseDefault && summary.isPending;
+  useEffect(() => {
+    if (!chooseDefault || summary.isPending) return;
+    // Pin the initial view so polling can't move the user to another group.
+    setParams(current => {
+      const next = new URLSearchParams(current);
+      next.set("state", implicitBucket.key);
+      return next;
+    }, { replace: true });
+  }, [chooseDefault, summary.isPending, implicitBucket.key, setParams]);
+  const attention = bucket.key === "attention" && Object.hasOwn(jobAttentionLabels, reason) ? reason : "";
   const list = useInfiniteQuery({
     queryKey: ["jobs", bucket.key, activeFunction, attention],
     initialPageParam: "",
@@ -108,19 +131,10 @@ export function JobsPage() {
       { signal },
     ),
     getNextPageParam: last => last.nextCursor || undefined,
-    enabled: view === "jobs",
+    enabled: view === "jobs" && !loadingDefault,
     refetchInterval: query => document.hidden || (query.state.data?.pages.length ?? 0) > 1 ? false : 3000,
   });
   const jobs = [...new Map(list.data?.pages.flatMap(page => page.items).map(job => [job.id, job])).values()];
-  const countOf = (functionName: string, keys: readonly (keyof JobCounts)[]) => {
-    const values = summary.data?.functions?.[functionName];
-    return keys.reduce<number>((total, key) => {
-      const value = values?.[key];
-      return total + (typeof value === "number" ? value : 0);
-    }, 0);
-  };
-  const bucketTotal = (keys: readonly (keyof JobCounts)[]) =>
-    functions.reduce((total, [name]) => total + countOf(name, keys), 0);
   // 只列这一段里真有任务的功能。空的功能给不出任何信息，却要占一个可点的位置。
   const chips = functions
     .map(([name, label]) => ({ name, label, count: countOf(name, bucket.counts) }))
@@ -203,7 +217,7 @@ export function JobsPage() {
         <Link to={view === "logs" ? { search: params.toString() } : "/jobs?view=logs"} aria-current={view === "logs" ? "page" : undefined}>运行日志</Link>
       </nav>
       <PageHeader
-        title="任务中心"
+        title={view === "logs" ? "运行日志" : "任务中心"}
         actions={view === "logs" ? [] : [
           {
             key: "clear-completed",
@@ -234,7 +248,7 @@ export function JobsPage() {
       />
       {view === "logs" ? <LogsPanel /> : (
         <>
-        <div className="module-tabs" aria-label="按状态查看">
+        <div className="module-tabs" role="group" aria-label="按状态查看">
           {buckets.map((item) => (
             <button
               key={item.key}
@@ -243,7 +257,7 @@ export function JobsPage() {
               onClick={() => selectBucket(item.key)}
             >
               <span>{item.label}</span>
-              <b>{bucketTotal(item.counts)}</b>
+              {summary.data && <b>{bucketTotal(item.counts)}</b>}
             </button>
           ))}
         </div>
@@ -287,7 +301,15 @@ export function JobsPage() {
         ))}
         {confirmation.element}
         <ActionNotice feedback={action.feedback} />
-        {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !jobs.length ? <Empty>暂无任务</Empty> : (
+        {loadingDefault || list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !jobs.length ? (
+          <Empty action={activeFunction || attention
+            ? <button type="button" onClick={() => selectFilters("", "")}>清除筛选</button>
+            : bucket.key !== "attention" && hasAttention
+              ? <button type="button" onClick={() => selectBucket("attention")}>查看需要处理的任务</button>
+              : undefined}>
+            {activeFunction || attention ? "没有匹配的任务" : "暂无任务"}
+          </Empty>
+        ) : (
           <section className="job-list">
             {jobs.map((job) => {
               const state = taskStateLabel(job);
@@ -297,7 +319,7 @@ export function JobsPage() {
               return (
                 <article className="job-card" key={job.id}>
                   <div className="job-card-body">
-                    <button type="button" className="job-card-main job-title" onClick={() => navigate(jobDetailUrl(job.id))}>
+                    <button type="button" className="job-card-main job-title" onClick={() => navigate(jobDetailUrl(job.id), { state: { jobSearch: params.toString() } })}>
                       <strong>{job.title}</strong><Status value={job.state} label={state} />
                     </button>
                     {metadata && <p className="job-metadata">{metadata}</p>}

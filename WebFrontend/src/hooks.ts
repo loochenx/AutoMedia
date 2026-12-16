@@ -93,7 +93,7 @@ export function useActionFeedback() {
 
 export function useFilters<T extends Record<string, string>>(
   defaults: T,
-): [T, (key: keyof T, value: string) => void] {
+): [T, (key: keyof T, value: string) => void, () => void] {
   const [params, setParams] = useSearchParams();
   const pending = useRef(params);
   pending.current = params;
@@ -111,7 +111,14 @@ export function useFilters<T extends Record<string, string>>(
     pending.current = next;
     setParams(next);
   };
-  return [values, update];
+  const reset = () => {
+    const next = new URLSearchParams(pending.current);
+    for (const key of Object.keys(defaults)) next.delete(key);
+    next.delete("cursor");
+    pending.current = next;
+    setParams(next);
+  };
+  return [values, update, reset];
 }
 
 export function useDebouncedValue<T>(value: T, delay = 300): T {

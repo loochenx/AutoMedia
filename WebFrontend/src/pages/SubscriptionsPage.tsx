@@ -53,7 +53,7 @@ function addSubscriptionUrl(params: URLSearchParams) {
 export function SubscriptionsPage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const [filters, update] = useFilters({ q: "", status: "" });
+  const [filters, update, reset] = useFilters({ q: "", status: "" });
   const keyword = filters.q.trim();
   const discover = params.get("discover") === "1";
   const legacyId = params.get("id");
@@ -131,13 +131,10 @@ export function SubscriptionsPage() {
                 );
               })}
             </section>
-          ) : archived ? (
-            <Empty>{keyword ? "没有匹配的订阅" : "暂无归档订阅"}</Empty>
-          ) : keyword ? (
-            <Empty>没有匹配的订阅</Empty>
           ) : (
-            <Empty>
-              {filters.status ? "此分类暂无订阅" : "暂无订阅"}
+            <Empty action={(keyword || (!archived && filters.status)) &&
+              <button type="button" onClick={archived ? () => update("q", "") : reset}>清除筛选</button>}>
+              {keyword ? "没有匹配的订阅" : archived ? "暂无归档订阅" : filters.status ? "此分类暂无订阅" : "暂无订阅"}
             </Empty>
           )}
         </>
