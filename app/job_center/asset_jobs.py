@@ -1,6 +1,7 @@
 """Local catalog jobs. Blocking I/O owns a separate connection in its thread."""
 
 import asyncio
+import logging
 import sqlite3
 import threading
 from contextlib import suppress
@@ -16,10 +17,14 @@ from app.file_work import catalog_connection
 from app.pipeline_store import iso, utcnow
 from app.services.filesystem_catalog.query import CatalogQuery
 from app.services.filesystem_catalog.reader import load_signing_key
+from app.services.filesystem_catalog.shadow_history import audit_catalog_database
 from app.services.filesystem_catalog.store import CatalogStateError, CatalogStore
 from app.services.local_mutations import has_table, recover_local_mutations
 
 from .constants import _JobDeferred, _json
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -195,7 +200,19 @@ class AssetCatalogJobs:
         def run(conn: sqlite3.Connection, stop: threading.Event) -> dict:
             recover_local_mutations(conn, root_id=root["id"])
             key = load_signing_key(AppPaths.STRM_KEY)
-            return scan_root(conn, root["id"], signing_key=key, cancel_check=stop.is_set)
+            result = scan_root(conn, root["id"], signing_key=key, cancel_check=stop.is_set)
+            if (result["status"] == "published" and root.get("reason") == "local_change_pending"
+                    and not stop.is_set()):
+                # Observe the already published evidence; no second filesystem walk
+                # and no authority to block or change a successful publication.
+                try:
+                    database = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
+                    if database:
+                        audit = audit_catalog_database(Path(database), root["id"], expected_scan_id=result["id"])
+                        logger.info("asset_scan_shadow %s", audit)
+                except (sqlite3.Error, ValueError, TypeError):
+                    logger.info("asset_scan_shadow unavailable")
+            return result
 
         try:
             result = await self._thread(job, run)
