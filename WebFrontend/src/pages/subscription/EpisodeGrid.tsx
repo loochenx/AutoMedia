@@ -138,6 +138,9 @@ export function EpisodeCard({
         {(episode.inventoryState !== "unknown" || episode.taskId || episode.airState !== "due")
           && <Status value={episode.deliveryHeld ? "warning" : episode.status} label={statusLabel} />}
       </div>
+      {!movie && episode.inventoryState === "present" && episode.deliveryReceipt && (
+        <p className="episode-alias">NAS 回执 · {dateTimeLabel(episode.deliveryReceipt.verifiedAt)}</p>
+      )}
       {episode.episodeOutput && <p className="episode-alias">当前整理编号 {episodeOutputLabel(episode.episodeOutput)}</p>}
       {aliasLabel && <p className="episode-alias">{aliasLabel}</p>}
       {!movie && episode.airDate && <p className="episode-alias">计划播出：{episode.airDate}</p>}

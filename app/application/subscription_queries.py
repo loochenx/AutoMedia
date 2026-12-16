@@ -10,6 +10,7 @@ from app.api_utils import public_poster_url, to_camel
 from app.application.delivery_reservation import DeliveryReservationService
 from app.application.inventory_reconciliation import subscription_counts
 from app.application.pipeline_delivery_context import frozen_episode_output
+from app.application.subscription_deliveries import attach_delivery_evidence, current_episode_deliveries
 from app.application.subscription_progress import progress_status, schedule_seasons, subscription_progress
 from app.config import AppConfig
 from app.contracts.episodes import AirState, schedule_state
@@ -141,10 +142,13 @@ class SubscriptionQueries:
         inventory_block = None
         poster = public_poster_url(subscription.get("poster_path"))
         present = set()
+        delivery_receipts = {}
         try:
             library = LibraryInventory(self.conn, self.config)
             if is_series:
-                present = library.present_episodes(tmdb_id)
+                present, delivery_receipts = current_episode_deliveries(
+                    self.conn, library.local_reader(), subscription_id, tmdb_id,
+                )
             else:
                 movie = library.media_by_tmdb(tmdb_id, "movie")
                 if movie:
@@ -257,6 +261,7 @@ class SubscriptionQueries:
                 output = outputs.get(coordinate)
                 if output is not None and output != coordinate:
                     row["episodeOutput"] = {"tmdbId": output[0], "season": output[1], "episode": output[2]}
+        delivery_batches = attach_delivery_evidence(by_key, delivery_receipts)
         active = [
             task for task in tasks if task["state"] not in FINISHED_STATE_VALUES
             and not task.get("episode_hold_reason") and not task.get("delivery_hold_reason")
@@ -277,6 +282,7 @@ class SubscriptionQueries:
             **({"inventoryBlock": inventory_block} if inventory_block else {}),
             "tasks": to_camel(tasks), "movieTask": movie_task,
             "episodes": [by_key[key] for key in sorted(by_key)],
+            **({"deliveryBatches": delivery_batches} if delivery_batches else {}),
             "activeTaskCount": len(active),
             **({"initialReconcileState": initial_reconcile["state"]} if initial_reconcile else {}),
             "expectedCount": len(progress.expected),

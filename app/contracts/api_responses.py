@@ -340,6 +340,20 @@ class EpisodeAlias(TransportModel):
     episode: int
 
 
+class EpisodeDeliveryReceipt(BaseModel):
+    receiptId: str
+    verifiedAt: str
+
+
+class DeliveryEpisodeCoordinate(BaseModel):
+    season: int
+    episode: int
+
+
+class SubscriptionDeliveryBatch(BaseModel):
+    episodes: list[DeliveryEpisodeCoordinate]
+
+
 class SubscriptionEpisode(TransportModel):
     episodeWork: EpisodeWork | None = None
     season: int
@@ -368,6 +382,7 @@ class SubscriptionEpisode(TransportModel):
     canConfirmFile: bool
     failure: Failure | None = None
     resourceWait: ResourceWait | None = None
+    deliveryReceipt: EpisodeDeliveryReceipt | None = None
 
 
 class ResourceRefresh(TransportModel):
@@ -395,6 +410,7 @@ class SubscriptionDetail(SubscriptionResponse):
     inventoryBlock: SubscriptionInventoryBlock | None = None
     movieTask: SubscriptionEpisode | None = None
     initialReconcileState: JobState | None = None
+    deliveryBatches: list[SubscriptionDeliveryBatch] | None = None
 
 
 class SubscriptionHistory(TransportModel):

@@ -3394,6 +3394,13 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** DeliveryEpisodeCoordinate */
+        DeliveryEpisodeCoordinate: {
+            /** Episode */
+            episode: number;
+            /** Season */
+            season: number;
+        };
         /** DiagnosticEntry */
         DiagnosticEntry: {
             /** At */
@@ -3683,6 +3690,13 @@ export interface components {
             episode: number;
             /** Season */
             season: number;
+        };
+        /** EpisodeDeliveryReceipt */
+        EpisodeDeliveryReceipt: {
+            /** Receiptid */
+            receiptId: string;
+            /** Verifiedat */
+            verifiedAt: string;
         };
         /** EpisodeMappingGroup */
         EpisodeMappingGroup: {
@@ -6606,6 +6620,11 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** SubscriptionDeliveryBatch */
+        SubscriptionDeliveryBatch: {
+            /** Episodes */
+            episodes: components["schemas"]["DeliveryEpisodeCoordinate"][];
+        };
         /** SubscriptionDetail */
         SubscriptionDetail: {
             /** Activetaskcount */
@@ -6623,6 +6642,8 @@ export interface components {
             category?: string | null;
             /** Createdat */
             createdAt: string;
+            /** Deliverybatches */
+            deliveryBatches?: components["schemas"]["SubscriptionDeliveryBatch"][] | null;
             /** Enabled */
             enabled: boolean | (0 | 1);
             /** Episodes */
@@ -6719,6 +6740,7 @@ export interface components {
             deliveryHeld?: boolean;
             /** Deliveryholdreason */
             deliveryHoldReason?: string | null;
+            deliveryReceipt?: components["schemas"]["EpisodeDeliveryReceipt"] | null;
             /** Episode */
             episode: number;
             episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
