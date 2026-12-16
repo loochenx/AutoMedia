@@ -412,6 +412,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/discovery/tv/{tmdb_id}/seasons/{season}/subscription-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Subscription */
+        get: operations["preview_subscription_api_v1_discovery_tv__tmdb_id__seasons__season__subscription_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/discovery/{media_type}/{tmdb_id}": {
         parameters: {
             query?: never;
@@ -6616,6 +6633,8 @@ export interface components {
             firstAirDate?: string | null;
             /** Id */
             id: string;
+            /** Initialreconcilestate */
+            initialReconcileState?: ("queued" | "running" | "waiting_user" | "waiting_resource" | "waiting_retry" | "succeeded" | "completed" | "adopted" | "failed" | "cancelled") | null;
             inventoryBlock?: components["schemas"]["SubscriptionInventoryBlock"] | null;
             /** Inventorystate */
             inventoryState?: ("current" | "unavailable") | null;
@@ -6820,6 +6839,29 @@ export interface components {
             title: string;
             /** Tmdbid */
             tmdbId: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** SubscriptionRangePreview */
+        SubscriptionRangePreview: {
+            /** Airedcount */
+            airedCount?: number | null;
+            /** Followfromepisode */
+            followFromEpisode?: number | null;
+            /**
+             * Inventorystate
+             * @enum {string}
+             */
+            inventoryState: "current" | "unavailable";
+            /** Missingcount */
+            missingCount?: number | null;
+            /** Presentcount */
+            presentCount?: number | null;
+            /**
+             * Schedulestate
+             * @enum {string}
+             */
+            scheduleState: "known" | "partial" | "unavailable";
         } & {
             [key: string]: unknown;
         };
@@ -8792,6 +8834,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiscoverySearchItem"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_subscription_api_v1_discovery_tv__tmdb_id__seasons__season__subscription_preview_get: {
+        parameters: {
+            query?: {
+                startEpisode?: number;
+            };
+            header?: never;
+            path: {
+                tmdb_id: number;
+                season: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionRangePreview"];
                 };
             };
             /** @description Validation Error */

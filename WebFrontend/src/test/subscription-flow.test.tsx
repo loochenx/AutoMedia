@@ -104,6 +104,7 @@ describe("添加订阅流程", () => {
     expect(screen.getByLabelText("订阅季")).toHaveValue("1");
 
     fireEvent.change(screen.getByLabelText("订阅季"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("追更范围"), { target: { value: "custom" } });
     fireEvent.change(screen.getByLabelText("起始集数"), { target: { value: "3" } });
     const create = screen.getByRole("button", { name: "订阅本季" });
     fireEvent.click(create);
@@ -155,6 +156,7 @@ describe("添加订阅流程", () => {
 
     await screen.findByRole("heading", { name: "九门" });
     fireEvent.change(screen.getByLabelText("订阅季"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("追更范围"), { target: { value: "custom" } });
     fireEvent.change(screen.getByLabelText("起始集数"), { target: { value: "4" } });
     fireEvent.click(screen.getByRole("button", { name: "订阅本季" }));
 

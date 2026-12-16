@@ -61,6 +61,13 @@ describe("订阅详情的分集定位", () => {
     vi.unstubAllGlobals();
   });
 
+  it("区分首次核对完成与当前缺集，不把缺集写成已交付", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => response({ ...detail, inventoryState: "current",
+      initialReconcileState: "succeeded", expectedCount: 12, presentCount: 9, missingCount: 3 })));
+    renderPage("/subscriptions/sub-1");
+    expect(await screen.findByText(/首次核对已完成。当前范围：已播 12 集，NAS 已有 9 集，缺 3 集/)).toBeVisible();
+  });
+
   it("交付暂停的分集显示当前原因和任务入口，归入需要处理", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => response({ ...detail, episodes: [{
       season: 1, episode: 195, status: "transferring", functionLabel: "转存", taskId: "task-195",

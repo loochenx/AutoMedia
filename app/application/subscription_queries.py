@@ -264,6 +264,11 @@ class SubscriptionQueries:
                 active_subscription and (not is_series or in_scope((task["season"], task["episode"])))
             ))
         ]
+        initial_reconcile = self.conn.execute(
+            """SELECT state FROM job_run WHERE kind='subscription_reconcile'
+               AND source='subscription' AND target_id=? ORDER BY created_at,id LIMIT 1""",
+            (subscription_id,),
+        ).fetchone()
         subscription.pop("reconcile_token", None)
         return {
             **to_camel(subscription), "posterURL": poster,
@@ -272,7 +277,9 @@ class SubscriptionQueries:
             **({"inventoryBlock": inventory_block} if inventory_block else {}),
             "tasks": to_camel(tasks), "movieTask": movie_task,
             "episodes": [by_key[key] for key in sorted(by_key)],
-            "activeTaskCount": len(active), "expectedCount": len(progress.expected),
+            "activeTaskCount": len(active),
+            **({"initialReconcileState": initial_reconcile["state"]} if initial_reconcile else {}),
+            "expectedCount": len(progress.expected),
             "presentCount": len(progress.expected & progress.present) if usable_inventory else None,
             "missingCount": len(progress.missing) if usable_inventory else None,
             "prewarm": prewarm_state(

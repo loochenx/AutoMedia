@@ -9,6 +9,7 @@ test("添加订阅选季后只提交一次，并可从进度继续查看", async
   await page.getByRole("searchbox", { name: "搜索片名或原名" }).fill("九门");
   await page.getByRole("button", { name: /九门/ }).click();
   await page.getByLabel("订阅季", { exact: true }).selectOption("2");
+  await page.getByRole("combobox", { name: "追更范围", exact: true }).selectOption("custom");
   await page.getByLabel("起始集数", { exact: true }).fill("3");
   await page.getByRole("button", { name: "订阅本季" }).click();
   await expect(page).toHaveURL(/\/subscriptions\/sub-created/);
@@ -21,6 +22,7 @@ test("订阅创建失败时保留所选季与起始集", async ({ page }) => {
   const state = await installMobileFixtures(page); state.failNextSubscription = true;
   await page.goto("/subscriptions/tmdb/tv/271016?discover=1&q=九门&kind=tv");
   await page.getByLabel("订阅季", { exact: true }).selectOption("2");
+  await page.getByRole("combobox", { name: "追更范围", exact: true }).selectOption("custom");
   await page.getByLabel("起始集数", { exact: true }).fill("3");
   await page.getByRole("button", { name: "订阅本季" }).click();
   await expect(page.getByRole("status")).toContainText("订阅创建失败");
@@ -184,4 +186,34 @@ test("返回订阅列表恢复筛选、已加载内容和滚动位置", async ({
   await expect(page.locator(".poster-card")).toHaveCount(40);
   await expect(card).toBeFocused();
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(previous - 10);
+});
+
+test("订阅预览不写入，确认后跟踪首次核对", async ({ page }) => {
+  const state = await installMobileFixtures(page);
+  let inventoryCurrent = true;
+  await page.route("**/api/v1/discovery/tv/271016/seasons/*/subscription-preview?*", route =>
+    route.fulfill({ json: inventoryCurrent
+      ? { scheduleState: "known", inventoryState: "current", airedCount: 2, presentCount: 1,
+        missingCount: 1, followFromEpisode: 3 }
+      : { scheduleState: "known", inventoryState: "unavailable", airedCount: 2, followFromEpisode: 3 } }));
+  let receipt = "queued";
+  await page.route("**/api/v1/subscriptions/sub-created", route => route.fulfill({ json: {
+    id: "sub-created", title: "九门", tmdbId: 271016, kind: "tv", enabled: true, episodes: [], tasks: [],
+    activeTaskCount: 0, season: 2, startEpisode: 3, initialReconcileState: receipt,
+    inventoryState: "current", expectedCount: 0, presentCount: 0, missingCount: 0,
+  } }));
+  await page.goto("/subscriptions/tmdb/tv/271016?discover=1");
+  await expect(page.getByText(/NAS 已有 1 集，缺 1 集/)).toBeVisible();
+  expect(state.subscriptionBodies).toHaveLength(0);
+  inventoryCurrent = false;
+  await page.getByLabel("订阅季", { exact: true }).selectOption("2");
+  await expect(page.getByText(/NAS 库存暂未核实/)).toBeVisible();
+  await page.getByRole("combobox", { name: "追更范围", exact: true }).selectOption("future");
+  await expect(page.getByText(/从第 3 集开始/)).toBeVisible();
+  await page.getByRole("button", { name: "订阅本季" }).click();
+  await expect(page.getByText("首次核对已排队。")).toBeVisible();
+  expect(state.subscriptionBodies).toMatchObject([{ season: 2, startEpisode: 3 }]);
+  receipt = "succeeded";
+  await page.reload();
+  await expect(page.getByText(/首次核对已完成。当前范围/)).toBeVisible();
 });
