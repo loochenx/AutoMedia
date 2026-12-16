@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { requestIdV4, serveLanHttp } from "./lanHttp";
 import { installMobileFixtures } from "./mobileFixtures";
 
 test("任务主入口优先展示待处理，显式分组不被覆盖", async ({ page }) => {
@@ -43,7 +44,8 @@ test("缺集行说明处理进度，任务返回保留原筛选和分页", async
   await expect(row).toBeVisible();
 });
 
-test("批量补搜明确只处理本页，取消不提交", async ({ page }) => {
+test("局域网 HTTP 批量补搜只处理本页，取消不提交", async ({ page, baseURL }) => {
+  const gotoLan = await serveLanHttp(page, baseURL);
   await installMobileFixtures(page);
   await page.route("**/api/v1/subscriptions/gaps?*", route => route.fulfill({ json: {
     total: 31, searchable: 31, inventoryBlocked: 0,
@@ -56,7 +58,7 @@ test("批量补搜明确只处理本页，取消不提交", async ({ page }) => 
     requests.push(route.request().postDataJSON());
     return route.fulfill({ json: { jobId: "refresh", acceptedCount: 1 } });
   });
-  await page.goto("/subscriptions/gaps?filter=waiting&offset=30");
+  await gotoLan("/subscriptions/gaps?filter=waiting&offset=30");
   const open = () => page.getByRole("button", { name: "补搜本页" }).click();
   await open();
   const dialog = page.getByRole("dialog", { name: "补搜本页" });
@@ -65,7 +67,7 @@ test("批量补搜明确只处理本页，取消不提交", async ({ page }) => 
   expect(requests).toEqual([]);
   await open();
   await dialog.getByRole("button", { name: "开始补搜" }).click();
-  await expect.poll(() => requests).toEqual([{ deep: false, taskIds: ["last"], requestId: expect.any(String) }]);
+  await expect.poll(() => requests).toEqual([{ deep: false, taskIds: ["last"], requestId: expect.stringMatching(requestIdV4) }]);
   await expect(page.getByRole("link", { name: "查看本轮补搜" })).toBeVisible();
 });
 

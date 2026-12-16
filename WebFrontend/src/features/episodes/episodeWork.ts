@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { ApiError, timedApi } from "../../api";
+import { createRequestId } from "../../requestId";
 import type { components } from "../../generated/api";
 
 type Work = components["schemas"]["EpisodeWork"];
@@ -62,7 +63,7 @@ export async function checkEpisodeSearch(ids: string[], deep = false): Promise<A
 export async function queueEpisodeSearch(ids: string[], deep = false): Promise<Accepted> {
   if (!ids.length) throw new Error("没有可补搜的分集");
   const key = keyFor(ids, deep);
-  const requestId = pendingRequest(key) ?? crypto.randomUUID();
+  const requestId = pendingRequest(key) ?? createRequestId();
   setRequest(key, requestId);
   try {
     const result = await timedApi<Accepted>("/api/v1/subscriptions/gaps/refresh", {

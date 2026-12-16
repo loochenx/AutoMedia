@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { api } from "../api";
 import { useUnsavedChanges } from "../contexts/DraftContext";
 import { useActionFeedback } from "../hooks";
+import { createRequestId } from "../requestId";
 import type { AssociationAccepted, AssociationCommand, AsyncJobResponse, EpisodeWorkView, NativeEpisodeItem, NativeEpisodePage } from "../types";
 import { episodeCoordinateLabel, nativeMappingLabel } from "../uiLabels";
 import { ActionNotice, Empty, ErrorState, Loading, useConfirm } from "./UI";
@@ -85,7 +86,7 @@ export function EpisodeIdentityPanel({ work, onAssociationResult }: {
         confirmedPrimaryTmdbId: reviewed.primary, expectedPrimaryRevision: reviewed.primaryRevision,
         expectedSecondaryRevision: reviewed.secondaryRevision, pairs };
       const body = JSON.stringify(payload);
-      if (!command.current || command.current.body !== body) command.current = { body, id: crypto.randomUUID() };
+      if (!command.current || command.current.body !== body) command.current = { body, id: createRequestId() };
       const result = await api<AssociationAccepted>(`/api/v1/episode-identities/associations/${command.current.id}`, { method: "PUT", body });
       setPairs([]); setReviewed(null); setSource(null); setTarget(null); setSecondaryId(null); setInput(""); markSaved();
       onAssociationResult?.(associationResultMessage(result));

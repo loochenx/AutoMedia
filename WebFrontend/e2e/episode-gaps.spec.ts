@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
+import { requestIdV4, serveLanHttp } from "./lanHttp";
 import { installMobileFixtures } from "./mobileFixtures";
 
-test("按集补搜并管理新增的来源", async ({ page }) => {
+test("局域网 HTTP 按集补搜并管理新增的来源", async ({ page, baseURL }) => {
+  const gotoLan = await serveLanHttp(page, baseURL);
   await installMobileFixtures(page);
   let accepted = false;
   await page.route("**/api/v1/jobs/media%3Aone", route => route.fulfill({ json: {
@@ -13,16 +15,16 @@ test("按集补搜并管理新增的来源", async ({ page }) => {
     accepted = true;
     await route.fulfill({ json: { jobId: "refresh", acceptedCount: 1 } });
   });
-  await page.goto("/jobs/media%3Aone");
+  await gotoLan("/jobs/media%3Aone");
   const request = page.waitForRequest("**/api/v1/subscriptions/gaps/refresh");
   await page.getByRole("button", { name: "补搜本集", exact: true }).click();
-  expect((await request).postDataJSON()).toEqual({ taskIds: ["one"], deep: false, requestId: expect.any(String) });
+  expect((await request).postDataJSON()).toEqual({ taskIds: ["one"], deep: false, requestId: expect.stringMatching(requestIdV4) });
   await expect(page.getByText("正在查找资源")).toBeVisible();
   await page.reload();
   await expect(page.getByText("正在查找资源")).toBeVisible();
   await expect(page.getByRole("button", { name: "补搜本集" })).toHaveCount(0);
   await page.route("**/api/v1/external-sources", route => route.fulfill({ json: [] }));
-  await page.goto("/config?tab=sources");
+  await gotoLan("/config?tab=sources");
   await page.getByRole("button", { name: "添加来源" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -92,7 +94,8 @@ test("缺集列表缩减后从旧页码一键返回现有结果", async ({ page 
   await expect(page.getByText("将夜 · S01E02")).toBeVisible();
 });
 
-test("补搜受理后响应断开，只查原请求不重发", async ({ page }) => {
+test("局域网 HTTP 补搜受理后响应断开，只查原请求不重发", async ({ page, baseURL }) => {
+  const gotoLan = await serveLanHttp(page, baseURL);
   await installMobileFixtures(page);
   let writes = 0;
   let requestId = "";
@@ -105,13 +108,14 @@ test("补搜受理后响应断开，只查原请求不重发", async ({ page }) 
   await page.route("**/api/v1/subscriptions/gaps/refresh", route => {
     writes++;
     requestId = route.request().postDataJSON().requestId;
+    expect(requestId).toMatch(requestIdV4);
     return route.abort("connectionreset");
   });
   await page.route("**/api/v1/subscriptions/gaps/refresh/*", route => {
     expect(new URL(route.request().url()).pathname.split("/").at(-1)).toBe(requestId);
     return route.fulfill({ json: accepted() });
   });
-  await page.goto("/jobs/media%3Aone");
+  await gotoLan("/jobs/media%3Aone");
   await page.getByRole("button", { name: "补搜本集" }).click();
   await expect(page.getByText("补搜已排队")).toBeVisible();
   await expect(page.getByRole("button", { name: "补搜本集" })).toHaveCount(0);

@@ -65,7 +65,9 @@ describe("作品身份与逐集确认", () => {
     expect(document.body.textContent).not.toContain("private-series");
   });
 
-  it("逐集选择后仍需确认主条目，以已查看的修订号提交有限配对", async () => {
+  it("HTTP 逐集选择后仍需确认主条目，以已查看的修订号提交有限配对", async () => {
+    const browserCrypto = globalThis.crypto;
+    vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => browserCrypto.getRandomValues(bytes) });
     const writes = setup(() => response({ id: "association", revision: 1, state: "active", rematch: 2, held: 1, unchanged: 3 }));
     renderPanel(); await readOther(); await selectPair();
     expect(screen.getByRole("button", { name: "保存作品关联" })).toBeDisabled();
@@ -74,6 +76,7 @@ describe("作品身份与逐集确认", () => {
     fireEvent.click(screen.getByRole("button", { name: "保存作品关联" }));
     await screen.findByText("作品关联已保存。待重新匹配 2 项，暂停核对 1 项，未受影响 3 项。");
     expect(writes).toHaveLength(1);
+    expect(writes[0].path.split("/").at(-1)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(writes[0].body).toEqual({ primaryTmdbId: 229192, secondaryTmdbId: 987654, confirmedPrimaryTmdbId: 229192,
       expectedPrimaryRevision: 7, expectedSecondaryRevision: 7,
       pairs: [{ source: { tmdbId: 987654, season: 2, episode: 1 }, target: { tmdbId: 229192, season: 1, episode: 54 } }] });
