@@ -343,6 +343,17 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         </MediaOverview>
         {isSeries ? <section className="subscription-episodes">
           <h2>分集状态</h2>
+          {inventoryAvailable && detail.data.episodes.some((episode) => episode.deliveryReceipt) && (
+            <section className="subscription-confirmation" aria-label="NAS 入库回执">
+              <p>回执只确认 STRM 已写入 NAS，不代表播放器已收录。</p>
+              {detail.data.deliveryBatches?.map(({ episodes }) => (
+                <details key={episodes.map(({ season, episode }) => `${season}x${episode}`).join(";")}>
+                  <summary>同一次转存 · {episodes.length} 集</summary>
+                  <p>{episodes.map(({ season, episode }) => episodeCode(season, episode)).join("、")}</p>
+                </details>
+              ))}
+            </section>
+          )}
           <EpisodeSection
             episodes={detail.data.episodes || []}
             bucket={bucket}
