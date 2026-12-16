@@ -141,8 +141,8 @@ class SubscriptionQueries:
         series_status = episode_cache.series_status(tmdb_id) if is_series else None
         inventory_block = None
         poster = public_poster_url(subscription.get("poster_path"))
-        present = set()
-        delivery_receipts = {}
+        present: set[tuple[int, int]] = set()
+        delivery_receipts: dict[tuple[int, int], dict] = {}
         try:
             library = LibraryInventory(self.conn, self.config)
             if is_series:
