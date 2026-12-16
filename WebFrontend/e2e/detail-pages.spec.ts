@@ -193,7 +193,7 @@ test("缺集等待原因区分资源刷新、编号核对和自动重试", async
   await expect(page.getByText("S01E07")).toHaveCount(0);
   expect(refreshes).toEqual([]);
   await page.getByRole("button", { name: "更多操作", exact: true }).click();
-  await page.getByRole("menuitem", { name: "资源刷新", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^资源刷新/ }).click();
   await expect(page.getByText("刷新已开始")).toBeVisible();
   expect(refreshes).toEqual(["POST"]);
 });
