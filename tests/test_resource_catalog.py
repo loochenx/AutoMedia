@@ -2730,3 +2730,20 @@ def test_search_keeps_all_fts_matches_before_sorting_filtering_and_paging(tmp_pa
         found.update(item['id'] for item in page['items'])
     assert len(found) == 2001
     connection.close()
+
+
+def test_preferred_source_is_only_a_tie_breaker_and_survives_candidate_storage(tmp_path):
+    connection = database(tmp_path)
+    catalog, store = ResourceCatalog(connection), PipelineStore(connection)
+    sub = {"id": "sub-rank", "tmdb_id": 9751, "kind": "movie", "title": "电影选源测试"}
+    SubscriptionRepo(connection).add(sub)
+    for provider, quality, token in (("telegram", "4K", "best"), ("telegram", "1080p", "plain"), ("rss", "1080p", "preferred")):
+        catalog.ingest(provider, f"电影选源测试 {quality}", f"https://115.com/s/{token}", source_key=token)
+    catalog.classify_for_subscription(sub)
+    task, _ = store.create_task(sub, 0, 0)
+    ranked = catalog.structured_search(9751, "movie", 0, 0, preferred_source="rss")
+    assert [url.rsplit("/", 1)[-1] for url in (row["url"] for row in ranked)] == ["best", "preferred", "plain"]
+    saved = store.replace_candidates(task["id"], ranked)
+    assert [row["url"] for row in saved] == [row["url"] for row in ranked]
+    assert not any(row.get("source_preferred") for row in saved)
+    assert connection.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 0

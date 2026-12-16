@@ -375,3 +375,11 @@ def test_episode_work_persists_across_views_and_deduplicates_replayed_request(se
         assert row["episodeWork"] == MediaJobProjection(conn, engine.store).detail(task["id"])["episodeWork"]
         assert conn.execute("SELECT count(*) FROM job_run WHERE kind='episode_gap_search'").fetchone()[0] == 1
         assert conn.execute("SELECT count(*) FROM transfer_job").fetchone()[0] == 0
+
+
+def test_gap_link_wait_and_scheduled_hold_are_not_manual_decisions():
+    from app.services.episode_gap_query import _state
+
+    task = {"state": "pending_search", "episode_hold_reason": None, "gap_status": None}
+    assert _state(task, {"reason": "link_backoff"}, True) == ("processing", "等待自动核对资源链接")
+    assert _state({**task, "episode_hold_reason": "scheduled"}, {}, False) == ("waiting", "等待计划播出")

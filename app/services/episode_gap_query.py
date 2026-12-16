@@ -117,6 +117,8 @@ def _state(task: dict | None, wait: dict, can_search: bool) -> tuple[GapGroup, s
     status = task_status_fields(task)
     if status["deliveryHeld"]:
         return "review", status["deliveryHoldReason"]
+    if task["episode_hold_reason"] == "scheduled":
+        return "waiting", "等待计划播出"
     if task["episode_hold_reason"]:
         return "review", "本集排期或编号待核对"
     if requires_episode_source_review(task):
@@ -127,6 +129,8 @@ def _state(task: dict | None, wait: dict, can_search: bool) -> tuple[GapGroup, s
         return "review", "已找到候选资源，请选择来源"
     if wait.get("reason") == "source_numbering":
         return "review", "本剧有来源编号待核对，暂未确认覆盖本集"
+    if wait.get("reason") == "link_backoff":
+        return "processing", "等待自动核对资源链接"
     if can_search:
         if task["gap_status"] == "unavailable":
             return "unavailable", "已查的渠道暂未找到本集资源"
@@ -137,9 +141,26 @@ def _state(task: dict | None, wait: dict, can_search: bool) -> tuple[GapGroup, s
         return "waiting", "等待补搜可用资源"
     if state == "failed":
         return "review", "原任务失败，请查看任务并核对原因"
-    if wait.get("reason") == "link_backoff":
-        return "processing", "等待重新核对资源链接"
     return "processing", status["stateLabel"]
+
+
+def _decision_label(task: dict | None, wait: dict) -> str | None:
+    if not task:
+        return None
+    state = task["state"]
+    if state in {"completed", "adopted"}:
+        return "查看交付记录"
+    if task_status_fields(task)["deliveryHeld"]:
+        return "核对交付"
+    if task["episode_hold_reason"] or wait.get("reason") == "source_numbering":
+        return "核对剧集编号"
+    if requires_episode_source_review(task):
+        return "核对原转存文件"
+    if DeliveryReservationService.requires_manual_reconciliation(task):
+        return "核对转存回执"
+    if state == "awaiting_selection":
+        return "选择资源"
+    return "查看失败原因" if state == "failed" else None
 
 
 def _load_history(conn: sqlite3.Connection, items: list[dict]) -> None:
@@ -179,12 +200,14 @@ def gap_page(
                     if task_id:
                         gap_ids.append(task_id)
                     can_search = task_id in eligible
-                    category, reason = _state(task, waits.get(task_id or '', {}), can_search)
+                    wait = waits.get(task_id or "", {})
+                    category, reason = _state(task, wait, can_search)
                     operation = work.get(task_id or "")
                     active = bool(operation and operation["state"] in ACTIVE)
                     if active:
                         category = "processing"
-                    can_search = can_search and not active
+                    label = _decision_label(task, wait) if category == "review" else None
+                    can_search = can_search and not active and wait.get("reason") != "link_backoff"
                     searchable += int(can_search)
                     counts["all"] += 1
                     counts[category] += 1
@@ -192,7 +215,7 @@ def gap_page(
                         continue
                     items.append({
                         "subscriptionId": sub["id"], "title": sub["title"], "season": season, "episode": episode,
-                        "episodeWork": operation, "requiresDecision": category == "review" and not active,
+                        "episodeWork": operation, "requiresDecision": label is not None, "decisionLabel": label,
                         "taskId": task_id, "group": category, "reason": reason, "canSearch": can_search,
                         "firstSeenAt": task["created_at"] if task else None,
                         "nextSearchAt": task["next_search_at"] if task and can_search else None, "searches": [],

@@ -65,6 +65,7 @@ export function JobDetailPage() {
   const diagnosticUrl = `/api/v1/jobs/${encodeURIComponent(job.id)}/diagnostics`;
   const work = job.episodeWork;
   const workPending = episodeWorkActive(work) || Boolean(acceptedSearch && work?.jobId !== acceptedSearch);
+  const waitsAutomatically = job.resourceWait?.reason === "link_backoff";
   const currentReason = job.episodeReviewResult || job.error?.message || job.deliveryHoldReason
     || (job.resourceWait ? resourceWaitLabels[job.resourceWait.reason] : "")
     || job.providerMessage || job.assetDeliveryReason || (job.error?.code ? `执行失败（${job.error.code}）` : "");
@@ -89,7 +90,7 @@ export function JobDetailPage() {
           {job.kind !== "media_pipeline" && <strong>{pipelineStageLabel(job.stage)}</strong>}
         </div>
         {job.episodeOutput && <p className="muted">任务整理编号 {episodeOutputLabel(job.episodeOutput)}</p>}
-        {currentReason && (job.error && !job.episodeReviewResult && !workPending
+        {currentReason && !workPending && (job.error && !job.episodeReviewResult && !workPending
           ? <section className="failure-panel" role="alert"><p className="failure-message">{currentReason}</p></section>
           : <p className="job-current-reason">{currentReason}</p>)}
         {work ? <p role="status">
@@ -105,7 +106,7 @@ export function JobDetailPage() {
             void refreshEpisodeViews(queryClient);
             return current;
           }, result => result ? "已确认补搜接单" : "尚未找到接单记录，可用同一请求再次确认提交")}>查看提交结果</button>
-            : workPending ? null
+            : workPending || waitsAutomatically ? null
             : review && !review.record ? <button className="primary" onClick={() => openEpisodeAction(review.href)}>{review.label}</button>
             : waitAction && job.resourceWait?.reason === "source_numbering" ? <button className="primary" onClick={() => openEpisodeAction(waitAction.href)}>{waitAction.label}</button>
             : job.subscriptionId && job.canSelectCandidate ? <button className="primary" onClick={() => openEpisodeAction(subscriptionUrl(job, "candidates"))}>选择资源</button>

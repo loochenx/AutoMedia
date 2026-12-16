@@ -72,14 +72,20 @@ def review_gap(engine: PipelineEngine, task: dict, subscription: dict, item: dic
     review = engine.transfer_recovery.review(task["id"])
     if review.can_replace_source:
         item["reason"] = "原转存清单确认缺少本集，换源需确认"
+        if item["requiresDecision"]:
+            item["decisionLabel"] = "核对替代来源"
         try:
             item["alternatives"] = recommendations(engine.search, engine.store.get_task(task["id"]), subscription)
         except (KeyError, ValueError):
             item["reason"] = "原转存清单确认缺少本集，替代来源待核对"
     elif review.status == "ready":
         item["reason"] = "原转存已匹配本集，可在任务中确认恢复"
+        if item["requiresDecision"]:
+            item["decisionLabel"] = "核对恢复"
     elif review.status == "adopt_existing":
         item["reason"] = "库存已有对应文件，请在任务中核验收编"
+        if item["requiresDecision"]:
+            item["decisionLabel"] = "核对收编"
     elif review.reason_code == CROSS_SEASON:
         item["reason"] = review.reason
     elif review.reason_code == "manifest_truncated":

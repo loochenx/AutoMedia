@@ -3733,6 +3733,17 @@
             "title": "Cansearch",
             "type": "boolean"
           },
+          "decisionLabel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decisionlabel"
+          },
           "episode": {
             "title": "Episode",
             "type": "integer"
@@ -12874,6 +12885,23 @@
             ],
             "title": "Posterurl"
           },
+          "preferredSource": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pansou",
+                  "rss",
+                  "telegram",
+                  "torznab"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferredsource"
+          },
           "presentCount": {
             "anyOf": [
               {
@@ -13531,6 +13559,23 @@
             ],
             "title": "Posterurl"
           },
+          "preferredSource": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pansou",
+                  "rss",
+                  "telegram",
+                  "torznab"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferredsource"
+          },
           "presentCount": {
             "anyOf": [
               {
@@ -13772,6 +13817,23 @@
               }
             ],
             "title": "Enabled"
+          },
+          "preferredSource": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pansou",
+                  "rss",
+                  "telegram",
+                  "torznab"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferredsource"
           },
           "quality": {
             "anyOf": [
@@ -18157,7 +18219,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "5.4.0"
+    "version": "5.5.0"
   },
   "openapi": "3.1.0",
   "paths": {

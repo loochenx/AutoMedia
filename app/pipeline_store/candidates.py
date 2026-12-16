@@ -55,9 +55,9 @@ class PipelineStoreCandidates:
                         resolution, video_codec, dynamic_range, quality_score,
                         published_at, work_title, resource_id, origin_id, share_hash,
                         sources_json, match_reasons_json, auto_excluded, source_count,
-                        coverage_kind, covered_episode_count, selected, created_at, origin_evidence_sha256)
+                        coverage_kind, covered_episode_count, selected, created_at, origin_evidence_sha256, source_preferred)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+                               ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)""",
                     (
                         candidate.get("id") or str(uuid.uuid4()),
                         task_id,
@@ -90,6 +90,7 @@ class PipelineStoreCandidates:
                         int(candidate.get("coverage_episode_count") or 0),
                         now,
                         proof,
+                        int(bool(candidate.get("source_preferred"))),
                     ),
                 )
         return self.candidates(task_id)
@@ -146,7 +147,7 @@ class PipelineStoreCandidates:
                -- 自动选源取的就是这一列的第一条，界面上排在最前的那张卡片必须
                -- 是同一条，否则「为什么选了它」在页面上讲不通。发布时间是排序
                -- 里真正的平局裁判：画质和来源数相同时取最新的一版。
-               ORDER BY high_confidence DESC, quality_score DESC,
+               ORDER BY high_confidence DESC, quality_score DESC, candidate.source_preferred DESC,
                         source_count DESC, COALESCE(candidate.published_at, '') DESC,
                         created_at ASC""",
             (task_id,),
@@ -154,6 +155,7 @@ class PipelineStoreCandidates:
         result = []
         for row in rows:
             item = dict(row)
+            item.pop("source_preferred", None)
             for key in (
                 "title_matched",
                 "season_matched",

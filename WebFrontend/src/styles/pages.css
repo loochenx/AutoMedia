@@ -71,6 +71,11 @@
 .subscription-season-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 
 .subscription-season-fields > label { display: grid; gap: 8px; font-size: 14px; }
+.subscription-preferences fieldset { grid-column: 1 / -1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; }
+.subscription-preferences fieldset p { margin: 0; }
+.subscription-quality-options { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.subscription-quality-options > label { display: inline-flex; align-items: center; gap: 6px; }
+.subscription-preferences > button { justify-self: start; }
 
 .subscription-confirmation > p { margin: 16px 0 0; color: var(--muted); }
 

@@ -93,10 +93,18 @@ class SubscriptionCommands:
     def update_native(self, subscription_id: str, changes: dict[str, Any]) -> None:
         """Apply management preferences atomically, preserving player identity."""
         columns = {"enabled": "enabled", "season": "season", "startEpisode": "start_episode",
-                   "category": "category", "aliases": "aliases", "resolution": "resolution", "quality": "quality"}
+                   "category": "category", "aliases": "aliases", "resolution": "resolution", "quality": "quality",
+                   "preferredSource": "preferred_source"}
+        preferences = {"resolution", "quality", "preferredSource"}
         if changes.keys() - columns.keys() - {"wholeSeries"}:
             raise SubscriptionValidationError("不支持的订阅字段")
-        values = {key: value for key, value in changes.items() if value is not None and key != "wholeSeries"}
+        values = {key: value for key, value in changes.items()
+                  if key != "wholeSeries" and (value is not None or key in preferences)}
+        if "preferredSource" in values and values["preferredSource"] not in (None, "pansou", "rss", "telegram", "torznab"):
+            raise SubscriptionValidationError("不支持的来源偏好")
+        for key in ("resolution", "quality"):
+            if key in values and values[key] == "":
+                values[key] = None
         if changes.get("wholeSeries") is True:
             if "season" in values:
                 raise SubscriptionValidationError("请选择整剧或指定季")
@@ -111,7 +119,7 @@ class SubscriptionCommands:
                 current = self.conn.execute("SELECT * FROM subscription WHERE id=?", (subscription_id,)).fetchone()
                 if current is None:
                     raise SubscriptionNotFound("订阅不存在")
-                if current["archived_at"] is not None and values.get("enabled"):
+                if current["archived_at"] is not None and (values.get("enabled") or preferences.intersection(values)):
                     raise SubscriptionConflict("归档订阅请先恢复")
                 if current["kind"] == "movie" and "season" in values:
                     values["season"] = None
@@ -119,7 +127,7 @@ class SubscriptionCommands:
                     if key == "enabled":
                         value = int(value)
                     self.conn.execute(f"UPDATE subscription SET {columns[key]}=? WHERE id=?", (value, subscription_id))
-                if values:
+                if values.keys() - preferences:
                     self.conn.execute("UPDATE subscription SET player_cancelled_at=NULL WHERE id=?", (subscription_id,))
                     self._source(subscription_id, "native", True)
                 if values.get("enabled") is False:

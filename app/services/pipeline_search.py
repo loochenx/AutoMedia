@@ -163,6 +163,7 @@ class SearchStage:
             subscription.get("quality"),
             100,
             episode_identity_id=identity,
+            **({"preferred_source": subscription["preferred_source"]} if subscription.get("preferred_source") else {}),
         )
         excluded = replaced_source_keys(self.store.conn, task.get("replaces_task_id"))
         if excluded:

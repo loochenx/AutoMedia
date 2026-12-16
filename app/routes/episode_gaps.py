@@ -52,6 +52,7 @@ class GapItem(BaseModel):
     alternatives: list[GapAlternative] | None = None
     episodeWork: EpisodeWork | None = None
     requiresDecision: bool = False
+    decisionLabel: str | None = None
 
 
 class GapPage(BaseModel):

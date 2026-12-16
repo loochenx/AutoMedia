@@ -16,6 +16,7 @@ import { listUrl } from "./detailNav";
 import { subscriptionPresentation } from "./subscriptionParts";
 import { EpisodeCard, EpisodeSection, episodeBucket, LIBRARY_STATES } from "./subscription/EpisodeGrid";
 import { SubscriptionInventoryNotice } from "./subscription/SubscriptionInventoryNotice";
+import { SubscriptionPreferences, type PreferenceChanges } from "./subscription/SubscriptionPreferences";
 import { candidateDialogTitle, fileReviewSuccessMessage, SubscriptionCandidates, TransferFileDialog } from "./subscription/TransferFilePicker";
 
 const refreshResultLabels: Record<string, string> = {
@@ -136,7 +137,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const active = !archived && detail.data.enabled !== false && detail.data.enabled !== 0;
   const canEdit = !archived;
   const inventoryAvailable = detail.data.inventoryState !== "unavailable";
-  const updateSubscription = async (changes: { enabled?: boolean; season?: number; wholeSeries?: boolean; startEpisode?: number }) => {
+  const updateSubscription = async (changes: { enabled?: boolean; season?: number; wholeSeries?: boolean; startEpisode?: number } | PreferenceChanges) => {
     await api(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { method: "PUT", body: JSON.stringify(changes) });
     await refresh();
   };
@@ -373,7 +374,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
             <EpisodeCard episode={detail.data.movieTask} focused={false} busy={action.busy} movie {...taskActions} />
           </section>
         )}
-        <details className="secondary-details subscription-settings" onToggle={(event) => setSettingsOpen(event.currentTarget.open)}>
+        <details className="secondary-details subscription-settings" onToggle={(event) => { if (event.target === event.currentTarget) setSettingsOpen(event.currentTarget.open); }}>
           <summary>订阅设置与资源状态</summary>
           {isSeries && canEdit && <form className="subscription-season-fields" key={`${season}:${startEpisode}`} onSubmit={(event) => {
             event.preventDefault();
@@ -388,8 +389,9 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
             <label>起始集<input type="number" min="1" name="startEpisode" required defaultValue={startEpisode || 1} /></label>
             <button type="submit" disabled={action.busy}>保存范围</button>
           </form>}
+          {canEdit ? <SubscriptionPreferences subscription={detail.data} onSave={updateSubscription} />
+            : <p className="muted">选源偏好随归档保留，恢复订阅后可修改。</p>}
           <dl className="detail-grid">
-            <dt>质量偏好</dt><dd>{detail.data.resolution || "不限"} · {detail.data.quality || "不限"}</dd>
             <dt>活动任务</dt><dd>{detail.data.activeTaskCount || 0}</dd>
             <dt>资源刷新</dt><dd>{refreshResultLabel(detail.data.resourceRefresh?.lastResult)}</dd>
             <dt>下次可刷新</dt><dd>{dateTimeLabel(detail.data.resourceRefresh?.nextEligibleAt)}</dd>
