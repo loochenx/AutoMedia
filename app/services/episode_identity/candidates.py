@@ -46,6 +46,9 @@ def candidate_proof(conn: sqlite3.Connection,task: dict,candidate: dict) -> Reso
     proofs=proofs_for_target(conn,context['episode_identity_id'],origin_id=candidate['origin_id'],task_id=task['id'])
     if not proofs:
         raise EpisodeIdentityError('identity_candidate_not_resolved')
+    from .numbering_review import PREFIX
+    if (proofs[0].claim.variant_id or '').startswith(PREFIX) and (not candidate.get('id') or task.get('forced_candidate_id') != candidate['id']):
+        raise EpisodeIdentityError('reviewed_numbering_transfer_requires_explicit_source')
     if candidate.get('origin_evidence_sha256')!=proofs[0].claim.source_sha256:
         raise EpisodeIdentityError('identity_candidate_source_changed')
     if task.get("replaces_task_id"):
@@ -56,6 +59,7 @@ def candidate_proof(conn: sqlite3.Connection,task: dict,candidate: dict) -> Reso
 
 def identity_resource_rows(conn: sqlite3.Connection,episode_id: str) -> list[dict]:
     """Only finite confirmed targets; never use raw season or offset coverage."""
+    from .numbering_review import PREFIX
     own=not conn.in_transaction
     if own:conn.execute('BEGIN')
     try:
@@ -71,7 +75,8 @@ def identity_resource_rows(conn: sqlite3.Connection,episode_id: str) -> list[dic
                 ORDER BY o.trust_score DESC,o.last_seen_at DESC,o.id''',ids).fetchall()
             for row in rows:
                 proof=proofs[row['origin_id']]
-                result.append({**dict(row),'identity_matched':True,'identity_source_sha256':proof.claim.source_sha256})
+                result.append({**dict(row),'identity_matched':True,'identity_source_sha256':proof.claim.source_sha256,
+                               'reviewed_numbering_manual':(proof.claim.variant_id or '').startswith(PREFIX)})
         return sorted(result,key=lambda row:(not row['suspected_state'],row['trust_score'],row['last_seen_at']),reverse=True)
     finally:
         if own:conn.rollback()

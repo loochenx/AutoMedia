@@ -12048,6 +12048,247 @@
         "title": "SiblingState",
         "type": "object"
       },
+      "SourceNumberingAccepted": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "integer"
+          },
+          "rematched": {
+            "title": "Rematched",
+            "type": "integer"
+          },
+          "transferAuthorized": {
+            "title": "Transferauthorized",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "confirmed",
+          "rematched",
+          "transferAuthorized"
+        ],
+        "title": "SourceNumberingAccepted",
+        "type": "object"
+      },
+      "SourceNumberingConfirmation": {
+        "additionalProperties": false,
+        "properties": {
+          "statementId": {
+            "maxLength": 36,
+            "minLength": 36,
+            "title": "Statementid",
+            "type": "string"
+          },
+          "token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "statementId",
+          "token"
+        ],
+        "title": "SourceNumberingConfirmation",
+        "type": "object"
+      },
+      "SourceNumberingPair": {
+        "additionalProperties": false,
+        "properties": {
+          "airDate": {
+            "title": "Airdate",
+            "type": "string"
+          },
+          "alreadyConfirmed": {
+            "title": "Alreadyconfirmed",
+            "type": "boolean"
+          },
+          "episodeId": {
+            "title": "Episodeid",
+            "type": "string"
+          },
+          "releaseDate": {
+            "title": "Releasedate",
+            "type": "string"
+          },
+          "sourceEpisode": {
+            "title": "Sourceepisode",
+            "type": "integer"
+          },
+          "statementIds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Statementids",
+            "type": "array"
+          },
+          "targetEpisode": {
+            "title": "Targetepisode",
+            "type": "integer"
+          },
+          "targetSeason": {
+            "title": "Targetseason",
+            "type": "integer"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "sourceEpisode",
+          "releaseDate",
+          "targetSeason",
+          "targetEpisode",
+          "episodeId",
+          "airDate",
+          "title",
+          "alreadyConfirmed",
+          "statementIds"
+        ],
+        "title": "SourceNumberingPair",
+        "type": "object"
+      },
+      "SourceNumberingPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "proposals": {
+            "items": {
+              "$ref": "#/components/schemas/SourceNumberingProposal"
+            },
+            "title": "Proposals",
+            "type": "array"
+          },
+          "releaseLabel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Releaselabel"
+          },
+          "reviews": {
+            "items": {
+              "$ref": "#/components/schemas/SourceNumberingReviewRecord"
+            },
+            "title": "Reviews",
+            "type": "array"
+          }
+        },
+        "required": [
+          "releaseLabel",
+          "proposals"
+        ],
+        "title": "SourceNumberingPreview",
+        "type": "object"
+      },
+      "SourceNumberingProposal": {
+        "additionalProperties": false,
+        "properties": {
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/SourceNumberingPair"
+            },
+            "title": "Pairs",
+            "type": "array"
+          },
+          "releaseLabel": {
+            "title": "Releaselabel",
+            "type": "string"
+          },
+          "resourceId": {
+            "title": "Resourceid",
+            "type": "string"
+          },
+          "sourceSeason": {
+            "title": "Sourceseason",
+            "type": "integer"
+          },
+          "statementId": {
+            "title": "Statementid",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "sourceSeason",
+          "resourceId",
+          "statementId",
+          "releaseLabel",
+          "pairs"
+        ],
+        "title": "SourceNumberingProposal",
+        "type": "object"
+      },
+      "SourceNumberingReviewRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "episodeCount": {
+            "title": "Episodecount",
+            "type": "integer"
+          },
+          "firstEpisode": {
+            "title": "Firstepisode",
+            "type": "integer"
+          },
+          "lastEpisode": {
+            "title": "Lastepisode",
+            "type": "integer"
+          },
+          "releaseLabel": {
+            "title": "Releaselabel",
+            "type": "string"
+          },
+          "reviewId": {
+            "title": "Reviewid",
+            "type": "string"
+          },
+          "sourceSeason": {
+            "title": "Sourceseason",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reviewId",
+          "releaseLabel",
+          "sourceSeason",
+          "firstEpisode",
+          "lastEpisode",
+          "episodeCount"
+        ],
+        "title": "SourceNumberingReviewRecord",
+        "type": "object"
+      },
+      "SourceNumberingRevoked": {
+        "additionalProperties": false,
+        "properties": {
+          "revoked": {
+            "title": "Revoked",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "title": "SourceNumberingRevoked",
+        "type": "object"
+      },
       "SourceOutcome": {
         "properties": {
           "delivered": {
@@ -18219,7 +18460,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "5.5.0"
+    "version": "5.6.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -20479,6 +20720,98 @@
         "summary": "Episodes"
       }
     },
+    "/api/v1/episode-identities/{tmdb_id}/source-numbering-review": {
+      "get": {
+        "operationId": "number_review_api_v1_episode_identities__tmdb_id__source_numbering_review_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tmdb_id",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Tmdb Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceNumberingPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Number Review"
+      }
+    },
+    "/api/v1/episode-identities/{tmdb_id}/source-numbering-review/{review_id}": {
+      "delete": {
+        "operationId": "revoke_number_review_api_v1_episode_identities__tmdb_id__source_numbering_review__review_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tmdb_id",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Tmdb Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "review_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Review Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceNumberingRevoked"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke Number Review"
+      }
+    },
     "/api/v1/episode-identities/{tmdb_id}/sync": {
       "post": {
         "operationId": "synchronize_api_v1_episode_identities__tmdb_id__sync_post",
@@ -22594,6 +22927,103 @@
           }
         },
         "summary": "Confirm"
+      }
+    },
+    "/api/v1/resources/{resource_id}/source-numbering-review": {
+      "get": {
+        "operationId": "preview_review_api_v1_resources__resource_id__source_numbering_review_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "title": "Resource Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "statementId",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 36,
+              "title": "Statementid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceNumberingPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Review"
+      },
+      "put": {
+        "operationId": "confirm_review_api_v1_resources__resource_id__source_numbering_review_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "resource_id",
+            "required": true,
+            "schema": {
+              "title": "Resource Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceNumberingConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceNumberingAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Review"
       }
     },
     "/api/v1/settings": {

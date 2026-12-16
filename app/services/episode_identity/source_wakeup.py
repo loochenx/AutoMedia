@@ -64,6 +64,7 @@ def wake_source_targets(
             continue
         if task["episode_id"] in target_ids and not has_execution_evidence(conn, task_id):
             ranked, _ = search.eligible_candidates(task, subscription(task["subscription_id"]))
+            ranked = [item for item in ranked if not item.get("reviewed_numbering_manual")]
             if ranked and (reason != "link_backoff" or any(not item.get("auto_excluded") for item in ranked)):
                 # Clear the old deadline so the link-check wait disappears on the same commit.
                 store.transition(task_id, TaskState.PENDING_SEARCH, "search", "", quiet=True, commit=False)

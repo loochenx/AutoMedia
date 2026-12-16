@@ -186,6 +186,11 @@ class EpisodeSourceStore:
         for number in base.episodes:
             choice=choices.get(number)
             selection=(choice['mode'],choice['variant_id'],choice['source_tmdb_id']) if choice else ('auto',None,None)
+            if not choice and len(base.episodes) == 1:
+                from .numbering_review import confirmation_variant
+                variant = confirmation_variant(self.conn, base)
+                if variant:
+                    selection = ('seasonal',variant,None)
             groups.setdefault(selection,[]).append(number)
         return [replace(base,episodes=tuple(numbers),mode=selection[0],variant_id=selection[1],source_tmdb_id=selection[2])
                 for selection,numbers in groups.items()]

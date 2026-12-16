@@ -6,11 +6,16 @@ from typing import TypeVar
 from fastapi import APIRouter,HTTPException,Query
 from pydantic import ValidationError
 
-from app.contracts.episode_api import EpisodeResolutionAccepted,EpisodeResolutionCommand,EpisodeResolutionPage,NumberingChoice
+from app.config import env_setting
+from app.contracts.episode_api import (
+    EpisodeResolutionAccepted,EpisodeResolutionCommand,EpisodeResolutionPage,NumberingChoice,
+    SourceNumberingAccepted,SourceNumberingConfirmation,SourceNumberingPreview,
+)
 from app.contracts.episode_identity import EpisodeIdentityError,ExpectedEpisodeTarget,NativeCoordinate,NumberingMode
 from app.routes.identity_work import IdentityRequestServices,run_identity_work
 from app.services.episode_identity.resource_view import resource_resolution_page
 from app.services.episode_identity.source_store import EpisodeSourceStore
+from app.services.episode_identity import numbering_review
 
 
 T=TypeVar('T')
@@ -45,6 +50,8 @@ def create_router(services: IdentityRequestServices) -> APIRouter:
 
     @router.put('/{resource_id}/episode-resolution',response_model=EpisodeResolutionAccepted,response_model_exclude_unset=True)
     async def confirm(resource_id: str,payload: EpisodeResolutionCommand):
+        if (payload.variantId or "").startswith(numbering_review.PREFIX):
+            raise HTTPException(400,"请在来源编号核对中确认区间")
         def execute(own: sqlite3.Connection) -> EpisodeResolutionAccepted:
             if not own.execute('SELECT 1 FROM resource_item WHERE id=?',(resource_id,)).fetchone():
                 raise KeyError(resource_id)
@@ -57,4 +64,14 @@ def create_router(services: IdentityRequestServices) -> APIRouter:
                     NativeCoordinate(t.output.tmdbId,t.output.season,t.output.episode)) for t in payload.expectedTargets))
             return EpisodeResolutionAccepted.model_validate(result)
         return await work(execute,write=True)
+    @router.get('/{resource_id}/source-numbering-review',response_model=SourceNumberingPreview)
+    async def preview_review(resource_id: str, statementId: str=Query(min_length=36,max_length=36)):
+        return await work(lambda own:numbering_review.preview(own,resource_id,statementId))
+
+    @router.put('/{resource_id}/source-numbering-review',response_model=SourceNumberingAccepted)
+    async def confirm_review(resource_id: str,payload: SourceNumberingConfirmation):
+        if env_setting("ASSET_DELIVERY_HOLD").lower() in {"true","1"}:
+            raise HTTPException(409,"兼容暂停环境仅可查看编号")
+        return await work(lambda own:numbering_review.approve(own,resource_id,payload.statementId,payload.token),write=True)
+
     return router

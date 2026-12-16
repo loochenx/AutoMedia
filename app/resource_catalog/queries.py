@@ -213,9 +213,13 @@ class ResourceCatalogQueries:
                 }
             )
             item["source_count"] += 1
-            item["auto_excluded"] = item["auto_excluded"] or has_auto_exclusion(
+            item["auto_excluded"] = item["auto_excluded"] or bool(row.get("reviewed_numbering_manual")) or has_auto_exclusion(
                 " ".join(str(value) for value in (row.get("origin_title"), row.get("origin_work_title")) if value)
             )
+            if row.get("reviewed_numbering_manual") and "已核对来源编号，转存需另行确认" not in item["match_reasons"]:
+                item["match_reasons"].append("已核对来源编号，转存需另行确认")
+            if row.get("reviewed_numbering_manual"):
+                item["reviewed_numbering_manual"] = True
             if item["auto_excluded"]:
                 item["high_confidence"] = False
             item["season_guessed"] = item["season_guessed"] or (bool(row.get("season_guessed")) and not row.get('identity_matched'))

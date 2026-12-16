@@ -4,6 +4,7 @@ from typing import Callable, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from app.resource_catalog import ResourceCatalog
+from contextlib import nullcontext
 import json
 import sqlite3
 import uuid
@@ -38,10 +39,12 @@ class PipelineStoreCandidates:
         self.dependencies = dependencies
 
     def replace_candidates(
-        self, task_id: str, candidates: Sequence[Dict[str, Any]]
+        self, task_id: str, candidates: Sequence[Dict[str, Any]], *, commit: bool = True
     ) -> List[Dict[str, Any]]:
         now = iso()
-        with self.conn:
+        if not commit and not self.conn.in_transaction:
+            raise RuntimeError("candidate_replace_requires_transaction")
+        with self.conn if commit else nullcontext():
             self.conn.execute("DELETE FROM resource_candidate WHERE task_id = ?", (task_id,))
             for candidate in candidates:
                 proof = candidate.get("origin_evidence_sha256")

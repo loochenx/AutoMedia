@@ -97,3 +97,54 @@ class EpisodeResolutionPage(EpisodeAPIModel):
     nextCursor: str | None=None
     pending: bool=False
     preview: bool=False
+
+
+class SourceNumberingPair(EpisodeAPIModel):
+    sourceEpisode: int
+    releaseDate: str
+    targetSeason: int
+    targetEpisode: int
+    episodeId: str
+    airDate: str
+    title: str | None
+    alreadyConfirmed: bool
+    statementIds: list[str]
+
+
+class SourceNumberingProposal(EpisodeAPIModel):
+    token: str
+    sourceSeason: int
+    resourceId: str
+    statementId: str
+    releaseLabel: str
+    pairs: list[SourceNumberingPair]
+
+
+class SourceNumberingReviewRecord(EpisodeAPIModel):
+    reviewId: str
+    releaseLabel: str
+    sourceSeason: int
+    firstEpisode: int
+    lastEpisode: int
+    episodeCount: int
+
+
+class SourceNumberingRevoked(EpisodeAPIModel):
+    revoked: int
+
+
+class SourceNumberingPreview(EpisodeAPIModel):
+    releaseLabel: str | None
+    proposals: list[SourceNumberingProposal]
+    reviews: list[SourceNumberingReviewRecord] = Field(default_factory=list)
+
+
+class SourceNumberingConfirmation(EpisodeAPIModel):
+    statementId: str = Field(min_length=36, max_length=36)
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class SourceNumberingAccepted(EpisodeAPIModel):
+    confirmed: int
+    rematched: int
+    transferAuthorized: bool

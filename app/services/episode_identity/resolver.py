@@ -44,9 +44,13 @@ class EpisodeResolver:
         from .source_store import EpisodeSourceStore
         if len(claims)>1000 or any(len(c.episodes)!=1 or c.declaration_id is None for c in claims):
             raise EpisodeIdentityError('source_batch_invalid')
+        from .numbering_review import PREFIX
+        reviewed = {claim for claim in claims if (claim.variant_id or '').startswith(PREFIX)}
         current=EpisodeSourceStore(self.conn).validate_many(claims)
         grouped: dict[tuple,list[SourceClaim]]={}
         for claim in claims:
+            if claim in reviewed:
+                continue
             key=(claim.series_id,claim.season,claim.mode,claim.variant_id,claim.source_tmdb_id)
             grouped.setdefault(key,[]).append(claim)
         coordinates={};snapshots={}
@@ -66,6 +70,9 @@ class EpisodeResolver:
                 conflicts.setdefault(row['id'],set()).add(row['episode_id'])
         result=[]
         for claim in claims:
+            if claim in reviewed:
+                result.append(self.resolve(claim))
+                continue
             key=(claim.series_id,claim.season,claim.mode,claim.variant_id,claim.source_tmdb_id)
             numeric=coordinates[key];snapshot=snapshots[key]
             if claim.excluded or not current[claim]:
@@ -152,6 +159,10 @@ class EpisodeResolver:
             return ResolutionStatus.CONFLICT,'primary_tmdb_required',()
         if snapshot is None:
             return ResolutionStatus.INCOMPLETE,'index_not_ready',()
+        if isinstance(claim, SourceClaim) and claim.variant_id:
+            from .numbering_review import PREFIX, resolve_review
+            if claim.variant_id.startswith(PREFIX):
+                return resolve_review(self.conn,claim,series['primary_tmdb_id'],now)
         if claim.source_tmdb_id is not None:
             member=self.conn.execute('SELECT series_id FROM episode_external_series WHERE tmdb_id=?',(claim.source_tmdb_id,)).fetchone()
             if not member or member['series_id']!=claim.series_id:

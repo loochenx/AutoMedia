@@ -198,7 +198,7 @@ TRANSITIONS = {
         TaskState.AWAITING_SELECTION,
         TaskState.CANCELLED,
     },
-    TaskState.AWAITING_SELECTION: {TaskState.PENDING_TRANSFER, TaskState.CANCELLED},
+    TaskState.AWAITING_SELECTION: {TaskState.WAITING_RESOURCE, TaskState.PENDING_TRANSFER, TaskState.CANCELLED},
     TaskState.PENDING_TRANSFER: {
         TaskState.PENDING_SEARCH,
         TaskState.TRANSFERRING,
