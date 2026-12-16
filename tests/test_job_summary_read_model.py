@@ -54,7 +54,9 @@ def test_summary_one_job_aggregation_keeps_hidden_active_queue_and_clearable_rul
     assert summary['queue'] == model.queue_summary()
     reads = [query for query in traced if query.lstrip().upper().startswith(('SELECT', 'WITH'))]
     assert len(reads) == 3
-    assert sum('FROM job_run' in query for query in reads) == 1
+    assert sum('GROUP BY module, state' in query for query in reads) == 1
+    assert summary['humanFunctions']['system'] == 0
+    assert summary['historyFunctions']['system'] == 2
     conn.close()
 
 

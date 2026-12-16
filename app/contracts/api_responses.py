@@ -158,6 +158,15 @@ class JobProgress(TransportModel):
     unit: str | None = None
 
 
+class EpisodeWork(BaseModel):
+    jobId: str
+    kind: Literal["search", "review"]
+    state: JobState
+    updatedAt: str
+    nextRunAt: str | None = None
+    result: str | None = None
+
+
 class JobSummary(TaskStatus):
     canReviewHeldTransfer: bool | None = None
     id: str
@@ -234,6 +243,9 @@ class JobRelation(TransportModel):
 
 
 class JobDetail(JobSummary):
+    episodeWork: EpisodeWork | None = None
+    canSearchGap: bool = False
+    episodeReviewResult: str | None = None
     events: list[JobEvent]
     children: list[JobRelation]
     relatedTasks: list[JobRelation]
@@ -277,6 +289,8 @@ class JobSummaryResponse(TransportModel):
     modules: dict[JobModule, JobCounts]
     functions: dict[JobFunction, JobCounts]
     queue: dict[JobFunction, JobQueueBucket]
+    humanFunctions: dict[JobFunction, int] | None = None
+    historyFunctions: dict[JobFunction, int] | None = None
     attentionCount: int
     clearableCount: int
     clearableFailedCount: int
@@ -327,6 +341,7 @@ class EpisodeAlias(TransportModel):
 
 
 class SubscriptionEpisode(TransportModel):
+    episodeWork: EpisodeWork | None = None
     season: int
     episode: int
     episodeOutput: NativeEpisodeOutput | None = None

@@ -1,10 +1,16 @@
+from hashlib import sha256
+import json
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from app.contracts.api_responses import EpisodeWork
+from app.api_utils import redacted_http_error
 from app.services.episode_gap_query import GapFilter, GapGroup, gap_page, verified_gap_ids
 from app.services.episode_gaps import searchable_tasks
+from app.services.gap_activity import search_request
 from app.services.gap_insights import numbering_audit
 from app.services.library_inventory import InventoryUnavailable
 
@@ -44,6 +50,8 @@ class GapItem(BaseModel):
     canSearch: bool
     searches: list[GapSearch]
     alternatives: list[GapAlternative] | None = None
+    episodeWork: EpisodeWork | None = None
+    requiresDecision: bool = False
 
 
 class GapPage(BaseModel):
@@ -69,12 +77,14 @@ class NumberingAudit(BaseModel):
 
 
 class GapRefresh(BaseModel):
-    taskIds: list[str] = Field(default_factory=list, max_length=500)
+    taskIds: list[str] | None = Field(default=None, min_length=1, max_length=500)
     deep: bool = False
+    requestId: UUID | None = None
 
 
 class GapJob(BaseModel):
     jobId: str
+    acceptedCount: int
 
 
 def create_router(services: Any) -> APIRouter:
@@ -89,15 +99,36 @@ def create_router(services: Any) -> APIRouter:
     async def audit_numbering(limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0)):
         return numbering_audit(services.db_conn.connection(), limit=limit, offset=offset)
 
+    @router.get("/refresh/{request_id}", response_model=GapJob)
+    async def get_gap_request(request_id: UUID):
+        receipt = search_request(services.db_conn.connection(), str(request_id))
+        if not receipt:
+            raise HTTPException(404, "尚未确认补搜接单")
+        return GapJob(jobId=receipt["jobId"], acceptedCount=receipt["acceptedCount"])
+
     @router.post("/refresh", response_model=GapJob)
     async def refresh_gaps(payload: GapRefresh):
         conn = services.db_conn.connection()
+        request = None
+        if payload.requestId:
+            fingerprint = sha256(json.dumps([sorted(set(payload.taskIds or [])), payload.deep]).encode()).hexdigest()
+            request = (str(payload.requestId), fingerprint)
+            if receipt := search_request(conn, request[0]):
+                if receipt["fingerprint"] != fingerprint:
+                    raise HTTPException(409, "此补搜请求已绑定到其他分集")
+                return GapJob(jobId=receipt["jobId"], acceptedCount=receipt["acceptedCount"])
         try:
             ids = verified_gap_ids(conn, services.library(), searchable_tasks(conn, payload.taskIds or None))
         except InventoryUnavailable:
             raise HTTPException(409, "库存尚未核实，请在库存核对完成后重试") from None
         if not ids:
             raise HTTPException(409, "暂无可补搜的缺集，请刷新库存和任务状态")
-        return GapJob(jobId=services.api_jobs.enqueue_gap_search(sorted(ids), payload.deep))
+        try:
+            job_id = services.api_jobs.enqueue_gap_search(sorted(ids), payload.deep, request=request)
+        except ValueError as exc:
+            raise redacted_http_error(409, exc) from None
+        if request and (receipt := search_request(conn, request[0])):
+            return GapJob(jobId=receipt["jobId"], acceptedCount=receipt["acceptedCount"])
+        return GapJob(jobId=job_id, acceptedCount=len(ids))
 
     return router

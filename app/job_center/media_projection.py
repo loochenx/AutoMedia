@@ -13,6 +13,8 @@ from app.contracts.task_status import (
 from app.domain import transfer_label, transfer_type_for_url
 from app.pipeline_store import PipelineStore, utcnow
 from app.pipeline_store.resource_waits import resource_waits
+from app.services.episode_gaps import searchable_tasks
+from app.services.gap_activity import ACTIVE, episode_activity
 from .constants import (
     FUNCTION_LABELS,
     PIPELINE_FUNCTIONS,
@@ -326,6 +328,21 @@ class MediaJobProjection:
     def detail(self, task_id: str) -> Dict[str, Any]:
         task = self.tasks.get_task(task_id)
         item = self.item(task, include_transfer=True)
+        transfer_id = task.get("transfer_job_id")
+        item["episodeWork"] = episode_activity(self.conn, {task_id: transfer_id}).get(task_id)
+        if task["media_kind"] == "tv" and task["state"] in ("waiting_resource", "pending_search"):
+            work = item["episodeWork"]
+            item["canSearchGap"] = not (work and work["state"] in ACTIVE) and bool(
+                searchable_tasks(self.conn, [task_id]),
+            )
+        if transfer_id:
+            outcome = self.conn.execute(
+                """SELECT o.reason FROM transfer_file_review_outcome o
+                   JOIN transfer_job j ON j.id=o.transfer_job_id AND j.updated_at=o.transfer_version
+                   WHERE o.transfer_job_id=?""", (transfer_id,),
+            ).fetchone()
+            if outcome:
+                item["episodeReviewResult"] = _safe(outcome["reason"])
         if (output := frozen_episode_output(task)) is not None:
             item["episodeOutput"] = output
         item.update(

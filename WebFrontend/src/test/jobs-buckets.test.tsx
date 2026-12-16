@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -56,7 +56,7 @@ afterEach(() => {
 });
 
 describe("任务中心分段", () => {
-  it("可从游标继续加载，并要求确认重新提交转存", async () => {
+  it("可从游标继续加载，不在队列直接提交转存", async () => {
     const first = { id: "job-1", title: "首批任务", state: "failed", canRetry: true, canResubmit: true };
     const next = { id: "job-2", title: "后一批任务", state: "failed" };
     const fetchMock = mount({}, [first], "/jobs", { cursor: "next page", items: [next] });
@@ -65,14 +65,11 @@ describe("任务中心分段", () => {
     expect(screen.getByText("首批任务")).toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("cursor=next%20page"))).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "重新提交转存" }));
-    const dialog = await screen.findByRole("dialog", { name: "重新提交转存" });
+    expect(screen.queryByRole("button", { name: "重新提交转存" })).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/retry"))).toBe(false);
-    fireEvent.click(within(dialog).getByRole("button", { name: /^重新提交$/ }));
-    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/job-1/retry"))).toBe(true));
   });
 
-  it("卡片保留状态、原因和操作，直接显示阶段和来源", async () => {
+  it("卡片只保留状态、原因和详情入口，直接显示阶段和来源", async () => {
     mount({ functions: { search: { waitingUser: 1 } } }, [{
       id: "job-1", title: "将夜 S02E06", kind: "media_pipeline", module: "media",
       state: "waiting_user", source: "manual", stage: "search", functionLabel: "检索",
@@ -84,7 +81,7 @@ describe("任务中心分段", () => {
     expect(await screen.findByText("将夜 S02E06")).toBeInTheDocument();
     expect(screen.getByText("需要选择可用资源")).toBeInTheDocument();
     expect(screen.queryByText("下一步")).toBeNull();
-    expect(screen.getByRole("button", { name: "重试" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
     expect(screen.getByText(/检索.*手动/)).toBeVisible();
     expect(screen.queryByText("任务信息")).toBeNull();
   });
@@ -107,9 +104,9 @@ describe("任务中心分段", () => {
       setItem: () => { throw new DOMException("Full", "QuotaExceededError"); },
     });
     const fetchMock = mount({ functions: { delivery: { succeeded: 1 } } });
-    fireEvent.click(await screen.findByText("已完成"));
+    fireEvent.click(await screen.findByText("处理记录"));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/jobs?states=succeeded,cancelled&limit=100", expect.anything(),
+      "/api/v1/jobs?states=succeeded,cancelled,failed&limit=100&disposition=history", expect.anything(),
     ));
   });
 
@@ -121,8 +118,8 @@ describe("任务中心分段", () => {
         system: { failed: 2 },
       },
     });
-    await waitFor(() => expect(segment("已完成").textContent).toBe("已完成21"));
-    expect(segment("需要处理").textContent).toBe("需要处理3");
+    await waitFor(() => expect(segment("处理记录").textContent).toBe("处理记录23"));
+    expect(segment("待我处理").textContent).toBe("待我处理3");
     expect(segment("进行中").textContent).toBe("进行中0");
     expect(segment("等待中").textContent).toBe("等待中11");
     // 七个功能标签里有五个常年是空的，它们不再占据一级位置。
@@ -133,12 +130,12 @@ describe("任务中心分段", () => {
   it("切换分段时按这一段的状态集合取列表", async () => {
     const fetchMock = mount({ functions: { delivery: { succeeded: 21 } } });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/jobs?states=waiting_user,failed&limit=100",
+      "/api/v1/jobs?states=waiting_user,failed&limit=100&disposition=human",
       expect.anything(),
     ));
-    fireEvent.click(segment("已完成"));
+    fireEvent.click(segment("处理记录"));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/jobs?states=succeeded,cancelled&limit=100",
+      "/api/v1/jobs?states=succeeded,cancelled,failed&limit=100&disposition=history",
       expect.anything(),
     ));
   });
@@ -153,7 +150,7 @@ describe("任务中心分段", () => {
     expect(screen.queryByRole("button", { name: /^交付/ })).toBeNull();
     fireEvent.click(chip);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/jobs?states=waiting_user,failed&limit=100&function=system",
+      "/api/v1/jobs?states=waiting_user,failed&limit=100&disposition=human&function=system",
       expect.anything(),
     ));
   });
@@ -163,7 +160,7 @@ describe("任务中心分段", () => {
     expect(await screen.findByText(/同步与索引：3 个作业已等待 13 小时/)).toBeInTheDocument();
     cleanup();
     mount({ queue: { sync: { queued: 1, running: 2, oldestWaitSeconds: 90 } } });
-    await screen.findByText("需要处理");
+    await screen.findByText("待我处理");
     expect(screen.queryByText(/个作业已等待/)).toBeNull();
   });
 
@@ -185,7 +182,7 @@ describe("任务中心分段", () => {
     const fetchMock = mount({}, [], "/jobs?module=media");
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/jobs?states=waiting_user,failed&limit=100",
+      "/api/v1/jobs?states=waiting_user,failed&limit=100&disposition=human",
       expect.anything(),
     ));
   });

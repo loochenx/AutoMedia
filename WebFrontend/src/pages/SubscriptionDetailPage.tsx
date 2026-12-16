@@ -1,7 +1,8 @@
+import { episodeWorkActive } from "../features/episodes/episodeWork";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, Layers, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { EpisodeIdentityMapping } from "../components/EpisodeIdentityPanel";
 import { MediaOverview } from "../components/MediaOverview";
@@ -51,7 +52,9 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const [historyOffset, setHistoryOffset] = useState(0);
   const focusEpisode = params.get("episode");
   const visibleInventoryPoll = useVisiblePollInterval(15000);
-  const back = typeof returnState?.gapSearch === "string" ? (
+  const back = typeof returnState?.episodeActionBack === "string" && /^\/jobs\/[^/]+$/.test(returnState.episodeActionBack) ? (
+    <Link className="detail-back" to={returnState.episodeActionBack} state={returnState.jobReturnState}>返回任务详情</Link>
+  ) : typeof returnState?.gapSearch === "string" ? (
     <DetailBackLink to={listUrl("/subscriptions/gaps", new URLSearchParams(returnState.gapSearch))}>返回缺集管理</DetailBackLink>
   ) : (
     <DetailBackLink to={listUrl("/subscriptions", params)}>
@@ -62,7 +65,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     queryKey: ["subscription", subscriptionId],
     queryFn: ({ signal }) => api<SubscriptionDetail>(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { signal }),
     enabled: Boolean(subscriptionId),
-    refetchInterval: query => query.state.data?.inventoryState === "unavailable" ? visibleInventoryPoll : false,
+    refetchInterval: query => query.state.data?.inventoryState === "unavailable"
+      || query.state.data?.episodes?.some(episode => episodeWorkActive(episode.episodeWork)) ? visibleInventoryPoll : false,
   });
   const history = useQuery({
     queryKey: ["subscription-history", subscriptionId, historyOffset],

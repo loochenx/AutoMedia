@@ -1594,6 +1594,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/subscriptions/gaps/refresh/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Gap Request */
+        get: operations["get_gap_request_api_v1_subscriptions_gaps_refresh__request_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/subscriptions/{subscription_id}": {
         parameters: {
             query?: never;
@@ -3810,6 +3827,27 @@ export interface components {
             /** Worktitle */
             workTitle: string;
         };
+        /** EpisodeWork */
+        EpisodeWork: {
+            /** Jobid */
+            jobId: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "search" | "review";
+            /** Nextrunat */
+            nextRunAt?: string | null;
+            /** Result */
+            result?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "queued" | "running" | "waiting_user" | "waiting_resource" | "waiting_retry" | "succeeded" | "completed" | "adopted" | "failed" | "cancelled";
+            /** Updatedat */
+            updatedAt: string;
+        };
         /** EpisodeWorkView */
         EpisodeWorkView: {
             /** Associations */
@@ -3958,6 +3996,7 @@ export interface components {
             canSearch: boolean;
             /** Episode */
             episode: number;
+            episodeWork?: components["schemas"]["EpisodeWork"] | null;
             /** Firstseenat */
             firstSeenAt: string | null;
             /**
@@ -3969,6 +4008,11 @@ export interface components {
             nextSearchAt: string | null;
             /** Reason */
             reason: string;
+            /**
+             * Requiresdecision
+             * @default false
+             */
+            requiresDecision?: boolean;
             /** Searches */
             searches: components["schemas"]["GapSearch"][];
             /** Season */
@@ -3982,6 +4026,8 @@ export interface components {
         };
         /** GapJob */
         GapJob: {
+            /** Acceptedcount */
+            acceptedCount: number;
             /** Jobid */
             jobId: string;
         };
@@ -4009,8 +4055,10 @@ export interface components {
              * @default false
              */
             deep?: boolean;
+            /** Requestid */
+            requestId?: string | null;
             /** Taskids */
-            taskIds?: string[];
+            taskIds?: string[] | null;
         };
         /** GapSearch */
         GapSearch: {
@@ -4278,6 +4326,11 @@ export interface components {
             /** Canreviewheldtransfer */
             canReviewHeldTransfer?: boolean | null;
             /**
+             * Cansearchgap
+             * @default false
+             */
+            canSearchGap?: boolean;
+            /**
              * Canselectcandidate
              * @default false
              */
@@ -4317,6 +4370,9 @@ export interface components {
             /** Episodeholdreason */
             episodeHoldReason?: ("scheduled" | "unknown") | null;
             episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
+            /** Episodereviewresult */
+            episodeReviewResult?: string | null;
+            episodeWork?: components["schemas"]["EpisodeWork"] | null;
             error?: components["schemas"]["Failure"] | null;
             /** Events */
             events: components["schemas"]["JobEvent"][];
@@ -4642,6 +4698,14 @@ export interface components {
             functions: {
                 [key: string]: components["schemas"]["JobCounts"];
             };
+            /** Historyfunctions */
+            historyFunctions?: {
+                [key: string]: number;
+            } | null;
+            /** Humanfunctions */
+            humanFunctions?: {
+                [key: string]: number;
+            } | null;
             /** Modules */
             modules: {
                 [key: string]: components["schemas"]["JobCounts"];
@@ -6639,6 +6703,7 @@ export interface components {
             /** Episode */
             episode: number;
             episodeOutput?: components["schemas"]["NativeEpisodeOutput"] | null;
+            episodeWork?: components["schemas"]["EpisodeWork"] | null;
             failure?: components["schemas"]["Failure"] | null;
             /** Failurestage */
             failureStage?: string | null;
@@ -9535,6 +9600,7 @@ export interface operations {
                 cursor?: string | null;
                 limit?: number;
                 attention?: ("episode_mapping" | "original_transfer" | "original_file") | null;
+                disposition?: ("human" | "history") | null;
             };
             header?: never;
             path?: never;
@@ -11069,6 +11135,37 @@ export interface operations {
                 "application/json": components["schemas"]["GapRefresh"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GapJob"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_gap_request_api_v1_subscriptions_gaps_refresh__request_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

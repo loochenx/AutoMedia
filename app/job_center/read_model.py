@@ -27,7 +27,7 @@ from .constants import (
     is_resolved_job_history,
 )
 from .media_projection import MediaJobProjection
-from .page_query import JobAttention
+from .page_query import JobAttention, JobDisposition
 from .store import JobStore
 
 
@@ -75,6 +75,28 @@ CASE
   END
 END
 """
+
+
+# A failed task needs a person only when a supported next step exists. A
+# completed receive being checked by the scheduler does not ask for a second action.
+_HUMAN_MEDIA_SQL = f"""(
+    state_group='waiting_user' OR (
+        state_group='failed' AND (
+            ({_ATTENTION_SQL}) IS NOT NULL OR
+            (COALESCE(retryable,0)=1 AND substr(COALESCE(completion_policy,''),1,7)<>'legacy_')
+        ) AND NOT EXISTS (
+            SELECT 1 FROM job_run j
+             WHERE j.kind='episode_gap_review' AND j.target_id=mapped_task.transfer_job_id
+               AND j.state IN ('queued','running','waiting_retry')
+               AND mapped_task.failure_code IN ('file_not_matched','file_identity_unconfirmed','file_target_conflict')
+               AND mapped_task.delivery_hold_reason IS NULL AND mapped_task.episode_hold_reason IS NULL
+        )
+    )
+)"""
+_HUMAN_JOB_SQL = """(state='waiting_user' OR (
+    state='failed' AND source='manual' AND retired_at IS NULL
+    AND kind NOT IN ('emby_sync','presentation_observe','episode_gap_search','episode_gap_review')
+))"""
 
 
 class JobReadModel:
@@ -131,6 +153,8 @@ class JobReadModel:
         functions = {
             function: dict.fromkeys(self.STATE_KEYS, 0) for function in FUNCTIONS
         }
+        human = dict.fromkeys(FUNCTIONS, 0)
+        history = dict.fromkeys(FUNCTIONS, 0)
         pipeline_rows = self.conn.execute(
             f"""WITH base AS (
                     SELECT task.*, {_MEDIA_EVENT_FIELDS_SQL}
@@ -143,13 +167,17 @@ class JobReadModel:
                       FROM base
                 )
                 SELECT state_group, function_group, COUNT(*) AS n,
-                       SUM(state = 'failed') AS failed_count
-                  FROM mapped
+                       SUM(state = 'failed') AS failed_count, SUM({_HUMAN_MEDIA_SQL}) AS human_count,
+                       SUM(state_group IN ('completed','adopted','succeeded','cancelled','failed')
+                           AND NOT {_HUMAN_MEDIA_SQL}) AS history_count
+                  FROM mapped mapped_task
                  GROUP BY state_group, function_group"""
         ).fetchall()
         clearable_failed = 0
         for row in pipeline_rows:
             clearable_failed += int(row["failed_count"])
+            human[row["function_group"]] += int(row["human_count"] or 0)
+            history[row["function_group"]] += int(row["history_count"] or 0)
             key = self.STATE_KEY_ALIASES.get(
                 row["state_group"], row["state_group"]
             )
@@ -161,6 +189,9 @@ class JobReadModel:
         job_rows = self.conn.execute(
             f"""SELECT module, state, COUNT(*) AS n,
                       SUM({JOB_HISTORY_VISIBLE_SQL}) AS visible_count,
+                      SUM(({JOB_HISTORY_VISIBLE_SQL}) AND {_HUMAN_JOB_SQL}) AS human_count,
+                      SUM(({JOB_HISTORY_VISIBLE_SQL}) AND state IN ('succeeded','cancelled','failed')
+                          AND NOT {_HUMAN_JOB_SQL}) AS history_count,
                       MIN(COALESCE(next_run_at, created_at)) AS due
                  FROM job_run
                 WHERE ({JOB_HISTORY_VISIBLE_SQL})
@@ -183,6 +214,8 @@ class JobReadModel:
             if key in result[row["module"]]:
                 result[row["module"]][key] += visible
             function = self._job_function(row["module"])
+            human[function] += int(row["human_count"] or 0)
+            history[function] += int(row["history_count"] or 0)
             if key in functions[function]:
                 functions[function][key] += visible
         clearable_media = int(self.conn.execute(
@@ -194,6 +227,8 @@ class JobReadModel:
         return {
             "modules": result,
             "functions": functions,
+            "humanFunctions": human,
+            "historyFunctions": history,
             "queue": self._queue_summary_rows(job_rows),
             "attentionCount": sum(
                 values["waitingUser"] + values["failed"]
@@ -363,6 +398,7 @@ class JobReadModel:
         *,
         updated_after: str | None = None,
         attention: JobAttention | None = None,
+        disposition: JobDisposition | None = None,
     ) -> Dict[str, Any]:
         bounded_limit = max(1, min(int(limit), 200))
         if function and function not in FUNCTIONS:
@@ -397,6 +433,8 @@ class JobReadModel:
             if attention:
                 filters.append(f"({_ATTENTION_SQL}) = ?")
                 values.append(attention)
+            if disposition:
+                filters.append(_HUMAN_MEDIA_SQL if disposition == "human" else f"NOT {_HUMAN_MEDIA_SQL}")
             if updated_after:
                 filters.append("updated_at > ?")
                 values.append(updated_after)
@@ -435,7 +473,7 @@ class JobReadModel:
                     ranked AS (
                       SELECT *, {rank_sql} AS state_rank FROM mapped
                     )
-                    SELECT * FROM ranked{where}
+                    SELECT * FROM ranked mapped_task{where}
                     ORDER BY state_rank, updated_at DESC, id
                     LIMIT ?""",
                 (*values, bounded_limit + 1),
@@ -463,6 +501,8 @@ class JobReadModel:
                 params.append(
                     "resources" if job_function == "search" else job_function
                 )
+            if disposition:
+                clauses.append(_HUMAN_JOB_SQL if disposition == "human" else f"NOT {_HUMAN_JOB_SQL}")
             if selected:
                 clauses.append(
                     f"state IN ({','.join('?' for _ in selected)})"
@@ -591,6 +631,8 @@ class JobReadModel:
         children: list[dict] = []
         related: list[dict] = []
         for relation in relations:
+            if relation["item_type"] == "gap_request":
+                continue
             data = {
                 "type": relation["item_type"],
                 "id": relation["item_id"],

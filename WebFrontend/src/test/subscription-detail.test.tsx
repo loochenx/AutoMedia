@@ -130,11 +130,9 @@ describe("订阅详情的分集定位", () => {
       writable: true,
     });
 
-    renderPage("/subscriptions/sub-1?episode=2x6");
+    renderPage("/subscriptions/sub-1?episode=2x6&task=task-6&action=candidates");
 
     expect(await screen.findByText("S02E06")).toBeInTheDocument();
-    expect(scrollIntoView).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "选源" }));
     expect(await screen.findByRole("dialog", { name: "为 S02E06 选择资源" })).toBeInTheDocument();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
@@ -182,7 +180,7 @@ describe("订阅详情的分集定位", () => {
     expect(refresh?.[0]).toContain("/api/v1/tasks/task-6/candidates/refresh");
   });
 
-  it("等待资源的分集给的是重新匹配，不是打不开东西的选源", async () => {
+  it("等资源时分集只链接任务，不执行写操作", async () => {
     const waiting = {
       ...detail,
       episodes: [
@@ -198,14 +196,10 @@ describe("订阅详情的分集定位", () => {
     renderPage("/subscriptions/sub-1");
 
     expect(await screen.findByText("S02E08")).toBeInTheDocument();
-    // 等待资源就是「一条候选都没匹配到」，那里的选源只能打开一个空列表。
-    expect(screen.queryByRole("button", { name: "选源" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "重新匹配" }));
-
-    // 仍然没匹配到时要照直说，不能报一句「已刷新」了事。
-    await screen.findByText("资源库里仍没有覆盖这一集的资源");
-    const refresh = fetchMock.mock.calls.find(([input]) => String(input).includes("/candidates/refresh"));
-    expect(refresh?.[0]).toContain("/api/v1/tasks/task-8/candidates/refresh");
+    const card = within(screen.getByText("S02E08").closest(".episode") as HTMLElement);
+    expect(card.queryByRole("button")).not.toBeInTheDocument();
+    expect(card.getByRole("link", { name: "查看任务" })).toHaveAttribute("href", "/jobs/media%3Atask-8");
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/candidates/refresh"))).toBe(false);
   });
 
   it("对不上文件的那一集可以指认包里的文件", async () => {
@@ -233,11 +227,7 @@ describe("订阅详情的分集定位", () => {
       value: vi.fn(), configurable: true, writable: true,
     });
 
-    renderPage("/subscriptions/sub-1");
-
-    expect(await screen.findByText("S02E09")).toBeInTheDocument();
-    // 指认排在重试前面：包已经收回来了，看一眼文件名往往当场就能定夺。
-    fireEvent.click(screen.getByRole("button", { name: "指认文件" }));
+    renderPage("/subscriptions/sub-1?episode=2x9&task=task-9&action=files");
     expect(await screen.findByRole("dialog", { name: "为 S02E09 指认文件" })).toBeInTheDocument();
     expect(await screen.findByText("一念永恒.S03E02.mkv")).toBeInTheDocument();
 
@@ -259,8 +249,7 @@ describe("订阅详情的分集定位", () => {
       });
       return response(blocked);
     }));
-    renderPage("/subscriptions/sub-1");
-    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    renderPage("/subscriptions/sub-1?episode=1x9&task=task-9&action=files");
     expect(await screen.findByText("请先核对剧集映射")).toBeInTheDocument();
     expect(screen.getByText("一念永恒.S02E09.mkv")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "就是这个" })).not.toBeInTheDocument();
@@ -284,8 +273,7 @@ describe("订阅详情的分集定位", () => {
       return response(blocked);
     });
     vi.stubGlobal("fetch", mock);
-    renderPage("/subscriptions/sub-1");
-    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    renderPage("/subscriptions/sub-1?episode=1x9&task=task-9&action=files");
     expect(await screen.findByRole("button", { name: "选择合集后继续" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "就是这个" })).not.toBeInTheDocument();
     expect(mock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
@@ -326,8 +314,7 @@ describe("订阅详情的分集定位", () => {
       return response(subscription);
     });
     vi.stubGlobal("fetch", fetchMock);
-    renderPage("/subscriptions/sub-1");
-    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    renderPage("/subscriptions/sub-1?episode=1x47&task=task-47&action=files");
     fireEvent.click(await screen.findByRole("button", { name: "核对原下载文件" }));
 
     if (refreshFails) {
@@ -363,8 +350,7 @@ describe("订阅详情的分集定位", () => {
       return response(subscription);
     });
     vi.stubGlobal("fetch", fetchMock);
-    renderPage("/subscriptions/sub-1");
-    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    renderPage("/subscriptions/sub-1?episode=1x47&task=task-47&action=files");
     fireEvent.click(await screen.findByRole("button", { name: "核对原下载文件" }));
     expect(await screen.findByText("115 原下载尚未确认完成，请先核对原下载")).toBeVisible();
     expect(screen.queryByRole("button", { name: "刷新清单" })).not.toBeInTheDocument();
@@ -396,8 +382,7 @@ describe("订阅详情的分集定位", () => {
       return response(subscription);
     });
     vi.stubGlobal("fetch", fetchMock);
-    renderPage("/subscriptions/sub-1");
-    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    renderPage("/subscriptions/sub-1?episode=1x47&task=task-47&action=files");
     fireEvent.click(await screen.findByRole("button", { name: "核对原下载文件" }));
     if (readFails) {
       expect(await screen.findByText(/暂时读不到最新结果/)).toBeVisible();
@@ -424,8 +409,7 @@ describe("订阅详情的分集定位", () => {
       return response(existing);
     });
     vi.stubGlobal("fetch", fetchMock);
-    renderPage("/subscriptions/sub-1");
-    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    renderPage("/subscriptions/sub-1?episode=2x9&task=task-9&action=files");
     fireEvent.click(await screen.findByRole("button", { name: "核验并收编已有文件" }));
     await screen.findByText("已核验并收编");
     const adopted = fetchMock.mock.calls.find(([input]) => String(input).includes("/adopt-existing"));
@@ -446,8 +430,7 @@ describe("订阅详情的分集定位", () => {
       return response(mismatch);
     });
     vi.stubGlobal("fetch", fetchMock);
-    renderPage("/subscriptions/sub-1");
-    fireEvent.click(await screen.findByRole("button", { name: "指认文件" }));
+    renderPage("/subscriptions/sub-1?episode=2x9&task=task-9&action=files");
     fireEvent.click(await screen.findByRole("button", { name: "换源补集" }));
     await screen.findByText("已排队重新找源");
     const submitted = fetchMock.mock.calls.find(([input]) => String(input).endsWith("/tasks/task-9/replace-source"));
@@ -467,8 +450,7 @@ describe("订阅详情的分集定位", () => {
       return response(pending);
     });
     vi.stubGlobal("fetch", fetchMock);
-    renderPage("/subscriptions/sub-1");
-    fireEvent.click(await screen.findByRole("button", { name: "核对原文件" }));
+    renderPage("/subscriptions/sub-1?episode=2x9&task=task-9&action=check-transfer");
     expect(await screen.findByText("原远端提交结果仍需核实")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "就是这个" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "换源补集" })).not.toBeInTheDocument();

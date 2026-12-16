@@ -11,6 +11,7 @@ from app.application.subscription_progress import Episode, subscription_progress
 from app.contracts.task_status import requires_episode_source_review, task_status_fields
 from app.domain import SETTLED_STATE_SQL
 from app.pipeline_store.resource_waits import resource_waits
+from app.services.gap_activity import ACTIVE, episode_activity
 from app.services.filesystem_catalog.query import CatalogQuery
 from app.services.gap_insights import review_gap, source_outcomes
 from app.services.library_inventory import InventoryUnavailable, LibraryInventory
@@ -93,7 +94,7 @@ def _gap_tasks(conn: sqlite3.Connection, subscription_ids: list[str]) -> dict[tu
     for row in conn.execute(
         f"""SELECT t.id,t.subscription_id,t.season,t.episode,t.media_kind,t.created_at,t.state,
                    t.failure_code,t.failure_stage,t.delivery_reservation_id,t.episode_hold_reason,
-                   t.delivery_hold_reason,t.completion_policy,t.lease_until,t.next_run_at,
+                   t.delivery_hold_reason,t.completion_policy,t.lease_until,t.next_run_at,t.transfer_job_id,
                    p.next_search_at,p.status AS gap_status
             FROM pipeline_task t LEFT JOIN episode_gap_plan p ON p.task_id=t.id
             WHERE t.subscription_id IN (SELECT value FROM json_each(?))
@@ -168,6 +169,7 @@ def gap_page(
         gaps, blocked = _missing(conn, inventory)
         if gaps:
             tasks = _gap_tasks(conn, [sub["id"] for sub, _ in gaps])
+            work = episode_activity(conn, {t["id"]: t["transfer_job_id"] for t in tasks.values()})
             eligible = {task["id"] for task in searchable_tasks(conn)}
             waits = resource_waits(conn, list(tasks.values()))
             for sub, episodes in gaps:
@@ -178,6 +180,11 @@ def gap_page(
                         gap_ids.append(task_id)
                     can_search = task_id in eligible
                     category, reason = _state(task, waits.get(task_id or '', {}), can_search)
+                    operation = work.get(task_id or "")
+                    active = bool(operation and operation["state"] in ACTIVE)
+                    if active:
+                        category = "processing"
+                    can_search = can_search and not active
                     searchable += int(can_search)
                     counts["all"] += 1
                     counts[category] += 1
@@ -185,6 +192,7 @@ def gap_page(
                         continue
                     items.append({
                         "subscriptionId": sub["id"], "title": sub["title"], "season": season, "episode": episode,
+                        "episodeWork": operation, "requiresDecision": category == "review" and not active,
                         "taskId": task_id, "group": category, "reason": reason, "canSearch": can_search,
                         "firstSeenAt": task["created_at"] if task else None,
                         "nextSearchAt": task["next_search_at"] if task and can_search else None, "searches": [],

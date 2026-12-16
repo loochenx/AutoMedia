@@ -167,10 +167,16 @@ test("缺集等待原因区分资源刷新、编号核对和自动重试", async
   await expect(page.getByText("资源链接已判为失效")).toBeVisible();
   await expect(page.getByText(/^重试时间/)).toBeVisible();
   await expect(page.getByRole("button", { name: "核对资源编号" })).toHaveCount(0);
-  await page.getByRole("button", { name: "需要处理 1" }).click();
+  await page.getByRole("button", { name: "待我处理 1" }).click();
   await page.getByLabel("按处理原因筛选").selectOption("episode_mapping");
   await expect(page).toHaveURL(/state=attention&attention=episode_mapping$/);
   await expect(page.getByText("暂无已核对资源")).toHaveCount(0);
+  await page.route("**/api/v1/jobs/media%3Atask-7", route => route.fulfill({ json: {
+    id: "media:task-7", domainTaskId: "task-7", module: "media", kind: "media_pipeline",
+    title: "将夜 第 7 集", subscriptionId: "sub-1", season: 1, episode: 7,
+    state: "waiting_user", resourceWait: { reason: "source_numbering" },
+  } }));
+  await page.getByRole("button", { name: /将夜 第 7 集/ }).click();
   await page.getByRole("button", { name: "核对资源编号" }).click();
   await expect(page.getByRole("dialog", { name: "剧集映射" })).toBeVisible();
   await expect(page).toHaveURL(/episode=1x7&action=mapping$/);
@@ -186,7 +192,8 @@ test("缺集等待原因区分资源刷新、编号核对和自动重试", async
   await expect(page.getByText(/资源链接已判为失效.*重试时间/)).toBeVisible();
   await expect(page.getByText("S01E07")).toHaveCount(0);
   expect(refreshes).toEqual([]);
-  await page.getByRole("button", { name: "资源刷新", exact: true }).click();
+  await page.getByRole("button", { name: "更多操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "资源刷新", exact: true }).click();
   await expect(page.getByText("刷新已开始")).toBeVisible();
   expect(refreshes).toEqual(["POST"]);
 });
@@ -230,11 +237,9 @@ test("任务链接带来的分集参数会定位到对应分集", async ({ page 
 });
 
 test("选源在弹窗里选择候选资源", async ({ page }) => {
-  await page.goto("/subscriptions/sub-1");
+  await page.goto("/subscriptions/sub-1?episode=1x6&task=task-6&action=candidates");
 
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeHidden();
-  await page.getByRole("button", { name: "选源", exact: true }).click();
 
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("heading", { name: "为 S01E06 选择资源" })).toBeVisible();

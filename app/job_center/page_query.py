@@ -8,6 +8,7 @@ from typing import Literal
 from app.contracts.api_responses import JobPage
 from app.file_work import READ_QUERY_PROGRESS_OPCODES, filesystem_work
 
+JobDisposition = Literal["human", "history"]
 JobAttention = Literal["episode_mapping", "original_transfer", "original_file"]
 
 
@@ -20,6 +21,7 @@ class JobPageFilters:
     limit: int = 100
     states: tuple[str, ...] = ()
     attention: JobAttention | None = None
+    disposition: JobDisposition | None = None
 
 
 async def job_page_json(conn: sqlite3.Connection, filters: JobPageFilters) -> bytes:
@@ -34,6 +36,7 @@ async def job_page_json(conn: sqlite3.Connection, filters: JobPageFilters) -> by
             page = JobReadModel(own, JobStore(own)).list(
                 module=filters.module, function=filters.function, source=filters.source,
                 cursor=filters.cursor, limit=filters.limit, states=filters.states, attention=filters.attention,
+                disposition=filters.disposition,
             )
             return JobPage.model_validate(page).model_dump_json(
                 by_alias=True, exclude_unset=True,

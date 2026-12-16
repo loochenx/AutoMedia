@@ -6,7 +6,7 @@ import { api, post } from "../api";
 import { StrmOrphanDialog } from "../components/StrmOrphanDialog";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import type { OperationItem as Operation } from "../types";
+import type { InventoryOverview, OperationItem as Operation } from "../types";
 import {
   cronLabel, dateTimeLabel, operationGroupLabels, operationHint, operationName,
   sourceLabel, stateLabel,
@@ -38,6 +38,36 @@ function LastRun({ operation }: { operation: Operation }) {
       {` · ${sourceLabel(source)}触发`}
     </>
   );
+}
+
+function InventoryScanSchedule() {
+  const client = useQueryClient();
+  const action = useActionFeedback();
+  const inventory = useQuery({
+    queryKey: ["asset-inventory", "overview"],
+    queryFn: ({ signal }) => api<InventoryOverview>("/api/v1/assets/overview", { signal }),
+  });
+  const roots = inventory.data?.roots ?? [];
+  return <section className="panel" id="inventory-schedule">
+    <h2>媒体目录定时扫描</h2>
+    <ActionNotice feedback={action.feedback} />
+    {inventory.isLoading ? <Loading /> : inventory.error ? <ErrorState error={inventory.error} /> : !roots.length
+      ? <p className="muted">暂无已登记目录。<Link to="/library/assets">查看本地资产</Link></p>
+      : roots.map(root => <div className="list-row" key={root.id}>
+        <div><strong className="break-all">{root.path}</strong>
+          <p>{root.schedule.enabled ? `每 15 分钟扫描 · 下次 ${dateTimeLabel(root.schedule.nextScanAt)}` : "定时扫描已停用"}</p>
+        </div>
+        <button disabled={action.busy} onClick={() => void action.run(async () => {
+          const result = await api(`/api/v1/assets/roots/${encodeURIComponent(root.id)}/schedule`, {
+            method: "PUT", body: JSON.stringify({ enabled: !root.schedule.enabled }),
+          });
+          await client.invalidateQueries({ queryKey: ["asset-inventory"] });
+          return result;
+        }, root.schedule.enabled ? "定时扫描已停用" : "定时扫描已启用")}>
+          {root.schedule.enabled ? "停用定时扫描" : "启用定时扫描"}
+        </button>
+      </div>)}
+  </section>;
 }
 
 export function MaintenancePage() {
@@ -88,6 +118,7 @@ export function MaintenancePage() {
       <ActionNotice feedback={action.feedback} />
       {orphansOpen && <StrmOrphanDialog onClose={() => setOrphansOpen(false)} />}
       <div className="panel-stack">
+        <InventoryScanSchedule />
         {operations.isLoading ? <Loading /> : operations.error ? <ErrorState error={operations.error} /> :
           GROUP_ORDER.map((group) => {
             const rows = items.filter((item) => item.group === group);
