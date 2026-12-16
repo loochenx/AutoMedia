@@ -11,6 +11,10 @@ from typing import TYPE_CHECKING
 
 from app.domain import subscription_titles
 from app.pipeline_store import iso, utcnow
+from app.repositories import write_transaction
+from app.services.gap_activity import (
+    record_search_result, save_search_request, save_search_scope, search_relations, search_request,
+)
 from app.services.episode_gap_query import verified_gap_ids
 from app.services.episode_gaps import Evidence, age_days, enabled, has_due, save_round, searchable_tasks
 from app.services.external_sources import ExternalSourceError, enabled_sources, fetch_source
@@ -50,15 +54,34 @@ class GapJobs:
     async def review(self, job: dict) -> None:
         await review_transfer(self, job)
 
-    def enqueue(self, task_ids: list[str] | None, deep: bool, source: str) -> str:
+    def enqueue(self, task_ids: list[str] | None, deep: bool, source: str,
+                *, request: tuple[str, str] | None = None) -> str:
         ids = sorted(set(task_ids or []))
         key = hashlib.sha256(json.dumps(ids).encode()).hexdigest() if ids else "all"
-        result = self.center.store.enqueue(
-            module="resources", kind="episode_gap_search", title="缺集补搜", source=source,
-            target_type="episode_gaps", target_id=key, mode="deep" if deep else "normal",
-            metadata={"taskIds": ids, "deep": deep}, priority=25 if source == "manual" else 75,
-            progress_unit="订阅")
-        return str(result["job"]["id"])
+        with write_transaction(self.conn):
+            if request and (saved := search_request(self.conn, request[0])):
+                if saved["fingerprint"] != request[1]:
+                    raise ValueError("此补搜请求已绑定到其他分集")
+                return str(saved["jobId"])
+            active = search_relations(self.conn, ids, active_only=True)
+            existing = {row["id"] for row in active.values()}
+            if active:
+                if len(active) == len(ids) and len(existing) == 1:
+                    job_id = next(iter(existing))
+                    if request:
+                        save_search_request(self.conn, job_id, request, len(ids), iso())
+                    return job_id
+                raise ValueError("所选分集中已有补搜在执行，请等本轮结束")
+            result = self.center.store.enqueue(
+                module="resources", kind="episode_gap_search", title="缺集补搜", source=source,
+                target_type="episode_gaps", target_id=key, mode="deep" if deep else "normal",
+                metadata={"taskIds": ids, "deep": deep}, priority=25 if source == "manual" else 75,
+                progress_unit="订阅", commit=False)
+            job_id = str(result["job"]["id"])
+            save_search_scope(self.conn, job_id, ids, iso())
+            if request:
+                save_search_request(self.conn, job_id, request, len(ids), iso())
+            return job_id
 
     async def feeds(self, job: dict) -> None:
         sources = due_feeds(self.conn, utcnow())
@@ -195,9 +218,22 @@ class GapJobs:
                 return
             save_round(self.conn, [t for t in current if t["id"] not in ids], [], blocked=True)
             selected = [t for t in current if t["id"] in ids]
+            if selected and not manual:
+                with write_transaction(self.conn):
+                    owned = search_relations(self.conn, [t["id"] for t in selected], active_only=True)
+                    selected = [t for t in selected if t["id"] not in owned]
+                    save_search_scope(self.conn, job["id"], [t["id"] for t in selected], iso())
+            skipped = set(t["id"] for t in group) - {t["id"] for t in selected}
+            if manual and skipped:
+                with write_transaction(self.conn):
+                    record_search_result(self.conn, job["id"], sorted(skipped), "库存或任务条件已变化，本轮未检索")
             if selected:
                 index = (selected[0]["gap_attempts"] or 0) % len(selected)
                 facts = await self.discover(job, sub, selected[index], meta["deep"])
                 self.center._checkpoint(job["id"])
-                save_round(self.conn, selected, facts)
+                outcome = ("未配置可用来源" if not facts else
+                           "部分渠道未完成检索" if not all(f.complete for f in facts) else "已完成本轮渠道检索")
+                with write_transaction(self.conn):
+                    save_round(self.conn, selected, facts)
+                    record_search_result(self.conn, job["id"], [t["id"] for t in selected], outcome)
             self.center.store.progress(job["id"], "search", f"已检查 {i} 个订阅", i, min(2, len(groups)))

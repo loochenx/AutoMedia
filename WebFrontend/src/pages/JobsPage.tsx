@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Pause, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, Trash2 } from "lucide-react";
 import { useEffect } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
@@ -9,7 +9,7 @@ import type { components } from "../generated/api";
 import { readStored, writeStored } from "../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../types";
 import { dateTimeLabel, jobAttentionLabels, pipelineStageLabel, resourceWaitLabels, sourceLabel } from "../uiLabels";
-import { episodeReviewAction, jobDetailUrl, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskStateLabel } from "../features/jobs/presentation";
+import { jobDetailUrl, taskStateLabel } from "../features/jobs/presentation";
 import { LogsPanel } from "./logsParts";
 
 function jobMetadata(job: JobSummary, state: string) {
@@ -30,10 +30,10 @@ const functions = [
 
 // 先按处理状态分组，再按功能筛选。
 const buckets = [
-  { key: "attention", label: "需要处理", states: "waiting_user,failed", counts: ["waitingUser", "failed"] },
+  { key: "attention", label: "待我处理", states: "waiting_user,failed", counts: ["waitingUser", "failed"] },
   { key: "running", label: "进行中", states: "running,queued", counts: ["running", "queued"] },
   { key: "waiting", label: "等待中", states: "waiting_resource,waiting_retry", counts: ["waitingResource", "waitingRetry"] },
-  { key: "done", label: "已完成", states: "succeeded,cancelled", counts: ["succeeded", "cancelled"] },
+  { key: "done", label: "处理记录", states: "succeeded,cancelled,failed", counts: ["succeeded", "cancelled", "failed"] },
 ] as const;
 
 // 仅提示持续积压的队列。
@@ -101,9 +101,17 @@ export function JobsPage() {
       return total + (typeof value === "number" ? value : 0);
     }, 0);
   };
-  const bucketTotal = (keys: readonly (keyof JobCounts)[]) =>
-    functions.reduce((total, [name]) => total + countOf(name, keys), 0);
-  const hasAttention = bucketTotal(buckets[0].counts) > 0;
+  const countBucket = (name: typeof functions[number][0], key: typeof buckets[number]["key"]) => {
+    const group = buckets.find(row => row.key === key)!;
+    const human = summary.data?.humanFunctions?.[name];
+    if (key === "attention" && human != null) return human;
+    const history = summary.data?.historyFunctions?.[name];
+    if (key === "done" && history != null) return history;
+    return countOf(name, group.counts);
+  };
+  const bucketTotal = (key: typeof buckets[number]["key"]) =>
+    functions.reduce((total, [name]) => total + countBucket(name, key), 0);
+  const hasAttention = bucketTotal("attention") > 0;
   const explicitBucket = buckets.find(item => item.key === requestedBucket);
   const fallbackBucket = buckets.find(item => item.key === storedBucket) || buckets[0];
   const implicitBucket = hasAttention ? buckets[0] : fallbackBucket;
@@ -125,6 +133,7 @@ export function JobsPage() {
     initialPageParam: "",
     queryFn: ({ pageParam, signal }) => api<CursorPage<JobSummary>>(
       `/api/v1/jobs?states=${bucket.states}&limit=100`
+      + (bucket.key === "attention" ? "&disposition=human" : bucket.key === "done" ? "&disposition=history" : "")
       + (activeFunction ? `&function=${encodeURIComponent(activeFunction)}` : "")
       + (attention ? `&attention=${encodeURIComponent(attention)}` : "")
       + (pageParam ? `&cursor=${encodeURIComponent(pageParam)}` : ""),
@@ -137,7 +146,7 @@ export function JobsPage() {
   const jobs = [...new Map(list.data?.pages.flatMap(page => page.items).map(job => [job.id, job])).values()];
   // 只列这一段里真有任务的功能。空的功能给不出任何信息，却要占一个可点的位置。
   const chips = functions
-    .map(([name, label]) => ({ name, label, count: countOf(name, bucket.counts) }))
+    .map(([name, label]) => ({ name, label, count: countBucket(name, bucket.key) }))
     .filter((chip) => chip.count > 0 || chip.name === activeFunction);
   // 积压告警和下面的筛选条用同一套功能名：告警里写的「检索」，点一下就能在
   // 筛选条里找到同名的那一格。lane 是后端调度的实现细节，界面上不该出现。
@@ -196,18 +205,6 @@ export function JobsPage() {
         : `已删除 ${result.deletedJobs} 条失败记录`;
     });
   };
-  const act = async (jobId: string, operation: "retry" | "cancel") => {
-    return action.run(async () => {
-      const result = await post(`/api/v1/jobs/${encodeURIComponent(jobId)}/${operation}`);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["jobs"] }),
-        queryClient.invalidateQueries({ queryKey: ["job", jobId], exact: true }),
-        queryClient.invalidateQueries({ queryKey: ["job-summary"] }),
-      ]);
-      return result;
-    }, operation === "cancel" ? "已请求取消" : "已重新排队");
-  };
-
   if (legacyJobId) return <Navigate replace to={jobDetailUrl(legacyJobId)} />;
 
   return (
@@ -257,7 +254,7 @@ export function JobsPage() {
               onClick={() => selectBucket(item.key)}
             >
               <span>{item.label}</span>
-              {summary.data && <b>{bucketTotal(item.counts)}</b>}
+              {summary.data && <b>{bucketTotal(item.key)}</b>}
             </button>
           ))}
         </div>
@@ -305,7 +302,7 @@ export function JobsPage() {
           <Empty action={activeFunction || attention
             ? <button type="button" onClick={() => selectFilters("", "")}>清除筛选</button>
             : bucket.key !== "attention" && hasAttention
-              ? <button type="button" onClick={() => selectBucket("attention")}>查看需要处理的任务</button>
+              ? <button type="button" onClick={() => selectBucket("attention")}>查看待我处理的任务</button>
               : undefined}>
             {activeFunction || attention ? "没有匹配的任务" : "暂无任务"}
           </Empty>
@@ -314,8 +311,6 @@ export function JobsPage() {
             {jobs.map((job) => {
               const state = taskStateLabel(job);
               const metadata = jobMetadata(job, state);
-              const review = episodeReviewAction(job);
-              const nextAction = review || resourceWaitAction(job);
               return (
                 <article className="job-card" key={job.id}>
                   <div className="job-card-body">
@@ -326,12 +321,6 @@ export function JobsPage() {
                     {jobReason(job) && <p className={job.resourceWait ? "job-next-step" : "job-failure"}>{jobReason(job)}</p>}
                     {job.state === "waiting_retry" && job.nextRunAt && <p className="job-next-step">重试时间：{dateTimeLabel(job.nextRunAt)}</p>}
                     <JobProgress job={job} />
-                  </div>
-                  <div className="job-actions">
-                    {job.canRetry && !review && <button className="primary" disabled={action.busy} onClick={() => requestJobRetry(job, confirmation.ask, () => void act(job.id, "retry"))}><RefreshCw size={15} />{jobRetryLabel(job)}</button>}
-                    {job.canCancel && !review && <button disabled={action.busy} onClick={() => void act(job.id, "cancel")}><Pause size={15} />取消</button>}
-                    {nextAction ? <button className="primary" onClick={() => navigate(nextAction.href)}>{nextAction.label}</button>
-                      : job.module === "media" && job.subscriptionId && <button onClick={() => navigate(subscriptionUrl(job, job.canSelectCandidate ? "candidates" : undefined))}>{job.canSelectCandidate ? "选择资源" : "查看订阅"}</button>}
                   </div>
                 </article>
               );

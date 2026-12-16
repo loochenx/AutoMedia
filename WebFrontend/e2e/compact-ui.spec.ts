@@ -156,7 +156,7 @@ test("任务详情的选源入口跳到订阅页的候选弹窗", async ({ page 
   await page.goto("/jobs/job-4");
   await expect(page.getByRole("heading", { name: "将夜 S01E06 选源" })).toBeVisible();
 
-  await page.getByRole("button", { name: "选源", exact: true }).click();
+  await page.getByRole("button", { name: "选择资源", exact: true }).click();
 
   await expect(page).toHaveURL(/\/subscriptions\/sub-1\?episode=1x6&task=task-6&action=candidates$/);
   const dialog = page.getByRole("dialog");

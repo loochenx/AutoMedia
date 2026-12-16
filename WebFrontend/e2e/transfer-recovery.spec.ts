@@ -45,8 +45,7 @@ for (const mode of ["resume", "timeout", "adopt"] as const) {
       }
       await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
     });
-    await page.goto("/subscriptions/sub-recovery");
-    await page.getByRole("button", { name: timeout ? "核对原文件" : "指认文件", exact: true }).click();
+    await page.goto(`/subscriptions/sub-recovery?episode=1x3&task=task-recovery&action=${timeout ? "check-transfer" : "files"}`);
     if (timeout) {
       await expect(page.getByRole("dialog")).toContainText("原远端提交结果仍需核实");
       await expect(page.getByRole("button", { name: "就是这个" })).toHaveCount(0);
@@ -122,8 +121,7 @@ for (const mode of ["normal", "changed", "recheck"] as const) {
       await route.fulfill({ json: body });
     });
 
-    await page.goto("/subscriptions/sub-a");
-    await page.getByRole("button", { name: "指认文件", exact: true }).click();
+    await page.goto("/subscriptions/sub-a?episode=1x3&task=task-a&action=files");
     const dialog = page.getByRole("dialog");
     const group = dialog.getByRole("combobox", { name: "同一转存的待指认分集" });
     await expect(group).toHaveValue("task-a");
@@ -187,8 +185,7 @@ test("旧交付暂停时核对错集，只允许逐集换源", async ({ page }) 
     }
     await route.fulfill({ json: body });
   });
-  await page.goto("/subscriptions/held");
-  await page.getByRole("button", { name: "核对原转存" }).click();
+  await page.goto("/subscriptions/held?episode=1x195&task=original&action=files");
   await expect(page.getByText("历史交付.S01E194.mkv")).toBeVisible();
   await expect(page.getByRole("button", { name: "就是这个" })).toHaveCount(0);
   expect(writes).toEqual([]);
@@ -221,8 +218,7 @@ test("原下载未确认时即时展示已保存的核查结论，只读取不�
     } } });
     return route.fulfill({ json: {} });
   });
-  await page.goto("/subscriptions/sub-review");
-  await page.getByRole("button", { name: "指认文件", exact: true }).click();
+  await page.goto("/subscriptions/sub-review?episode=1x47&task=task-review&action=files");
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "核对原下载文件" }).click();
   await expect(dialog.getByText("核查已结束：115 没有返回唯一的原下载记录", { exact: false })).toBeVisible();

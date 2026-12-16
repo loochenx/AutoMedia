@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Ban, CircleCheck, CircleHelp, Database, MessageSquarePlus } from "lucide-react";
+import { AlertTriangle, Ban, CircleCheck, CircleHelp, Database } from "lucide-react";
 import { useEffect } from "react";
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { Dialog, Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, Stat, Status } from "../components/UI";
 import { useDebouncedValue, useFilters } from "../hooks";
@@ -19,6 +19,7 @@ type TelegramStats = {
 
 export function ResourcesPage() {
   const navigate = useNavigate();
+  const { state: origin } = useLocation();
   const [params, setParams] = useSearchParams();
   const [filters, update, reset] = useFilters({ query: "", cloudType: "", transferType: "", provider: "", linkState: "" });
   const hasFilters = Object.values(filters).some(Boolean);
@@ -97,6 +98,9 @@ export function ResourcesPage() {
     return value;
   });
 
+  const closeIntake = () => typeof origin?.gapSearch === "string"
+    ? navigate({ pathname: "/subscriptions/gaps", search: origin.gapSearch }, { replace: true })
+    : setAction(null);
   if (legacyId) return <Navigate replace to={legacyDetailUrl("/resources", params)} />;
 
   return (
@@ -107,12 +111,6 @@ export function ResourcesPage() {
           key: "external-sources",
           label: "外部来源",
           onSelect: () => navigate("/config?tab=sources"),
-        }, {
-          key: "message-intake",
-          label: "批量补集",
-          icon: <MessageSquarePlus size={16} />,
-          primary: true,
-          onSelect: () => setAction("message"),
         }]}
       />
       {telegramUnhealthy && (
@@ -172,10 +170,10 @@ export function ResourcesPage() {
           title="批量补集"
           // 第一屏要做的就是把消息贴进来，焦点先落在那个框上。
           initialFocus="#message-text"
-          onClose={() => setAction(null)}
+          onClose={closeIntake}
         >
           <MessageIntakeDialog
-            onClose={() => setAction(null)}
+            onClose={closeIntake}
             onDone={async () => { await list.refetch(); }}
           />
         </Dialog>

@@ -139,7 +139,7 @@ function Address() {
   return <span data-testid="address">{location.pathname}{location.search}</span>;
 }
 
-function renderPage(entry = "/resources") {
+function renderPage(entry = "/resources?action=message") {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
@@ -189,7 +189,6 @@ function stubFetch(handlers: FetchHandlers = {}, calls: StubCall[] = []) {
 }
 
 async function openCompose() {
-  fireEvent.click(await screen.findByRole("button", { name: "批量补集" }));
   return screen.findByLabelText("消息原文");
 }
 

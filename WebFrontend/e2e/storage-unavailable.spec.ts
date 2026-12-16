@@ -20,7 +20,7 @@ test("浏览器禁用本地存储时应用与任务筛选仍可使用", async ({
   });
   await page.goto("/jobs");
   await expect(page.getByRole("heading", { name: "任务中心", exact: true })).toBeVisible();
-  await page.getByText("已完成", { exact: true }).click();
+  await page.getByRole("button", { name: /^处理记录/ }).click();
   await expect(page).toHaveURL(/state=done/);
   expect(errors).toEqual([]);
 });

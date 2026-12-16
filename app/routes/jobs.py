@@ -6,7 +6,7 @@ from app.api_utils import redacted_http_error
 from app.contracts.api_responses import ClearFailedResponse, JobDetail, JobPage, JobSummaryResponse, JobTrack
 from app.contracts.diagnostics import DiagnosticReport
 from app.job_center.diagnostics import job_diagnostics
-from app.job_center.page_query import JobAttention, JobPageFilters, job_page_json
+from app.job_center.page_query import JobAttention, JobDisposition, JobPageFilters, job_page_json
 
 
 def create_router(services: Any) -> APIRouter:
@@ -26,6 +26,7 @@ def create_router(services: Any) -> APIRouter:
         cursor: Optional[str] = None,
         limit: int = Query(100, ge=1, le=200),
         attention: JobAttention | None = None,
+        disposition: JobDisposition | None = None,
     ):
         if module and module not in {"media", "resources", "sync", "system"}:
             raise HTTPException(400, "任务模块无效")
@@ -46,7 +47,7 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(400, "任务状态无效")
         body = await job_page_json(services.db_conn.connection(), JobPageFilters(
             module=module, function=function, source=source,
-            cursor=cursor, limit=limit, states=tuple(selected), attention=attention,
+            cursor=cursor, limit=limit, states=tuple(selected), attention=attention, disposition=disposition,
         ))
         return Response(content=body, media_type="application/json")
 

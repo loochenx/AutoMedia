@@ -1,11 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { api, post } from "../api";
+import { api } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { jobDetailUrl, subscriptionUrl } from "../features/jobs/presentation";
+import { episodeWorkActive, episodeWorkLabel, queueEpisodeSearch, refreshEpisodeViews } from "../features/episodes/episodeWork";
 import type { components } from "../generated/api";
-import { useActionFeedback, useVisiblePollInterval } from "../hooks";
+import { useActionFeedback } from "../hooks";
 import { dateTimeLabel, episodeCoordinateLabel, gapGroupLabels, linkKindLabel, sourceLabel } from "../uiLabels";
 import { SubscriptionSections } from "./subscription/SubscriptionSections";
 
@@ -22,38 +23,48 @@ export function SubscriptionGapsPage() {
   const rawOffset = Number(params.get("offset"));
   const offset = Number.isSafeInteger(rawOffset) && rawOffset > 0 ? rawOffset : 0;
   const action = useActionFeedback();
+  const client = useQueryClient();
+  const [pendingIds, setPendingIds] = useState<string[]>([]);
+  const [submittedId, setSubmittedId] = useState<string | null>(null);
   const confirmation = useConfirm();
   const returnState = { gapSearch: params.toString() };
   const list = useQuery({
     queryKey: ["subscriptions", "gaps", filter, offset],
     queryFn: ({ signal }) => api<GapPage>(`${endpoint}?limit=${limit}&offset=${offset}&filter=${filter}`, { signal }),
-    refetchInterval: useVisiblePollInterval(30_000),
+    refetchInterval: query => document.hidden ? false
+      : (pendingIds.length || query.state.data?.items.some(row => episodeWorkActive(row.episodeWork))) ? 3000 : 15000,
   });
   const { data } = list;
-  const disabled = action.busy || !data || !!list.error;
-  const disabledAll = disabled || !data?.searchable;
-  function refresh(deep: boolean, gap?: Gap) {
-    // 服务端将缺省和空列表解释为全部待搜。单集没有原任务时不能退化成全量补搜。
-    if (gap && (!gap.canSearch || !gap.taskId)) return;
-    void action.run(() => post(`${endpoint}/refresh`, {
-      ...(gap ? { taskIds: [gap.taskId] } : {}),
-      deep,
-    }), `${gap ? gap.title + " " + episodeCoordinateLabel(gap.season, gap.episode) : "可补搜的缺集"}已加入${deep ? "深度" : ""}补搜队列`);
+  const batchIds = filter === "waiting" ? (data?.items ?? []).flatMap(
+    item => item.taskId && item.canSearch && !episodeWorkActive(item.episodeWork) ? [item.taskId] : [],
+  ) : [];
+  function refresh(ids: string[]) {
+    if (!ids.length || action.busy) return;
+    setPendingIds(ids);
+    setSubmittedId(null);
+    void action.run(async () => {
+      try {
+        const result = await queueEpisodeSearch(ids);
+        setSubmittedId(result.jobId);
+        return result;
+      } finally {
+        void refreshEpisodeViews(client);
+      }
+    }, ({ acceptedCount }) => `已为 ${acceptedCount} 集登记补搜`).finally(() => setPendingIds([]));
   }
 
   return <>
     <SubscriptionSections active="gaps" />
-    <PageHeader title="缺集管理" actions={[
-      { key: "sources", label: "外部来源", overflow: true, onSelect: () => navigate("/config?tab=sources") },
-      { key: "deep", label: "全部深度补搜", overflow: true, disabled: disabledAll, onSelect: () => confirmation.ask({
-        title: "全部深度补搜",
-        message: "将对所有可补搜的缺集发起深度检索，不限于当前筛选或页码。",
-        confirmLabel: "开始深度补搜",
-        danger: false,
-        onConfirm: () => refresh(true),
-      }) },
-      { key: "refresh", label: "全部补搜", primary: true, disabled: disabledAll, onSelect: () => refresh(false) },
-    ]} />
+    <PageHeader title="缺集管理" actions={[...(filter === "waiting" ? [{
+      key: "refresh", label: "补搜本页", primary: true,
+      disabled: action.busy || !!list.error || !batchIds.length,
+      onSelect: () => confirmation.ask({
+        title: "补搜本页", message: `只处理本页可补搜的 ${batchIds.length} 集，不提交新转存。`,
+        confirmLabel: "开始补搜", danger: false, onConfirm: () => refresh(batchIds),
+      }),
+    }] : []), { key: "intake", label: "从消息批量补集", overflow: true,
+      onSelect: () => navigate("/resources?action=message", { state: returnState }),
+    }]} />
     {confirmation.element}
     {list.error && <ErrorState error={list.error} />}
     {list.isLoading && <Loading />}
@@ -66,6 +77,7 @@ export function SubscriptionGapsPage() {
         options={filters.map(key => [key, `${gapGroupLabels[key]} ${data.counts[key]}`])}
         onChange={value => setParams(value === "all" ? {} : { filter: value })} />
       <ActionNotice feedback={action.feedback} />
+      {submittedId && <Link to={jobDetailUrl(`job:${submittedId}`)} state={returnState}>查看本轮补搜</Link>}
       {!data.items.length ? <Empty action={!offset && filter !== "all" && <button type="button" onClick={() => setParams({})}>清除筛选</button>}>
         {offset ? "本页已无缺集" : filter === "all" ? "暂无已确认的缺集" : "此状态下暂无缺集"}
       </Empty> :
@@ -74,10 +86,15 @@ export function SubscriptionGapsPage() {
             key={`${gap.subscriptionId}:${gap.season}:${gap.episode}`}>
             <div>
               <div className="row-actions">
-                <strong>{gap.title} · {episodeCoordinateLabel(gap.season, gap.episode)}</strong>
+                <strong><Link to={subscriptionUrl(gap)} state={returnState}>
+                  {gap.title} · {episodeCoordinateLabel(gap.season, gap.episode)}
+                </Link></strong>
                 <Status value={gap.group === "review" ? "warning" : gap.group === "processing" ? "running" : "muted"} label={gapGroupLabels[gap.group]} />
               </div>
               <p>{gap.reason}</p>
+              {gap.taskId && pendingIds.includes(gap.taskId)
+                ? <p role="status">正在提交补搜</p>
+                : gap.episodeWork && <p role="status">{episodeWorkLabel(gap.episodeWork)}</p>}
               {gap.alternatives && (gap.alternatives.length
                 ? <p>推荐来源 · {gap.alternatives.map(item =>
                     [sourceLabel(item.source), item.resolution, linkKindLabel(item.kind)].filter(Boolean).join(" ")
@@ -85,14 +102,8 @@ export function SubscriptionGapsPage() {
                 : <p>资源库暂未找到可替代的来源</p>)}
               {gap.nextSearchAt && <p>下次补搜 {dateTimeLabel(gap.nextSearchAt)}</p>}
             </div>
-            <div className="row-actions">
-              <Link className="button-link" to={subscriptionUrl(gap)} state={returnState}>查看分集</Link>
-              {gap.taskId && <Link className="button-link" to={jobDetailUrl(`media:${gap.taskId}`)} state={returnState}>查看任务</Link>}
-              {gap.canSearch && gap.taskId && <>
-                <button type="button" className="primary" disabled={disabled} onClick={() => refresh(false, gap)}>补搜</button>
-                <button disabled={disabled} onClick={() => refresh(true, gap)}>深度补搜</button>
-              </>}
-            </div>
+            {gap.taskId && gap.requiresDecision && <Link className="button-link"
+              to={jobDetailUrl(`media:${gap.taskId}`)} state={returnState}>处理缺集</Link>}
             <SearchHistory gap={gap} />
           </article>)}
         </div>}

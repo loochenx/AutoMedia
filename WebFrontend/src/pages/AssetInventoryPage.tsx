@@ -148,13 +148,12 @@ export function AssetInventoryPage() {
             <button className="primary" disabled={action.busy || !!active} onClick={() => void action.run(async () => {
               const result = await post(`/api/v1/assets/roots/${encodeURIComponent(root.id)}/scan`); await refresh(); return result;
             }, "扫描作业已排队")}>扫描目录</button>
-            <button disabled={action.busy} onClick={() => void action.run(async () => {
-              const result = await api(`/api/v1/assets/roots/${encodeURIComponent(root.id)}/schedule`, { method: "PUT", body: JSON.stringify({ enabled: !root.schedule.enabled }) });
-              await refresh(); return result;
-            }, root.schedule.enabled ? "周期刷新已停用" : "周期刷新已启用")}>{root.schedule.enabled ? "停用周期刷新" : "启用每 15 分钟刷新"}</button>
             {lastJob && <Link to={`/jobs/${encodeURIComponent(lastJob.id)}`}>查看扫描作业 · {stateLabel(lastJob.state)}</Link>}
           </div>
-          {!!root.schedule.enabled && <p className="muted">每 15 分钟扫描 · 下次 {dateTimeLabel(root.schedule.nextScanAt)}</p>}
+          <p className="muted">{root.schedule.enabled
+            ? `每 15 分钟扫描 · 下次 ${dateTimeLabel(root.schedule.nextScanAt)}` : "定时扫描已停用"}
+            {" · "}<Link to="/maintenance#inventory-schedule">管理定时扫描</Link>
+          </p>
         </section>
         <section className="panel">
           <div className="panel-head"><h2>扫描问题</h2>{scans.data?.length ? <select aria-label="选择扫描记录" value={scanId} onChange={(event) => setScanChoice({ rootId: root.id, scanId: event.target.value })}>

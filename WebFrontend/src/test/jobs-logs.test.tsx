@@ -47,14 +47,14 @@ afterEach(() => {
 describe("任务中心的日志页签", () => {
   it("默认停在作业队列，切到日志才去取日志", async () => {
     const fetchMock = mount();
-    await screen.findByText("需要处理");
+    await screen.findByText("待我处理");
     expect(called(fetchMock, "/api/v1/logs")).toBe(false);
 
     fireEvent.click(screen.getByRole("link", { name: "运行日志" }));
 
     expect(await screen.findByText("转存失败")).toBeInTheDocument();
     // 状态分段属于作业队列，不该跟着日志一起留在页面上。
-    expect(screen.queryByText("需要处理")).toBeNull();
+    expect(screen.queryByText("待我处理")).toBeNull();
   });
 
   it("日志页签上不再轮询作业队列", async () => {

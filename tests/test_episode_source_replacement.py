@@ -420,8 +420,10 @@ def test_scheduled_manifest_review_only_discovers_proven_gaps(mismatch, monkeypa
     center.gap_jobs.enqueue_due()
     job = center.store.acquire()
     assert job["kind"] == "episode_gap_review"
-    page = gap_page(r.conn, r.engine.snapshots, limit=30, offset=0, group="review", pipeline=r.engine)
+    page = gap_page(r.conn, r.engine.snapshots, limit=30, offset=0, group="processing", pipeline=r.engine)
     assert "不完整" in page["items"][0]["reason"]
+    assert page["items"][0]["episodeWork"]["state"] == "running"
+    assert page["items"][0]["requiresDecision"] is False
     provider.offline_task_output.assert_not_called()
     asyncio.run(center._execute(job))
     center.store.finish(job["id"], "succeeded", "完成")

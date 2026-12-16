@@ -1,6 +1,7 @@
 import { type RefObject } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Empty, FilterBar, SegmentedFilter, Status } from "../../components/UI";
+import { episodeWorkActive, episodeWorkLabel } from "../../features/episodes/episodeWork";
 import { jobDetailUrl } from "../../features/jobs/presentation";
 import type { SubscriptionEpisode } from "../../types";
 import { dateTimeLabel, episodeAliasLabel, episodeCode, episodeOutputLabel, episodeStatusLabel, pipelineStageLabel, resourceWaitLabels } from "../../uiLabels";
@@ -24,6 +25,7 @@ const IDLE_STATES = new Set(["not_aired", "air_date_unknown", "not_in_library", 
 
 export function episodeBucket(episode: SubscriptionEpisode): string {
   if (LIBRARY_STATES.has(episode.status)) return "library";
+  if (episodeWorkActive(episode.episodeWork)) return "running";
   if (episode.deliveryHeld || ATTENTION_STATES.has(episode.status)
     || episode.canRetry || episode.canSelectCandidate || episode.resourceWait?.reason === "source_numbering") return "attention";
   if (episode.status === "waiting_resource" || episode.resourceWait?.reason === "link_backoff") return "waiting";
@@ -42,7 +44,7 @@ export type EpisodeTaskActions = {
 };
 
 export function EpisodeSection({
-  episodes, bucket, onBucket, focusEpisode, gridRef, busy, onRefreshResources,
+  episodes, bucket, onBucket, focusEpisode, gridRef, busy,
   ...actions
 }: {
   episodes: SubscriptionEpisode[];
@@ -81,8 +83,6 @@ export function EpisodeSection({
     <>
       <FilterBar>
         <SegmentedFilter label="分集筛选" value={bucket} options={EPISODE_BUCKETS} onChange={onBucket} />
-        {onRefreshResources && visible.some(episode => episode.resourceWait?.reason === "no_verified_resource")
-          && <button disabled={busy} onClick={onRefreshResources}>资源刷新</button>}
       </FilterBar>
       <div ref={gridRef}>
         {!visible.length ? (
@@ -117,6 +117,7 @@ export function EpisodeCard({
   busy: boolean;
 } & EpisodeTaskActions) {
   const taskId = episode.taskId;
+  const { pathname, search } = useLocation();
   const statusLabel = episodeStatusLabel(episode.deliveryHeld ? "delivery_held" : episode.status);
   const stageLabel = episode.failureStage ? pipelineStageLabel(episode.failureStage) : "";
   const failureMessage = episode.deliveryHeld ? episode.deliveryHoldReason : episode.failure?.message;
@@ -144,7 +145,10 @@ export function EpisodeCard({
       {failureMessage && <EpisodeFailure message={failureMessage} />}
       {resourceWait && <p className="muted">{resourceWaitLabels[resourceWait.reason]}
         {resourceWait.retryAt && ` · 重试时间 ${dateTimeLabel(resourceWait.retryAt)}`}</p>}
-      {taskId && canAct && (
+      {!movie && episode.episodeWork && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
+      {!movie && taskId && !LIBRARY_STATES.has(episode.status) &&
+        <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search }}>查看任务</Link>}
+      {movie && taskId && canAct && (
         <div className="episode-actions">
           {episode.deliveryHeld && episode.canConfirmFile &&
             <button className="primary" onClick={() => onConfirmFile(episode)}>核对原转存</button>}

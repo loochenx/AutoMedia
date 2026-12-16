@@ -3,18 +3,24 @@ import { installMobileFixtures } from "./mobileFixtures";
 
 test("按集补搜并管理新增的来源", async ({ page }) => {
   await installMobileFixtures(page);
-  await page.route("**/api/v1/subscriptions/gaps?*", route => route.fulfill({ json: {
-    total: 1, searchable: 1, inventoryBlocked: 0,
-    counts: { all: 1, unavailable: 1, waiting: 0, review: 0, processing: 0 },
-    items: [{ subscriptionId: "sub-1", title: "将夜", season: 1, episode: 2, taskId: "one",
-      group: "unavailable", reason: "已查的渠道暂未找到本集资源", canSearch: true,
-      firstSeenAt: null, nextSearchAt: null, searches: [] }],
+  let accepted = false;
+  await page.route("**/api/v1/jobs/media%3Aone", route => route.fulfill({ json: {
+    id: "media:one", domainTaskId: "one", kind: "media_pipeline", title: "将夜 S01E02",
+    state: "waiting_resource", canSearchGap: !accepted, events: [],
+    episodeWork: accepted ? { jobId: "refresh", state: "running", kind: "search", updatedAt: "2026-12-15T10:00:00Z" } : null,
   } }));
-  await page.route("**/api/v1/subscriptions/gaps/refresh", route => route.fulfill({ json: { jobId: "refresh" } }));
-  await page.goto("/subscriptions/gaps");
+  await page.route("**/api/v1/subscriptions/gaps/refresh", async route => {
+    accepted = true;
+    await route.fulfill({ json: { jobId: "refresh", acceptedCount: 1 } });
+  });
+  await page.goto("/jobs/media%3Aone");
   const request = page.waitForRequest("**/api/v1/subscriptions/gaps/refresh");
-  await page.getByRole("button", { name: "深度补搜", exact: true }).click();
-  expect((await request).postDataJSON()).toEqual({ taskIds: ["one"], deep: true });
+  await page.getByRole("button", { name: "补搜本集", exact: true }).click();
+  expect((await request).postDataJSON()).toEqual({ taskIds: ["one"], deep: false, requestId: expect.any(String) });
+  await expect(page.getByText("正在查找资源")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("正在查找资源")).toBeVisible();
+  await expect(page.getByRole("button", { name: "补搜本集" })).toHaveCount(0);
   await page.route("**/api/v1/external-sources", route => route.fulfill({ json: [] }));
   await page.goto("/config?tab=sources");
   await page.getByRole("button", { name: "添加来源" }).click();
@@ -36,7 +42,7 @@ test("核对缺集时显示独立渠道回执与换源建议", async ({ page }) 
   } }));
   await page.goto("/subscriptions/gaps");
   await expect(page.getByText("推荐来源 · RSS / Atom 1080p 磁力")).toBeVisible();
-  await expect(page.getByRole("button", { name: "全部补搜" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "补搜本页" })).toHaveCount(0);
   await page.getByText("渠道补集效果").click();
   await expect(page.getByRole("row", { name: /测试频道.*1 集.*0 集/ })).toBeVisible();
   await expect(page.getByRole("row", { name: /Telegram.*1 集.*3 集/ })).toBeVisible();
@@ -84,4 +90,30 @@ test("缺集列表缩减后从旧页码一键返回现有结果", async ({ page 
   await expect(page.getByText("第 3 / 1 页 · 共 1 条")).toHaveCount(0);
   await page.getByRole("button", { name: "返回第一页" }).click();
   await expect(page.getByText("将夜 · S01E02")).toBeVisible();
+});
+
+test("补搜受理后响应断开，只查原请求不重发", async ({ page }) => {
+  await installMobileFixtures(page);
+  let writes = 0;
+  let requestId = "";
+  const accepted = () => ({ jobId: "search-1", acceptedCount: 1 });
+  await page.route("**/api/v1/jobs/media%3Aone", route => route.fulfill({ json: {
+    id: "media:one", domainTaskId: "one", kind: "media_pipeline", title: "将夜 S01E02",
+    state: "waiting_resource", canSearchGap: writes === 0, events: [],
+    episodeWork: writes ? { jobId: "search-1", state: "queued", kind: "search", updatedAt: "2026-12-15T10:00:00Z" } : null,
+  } }));
+  await page.route("**/api/v1/subscriptions/gaps/refresh", route => {
+    writes++;
+    requestId = route.request().postDataJSON().requestId;
+    return route.abort("connectionreset");
+  });
+  await page.route("**/api/v1/subscriptions/gaps/refresh/*", route => {
+    expect(new URL(route.request().url()).pathname.split("/").at(-1)).toBe(requestId);
+    return route.fulfill({ json: accepted() });
+  });
+  await page.goto("/jobs/media%3Aone");
+  await page.getByRole("button", { name: "补搜本集" }).click();
+  await expect(page.getByText("补搜已排队")).toBeVisible();
+  await expect(page.getByRole("button", { name: "补搜本集" })).toHaveCount(0);
+  expect(writes).toBe(1);
 });

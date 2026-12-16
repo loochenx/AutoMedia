@@ -92,7 +92,7 @@ def test_throttle_is_not_a_negative_search(setup, monkeypatch):
     monkeypatch.setattr(engine, "_pansou", lambda: SimpleNamespace(search=search))
     for deep in (True, False):
         center.enqueue_gap_search([task["id"]], deep)
-        asyncio.run(center._execute(center.store.acquire()))
+        asyncio.run(center._worker_step(None))
     assert search.await_count == 1
     assert search.await_args.kwargs["refresh"] is True
     page = gap_page(conn, engine.snapshots, limit=30, offset=0, group="all")
@@ -330,3 +330,48 @@ def test_manual_batch_resumes_only_unfinished_subscriptions(setup, monkeypatch):
     asyncio.run(center._worker_step(None))
     assert center.store.get(jid)["state"] == "succeeded"
     assert len(checked) == 2 and set(checked) == {task["id"], other["id"]}
+
+
+def test_episode_work_persists_across_views_and_deduplicates_replayed_request(setup, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from uuid import uuid4
+    from app.job_center.media_projection import MediaJobProjection
+    from app.routes import episode_gaps
+    from app.services.episode_gaps import Evidence
+
+    conn, engine, center, task = setup
+    api = FastAPI()
+    services = SimpleNamespace(db_conn=SimpleNamespace(connection=lambda: conn),
+                               library=lambda: engine.snapshots, api_jobs=center, api_pipeline=engine)
+    api.include_router(episode_gaps.create_router(services))
+    token = str(uuid4())
+    base = "/subscriptions/gaps/refresh"
+    payload = {"taskIds": [task["id"]], "requestId": token}
+    async def discover(self, job, sub, current, deep):
+        assert current["id"] == task["id"]
+        return [Evidence("Test", "测试", "单集", 0, "已检索")]
+
+    monkeypatch.setattr(type(center.gap_jobs), "discover", discover)
+    with TestClient(api) as client:
+        assert client.post(base, json={"taskIds": []}).status_code == 422
+        assert client.get(f"{base}/{token}").status_code == 404
+        first = client.post(base, json=payload).json()
+        assert first["acceptedCount"] == 1
+        assert client.get(f"{base}/{token}").json() == first
+        queued = client.get("/subscriptions/gaps?filter=processing").json()["items"][0]
+        detail = MediaJobProjection(conn, engine.store).detail(task["id"])
+        assert queued["episodeWork"] == detail["episodeWork"]
+        assert queued["episodeWork"]["state"] == "queued"
+        assert not queued["requiresDecision"] and not queued["canSearch"]
+        assert not detail["canSearchGap"]
+        assert client.post(base, json={**payload, "deep": True}).status_code == 409
+        assert client.post(base, json={**payload, "requestId": str(uuid4())}).json() == first
+        asyncio.run(center._worker_step(None))
+        assert client.post(base, json=payload).json() == first
+        row = client.get("/subscriptions/gaps?filter=all").json()["items"][0]
+        assert row["group"] == "unavailable"
+        assert row["episodeWork"]["result"] == "已完成本轮渠道检索"
+        assert row["episodeWork"] == MediaJobProjection(conn, engine.store).detail(task["id"])["episodeWork"]
+        assert conn.execute("SELECT count(*) FROM job_run WHERE kind='episode_gap_search'").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM transfer_job").fetchone()[0] == 0

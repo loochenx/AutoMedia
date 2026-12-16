@@ -23,6 +23,7 @@ from app.pipeline_store.common import _task_dict
 from app.pipeline_store.resource_waits import resource_waits
 from app.repositories import SubscriptionRepo
 from app.security import redact_sensitive
+from app.services.gap_activity import episode_activity
 from app.services.episode_eligibility import PRE_TRANSFER
 from app.services.episode_identity.inventory_projection import catalog_coordinates
 from app.services.library_inventory import InventoryUnavailable, LibraryInventory
@@ -207,9 +208,12 @@ class SubscriptionQueries:
                 "canResearch": False, "canConfirmFile": False, "failure": None,
             }
         movie_task = None
+        episode_actions = episode_activity(self.conn, {t["id"]: t.get("transfer_job_id") for t in tasks}) if is_series else {}
         for task in reversed(tasks):
             key = (int(task["season"]), int(task["episode"]))
             fields = task_episode_fields(jobs, task)
+            if work := episode_actions.get(task["id"]):
+                fields["episodeWork"] = work
             wait = waits.get(task["id"])
             if not active_subscription and task["state"] in PRE_TRANSFER:
                 fields.update(canResearch=False, canSelectCandidate=False)

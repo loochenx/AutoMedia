@@ -496,8 +496,10 @@ class JobCenter:
     def gap_jobs(self) -> GapJobs:
         return GapJobs(self)
 
-    def enqueue_gap_search(self, task_ids: list[str] | None, deep: bool, source: str = "manual") -> str:
-        return self.gap_jobs.enqueue(task_ids, deep, source)
+    def enqueue_gap_search(
+        self, task_ids: list[str] | None, deep: bool, source: str = "manual", *, request: tuple[str, str] | None = None,
+    ) -> str:
+        return self.gap_jobs.enqueue(task_ids, deep, source, request=request)
 
     def enqueue_resource_refresh(
         self,

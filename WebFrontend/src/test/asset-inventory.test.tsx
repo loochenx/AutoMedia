@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MaintenancePage } from "../pages/MaintenancePage";
 import { AssetInventoryPage } from "../pages/AssetInventoryPage";
 import type { AssetProvenance } from "../types";
 
@@ -20,11 +21,12 @@ const observation = { path: "电影/测试 {tmdb-1}/movie.strm", sha256: "abc123
 function response(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
 }
-function renderPage(options: { data?: typeof overview; fail?: string; issuePages?: boolean; scans?: typeof scan[]; provenance?: AssetProvenance[] } = {}) {
+function renderPage(options: { data?: typeof overview; fail?: string; maintenance?: boolean; issuePages?: boolean; scans?: typeof scan[]; provenance?: AssetProvenance[] } = {}) {
   const calls: { path: string; method: string; body?: string }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input), method = init?.method || "GET";
     calls.push({ path, method, body: init?.body as string | undefined });
+    if (path === "/api/v1/operations") return response({ items: [] });
     if (path === "/api/v1/assets/overview") return options.fail ? response({ detail: options.fail }, 500) : response(options.data || overview);
     if (method === "PUT") return response(root);
     if (method === "POST") return response({ jobId: "job-1", state: "queued", deduplicated: false });
@@ -37,7 +39,7 @@ function renderPage(options: { data?: typeof overview; fail?: string; issuePages
     throw new Error(`Unexpected request: ${method} ${path}`);
   }));
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <MemoryRouter><AssetInventoryPage /></MemoryRouter>
+    <MemoryRouter>{options.maintenance ? <MaintenancePage /> : <AssetInventoryPage />}</MemoryRouter>
   </QueryClientProvider>);
   return calls;
 }
@@ -52,7 +54,7 @@ describe("本地资产索引", () => {
     expect(screen.getByText("疑似缺失", { selector: "span" })).toHaveTextContent("2");
     expect(screen.getByText("已确认缺失", { selector: "span" })).toHaveTextContent("3");
     expect(await screen.findByText("媒体身份冲突")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "启用每 15 分钟刷新" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "管理定时扫描" })).toHaveAttribute("href", "/maintenance#inventory-schedule");
   });
   it("登记前确认挂载和标识写入，提交冻结配置", async () => {
     const calls = renderPage({ data: { ...overview, roots: [] } });
@@ -68,9 +70,12 @@ describe("本地资产索引", () => {
     const calls = renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "扫描目录" }));
     await waitFor(() => expect(calls.some((call) => call.path.endsWith("/root-1/scan") && call.method === "POST")).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "启用每 15 分钟刷新" }));
-    await waitFor(() => expect(calls.some((call) => call.path.endsWith("/root-1/schedule") && call.method === "PUT")).toBe(true));
-    expect(JSON.parse(calls.find((call) => call.method === "PUT")!.body!)).toEqual({ enabled: true });
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    cleanup();
+    const maintenance = renderPage({ maintenance: true });
+    fireEvent.click(await screen.findByRole("button", { name: "启用定时扫描" }));
+    await waitFor(() => expect(maintenance.some((call) => call.path.endsWith("/root-1/schedule") && call.method === "PUT")).toBe(true));
+    expect(JSON.parse(maintenance.find((call) => call.method === "PUT")!.body!)).toEqual({ enabled: true });
   });
   it("已有作业时禁用重复扫描并提供进度链接", async () => {
     const calls = renderPage({ data: { ...overview, activeJobs: [{ id: "active-job", kind: "asset_inventory_scan", targetId: "root-1", state: "running" }] } });

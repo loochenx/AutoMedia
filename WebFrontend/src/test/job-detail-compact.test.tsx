@@ -39,7 +39,7 @@ describe("任务详情", () => {
       episodeOutput: { tmdbId: 229192, season: 1, episode: 54 },
     });
     expect(await screen.findByText("任务整理编号 S01E54 · TMDB 229192")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "查看订阅" }));
+    fireEvent.click(screen.getByRole("link", { name: "查看订阅", hidden: true }));
     expect(await screen.findByText(/episode=2x1/)).toBeInTheDocument();
   });
 
@@ -140,7 +140,7 @@ describe("任务详情", () => {
       state: "waiting_user", season: 1, episode: 54, subscriptionId: "sub-1", domainTaskId: "task-54",
       deliveryHeld: true, deliveryHoldCode: "identity_coordinates_review", canRetry: true, events: [],
     });
-    expect(await screen.findByRole("button", { name: "恢复交付" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "恢复交付", hidden: true })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "核对编号" }));
     expect(await screen.findByText("?episode=1x54&action=mapping")).toBeInTheDocument();
   });
@@ -158,7 +158,7 @@ describe("任务详情", () => {
     } : job), { headers: { "Content-Type": "application/json" } }));
     expect(await screen.findByText("已取得提交许可")).toBeInTheDocument();
     receiptArrived = true;
-    fireEvent.click(screen.getByRole("button", { name: "刷新原转存状态" }));
+    fireEvent.click(screen.getByRole("button", { name: "读取最新记录", hidden: true }));
     expect(await screen.findByText("115 回执")).toBeInTheDocument();
     expect(screen.getByText("original-115")).toBeInTheDocument();
     expect(fetcher.mock.calls.every(([url, init]) => !init?.method || init.method === "GET"

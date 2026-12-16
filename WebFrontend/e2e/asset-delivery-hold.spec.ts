@@ -20,7 +20,9 @@ test("处理原因筛选直达原任务、编号和文件核对", async ({ page 
     else if (pathname === "/api/v1/jobs") {
       const key = searchParams.get("attention") as keyof typeof items;
       body = { items: key ? [items[key]] : Object.values(items) };
-    } else if (decodeURIComponent(pathname) === "/api/v1/jobs/media:late") body = transfer;
+    } else if (decodeURIComponent(pathname) === "/api/v1/jobs/media:mapping") body = mapping;
+    else if (decodeURIComponent(pathname) === "/api/v1/jobs/media:files") body = files;
+    else if (decodeURIComponent(pathname) === "/api/v1/jobs/media:late") body = transfer;
     else if (pathname.endsWith("/diagnostics")) body = {
       entries: [{ id: "original-115", source: "transfer", stage: receipt ? "provider_receipt" : "submit_authorized" }],
     };
@@ -32,22 +34,27 @@ test("处理原因筛选直达原任务、编号和文件核对", async ({ page 
   await filter.selectOption("episode_mapping");
   await expect(page.getByText("第一集", { exact: true })).toBeVisible();
   await expect(page.getByText("第二集", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: /第一集/ }).click();
   await page.getByRole("button", { name: "核对编号" }).click();
   await expect(page).toHaveURL(/\/subscriptions\/sub-review\?episode=2x1&action=mapping$/);
 
   await page.goBack();
+  await page.getByRole("link", { name: "返回任务中心" }).click();
   await expect(filter).toHaveValue("episode_mapping");
   await filter.selectOption("original_file");
+  await page.getByRole("button", { name: /第三集/ }).click();
   await page.getByRole("button", { name: "前往指认文件" }).click();
   await expect(page).toHaveURL(/\/subscriptions\/sub-review\?episode=2x3&task=files&action=files$/);
 
   await page.goBack();
+  await page.getByRole("link", { name: "返回任务中心" }).click();
   await filter.selectOption("original_transfer");
-  await page.getByRole("button", { name: "核对原转存", exact: true }).click();
+  await page.getByRole("button", { name: /第二集/ }).click();
   await expect(page).toHaveURL(/\/jobs\/media%3Alate$/);
   await expect(page.getByText("已取得提交许可")).toBeVisible();
   receipt = true;
-  await page.getByRole("button", { name: "刷新原转存状态" }).click();
+  await page.locator("summary").filter({ hasText: "更多操作" }).click();
+  await page.getByRole("button", { name: "读取最新记录" }).click();
   await expect(page.getByText("115 回执")).toBeVisible();
   expect(writes).toEqual([]);
 });
