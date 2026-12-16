@@ -9,6 +9,8 @@ from fastapi import APIRouter,HTTPException,Path,Query
 from app.config import env_setting
 from app.contracts.episode_associations import AssociationAccepted,AssociationCommand,AssociationWithdrawal,EpisodeWorkView,NativeEpisodePage,MAX_SQLITE_INT,IdentityMetadataAccepted
 from app.contracts.episode_identity import EpisodeIdentityError,NativeCoordinate
+from app.contracts.episode_api import SourceNumberingPreview, SourceNumberingRevoked
+from app.services.episode_identity.numbering_review import revoke, work_preview
 from app.services.episode_identity.associations import EpisodePair,associate_series,withdraw_association
 from app.services.episode_identity.work_view import work_view
 from app.services.episode_identity.native_view import native_page
@@ -40,6 +42,15 @@ def create_router(services: IdentityRequestServices) -> APIRouter:
     @router.get('/{tmdb_id}',response_model=EpisodeWorkView,response_model_exclude_unset=True)
     async def read(tmdb_id: int=Path(gt=0,le=MAX_SQLITE_INT)):
         return await work(lambda own:work_view(own,tmdb_id,commands_enabled=commands_enabled()))
+
+    @router.get('/{tmdb_id}/source-numbering-review',response_model=SourceNumberingPreview)
+    async def number_review(tmdb_id: int=Path(gt=0,le=MAX_SQLITE_INT)):
+        return await work(lambda own:work_preview(own,tmdb_id))
+
+    @router.delete('/{tmdb_id}/source-numbering-review/{review_id}',response_model=SourceNumberingRevoked)
+    async def revoke_number_review(tmdb_id: int=Path(gt=0,le=MAX_SQLITE_INT),
+                                   review_id: str=Path(pattern=r"^[0-9a-f]{64}$")):
+        return await work(lambda own:revoke(own,tmdb_id,review_id),write=True)
 
     @router.get('/{tmdb_id}/episodes',response_model=NativeEpisodePage,response_model_exclude_unset=True)
     async def episodes(tmdb_id: int=Path(gt=0,le=MAX_SQLITE_INT),cursor: str | None=Query(default=None,max_length=512),

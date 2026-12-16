@@ -7,6 +7,7 @@ import { createRequestId } from "../requestId";
 import type { AssociationAccepted, AssociationCommand, AsyncJobResponse, EpisodeWorkView, NativeEpisodeItem, NativeEpisodePage } from "../types";
 import { episodeCoordinateLabel, nativeMappingLabel } from "../uiLabels";
 import { ActionNotice, Empty, ErrorState, Loading, useConfirm } from "./UI";
+import { SourceNumberingReview } from "./SourceNumberingReview";
 
 type Selection = { item: NativeEpisodeItem; revision: number };
 type Reviewed = { primary: number; secondary: number; primaryRevision: number; secondaryRevision: number };
@@ -105,6 +106,7 @@ export function EpisodeIdentityPanel({ work, onAssociationResult }: {
       {member.title} · TMDB {member.tmdbId}{member.primary ? " · 主条目" : ""} · 已对应 {member.mappedEpisodeCount}/{member.nativeEpisodeCount} 集
       {!member.metadataFresh ? " · 资料待刷新" : !member.metadataComplete ? " · 资料待补齐" : ""}
     </li>)}</ul>
+    {primaryId && <SourceNumberingReview tmdbId={primaryId} readOnly={!work.commandsEnabled} />}
     {(work.associations || []).length > 0 && <div aria-label="已有作品关联">{(work.associations || []).map(link => <div className="episode-association" key={link.id}>
       <span>TMDB {link.secondaryTmdbId} → 主 TMDB {link.primaryTmdbId} · {link.state === "active" ? "已关联" : "已撤回"}</span>
       {link.state === "active" && <button className="quiet" disabled={!work.commandsEnabled || action.busy} onClick={() => confirmation.ask({

@@ -709,6 +709,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/episode-identities/{tmdb_id}/source-numbering-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Number Review */
+        get: operations["number_review_api_v1_episode_identities__tmdb_id__source_numbering_review_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/episode-identities/{tmdb_id}/source-numbering-review/{review_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke Number Review */
+        delete: operations["revoke_number_review_api_v1_episode_identities__tmdb_id__source_numbering_review__review_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/episode-identities/{tmdb_id}/sync": {
         parameters: {
             query?: never;
@@ -1413,6 +1447,24 @@ export interface paths {
         get: operations["read_api_v1_resources__resource_id__episode_resolution_get"];
         /** Confirm */
         put: operations["confirm_api_v1_resources__resource_id__episode_resolution_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resources/{resource_id}/source-numbering-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Review */
+        get: operations["preview_review_api_v1_resources__resource_id__source_numbering_review_get"];
+        /** Confirm Review */
+        put: operations["confirm_review_api_v1_resources__resource_id__source_numbering_review_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -6433,6 +6485,87 @@ export interface components {
             /** State */
             state: string;
         };
+        /** SourceNumberingAccepted */
+        SourceNumberingAccepted: {
+            /** Confirmed */
+            confirmed: number;
+            /** Rematched */
+            rematched: number;
+            /** Transferauthorized */
+            transferAuthorized: boolean;
+        };
+        /** SourceNumberingConfirmation */
+        SourceNumberingConfirmation: {
+            /** Statementid */
+            statementId: string;
+            /** Token */
+            token: string;
+        };
+        /** SourceNumberingPair */
+        SourceNumberingPair: {
+            /** Airdate */
+            airDate: string;
+            /** Alreadyconfirmed */
+            alreadyConfirmed: boolean;
+            /** Episodeid */
+            episodeId: string;
+            /** Releasedate */
+            releaseDate: string;
+            /** Sourceepisode */
+            sourceEpisode: number;
+            /** Statementids */
+            statementIds: string[];
+            /** Targetepisode */
+            targetEpisode: number;
+            /** Targetseason */
+            targetSeason: number;
+            /** Title */
+            title: string | null;
+        };
+        /** SourceNumberingPreview */
+        SourceNumberingPreview: {
+            /** Proposals */
+            proposals: components["schemas"]["SourceNumberingProposal"][];
+            /** Releaselabel */
+            releaseLabel: string | null;
+            /** Reviews */
+            reviews?: components["schemas"]["SourceNumberingReviewRecord"][];
+        };
+        /** SourceNumberingProposal */
+        SourceNumberingProposal: {
+            /** Pairs */
+            pairs: components["schemas"]["SourceNumberingPair"][];
+            /** Releaselabel */
+            releaseLabel: string;
+            /** Resourceid */
+            resourceId: string;
+            /** Sourceseason */
+            sourceSeason: number;
+            /** Statementid */
+            statementId: string;
+            /** Token */
+            token: string;
+        };
+        /** SourceNumberingReviewRecord */
+        SourceNumberingReviewRecord: {
+            /** Episodecount */
+            episodeCount: number;
+            /** Firstepisode */
+            firstEpisode: number;
+            /** Lastepisode */
+            lastEpisode: number;
+            /** Releaselabel */
+            releaseLabel: string;
+            /** Reviewid */
+            reviewId: string;
+            /** Sourceseason */
+            sourceSeason: number;
+        };
+        /** SourceNumberingRevoked */
+        SourceNumberingRevoked: {
+            /** Revoked */
+            revoked: number;
+        };
         /** SourceOutcome */
         SourceOutcome: {
             /** Delivered */
@@ -9483,6 +9616,69 @@ export interface operations {
             };
         };
     };
+    number_review_api_v1_episode_identities__tmdb_id__source_numbering_review_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tmdb_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceNumberingPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_number_review_api_v1_episode_identities__tmdb_id__source_numbering_review__review_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tmdb_id: number;
+                review_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceNumberingRevoked"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     synchronize_api_v1_episode_identities__tmdb_id__sync_post: {
         parameters: {
             query?: never;
@@ -10788,6 +10984,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EpisodeResolutionAccepted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_review_api_v1_resources__resource_id__source_numbering_review_get: {
+        parameters: {
+            query: {
+                statementId: string;
+            };
+            header?: never;
+            path: {
+                resource_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceNumberingPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_review_api_v1_resources__resource_id__source_numbering_review_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                resource_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceNumberingConfirmation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceNumberingAccepted"];
                 };
             };
             /** @description Validation Error */

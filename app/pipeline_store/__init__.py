@@ -217,9 +217,9 @@ class PipelineStore:
         return self._events.pansou_runtime()
 
     def replace_candidates(
-        self, task_id: str, candidates: Sequence[Dict[str, Any]]
+        self, task_id: str, candidates: Sequence[Dict[str, Any]], *, commit: bool = True
     ) -> List[Dict[str, Any]]:
-        return self._candidates.replace_candidates(task_id, candidates)
+        return self._candidates.replace_candidates(task_id, candidates, commit=commit)
 
     def wake_waiting_resources(
         self, tmdb_id: int, media_kind: str, season: Optional[int] = None

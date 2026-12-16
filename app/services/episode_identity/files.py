@@ -129,6 +129,9 @@ def resolve_file_coordinates(conn: sqlite3.Connection,series_id: str,files: Sequ
         grouped.setdefault(season,set()).update(query.episodes)
     resolver=EpisodeResolver(conn)
     lookup={}
+    from .numbering_review import PREFIX, release_label, release_scope
+    reviewed = resolver.resolve(source) if source and (source.variant_id or "").startswith(PREFIX) else None
+    reviewed_scope = release_scope(conn,source) if reviewed and source else None
     for season,numbers in grouped.items():
         checkpoint()
         value=resolver.resolve_coordinates(CoordinateQuery(series_id,tuple(sorted(numbers)),season),origin_id=source.origin_id if source else None)
@@ -144,7 +147,7 @@ def resolve_file_coordinates(conn: sqlite3.Connection,series_id: str,files: Sequ
         # a differently numbered file into the caption's expected episode.
         unresolved=entry is None or len(entry[1].episode_ids)!=1 or entry[1].output is None or entry[1].reason is not None
         if (unresolved and source is not None and source.mode!='auto' and query.season==source.season
-                and query.episodes[0] in confirmed):
+                and query.episodes[0] in confirmed and reviewed is None):
             fallback.setdefault(query.season,set()).add(query.episodes[0])
     for season,numbers in fallback.items():
         assert source is not None
@@ -156,6 +159,17 @@ def resolve_file_coordinates(conn: sqlite3.Connection,series_id: str,files: Sequ
     collisions: dict[tuple[int, int], bool] = {}
     for offset,query in enumerate(prepared):
         if query is None:
+            continue
+        if reviewed and source and query.season == source.season and query.episodes == source.episodes:
+            file = files[offset]
+            label = release_label(PurePosixPath(file.original_relative_path).name)
+            if (reviewed_scope is None or not label or label.casefold() != reviewed_scope[1].casefold()
+                    or reviewed.status != ResolutionStatus.RESOLVED or not reviewed.matches):
+                results[offset]=ObservedFileMatch(file,(),"conflict","reviewed_source_filename_not_confirmed")
+            else:
+                match=reviewed.matches[0]
+                results[offset]=ObservedFileMatch(file,match.episode_ids,"resolved","resolved",query,
+                    digest([asdict(query),asdict(match),reviewed.dependency_sha256]))
             continue
         entry=lookup.get((query.season,query.episodes[0]))
         if entry is None:
