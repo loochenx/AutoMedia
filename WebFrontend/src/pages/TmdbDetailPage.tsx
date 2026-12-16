@@ -5,11 +5,12 @@ import { api, post } from "../api";
 import { MediaOverview } from "../components/MediaOverview";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, type HeaderAction, Loading, PageActions, PageHeader } from "../components/UI";
 import { useUnsavedChanges } from "../contexts/NavigationContext";
-import { useActionFeedback, useCompactHeader } from "../hooks";
+import { useActionFeedback, useCompactHeader, useDebouncedValue } from "../hooks";
 import type {
   DiscoveryDetail as TmdbDiscoveryDetail,
   SubscriptionCreateResult,
 } from "../types";
+import type { components } from "../generated/api";
 import { mediaTypeLabel } from "../uiLabels";
 import { detailUrl, listUrl } from "./detailNav";
 
@@ -26,6 +27,7 @@ export function TmdbDetailPage() {
   const submitting = useRef(false);
   const [draftSeason, setSelectedSeason] = useState<number | null>(null);
   const [startEpisode, setStartEpisode] = useState("1");
+  const [range, setRange] = useState<"season" | "future" | "custom">("season");
   const kind = mediaType === "movie" ? "movie" : "tv";
   // 从搜索结果进来的占绝大多数，退回去要回到那一屏结果而不是列表；地址里的
   // "discover" 和 "q" 一起带着当时那一屏，说清楚回哪儿就行。
@@ -57,14 +59,33 @@ export function TmdbDetailPage() {
   useEffect(() => {
     setSelectedSeason(null);
     setStartEpisode("1");
+    setRange("season");
   }, [kind, tmdbId]);
 
+  const currentSeason = seasonOptions.find(item => item.season === selectedSeason);
+  const hasSubscription = Boolean(currentSeason?.subscriptionId || detail.data?.wholeSeriesSubscriptionId
+    || (!seasonOptions.length && detail.data?.subscriptionId));
   const parsedStartEpisode = Number(startEpisode);
-  const validStartEpisode = Number.isInteger(parsedStartEpisode) && parsedStartEpisode >= 1;
-  const normalizedStartEpisode = validStartEpisode ? parsedStartEpisode : 1;
+  const validStartEpisode = Number.isSafeInteger(parsedStartEpisode) && parsedStartEpisode >= 1;
+  const requestedStart = range === "custom" && validStartEpisode ? parsedStartEpisode : 1;
+  const previewStart = useDebouncedValue(requestedStart);
+  const preview = useQuery({
+    queryKey: ["subscription-range-preview", tmdbId, selectedSeason, previewStart],
+    queryFn: ({ signal }) => api<components["schemas"]["SubscriptionRangePreview"]>(
+      `/api/v1/discovery/tv/${encodeURIComponent(tmdbId)}/seasons/${selectedSeason}/subscription-preview?startEpisode=${previewStart}`,
+      { signal },
+    ),
+    enabled: kind === "tv" && Boolean(detail.data && tmdbId && selectedSeason) && !hasSubscription,
+    retry: false,
+    staleTime: 15_000,
+  });
+  const summary = previewStart === requestedStart && !preview.isError ? preview.data : undefined;
+  const followFrom = summary?.followFromEpisode ?? null;
+  const normalizedStartEpisode = range === "future" ? followFrom : requestedStart;
+  const validRange = range === "season" || (range === "custom" && validStartEpisode)
+    || (range === "future" && followFrom !== null && !preview.isFetching);
   const { markSaved } = useUnsavedChanges(
-    kind === "tv" && selectedSeason !== null
-      && (selectedSeason !== defaultSeason || startEpisode !== "1"),
+    kind === "tv" && selectedSeason !== null && (selectedSeason !== defaultSeason || range !== "season"),
   );
 
   if (detail.isLoading) return <>{back}<Loading /></>;
@@ -72,7 +93,6 @@ export function TmdbDetailPage() {
   if (!detail.data) return <>{back}<Empty>TMDB 上找不到这个条目</Empty></>;
 
   const media = detail.data;
-  const currentSeason = seasonOptions.find((item) => item.season === (selectedSeason ?? defaultSeason));
   const subscriptionId = kind === "movie" ? media.subscriptionId
     : currentSeason?.subscriptionId || media.wholeSeriesSubscriptionId
       || (seasonOptions.length === 0 ? media.subscriptionId : null);
@@ -88,9 +108,9 @@ export function TmdbDetailPage() {
     key: "subscribe",
     label: kind === "tv" ? "订阅本季" : "创建订阅",
     primary: true,
-    disabled: action.busy || (kind === "tv" && !validStartEpisode),
+    disabled: action.busy || (kind === "tv" && !validRange),
     onSelect: () => {
-      if (submitting.current) return;
+      if (submitting.current || (kind === "tv" && (!validRange || normalizedStartEpisode === null))) return;
       submitting.current = true;
       void action.run(async () => {
         try {
@@ -101,7 +121,7 @@ export function TmdbDetailPage() {
             kind,
             ...(kind === "movie"
               ? { season: null }
-              : { season: selectedSeason ?? defaultSeason, startEpisode: normalizedStartEpisode }),
+              : { season: selectedSeason ?? defaultSeason, startEpisode: normalizedStartEpisode ?? 1 }),
             posterPath: media.posterPath,
             releaseDate: media.releaseDate,
             firstAirDate: media.firstAirDate,
@@ -156,6 +176,14 @@ export function TmdbDetailPage() {
                 </select>
               </label>
               {!subscribed && <label>
+                追更范围
+                <select value={range} onChange={event => setRange(event.target.value as typeof range)}>
+                  <option value="season">补齐本季并追更</option>
+                  <option value="future">仅追本季后续</option>
+                  <option value="custom">自定义起始集</option>
+                </select>
+              </label>}
+              {!subscribed && range === "custom" && <label>
                 起始集数
                 <input
                   aria-invalid={!validStartEpisode || undefined}
@@ -169,6 +197,17 @@ export function TmdbDetailPage() {
                 {!validStartEpisode && <span id="subscription-start-error" className="form-error" role="alert">请输入大于或等于 1 的整数</span>}
               </label>}
             </div>
+            {!subscribed && <p className="muted subscription-range-summary" aria-live="polite">
+              {range === "future" ? (followFrom !== null ? `从第 ${followFrom} 集开始，不补更早的集数。`
+                : preview.isFetching ? "正在核对本季排期…" : "暂不能确认后续起始集，请改用自定义范围。")
+                : range === "custom" && !validStartEpisode ? "填写起始集后显示范围。"
+                : preview.isFetching || previewStart !== requestedStart ? "正在预览排期和 NAS 库存…"
+                : summary?.scheduleState === "known" && summary.inventoryState === "current" && summary.airedCount != null
+                  && summary.presentCount != null && summary.missingCount != null
+                  ? `所选范围已播 ${summary.airedCount} 集，NAS 已有 ${summary.presentCount} 集，缺 ${summary.missingCount} 集。保存后会重新核对。`
+                  : summary?.inventoryState === "unavailable" ? "NAS 库存暂未核实，保存后继续核对。"
+                  : "排期暂未核实，保存后继续核对。"}
+            </p>}
           </section>
         )}
         {(!compact || subscribed) && <PageActions actions={actions} />}

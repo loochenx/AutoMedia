@@ -17,7 +17,7 @@ function CurrentPath() {
   return <output>{location.pathname}</output>;
 }
 
-function renderPage(detail: Record<string, unknown>, kind = "tv") {
+function renderPage(detail: Record<string, unknown>, kind = "tv", preview: Record<string, unknown> = {}) {
   const posts: Array<[string, unknown]> = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -25,6 +25,7 @@ function renderPage(detail: Record<string, unknown>, kind = "tv") {
       posts.push([url, JSON.parse(String(init.body))]);
       return response({ id: "sub-9", jobId: "job-1" });
     }
+    if (url.includes("/subscription-preview?")) return response(preview);
     if (url.startsWith("/api/v1/discovery/")) return response(detail);
     return response({});
   }));
@@ -101,6 +102,27 @@ describe("未订阅条目的详情", () => {
     expect(posts[0][0]).toBe("/api/v1/subscriptions");
     expect(posts[0][1]).toMatchObject({ title: "九门", tmdbId: 271016, kind: "tv" });
     expect(screen.getByRole("status").textContent).toBe("/subscriptions/sub-9");
+  });
+
+  it("基于明确排期仅追后续，不提交早于预览的集数", async () => {
+    const posts = renderPage(base, "tv", { scheduleState: "known", inventoryState: "current",
+      airedCount: 12, presentCount: 9, missingCount: 3, followFromEpisode: 13 });
+    await screen.findByText(/NAS 已有 9 集，缺 3 集/);
+    fireEvent.change(screen.getByLabelText("追更范围"), { target: { value: "future" } });
+    await screen.findByText(/从第 13 集开始/);
+    fireEvent.click(screen.getByRole("button", { name: "订阅本季" }));
+    await screen.findByText("订阅详情");
+    expect(posts[0][1]).toMatchObject({ season: 1, startEpisode: 13 });
+  });
+
+  it("库存未核实不显示缺集数，排期不明不能假定后续起始集", async () => {
+    const posts = renderPage(base, "tv", { scheduleState: "partial", inventoryState: "unavailable" });
+    await screen.findByText(/NAS 库存暂未核实/);
+    expect(screen.getByRole("button", { name: "订阅本季" })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("追更范围"), { target: { value: "future" } });
+    expect(await screen.findByText(/暂不能确认后续起始集/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "订阅本季" })).toBeDisabled();
+    expect(posts).toHaveLength(0);
   });
 
   it("已经订过的这里不再给第二个订阅入口，只给出口", async () => {

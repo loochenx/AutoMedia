@@ -1,10 +1,11 @@
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException, Path, Query
 
 from app.api_utils import public_poster_url
-from app.contracts.api_console import DiscoveryDetailResponse, DiscoverySearchItem
+from app.contracts.api_console import DiscoveryDetailResponse, DiscoverySearchItem, SubscriptionRangePreview
+from app.application.subscription_preview import subscription_range_preview
 from app.services.library_inventory import InventoryUnavailable
 from app.services.tmdb import TMDBSearchUnavailable
 
@@ -76,5 +77,24 @@ def create_router(services: Any) -> APIRouter:
         except InventoryUnavailable:
             detail["inLibrary"] = None
         return detail
+
+    @router.get("/discovery/tv/{tmdb_id}/seasons/{season}/subscription-preview",
+                response_model=SubscriptionRangePreview, response_model_exclude_unset=True)
+    async def preview_subscription(
+        tmdb_id: int = Path(gt=0, le=2**63-1),
+        season: int = Path(gt=0, le=2**31-1),
+        startEpisode: int = Query(1, ge=1, le=2**53-1),
+    ):
+        rows = None
+        if services.tmdb_client:
+            try:
+                rows = await services.tmdb_client.season_episodes(tmdb_id, season)
+            except (httpx.HTTPError, ValueError, TypeError):
+                pass  # A missing schedule is not a season with zero aired episodes.
+        try:
+            present = services.library().present_episodes(tmdb_id)
+        except InventoryUnavailable:
+            present = None
+        return subscription_range_preview(rows, present, season, startEpisode)
 
     return router

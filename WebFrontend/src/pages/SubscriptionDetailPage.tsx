@@ -66,6 +66,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     queryFn: ({ signal }) => api<SubscriptionDetail>(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { signal }),
     enabled: Boolean(subscriptionId),
     refetchInterval: query => query.state.data?.inventoryState === "unavailable"
+      || ["queued", "running", "waiting_retry"].includes(query.state.data?.initialReconcileState ?? "")
       || query.state.data?.episodes?.some(episode => episodeWorkActive(episode.episodeWork)) ? visibleInventoryPoll : false,
   });
   const history = useQuery({
@@ -140,7 +141,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     await refresh();
   };
   const { badge, upcomingRelease } = subscriptionPresentation(detail.data);
-  const { season, startEpisode } = detail.data;
+  const { season, startEpisode, initialReconcileState: initial, expectedCount, presentCount, missingCount } = detail.data;
   const isSeries = (detail.data.kind || "tv") === "tv";
   const waitingResource = (detail.data.episodes || []).filter(
     (episode) => episode.status === "waiting_resource",
@@ -314,13 +315,25 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       <ActionNotice feedback={action.feedback} />
       <div className="detail-stack">
         {!inventoryAvailable && <SubscriptionInventoryNotice block={detail.data.inventoryBlock} />}
+        {isSeries && initial && !detail.data.archivedAt && <section className="subscription-confirmation" aria-label="首次核对">
+          <p aria-live="polite">
+            {initial === "queued" ? "首次核对已排队。"
+              : initial === "running" ? "正在首次核对已播范围和 NAS 库存。"
+              : initial === "waiting_retry" ? "首次核对暂未完成，系统会重试。"
+              : initial === "failed" || initial === "cancelled" ? "首次核对未完成，可在任务中查看原因。"
+              : initial === "succeeded" && inventoryAvailable && expectedCount != null && presentCount != null && missingCount != null
+                ? `首次核对已完成。当前范围：已播 ${expectedCount} 集，NAS 已有 ${presentCount} 集，缺 ${missingCount} 集。`
+                : initial === "succeeded" ? "首次核对已完成，当前 NAS 库存暂未核实。"
+                : "首次核对尚未完成。"}
+          </p>
+        </section>}
         <MediaOverview label="订阅概况" title={detail.data.title} poster={detail.data.posterURL}>
           <div className="media-overview-meta">
             {badge && <Status {...badge} />}
             <span>{subscriptionRange}</span>
           </div>
           {typeof detail.data.overview === "string" && detail.data.overview && <p>{detail.data.overview}</p>}
-          {isSeries && (
+          {isSeries && initial !== "succeeded" && (
             <dl className="subscription-counts">
               {inventoryAvailable && <><div><dt>已入库</dt><dd>{importedEpisodes} 集</dd></div>
               <div><dt>缺少</dt><dd>{missingEpisodes} 集</dd></div></>}

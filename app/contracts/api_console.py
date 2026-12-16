@@ -666,6 +666,15 @@ class DiscoverySeasonItem(TransportModel):
     subscriptionId: str | None = None
 
 
+class SubscriptionRangePreview(TransportModel):
+    scheduleState: Literal["known", "partial", "unavailable"]
+    inventoryState: Literal["current", "unavailable"]
+    airedCount: int | None = None
+    presentCount: int | None = None
+    missingCount: int | None = None
+    followFromEpisode: int | None = None
+
+
 class DiscoveryDetailResponse(TransportModel):
     id: int
     mediaType: str | None = None

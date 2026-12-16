@@ -394,6 +394,7 @@ class SubscriptionDetail(SubscriptionResponse):
     inventoryState: Literal["current", "unavailable"] | None = None
     inventoryBlock: SubscriptionInventoryBlock | None = None
     movieTask: SubscriptionEpisode | None = None
+    initialReconcileState: JobState | None = None
 
 
 class SubscriptionHistory(TransportModel):
