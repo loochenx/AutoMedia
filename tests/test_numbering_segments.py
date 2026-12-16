@@ -43,3 +43,17 @@ def test_no_interpolation_across_missing_dates_and_no_specials():
 def test_reused_target_is_ambiguous_even_with_matching_order():
     source, native = anchors(30, count=3)
     assert not suggest_segments([*source, ReleaseAnchor(99, source[1].day)], native)
+
+
+def test_delayed_posts_agree_across_mirrors_but_late_reposts_do_not_anchor():
+    source, native = anchors(30, count=3)
+    primary = [ReleaseAnchor(a.number,a.day+timedelta(days=2)) for a in source]
+    mirror = [ReleaseAnchor(a.number,a.day+timedelta(days=3)) for a in source]
+    assert [n.number for _,n in suggest_segments(primary+mirror,native)[0].pairs] == [42,43,44]
+    assert not suggest_segments(primary+[ReleaseAnchor(13,source[1].day+timedelta(days=4))],native)
+
+
+def test_delayed_post_with_two_possible_airdays_remains_ambiguous():
+    source, native = anchors(30, count=3)
+    extra = NativeAnchor(1,93,source[1].day-timedelta(days=2),'extra')
+    assert not suggest_segments(source,[*native,extra])

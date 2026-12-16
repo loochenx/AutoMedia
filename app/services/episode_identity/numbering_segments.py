@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 MIN_ANCHORS = 3
+MAX_PUBLICATION_DELAY_DAYS = 3
 
 
 @dataclass(frozen=True)
@@ -32,7 +33,8 @@ def suggest_segments(
 ) -> tuple[NumberingSegment, ...]:
     """Review-only date/order proposals. Ambiguity and gaps break a segment.
 
-    A mirror does not contribute a second observation. Two episodes airing on
+    Mirrors do not add anchors; different post dates must select the same target.
+    Two episodes airing on
     the same date do not establish which episode a single release contains.
     No proposals span an unobserved source or target coordinate.
     """
@@ -46,12 +48,15 @@ def suggest_segments(
             by_day[indexed.day].add(indexed)
     pairs = []
     for number, days in sorted(by_source.items()):
-        if len(days) != 1:
-            continue
-        day = next(iter(days))
-        candidates = by_day.get(day, set()) | by_day.get(day-timedelta(days=1), set())
-        if len(candidates) == 1:
-            pairs.append((ReleaseAnchor(number, day), next(iter(candidates))))
+        outcomes = [
+            set().union(*(by_day.get(day-timedelta(days=delay), set())
+                          for delay in range(MAX_PUBLICATION_DELAY_DAYS+1)))
+            for day in days
+        ]
+        if all(len(matches) == 1 for matches in outcomes):
+            candidates = set().union(*outcomes)
+            if len(candidates) == 1:
+                pairs.append((ReleaseAnchor(number, min(days)), next(iter(candidates))))
 
     uses: dict[str, int] = defaultdict(int)
     for _, target in pairs:
