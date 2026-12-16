@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.contracts.assets import InventoryBlockReason
+from app.contracts.subscriptions import SubscriptionSourcePreference
 from app.domain import TaskState
 
 from .episode_api import NativeEpisodeOutput
@@ -312,6 +313,7 @@ class SubscriptionResponse(TransportModel):
     category: str | None = None
     quality: str | None = None
     resolution: str | None = None
+    preferredSource: SubscriptionSourcePreference | None = None
     bestVersion: bool | Literal[0, 1] = False
     startEpisode: int | None = None
     posterPath: str | None = None

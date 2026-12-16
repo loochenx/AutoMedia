@@ -16,6 +16,22 @@ const filters = Object.keys(gapGroupLabels) as Array<keyof typeof gapGroupLabels
 const endpoint = "/api/v1/subscriptions/gaps";
 const limit = 30;
 
+function groupRepeatedReasons(rows: Gap[]): Gap[][] {
+  const groups = new Map<string, Gap[]>();
+  for (const row of rows) {
+    const key = JSON.stringify(episodeWorkActive(row.episodeWork)
+      ? [row.subscriptionId, row.season, row.episode]
+      : [row.subscriptionId, row.group, row.reason, row.decisionLabel]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(row);
+  }
+  return [...groups.values()];
+}
+
+function gapId(gap: Gap) {
+  return `${gap.subscriptionId}:${gap.season}:${gap.episode}`;
+}
+
 export function SubscriptionGapsPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -82,30 +98,43 @@ export function SubscriptionGapsPage() {
         {offset ? "本页已无缺集" : filter === "all" ? "暂无已确认的缺集" : "此状态下暂无缺集"}
       </Empty> :
         <div className="list">
-          {data.items.map(gap => <article className="list-row gap-row" aria-label={`${gap.title} ${episodeCoordinateLabel(gap.season, gap.episode)}`}
-            key={`${gap.subscriptionId}:${gap.season}:${gap.episode}`}>
-            <div>
-              <div className="row-actions">
-                <strong><Link to={subscriptionUrl(gap)} state={returnState}>
-                  {gap.title} · {episodeCoordinateLabel(gap.season, gap.episode)}
-                </Link></strong>
-                <Status value={gap.group === "review" ? "warning" : gap.group === "processing" ? "running" : "muted"} label={gapGroupLabels[gap.group]} />
-              </div>
-              <p>{gap.reason}</p>
-              {gap.taskId && pendingIds.includes(gap.taskId)
-                ? <p role="status">正在提交补搜</p>
-                : gap.episodeWork && <p role="status">{episodeWorkLabel(gap.episodeWork)}</p>}
-              {gap.alternatives && (gap.alternatives.length
-                ? <p>推荐来源 · {gap.alternatives.map(item =>
-                    [sourceLabel(item.source), item.resolution, linkKindLabel(item.kind)].filter(Boolean).join(" ")
-                  ).join("、")}</p>
-                : <p>资源库暂未找到可替代的来源</p>)}
-              {gap.nextSearchAt && <p>下次补搜 {dateTimeLabel(gap.nextSearchAt)}</p>}
-            </div>
-            {gap.taskId && gap.requiresDecision && <Link className="button-link"
-              to={jobDetailUrl(`media:${gap.taskId}`)} state={returnState}>处理缺集</Link>}
-            <SearchHistory gap={gap} />
-          </article>)}
+          {groupRepeatedReasons(data.items).map(([first, ...others]) => {
+            const renderGap = (gap: Gap, grouped = false) => {
+              const submitting = !!gap.taskId && pendingIds.includes(gap.taskId);
+              const workActive = episodeWorkActive(gap.episodeWork);
+              return <article className="list-row gap-row"
+                aria-label={`${gap.title} ${episodeCoordinateLabel(gap.season, gap.episode)}`} key={gapId(gap)}>
+                <div>
+                  <div className="row-actions">
+                    <strong><Link to={subscriptionUrl(gap)} state={returnState}>
+                      {!grouped && `${gap.title} · `}{episodeCoordinateLabel(gap.season, gap.episode)}
+                    </Link></strong>
+                    {!grouped && <Status value={gap.group === "review" ? "warning" : gap.group === "processing" ? "running" : "muted"}
+                      label={gapGroupLabels[gap.group]} />}
+                  </div>
+                  {submitting ? <p role="status">正在提交补搜</p>
+                    : workActive && gap.episodeWork
+                      ? <p role="status">{episodeWorkLabel(gap.episodeWork)}</p>
+                      : !grouped && <p>{gap.reason}</p>}
+                  {!submitting && !workActive && gap.alternatives && (gap.alternatives.length
+                    ? <p>推荐来源 · {gap.alternatives.map(item =>
+                        [sourceLabel(item.source), item.resolution, linkKindLabel(item.kind)].filter(Boolean).join(" ")
+                      ).join("、")}</p>
+                    : <p>资源库暂未找到可替代的来源</p>)}
+                  {!workActive && gap.nextSearchAt && <p>下次补搜 {dateTimeLabel(gap.nextSearchAt)}</p>}
+                </div>
+                {gap.taskId && gap.requiresDecision && !workActive && !submitting && <Link className="button-link"
+                  to={jobDetailUrl(`media:${gap.taskId}`)} state={returnState}>{gap.decisionLabel || "处理缺集"}</Link>}
+                <SearchHistory gap={gap} />
+              </article>;
+            };
+            if (!others.length) return renderGap(first);
+            return <details className="secondary-details" key={gapId(first)}>
+              <summary>{first.title} · {others.length + 1} 集 · {gapGroupLabels[first.group]}</summary>
+              <p>{first.reason}</p>
+              <div className="list">{[first, ...others].map(gap => renderGap(gap, true))}</div>
+            </details>;
+          })}
         </div>}
       <OffsetPager offset={offset} limit={limit} total={data.total} label="缺集分页" disabled={list.isFetching}
         onChange={next => setParams({ filter, offset: String(next) })} />

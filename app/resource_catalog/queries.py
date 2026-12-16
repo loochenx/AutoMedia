@@ -59,14 +59,14 @@ class ResourceCatalogQueries:
         preferred_resolution: Optional[str] = None,
         preferred_quality: Optional[str] = None,
         limit: int = 100,
-        *, episode_identity_id: str | None = None,
+        *, episode_identity_id: str | None = None, preferred_source: str | None = None,
     ) -> List[Dict[str, Any]]:
         """Return candidates only from canonical, already-structured resources."""
 
         if episode_identity_id is not None:
             from app.services.episode_identity.candidates import identity_resource_rows
             return self._rank_structured_rows(identity_resource_rows(self.conn,episode_identity_id),media_kind,season,episode,
-                preferred_resolution,preferred_quality,limit)
+                preferred_resolution,preferred_quality,limit,preferred_source)
 
         params: List[Any] = [int(tmdb_id), media_kind, iso()]
         coverage_clause = ""
@@ -130,10 +130,11 @@ class ResourceCatalogQueries:
             rows = [row for row in rows if row["match_state"] == "confirmed"
                     or source_covers(dict(row), titles, aliases, season, episode, row["origin_id"], blocking=blocking)]
             rows = [*rows, *self._unseasoned_rows(tmdb_id, episode, blocking)]
-        return self._rank_structured_rows(rows,media_kind,season,episode,preferred_resolution,preferred_quality,limit)
+        return self._rank_structured_rows(rows,media_kind,season,episode,preferred_resolution,preferred_quality,limit,preferred_source)
 
     def _rank_structured_rows(self,rows: Sequence[Any],media_kind: str,season: int,episode: int,
-                             preferred_resolution: str | None,preferred_quality: str | None,limit: int) -> list[dict]:
+                             preferred_resolution: str | None,preferred_quality: str | None,limit: int,
+                             preferred_source: str | None = None) -> list[dict]:
         grouped: Dict[str, Dict[str, Any]] = {}
         for raw in rows:
             row = dict(raw)
@@ -188,6 +189,8 @@ class ResourceCatalogQueries:
                     ),
                 },
             )
+            if preferred_source:
+                item.setdefault("source_preferred", row["provider"] == preferred_source)
             item["sources"].append(
                 {
                     "provider": row["provider"],
@@ -224,6 +227,8 @@ class ResourceCatalogQueries:
             if int(row.get("trust_score") or 0) > item["trust_score"]:
                 item["trust_score"] = int(row.get("trust_score") or 0)
                 item["origin_id"] = row["origin_id"]
+                if preferred_source:
+                    item["source_preferred"] = row["provider"] == preferred_source
                 item["origin_evidence_sha256"] = origin_proof
                 item["access_code"] = str(row.get("access_code") or "") or None
                 item["health_url"] = resource_url_with_access(
@@ -268,6 +273,7 @@ class ResourceCatalogQueries:
             key=lambda item: (
                 item["high_confidence"],
                 item["quality_score"],
+                item.get("source_preferred", False),
                 item["source_count"],
                 item["trust_score"],
                 item.get("published_at") or "",

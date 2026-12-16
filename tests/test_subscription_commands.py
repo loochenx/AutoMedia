@@ -21,7 +21,7 @@ from app.pipeline_store import PipelineStore
 @pytest.fixture
 def database(tmp_path):
     path = tmp_path / "commands.sqlite"
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     Database.run_migrations(conn)
@@ -301,3 +301,32 @@ def test_native_update_failure_rolls_back_fields_and_source(database):
     saved = next(item for item in SubscriptionRepo(conn).fetch_all(True) if item["id"] == second.subscription["id"])
     assert saved["season"] == 2 and saved["category"] == "剧集"
     assert first.subscription["id"] != second.subscription["id"]
+
+
+def test_selection_preferences_can_be_reset_without_work_or_ownership_change(database):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes.subscriptions import create_router
+
+    conn, _ = database
+    commands = SubscriptionCommands(conn)
+    commands.add_player(player(211199, 1))
+    subscription_id = commands.player_items()[0]["id"]
+    before = counts(conn)
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(subscription_application=lambda: commands)))
+    with TestClient(app) as client:
+        url = f"/subscriptions/{subscription_id}"
+        assert client.put(url, json={"resolution": "4K", "quality": "HDR,HEVC", "preferredSource": "rss"}).status_code == 200
+        sub = SubscriptionRepo(conn).get(subscription_id)
+        assert [sub[field] for field in ("resolution", "quality", "preferred_source")] == ["4K", "HDR,HEVC", "rss"]
+        assert client.put(url, json={"quality": None}).status_code == 200
+        sub = SubscriptionRepo(conn).get(subscription_id)
+        assert [sub[field] for field in ("resolution", "quality", "preferred_source")] == ["4K", None, "rss"]
+        assert client.put(url, json={"resolution": None, "preferredSource": None}).status_code == 200
+        sub = SubscriptionRepo(conn).get(subscription_id)
+        assert [sub[field] for field in ("resolution", "quality", "preferred_source")] == [None, None, None]
+        assert client.put(url, json={"preferredSource": "unknown"}).status_code == 422
+    assert counts(conn) == before
+    assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 0

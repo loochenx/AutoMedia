@@ -504,7 +504,7 @@ describe("订阅详情的分集定位", () => {
 
     renderPage("/subscriptions/sub-1");
 
-    expect(await screen.findByText("质量偏好")).toBeInTheDocument();
+    expect(await screen.findByText("高级选源偏好")).toBeInTheDocument();
     expect(screen.queryByText("剧集映射")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
     expect(await screen.findByRole("menuitem", { name: "归档" })).toBeInTheDocument();

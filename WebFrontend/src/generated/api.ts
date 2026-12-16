@@ -4025,6 +4025,8 @@ export interface components {
             alternatives?: components["schemas"]["GapAlternative"][] | null;
             /** Cansearch */
             canSearch: boolean;
+            /** Decisionlabel */
+            decisionLabel?: string | null;
             /** Episode */
             episode: number;
             episodeWork?: components["schemas"]["EpisodeWork"] | null;
@@ -6675,6 +6677,8 @@ export interface components {
             posterPath?: string | null;
             /** Posterurl */
             posterURL?: string | null;
+            /** Preferredsource */
+            preferredSource?: ("pansou" | "rss" | "telegram" | "torznab") | null;
             /** Presentcount */
             presentCount?: number | null;
             /** Prewarm */
@@ -6841,6 +6845,8 @@ export interface components {
             posterPath?: string | null;
             /** Posterurl */
             posterURL?: string | null;
+            /** Preferredsource */
+            preferredSource?: ("pansou" | "rss" | "telegram" | "torznab") | null;
             /** Presentcount */
             presentCount?: number | null;
             /** Quality */
@@ -6904,6 +6910,8 @@ export interface components {
             category?: string | null;
             /** Enabled */
             enabled?: boolean | null;
+            /** Preferredsource */
+            preferredSource?: ("pansou" | "rss" | "telegram" | "torznab") | null;
             /** Quality */
             quality?: string | null;
             /** Resolution */

@@ -11,7 +11,7 @@ from app.application.subscriptions import (
     SubscriptionAlreadyExists,
     SubscriptionNotFound, SubscriptionValidationError,
 )
-from app.contracts.subscriptions import SubscriptionCommand
+from app.contracts.subscriptions import SubscriptionCommand, SubscriptionSourcePreference
 from app.contracts.api_console import (
     AsyncJobAccepted,
     EpisodeMappingOverview,
@@ -177,6 +177,7 @@ class SubscriptionUpdate(BaseModel):
     aliases: Optional[str] = None
     resolution: Optional[str] = None
     quality: Optional[str] = None
+    preferredSource: SubscriptionSourcePreference | None = None
 
 
 class SiblingAdd(BaseModel):
@@ -287,7 +288,7 @@ def create_router(services: Any) -> APIRouter:
     async def update_subscription(subscription_id: str, payload: SubscriptionUpdate):
         try:
             services.subscription_application().update_native(
-                subscription_id, payload.model_dump(exclude_unset=True, exclude_none=True),
+                subscription_id, payload.model_dump(exclude_unset=True),
             )
         except SubscriptionNotFound as exc:
             raise redacted_http_error(404, exc) from exc
