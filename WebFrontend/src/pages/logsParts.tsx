@@ -76,9 +76,10 @@ export function LogsPanel() {
         <ImeInput aria-label="日志分类" value={category} onChange={(event) => patch({ category: event.target.value })} placeholder="分类" />
       </FilterBar>
       {logs.isLoading ? <Loading /> : logs.error ? <ErrorState error={logs.error} /> : !logs.data?.items.length ? (
-        <Empty hint={since || until
-          ? "这段时间里没有留下日志，取消时间窗再看看。"
-          : "当前筛选条件下没有记录，放宽级别或清空分类再看看。"}>暂无日志</Empty>
+        <Empty action={(level || category || since || until) &&
+          <button type="button" onClick={() => patch({ level: "", category: "", since: "", until: "" })}>清除筛选</button>}>
+          {level || category || since || until ? "没有匹配的日志" : "暂无日志"}
+        </Empty>
       ) : (
         <section className="log-view">
           {logs.data.items.map((item, index) => (

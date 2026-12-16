@@ -173,7 +173,9 @@ export function AssetInventoryPage() {
         <section className="panel">
           <div className="panel-head"><h2>文件与版本</h2><SegmentedFilter label="筛选文件" value={filter} onChange={setFilter}
             options={[["all", "全部文件"], ["quarantined", "待核对"], ["missing_candidate", "疑似缺失"], ["missing_confirmed", "已确认缺失"]]} /></div>
-          {assets.isLoading ? <Loading /> : assets.error ? <ErrorState error={assets.error} /> : !assets.data?.items.length ? <Empty>没有符合条件的文件</Empty> : <>
+          {assets.isLoading ? <Loading /> : assets.error ? <ErrorState error={assets.error} /> : !assets.data?.items.length ? <Empty action={filter !== "all" && <button type="button" onClick={() => setFilter("all")}>清除筛选</button>}>
+            {filter === "all" ? "暂无文件记录" : "没有匹配的文件"}
+          </Empty> : <>
             <div className="list">{assets.data.items.map((asset) => <article className="list-row asset-row" key={asset.id}>
               <div><strong className="break-all">{asset.observation.path}</strong><p className="muted">{identityLabel(asset.observation)} · {assetPresenceLabels[asset.state] || "待核对"}</p>
                 {asset.episodeOutput && <p className="muted">当前整理编号 {episodeOutputLabel(asset.episodeOutput)}</p>}

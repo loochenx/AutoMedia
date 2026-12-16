@@ -157,6 +157,8 @@
 
 .empty-hint { max-width: 46ch; margin: var(--s-3) auto 0; color: var(--muted-2); font-size: var(--fs-2); }
 
+.empty-action { margin-top: var(--s-3); }
+
 .loading-state { border-style: solid; background: var(--well); }
 
 .loading-state > div { display: flex; align-items: center; gap: var(--s-3); }

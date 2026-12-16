@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
-import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter, Status } from "../components/UI";
+import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
 import { jobDetailUrl, subscriptionUrl } from "../features/jobs/presentation";
 import type { components } from "../generated/api";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
@@ -22,6 +22,8 @@ export function SubscriptionGapsPage() {
   const rawOffset = Number(params.get("offset"));
   const offset = Number.isSafeInteger(rawOffset) && rawOffset > 0 ? rawOffset : 0;
   const action = useActionFeedback();
+  const confirmation = useConfirm();
+  const returnState = { gapSearch: params.toString() };
   const list = useQuery({
     queryKey: ["subscriptions", "gaps", filter, offset],
     queryFn: ({ signal }) => api<GapPage>(`${endpoint}?limit=${limit}&offset=${offset}&filter=${filter}`, { signal }),
@@ -42,10 +44,17 @@ export function SubscriptionGapsPage() {
   return <>
     <SubscriptionSections active="gaps" />
     <PageHeader title="缺集管理" actions={[
-      { key: "sources", label: "外部来源", onSelect: () => navigate("/config?tab=sources") },
-      { key: "deep", label: "全部深度补搜", disabled: disabledAll, onSelect: () => refresh(true) },
+      { key: "sources", label: "外部来源", overflow: true, onSelect: () => navigate("/config?tab=sources") },
+      { key: "deep", label: "全部深度补搜", overflow: true, disabled: disabledAll, onSelect: () => confirmation.ask({
+        title: "全部深度补搜",
+        message: "将对所有可补搜的缺集发起深度检索，不限于当前筛选或页码。",
+        confirmLabel: "开始深度补搜",
+        danger: false,
+        onConfirm: () => refresh(true),
+      }) },
       { key: "refresh", label: "全部补搜", primary: true, disabled: disabledAll, onSelect: () => refresh(false) },
     ]} />
+    {confirmation.element}
     {list.error && <ErrorState error={list.error} />}
     {list.isLoading && <Loading />}
     {data && <div className="panel-stack">
@@ -53,6 +62,42 @@ export function SubscriptionGapsPage() {
         <div>{data.inventoryBlocked} 个订阅等待库存核对，暂未计入缺集。</div>
         <Link className="button-link" to="/library/assets">查看库存</Link>
       </aside>}
+      <SegmentedFilter label="按处理进度筛选" showLabel value={filter}
+        options={filters.map(key => [key, `${gapGroupLabels[key]} ${data.counts[key]}`])}
+        onChange={value => setParams(value === "all" ? {} : { filter: value })} />
+      <ActionNotice feedback={action.feedback} />
+      {!data.items.length ? <Empty action={!offset && filter !== "all" && <button type="button" onClick={() => setParams({})}>清除筛选</button>}>
+        {offset ? "本页已无缺集" : filter === "all" ? "暂无已确认的缺集" : "此状态下暂无缺集"}
+      </Empty> :
+        <div className="list">
+          {data.items.map(gap => <article className="list-row gap-row" aria-label={`${gap.title} ${episodeCoordinateLabel(gap.season, gap.episode)}`}
+            key={`${gap.subscriptionId}:${gap.season}:${gap.episode}`}>
+            <div>
+              <div className="row-actions">
+                <strong>{gap.title} · {episodeCoordinateLabel(gap.season, gap.episode)}</strong>
+                <Status value={gap.group === "review" ? "warning" : gap.group === "processing" ? "running" : "muted"} label={gapGroupLabels[gap.group]} />
+              </div>
+              <p>{gap.reason}</p>
+              {gap.alternatives && (gap.alternatives.length
+                ? <p>推荐来源 · {gap.alternatives.map(item =>
+                    [sourceLabel(item.source), item.resolution, linkKindLabel(item.kind)].filter(Boolean).join(" ")
+                  ).join("、")}</p>
+                : <p>资源库暂未找到可替代的来源</p>)}
+              {gap.nextSearchAt && <p>下次补搜 {dateTimeLabel(gap.nextSearchAt)}</p>}
+            </div>
+            <div className="row-actions">
+              <Link className="button-link" to={subscriptionUrl(gap)} state={returnState}>查看分集</Link>
+              {gap.taskId && <Link className="button-link" to={jobDetailUrl(`media:${gap.taskId}`)} state={returnState}>查看任务</Link>}
+              {gap.canSearch && gap.taskId && <>
+                <button type="button" className="primary" disabled={disabled} onClick={() => refresh(false, gap)}>补搜</button>
+                <button disabled={disabled} onClick={() => refresh(true, gap)}>深度补搜</button>
+              </>}
+            </div>
+            <SearchHistory gap={gap} />
+          </article>)}
+        </div>}
+      <OffsetPager offset={offset} limit={limit} total={data.total} label="缺集分页" disabled={list.isFetching}
+        onChange={next => setParams({ filter, offset: String(next) })} />
       {!!data.outcomes?.length && <details className="gap-outcomes">
         <summary>渠道补集效果</summary>
         <table>
@@ -64,41 +109,7 @@ export function SubscriptionGapsPage() {
         </table>
         <p>当前覆盖按缺集索引统计。累计补齐仅计有交付回执的补搜或换源剧集，各来源分别去重。</p>
       </details>}
-      <NumberingAudit />
-      <SegmentedFilter label="按处理进度筛选" value={filter}
-        options={filters.map(key => [key, `${gapGroupLabels[key]} ${data.counts[key]}`])}
-        onChange={value => setParams(value === "all" ? {} : { filter: value })} />
-      <ActionNotice feedback={action.feedback} />
-      {!data.items.length ? <Empty>{offset ? "本页已无缺集" : filter === "all" ? "暂无已确认的缺集" : "此状态下暂无缺集"}</Empty> :
-        <div className="list">
-          {data.items.map(gap => <article className="list-row gap-row" aria-label={`${gap.title} ${episodeCoordinateLabel(gap.season, gap.episode)}`}
-            key={`${gap.subscriptionId}:${gap.season}:${gap.episode}`}>
-            <div>
-              <div className="row-actions">
-                <strong>{gap.title} · {episodeCoordinateLabel(gap.season, gap.episode)}</strong>
-                <Status value="warning" label="缺集" />
-              </div>
-              <p>{gap.reason}</p>
-              {gap.alternatives && (gap.alternatives.length
-                ? <p>推荐来源 · {gap.alternatives.map(item =>
-                    [sourceLabel(item.source), item.resolution, linkKindLabel(item.kind)].filter(Boolean).join(" ")
-                  ).join("、")}</p>
-                : <p>资源库暂未找到可替代的来源</p>)}
-              {gap.nextSearchAt && <p>下次补搜 {dateTimeLabel(gap.nextSearchAt)}</p>}
-            </div>
-            <div className="row-actions">
-              <Link className="button-link" to={subscriptionUrl(gap)} state={{ gapSearch: params.toString() }}>查看分集</Link>
-              {gap.taskId && <Link className="button-link" to={jobDetailUrl(`media:${gap.taskId}`)}>查看任务</Link>}
-              {gap.canSearch && gap.taskId && <>
-                <button disabled={disabled} onClick={() => refresh(false, gap)}>补搜</button>
-                <button disabled={disabled} onClick={() => refresh(true, gap)}>深度补搜</button>
-              </>}
-            </div>
-            <SearchHistory gap={gap} />
-          </article>)}
-        </div>}
-      <OffsetPager offset={offset} limit={limit} total={data.total} label="缺集分页" disabled={list.isFetching}
-        onChange={next => setParams({ filter, offset: String(next) })} />
+      <NumberingAudit returnState={returnState} />
     </div>}
   </>;
 }
@@ -115,7 +126,7 @@ function SearchHistory({ gap }: { gap: Gap }) {
   </details>;
 }
 
-function NumberingAudit() {
+function NumberingAudit({ returnState }: { returnState: { gapSearch: string } }) {
   const [open, setOpen] = useState(false);
   const [offset, setOffset] = useState(0);
   const audit = useQuery({
@@ -136,7 +147,7 @@ function NumberingAudit() {
           <strong>{row.title}</strong>
           <p>原编号 {episodeCoordinateLabel(row.declaredSeason, row.episode)} · 入库 {episodeCoordinateLabel(row.outputSeason, row.episode)}</p>
         </div>
-        <Link className="button-link" to={jobDetailUrl(`media:${row.taskId}`)}>查看任务</Link>
+        <Link className="button-link" to={jobDetailUrl(`media:${row.taskId}`)} state={returnState}>查看任务</Link>
       </div>)}
       <OffsetPager offset={offset} limit={limit} total={data.total} label="编号核查分页"
         disabled={audit.isFetching} onChange={setOffset} />

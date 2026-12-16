@@ -20,7 +20,8 @@ type TelegramStats = {
 export function ResourcesPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const [filters, update] = useFilters({ query: "", cloudType: "", transferType: "", provider: "", linkState: "" });
+  const [filters, update, reset] = useFilters({ query: "", cloudType: "", transferType: "", provider: "", linkState: "" });
+  const hasFilters = Object.values(filters).some(Boolean);
   const legacyId = params.get("id");
   const keyword = useDebouncedValue(filters.query);
   const qs = new URLSearchParams({ ...filters, query: keyword, sort: "latest_published", limit: "50" });
@@ -152,7 +153,11 @@ export function ResourcesPage() {
           {refresh.rateLimitedUntil && Date.parse(refresh.rateLimitedUntil) > Date.now() && ` · 限流至 ${dateTimeLabel(refresh.rateLimitedUntil)}`}
         </p>}
       </details>
-      {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint="换个筛选条件，或检查来源配置。">没有符合条件的资源</Empty> : (
+      {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty action={hasFilters
+        ? <button type="button" onClick={reset}>清除筛选</button>
+        : <button type="button" onClick={() => navigate("/config?tab=sources")}>查看外部来源</button>}>
+        {hasFilters ? "没有匹配的资源" : "暂无资源"}
+      </Empty> : (
         <ResourceResults items={items} onOpen={openResource} />
       )}
       <LoadMore

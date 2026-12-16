@@ -1,18 +1,20 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DiagnosticDetails } from "../components/DiagnosticDetails";
 import { Pause, RefreshCw } from "lucide-react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
 import { PipelineSteps, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../features/jobs/presentation";
+import { listUrl } from "./detailNav";
 import type { JobDetail } from "../types";
 import { dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, resourceWaitLabels, transferStateLabel } from "../uiLabels";
 
 export function JobDetailPage() {
   const { jobId = "" } = useParams();
   const navigate = useNavigate();
+  const { state: returnState } = useLocation();
   const queryClient = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
@@ -37,7 +39,7 @@ export function JobDetailPage() {
         queryClient.invalidateQueries({ queryKey: ["job-summary"] }),
       ]);
       if (path.endsWith("/retry") && result.id && result.id !== job.id) {
-        navigate(`/jobs/${encodeURIComponent(result.id)}`, { replace: true });
+        navigate(`/jobs/${encodeURIComponent(result.id)}`, { replace: true, state: returnState });
       }
       return result;
     }, path.endsWith("/cancel") ? "已请求取消" : "已重新排队");
@@ -160,5 +162,10 @@ export function JobDetailPage() {
 }
 
 function BackLink() {
-  return <DetailBackLink to="/jobs">返回任务中心</DetailBackLink>;
+  const { state } = useLocation();
+  if (typeof state?.gapSearch === "string") {
+    return <DetailBackLink to={listUrl("/subscriptions/gaps", new URLSearchParams(state.gapSearch))}>返回缺集管理</DetailBackLink>;
+  }
+  const search = new URLSearchParams(typeof state?.jobSearch === "string" ? state.jobSearch : "");
+  return <DetailBackLink to={listUrl("/jobs", search)}>返回任务中心</DetailBackLink>;
 }
