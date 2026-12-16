@@ -6,9 +6,10 @@ import { Link } from "react-router-dom";
 import { ApiError, copyText, timedApi } from "../api";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } from "../components/UI";
 import { useActionFeedback } from "../hooks";
+import { createRequestId } from "../requestId";
 import type { SystemUpdateStatus, UpdateAccepted, UpdateRequestReceipt } from "../types";
 import { dateTimeLabel, nasMigrationCodeLabels, nasMigrationStageLabels, nasMigrationStateLabels, updateAvailabilityLabels, updateComponentLabel, updatePhaseLabel, updateStageLabel, updateStepLabel, updateVersionLabel } from "../uiLabels";
-import { activeUpdatePhases, createUpdateRequestId, fetchUpdateStatus, managedUpdateServices, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, readUpdateIntent, saveUpdateIntent, type UpdateIntent, type UpdateOperation, type UpdateRun } from "../features/system-updates/model";
+import { activeUpdatePhases, fetchUpdateStatus, managedUpdateServices, readSavedRun, runHeading, runOperation, saveRun, suiteServices, updateQueryKey, updateStatusFreshMs, readUpdateIntent, saveUpdateIntent, type UpdateIntent, type UpdateOperation, type UpdateRun } from "../features/system-updates/model";
 
 type Component = NonNullable<SystemUpdateStatus["components"]>[number];
 const path = "/api/v1/system/updates";
@@ -197,7 +198,7 @@ export function SystemUpdatesPage() {
   }, [receipt.data, intent, client, report]);
   const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; planToken?: string; checkFirst?: boolean; automatic?: boolean; target?: "suite" }) => void action.run(async () => {
     const kind = operation === "run" ? "update" : operation;
-    const submitted: UpdateIntent = { id: createUpdateRequestId(), operation: kind, createdAt: Date.now() };
+    const submitted: UpdateIntent = { id: createRequestId(), operation: kind, createdAt: Date.now() };
     setSubmitting(kind);
     rememberIntent(submitted);
     try {
