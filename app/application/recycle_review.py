@@ -5,7 +5,8 @@ from app.application import replacement
 
 # Entry and receipt must refer to the same asset and current library. A restore
 # replaces exactly one current version; retaining a file never replaces one.
-ROWS = """SELECT e.id,e.version,e.state,e.due_at,f.path,f.ownership,e.due_at AS sort_at,
+CAN_KEEP_SQL = "(e.state IN ('protected','review') AND f.state='protected')"
+ROWS = f"""SELECT e.id,e.version,e.state,e.due_at,f.path,f.ownership,e.due_at AS sort_at,
     a.path AS asset_path,
     CASE WHEN a.state='present' AND json_valid(v.observation_json) THEN
       CASE WHEN json_extract(v.observation_json,'$.status')='verified'
@@ -15,7 +16,7 @@ ROWS = """SELECT e.id,e.version,e.state,e.due_at,f.path,f.ownership,e.due_at AS 
         AND json_extract(v.observation_json,'$.identity.tmdb_id')>0
         THEN 'asset:'||r.root_id||':'||json_extract(v.observation_json,'$.identity.kind')||
           ':'||json_extract(v.observation_json,'$.identity.tmdb_id') END END AS mediaId,
-    e.state IN ('protected','review') AND f.state='protected' AS can_keep,
+    {CAN_KEEP_SQL} AS can_keep,
     e.state IN ('protected','kept') AND a.state='present' AND a.current_version_id=u.new_version
         AND f.state='protected' AND f.ownership='system'
         AND json_valid(u.evidence_json) AND CASE WHEN json_valid(u.evidence_json) THEN

@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from app.application.recycle_review import CAN_KEEP_SQL
+
 from .constants import JOB_HISTORY_VISIBLE_SQL, PIPELINE_VISIBLE_SQL
 from .read_model import _ATTENTION_SQL, _HUMAN_JOB_SQL, _HUMAN_MEDIA_SQL, _MEDIA_EVENT_FIELDS_SQL, _MEDIA_JOB_STATE_SQL
 
@@ -87,7 +89,7 @@ def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int
             JOIN upgrade_receipt receipt ON receipt.id=e.receipt_id
             JOIN upgrade_item i ON i.id=receipt.item_id JOIN upgrade_run r ON r.id=i.run_id
             JOIN media_asset a ON a.id=i.asset_id AND a.root_id=r.root_id
-            WHERE r.root_id=? AND e.state='review' AND f.state='protected'
+            WHERE r.root_id=? AND e.state='review' AND {CAN_KEEP_SQL}
         ) SELECT counted.total,p.* FROM (SELECT COUNT(*) AS total FROM decisions) counted LEFT JOIN (
             SELECT * FROM decisions {"WHERE (updatedAt,id)<(?,?)" if anchor else ""}
             ORDER BY updatedAt DESC,id DESC LIMIT ?
