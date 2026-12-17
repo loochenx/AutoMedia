@@ -7,7 +7,6 @@ from typing import Any
 
 from app.domain import (
     CandidateMatcher,
-    download_link_size,
     observed_season_from_files,
     parse_resource_structure,
     subscription_titles as subscription_titles,
@@ -32,28 +31,6 @@ def names_movie(path: str, titles: Sequence[str], root: str = "") -> bool:
     relative = value[len(base) + 1 :] if base and value.startswith(base + "/") else value
     parts = [part for part in relative.split("/") if part][-3:]
     return any(CandidateMatcher.title_matched(part, titles) for part in parts)
-
-
-def path_names_series(path: str, titles: Sequence[str], root: str = "") -> bool:
-    # A series transfer root also identifies unnamed files buried in its share.
-    value = str(path)
-    parts = [part for part in value.split("/") if part][-3:]
-    base = str(root or "").rstrip("/")
-    if base and value.startswith(base + "/"):
-        parts.append(base.rsplit("/", 1)[-1])
-    return any(CandidateMatcher.title_matched(part, titles) for part in parts)
-
-
-def file_declared_by_link(transfer: Row | None, videos: Sequence[Row]) -> Row | None:
-    # Offline downloads can lose spaces in names. A unique declared byte size
-    # survives the rename, but a share names a pack and cannot supply this proof.
-    if not transfer or transfer.get("transfer_type") == "share":
-        return None
-    size = download_link_size(str(transfer.get("url") or ""))
-    if not size:
-        return None
-    matches = [item for item in videos if int(item.get("size") or 0) == size]
-    return matches[0] if len(matches) == 1 else None
 
 
 def observed_season_pack(task: Row, files: Sequence[Row]) -> tuple[int, list[int]] | None:

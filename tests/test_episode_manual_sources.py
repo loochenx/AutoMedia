@@ -359,3 +359,14 @@ def test_pack_receipt_replays_same_authorization_before_rechecking_mutable_tasks
         ))
     assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 1
     assert conn.execute("SELECT COUNT(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('name', ['沧元图 S01E54-55.mkv', '沧元图 S01E54.nfo', '另一作品 S01E54.mkv'])
+def test_manual_pack_does_not_offer_an_unusable_file_for_the_gap(waiting, name):
+    # Same stable episode and matching byte size can't turn a compound file,
+    # sidecar or unrelated work into an eligible source.
+    rows, _ = scan(waiting, [{'fileId': 'entry', 'name': name, 'parents': [], 'size': 54}])
+    assert len(rows) == 1
+    assert rows[0]['options'] == []
+    assert rows[0]['status'] == 'identity_review'
+    assert rows[0]['fileId'] is None and not rows[0]['selected']

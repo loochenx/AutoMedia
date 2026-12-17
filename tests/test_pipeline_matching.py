@@ -11,8 +11,8 @@ import pytest
 from app.config import AppPaths
 from app.db import Database, SubscriptionRepo
 from app.services.pipeline_matching import (
-    PipelineFileMatcher, file_declared_by_link, file_sizes, names_movie,
-    path_names_series, subscription_titles,
+    PipelineFileMatcher, file_sizes, names_movie,
+    subscription_titles,
 )
 from app.services.season_alias import AliasCandidate, SeasonAliasStore
 
@@ -72,12 +72,9 @@ def test_archived_other_subscription_still_excludes_its_unnamed_target_episode(m
         assert matcher.select_file(task(), [other, mine]) is None
 
 
-def test_series_target_root_identifies_buried_files_but_not_neighboring_prefix(matcher):
+def test_series_target_root_is_not_evidence_for_unnamed_files(matcher):
     target = "/incoming/一念永恒"
     buried = video("07.mkv", path=target + "/PACK/Season 1/07.mkv")
-    assert not path_names_series(buried["path"], ["一念永恒"])
-    assert path_names_series(buried["path"], ["一念永恒"], target)
-    assert not path_names_series(target + "-other/PACK/Season 1/07.mkv", ["一念永恒"], target)
     assert matcher.select_file(task(), [buried], {"target_dir": target}) is None
 
 
@@ -150,10 +147,10 @@ def test_offline_size_and_share_pack_size_cannot_bind_an_episode(matcher):
     item = video("unknown.mkv", size=2519122504)
     transfer = {"transfer_type": "ed2k", "url": "ed2k://|file|183 4K.mp4|2519122504|91D140E4951068404770151D9E7EFCCD|/"}
     assert matcher.select_file(task(episode=183), [item], transfer) is None
-    assert file_declared_by_link(transfer, [item, {**item, "id": "duplicate"}]) is None
-    assert file_declared_by_link({**transfer, "transfer_type": "share"}, [item]) is None
+    assert matcher.select_file(task(episode=183), [item, {**item, "id": "duplicate"}], transfer) is None
+    assert matcher.select_file(task(episode=183), [item], {**transfer, "transfer_type": "share"}) is None
     assert matcher.select_file(task(episode=183), [{**item, "name": "cover.jpg"}], transfer) is None
-    assert file_declared_by_link({"transfer_type": "magnet", "url": "magnet:?xt=urn:btih:unknown"}, [item]) is None
+    assert matcher.select_file(task(episode=183), [item], {"transfer_type": "magnet", "url": "magnet:?xt=urn:btih:unknown"}) is None
 
 
 def test_title_and_size_helpers_keep_order_deduplication_and_exact_bytes():
