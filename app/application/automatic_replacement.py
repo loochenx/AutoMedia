@@ -66,8 +66,10 @@ def check(conn, item_id: str, *, executing: bool = False, intent_id: str | None 
     ):
         require(not conn.execute(query, params).fetchone())
     before, after = (existing_inspection(conn, file["id"]) for file in (old, new))
+    if before is None or after is None:
+        raise ValueError("新旧文件规格尚未核验")
     require(
-        before and after and before.codec and after.codec and before.audio and after.audio
+        before.codec and after.codec and before.audio and after.audio
         and (before.codec == after.codec or policy.codec == after.codec)
         and set(before.audio) <= set(after.audio)
         and verified_compare(policy, before, after) == "upgrade"
