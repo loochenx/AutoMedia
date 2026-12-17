@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from app.application.account_media_probe import configured_hosts, inspect_cloud_file
 from app.application.verified_media_specs import current_fingerprint
+from app.application.upgrades import _cloud_fact
 from app.job_center.store import JobStore
 
 
@@ -46,12 +47,14 @@ def snapshot(
     files = [row[0]["current_id"]]
     if candidate:
         allowed = conn.execute(
-            """SELECT 1 FROM upgrade_preview_option o JOIN cloud_file f ON f.id=o.file_id
+            """SELECT o.candidate_json FROM upgrade_preview_option o JOIN cloud_file f ON f.id=o.file_id
                WHERE o.item_id=? AND o.file_id=? AND f.state='candidate'""",
             (item, candidate),
         ).fetchone()
         if not allowed:
             raise ValueError("仅可核验这次预览的候选版本")
+        if json.loads(allowed["candidate_json"]).get("file") != _cloud_fact(conn, candidate):
+            raise ValueError("候选文件已变化，请重新预览")
         files.append(candidate)
     fingerprints = [current_fingerprint(conn, f) for f in files]
     if not all(fingerprints):
