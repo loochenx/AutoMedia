@@ -687,3 +687,28 @@ def test_automatic_budget_is_opt_in_and_never_retries_same_source(library, monke
     assert conn.execute("SELECT COUNT(*) FROM automatic_upgrade_budget").fetchone()[0] == 1
     assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
     assert path.read_bytes() == old and not drive.calls
+
+
+def test_reviews_do_not_list_waiting_acquisitions_until_a_decision_is_needed(acquisition_scope):
+    from app.application import upgrade_acquisition as upgrade
+
+    (conn, _, drive, _, client), scope = acquisition_scope
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
+    key = upgrade.authorize(conn, *scope, selected, upgrade.preview(conn, *scope, selected), "/temp")
+    assert client.get("/reviews?scope=upgrade").json() == []
+    now = datetime.now(timezone.utc)
+    with write_transaction(conn):
+        conn.execute(
+            "UPDATE upgrade_acquisition SET state='observe_only',updated_at=? WHERE id=?",
+            ((now - timedelta(hours=23)).isoformat(), key),
+        )
+    assert client.get("/reviews?scope=upgrade").json() == []
+    with write_transaction(conn):
+        conn.execute(
+            "UPDATE upgrade_acquisition SET updated_at=? WHERE id=?",
+            ((now - timedelta(hours=25)).isoformat(), key),
+        )
+    review, = client.get("/reviews?scope=upgrade").json()
+    assert review["category"] == "original_request" and review["run_id"] == scope[1]
+    assert not drive.calls
+    assert conn.execute("SELECT state FROM transfer_job").fetchone()[0] == "pending"

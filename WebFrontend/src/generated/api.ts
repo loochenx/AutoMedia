@@ -6707,6 +6707,22 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ResourceReview */
+        ResourceReview: {
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "version_choice" | "ownership" | "media_spec" | "original_request" | "file_selection" | "identity_conflict";
+            /** Id */
+            id: string;
+            /** Path */
+            path: string | null;
+            /** Reason */
+            reason: string;
+            /** Run Id */
+            run_id: string | null;
+        };
         /** ResourceStats */
         ResourceStats: {
             /** Availablecount */
@@ -11939,7 +11955,9 @@ export interface operations {
     };
     reviews_api_v1_reviews_get: {
         parameters: {
-            query?: never;
+            query?: {
+                scope?: "all" | "upgrade";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -11952,7 +11970,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ResourceReview"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

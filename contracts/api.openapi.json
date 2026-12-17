@@ -11301,6 +11301,61 @@
         "title": "ResourceRefresh",
         "type": "object"
       },
+      "ResourceReview": {
+        "properties": {
+          "category": {
+            "enum": [
+              "version_choice",
+              "ownership",
+              "media_spec",
+              "original_request",
+              "file_selection",
+              "identity_conflict"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "reason",
+          "path",
+          "category"
+        ],
+        "title": "ResourceReview",
+        "type": "object"
+      },
       "ResourceStats": {
         "additionalProperties": true,
         "properties": {
@@ -23850,14 +23905,46 @@
     "/api/v1/reviews": {
       "get": {
         "operationId": "reviews_api_v1_reviews_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "upgrade"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ResourceReview"
+                  },
+                  "title": "Response Reviews Api V1 Reviews Get",
+                  "type": "array"
+                }
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Reviews"

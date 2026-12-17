@@ -24,6 +24,14 @@ class Command(BaseModel):
     version: int = Field(ge=0)
 
 
+class ResourceReview(BaseModel):
+    id: str
+    run_id: str | None
+    reason: str
+    path: str | None
+    category: Literal["version_choice", "ownership", "media_spec", "original_request", "file_selection", "identity_conflict"]
+
+
 class AcquisitionPreview(BaseModel):
     model_config = ConfigDict(extra="forbid")
     resourceId: str = Field(min_length=1, max_length=100)
@@ -410,17 +418,46 @@ def create_router(services: Any) -> APIRouter:
 
         return execute(db(), root() + "/cancel/" + key, cmd, action)
 
-    @router.get("/reviews")
-    async def reviews():
-        return rows(
-            db(),
-            """SELECT i.id,i.run_id,i.reason,a.path FROM upgrade_item i JOIN upgrade_run r ON i.run_id=r.id
-          JOIN media_asset a ON a.id=i.asset_id AND a.current_version_id=i.version_id
-          WHERE r.root_id=? AND r.state='preview' AND i.state='review'
-          UNION ALL SELECT id,NULL,failure_code,cloud_path FROM pipeline_task WHERE state='failed' AND
-          failure_code IN ('provider_unconfirmed','file_identity_unconfirmed','file_target_conflict','file_not_matched') LIMIT 200""",
-            root(),
+    @router.get("/reviews", response_model=list[ResourceReview])
+    async def reviews(scope: Literal["all", "upgrade"] = "all"):
+        # Dry view only: a sleeping external request is not a human decision.
+        conn = db()
+        root_id = root()
+        result = rows(
+            conn,
+            """SELECT COALESCE(alert.id,i.id) AS id,r.id AS run_id,a.path,
+                      CASE WHEN alert.id IS NOT NULL THEN 'provider_unconfirmed' ELSE i.reason END AS reason,
+                      CASE WHEN alert.id IS NOT NULL THEN 'original_request'
+                           WHEN i.reason='ownership' THEN 'ownership'
+                           WHEN i.reason='probe_required' THEN 'media_spec'
+                           ELSE 'version_choice' END AS category
+               FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
+               JOIN media_asset a ON a.id=i.asset_id AND a.root_id=r.root_id
+               LEFT JOIN upgrade_acquisition alert ON alert.item_id=i.id AND alert.state='observe_only'
+                 AND julianday(alert.updated_at) <= julianday('now','-1 day')
+               WHERE r.root_id=? AND (alert.id IS NOT NULL OR (
+                   r.state='preview' AND i.state='review' AND a.state='present' AND a.current_version_id=i.version_id
+                   AND NOT EXISTS(SELECT 1 FROM upgrade_acquisition held
+                     WHERE held.item_id=i.id AND held.state IN ('authorized','observe_only'))
+               ))
+               ORDER BY COALESCE(alert.updated_at,r.created_at) DESC,id LIMIT 200""",
+            root_id,
         )
+        if scope == "all" and len(result) < 200:
+            result.extend(rows(conn,
+                """SELECT t.id,NULL AS run_id,t.failure_code AS reason,t.title AS path,
+                          CASE WHEN t.failure_code='provider_unconfirmed' THEN 'original_request'
+                               WHEN t.failure_code='file_target_conflict' THEN 'identity_conflict'
+                               ELSE 'file_selection' END AS category
+                   FROM pipeline_task t JOIN subscription s ON s.id=t.subscription_id
+                   WHERE t.state='failed'
+                     AND t.failure_code IN ('provider_unconfirmed','file_identity_unconfirmed',
+                                            'file_target_conflict','file_not_matched')
+                     AND NOT EXISTS(SELECT 1 FROM job_run j WHERE j.kind='episode_gap_review'
+                         AND j.target_id=t.transfer_job_id AND j.state IN ('queued','running','waiting_retry'))
+                   ORDER BY t.updated_at DESC,t.id LIMIT ?""", 200-len(result),
+            ))
+        return result
 
     @router.get("/recycle-entries")
     async def recycling():
