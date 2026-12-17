@@ -5,13 +5,14 @@ from hashlib import sha256
 import json
 from pathlib import PurePosixPath
 import sqlite3
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
+import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.application import acquisition, upgrades, replacement
+from app.application import acquisition, upgrades, replacement, upgrade_acquisition
 from app.application.transfer_recovery import verify_source
 from app.repositories import write_transaction
 from app.services.filesystem_catalog.query import CatalogQuery
@@ -21,6 +22,28 @@ class Command(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operationId: str = Field(min_length=8, max_length=100)
     version: int = Field(ge=0)
+
+
+class AcquisitionPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    resourceId: str = Field(min_length=1, max_length=100)
+
+
+class AcquisitionTicket(BaseModel):
+    previewId: str
+    expiresAt: str
+    name: str
+    size: int
+
+
+class AcquisitionAccepted(BaseModel):
+    id: str
+    state: Literal["authorized"]
+
+
+class AcquisitionConsent(Command):
+    previewId: str = Field(min_length=36, max_length=36)
+    confirm: Literal[True]
 
 
 class RuleCommand(Command):
@@ -312,6 +335,7 @@ def create_router(services: Any) -> APIRouter:
     async def run(key: str):
         record = one(db(), "SELECT * FROM upgrade_run WHERE id=? AND root_id=?", key, root())
         record["writesEnabled"] = replacement.enabled()
+        record["acquisitionEnabled"] = upgrade_acquisition.enabled()
         record["policy"] = json.loads(record.pop("policy_json"))
         record["items"] = rows(
             db(),
@@ -322,6 +346,11 @@ def create_router(services: Any) -> APIRouter:
         )
         for item in record["items"]:
             item["current"], item["options"] = upgrades.preview_options(db(), item["id"])
+            item["acquisitions"] = rows(
+                db(),
+                """SELECT id,state,created_at,updated_at FROM upgrade_acquisition
+                   WHERE item_id=? ORDER BY created_at DESC LIMIT 8""", item["id"],
+            )
         return record
 
     @router.get("/upgrade-runs/{key}/items/{item_id}/catalog-candidates")
@@ -331,6 +360,38 @@ def create_router(services: Any) -> APIRouter:
                 return {"items": upgrades.catalog_candidates(db(), key, item_id, root())}
             except ValueError:
                 raise HTTPException(409, "资产或计划已变化，请重新预览") from None
+
+    @router.post("/upgrade-runs/{key}/items/{item_id}/acquisition-preview", response_model=AcquisitionTicket)
+    async def prepare_acquisition(key: str, item_id: str, cmd: AcquisitionPreview):
+        engine = services.api_pipeline
+        try:
+            if not upgrade_acquisition.enabled():
+                raise ValueError("获取未开启")
+            scope, _ = upgrade_acquisition._current(db(), root(), key, item_id, cmd.resourceId)
+            _, client = engine.drive(scope["drive_id"])
+            return await upgrade_acquisition.prepare(
+                db(), root(), key, item_id, cmd.resourceId, scope["drive_id"], client,
+            )
+        except (ValueError, RuntimeError, OSError, httpx.HTTPError):
+            raise HTTPException(409, "无法核实独立电影、账号或分享文件，未提交获取") from None
+
+    @router.post(
+        "/upgrade-runs/{key}/items/{item_id}/acquisition-confirm", status_code=202,
+        response_model=AcquisitionAccepted,
+    )
+    async def confirm_acquisition(key: str, item_id: str, cmd: AcquisitionConsent):
+        def action():
+            target = (
+                getattr(services.api_pipeline.config, "tempDir", None),
+                getattr(services.api_pipeline.config, "targetDir", None),
+            )
+            identifier = upgrade_acquisition.authorize_prepared(
+                db(), root(), key, item_id, cmd.previewId, cmd.version,
+                upgrade_acquisition.isolated_temp_root(*target),
+            )
+            return {"id": identifier, "state": "authorized"}
+
+        return execute(db(), root() + "/acquisition/" + key + "/" + item_id, cmd, action)
 
     @router.post("/upgrade-runs/{key}/cancel")
     async def cancel(key: str, cmd: Command):

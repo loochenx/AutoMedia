@@ -90,3 +90,73 @@ test("个人旧文件的备选版本必须单独确认才会授权洗版", async
     items: [{ id: "item-user", fileId: "alternative", versionId: "version-user", confirmOwned: true }],
   }]);
 });
+
+test("单文件获取先核对再授权，丢回执仍沿用同一授权，不会替换原版", async ({ page }) => {
+  await installMobileFixtures(page);
+  let state = "";
+  let transferCalls = 0;
+  const requests: unknown[] = [];
+  let runSaves = 0;
+  await page.route("**/api/v1/upgrade-assets", route => route.fulfill({ json: [{
+    id: "asset-copy", path: "电影/测试电影/在库.strm", ownership: "system",
+    identity: { kind: "movie", tmdb_id: 13, season: null },
+  }] }));
+  await page.route("**/api/v1/upgrade-runs?*", route => route.fulfill({ json: [] }));
+  await page.route("**/api/v1/upgrade-runs", route => {
+    runSaves += 1;
+    return route.fulfill({ json: { id: "preview-copy", version: 1 } });
+  });
+  await page.route("**/api/v1/upgrade-runs/preview-copy", route => route.fulfill({ json: {
+    id: "preview-copy", version: 1, writesEnabled: true, acquisitionEnabled: true, state: "preview", rule_id: null,
+    policy: { kind: "movie", tmdbId: 13, resolution: 2160, hours: 24 },
+    items: [{ id: "item-copy", asset_id: "asset-copy", path: "在库.strm",
+      candidate: null, file_id: null, version_id: "version-copy", reason: "no_candidate",
+      state: "search", stale: 0, acquisitions: state ? [{ id: "copy-a", state }] : [] }],
+  } }));
+  await page.route("**/api/v1/upgrade-runs/preview-copy/items/item-copy/catalog-candidates", route => route.fulfill({ json: {
+    items: [
+      { title: "候选 2160p", source: "资源库", specs: { resolution: 2160 }, reason: "upgrade", resourceId: "resource-good", canCheckFile: true },
+      { title: "整包来源", source: "资源库", specs: {}, reason: "unknown", resourceId: "resource-pack", canCheckFile: false },
+    ],
+  } }));
+  await page.route("**/api/v1/upgrade-runs/preview-copy/items/item-copy/acquisition-preview", route => {
+    expect(route.request().postDataJSON()).toEqual({ resourceId: "resource-good" });
+    return route.fulfill({ json: {
+      previewId: "11111111-1111-4111-8111-111111111111", expiresAt: "2099-01-01T00:00:00Z",
+      size: 200000000, name: "测试电影.2020.2160p.mkv",
+    } });
+  });
+  await page.route("**/api/v1/upgrade-runs/preview-copy/items/item-copy/acquisition-confirm", route => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) return route.abort("failed");
+    state = "observe_only";
+    return route.fulfill({ status: 202, json: { id: "copy-a", state: "authorized" } });
+  });
+  await page.route("**/api/v1/upgrade-runs/preview-copy/confirm", route => {
+    transferCalls += 1;
+    return route.fulfill({ status: 500, json: {} });
+  });
+  await page.goto("/library/upgrades");
+  await page.getByLabel("作品").selectOption("movie-13");
+  await page.getByRole("button", { name: "预览洗版" }).click();
+  await page.getByText("查看资源库候选").click();
+  const selector = page.getByLabel("选择要核对的来源");
+  await expect(selector.getByRole("option", { name: /整包来源/ })).toHaveCount(0);
+  await selector.selectOption("resource-good");
+  await page.getByRole("button", { name: "核对文件", exact: true }).click();
+  await expect(page.getByText("测试电影.2020.2160p.mkv")).toBeVisible();
+  expect(requests).toEqual([]);
+  await page.getByRole("button", { name: "获取这个文件，保留原版" }).click();
+  await expect(page.getByText(/暂未收到授权回执/)).toBeVisible();
+  await page.getByRole("button", { name: "核对本次授权" }).click();
+  await expect(page.getByText(/正在核对原请求，不会再次提交/)).toBeVisible();
+  expect(requests).toEqual([requests[0], requests[0]]);
+  expect(requests[0]).toMatchObject({ confirm: true, version: 1, operationId: expect.stringMatching(requestIdV4) });
+  expect(transferCalls).toBe(0);
+  await expect(page.getByRole("button", { name: "确认洗版", exact: true })).toHaveCount(0);
+  state = "candidate";
+  await expect(page.getByText("已核对候选，原版未替换。")).toBeVisible({timeout:10000});
+  await page.getByRole("button", { name: "重新预览这个版本" }).click();
+  await expect.poll(() => runSaves).toBe(2);
+  expect(transferCalls).toBe(0);
+});

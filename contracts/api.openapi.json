@@ -1,6 +1,104 @@
 {
   "components": {
     "schemas": {
+      "AcquisitionAccepted": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "state": {
+            "const": "authorized",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ],
+        "title": "AcquisitionAccepted",
+        "type": "object"
+      },
+      "AcquisitionConsent": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "previewId": {
+            "maxLength": 36,
+            "minLength": 36,
+            "title": "Previewid",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "version",
+          "previewId",
+          "confirm"
+        ],
+        "title": "AcquisitionConsent",
+        "type": "object"
+      },
+      "AcquisitionPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "resourceId": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Resourceid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId"
+        ],
+        "title": "AcquisitionPreview",
+        "type": "object"
+      },
+      "AcquisitionTicket": {
+        "properties": {
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "previewId": {
+            "title": "Previewid",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "previewId",
+          "expiresAt",
+          "name",
+          "size"
+        ],
+        "title": "AcquisitionTicket",
+        "type": "object"
+      },
       "AdoptExistingFile": {
         "properties": {
           "assetId": {
@@ -28014,6 +28112,122 @@
           }
         },
         "summary": "Confirm"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/acquisition-confirm": {
+      "post": {
+        "operationId": "confirm_acquisition_api_v1_upgrade_runs__key__items__item_id__acquisition_confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionConsent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Acquisition"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/acquisition-preview": {
+      "post": {
+        "operationId": "prepare_acquisition_api_v1_upgrade_runs__key__items__item_id__acquisition_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionPreview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionTicket"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Prepare Acquisition"
       }
     },
     "/api/v1/upgrade-runs/{key}/items/{item_id}/catalog-candidates": {

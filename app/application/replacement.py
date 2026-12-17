@@ -62,6 +62,10 @@ def snapshot(conn, key):
 
 def authorize(conn, run, version, items, root, *, restore=None):
     require(enabled() and items)
+    require(not conn.execute(
+        """SELECT 1 FROM upgrade_acquisition a JOIN upgrade_item i ON i.id=a.item_id
+           WHERE i.run_id=? AND a.state IN ('authorized','observe_only') LIMIT 1""", (run,),
+    ).fetchone())
     require(
         conn.execute(
             """UPDATE upgrade_run SET state='authorized',version=version+1

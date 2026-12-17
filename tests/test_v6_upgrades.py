@@ -349,3 +349,284 @@ def test_manual_catalog_discovery_does_not_expose_provider_credentials_or_start_
     assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
     assert not conn.execute("SELECT 1 FROM resource_fetch_job").fetchone()
     assert not drive.calls
+
+
+@pytest.fixture
+def acquisition_scope(library):
+    from app.resource_catalog import ResourceCatalog
+
+    conn, _, _, _, client = library
+    catalog = ResourceCatalog(conn)
+    url = "https://115.com/s/mock-share-secret?password=xyz1"
+    resource, _ = catalog.ingest("telegram", "测试电影 (2020) 2160p SDR", url)
+    catalog.bind_resource_to_media(
+        resource, tmdb_id=13, media_kind="movie", title="测试电影", release_date="2020-01-01",
+    )
+    r = client.post("/upgrade-runs", json=cmd(policy=POLICY)).json()
+    record = client.get("/upgrade-runs/" + r["id"]).json()
+    conn.execute("INSERT INTO cloud_drive_instance VALUES('d','模拟','pan115',1,'now')")
+    conn.commit()
+    return library, (record["root_id"], r["id"], record["items"][0]["id"], resource)
+
+
+def test_acquisition_consent_is_separate_and_single_use(acquisition_scope):
+    from app.application import acquisition, upgrade_acquisition as upgrade
+
+    (conn, _, drive, path, _), scope = acquisition_scope
+    original = path.read_bytes()
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
+    proof = upgrade.preview(conn, *scope, selected)
+    with pytest.raises(ValueError, match="文件范围"):
+        upgrade.authorize(conn, *scope, upgrade.ShareFile("124", selected.name, 200), proof, "/temp")
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    key = upgrade.authorize(conn, *scope, selected, proof, "/temp")
+    with pytest.raises(ValueError, match="已有获取记录"):
+        upgrade.authorize(conn, *scope, selected, proof, "/different")
+    with pytest.raises(ValueError, match="目录证明"):
+        upgrade.consume(conn, key, selected)
+    now = acquisition.stamp()
+    conn.execute(
+        "INSERT INTO transfer_target_binding VALUES(?,?,?,?,?,?,?)",
+        (key, "d", "/洗版候选/temp", acquisition.batch_path("/洗版候选/temp", key),
+         "42", json.dumps([[selected.name, selected.size]]), now),
+    )
+    conn.commit()
+    assert upgrade.consume(conn, key, selected)[2] == "42"
+    with pytest.raises(ValueError, match="已消耗"):
+        upgrade.consume(conn, key, selected)
+    assert conn.execute("SELECT state FROM upgrade_acquisition").fetchone()[0] == "observe_only"
+    assert conn.execute("SELECT state FROM transfer_job").fetchone()[0] == "submitting"
+    assert not conn.execute("SELECT 1 FROM transfer_job_task").fetchone()
+    assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()
+    assert path.read_bytes() == original and not drive.calls
+
+
+def test_stale_asset_and_original_unconfirmed_block_acquisition(acquisition_scope):
+    from app.application import upgrade_acquisition as upgrade
+    from app.domain import resource_url_hash, resource_share_hash
+
+    (conn, _, drive, _, _), scope = acquisition_scope
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
+    proof = upgrade.preview(conn, *scope, selected)
+    with write_transaction(conn):
+        conn.execute("UPDATE media_asset SET path='Changed.strm'")
+    with pytest.raises(ValueError, match="在库版本"):
+        upgrade.authorize(conn, *scope, selected, proof, "/temp")
+    with write_transaction(conn):
+        conn.execute("UPDATE media_asset SET path='A.strm'")
+        legacy_url = "https://115.com/s/mock-share-secret?password=other"
+        conn.execute(
+            """INSERT INTO transfer_job(id,url,url_hash,share_hash,drive_id,target_dir,transfer_type,
+               state,submitted_at,created_at,updated_at)
+               VALUES('old',?,?,?,'d','/legacy','share','failed','now','now','now')""",
+            (legacy_url, resource_url_hash(legacy_url), resource_share_hash(legacy_url)),
+        )
+    with pytest.raises(ValueError, match="核对原结果"):
+        upgrade.authorize(conn, *scope, selected, proof, "/temp")
+    assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 1
+    assert not conn.execute("SELECT 1 FROM upgrade_acquisition").fetchone()
+    assert not drive.calls
+
+
+@pytest.mark.parametrize("lost_response", [False, True])
+def test_independent_acquisition_only_adds_candidate(acquisition_scope, lost_response):
+    from app.application import upgrade_acquisition as upgrade
+
+    (conn, _, _, path, client), scope = acquisition_scope
+    before = path.read_bytes()
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
+
+    class Provider:
+        count = 0
+        matches = True
+        ready = False
+        location = ""
+
+        async def walk_share(self, url, **kwargs):
+            return {"files": [{
+                "fileId": selected.fid, "name": selected.name, "size": selected.size, "parents": [],
+            }], "truncated": None}
+
+        async def ensure_dir_id(self, path):
+            self.location = path
+            return "42"
+
+        async def list_bound_directory(self, path, cid, **kwargs):
+            assert cid == "42" and path == self.location
+            if not self.ready:
+                return []
+            return [CloudFile(
+                "obtained", selected.name, path + "/" + selected.name, selected.size,
+                False, pickcode="evidence", parent_id=cid,
+            )]
+
+        async def offload(self, url, path, target_cid, file_ids):
+            self.count += 1
+            assert self.count == 1 and file_ids == [selected.fid]
+            assert path == self.location and target_cid == "42"
+            if lost_response:
+                raise TimeoutError()
+            return {"type": "share", "target_cid": "42", "provider_receive_id": "receipt"}
+
+        async def share_receive_status(self, code, cid, **kwargs):
+            assert code == "mock-share-secret" and cid == "42" and kwargs["exact_request"]
+            if lost_response or not self.ready:
+                return {"state": "not_found"}
+            return {"state": "completed", "found": True, "providerReceiveId": "receipt"}
+
+    p = Provider()
+    key = upgrade.authorize(conn, *scope, selected, upgrade.preview(conn, *scope, selected), "/temp")
+    if lost_response:
+        with pytest.raises(TimeoutError):
+            asyncio.run(upgrade.advance(conn, key, p))
+    else:
+        assert asyncio.run(upgrade.advance(conn, key, p)) == "observe_only"
+    assert asyncio.run(upgrade.advance(conn, key, p)) == "observe_only"
+    assert not conn.execute("SELECT 1 FROM cloud_file WHERE transfer_id=?", (key,)).fetchone()
+    p.ready = True
+    assert asyncio.run(upgrade.advance(conn, key, p)) == "candidate"
+    assert asyncio.run(upgrade.advance(conn, key, p)) == "candidate"
+    assert p.count == 1
+    file = conn.execute("SELECT * FROM cloud_file WHERE transfer_id=?", (key,)).fetchone()
+    assert file["state"] == "candidate" and json.loads(file["identity_json"])["tmdb_id"] == 13
+    assert path.read_bytes() == before
+    assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()
+    assert not conn.execute("SELECT 1 FROM transfer_job_task").fetchone()
+    created = client.post("/upgrade-runs", json=cmd(policy=POLICY)).json()
+    new_item, = client.get("/upgrade-runs/" + created["id"]).json()["items"]
+    assert file["id"] in {f["fileId"] for f in new_item["options"]}
+
+
+def test_acquisition_stops_if_manifest_grew_after_approval(acquisition_scope):
+    from app.application import upgrade_acquisition as upgrade
+
+    (conn, _, _, _, _), scope = acquisition_scope
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
+
+    class ChangedShare:
+        async def walk_share(self, url, **kwargs):
+            return {"files": [
+                {"fileId": selected.fid, "name": selected.name, "size": selected.size, "parents": []},
+                {"fileId": "other", "name": "Other.Movie.mkv", "size": 200, "parents": []},
+            ], "truncated": None}
+
+    key = upgrade.authorize(conn, *scope, selected, upgrade.preview(conn, *scope, selected), "/temp")
+    assert asyncio.run(upgrade.advance(conn, key, ChangedShare())) == "blocked"
+    assert conn.execute("SELECT state FROM transfer_job").fetchone()[0] == "cancelled"
+    assert not conn.execute("SELECT 1 FROM transfer_target_binding").fetchone()
+
+
+@pytest.mark.parametrize("name", ["测试电影2.2020.2160p.mkv", "测试电影.2019.2160p.mkv", "测试电影.2160p.mkv"])
+def test_acquisition_requires_exact_film_title_and_year(acquisition_scope, name):
+    from app.application import upgrade_acquisition as upgrade
+
+    (conn, _, _, _, _), scope = acquisition_scope
+    with pytest.raises(ValueError, match="作品或年份"):
+        upgrade.preview(conn, *scope, upgrade.ShareFile("123", name, 200))
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+
+
+def test_confirm_requires_server_preview_and_consumes_it_in_same_transaction(acquisition_scope):
+    from app.application import upgrade_acquisition as upgrade
+
+    (conn, _, _, _, _), scope = acquisition_scope
+    root, run, item, _ = scope
+
+    class ReadOnlyShare:
+        async def walk_share(self, url, **kwargs):
+            return {"files": [
+                {"fileId": "private-id", "name": "测试电影.2020.2160p.mkv", "size": 200, "parents": []},
+            ], "truncated": None}
+
+    preview = asyncio.run(upgrade.prepare(conn, *scope, "d", ReadOnlyShare()))
+    assert preview["size"] == 200 and "private-id" not in json.dumps(preview)
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    with pytest.raises(ValueError, match="预览已失效"):
+        upgrade.authorize_prepared(conn, root, run, item, "invented-token", 1, "/temp")
+    with pytest.raises(ValueError, match="不属于"):
+        upgrade.authorize_prepared(conn, root, run, item, preview["previewId"], 2, "/temp")
+    key = upgrade.authorize_prepared(conn, root, run, item, preview["previewId"], 1, "/temp")
+    assert conn.execute("SELECT state FROM upgrade_acquisition WHERE id=?", (key,)).fetchone()[0] == "authorized"
+    with pytest.raises(ValueError, match="预览已失效"):
+        upgrade.authorize_prepared(conn, root, run, item, preview["previewId"], 1, "/temp")
+
+
+def test_subscription_and_manual_import_cannot_receive_same_pending_wash_source(acquisition_scope):
+    from app.application import upgrade_acquisition as upgrade
+    from app.pipeline_store import PipelineStore, TransferAlreadySubmittedError
+
+    (conn, _, _, _, _), scope = acquisition_scope
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
+    upgrade.authorize(conn, *scope, selected, upgrade.preview(conn, *scope, selected), "/temp")
+    store = PipelineStore(conn)
+    for url in ("https://115.com/s/mock-share-secret?password=other",
+                "https://115cdn.com/s/mock-share-secret?password=xyz1"):
+        with pytest.raises(TransferAlreadySubmittedError, match="洗版获取记录"):
+            store.find_or_create_transfer("ordinary", url, "d", "/elsewhere")
+        with pytest.raises(TransferAlreadySubmittedError, match="洗版获取记录"):
+            store.create_manual_transfer(url, "d", "/manual", ["ordinary"], ["123"])
+    assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 1
+
+
+def test_api_previews_then_authorizes_once_and_never_accepts_replacement(acquisition_scope):
+    (conn, engine, _, path, client), (_, run, item, resource) = acquisition_scope
+    original = path.read_bytes()
+    class ReadOnlyShare:
+        async def walk_share(self, url, **kwargs):
+            return {"files": [
+                {"fileId": "private-id", "name": "测试电影.2020.2160p.mkv", "size": 200, "parents": []},
+            ], "truncated": None}
+
+    engine.config.tempDir = "/pending"
+    engine.config.targetDir = "/movie"
+    engine.drive = lambda drive: ({}, ReadOnlyShare())
+    base = f"/upgrade-runs/{run}/items/{item}/acquisition-"
+    preview = client.post(base + "preview", json={"resourceId": resource})
+    assert preview.status_code == 200
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    request = cmd(1, previewId=preview.json()["previewId"], confirm=True)
+    assert client.post(base + "confirm", json={**request, "confirm": False}).status_code == 422
+    confirmed = client.post(base + "confirm", json=request)
+    assert confirmed.status_code == 202 and confirmed.json()["state"] == "authorized"
+    assert client.post(base + "confirm", json=request).json() == confirmed.json()
+    assert client.post(base + "confirm", json={**request, "operationId": str(uuid4())}).status_code == 409
+    assert path.read_bytes() == original and not conn.execute("SELECT 1 FROM organize_plan").fetchone()
+
+
+def test_worker_uses_configured_account_and_throttles_unknown_result(acquisition_scope, monkeypatch):
+    from app.application import upgrade_acquisition as upgrade
+
+    (conn, engine, _, _, _), scope = acquisition_scope
+    calls = []
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
+    key = upgrade.authorize(conn, *scope, selected, upgrade.preview(conn, *scope, selected), "/incoming")
+    engine.config.tempDir = "/incoming"
+    engine.config.targetDir = "/movies"
+    engine.drive = lambda drive: (calls.append(drive), object())
+
+    async def interrupted(db, identifier, client):
+        assert identifier == key
+        calls.append("check")
+        raise TimeoutError("private information not logged")
+
+    monkeypatch.setattr(upgrade, "advance", interrupted)
+    assert asyncio.run(upgrade.step(engine))
+    assert not asyncio.run(upgrade.step(engine))
+    assert calls == ["d", "check"]
+    assert conn.execute("SELECT next_check_at FROM upgrade_acquisition").fetchone()[0]
+
+
+def test_replacement_cannot_use_same_plan_while_an_acquisition_is_unresolved(acquisition_scope):
+    from app.application import upgrade_acquisition as upgrade
+
+    (conn, _, drive, path, client), scope = acquisition_scope
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
+    upgrade.authorize(conn, *scope, selected, upgrade.preview(conn, *scope, selected), "/temp")
+    _, run, item, _ = scope
+    before = path.read_bytes()
+    response = client.post(f"/upgrade-runs/{run}/confirm", json=cmd(
+        1, items=[dict(id=item, fileId="2", versionId="v")],
+    ))
+    assert response.status_code == 409
+    assert path.read_bytes() == before and not drive.calls
+    assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()

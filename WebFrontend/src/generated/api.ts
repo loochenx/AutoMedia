@@ -3381,6 +3381,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/acquisition-confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Acquisition */
+        post: operations["confirm_acquisition_api_v1_upgrade_runs__key__items__item_id__acquisition_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/acquisition-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Prepare Acquisition */
+        post: operations["prepare_acquisition_api_v1_upgrade_runs__key__items__item_id__acquisition_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/upgrade-runs/{key}/items/{item_id}/catalog-candidates": {
         parameters: {
             query?: never;
@@ -3402,6 +3436,46 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AcquisitionAccepted */
+        AcquisitionAccepted: {
+            /** Id */
+            id: string;
+            /**
+             * State
+             * @constant
+             */
+            state: "authorized";
+        };
+        /** AcquisitionConsent */
+        AcquisitionConsent: {
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: true;
+            /** Operationid */
+            operationId: string;
+            /** Previewid */
+            previewId: string;
+            /** Version */
+            version: number;
+        };
+        /** AcquisitionPreview */
+        AcquisitionPreview: {
+            /** Resourceid */
+            resourceId: string;
+        };
+        /** AcquisitionTicket */
+        AcquisitionTicket: {
+            /** Expiresat */
+            expiresAt: string;
+            /** Name */
+            name: string;
+            /** Previewid */
+            previewId: string;
+            /** Size */
+            size: number;
+        };
         /** AdoptExistingFile */
         AdoptExistingFile: {
             /** Assetid */
@@ -15166,6 +15240,78 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_acquisition_api_v1_upgrade_runs__key__items__item_id__acquisition_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcquisitionConsent"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcquisitionAccepted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    prepare_acquisition_api_v1_upgrade_runs__key__items__item_id__acquisition_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcquisitionPreview"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcquisitionTicket"];
                 };
             };
             /** @description Validation Error */
