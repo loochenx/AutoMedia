@@ -592,7 +592,8 @@ def test_delete_rechecks_after_another_connection_binds_the_drive(delivery):
     assert engine.drive_repo.fetch_all()[0]['id'] == 'drive-a'
 
 
-def test_v6_cold_upgrade_preserves_v561_delivery_and_unconfirmed_request(tmp_path, monkeypatch, request):
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_v6_cold_upgrade_preserves_v561_delivery_and_unconfirmed_request(tmp_path, monkeypatch, request, interrupt):
     """Rehearse the production migration on synthetic historical facts only."""
     from contextlib import closing
     import sqlite3
@@ -601,7 +602,7 @@ def test_v6_cold_upgrade_preserves_v561_delivery_and_unconfirmed_request(tmp_pat
     from app.db import Database
 
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "tools"))
-    from nas_migration import migrate, preflight
+    from nas_migration import CHECKPOINT, migrate, preflight
 
     with monkeypatch.context() as baseline:
         previous = [migration for migration in migrations.discover() if migration[0] <= 124]
@@ -630,7 +631,12 @@ def test_v6_cold_upgrade_preserves_v561_delivery_and_unconfirmed_request(tmp_pat
     local = Path(engine.config.localMediaRoot) / receipt["path"]
     payload = local.read_bytes()
 
-    tables = ("pipeline_task", "transfer_job", "asset_delivery_receipt", "asset_version")
+    signing_bytes = AppPaths.STRM_KEY.read_bytes()
+    tables = (
+        "pipeline_task", "transfer_job", "transfer_job_task", "asset_delivery_receipt",
+        "asset_version", "asset_root", "media_asset", "delivery_reservation",
+        "delivery_reservation_claim", "delivery_transfer_submit_guard", "artifact_write_intent",
+    )
     historical = {table: tuple(map(tuple, conn.execute(f"SELECT * FROM {table}"))) for table in tables}
     assert not conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name='cloud_file'",
@@ -639,9 +645,29 @@ def test_v6_cold_upgrade_preserves_v561_delivery_and_unconfirmed_request(tmp_pat
     proof = preflight(tmp_path, revision, "v6.0.0")
     assert proof.state == "ready", proof.model_dump()
     assert proof.pendingMigrations == ["v125_resource_management", "v126_prior_download_reuse", "v127_upgrade_preview_options", "v128_upgrade_acquisition", "v129_media_specs_evidence", "v130_automatic_upgrade_budget", "v131_upgrade_acquisition_members", "v132_cloud_directory_intent"]
+    rollback = tmp_path / "rollback-rehearsal.sqlite"
+    with closing(sqlite3.connect(rollback)) as copy:
+        conn.backup(copy)
     Database.close_connection()
+    if interrupt:
+        # Emulate a process stop after the checkpoint has been persisted. The
+        # untouched base copy is not overwritten by the target's resume.
+        with monkeypatch.context() as crashed:
+            def stop_before_apply(*_args, **_kwargs):
+                raise KeyboardInterrupt("synthetic restart")
+            crashed.setattr(Database, "initialize", stop_before_apply)
+            with pytest.raises(KeyboardInterrupt):
+                migrate(tmp_path, revision, "v6.0.0")
+        before = tmp_path / CHECKPOINT / "before.sqlite"
+        assert before.is_file()
+        assert migrate(tmp_path, "b"*40, "v6.0.0").code == "migration_checkpoint_mismatch"
+        with closing(sqlite3.connect(before)) as retained:
+            for table, records in historical.items():
+                assert tuple(map(tuple,retained.execute(f"SELECT * FROM {table}"))) == records
     applied = migrate(tmp_path, revision, "v6.0.0")
     assert applied.state == "succeeded", applied.model_dump()
+    assert bool(applied.resumed) is interrupt
+    assert not (tmp_path / CHECKPOINT).exists()
     with closing(sqlite3.connect(tmp_path / "automedia.sqlite")) as migrated:
         assert migrated.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert not migrated.execute("PRAGMA foreign_key_check").fetchall()
@@ -650,6 +676,16 @@ def test_v6_cold_upgrade_preserves_v561_delivery_and_unconfirmed_request(tmp_pat
         for table in ("upgrade_rule", "cloud_file", "recycle_entry", "cloud_operation"):
             assert migrated.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
     assert local.read_bytes() == payload
+    assert AppPaths.STRM_KEY.read_bytes() == signing_bytes
+    with closing(sqlite3.connect(rollback)) as restored:
+        assert restored.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        assert not restored.execute("PRAGMA foreign_key_check").fetchall()
+        assert restored.execute(
+            "SELECT 1 FROM schema_migration WHERE version='v124_source_numbering_review'",
+        ).fetchone()
+        assert not restored.execute("SELECT 1 FROM sqlite_master WHERE name='cloud_file'").fetchone()
+        for table, records in historical.items():
+            assert tuple(map(tuple,restored.execute(f"SELECT * FROM {table}"))) == records
 
 
 @pytest.mark.parametrize("lost", ["rename", "move"])
