@@ -8,6 +8,7 @@ import { createRequestId } from "../requestId";
 import type { components } from "../generated/api";
 import { UpgradeBatchAcquisition } from "./UpgradeBatchAcquisition";
 import { UpgradeTrackCheck } from "./UpgradeTrackCheck";
+import { TransferBatchDetails } from "./TransferBatchDetails";
 import "./upgrade.css";
 
 type Policy = components["schemas"]["Policy"];
@@ -367,6 +368,9 @@ export default function UpgradePage(){
               {!!row.enabled && <button disabled={busy} onClick={()=>send(url+"/check",command(row.version))}>立即检查</button>}
               <button disabled={busy} onClick={()=>{confirmation.ask({title:"停止规则",message:"停止此规则并保留历史？",onConfirm:()=>send(url,command(row.version),"DELETE")});}}>停止</button></>}
             {(tab==="upgrade-runs" || row.run_id) && <button onClick={()=>{setSelection([]);setRun(row.run_id||row.id);}}>查看计划</button>}
+            {tab==="transfers" && <TransferBatchDetails key={row.id} id={row.id} onRun={id=>{
+              setSelection([]);setTab("upgrade-runs");setRun(id);setOffset(0);
+            }}/>}
             {tab==="transfers" && <button disabled={busy} onClick={()=>send(url+"/recheck")}>重新核对</button>}
             {tab==="cloud-files" && <button disabled={busy} onClick={()=>send(url+"/verify")}>核验文件</button>}
             {tab==="recycle-entries" && row.state==="protected" && <>

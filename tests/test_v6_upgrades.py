@@ -932,6 +932,17 @@ def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(
     else:
         assert members["asset-40"] == ("review" if invalidate_after_receive else "candidate")
     assert path.read_bytes()==current
+    transfer=client.get("/transfers/"+key)
+    assert transfer.status_code==200, transfer.text
+    detail=transfer.json()
+    assert detail["summary"] == {
+        "files":expected,"subscriptionRequests":0,"subscriptionDelivered":0,
+        "upgradeRequests":expected,"upgradeCandidates":count,"upgradeReview":expected-count,
+        "upgradeDelivered":0,"truncated":False,
+    }
+    assert len(detail["upgradeMembers"])==expected
+    assert all(not member["receipt_id"] for member in detail["upgradeMembers"])
+    assert "receipt-s-" not in transfer.text and "forty-packet" not in transfer.text
 
 
 def test_track_inspection_queues_only_pinned_assets_and_does_not_replace(library,monkeypatch):
