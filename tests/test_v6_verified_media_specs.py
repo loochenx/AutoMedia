@@ -121,3 +121,53 @@ def test_track_evidence_is_idempotent_conflict_preserving_and_expires_on_file_ch
         record_inspected_tracks(conn, "a", fingerprint, media())
     assert conn.execute("SELECT count(*) FROM media_specs_evidence").fetchone()[0] == 2
     conn.close()
+
+
+@pytest.mark.parametrize(
+    ("size_factor", "stable", "expected"),
+    [
+        (1, True, False),
+        (2, False, False),
+        (2, True, True),
+    ],
+)
+def test_bounded_header_is_not_whole_file_and_rechecks_identity(
+    tmp_path, monkeypatch, size_factor, stable, expected
+):
+    import asyncio
+    import sqlite3
+
+    from app.application import media_header_probe as probe
+    from app.application.verified_media_specs import existing_inspection
+    from app.db import Database
+
+    conn = sqlite3.connect(tmp_path / "probe.sqlite")
+    conn.row_factory = sqlite3.Row
+    Database.run_migrations(conn)
+    conn.execute(
+        """INSERT INTO cloud_file VALUES('a','d','fid',NULL,'/a.mkv','/a.mkv',?,
+           'pick','system','candidate',NULL,'now')""",
+        (probe.MAX_HEADER_BYTES * size_factor,),
+    )
+    conn.commit()
+    operations = []
+
+    async def verify(fingerprint):
+        operations.append("verify")
+        return bool(fingerprint) and (stable or operations.count("verify") == 1)
+
+    async def read_prefix(cap):
+        operations.append("read_prefix")
+        assert cap == probe.MAX_HEADER_BYTES and cap < probe.MAX_HEADER_BYTES * size_factor
+        return b"\x1a\x45\xdf\xa3" + bytes(cap - 4)
+
+    def inspect(header):
+        assert probe._container(header) == "matroska"
+        return media()
+
+    monkeypatch.setattr(probe, "_inspect", inspect)
+    result = asyncio.run(probe.inspect_exact_header(conn, "a", read_prefix, verify))
+    assert (result is not None) is expected
+    assert (existing_inspection(conn, "a") is not None) is expected
+    assert operations == (["verify", "read_prefix", "verify"] if size_factor > 1 else [])
+    conn.close()
