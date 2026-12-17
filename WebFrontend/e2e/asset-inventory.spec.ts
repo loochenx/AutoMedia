@@ -41,7 +41,7 @@ for (const empty of [false, true]) {
       await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
     });
     await page.goto(empty ? "/maintenance/assets" : "/library/assets?root=root-1");
-    await expect(page.getByRole("heading", { name: "本地资产索引" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "媒体目录", exact: true })).toBeVisible();
     if (empty) {
       await page.getByRole("button", { name: "确认并登记" }).click();
       await expect(page.getByRole("dialog")).toContainText("首次登记会写入标识文件");
@@ -50,9 +50,11 @@ for (const empty of [false, true]) {
       await expect.poll(() => registered).toBe(true);
     } else {
       await expect(page.getByRole("combobox", { name: "选择媒体目录" })).toHaveValue("root-1");
+      await expect(page.getByRole("link", { name: "查看扫描异常 · 46 项" })).toHaveAttribute("href", "#inventory-scan-issues");
       await expect(page.getByText("媒体身份冲突", { exact: true })).toBeVisible();
       await expect(page.getByText("文件编号 S02E01 · TMDB 987654 · 文件存在")).toBeVisible();
       await expect(page.getByText("当前整理编号 S01E54 · TMDB 229192")).toBeVisible();
+      await expect(page.getByRole("link", { name: "查看媒体", exact: true })).toHaveAttribute("href", "/library/asset%3Aroot-1%3Atv%3A229192");
       await page.getByRole("button", { name: "查看版本" }).click();
       await expect(page.getByRole("heading", { name: "版本记录" })).toBeVisible();
       await expect(page.getByText("文件编号 S02E01 · TMDB 987654", { exact: true })).toBeVisible();
@@ -60,6 +62,7 @@ for (const empty of [false, true]) {
       await expect(page.getByText("abc123abc123", { exact: true })).toBeVisible();
       await page.getByRole("button", { name: "扫描目录", exact: true }).click();
       await expect(page.getByRole("button", { name: "扫描目录", exact: true })).toBeDisabled();
+      await expect(page.getByText(/仍显示上次完整结果/)).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath("asset-inventory.png"), fullPage: true });
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

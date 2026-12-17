@@ -53,7 +53,7 @@ function InventoryScanSchedule() {
     <h2>媒体目录定时扫描</h2>
     <ActionNotice feedback={action.feedback} />
     {inventory.isLoading ? <Loading /> : inventory.error ? <ErrorState error={inventory.error} /> : !roots.length
-      ? <p className="muted">暂无已登记目录。<Link to="/library/assets">查看本地资产</Link></p>
+      ? <p className="muted">暂无已登记目录。<Link to="/library/assets">查看媒体目录</Link></p>
       : roots.map(root => <div className="list-row" key={root.id}>
         <div><strong className="break-all">{root.path}</strong>
           <p>{root.schedule.enabled ? `每 15 分钟扫描 · 下次 ${dateTimeLabel(root.schedule.nextScanAt)}` : "定时扫描已停用"}</p>

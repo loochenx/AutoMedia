@@ -50,7 +50,7 @@ describe("本地资产索引", () => {
   it("显示试运行边界、缺失计数和隔离问题", async () => {
     renderPage();
     expect(await screen.findByText("库存待核对")).toBeTruthy();
-    expect(screen.getByText(/不参与自动补集或任务完成/)).toBeTruthy();
+    expect(screen.getByText(/不参与补集/)).toBeTruthy();
     expect(screen.getByText("疑似缺失", { selector: "span" })).toHaveTextContent("2");
     expect(screen.getByText("已确认缺失", { selector: "span" })).toHaveTextContent("3");
     expect(await screen.findByText("媒体身份冲突")).toBeTruthy();

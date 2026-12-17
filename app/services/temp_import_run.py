@@ -768,7 +768,7 @@ class TempImportRun:
                 "同组有重复版本或季集不明确" if duplicate else "有视频需要核对",
             )
         elif recycle:
-            status, reason = "recycle", "可能替换或回收文件，请逐组确认"
+            status, reason = "recycle", "库中已有文件，请跳过冲突项或修正季集"
         else:
             status, reason = "auto_ready", ""
         with self.conn if commit else nullcontext():
@@ -988,7 +988,11 @@ class TempImportRun:
             ],
         }
         token = hashlib.sha256(_json_text(conflict).encode()).hexdigest()
-        if (mismatch or recycle) and payload.get("confirmToken") != token:
+        if recycle:
+            if payload.get("confirmToken"):
+                raise ValueError("人工入库不替换或回收文件，请跳过冲突项或修正季集")
+            return {"requiresConfirmation": True, "conflict": conflict}
+        if mismatch and payload.get("confirmToken") != token:
             return {"requiresConfirmation": True, "token": token, "conflict": conflict}
         # A second request recomputes the entire list. Any changed source or
         # library rival yields a different token and cannot silently proceed.

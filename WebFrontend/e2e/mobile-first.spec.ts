@@ -81,8 +81,8 @@ test("各模块从主导航进入，旧地址保留参数和锚点", async ({ pa
   await expect(page).toHaveURL(/\/subscriptions\?status=archived$/);
   await navigation.getByRole("link", { name: "媒体库" }).click();
   const library = page.getByRole("navigation", { name: "媒体库分区" });
-  await library.getByRole("link", { name: "本地资产" }).click();
-  await expect(page.getByRole("heading", { name: "本地资产索引" })).toBeVisible();
+  await library.getByRole("link", { name: "媒体目录" }).click();
+  await expect(page.getByRole("heading", { name: "媒体目录", exact: true })).toBeVisible();
   await library.getByRole("link", { name: "人工入库" }).click();
   await expect(page).toHaveURL(/\/library\/import$/);
   await page.goto("/maintenance/temp-import/history/history-1?source=bookmark#preview");
