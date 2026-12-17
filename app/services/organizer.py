@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import PurePosixPath
 from typing import Any, Dict
 
+from app.application.organize_operation_ledger import OrganizeOperationLedger
 from app.application.organizer_evidence import file_evidence, final_result
 from app.config import DEFAULT_ORGANIZE_DEDUPE_RULE
 from app.domain import VIDEO_EXTENSIONS
@@ -381,6 +382,8 @@ class AutoOrganizer:
         target_items: list[CloudFile],
         target_cid: str,
         side_effect_fence: Callable[[], None] | None,
+        ledger: OrganizeOperationLedger | None = None,
+        task: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         """Finish one journaled decision without recomputing or resubmitting it."""
 
@@ -443,12 +446,36 @@ class AutoOrganizer:
 
         if not intent["keptExisting"] and target_item is None:
             if source_unchanged and source["name"] != target["name"]:
+                if ledger:
+                    if any(i.id != source["id"] and i.name.casefold() == target["name"].casefold() for i in source_items):
+                        raise FileExistsError("原目录已有同名文件，未改名或移动")
+                    ledger.operation("rename", target_cid, intent, observed=False)
                 await write(drive_client.rename_file, source["id"], target["name"])
+                if ledger:
+                    renamed = {**source, "name": target["name"], "path": f"{source_parent}/{target['name']}"}
+                    verified_source = await drive_client.list(source_parent, strict=True, fresh=True)
+                    if len([item for item in verified_source if item.id == source["id"] and exact(item, renamed)]) != 1:
+                        from app.services.pan115 import Pan115DirectoryError
+                        raise Pan115DirectoryError("改名结果尚未在原目录确认，未继续移动")
+            if ledger:
+                latest_target = await drive_client.list(intent["targetFolder"], strict=True, fresh=True)
+                if any(i.name.casefold() == target["name"].casefold() for i in latest_target) or (
+                    task is not None and AutoOrganizer._same_media(latest_target, task, source["id"])
+                ):
+                    raise FileExistsError("目标已有版本，未继续移动")
+                if source["name"] != target["name"]:
+                    ledger.operation("rename", target_cid, intent, observed=True)
+                ledger.operation("move", target_cid, intent, observed=False)
             await write(drive_client.move_file_id, source["id"], target_cid)
         drive_client.invalidate_directory_cache(target_cid)
         verified = await drive_client.list(intent["targetFolder"], strict=True, fresh=True)
         if not any(exact(item, target) for item in verified):
             raise ValueError("organizer_target_changed")
+        if ledger:
+            if source["name"] != target["name"]:
+                ledger.operation("rename", target_cid, intent, observed=True)
+            ledger.operation("move", target_cid, intent, observed=True)
+            ledger.complete()
         return final_result(intent)
 
     async def organize_task_file(
@@ -467,6 +494,7 @@ class AutoOrganizer:
         side_effect_fence: Callable[[], None] | None = None,
         prepared_intent: Dict[str, Any] | None = None,
         prepare_intent: Callable[[Dict[str, Any]], Dict[str, Any]] | None = None,
+        operation_ledger: OrganizeOperationLedger | None = None,
     ) -> Dict[str, Any]:
         """把一个 115 文件按标准目录改名并搬进媒体库。
 
@@ -514,7 +542,7 @@ class AutoOrganizer:
             if prepared_intent.get("targetFolder") != target_folder:
                 raise ValueError("organizer_target_changed")
             return await self._resume_intent(
-                drive_client, prepared_intent, target_items, target_cid, side_effect_fence,
+                drive_client, prepared_intent, target_items, target_cid, side_effect_fence, operation_ledger, task,
             )
         conflict = next((item for item in target_items if item.name == new_name), None)
         if conflict and conflict.id == cloud_file.id:
@@ -550,7 +578,9 @@ class AutoOrganizer:
                 "targetFolder":target_folder,"rule":rule,"keptExisting":False,
                 "decision":None,"deletions":[],"removed":[],
             })
-            return await self._resume_intent(drive_client,intent,target_items,target_cid,side_effect_fence)
+            return await self._resume_intent(
+                drive_client, intent, target_items, target_cid, side_effect_fence, operation_ledger, task,
+            )
 
         if cloud_file.name != new_name:
             await write(drive_client.rename_file, cloud_file.id, new_name)
