@@ -19172,7 +19172,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.0.0"
+    "version": "6.0.1"
   },
   "openapi": "3.1.0",
   "paths": {
