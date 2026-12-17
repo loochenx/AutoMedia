@@ -50,7 +50,7 @@ it("打开指定规则的历史时不拉整库；返回页沿保留，筛选不�
     expect(u.pathname).toBe("/api/v1/upgrade-runs/page");expect(u.searchParams.get("ruleId")).toBe("rule-a");
     const second=u.searchParams.has("edge");if(second) expect(u.searchParams.get("edge")).toBe("r1");
     return Response.json({items:[{id:second?"r2":"r1",ruleId:"rule-a",kind:"tv",tmdbId:13,title:second?"第二页":"第一页",
-      season:1,state:"preview",items:1,delivered:0,skipped:0,review:0,uncertain:0}],total:31,
+      createdAt:"2026-12-17T00:00:00Z",season:1,state:"preview",items:1,delivered:0,skipped:0,review:0,uncertain:0}],total:31,
       newer:second?"r2":null,older:second?null:"r1"});
   });
   open("?view=upgrade-runs&rule=rule-a");
@@ -61,4 +61,11 @@ it("打开指定规则的历史时不拉整库；返回页沿保留，筛选不�
   await screen.findByText("第二页");
   expect(new URLSearchParams(screen.getByTestId("address").textContent!).get("edge")).toBe("r1");
   expect(requests.some(r=>r.endsWith("/upgrade-assets"))).toBe(false);
+});
+
+it("单项详情不能冒充计划列表提供错误的计划入口",async()=>{
+  vi.stubGlobal("fetch",async()=>Response.json({id:"real-run",state:"preview",items:[{id:"item-id",path:"旧文件"}]}));
+  open("?view=upgrade-runs");
+  await screen.findByText("记录返回格式无效");
+  expect(screen.queryByRole("button",{name:"查看计划"})).not.toBeInTheDocument();
 });
