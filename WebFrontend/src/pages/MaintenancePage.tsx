@@ -2,11 +2,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListX, Play } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { JobReceipt, useJobReceipt } from "../components/JobReceipt";
 import { api, post } from "../api";
 import { StrmOrphanDialog } from "../components/StrmOrphanDialog";
 import { ActionNotice, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import type { InventoryOverview, OperationItem as Operation } from "../types";
+import type { AsyncJobResponse, InventoryOverview, OperationItem as Operation } from "../types";
 import {
   cronLabel, dateTimeLabel, operationGroupLabels, operationHint, operationName,
   sourceLabel, stateLabel,
@@ -73,6 +74,7 @@ function InventoryScanSchedule() {
 export function MaintenancePage() {
   const client = useQueryClient();
   const action = useActionFeedback();
+  const receipt = useJobReceipt();
   const confirmation = useConfirm();
   const [orphansOpen, setOrphansOpen] = useState(false);
   const operations = useQuery({
@@ -94,10 +96,11 @@ export function MaintenancePage() {
 
   const run = (operation: Operation) => {
     const start = () => void action.run(async () => {
-      const result = await post(`/api/v1/operations/${encodeURIComponent(operation.id)}/run`);
+      const result = await post<AsyncJobResponse>(`/api/v1/operations/${encodeURIComponent(operation.id)}/run`);
+      receipt.record(result);
       await refresh();
       return result;
-    }, "已开始");
+    }, "已排队");
     // 会动真文件的那几个先问一句，问的内容就是它自己那句说明——真要动手时
     // 再念一遍后果，比在按钮旁边常年挂个警告有用。所以那句说明必须自己就把
     // 后果说全了：整理临时目录那条要说出「删进回收站」，光说「清掉杂项」，
@@ -116,6 +119,7 @@ export function MaintenancePage() {
       <PageHeader title="计划与维护" />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
+      <JobReceipt jobId={receipt.jobId} />
       {orphansOpen && <StrmOrphanDialog onClose={() => setOrphansOpen(false)} />}
       <div className="panel-stack">
         <InventoryScanSchedule />

@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
+import { JobReceipt, useJobReceipt } from "../components/JobReceipt";
 import { api, post } from "../api";
 import { MediaOverview } from "../components/MediaOverview";
 import { useRetainPosterPages } from "../components/posterReturn";
@@ -8,7 +9,7 @@ import { useActionFeedback } from "../hooks";
 import { episodeStatusLabel } from "../uiLabels";
 import { listUrl } from "./detailNav";
 import { episodeProgress, mediaStatus } from "./libraryParts";
-import type { LibraryDetail } from "../types";
+import type { AsyncJobResponse, LibraryDetail } from "../types";
 
 export function MediaDetailPage() {
   const { mediaId = "" } = useParams();
@@ -17,6 +18,7 @@ export function MediaDetailPage() {
   useRetainPosterPages(returnUrl);
   const client = useQueryClient();
   const action = useActionFeedback();
+  const receipt = useJobReceipt();
   const back = <DetailBackLink to={returnUrl}>返回媒体库</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["library-item", mediaId],
@@ -40,6 +42,7 @@ export function MediaDetailPage() {
       {back}
       <PageHeader title={media.title || "媒体详情"} />
       <ActionNotice feedback={action.feedback} />
+      <JobReceipt jobId={receipt.jobId} />
       <div className="detail-stack">
         <MediaOverview label="媒体概况" title={media.title} poster={media.posterURL}>
           <div className="media-overview-meta">
@@ -94,8 +97,12 @@ export function MediaDetailPage() {
             <button
               disabled={action.busy}
               onClick={() => void action.run(
-                () => post(`/api/v1/library/${encodeURIComponent(mediaId)}/scrape`),
-                "已开始重新刮削",
+                async ()=>{
+                  const result=await post<AsyncJobResponse>(`/api/v1/library/${encodeURIComponent(mediaId)}/scrape`);
+                  receipt.record(result);
+                  return result;
+                },
+                "已提交刮削",
               )}
             >
               重新刮削

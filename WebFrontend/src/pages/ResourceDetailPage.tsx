@@ -2,11 +2,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Copy, ExternalLink, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
+import { JobReceipt, useJobReceipt } from "../components/JobReceipt";
 import { api, copyText, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, Tabs, useConfirm, SegmentedFilter } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { EpisodeNumberingPanel } from "../components/EpisodeNumberingPanel";
-import type { ResourceDetail, ResourceMediaOption, ResourceOrigin } from "../types";
+import type { AsyncJobResponse, ResourceDetail, ResourceMediaOption, ResourceOrigin } from "../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel, validationResultLabels } from "../uiLabels";
 import { listUrl } from "./detailNav";
 import { resourceDate, resourceKind, transferLabel } from "./resourceParts";
@@ -22,6 +23,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   const [params] = useSearchParams();
   const client = useQueryClient();
   const action = useActionFeedback();
+  const receipt = useJobReceipt();
   const [activeTab, setActiveTab] = useState<DetailTab>("info");
   const [editingClassification, setEditingClassification] = useState(false);
   const [showAllEvents, setShowAllEvents] = useState(false);
@@ -44,10 +46,11 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
     void client.invalidateQueries({ queryKey: ["resource-stats"] });
   };
   const run = (permanent = false) => void action.run(async () => {
-    const result = await post(
+    const result = await post<AsyncJobResponse>(
       permanent ? "/api/v1/resources/recheck-permanent" : "/api/v1/resources/check",
       { resourceIds: [resourceId], ...(permanent ? {} : { force: true }) },
     );
+    receipt.record(result);
     refresh();
     await detail.refetch();
     return result;
@@ -121,6 +124,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
           <div className="share-actions"><button disabled={action.busy} onClick={copyCurrent}><Copy size={16} />复制完整链接</button>{external && <a className="button-link" href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a>}</div>
         </section>
         <ActionNotice feedback={action.feedback} />
+        <JobReceipt jobId={receipt.jobId} />
         <Tabs
           label="资源详情"
           className="tabs resource-detail-tabs"
