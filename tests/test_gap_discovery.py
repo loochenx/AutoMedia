@@ -60,7 +60,11 @@ def test_source_discovery_and_duplicate_links(setup, monkeypatch, kind):
     conn, engine, center, task = setup
     engine.config.pansouAPIAddress = None
     src = save_source(conn, ExternalSourceCreate(name="来源", kind=kind, url="https://example.org/feed?secret=1234", token="PRIVATE"))
-    assert "PRIVATE" not in str(src) and "1234" not in str(src)
+    assert src["address"] == "https://example.org"
+    # The public generated UUID can legitimately contain these four digits.
+    # Check all actual source fields (including extra fields) for credential leakage.
+    public_fields = {key: value for key, value in src.items() if key != "id"}
+    assert "PRIVATE" not in str(public_fields) and "1234" not in str(public_fields)
     async def get(self, params, validators=None):
         if params.get("t") == "caps":
             return _xml(b'<caps><searching><search available="yes" supportedParams="q"/></searching></caps>'), httpx.Headers()
