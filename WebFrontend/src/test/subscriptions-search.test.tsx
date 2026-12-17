@@ -183,3 +183,21 @@ describe("新增订阅", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
+
+
+it("订阅墙分段渲染，不漏掉后页搜索，加载更多不重复请求",async()=>{
+  const many=Array.from({length:120},(_,i)=>({id:"row-"+i,title:"样本-"+i,kind:"tv" as const,season:1,status:"missing"}));
+  const calls=renderPage("/subscriptions", many);
+  await screen.findByText("样本-0");
+  expect(document.querySelectorAll("[data-poster-id]")).toHaveLength(48);
+  fireEvent.click(screen.getByRole("button",{name:"加载更多"}));
+  await screen.findByText("样本-95");
+  expect(screen.getByText("/subscriptions?cursor=wall-2")).toBeTruthy();
+  expect(document.querySelectorAll("[data-poster-id]")).toHaveLength(96);
+  expect(screen.queryByText("样本-119")).toBeNull();
+  fireEvent.change(screen.getByPlaceholderText("筛选我的订阅"),{target:{value:"样本-119"}});
+  await screen.findByText("样本-119");
+  expect(document.querySelectorAll("[data-poster-id]")).toHaveLength(1);
+  expect(document.querySelector("output")!.textContent).not.toContain("cursor");
+  expect(calls.filter(path=>path==="/api/v1/subscriptions")).toHaveLength(1);
+});

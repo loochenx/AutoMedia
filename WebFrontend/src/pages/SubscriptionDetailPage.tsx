@@ -1,3 +1,4 @@
+import { useRetainPosterPages } from "../components/posterReturn";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { episodeWorkActive } from "../features/episodes/episodeWork";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -43,6 +44,7 @@ export function SubscriptionDetailPage() {
 
 function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: string }) {
   const [params, setSearchParams] = useSearchParams();
+  useRetainPosterPages(listUrl("/subscriptions", params));
   const { state: returnState } = useLocation();
   const setParams: typeof setSearchParams = (next, options) => setSearchParams(next, { ...options, state: returnState });
   const client = useQueryClient();

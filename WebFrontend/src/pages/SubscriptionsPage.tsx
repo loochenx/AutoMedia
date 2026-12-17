@@ -3,7 +3,7 @@ import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { usePosterListReturn } from "../components/posterReturn";
-import { Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
+import { Empty, ErrorState, FilterBar, LoadMore, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { SubscriptionListItem } from "../types";
 import { subscriptionStatusLabels } from "../uiLabels";
@@ -51,7 +51,7 @@ function addSubscriptionUrl(params: URLSearchParams) {
 
 /** 我的订阅只负责查看和筛选；找新内容是独立、可返回的添加流程。 */
 export function SubscriptionsPage() {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const [filters, update, reset] = useFilters({ q: "", status: "" });
   const keyword = filters.q.trim();
@@ -72,7 +72,18 @@ export function SubscriptionsPage() {
     if (filters.status && subscriptionSegment(item) !== filters.status) return false;
     return matchesKeyword(item, keyword);
   });
-  const wall = usePosterListReturn(listUrl("/subscriptions", params), items.length);
+  // The legacy API returns all subscription summaries. Search the full result,
+  // but do not mount 1,000 off-screen poster buttons. The URL remembers the
+  // opened window on return/refresh; useFilters drops the cursor on edits.
+  const matchedPage = /^wall-([1-9]\d{0,5})$/.exec(params.get("cursor") || "");
+  const page = matchedPage ? Number(matchedPage[1]) : 1;
+  const shown = items.slice(0, 48 * page);
+  const wall = usePosterListReturn(listUrl("/subscriptions", params), shown.length, ["subscriptions",archived]);
+  const more = () => setParams(current => {
+    const next = new URLSearchParams(current);
+    next.set("cursor", "wall-" + String(page + 1));
+    return next;
+  }, {replace:true, preventScrollReset:true});
   const waitingInventory = list.data?.find(item => item.inventoryState === "unavailable");
 
   if (legacyId) return <Navigate replace to={legacyDetailUrl("/subscriptions", params)} />;
@@ -108,8 +119,8 @@ export function SubscriptionsPage() {
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
         <>
           {items.length ? (
-            <section className="poster-grid" aria-label="订阅列表" ref={wall.grid}>
-              {items.map((item) => {
+            <><section className="poster-grid" aria-label="订阅列表" ref={wall.grid}>
+              {shown.map((item) => {
                 const { badge, upcomingRelease } = subscriptionPresentation(item);
                 return (
                   <button
@@ -131,6 +142,8 @@ export function SubscriptionsPage() {
                 );
               })}
             </section>
+            {items.length > 48 && <LoadMore loaded={shown.length} total={items.length} onMore={shown.length<items.length ? more : undefined}/>}
+            </>
           ) : (
             <Empty action={(keyword || (!archived && filters.status)) &&
               <button type="button" onClick={archived ? () => update("q", "") : reset}>清除筛选</button>}>

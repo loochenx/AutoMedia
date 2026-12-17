@@ -174,8 +174,11 @@ test("手机筛选先编辑再应用，重置取消不改变当前列表", async
 test("返回订阅列表恢复筛选、已加载内容和滚动位置", async ({ page }) => {
   const state = await installMobileFixtures(page); state.manySubscriptions = true;
   await page.goto("/subscriptions?q=将夜");
-  await expect(page.locator(".poster-card")).toHaveCount(40);
-  const card = page.locator(".poster-card").nth(20);
+  await expect(page.locator(".poster-card")).toHaveCount(48);
+  await page.getByRole("button",{name:"加载更多"}).click();
+  await expect(page.locator(".poster-card")).toHaveCount(96);
+  await expect(page).toHaveURL(/cursor=wall-2/);
+  const card = page.locator(".poster-card").nth(70);
   await card.scrollIntoViewIfNeeded();
   const previous = await page.evaluate(() => window.scrollY);
   expect(previous).toBeGreaterThan(300);
@@ -183,9 +186,11 @@ test("返回订阅列表恢复筛选、已加载内容和滚动位置", async ({
   await expect(page.getByRole("region", { name: "订阅概况" })).toBeVisible();
   await page.getByRole("link", { name: "返回我的订阅", exact: true }).click();
   await expect(page.getByRole("searchbox")).toHaveValue("将夜");
-  await expect(page.locator(".poster-card")).toHaveCount(40);
+  await expect(page.locator(".poster-card")).toHaveCount(96);
   await expect(card).toBeFocused();
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(previous - 10);
+  await page.reload();
+  await expect(page.locator(".poster-card")).toHaveCount(96);
 });
 
 test("订阅预览不写入，确认后跟踪首次核对", async ({ page }) => {
