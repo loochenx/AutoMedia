@@ -16,7 +16,6 @@ import tarfile
 from types import SimpleNamespace
 
 BASELINE = "edc0cea39fb46b435b7f1388ba6669ec89c7d233"
-ROOT = Path(__file__).resolve().parents[1]
 OPERATION = "18000000-0000-4000-8000-000000000001"
 PREVIEW = {
     "operationId": OPERATION,
@@ -148,6 +147,7 @@ def test_actual_v601_facts_survive_candidate_migration_and_restart(tmp_path, mon
     from app.application.message_commands import read_receipt
     from app.services.episode_identity.manual_command import pack_operation_receipt
 
+    ROOT = Path(__file__).resolve().parents[1]  # host-side pytest checkout only
     monkeypatch.syspath_prepend(str(ROOT / "tools"))
     from nas_migration import CHECKPOINT, migrate, preflight
     from nas_release import database_facts, migration_preserves_facts
@@ -280,6 +280,7 @@ def test_dockerless_fixture_stages_and_image_command_contract(tmp_path):
     # the real read-only mount, image roles and supervisor binaries remain Docker CI's job.
     from tools.ux_image_rehearsal import check_recovery
 
+    ROOT = Path(__file__).resolve().parents[1]  # never required by /fixture.py inside images
     legacy = historical_source(tmp_path, ROOT)
     data = tmp_path / "image-fixture"
     data.mkdir()
@@ -346,3 +347,13 @@ if __name__ == "__main__":
         print(operation(Path(data_dir), params[0], "v6.1.0").model_dump_json())
     else:
         raise ValueError(stage)
+
+
+
+def test_image_level_fixture_path_does_not_require_a_parent_checkout():
+    # In both Docker images the read-only script is /fixture.py, not tests/...
+    # Validate import-time behavior at that exact depth without needing Docker.
+    path = Path(__file__)
+    module = {"__name__": "offline_image_fixture", "__file__": "/fixture.py"}
+    exec(compile(path.read_bytes(), "/fixture.py", "exec"), module)
+    assert callable(module["create_old_fixture"])
