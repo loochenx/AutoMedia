@@ -1717,6 +1717,13 @@ def test_unified_inbox_keeps_episode_scope_and_hides_resolved_history(library):
     with write_transaction(conn):
         conn.execute("UPDATE pipeline_task SET history_hidden_at=? WHERE id='inbox-task'",(stamp,))
     assert client.get("/reviews/inbox").json()["total"]==0
+    with write_transaction(conn):
+        conn.execute("""INSERT INTO pipeline_task(id,subscription_id,tmdb_id,media_kind,title,season,episode,state,
+                     completion_policy,retryable,failure_code,created_at,updated_at) VALUES('local-write','inbox-sub',42,'tv','测试剧',1,3,
+                     'failed','strm_receipt',1,'local_write_failed',?,?)""",(stamp,stamp))
+    # A repairable local write failure is actionable, but not a resource identity decision.
+    assert client.get("/reviews/inbox").json()["total"]==1
+    assert client.get("/reviews/inbox", params={"scope":"resources"}).json()["total"]==0
     assert not drive.calls
 
 

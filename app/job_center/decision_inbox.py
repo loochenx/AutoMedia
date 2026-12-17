@@ -72,6 +72,7 @@ def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int
           SELECT 'media:'||id,'media',title || CASE WHEN episode>0 THEN printf(' · S%02dE%02d',season,episode) ELSE '' END,
                  COALESCE(({_ATTENTION_SQL}),failure_code,delivery_hold_reason),
                  id,NULL,updated_at FROM mapped_task WHERE {_HUMAN_MEDIA_SQL}
+                 AND (?='all' OR ({_ATTENTION_SQL}) IS NOT NULL OR state='awaiting_selection' OR failure_code='provider_unconfirmed')
           UNION ALL
           SELECT 'job:'||id,'job',title,failure_code,id,NULL,updated_at
             FROM job_run WHERE ?='all' AND {JOB_HISTORY_VISIBLE_SQL} AND {_HUMAN_JOB_SQL}
@@ -95,7 +96,7 @@ def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int
             ORDER BY updatedAt DESC,id DESC LIMIT ?
         ) p ON 1=1 ORDER BY p.updatedAt DESC,p.id DESC
     """
-    records = [dict(row) for row in conn.execute(query, (root_id, scope, scope, root_id, *(anchor or ()), limit+1))]
+    records = [dict(row) for row in conn.execute(query, (root_id, scope, scope, scope, root_id, *(anchor or ()), limit+1))]
     items = [{k: v for k,v in row.items() if k!="total"} for row in records if row["id"] is not None]
     # Read the page's coordinates in one local query, never per row. The
     # destination is a read-only decision screen; the action endpoint still
