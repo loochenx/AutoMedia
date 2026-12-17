@@ -752,3 +752,51 @@ def test_organizer_ambiguous_write_waits_for_visibility_without_replay(delivery,
         "SELECT action,state FROM cloud_operation ORDER BY action",
     )] == [("move", "verified"), ("rename", "verified")]
     assert drive.rename_file.await_count == drive.move_file_id.await_count == 1
+
+
+@pytest.mark.parametrize("fault", [None, "different_fid", "changed_size", "kept_existing", "other_pickcode"])
+def test_history_managed_requires_original_transfer_and_live_proof(delivery, monkeypatch, fault):
+    from types import SimpleNamespace
+    from app.application import historical_assets
+    from app.application.asset_inventory import scan_root
+    from app.services import strm
+
+    conn, engine, root, _ = delivery
+    key = AppPaths.STRM_KEY.read_bytes()
+    monkeypatch.setattr(strm, "_signing_key", key)
+    asyncio.run(engine._generate_strm(ready_task(delivery)))
+    receipt = dict(conn.execute("SELECT * FROM asset_delivery_receipt").fetchone())
+    local = Path(engine.config.localMediaRoot) / receipt["path"]
+    (local.parent / "movie.nfo").write_text("<movie><tmdbid>901</tmdbid><title>Example</title></movie>")
+    assert scan_root(conn, root["id"], signing_key=key)["status"] == "published"
+    original = dict(id="file-a", path="/Temp/show.1080p.mkv", size=123, pickcode="pickcode-a")
+    if fault == "other_pickcode":
+        original["pickcode"] = "other"
+    with conn:
+        conn.execute("UPDATE transfer_job SET submitted_at=created_at,discovered_files_json=?",
+                     (json.dumps([original]),))
+        if fault == "kept_existing":
+            conn.execute("UPDATE pipeline_task SET transferred_cloud_file_id='other'")
+    remote = CloudFile("other" if fault == "different_fid" else "file-a", "Movie.mkv",
+                       receipt["cloud_path"], 124 if fault == "changed_size" else 123, False,
+                       pickcode="pickcode-a", parent_id="42")
+    drive = SimpleNamespace(_get_dir_id=AsyncMock(return_value="42"),
+                            list_bound_directory=AsyncMock(return_value=[remote]))
+    engine.drive = lambda _: ({}, drive)
+    cmd = SimpleNamespace(versionId=receipt["asset_version_id"], version=root["binding_version"],
+                          ownership="system", operationId="test-history")
+    args = (engine, receipt["asset_id"], cmd)
+    if fault:
+        with pytest.raises(ValueError):
+            asyncio.run(historical_assets.inspect(*args))
+        assert not conn.execute("SELECT 1 FROM cloud_file").fetchone()
+        return
+    inspected = asyncio.run(historical_assets.inspect(*args))
+    with conn:
+        historical_assets.bind(*args, inspected)
+    f = conn.execute("SELECT * FROM cloud_file").fetchone()
+    assert (f["ownership"], f["state"], f["transfer_id"]) == ("system", "delivered", receipt["transfer_job_id"])
+    assert f["path"] == receipt["cloud_path"] and f["original_path"] == original["path"]
+    assert conn.execute("SELECT owner FROM cloud_file_reference WHERE active=1").fetchone()[0] == cmd.versionId
+    assert dict(conn.execute("SELECT * FROM asset_delivery_receipt").fetchone()) == receipt
+    assert not conn.execute("SELECT 1 FROM recycle_entry").fetchone()

@@ -79,7 +79,8 @@ class Drive:
 @pytest.fixture
 def library(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTOMEDIA_ENABLE_VERIFIED_115_WRITES", "1")
-    monkeypatch.setattr(strm, "_signing_key", b"a" * 32)
+    monkeypatch.setattr(strm.AppPaths, "STRM_KEY", tmp_path / "strm-sign.key")
+    strm.AppPaths.STRM_KEY.write_bytes(b"a" * 32)
     conn = sqlite3.connect(tmp_path / "v6.sqlite", check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
@@ -1453,4 +1454,71 @@ def test_cancelled_automatic_candidate_is_not_requeued_by_same_rule(library,monk
     upgrades.check_due(conn,root,now+timedelta(minutes=31))
     assert conn.execute("SELECT COUNT(*) FROM organize_plan").fetchone()[0] == 1
     assert not asyncio.run(replacement.step(engine))
+    assert not drive.calls
+
+
+def historical_asset(conn):
+    with conn:
+        conn.execute("DELETE FROM cloud_file_reference WHERE file_id='1'")
+        conn.execute("DELETE FROM cloud_file WHERE id='1'")
+        conn.execute("UPDATE asset_scan SET status='published',finished_at=?", (datetime.now(timezone.utc).isoformat(),))
+        conn.execute("UPDATE asset_root SET health='healthy',published_scan_id='s'")
+
+
+def test_history_personal_binding_never_grants_replacement_or_recycle(library):
+    conn, _, drive, path, client = library
+    historical_asset(conn)
+    original = path.read_bytes()
+    asset = client.get("/upgrade-assets").json()[0]
+    assert asset["versionId"] == "v" and asset["ownership"] == "unknown"
+    body = cmd(asset["bindingVersion"], versionId="v", ownership="user", confirm=True)
+    url = "/upgrade-assets/a/bind"
+    assert client.post(url, json={**body, "confirm": False}).status_code == 422
+    assert client.post(url, json={**body, "ownership": "system"}).status_code == 409
+    result = client.post(url, json=body)
+    assert result.status_code == 200, result.text
+    drive.paths.clear()
+    assert client.post(url, json=body).json() == result.json()
+    assert client.post(url, json={**body, "ownership": "system"}).status_code == 409
+    assert client.get("/upgrade-assets").json()[0]["ownership"] == "user"
+    assert path.read_bytes() == original and not drive.calls
+    assert conn.execute("SELECT count(*) FROM cloud_file_observation").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM recycle_entry").fetchone()[0] == 0
+    run = client.post("/upgrade-runs", json=cmd(policy=POLICY)).json()["id"]
+    item = client.get("/upgrade-runs/" + run).json()["items"][0]
+    choice = dict(id=item["id"], fileId="2", versionId="v")
+    assert client.post(f"/upgrade-runs/{run}/confirm", json=cmd(1, items=[choice])).status_code == 409
+    assert client.post(f"/upgrade-runs/{run}/confirm", json=cmd(1, items=[dict(choice, confirmOwned=True)])).status_code == 202
+
+
+@pytest.mark.parametrize("fault", ["signature", "during_read", "key_rotation", "version", "cid", "duplicate", "missing", "stale"])
+def test_history_binding_refuses_changed_evidence(library, fault):
+    conn, _, drive, path, client = library
+    historical_asset(conn)
+    listing = drive.list_bound_directory
+
+    async def changed(*args, **kwargs):
+        rows = await listing(*args, **kwargs)
+        if fault == "key_rotation":
+            strm.AppPaths.STRM_KEY.write_bytes(b"b" * 32)
+        if fault == "during_read":
+            path.write_text("edited")
+        if fault == "duplicate":
+            return rows + rows
+        if fault == "cid":
+            rows[0].parent_id = "43"
+        return rows
+
+    drive.list_bound_directory = changed
+    if fault == "signature":
+        path.write_text("unsigned")
+    if fault == "missing":
+        drive.paths.clear()
+    if fault == "stale":
+        with conn:
+            conn.execute("UPDATE asset_scan SET finished_at='2020-01-01T00:00:00Z'")
+    result = client.post("/upgrade-assets/a/bind", json=cmd(
+        1, versionId="other" if fault == "version" else "v", ownership="user", confirm=True))
+    assert result.status_code == 409
+    assert not conn.execute("SELECT * FROM cloud_file_reference").fetchall()
     assert not drive.calls

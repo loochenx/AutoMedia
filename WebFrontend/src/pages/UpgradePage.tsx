@@ -13,7 +13,7 @@ import "./upgrade.css";
 
 type Policy = components["schemas"]["Policy"];
 type Capabilities = {automaticAcquisition:boolean;automaticReplacement:boolean};
-type Asset = {id:string;path:string;identity:{kind:"movie"|"tv";tmdb_id:number;season:number|null};ownership:string};
+type Asset = {id:string;versionId?:string;bindingVersion?:number;hasReceipt?:boolean;path:string;identity:{kind:"movie"|"tv";tmdb_id:number;season:number|null};ownership:string};
 type Row = {id:string;path?:string;state:string;version:number;reason?:string;policy?:Policy;enabled?:number;
   created_at?:string;due_at?:string;run_id?:string;size?:number;files?:number;tasks?:number;items?:number};
 type FileSpecs = {resolution?:number|null; depth?:number|null; dynamic?:string|null; codec?:string|null; audio?:string|null};
@@ -184,14 +184,30 @@ export default function UpgradePage(){
   const action=useMutation({
     mutationFn:({url,body,method="POST"}:{url:string;body?:object;method?:string})=>
       api<{id:string;state?:string}>(base+url,{method,body:body?JSON.stringify(body):undefined}),
-    onSuccess:(response,{url})=>{
+    onSuccess:async (response,{url})=>{
       setSelection([]);
       if(url==="upgrade-runs"){setTab("upgrade-runs");setRun(response.id);}
       if(url==="upgrade-rules")setTab("upgrade-rules");
-      void client.invalidateQueries({queryKey:["upgrade"]});
+      await client.invalidateQueries({queryKey:["upgrade"]});
     },
   });
   const send=(url:string,body?:object,method?:string)=>action.mutate({url,body,method});
+  const bindHistory = (asset: Asset, ownership: "user" | "system") => {
+    if (!asset.versionId || !asset.bindingVersion) return;
+    const body: components["schemas"]["HistoryBinding"] = {
+      ...command(asset.bindingVersion), versionId: asset.versionId, ownership, confirm: true,
+    };
+    const managed = ownership === "system";
+    confirmation.ask({
+      title: managed ? "恢复系统管理" : "登记个人文件",
+      message: `将只读核对 115 文件和本地签名。${asset.path}。${managed
+        ? "原始回执匹配后，此版本可由已授权的自动规则替换。换版成功后旧文件保留 7 天，满足回收条件后可自动回收。"
+        : "仅登记你拥有的文件。换版、回收仍需分别确认。"} 本次不会下载、移动或删除文件。`,
+      confirmLabel: "确认核对并登记",
+      danger: managed,
+      onConfirm: () => send("upgrade-assets/" + encodeURIComponent(asset.id) + "/bind", body),
+    });
+  };
   const policy=current && {kind:current.identity.kind,tmdbId:current.identity.tmdb_id,season:season?Number(season):null,
     resolution,depth:depth?Number(depth):null,dynamic:dynamic?[dynamic]:[],hours,autoAcquire:false,autoReplace:false};
   const exclusions=excluded.toUpperCase().split(/[，,\s]+/).filter(Boolean);
@@ -217,7 +233,7 @@ export default function UpgradePage(){
     <div className="button-row work-tabs">{tabs.map(([id,name])=><button key={id} aria-pressed={id===tab}
       className={id===tab?"is-current":""} onClick={()=>{setTab(id);setRun("");setOffset(0);setSelection([]);action.reset();}}>{name}</button>)}</div>
     {error && <p role="alert">{error.message}</p>}
-    {action.isSuccess && <p role="status">{action.data.state?label(action.data.state):"操作已记录"}</p>}
+    {action.isSuccess && <p role="status">{action.variables.url.endsWith("/bind") ? "文件归属已核验，请重新预览洗版。" : action.data.state?label(action.data.state):"操作已记录"}</p>}
     {(assets.isLoading || list.isLoading || preview.isLoading) && <p role="status">正在加载…</p>}
     {tab==="upgrade-assets" && assets.data && <section className="panel">
       {!works.size?<Empty>暂无可核验的媒体资产</Empty>:<>
@@ -240,6 +256,17 @@ export default function UpgradePage(){
         {matches.length>1 && <details><summary>手动指定范围 · {ids.length || matches.length} 项</summary>
           {matches.map(a=><label className="upgrade-choice" key={a.id}><input type="checkbox" checked={ids.includes(a.id)}
             onChange={e=>setIds(e.target.checked?[...ids,a.id]:ids.filter(id=>id!==a.id))}/>{a.path}</label>)}</details>}
+        {matches.some(a => a.versionId && a.bindingVersion) && <details>
+          <summary>文件归属 · {matches.filter(a => a.ownership === "unknown").length} 项待核对</summary>
+          <p className="muted">只登记你有权管理的文件。缺少原始交付回执的版本不能恢复系统管理。</p>
+          {matches.map(a => <div className="upgrade-row" key={a.id}>
+            <div>{a.path}</div>
+            {a.ownership === "unknown" && a.versionId && a.bindingVersion ? <div className="button-row">
+              <button disabled={busy} onClick={() => bindHistory(a, "user")}>登记个人文件</button>
+              {a.hasReceipt && <button disabled={busy} onClick={() => bindHistory(a, "system")}>恢复系统管理</button>}
+            </div> : <span>{{system:"系统管理", user:"个人文件", external:"外部管理"}[a.ownership] || "待核对"}</span>}
+          </div>)}
+        </details>}
         <details><summary>长期规则设置</summary>
           <label>执行方式<select value={automatic} onChange={e=>setAutomatic(e.target.value)}>
             <option value="review">仅检查，留待确认</option>

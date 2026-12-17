@@ -4314,6 +4314,50 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HistoryBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "ownership": {
+            "enum": [
+              "user",
+              "system"
+            ],
+            "title": "Ownership",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "versionId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Versionid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "version",
+          "versionId",
+          "ownership",
+          "confirm"
+        ],
+        "title": "HistoryBinding",
+        "type": "object"
+      },
       "IdentityMetadataAccepted": {
         "additionalProperties": false,
         "properties": {
@@ -19128,7 +19172,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.0.0"
+    "version": "6.0.1"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -28021,6 +28065,53 @@
           }
         },
         "summary": "Inventory"
+      }
+    },
+    "/api/v1/upgrade-assets/{key}/bind": {
+      "post": {
+        "operationId": "bind_history_api_v1_upgrade_assets__key__bind_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryBinding"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Bind History"
       }
     },
     "/api/v1/upgrade-capabilities": {

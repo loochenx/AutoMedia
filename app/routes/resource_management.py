@@ -12,7 +12,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.application import acquisition, upgrades, replacement, upgrade_acquisition, upgrade_track_probe
+from app.application import acquisition, historical_assets, upgrades, replacement, upgrade_acquisition, upgrade_track_probe
 from app.application.transfer_recovery import verify_source
 from app.repositories import write_transaction
 from app.services.filesystem_catalog.query import CatalogQuery
@@ -108,17 +108,30 @@ class Preview(Command):
     assets: list[str] = Field(default_factory=list, max_length=1000)
 
 
+class HistoryBinding(Command):
+    versionId: str = Field(min_length=1, max_length=128)
+    ownership: Literal["user", "system"]
+    confirm: Literal[True]
+
+
+def previous_result(conn, cmd, digest):
+    previous = conn.execute(
+        "SELECT * FROM resource_command WHERE id=?", (cmd.operationId,)
+    ).fetchone()
+    if previous:
+        if previous["digest"] != digest:
+            raise HTTPException(409, "操作标识已使用")
+        return json.loads(previous["response"])
+    return None
+
+
 def execute(conn, scope, cmd, action):
     digest = sha256((scope + cmd.model_dump_json()).encode()).hexdigest()
     try:
         with write_transaction(conn):
-            previous = conn.execute(
-                "SELECT * FROM resource_command WHERE id=?", (cmd.operationId,)
-            ).fetchone()
-            if previous:
-                if previous["digest"] != digest:
-                    raise HTTPException(409, "操作标识已使用")
-                return json.loads(previous["response"])
+            previous = previous_result(conn, cmd, digest)
+            if previous is not None:
+                return previous
             result = action()
             conn.execute(
                 "INSERT INTO resource_command VALUES(?,?,?,?)",
@@ -309,6 +322,9 @@ def create_router(services: Any) -> APIRouter:
     @router.get("/upgrade-assets")
     async def inventory():
         result = []
+        receipts = {row[0] for row in db().execute(
+            "SELECT asset_version_id FROM asset_delivery_receipt WHERE root_id=?", (root(),)
+        )}
         for record in upgrades.assets(db(), root()):
             identity = json.loads(record["observation_json"]).get("identity")
             if identity and identity.get("tmdb_id"):
@@ -316,12 +332,28 @@ def create_router(services: Any) -> APIRouter:
                     dict(
                         id=record["id"],
                         path=record["path"],
+                        versionId=record["current_version_id"],
+                        bindingVersion=services.api_pipeline.config.inventory.get("bindingVersion"),
+                        hasReceipt=record["current_version_id"] in receipts,
                         identity=identity,
                         ownership=record["ownership"] or "unknown",
                         specs=upgrades.specs(record["original_path"] or record["path"]),
                     )
                 )
         return result
+
+    @router.post("/upgrade-assets/{key}/bind")
+    async def bind_history(key: str, cmd: HistoryBinding):
+        engine = services.api_pipeline
+        scope = f"{root()}/bind/{key}"
+        previous = previous_result(db(), cmd, sha256((scope + cmd.model_dump_json()).encode()).hexdigest())
+        if previous is not None:
+            return previous
+        try:
+            inspected = await historical_assets.inspect(engine, key, cmd)
+            return execute(db(), scope, cmd, lambda: historical_assets.bind(engine, key, cmd, inspected))
+        except (ValueError, RuntimeError, OSError, KeyError, TypeError, httpx.HTTPError):
+            raise HTTPException(409, "无法确认历史文件，请核对库存、原始回执和云端文件") from None
 
     @router.get("/upgrade-capabilities")
     async def upgrade_capabilities():

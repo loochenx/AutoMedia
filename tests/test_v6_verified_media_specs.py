@@ -275,8 +275,18 @@ def test_ffprobe_reads_a_locally_generated_header_without_playing_it(tmp_path):
         check=True,
         timeout=15,
     )
-    with fixture.open("rb") as stream:
-        spec = parse_tracks(_inspect(stream.read(MAX_HEADER_BYTES)))
+    rotated = tmp_path / "rotated.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(fixture), "-c", "copy",
+         "-metadata:s:v:0", "rotate=90", "-movflags", "+faststart", str(rotated)],
+        check=True, timeout=15,
+    )
+    with rotated.open("rb") as stream:
+        payload = _inspect(stream.read(MAX_HEADER_BYTES))
+    assert "packets_and_frames" not in payload
+    assert any(row["side_data_type"] == "Display Matrix"
+               for row in payload["streams"][0]["side_data_list"])
+    spec = parse_tracks(payload)
     assert (spec.resolution, spec.dynamic, spec.depth, spec.codec) == (720, "SDR", 8, "H.264")
 
 
