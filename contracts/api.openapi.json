@@ -7867,6 +7867,22 @@
       },
       "MessageSelection": {
         "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "scan_share",
+                  "transfer_share",
+                  "offline_download"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
           "subscriptionId": {
             "maxLength": 128,
             "minLength": 1,
@@ -9912,6 +9928,22 @@
           },
           "policy": {
             "$ref": "#/components/schemas/Policy"
+          },
+          "scopeMode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "all",
+                  "season",
+                  "selected"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scopemode"
           },
           "version": {
             "minimum": 0.0,

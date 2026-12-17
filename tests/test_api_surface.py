@@ -1206,12 +1206,24 @@ def test_message_intake_api_previews_then_commits_through_the_existing_paths(mon
             }]},
         ).status_code == 400
 
+        selection = {
+            "url": row["url"], "subscriptionId": subscription_id,
+            "taskIds": [row["matches"][0]["fills"][0]["taskId"]],
+        }
+        before = store.get_task(task["id"])["state"]
+        for invalid in (
+            [{**selection, "action": "scan_share"}],
+            [{**selection, "action": "offline_download"}, {**selection, "action": "transfer_share"}],
+            [{**selection, "action": "offline_download"}, {**selection, "action": "offline_download"}],
+        ):
+            assert client.post(
+                "/api/v1/message/commit", headers=headers, json={"text": text, "selections": invalid},
+            ).status_code == 400
+            assert store.get_task(task["id"])["state"] == before
+
         commit = client.post(
             "/api/v1/message/commit", headers=headers,
-            json={"text": text, "selections": [{
-                "url": row["url"], "subscriptionId": subscription_id,
-                "taskIds": [row["matches"][0]["fills"][0]["taskId"]],
-            }]},
+            json={"text": text, "selections": [{**selection, "action": "offline_download"}]},
         )
         assert commit.status_code == 200
         assert commit.json()["attachedTaskCount"] == 1

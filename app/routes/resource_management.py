@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.application import acquisition, historical_assets, upgrades, replacement, upgrade_acquisition, upgrade_track_probe
 from app.application.transfer_recovery import verify_source
@@ -106,6 +106,20 @@ class Confirmation(Command):
 class Preview(Command):
     policy: upgrades.Policy
     assets: list[str] = Field(default_factory=list, max_length=1000)
+    scopeMode: Literal["all", "season", "selected"] | None = None
+
+    @model_validator(mode="after")
+    def check_explicit_scope(self):
+        if self.scopeMode is None:
+            if "scopeMode" in self.model_fields_set:
+                raise ValueError("范围模式不能为 null")
+            return self  # Legacy clients distinguish only a nonempty asset list.
+        if self.scopeMode == "selected":
+            if not self.assets or any(not asset for asset in self.assets) or len(set(self.assets)) != len(self.assets):
+                raise ValueError("指定范围内请选择不重复的资产")
+        elif self.assets or (self.policy.season is not None) != (self.scopeMode == "season"):
+            raise ValueError("范围模式与所选季集不一致")
+        return self
 
 
 class HistoryBinding(Command):
@@ -126,7 +140,9 @@ def previous_result(conn, cmd, digest):
 
 
 def execute(conn, scope, cmd, action):
-    digest = sha256((scope + cmd.model_dump_json()).encode()).hexdigest()
+    # Preserve the exact v6.0.1 digest for commands already accepted from old clients.
+    exclude = {"scopeMode"} if isinstance(cmd, Preview) and cmd.scopeMode is None else None
+    digest = sha256((scope + cmd.model_dump_json(exclude=exclude)).encode()).hexdigest()
     try:
         with write_transaction(conn):
             previous = previous_result(conn, cmd, digest)

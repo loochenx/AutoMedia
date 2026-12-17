@@ -158,6 +158,7 @@ export default function UpgradePage(){
   const [offset,setOffset] = useState(0);
   const [season,setSeason] = useState("");
   const [ids,setIds] = useState<string[]>([]);
+  const [pickEpisodes,setPickEpisodes] = useState(false);
   const [resolution,setResolution] = useState<720|1080|2160>(2160);
   const [hours,setHours] = useState(24);
   const [automatic,setAutomatic] = useState("review");
@@ -176,6 +177,10 @@ export default function UpgradePage(){
   const current=works.get(work);
   const members=(assets.data || []).filter(a=>workKey(a)===work);
   const matches=members.filter(a=>!season || a.identity.season===Number(season));
+  const validIds=ids.filter(id=>matches.some(asset=>asset.id===id));
+  const scopeMode=pickEpisodes ? "selected" : season ? "season" : "all";
+  const canPreview=!!current && matches.length > 0
+    && (!pickEpisodes || (validIds.length > 0 && validIds.length === ids.length));
   const list = useQuery({queryKey:["upgrade",tab,offset],enabled:tab!=="upgrade-assets",
     queryFn:()=>api<Row[]>(base+tab+"?offset="+offset)});
   const preview = useQuery({queryKey:["upgrade","detail",run],enabled:!!run,
@@ -239,7 +244,7 @@ export default function UpgradePage(){
       {!works.size?<Empty>暂无可核验的媒体资产</Empty>:<>
         <h2>选择已入库作品</h2>
         <div className="upgrade-fields">
-          <label>作品<select value={work} onChange={e=>{setWork(e.target.value);setIds([]);setSeason("");setAutomatic("review");setExcluded("");}}>
+          <label>作品<select value={work} onChange={e=>{setWork(e.target.value);setIds([]);setPickEpisodes(false);setSeason("");setAutomatic("review");setExcluded("");}}>
             <option value="">请选择</option>{[...works].map(([k,a])=><option key={k} value={k}>{workName(a)} · {a.identity.tmdb_id}</option>)}
           </select></label>
           {current?.identity.kind==="tv" && <label>季<select value={season} onChange={e=>{setSeason(e.target.value);setIds([]);}}>
@@ -253,9 +258,18 @@ export default function UpgradePage(){
           <label>检查间隔<select value={hours} onChange={e=>setHours(Number(e.target.value))}>
             {[6,12,24,72].map(n=><option key={n} value={n}>{n} 小时</option>)}</select></label>
         </div>
-        {matches.length>1 && <details><summary>手动指定范围 · {ids.length || matches.length} 项</summary>
-          {matches.map(a=><label className="upgrade-choice" key={a.id}><input type="checkbox" checked={ids.includes(a.id)}
-            onChange={e=>setIds(e.target.checked?[...ids,a.id]:ids.filter(id=>id!==a.id))}/>{a.path}</label>)}</details>}
+        {current?.identity.kind==="tv" && <fieldset>
+          <legend>洗版范围</legend>
+          <label><input type="radio" name="upgrade-scope" checked={!pickEpisodes}
+            onChange={()=>{setPickEpisodes(false);setIds([]);}}/>{season ? "本季全部" : "全剧已入库"} · {matches.length} 集</label>
+          <label><input type="radio" name="upgrade-scope" checked={pickEpisodes}
+            onChange={()=>setPickEpisodes(true)}/>指定集 · 已选 {validIds.length} 集</label>
+          {pickEpisodes && <div>
+            {matches.map(a=><label className="upgrade-choice" key={a.id}><input type="checkbox" checked={ids.includes(a.id)}
+              onChange={e=>setIds(e.target.checked?[...ids,a.id]:ids.filter(id=>id!==a.id))}/>{a.path}</label>)}
+            {ids.length !== validIds.length && <button type="button" onClick={()=>setIds(validIds)}>移除失效选择</button>}
+          </div>}
+        </fieldset>}
         {matches.some(a => a.versionId && a.bindingVersion) && <details>
           <summary>文件归属 · {matches.filter(a => a.ownership === "unknown").length} 项待核对</summary>
           <p className="muted">只登记你有权管理的文件。缺少原始交付回执的版本不能恢复系统管理。</p>
@@ -282,8 +296,8 @@ export default function UpgradePage(){
         </details>
         <p className="muted">手动预览只比较已获取文件，不会使用长期规则的自动操作。</p>
         <div className="button-row">
-          <button className="primary" disabled={busy||!current} onClick={()=>send("upgrade-runs",{...command(),policy,assets:ids})}>预览洗版</button>
-          <button disabled={busy||!current||!!ids.length||badExclusions} onClick={()=>{
+          <button className="primary" disabled={busy||!canPreview} onClick={()=>send("upgrade-runs",{...command(),policy,scopeMode,assets:pickEpisodes?validIds:[]})}>预览洗版</button>
+          <button disabled={busy||!current||pickEpisodes||badExclusions} onClick={()=>{
             const save=()=>send("upgrade-rules",{...command(),enabled:true,policy:automaticPolicy});
             if (automaticPolicy.autoAcquire || automaticPolicy.autoReplace) confirmation.ask({
               title:"启用长期自动规则",
@@ -329,7 +343,7 @@ export default function UpgradePage(){
               {result.trackInspectionEnabled && result.state==="preview" && !i.stale &&
                 <UpgradeTrackCheck key={result.id+":"+i.id} run={result.id} item={i.id} version={result.version}
                   candidate={selected?.fileId} onRepreview={result.policy && i.asset_id ? ()=>send("upgrade-runs", {
-                    ...command(),policy:{...result.policy,autoAcquire:false,autoReplace:false},assets:[i.asset_id],
+                    ...command(),policy:{...result.policy,autoAcquire:false,autoReplace:false},scopeMode:"selected",assets:[i.asset_id],
                   }) : undefined} />}
             </details>}
             {result.state === "preview" && !result.rule_id && !i.stale && ["search", "review"].includes(i.state) &&
@@ -339,7 +353,7 @@ export default function UpgradePage(){
             {acquisition && <div className="upgrade-acquisition-status">
               <p role="status">{acquisitionCopy[acquisition.state] || "获取状态待核对。"}</p>
               {acquisition.state === "candidate" && result.policy && i.asset_id && <button disabled={busy} onClick={()=>
-                send("upgrade-runs", {...command(),policy:result.policy,assets:[i.asset_id]})
+                send("upgrade-runs", {...command(),policy:result.policy,scopeMode:"selected",assets:[i.asset_id]})
               }>重新预览这个版本</button>}
             </div>}
           </div>
@@ -351,7 +365,7 @@ export default function UpgradePage(){
           }}>取消换版</button>}
           {result.state === "preview" && result.rule_id && result.policy && i.asset_id && !i.stale && i.state === "review" &&
             <button disabled={busy} onClick={()=>send("upgrade-runs", {
-              ...command(),policy:{...result.policy,autoAcquire:false,autoReplace:false},assets:[i.asset_id],
+              ...command(),policy:{...result.policy,autoAcquire:false,autoReplace:false},scopeMode:"selected",assets:[i.asset_id],
             })}>打开手动预览</button>}
           {canChoose && options.some(option => option.selectable) && <div className="upgrade-fields">
             <label>选择候选版本<select value={selected?.fileId || ""} disabled={busy} onChange={e => {

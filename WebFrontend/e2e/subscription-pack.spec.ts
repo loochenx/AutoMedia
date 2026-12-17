@@ -55,7 +55,7 @@ test("批量补集保留同一订阅的两个扫描，错配离线链接须手�
   };
   const shares = ["https://115.com/s/first", "https://115.com/s/second"];
   const jobs = ["job:first", "job:second"];
-  let selections: unknown;
+  const submissions: unknown[] = [];
   await page.route("**/api/v1/**", route => {
     const { pathname } = new URL(route.request().url());
     if (pathname === "/api/v1/auth/session") return route.fulfill({ json: { authenticated: true, csrfToken: "test" } });
@@ -69,7 +69,7 @@ test("批量补集保留同一订阅的两个扫描，错配离线链接须手�
       ] },
     });
     if (pathname.endsWith("/message/commit")) {
-      selections = route.request().postDataJSON().selections;
+      submissions.push(route.request().postDataJSON().selections);
       return route.fulfill({ json: { attachedTaskCount: 0, scanJobs: jobs.map(jobId => ({ subscriptionId: "sub-1", title: detail.title, jobId })) } });
     }
     if (pathname.includes("/pack/scan/")) return route.fulfill({ json: pack });
@@ -82,12 +82,18 @@ test("批量补集保留同一订阅的两个扫描，错配离线链接须手�
   await page.getByRole("button", { name: "看看能补什么" }).click();
   const mismatch = page.getByRole("checkbox", { name: /用 磁力/ });
   await expect(mismatch).not.toBeChecked();
+  await mismatch.check();
   await page.getByRole("checkbox", { name: /用 115 分享 skip/ }).uncheck();
-  await page.getByRole("button", { name: "确认", exact: true }).click();
+  await expect(page.getByRole("button", { name: "选择操作", exact: true })).toBeDisabled();
+  await page.getByRole("radio", { name: "扫描分享" }).check();
+  await page.getByRole("button", { name: "扫描 2 个分享", exact: true }).click();
+  await expect(page.getByText("已受理", { exact: true })).toHaveCount(2);
+  await expect(page.getByRole("button", { name: /离线下载/ })).toBeEnabled();
+  await page.getByRole("button", { name: "查看本批进度" }).click();
   await expect(page.getByRole("button", { name: "补集测试剧 · 扫描 2" })).toBeVisible();
   await page.getByRole("button", { name: "补集测试剧 · 扫描 2" }).click();
   await expect(page).toHaveURL(/scan=job%3Asecond/);
   await page.reload();
   await expect(page.getByRole("button", { name: "补集测试剧 · 扫描 2" })).toHaveAttribute("aria-pressed", "true");
-  expect(selections).toEqual(shares.map(url => ({ url, subscriptionId: "sub-1", taskIds: [] })));
+  expect(submissions).toEqual([shares.map(url => ({ url, subscriptionId: "sub-1", taskIds: [], action: "scan_share" }))]);
 });

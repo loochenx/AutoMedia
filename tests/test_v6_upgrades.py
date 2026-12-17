@@ -1522,3 +1522,45 @@ def test_history_binding_refuses_changed_evidence(library, fault):
     assert result.status_code == 409
     assert not conn.execute("SELECT * FROM cloud_file_reference").fetchall()
     assert not drive.calls
+
+
+@pytest.mark.parametrize(
+    "scope, selected, season, status",
+    [
+        ("selected", [], None, 422),
+        ("selected", ["a", "a"], None, 422),
+        ("selected", ["a", "stale"], None, 409),
+        ("selected", ["a"], None, 200),
+        ("all", [], None, 200),
+        ("all", ["a"], None, 422),
+        ("season", [], None, 422),
+    ],
+)
+def test_explicit_preview_never_widens_or_partially_accepts_scope(library, scope, selected, season, status):
+    conn, _, drive, _, client = library
+    body = cmd(policy={**POLICY, "season": season}, assets=selected, scopeMode=scope)
+    response = client.post("/upgrade-runs", json=body)
+    assert response.status_code == status, response.text
+    assert drive.calls == []
+    if status == 200:
+        assert client.post("/upgrade-runs", json=body).json() == response.json()
+        run = client.get("/upgrade-runs/" + response.json()["id"]).json()
+        assert [item["asset_id"] for item in run["items"]] == ["a"]
+    else:
+        assert client.get("/upgrade-runs").json() == []
+        assert conn.execute("SELECT COUNT(*) FROM resource_command").fetchone()[0] == 0
+
+
+def test_legacy_preview_replays_original_operation_digest(library):
+    conn, _, _, _, client = library
+    from app.routes.resource_management import Preview
+
+    body = cmd(policy=POLICY, assets=[])
+    # The live v6.0.1 client digest excluded any new scope field.
+    canonical = Preview.model_validate(body).model_dump_json(exclude={"scopeMode"})
+    digest = sha256((f"{library[1].config.inventory['rootId']}/runs" + canonical).encode()).hexdigest()
+    response = {"id": "prior-existing-run", "version": 1}
+    with write_transaction(conn):
+        conn.execute("INSERT INTO resource_command VALUES(?,?,?,?)", (body["operationId"], digest, json.dumps(response), "now"))
+    assert client.post("/upgrade-runs", json=body).json() == response
+    assert client.post("/upgrade-runs", json={**body, "scopeMode": "all"}).status_code == 409

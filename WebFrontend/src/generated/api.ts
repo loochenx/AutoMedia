@@ -5837,6 +5837,8 @@ export interface components {
         };
         /** MessageSelection */
         MessageSelection: {
+            /** Action */
+            action?: ("scan_share" | "transfer_share" | "offline_download") | null;
             /** Subscriptionid */
             subscriptionId: string;
             /** Taskids */
@@ -6488,6 +6490,8 @@ export interface components {
             /** Operationid */
             operationId: string;
             policy: components["schemas"]["Policy"];
+            /** Scopemode */
+            scopeMode?: ("all" | "season" | "selected") | null;
             /** Version */
             version: number;
         };

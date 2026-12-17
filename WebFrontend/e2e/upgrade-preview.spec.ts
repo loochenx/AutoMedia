@@ -384,3 +384,30 @@ test("历史资产按回执区分管理权限，确认只提交所选版本", as
   expect(commands).toEqual([{operationId:expect.stringMatching(requestIdV4),version:7,
     versionId:"version-1",ownership:"system",confirm:true}]);
 });
+
+test("取消最后一集不会把洗版范围扩大为全剧", async ({ page }) => {
+  await installMobileFixtures(page);
+  const submitted: unknown[] = [];
+  await page.route("**/api/v1/upgrade-assets", route => route.fulfill({ json: [1, 2].map(episode => ({
+    id: "asset-" + episode, path: "测试剧 S01E0" + episode + ".strm", ownership: "system",
+    identity: { kind: "tv", tmdb_id: 42, season: 1, episode },
+  })) }));
+  await page.route("**/api/v1/upgrade-runs", route => {
+    submitted.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: "测试仅核对请求范围" } });
+  });
+  await page.goto("/library/upgrades");
+  await page.getByLabel("作品").selectOption("tv-42");
+  await page.getByRole("radio", { name: /指定集/ }).check();
+  const first = page.getByRole("checkbox", { name: "测试剧 S01E01.strm" });
+  const preview = page.getByRole("button", { name: "预览洗版" });
+  await first.check();
+  await first.uncheck();
+  await expect(page.getByRole("radio", { name: "指定集 · 已选 0 集" })).toBeChecked();
+  await expect(preview).toBeDisabled();
+  expect(submitted).toHaveLength(0);
+  await first.check();
+  await preview.click();
+  await expect.poll(() => submitted.length).toBe(1);
+  expect(submitted[0]).toEqual(expect.objectContaining({ scopeMode: "selected", assets: ["asset-1"] }));
+});

@@ -1,4 +1,4 @@
-from typing import Any, List
+from typing import Any, List, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel,Field
@@ -17,6 +17,7 @@ class MessageSelection(BaseModel):
     url: str=Field(min_length=1,max_length=8192)
     subscriptionId: str=Field(min_length=1,max_length=128)
     taskIds: List[str] = Field(default_factory=list,max_length=1000)
+    action: Literal["scan_share", "transfer_share", "offline_download"] | None = None
 
 
 class MessageCommit(BaseModel):
@@ -49,7 +50,7 @@ def create_router(services: Any) -> APIRouter:
         try:
             return await services.api_pipeline.commit_message_links_async(
                 payload.text,
-                [selection.model_dump() for selection in payload.selections],
+                [selection.model_dump(exclude_none=True) for selection in payload.selections],
             )
         except TransferAlreadySubmittedError as exc:
             raise redacted_http_error(409, exc) from None

@@ -23,14 +23,14 @@ function mediaEntry(job:JobSummary): Entry | null {
   const code = job.deliveryHoldCode || job.error?.code;
   const action = job.resourceWait?.reason === "source_numbering" ? resourceWaitAction(job) : episodeReviewAction(job);
   const base = {id:job.id,title:job.title,href:jobDetailUrl(job.id),action:"查看详情"};
-  if (job.resourceWait?.reason === "source_numbering" || action?.label.includes("编号")) {
+  if (job.resourceWait?.reason === "source_numbering" || action?.code === "numbering") {
     return {...base, href:action?.href || base.href, action:action?.label || "核对编号", category:"numbering"};
   }
   if (code === "file_target_conflict") return {...base, category:"identity_conflict", action:"核对文件身份"};
   if (["file_not_matched","file_identity_unconfirmed"].includes(code || "")) {
     return {...base, href:action?.href || base.href, action:"指认文件", category:"file_selection"};
   }
-  if (code === "provider_unconfirmed" || /原转存|历史下载/.test(action?.label || "")) {
+  if (code === "provider_unconfirmed" || action?.code === "original_request") {
     return {...base, href:action?.href || base.href, action:"查看原请求", category:"original_request"};
   }
   if (job.state === "waiting_user" && job.canSelectCandidate) {
