@@ -98,6 +98,15 @@ def create_old_fixture(source, data):
             response = client.post("/upgrade-runs", json=PREVIEW)
             assert response.status_code == 200, response.text
             assert isinstance(client.get("/reviews").json(), list)
+            # Establish the actual old responses used by the mixed-version UI tests.
+            rejected = client.post("/upgrade-runs", json={**PREVIEW, "scopeMode": "all"})
+            assert rejected.status_code == 422
+            assert any(
+                field["loc"] == ["body", "scopeMode"] and field["type"] == "extra_forbidden"
+                for field in rejected.json()["detail"]
+            )
+            assert client.get("/upgrade-runs/page").status_code == 404
+            assert isinstance(client.get("/upgrade-runs").json(), list)
         return response.json()
 
 

@@ -7,6 +7,7 @@
 ```sh
 git fetch --no-tags --depth=1 origin edc0cea39fb46b435b7f1388ba6669ec89c7d233
 AUTOMEDIA_REQUIRE_V601_BASELINE=1 .venv/bin/python -m pytest -q tests/test_ux_v601_cold_recovery.py
+(cd WebFrontend && npm test -- --run src/test/ux-mixed-version.test.tsx)
 ```
 
 完整后端 CI 必须取得这个固定提交。离线浅克隆缺少该提交时，普通本地测试可跳过，但不能据此通过兼容门禁。
@@ -15,6 +16,7 @@ AUTOMEDIA_REQUIRE_V601_BASELINE=1 .venv/bin/python -m pytest -q tests/test_ux_v6
 
 - 在真实 NAS 迁移入口先只读预检、再实施；预检不留待恢复快照，不写入旧库。包括 v133 在内的新增迁移不得改写已有业务表的行数和内容摘要。
 - 老客户端按原操作号和原请求重查，只返回原预览。向同一操作号提交新范围返回 409。老待办接口保留数组响应；不能把旧洗版命令当成分享或整包转存授权。
+- 新网页面对旧能力端点缺失或错误类型时，不开放自动换版；键盘取消停止规则不发请求。只有无筛选且分页端点返回 404 才允许读旧版历史数组；403 或明确规则范围不能降级成全局列表。旧 API 拒绝新范围时，不能删掉范围另行提交。
 - 候选创建一次新的**本地预览**后，重新启动一个独立 Python 进程走相同提交的迁移入口，不得恢复旧库。新旧预览均在；旧播放器 ID、凭据、签名密钥、STRM 字节及未决操作不变。SQLite 必须通过完整性与外键检查。
 - 镜像验证另看**同一候选 CI** 的 Docker 作业：核对正常与 `hold` 的构建标签、健康状态、坏代码回退、旧/新事实及恢复标志。它使用另一份离线历史样本。前述 Python 用例不是飞牛部署、真实镜像切换或物理断电验证；不能代替这些门禁。
 
