@@ -264,7 +264,7 @@ def safe_unselected_review(conn: sqlite3.Connection, task: dict) -> bool:
     # owns the task. Require a candidate that has never been selected, and
     # fail closed if the installed database cannot prove absence of effects.
     probes = (
-        "SELECT 1 FROM resource_candidate WHERE task_id=:task AND selected=1",
+        "SELECT 1 FROM resource_candidate WHERE task_id=:task AND selected IS NOT 0",
         "SELECT 1 FROM transfer_job_task WHERE task_id=:task",
         "SELECT 1 FROM delivery_reservation WHERE owner_task_id=:task",
         "SELECT 1 FROM delivery_reservation_claim WHERE task_id=:task",
