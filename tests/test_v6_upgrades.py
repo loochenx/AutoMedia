@@ -963,6 +963,7 @@ def test_automatic_replacement_permit_requires_exact_inspected_system_assets(lib
         "UPDATE asset_root SET health='degraded'",
         "UPDATE cloud_file SET ownership='user' WHERE id='1'",
         "UPDATE cloud_file SET size=size+1 WHERE id='2'",
+        "INSERT INTO cloud_file_reference VALUES('1','asset','other-owner',1)",
     ):
         conn.execute("SAVEPOINT fence")
         try:

@@ -41,6 +41,11 @@ def check(conn, item_id: str, *, executing: bool = False, intent_id: str | None 
         and old["ownership"] == new["ownership"] == "system"
         and new["state"] == "candidate"
     )
+    old_refs = conn.execute(
+        "SELECT kind,owner FROM cloud_file_reference WHERE active=1 AND file_id=?",
+        (old["id"],),
+    ).fetchall()
+    require([tuple(ref) for ref in old_refs] == [("asset", data["version_id"])])
     references = conn.execute(
         "SELECT kind,owner FROM cloud_file_reference WHERE active=1 AND file_id=?",
         (new["id"],),
