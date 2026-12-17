@@ -381,7 +381,7 @@ def create_router(services: Any) -> APIRouter:
                 db(), root(), key, item_id, cmd.resourceId, scope["drive_id"], client,
             )
         except (ValueError, RuntimeError, OSError, httpx.HTTPError):
-            raise HTTPException(409, "无法核实独立电影、账号或分享文件，未提交获取") from None
+            raise HTTPException(409, "无法核实作品编号、账号或分享文件，未提交获取") from None
 
     @router.post(
         "/upgrade-runs/{key}/items/{item_id}/acquisition-confirm", status_code=202,

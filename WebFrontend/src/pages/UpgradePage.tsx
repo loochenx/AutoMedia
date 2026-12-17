@@ -247,7 +247,7 @@ export default function UpgradePage(){
             </details>}
             {result.state === "preview" && !result.rule_id && !i.stale && ["search", "review"].includes(i.state) &&
               <CatalogCandidates key={i.id} runId={result.id} itemId={i.id} version={result.version}
-                enabled={!!result.acquisitionEnabled && result.policy?.kind === "movie" && !busy}
+                enabled={!!result.acquisitionEnabled && !busy}
                 acquisition={acquisition} />}
             {acquisition && <div className="upgrade-acquisition-status">
               <p role="status">{acquisitionCopy[acquisition.state] || "获取状态待核对。"}</p>

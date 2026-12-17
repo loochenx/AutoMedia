@@ -476,3 +476,33 @@ def test_reviewed_numbering_is_revalidated_through_organize_boundary(tmp_path):
         revoke(conn, 229192, token)
         with pytest.raises(EpisodeIdentityError, match="original_file_mapping_changed"):
             validated_output_task(conn, task)
+
+
+def test_tv_upgrade_proof_pins_unique_manifest_file_without_subscription(published):
+    from app.application.upgrade_episode_proof import exact_episode_file
+
+    conn, _, _, _ = published
+    resource, statement = seed(published)[0]
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        token = preview(conn, resource, statement)["proposals"][0]["token"]
+        approve(conn, resource, statement, token)
+        claim = EpisodeSourceStore(conn).claim(statement)
+        resolution = EpisodeResolver(conn).resolve(claim)
+        episode_id, = resolution.targets
+        manifest = {"files": [
+            {"fileId":"e31", "name":"[Example-Group][国漫][沧元图 第2季][2026][01][GB][1080P].mkv", "size":100, "parents":[]},
+            {"fileId":"s31", "name":"沧元图.srt", "size":3, "parents":[]},
+        ]}
+        proof = exact_episode_file(conn, episode_id, claim.origin_id, claim.source_sha256, manifest)
+        assert proof.fid == "e31" and proof.size == 100 and proof.dependency_sha256 == resolution.dependency_sha256
+        with pytest.raises(ValueError, match="清单不完整"):
+            exact_episode_file(conn, episode_id, claim.origin_id, claim.source_sha256, {**manifest,"truncated":"budget"})
+        ambiguous = {"files":[*manifest["files"], {**manifest["files"][0],"fileId":"other"}]}
+        with pytest.raises(ValueError, match="唯一"):
+            exact_episode_file(conn, episode_id, claim.origin_id, claim.source_sha256, ambiguous)
+        revoke(conn, 229192, token)
+        with pytest.raises(ValueError, match="编号"):
+            exact_episode_file(conn, episode_id, claim.origin_id, claim.source_sha256, manifest)
+    assert not conn.execute("SELECT 1 FROM pipeline_task").fetchone()
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()

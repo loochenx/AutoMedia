@@ -308,6 +308,7 @@ def select_frozen_option(conn, run_id: str, item_id: str, file_id: str, version_
 def catalog_source_rows(conn, run_id: str, item_id: str, root_id: str) -> tuple[dict, list[dict]]:
     """Private exact catalog look-up; results contain provider credentials."""
     from app.resource_catalog import ResourceCatalog
+    from app.domain import has_auto_exclusion
 
     row = conn.execute(
         """SELECT r.policy_json,r.version AS run_version,i.version_id,i.state,a.path,
@@ -346,7 +347,18 @@ def catalog_source_rows(conn, run_id: str, item_id: str, root_id: str) -> tuple[
     )
     result = []
     for source in sources:
-        if source.get("auto_excluded") or not source.get("high_confidence"):
+        explicit_numbering = (
+            kind == "tv" and source.get("reviewed_numbering_manual")
+            and not has_auto_exclusion(" ".join((source.get("title") or "",source.get("work_title") or "")))
+        )
+        if not explicit_numbering and (source.get("auto_excluded") or not source.get("high_confidence")):
+            continue
+        if kind == "tv" and not conn.execute(
+            """SELECT 1 FROM resource_origin o JOIN resource_item i ON i.id=o.resource_id
+               WHERE o.id=? AND i.id=? AND o.enabled=1 AND i.permanent_state IS NULL
+                 AND (o.stale_at IS NULL OR julianday(o.stale_at)>julianday('now'))""",
+            (source["origin_id"],source["resource_id"]),
+        ).fetchone():
             continue
         value = specs(source["title"])
         reason = compare(policy, old, value, source["title"], 0)
@@ -379,7 +391,7 @@ def catalog_candidates(conn, run_id: str, item_id: str, root_id: str) -> list[di
             "evidence": "catalog_title_only",
             "resourceId": source["resource_id"],
             "canCheckFile": bool(
-                source["resource_id"] in confirmed
+                (source["resource_id"] in confirmed or (identity.get("kind") == "tv" and work.get("episode_id")))
                 and source.get("transfer_type") == "share"
                 and is_115_share(source.get("transfer_url") or "")
                 and resource_share_hash(source.get("transfer_url") or "") == source.get("share_hash")
