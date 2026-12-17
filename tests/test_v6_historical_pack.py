@@ -27,7 +27,6 @@ def test_read_only_historical_pack_file_reuse_never_guesses_an_episode():
 def test_shared_or_changed_historical_directory_is_not_batch_provenance():
     import json
     from app.application.acquisition import batch_path
-    from app.application.asset_inventory import scan_root
     from app.application.transfer_recovery import isolated_historical_pack
 
     old = dict(id="old",drive_id="d",target_dir="/incoming/demo",provider_target_cid="42",
