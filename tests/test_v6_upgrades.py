@@ -974,3 +974,72 @@ def test_automatic_replacement_permit_requires_exact_inspected_system_assets(lib
             conn.execute("RELEASE fence")
     assert path.read_bytes() == before and not drive.calls
     assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()
+
+
+@pytest.mark.parametrize("outcome", ["success", "paused_before", "paused_after_rename", "paused_after_move", "lost_move"])
+def test_automatic_replacement_fences_actual_writes(library, monkeypatch, outcome):
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from test_v6_verified_media_specs import hdr, media
+
+    conn, engine, drive, path, client = library
+    root = engine.config.inventory["rootId"]
+    before = path.read_bytes()
+    conn.execute("UPDATE asset_root SET health='healthy' WHERE id=?", (root,))
+    conn.commit()
+    record_inspected_tracks(conn, "1", current_fingerprint(conn, "1"), media())
+    record_inspected_tracks(conn, "2", current_fingerprint(conn, "2"), hdr())
+    created = client.post("/upgrade-rules", json=cmd(
+        policy={**POLICY, "dynamic": ["HDR"], "autoReplace": True}, enabled=True,
+    ))
+    assert created.status_code == 200, created.text
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_REPLACE", "1")
+    upgrades.check_due(conn, root, datetime.now(timezone.utc))
+    key = conn.execute("SELECT id FROM upgrade_item WHERE state='authorized'").fetchone()[0]
+
+    def pause():
+        conn.execute("UPDATE upgrade_rule SET enabled=0,version=version+1")
+        conn.commit()
+
+    if outcome == "paused_before":
+        pause()
+    if outcome == "paused_after_rename":
+        rename = drive.rename_file
+
+        async def rename_then_pause(*args):
+            await rename(*args)
+            pause()
+
+        monkeypatch.setattr(drive, "rename_file", rename_then_pause)
+    if outcome == "paused_after_move":
+        move = drive.move_file_id
+
+        async def move_then_pause(*args):
+            await move(*args)
+            pause()
+
+        monkeypatch.setattr(drive, "move_file_id", move_then_pause)
+    if outcome == "lost_move":
+        drive.timeout = True
+
+    asyncio.run(replacement.step(engine))
+    expected = {
+        "success": ["rename", "move"], "paused_before": [],
+        "paused_after_rename": ["rename"], "paused_after_move": ["rename", "move"],
+        "lost_move": ["rename", "move"],
+    }[outcome]
+    assert drive.calls == expected
+    if outcome == "success":
+        assert strm.parse_signed_redirect_url(path.read_text()) == (drive.paths["2"], "pc2", "d")
+        assert conn.execute("SELECT COUNT(*) FROM upgrade_receipt").fetchone()[0] == 1
+    else:
+        assert path.read_bytes() == before
+        assert not conn.execute("SELECT 1 FROM upgrade_receipt").fetchone()
+        assert conn.execute("SELECT state FROM organize_plan").fetchone()[0] == "uncertain"
+        assert not asyncio.run(replacement.step(engine))
+        assert drive.calls == expected
+
+        if outcome == "lost_move":
+            assert client.post("/organize-plans/" + key + "/confirm", json=cmd(2)).status_code == 202
+            asyncio.run(replacement.step(engine))
+            assert drive.calls == expected
+            assert strm.parse_signed_redirect_url(path.read_text()) == (drive.paths["2"], "pc2", "d")

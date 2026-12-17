@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
 
@@ -10,7 +11,7 @@ from app.application.replacement import enabled as replacement_enabled, require,
 from app.application.verified_media_specs import current_fingerprint, existing_inspection, verified_compare
 
 
-def check(conn, item_id: str, *, executing: bool = False) -> dict:
+def check(conn, item_id: str, *, executing: bool = False, intent_id: str | None = None) -> dict:
     """Return a pinned permit only. This does not schedule a job or change files."""
     require(
         replacement_enabled()
@@ -23,8 +24,11 @@ def check(conn, item_id: str, *, executing: bool = False) -> dict:
         JOIN upgrade_rule u ON u.id=r.rule_id AND u.version=r.rule_version AND u.root_id=r.root_id
         JOIN asset_root b ON b.id=r.root_id
         WHERE i.id=? AND i.state=? AND r.state=? AND u.enabled=1 AND u.deleted_at IS NULL
-        AND b.health='healthy'""",
-        (item_id, "executing" if executing else "review", "authorized" if executing else "preview"),
+        AND (b.health='healthy' OR (? IS NOT NULL AND b.health='incomplete'
+          AND b.reason='local_change_pending' AND EXISTS(
+            SELECT 1 FROM local_mutation_intent l WHERE l.id=? AND l.root_id=b.id
+            AND l.owner_id=i.id AND l.state='prepared' AND l.prepared_change_seq=b.change_seq)))""",
+        (item_id, "executing" if executing else "review", "authorized" if executing else "preview", intent_id, intent_id),
     ).fetchone())
     data = snapshot(conn, item_id)
     observation = json.loads(data["observation_json"])
@@ -43,6 +47,10 @@ def check(conn, item_id: str, *, executing: bool = False) -> dict:
     ).fetchall()
     require([tuple(ref) for ref in references] == ([("upgrade", item_id)] if executing else []))
     for query, params in (
+        ("""SELECT 1 FROM pipeline_task WHERE state IN ('pending_transfer','transferring')
+              AND (cloud_drive_id=? OR cloud_drive_id IS NULL)
+              AND (next_run_at IS NULL OR next_run_at<=?) LIMIT 1""",
+         (new["drive_id"], datetime.now(timezone.utc).isoformat())),
         ("""SELECT 1 FROM pipeline_task WHERE cloud_drive_id=? AND cloud_file_id=?
             AND state NOT IN ('completed','cancelled')""", (new["drive_id"], new["fid"])),
         ("""SELECT 1 FROM upgrade_acquisition a
@@ -53,7 +61,13 @@ def check(conn, item_id: str, *, executing: bool = False) -> dict:
     ):
         require(not conn.execute(query, params).fetchone())
     before, after = (existing_inspection(conn, file["id"]) for file in (old, new))
-    require(before and after and verified_compare(policy, before, after) == "upgrade")
+    require(
+        before and after and before.codec and after.codec and before.audio and after.audio
+        and (before.codec == after.codec or policy.codec == after.codec)
+        and set(before.audio) <= set(after.audio)
+        and verified_compare(policy, before, after) == "upgrade"
+        and verified_compare(policy, after, after) == "satisfied"
+    )
     # Track comparison omits catalog constraints (filename terms and size maximum).
     candidate = require(conn.execute(
         "SELECT original_path, size FROM cloud_file WHERE id=?", (new["id"],)
