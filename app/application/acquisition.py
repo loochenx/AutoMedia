@@ -168,8 +168,21 @@ async def observe(client: Any, transfer: dict, binding: Any) -> tuple[str, list[
         ):
             return "conflict", []
         expected = json.loads(binding["expected_json"])
+        # A matching file list alone is evidence only inside the immutable,
+        # isolated directory recorded before this exact submission.
+        frozen_batch = (
+            "transfer_id" in binding.keys()
+            and binding["transfer_id"] == transfer["id"]
+            and binding["drive_id"] == transfer["drive_id"]
+            and binding["work_root"] == transfer["target_dir"]
+            and path == batch_path(transfer["target_dir"], transfer["id"])
+            and transfer["provider_target_cid"] == cid
+            and datetime.fromisoformat(binding["created_at"])
+            <= datetime.fromisoformat(transfer["submitted_at"])
+        )
         if row["state"] != "completed" and not (
             not provider
+            and frozen_batch
             and expected
             and row["state"] == "not_found"
             and not result.get("duplicate")

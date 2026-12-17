@@ -564,7 +564,7 @@ export function nativeMappingLabel(state: "mapped" | "unmapped" | "conflict" | "
 
 export const upgradeLabels: Record<string,string> = {
   ...stateLabels, preview: "预览", review: "待确认", satisfied: "已达标", search: "暂无候选",
-  protected: "保护中", kept: "已保留", restored: "已恢复", candidate: "候选", delivered: "已交付",
+  superseded: "已被新结果替代", protected: "保护中", kept: "已保留", restored: "已恢复", candidate: "候选", delivered: "已交付",
   authorized: "已授权", executing: "执行中", uncertain: "待核对", verified: "已核验", transferring: "获取中",
   upgrade: "目标规格提升", unchanged: "未确认提升", unknown: "规格不明", ownership: "需确认文件归属",
   probe_required: "需核验实际规格", verify_operation: "需核对原操作", conflict: "身份冲突",

@@ -255,3 +255,24 @@ def test_recycling_guards(library, monkeypatch, outcome):
         client.get("/recycle-entries").json()[0]["state"]
         == dict(success="recycled", referenced="review", timeout="uncertain")[outcome]
     )
+
+
+def test_scheduled_rule_reuses_unchanged_review_and_supersedes_changed_preview(library):
+    conn, engine, drive, _, client = library
+    rules = client.post("/upgrade-rules", json=cmd(policy=POLICY, enabled=True)).json()
+    t = datetime.now(timezone.utc) + timedelta(seconds=2)
+    root = engine.config.inventory["rootId"]
+    upgrades.check_due(conn, root, t)
+    original = client.get("/reviews").json()
+    assert len(original) == 1 and original[0]["reason"] == "probe_required"
+    upgrades.check_due(conn, root, t + timedelta(days=1))
+    assert client.get("/reviews").json() == original
+    assert len(client.get("/upgrade-runs").json()) == 1
+    with write_transaction(conn):
+        conn.execute("UPDATE cloud_file SET state='missing' WHERE id='2'")
+    t += timedelta(days=3)
+    upgrades.check_due(conn, root, t)
+    assert not client.get("/reviews").json()
+    assert {run["state"] for run in client.get("/upgrade-runs").json()} == {"preview", "superseded"}
+    assert client.get("/upgrade-rules").json()[0]["id"] == rules["id"]
+    assert not drive.calls

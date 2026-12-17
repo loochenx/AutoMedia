@@ -4,6 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { Empty, PageHeader, useConfirm } from "../components/UI";
 import { upgradeLabels } from "../uiLabels";
+import { createRequestId } from "../requestId";
 import type { components } from "../generated/api";
 import "./upgrade.css";
 
@@ -19,7 +20,7 @@ const base = "/api/v1/";
 const label = (value:string) => upgradeLabels[value] || "需关注";
 const workKey = (a:Asset) => a.identity.kind+"-"+a.identity.tmdb_id;
 const workName = (a:Asset) => a.path.split("/").filter(Boolean).slice(-3, -2)[0] || a.path;
-const command = (version=0) => ({version,operationId:crypto.randomUUID()});
+const command = (version=0) => ({version,operationId:createRequestId()});
 
 export default function UpgradePage(){
   const confirmation=useConfirm();

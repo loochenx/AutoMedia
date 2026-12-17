@@ -590,3 +590,63 @@ def test_delete_rechecks_after_another_connection_binds_the_drive(delivery):
         with pytest.raises(DriveInUseError):
             result.result(timeout=5)
     assert engine.drive_repo.fetch_all()[0]['id'] == 'drive-a'
+
+
+def test_v6_cold_upgrade_preserves_v561_delivery_and_unconfirmed_request(tmp_path, monkeypatch, request):
+    """Rehearse the production migration on synthetic historical facts only."""
+    from contextlib import closing
+    import sqlite3
+
+    from app import migrations
+    from app.db import Database
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "tools"))
+    from nas_migration import migrate, preflight
+
+    with monkeypatch.context() as baseline:
+        previous = [migration for migration in migrations.discover() if migration[0] <= 124]
+        baseline.setattr(migrations, "discover", lambda: previous)
+        baseline_delivery = request.getfixturevalue("delivery")
+    conn, engine, _, _ = baseline_delivery
+    archived = ready_task(baseline_delivery)
+    waiting = movie_subscription("unconfirmed-movie")
+    waiting.update(tmdb_id=911, release_date="2026-01-01")
+    engine.subscription_repo.add(waiting)
+    task, created = engine.store.create_task(waiting)
+    assert created
+    context = engine._asset_delivery_context(task)
+    transfer = engine.store.find_or_create_transfer(
+        task["id"], "https://115.com/s/synthetic-original", "drive-a", context.transfer_target_dir,
+    )
+    engine.store.update_transfer(
+        transfer["id"], state="failed", receive_phase="failed",
+        failure_code="provider_unconfirmed", submitted_at="2026-12-16T23:00:00+00:00",
+    )
+    engine.store.set_fields(task["id"], state="failed", failure_code="provider_unconfirmed")
+
+    asyncio.run(engine._generate_strm(archived))
+    assert engine.store.get_task(archived["id"])["state"] == "completed"
+    receipt = dict(conn.execute("SELECT * FROM asset_delivery_receipt").fetchone())
+    local = Path(engine.config.localMediaRoot) / receipt["path"]
+    payload = local.read_bytes()
+
+    tables = ("pipeline_task", "transfer_job", "asset_delivery_receipt", "asset_version")
+    historical = {table: tuple(map(tuple, conn.execute(f"SELECT * FROM {table}"))) for table in tables}
+    assert not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='cloud_file'",
+    ).fetchone()
+    revision = "a" * 40
+    proof = preflight(tmp_path, revision, "v6.0.0")
+    assert proof.state == "ready", proof.model_dump()
+    assert proof.pendingMigrations == ["v125_resource_management"]
+    Database.close_connection()
+    applied = migrate(tmp_path, revision, "v6.0.0")
+    assert applied.state == "succeeded", applied.model_dump()
+    with closing(sqlite3.connect(tmp_path / "automedia.sqlite")) as migrated:
+        assert migrated.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        assert not migrated.execute("PRAGMA foreign_key_check").fetchall()
+        for table, records in historical.items():
+            assert tuple(map(tuple, migrated.execute(f"SELECT * FROM {table}"))) == records
+        for table in ("upgrade_rule", "cloud_file", "recycle_entry", "cloud_operation"):
+            assert migrated.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+    assert local.read_bytes() == payload
