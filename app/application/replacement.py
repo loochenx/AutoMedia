@@ -66,6 +66,13 @@ def authorize_automatic(conn, item_id):
     with write_transaction(conn):
         permit = check(conn, item_id)
         data = snapshot(conn, item_id)
+        require(not conn.execute(
+            """SELECT 1 FROM organize_plan p JOIN upgrade_item i ON i.id=p.id
+               JOIN upgrade_run r ON r.id=i.run_id
+               WHERE p.intent='automatic_upgrade' AND p.state='cancelled'
+               AND i.asset_id=? AND i.version_id=? AND i.file_id=? AND r.rule_id=? AND r.rule_version=?""",
+            (data["asset_id"],data["version_id"],data["file_id"],permit["ruleId"],permit["ruleVersion"]),
+        ).fetchone())
         run = conn.execute("SELECT version FROM upgrade_run WHERE id=?", (data["run_id"],)).fetchone()
         # Do not replace another item's review with a skipped outcome.
         require(not conn.execute(
@@ -449,6 +456,37 @@ async def step(engine):
                 (data["id"],),
             )
     return True
+
+
+def cancel_unused(conn, key: str, version: int, root: str) -> dict:
+    """Release a not-yet-started replacement without touching either file."""
+    with write_transaction(conn):
+        row = require(conn.execute(
+            """SELECT p.id,i.run_id FROM organize_plan p
+               JOIN upgrade_item i ON i.id=p.id JOIN upgrade_run r ON r.id=i.run_id
+               WHERE p.id=? AND p.version=? AND r.root_id=?
+                 AND p.intent IN ('manual_upgrade','automatic_upgrade')
+                 AND p.state='authorized' AND i.state='authorized' AND r.state='authorized'
+                 AND NOT EXISTS(SELECT 1 FROM cloud_operation c WHERE c.plan_id=p.id)
+                 AND NOT EXISTS(SELECT 1 FROM local_mutation_intent l WHERE l.owner_id=p.id)
+                 AND NOT EXISTS(SELECT 1 FROM upgrade_receipt u WHERE u.item_id=i.id)""",
+            (key,version,root),
+        ).fetchone())
+        conn.execute(
+            "UPDATE organize_plan SET state='cancelled',version=version+1 WHERE id=?", (key,),
+        )
+        conn.execute("UPDATE upgrade_item SET state='cancelled',reason='cancelled' WHERE id=?", (key,))
+        conn.execute(
+            "UPDATE cloud_file_reference SET active=0 WHERE kind='upgrade' AND owner=? AND active=1", (key,),
+        )
+        conn.execute(
+            """UPDATE upgrade_run SET state=CASE WHEN EXISTS(
+                SELECT 1 FROM upgrade_item i WHERE i.run_id=upgrade_run.id AND i.state='completed')
+                THEN 'completed' ELSE 'cancelled' END,version=version+1
+              WHERE id=? AND NOT EXISTS (SELECT 1 FROM upgrade_item i WHERE i.run_id=upgrade_run.id
+                AND i.state IN ('authorized','executing','uncertain'))""", (row["run_id"],),
+        )
+    return dict(id=key,version=version+1,state="cancelled")
 
 
 def restore(conn, key, version, root):

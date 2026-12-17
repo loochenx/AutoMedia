@@ -24,7 +24,7 @@ type AcquisitionTicket = components["schemas"]["AcquisitionTicket"];
 type AcquisitionConsent = components["schemas"]["AcquisitionConsent"];
 type CatalogOption = {title:string;source:string;specs:FileSpecs;reason:string;resourceId?:string;canCheckFile?:boolean};
 type Item = {id:string;asset_id:string;path:string;candidate:string|null;file_id:string;version_id:string;reason:string;state:string;stale:number;
-  current?:CurrentVersion|null; options?:Option[]; acquisitions?:Acquisition[]};
+  current?:CurrentVersion|null; options?:Option[]; acquisitions?:Acquisition[]; cancellablePlanVersion?:number|null};
 type Selection = {id:string;fileId:string;versionId:string;confirmOwned:boolean};
 type Run = {id:string;version:number;writesEnabled:boolean;acquisitionEnabled?:boolean;trackInspectionEnabled?:boolean;policy:Policy;
   rule_id:string|null;items:Item[];state:string;
@@ -317,6 +317,11 @@ export default function UpgradePage(){
             </div>}
           </div>
           <span>{i.stale ? "版本已变化" : label(i.reason)}</span>
+          {i.cancellablePlanVersion != null && <button disabled={busy} onClick={()=>{
+            confirmation.ask({title:"取消尚未执行的换版",message:"保留原版和候选文件。已经开始的操作不能取消。",
+              confirmLabel:"取消换版",onConfirm:()=>send("organize-plans/"+i.id+"/cancel",
+                command(i.cancellablePlanVersion || 0))});
+          }}>取消换版</button>}
           {result.state === "preview" && result.rule_id && result.policy && i.asset_id && !i.stale && i.state === "review" &&
             <button disabled={busy} onClick={()=>send("upgrade-runs", {
               ...command(),policy:{...result.policy,autoAcquire:false,autoReplace:false},assets:[i.asset_id],

@@ -325,3 +325,28 @@ test("批次详情把 STRM 交付和待选候选分开显示", async ({ page }) 
   await expect(page.getByRole("link",{name:"第2集.strm"})).toHaveAttribute("href","/library/upgrades?run=run-demo");
   await expect(page.getByText("识别到 2 个云端文件。文件已获取不等于已入库。")).toBeVisible();
 });
+
+test("只有尚未执行的换版可取消，按钮确认后才发请求", async ({ page }) => {
+  await installMobileFixtures(page);
+  let cancelled = false;
+  await page.route("**/api/v1/upgrade-assets", route=>route.fulfill({json:[]}));
+  await page.route("**/api/v1/upgrade-runs/cancel-demo", route=>route.fulfill({json:{
+    id:"cancel-demo",version:2,state:cancelled?"cancelled":"authorized",rule_id:null,writesEnabled:true,
+    policy:{kind:"movie",tmdbId:42,resolution:2160},
+    items:[{id:"ready-plan",asset_id:"asset-a",path:"尚未执行.strm",version_id:"v",stale:0,
+      state:cancelled?"cancelled":"authorized",reason:"upgrade",cancellablePlanVersion:cancelled?null:1}],
+  }}));
+  await page.route("**/api/v1/organize-plans/ready-plan/cancel", route=>{
+    expect(route.request().postDataJSON()).toEqual(expect.objectContaining({version:1}));
+    cancelled=true;
+    return route.fulfill({json:{id:"ready-plan",version:2,state:"cancelled"}});
+  });
+  await page.goto("/library/upgrades?run=cancel-demo");
+  await page.getByRole("button",{name:"取消换版",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"取消尚未执行的换版"});
+  await expect(dialog.getByText("保留原版和候选文件。已经开始的操作不能取消。")).toBeVisible();
+  expect(cancelled).toBe(false);
+  await dialog.getByRole("button",{name:"取消换版",exact:true}).click();
+  await expect.poll(()=>cancelled).toBe(true);
+  await expect(page.getByRole("button",{name:"取消换版",exact:true})).toHaveCount(0);
+});
