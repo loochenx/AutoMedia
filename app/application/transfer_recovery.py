@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-from collections import deque
+from collections import Counter, deque
 from dataclasses import asdict, dataclass, field
 import json
+from datetime import datetime
 from pathlib import PurePosixPath
 import sqlite3
 from app.application.acquisition import physical_root
@@ -96,6 +97,22 @@ class PriorFileProof:
 
     def token(self, task_id: str, placeholder: tuple[str, ...]) -> str:
         return digest(["prior-download-reuse-v1", task_id, placeholder, asdict(self)])
+
+
+def isolated_historical_pack(binding: Row, transfer: Row, listed: list[Row]) -> bool:
+    from app.application.acquisition import batch_path
+    try:
+        expected = json.loads(binding["expected_json"])
+        return bool(
+            binding["transfer_id"]==transfer["id"] and binding["drive_id"]==transfer["drive_id"]
+            and binding["work_root"]==transfer["target_dir"]
+            and binding["path"]==batch_path(transfer["target_dir"],transfer["id"])
+            and bool(binding["cid"]) and binding["cid"]==transfer["provider_target_cid"]
+            and datetime.fromisoformat(binding["created_at"])<=datetime.fromisoformat(transfer["submitted_at"])
+            and expected and Counter(map(tuple,expected))==Counter((row["name"],row["size"]) for row in listed)
+        )
+    except (ValueError,TypeError,KeyError,IndexError):
+        return False
 
 
 def historical_pack_member(
@@ -716,6 +733,15 @@ class CompletedTransferRecovery:
             if not isinstance(receipt, dict) or receipt.get("snapshotTruncated") is not False:
                 return None
             listed = _received_manifest(old)
+            if len(original_source.episodes) > 1:
+                # Old shared destination listings were not per-request evidence.
+                # A pack is reusable only in its original isolated batch with
+                # the exact pre-submission names and sizes still represented.
+                binding = self.conn.execute(
+                    "SELECT * FROM transfer_target_binding WHERE transfer_id=?", (old["id"],),
+                ).fetchone()
+                if not binding or not isolated_historical_pack(dict(binding),dict(old),listed):
+                    return None
             observations = capture_original_files(listed, physical_root(self.conn, old))
             selected = historical_pack_member(
                 original_source, current_source,

@@ -22,3 +22,22 @@ def test_read_only_historical_pack_file_reuse_never_guesses_an_episode():
     assert historical_pack_member(original,current,[*matches[:2],unresolved],"episode-2") is None
     weak = replace(matches[1],file=replace(matches[1].file,size=None))
     assert historical_pack_member(original,current,[matches[0],weak,matches[2]],"episode-2") is None
+
+
+def test_shared_or_changed_historical_directory_is_not_batch_provenance():
+    import json
+    from app.application.acquisition import batch_path
+    from app.application.transfer_recovery import isolated_historical_pack
+
+    old = dict(id="old",drive_id="d",target_dir="/incoming/demo",provider_target_cid="42",
+               submitted_at="2026-12-15T09:00:00+00:00")
+    manifest = [dict(name="work.S01E01.mkv",size=100),dict(name="work.S01E02.mkv",size=101)]
+    binding = dict(transfer_id="old",drive_id="d",work_root=old["target_dir"],cid="42",
+                   path=batch_path(old["target_dir"],old["id"]),
+                   expected_json=json.dumps([(f["name"],f["size"]) for f in manifest]),
+                   created_at="2026-12-15T08:30:00+00:00")
+    assert isolated_historical_pack(binding, old, manifest)
+    assert not isolated_historical_pack({**binding,"path":old["target_dir"]},old,manifest)
+    assert not isolated_historical_pack({**binding,"cid":"43"},old,manifest)
+    assert not isolated_historical_pack({**binding,"created_at":"2026-12-15T09:01:00+00:00"},old,manifest)
+    assert not isolated_historical_pack(binding,old,[*manifest,dict(name="unrelated.mkv",size=100)])
