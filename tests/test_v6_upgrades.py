@@ -1044,3 +1044,40 @@ def test_automatic_replacement_fences_actual_writes(library, monkeypatch, outcom
             asyncio.run(replacement.step(engine))
             assert drive.calls == expected
             assert strm.parse_signed_redirect_url(path.read_text()) == (drive.paths["2"], "pc2", "d")
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_automatic_replacement_only_observes_timed_out_move_once(library, monkeypatch, found):
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from test_v6_verified_media_specs import hdr, media
+
+    conn, engine, drive, path, client = library
+    root = engine.config.inventory["rootId"]
+    before = path.read_bytes()
+    conn.execute("UPDATE asset_root SET health='healthy' WHERE id=?", (root,))
+    conn.commit()
+    for fid, media_info in (("1", media()), ("2", hdr())):
+        record_inspected_tracks(conn, fid, current_fingerprint(conn, fid), media_info)
+    assert client.post("/upgrade-rules", json=cmd(
+        policy={**POLICY, "dynamic": ["HDR"], "autoReplace": True}, enabled=True,
+    )).status_code == 200
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_REPLACE", "1")
+    upgrades.check_due(conn, root, datetime.now(timezone.utc))
+    stage = drive.paths["2"]
+    drive.timeout = True
+    assert asyncio.run(replacement.step(engine))
+    if not found:
+        drive.paths["2"] = stage
+    assert path.read_bytes() == before
+    assert not asyncio.run(replacement.step(engine))
+    conn.execute("UPDATE cloud_operation SET created_at='2020-01-01T00:00:00+00:00'")
+    conn.commit()
+    assert asyncio.run(replacement.step(engine))
+    assert not asyncio.run(replacement.step(engine))
+    assert drive.calls == ["rename", "move"]
+    if found:
+        assert strm.parse_signed_redirect_url(path.read_text()) == (drive.paths["2"], "pc2", "d")
+        assert conn.execute("SELECT COUNT(*) FROM upgrade_receipt").fetchone()[0] == 1
+    else:
+        assert path.read_bytes() == before
+        assert conn.execute("SELECT state FROM organize_plan").fetchone()[0] == "uncertain"

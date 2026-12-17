@@ -185,13 +185,14 @@ def require_write_authority(conn, data, intent_id=None):
         require(check(conn, data["id"], executing=True, intent_id=intent_id) == data["automatic"])
 
 
-async def mutate(conn, client, data, action, source, target):
+async def mutate(conn, client, data, action, source, target, *, observe_only=False):
     key = data["id"] + "/" + action
     new = data["new"]
     previous = conn.execute("SELECT * FROM cloud_operation WHERE id=?", (key,)).fetchone()
     if previous and previous["state"] == "verified":
         return
     if not previous:
+        require(not observe_only)
         await verify_source(client, proof(new, source))
         parent = str(PurePosixPath(target).parent)
         cid = await client._get_dir_id(parent, fresh=True)
@@ -368,6 +369,39 @@ def commit(conn, data, actual, now):
         )
 
 
+def claim_automatic_observation(conn, now):
+    """Claim one delayed read-back of a complete issued move sequence, never a new write."""
+    if os.getenv("AUTOMEDIA_ENABLE_AUTO_REPLACE") != "1":
+        return None
+    since = (now - timedelta(minutes=2)).isoformat()
+    rows = conn.execute(
+        """SELECT p.*, c.id AS operation_id FROM organize_plan p
+           JOIN cloud_operation c ON c.plan_id=p.id
+           WHERE p.intent='automatic_upgrade' AND p.state='uncertain'
+           AND c.state='submitting' AND c.created_at<=?
+           AND json_extract(c.request_json,'$.automaticObservation') IS NULL
+           ORDER BY c.created_at,c.id LIMIT 8""", (since,),
+    ).fetchall()
+    for row in rows:
+        data = json.loads(row["plan_json"])
+        # Never initiate the next operation from an uncertain plan: the
+        # complete required sequence must already be present in the journal.
+        source = PurePosixPath(data["new"]["path"])
+        stage = str(source.with_name(PurePosixPath(data["dest"]).name))
+        required = {"rename", "move"} if stage != data["dest"] else {"rename"}
+        issued = {record[0] for record in conn.execute(
+            "SELECT action FROM cloud_operation WHERE plan_id=? AND state IN ('submitting','verified')",
+            (row["id"],),
+        )}
+        if issued == required:
+            conn.execute(
+                """UPDATE cloud_operation SET request_json=json_set(request_json,'$.automaticObservation',?)
+                   WHERE plan_id=?""", (now.isoformat(), row["id"]),
+            )
+            return row
+    return None
+
+
 async def step(engine):
     if not enabled():
         return False
@@ -375,9 +409,16 @@ async def step(engine):
     with write_transaction(conn):
         row = conn.execute("""SELECT * FROM organize_plan WHERE state IN ('authorized','executing')
             AND intent IN ('manual_upgrade','recovery','automatic_upgrade') ORDER BY state='executing' DESC,created_at LIMIT 1""").fetchone()
+        observe_only = row is None
+        if observe_only:
+            row = claim_automatic_observation(conn, datetime.now(timezone.utc))
         if not row:
             return False
         data = json.loads(row["plan_json"])
+        if observe_only and not data.get("observeOnly"):
+            data["observeOnly"] = True
+            conn.execute("UPDATE organize_plan SET plan_json=? WHERE id=?", (json.dumps(data), data["id"]))
+        observe_only = bool(data.get("observeOnly"))
         conn.execute("UPDATE organize_plan SET state='executing' WHERE id=?", (data["id"],))
         conn.execute("UPDATE upgrade_item SET state='executing' WHERE id=?", (data["id"],))
     try:
@@ -389,9 +430,9 @@ async def step(engine):
         await verify_source(client, proof(old, old["path"]))
         if not data["restore"]:
             stage = str(PurePosixPath(new["path"]).with_name(PurePosixPath(data["dest"]).name))
-            await mutate(conn, client, data, "rename", new["path"], stage)
+            await mutate(conn, client, data, "rename", new["path"], stage, observe_only=observe_only)
             if stage != data["dest"]:
-                await mutate(conn, client, data, "move", stage, data["dest"])
+                await mutate(conn, client, data, "move", stage, data["dest"], observe_only=observe_only)
         await verify_source(client, proof(new, data["dest"]))
         await verify_source(client, proof(old, old["path"]))
         await filesystem_work(
