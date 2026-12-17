@@ -99,7 +99,7 @@ describe("未订阅条目的详情", () => {
 
     await screen.findByText("订阅详情");
     expect(posts).toHaveLength(1);
-    expect(posts[0][0]).toBe("/api/v1/subscriptions");
+    expect(posts[0][0]).toBe("/api/v1/subscriptions/create-only");
     expect(posts[0][1]).toMatchObject({ title: "九门", tmdbId: 271016, kind: "tv" });
     expect(screen.getByRole("status").textContent).toBe("/subscriptions/sub-9");
   });
@@ -132,5 +132,42 @@ describe("未订阅条目的详情", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "查看订阅" }));
     expect(screen.getByRole("status").textContent).toBe("/subscriptions/sub-1");
+  });
+});
+
+describe("归档订阅的范围", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("多季分别选择查看、恢复和新建；打开归档不发送创建", async () => {
+    const posts = renderPage({ ...base, subscribed: true, seasons: [
+      { ...base.seasons[0], subscriptionId: "active" },
+      { ...base.seasons[1], archivedSubscriptionId: "archived-2" },
+      { season: 3, name: "第三季", episodeCount: 3 },
+    ] });
+    const select = await screen.findByLabelText("订阅季");
+    fireEvent.change(select, { target: { value: "3" } });
+    expect(screen.getByRole("button", {name:"订阅本季"})).toBeEnabled();
+    fireEvent.change(select, { target: { value: "1" } });
+    expect(screen.getByRole("button", {name:"查看订阅"})).toBeEnabled();
+    fireEvent.change(select, { target: { value: "2" } });
+    expect(screen.queryByRole("button", {name:"订阅本季"})).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("追更范围")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name:"查看归档订阅"}));
+    await screen.findByText("订阅详情");
+    expect(screen.getByRole("status")).toHaveTextContent("/subscriptions/archived-2");
+    expect(posts).toHaveLength(0);
+  });
+
+  it("电影归档不伪装成新电影；整剧归档不强制恢复来订阅一季", async () => {
+    const posts = renderPage({ ...base, archivedSubscriptionId:"whole" });
+    await screen.findByRole("link", {name:"查看整剧归档"});
+    expect(screen.getByRole("button", {name:"订阅本季"})).toBeInTheDocument();
+    expect(posts).toHaveLength(0);
+    cleanup();
+    const moviePosts = renderPage({ ...base, mediaType:"movie", archivedSubscriptionId:"movie-archive" }, "movie");
+    fireEvent.click(await screen.findByRole("button", {name:"查看归档订阅"}));
+    expect(await screen.findByText("订阅详情")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("/subscriptions/movie-archive");
+    expect(moviePosts).toHaveLength(0);
   });
 });

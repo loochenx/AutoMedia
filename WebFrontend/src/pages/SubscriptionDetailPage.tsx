@@ -1,3 +1,5 @@
+import { useRetainPosterPages } from "../components/posterReturn";
+import { ReviewNextLink } from "../components/ReviewNextLink";
 import { episodeWorkActive } from "../features/episodes/episodeWork";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, Layers, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react";
@@ -12,7 +14,7 @@ import type { components } from "../generated/api";
 import type { EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode } from "../types";
 import { dateTimeLabel, episodeCode, episodeOutputLabel, episodeStatusLabel } from "../uiLabels";
 import { PackFillDialog } from "./packParts";
-import { listUrl } from "./detailNav";
+import { libraryOriginUrl, listUrl } from "./detailNav";
 import { subscriptionPresentation } from "./subscriptionParts";
 import { EpisodeCard, EpisodeSection, episodeBucket, LIBRARY_STATES } from "./subscription/EpisodeGrid";
 import { SubscriptionInventoryNotice } from "./subscription/SubscriptionInventoryNotice";
@@ -42,6 +44,7 @@ export function SubscriptionDetailPage() {
 
 function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: string }) {
   const [params, setSearchParams] = useSearchParams();
+  useRetainPosterPages(listUrl("/subscriptions", params));
   const { state: returnState } = useLocation();
   const setParams: typeof setSearchParams = (next, options) => setSearchParams(next, { ...options, state: returnState });
   const client = useQueryClient();
@@ -53,13 +56,14 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const [historyOffset, setHistoryOffset] = useState(0);
   const focusEpisode = params.get("episode");
   const visibleInventoryPoll = useVisiblePollInterval(15000);
+  const mediaOrigin = libraryOriginUrl(params);
   const back = typeof returnState?.episodeActionBack === "string" && /^\/jobs\/[^/]+$/.test(returnState.episodeActionBack) ? (
     <Link className="detail-back" to={returnState.episodeActionBack} state={returnState.jobReturnState}>返回任务详情</Link>
   ) : typeof returnState?.gapSearch === "string" ? (
     <DetailBackLink to={listUrl("/subscriptions/gaps", new URLSearchParams(returnState.gapSearch))}>返回缺集管理</DetailBackLink>
   ) : (
-    <DetailBackLink to={listUrl("/subscriptions", params)}>
-      {params.get("discover") === "1" ? "返回搜索结果" : "返回我的订阅"}
+    <DetailBackLink to={mediaOrigin ?? listUrl("/subscriptions", params)}>
+      {mediaOrigin ? "返回媒体详情" : params.get("discover") === "1" ? "返回搜索结果" : "返回我的订阅"}
     </DetailBackLink>
   );
   const detail = useQuery({
@@ -103,15 +107,23 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       client.invalidateQueries({ queryKey: ["subscription-history", updatedSubscriptionId] }),
       client.invalidateQueries({ queryKey: ["jobs"], refetchType: "none" }),
       client.invalidateQueries({ queryKey: ["job-summary"], refetchType: "none" }),
+      client.invalidateQueries({ queryKey: ["decision-inbox"] }),
       client.invalidateQueries({ queryKey: ["dashboard"], refetchType: "none" }),
       ...(updatedTaskId ? [client.invalidateQueries({ queryKey: ["job", `media:${updatedTaskId}`], exact: true })] : []),
     ]);
   };
 
+  const refreshScope = () => Promise.all([
+    refresh(),
+    ...["discover-detail", "discover", "library-item", "library"].map(key =>
+      client.invalidateQueries({ queryKey: [key], refetchType: "none" })),
+  ]);
+
   const closeCandidates = () => setParams((current) => {
     const next = new URLSearchParams(current);
     next.delete("task");
     next.delete("scan");
+    // Closing an uncertain submission must not discard the only read-only recovery handle.
     next.delete("action");
     return next;
   }, { replace: true });
@@ -122,10 +134,13 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     return next;
   });
 
-  const finishPack = () => setParams((current) => {
+  const finishPack = (transferId?: string) => setParams((current) => {
     const next = new URLSearchParams(current);
     next.delete("action");
     next.delete("scan");
+    next.delete("packOp");
+    if (transferId) next.set("packBatch", transferId);
+    else next.delete("packBatch");
     return next;
   }, { replace: true });
 
@@ -199,7 +214,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       disabled: action.busy,
       onSelect: refreshResources,
     }] : []),
-    ...(active && waitingResource > 0 ? [{
+    ...(active && waitingResource > 0 && !params.get("packOp") ? [{
       key: "pack-fill",
       label: "手动补集",
       icon: <PackagePlus size={16} />,
@@ -249,7 +264,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       disabled: action.busy,
       onSelect: () => void action.run(async () => {
         const result = await post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/restore`);
-        await refresh();
+        await refreshScope();
         return result;
       }, "订阅已恢复"),
     }] : [{
@@ -265,7 +280,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         confirmLabel: "归档",
         onConfirm: () => void action.run(async () => {
           const result = await api(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { method: "DELETE" });
-          await refresh();
+          await refreshScope();
           return result;
         }, "已归档"),
       }),
@@ -311,9 +326,13 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   return (
     <>
       {back}
+      <ReviewNextLink/>
       <PageHeader title={detail.data.title || "订阅详情"} actions={actions} />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
+      {!params.get("action") && (params.get("packOp")
+        ? <button onClick={openPack}>核对上次补集</button>
+        : params.get("packBatch") && <Link to={"/resources?view=transfers&batch="+encodeURIComponent(params.get("packBatch")!)}>查看本次获取批次</Link>)}
       <div className="detail-stack">
         {!inventoryAvailable && <SubscriptionInventoryNotice block={detail.data.inventoryBlock} />}
         {isSeries && initial && !detail.data.archivedAt && <section className="subscription-confirmation" aria-label="首次核对">
@@ -439,8 +458,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         >
           <PackFillDialog
             subscriptionId={subscriptionId}
-            onClose={() => {
-              finishPack();
+            onClose={transferId => {
+              finishPack(transferId);
               action.report({ tone: "success", message: "已排队转存" });
             }}
             onDone={refresh}

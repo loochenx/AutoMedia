@@ -1,6 +1,8 @@
 """Resource evidence and independent, versioned upgrade decisions."""
 
 from __future__ import annotations
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import PurePosixPath
@@ -9,11 +11,14 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, HTTPException, Query, Path
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.application import acquisition, historical_assets, upgrades, replacement, upgrade_acquisition, upgrade_track_probe
+from app.application import acquisition, recycle_review, historical_assets, upgrades, replacement, upgrade_acquisition, upgrade_track_probe
+from app.application.upgrade_history import CheckReceipt, RunPage, history as upgrade_history
 from app.application.transfer_recovery import verify_source
+from app.file_work import read_snapshot
+from app.job_center.decision_inbox import UPGRADE_REVIEWS, DecisionPage, decision_page
 from app.repositories import write_transaction
 from app.services.filesystem_catalog.query import CatalogQuery
 
@@ -30,6 +35,49 @@ class ResourceReview(BaseModel):
     reason: str
     path: str | None
     category: Literal["version_choice", "ownership", "media_spec", "original_request", "file_selection", "identity_conflict"]
+
+
+class UpgradeReview(ResourceReview):
+    item_id: str
+
+
+class StoragePage(BaseModel):
+    items: list[dict[str, Any]]
+    total: int
+
+
+class RecycleAccepted(BaseModel):
+    id: str
+    version: int
+
+
+class RecycleOperationReceipt(BaseModel):
+    entry: dict[str, Any]
+    result: RecycleAccepted | None
+
+
+class ReviewPage(BaseModel):
+    items: list[UpgradeReview]
+    total: int
+    nextCursor: str | None
+    asOf: str
+
+
+
+def review_cursor(root: str, sort_at: str, identifier: str) -> str:
+    return urlsafe_b64encode(json.dumps([root, sort_at, identifier]).encode()).decode().rstrip("=")
+
+
+def decode_review_cursor(root: str, cursor: str) -> tuple[str, str]:
+    try:
+        bound_root, sort_at, identifier = json.loads(urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        if bound_root != root or not isinstance(sort_at, str) or not isinstance(identifier, str):
+            raise ValueError
+        if not sort_at or not identifier or len(sort_at) > 100 or len(identifier) > 240:
+            raise ValueError
+        return sort_at, identifier
+    except (ValueError, TypeError):
+        raise HTTPException(400, "待办游标无效，请重新打开列表") from None
 
 
 class AcquisitionPreview(BaseModel):
@@ -106,6 +154,20 @@ class Confirmation(Command):
 class Preview(Command):
     policy: upgrades.Policy
     assets: list[str] = Field(default_factory=list, max_length=1000)
+    scopeMode: Literal["all", "season", "selected"] | None = None
+
+    @model_validator(mode="after")
+    def check_explicit_scope(self):
+        if self.scopeMode is None:
+            if "scopeMode" in self.model_fields_set:
+                raise ValueError("范围模式不能为 null")
+            return self  # Legacy clients distinguish only a nonempty asset list.
+        if self.scopeMode == "selected":
+            if not self.assets or any(not asset for asset in self.assets) or len(set(self.assets)) != len(self.assets):
+                raise ValueError("指定范围内请选择不重复的资产")
+        elif self.assets or (self.policy.season is not None) != (self.scopeMode == "season"):
+            raise ValueError("范围模式与所选季集不一致")
+        return self
 
 
 class HistoryBinding(Command):
@@ -125,8 +187,14 @@ def previous_result(conn, cmd, digest):
     return None
 
 
+def command_digest(scope, cmd):
+    # Preserve the exact v6.0.1 digest for commands already accepted from old clients.
+    exclude = {"scopeMode"} if isinstance(cmd, Preview) and cmd.scopeMode is None else None
+    return sha256((scope + cmd.model_dump_json(exclude=exclude)).encode()).hexdigest()
+
+
 def execute(conn, scope, cmd, action):
-    digest = sha256((scope + cmd.model_dump_json()).encode()).hexdigest()
+    digest = command_digest(scope, cmd)
     try:
         with write_transaction(conn):
             previous = previous_result(conn, cmd, digest)
@@ -172,6 +240,46 @@ def create_router(services: Any) -> APIRouter:
 
     def root():
         return services.api_pipeline.config.inventory.get("rootId") or ""
+
+    @router.get("/storage/resources", response_model=StoragePage)
+    async def storage_resources(
+        view: Literal["files", "transfers", "recycle"],
+        query: str = Query(default="", max_length=128),
+        entry: str = Query(default="", max_length=128),
+        state: str = Query(default="", max_length=40),
+        offset: int = Query(default=0, ge=0, le=100000),
+        limit: int = Query(default=50, ge=1, le=100),
+    ):
+        conn = db()
+        params: tuple = ()
+        # Resolve reference counts only for visible rows, not every matched
+        # file while counting/sorting. Keep totals and evidence in one read.
+        extra = ""
+        if view == "files":
+            extra = """, (SELECT count(*) FROM cloud_file_reference ref
+                WHERE ref.file_id=item.id AND ref.active=1) AS references_count"""
+            base = """
+                SELECT f.id,f.transfer_id,f.path,f.original_path,f.size,f.ownership,f.state,f.observed_at AS sort_at
+                FROM cloud_file f
+            """
+        elif view == "transfers":
+            base = f"SELECT source.*,source.updated_at AS sort_at FROM ({TRANSFERS}) source"
+        else:
+            base = recycle_review.ROWS
+            params = (root(),)
+        page = rows(
+            conn, f"""WITH available AS ({base}), filtered AS (
+                SELECT * FROM available WHERE (?='' OR id=?) AND (?='' OR state=?)
+                  AND (?='' OR instr(lower(COALESCE(path,'')),lower(?))>0)
+            ) SELECT counted.total,item.*{extra} FROM (SELECT count(*) AS total FROM filtered) counted
+              LEFT JOIN (SELECT * FROM filtered ORDER BY sort_at DESC,id DESC LIMIT ? OFFSET ?) item ON 1=1
+              ORDER BY item.sort_at DESC,item.id DESC""",
+            *params, entry, entry, state, state, query, query, limit, offset,
+        )
+        items = [item for item in page if item["id"] is not None]
+        if view == "recycle":
+            items = [recycle_review.public(item) for item in items]
+        return {"items": items, "total": page[0]["total"]}
 
     @router.get("/transfers")
     async def transfers(offset: int = 0):
@@ -406,7 +514,11 @@ def create_router(services: Any) -> APIRouter:
                     if not rule["enabled"]:
                         raise HTTPException(409, "规则已暂停")
                     conn.execute("UPDATE upgrade_rule SET next_at=? WHERE id=?", (now, key))
-                    return {"id": key, "version": cmd.version}
+                    conn.execute(
+                        "INSERT INTO upgrade_rule_check(id,rule_id,rule_version,requested_at) VALUES(?,?,?,?)",
+                        (cmd.operationId, key, cmd.version, now),
+                    )
+                    return {"id": key, "version": cmd.version, "checkId": cmd.operationId}
                 conn.execute(
                     "UPDATE upgrade_run SET state='cancelled',version=version+1 WHERE rule_id=? AND state='preview'",
                     (key,),
@@ -455,6 +567,15 @@ def create_router(services: Any) -> APIRouter:
     async def schedule(key: str, cmd: Command):
         return change_rule(key, cmd, "check")
 
+    @router.get("/upgrade-rules/{key}/checks/{check_id}", response_model=CheckReceipt)
+    async def rule_check(key: str, check_id: str):
+        return one(db(), """SELECT c.run_id AS runId,c.execution_run_id AS executionRunId,
+            CASE WHEN c.checked_at IS NOT NULL THEN 'checked'
+                 WHEN u.version!=c.rule_version OR u.enabled=0 OR u.deleted_at IS NOT NULL THEN 'superseded'
+                 ELSE 'scheduled' END AS state
+            FROM upgrade_rule_check c JOIN upgrade_rule u ON u.id=c.rule_id
+            WHERE u.root_id=? AND u.id=? AND c.id=?""", root(), key, check_id)
+
     @router.post("/upgrade-runs")
     async def preview(cmd: Preview):
         rid = root()
@@ -473,9 +594,18 @@ def create_router(services: Any) -> APIRouter:
             db(),
             """SELECT r.id,r.rule_id,r.state,r.version,r.created_at,count(i.id) AS items
             FROM upgrade_run r LEFT JOIN upgrade_item i ON i.run_id=r.id
-            WHERE r.root_id=? GROUP BY r.id ORDER BY r.created_at DESC LIMIT 100""",
+            WHERE r.root_id=? GROUP BY r.id ORDER BY r.created_at DESC,r.id DESC LIMIT 100""",
             root(),
         )
+
+    @router.get("/upgrade-runs/page", response_model=RunPage)
+    async def run_history(
+        ruleId: str | None = Query(default=None, max_length=100),
+        state: str | None = Query(default=None, max_length=40),
+        edge: str | None = Query(default=None, max_length=100),
+        newer: bool = False, limit: int = Query(default=30, ge=1, le=100),
+    ):
+        return upgrade_history(db(), root(), ruleId, state, edge, newer, limit)
 
     @router.get("/upgrade-runs/{key}")
     async def run(key: str):
@@ -498,7 +628,19 @@ def create_router(services: Any) -> APIRouter:
             WHERE i.run_id=? ORDER BY a.path""",
             key,
         )
+        receipts = rows(db(), """SELECT i.id AS item,rc.committed_at AS committedAt,
+                rc.new_version=a.current_version_id AS isCurrent,rc.new_version AS newVersion,
+                e.state AS oldFileState,e.due_at AS protectedUntil,cf.ownership AS oldOwnership
+            FROM upgrade_item i JOIN media_asset a ON a.id=i.asset_id AND a.root_id=?
+            JOIN upgrade_receipt rc ON rc.item_id=i.id
+            LEFT JOIN recycle_entry e ON e.receipt_id=rc.id
+            LEFT JOIN cloud_file cf ON cf.id=e.file_id WHERE i.run_id=? ORDER BY e.id""", root(), key)
+        # Historical data may have several protected files. Never infer a deadline for personal files.
+        by_item: dict[str, list[dict]] = {}
+        for receipt in receipts:
+            by_item.setdefault(receipt.pop("item"), []).append(receipt)
         for item in record["items"]:
+            item["deliveries"] = by_item.get(item["id"], [])
             item["current"], item["options"] = upgrades.preview_options(db(), item["id"])
             item["acquisitions"] = rows(
                 db(),
@@ -553,6 +695,27 @@ def create_router(services: Any) -> APIRouter:
             return {"id": identifier, "state": "authorized"}
 
         return execute(db(), root() + "/acquisition/" + key + "/" + item_id, cmd, action)
+
+    @router.get("/upgrade-runs/{key}/acquisition-operations/{operation_id}", response_model=AcquisitionAccepted)
+    async def acquisition_receipt(
+        key: str, operation_id: str,
+        previewId: str = Query(min_length=36, max_length=36),
+        version: int = Query(ge=0),
+        itemId: str | None = Query(default=None, min_length=1, max_length=100),
+    ):
+        """Match the same immutable consent digest. A miss is never proof of rejection."""
+        if not 8 <= len(operation_id) <= 100:
+            raise HTTPException(404, "暂未找到本次授权回执")
+        rid = root()
+        cmd = AcquisitionConsent(operationId=operation_id, version=version, previewId=previewId, confirm=True)
+        scope = f"{rid}/acquisition/{key}/{itemId}" if itemId is not None else f"{rid}/acquisition-group/{key}"
+        row = db().execute(
+            "SELECT response FROM resource_command WHERE id=? AND digest=?",
+            (operation_id, sha256((scope + cmd.model_dump_json()).encode()).hexdigest()),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "暂未找到本次授权回执")
+        return json.loads(row["response"])
 
     @router.get("/upgrade-runs/{key}/acquisition-groups", response_model=list[AcquisitionGroup])
     async def acquisition_groups(key: str):
@@ -615,6 +778,49 @@ def create_router(services: Any) -> APIRouter:
 
         return execute(db(), root() + "/cancel/" + key, cmd, action)
 
+    @router.get("/reviews/inbox", response_model=DecisionPage)
+    async def decision_inbox(
+        scope: Literal["all", "resources"] = "all",
+        cursor: str | None = Query(default=None, max_length=768),
+        limit: int = Query(default=40, ge=1, le=100),
+    ):
+        root_id = root()
+        binding = json.dumps([root_id, scope])
+        anchor = decode_review_cursor(binding, cursor) if cursor else None
+        result = await read_snapshot(db(), lambda conn: decision_page(conn, root_id, scope, limit, anchor))
+        for row in result["items"]:
+            row["cursor"] = review_cursor(binding, row["updatedAt"], row["id"])
+        if result["nextCursor"]:
+            result["nextCursor"] = review_cursor(binding, *result["nextCursor"])
+        return result
+
+    @router.get("/reviews/page", response_model=ReviewPage)
+    async def paged_reviews(
+        cursor: str | None = Query(default=None, max_length=512),
+        limit: int = Query(default=50, ge=1, le=100),
+    ):
+        conn = db()
+        root_id = root()
+        selected = f"WITH review_rows AS ({UPGRADE_REVIEWS}) "
+        where = "WHERE (sort_at,id) < (?,?)" if cursor else ""
+        args = decode_review_cursor(root_id, cursor) if cursor else ()
+        # Count by the same scope, not by page length. The outer LEFT JOIN
+        # preserves the count even when a concurrent decision emptied this page.
+        result = rows(
+            conn,
+            selected + f"""SELECT counted.total, page.* FROM (SELECT COUNT(*) AS total FROM review_rows) counted
+                LEFT JOIN (SELECT * FROM review_rows {where} ORDER BY sort_at DESC,id DESC LIMIT ?) page ON 1=1
+                ORDER BY page.sort_at DESC,page.id DESC""",
+            root_id, *args, limit + 1,
+        )
+        items = [row for row in result if row["id"] is not None]
+        page = items[:limit]
+        next_cursor = review_cursor(root_id, page[-1]["sort_at"], page[-1]["id"]) if len(items) > limit else None
+        return {
+            "items": page, "total": result[0]["total"], "nextCursor": next_cursor,
+            "asOf": datetime.now(timezone.utc).isoformat(),
+        }
+
     @router.get("/reviews", response_model=list[ResourceReview])
     async def reviews(scope: Literal["all", "upgrade"] = "all"):
         # Dry view only: a sleeping external request is not a human decision.
@@ -622,25 +828,7 @@ def create_router(services: Any) -> APIRouter:
         root_id = root()
         result = rows(
             conn,
-            """SELECT COALESCE(alert.id,i.id) AS id,r.id AS run_id,a.path,
-                      CASE WHEN alert.id IS NOT NULL THEN 'provider_unconfirmed' ELSE i.reason END AS reason,
-                      CASE WHEN alert.id IS NOT NULL THEN 'original_request'
-                           WHEN i.reason='ownership' THEN 'ownership'
-                           WHEN i.reason='probe_required' THEN 'media_spec'
-                           ELSE 'version_choice' END AS category
-               FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
-               JOIN media_asset a ON a.id=i.asset_id AND a.root_id=r.root_id
-               LEFT JOIN upgrade_acquisition alert ON alert.item_id=i.id AND alert.state='observe_only'
-                 AND julianday(alert.updated_at) <= julianday('now','-1 day')
-               WHERE r.root_id=? AND (alert.id IS NOT NULL OR (
-                   r.state='preview' AND i.state='review' AND a.state='present' AND a.current_version_id=i.version_id
-                   AND NOT EXISTS(SELECT 1 FROM upgrade_acquisition held
-                     WHERE held.state IN ('authorized','observe_only') AND (
-                       held.item_id=i.id OR EXISTS(SELECT 1 FROM upgrade_acquisition_member member
-                                                   WHERE member.acquisition_id=held.id AND member.item_id=i.id)
-                     ))
-               ))
-               ORDER BY COALESCE(alert.updated_at,r.created_at) DESC,id LIMIT 200""",
+            UPGRADE_REVIEWS + " ORDER BY sort_at DESC,id DESC LIMIT 200",
             root_id,
         )
         if scope == "all" and len(result) < 200:
@@ -661,28 +849,47 @@ def create_router(services: Any) -> APIRouter:
 
     @router.get("/recycle-entries")
     async def recycling():
-        return rows(
-            db(),
-            """SELECT e.id,e.version,e.state,e.due_at,f.path,f.ownership FROM recycle_entry e
-            JOIN cloud_file f ON f.id=e.file_id ORDER BY e.due_at LIMIT 200""",
-        )
+        return rows(db(), f"""SELECT id,version,state,due_at,path,ownership FROM ({recycle_review.ROWS})
+                       ORDER BY due_at,id LIMIT 200""", root())
+
+    def recycle_entry(key):
+        return recycle_review.public(one(db(), recycle_review.ROWS + " AND e.id=?", root(), key))
+
+    # Before looking up a v6.0.1 receipt (keep/confirm used an unscoped digest),
+    # check the root using the original receipt. Never grant new authority on replay.
+    def recycle_scope(key, decision):
+        return (root() + "/restore/" if decision == "restore" else "keep/" if decision == "keep" else "recycle/") + key
+
+    @router.get("/recycle-entries/{key}/operations/{operation_id}", response_model=RecycleOperationReceipt)
+    async def recycle_receipt(key: str, decision: Literal["keep","restore"],
+                              operation_id: str = Path(min_length=8, max_length=100), version: int = Query(ge=0)):
+        item = recycle_entry(key)
+        cmd = Command(operationId=operation_id,version=version)
+        result = previous_result(db(), cmd, command_digest(recycle_scope(key, decision), cmd))
+        return {"entry": item, "result": result}
 
     @router.post("/recycle-entries/{key}/keep")
     async def keep(key: str, cmd: Command):
+        recycle_entry(key)
+
         def action():
+            if not recycle_entry(key)["canKeep"]:
+                raise HTTPException(409, "文件已变化，请重新核对")
             if (
                 not db()
                 .execute(
                     """UPDATE recycle_entry SET state='kept',version=version+1
-                WHERE id=? AND version=? AND state IN ('protected','review')""",
-                    (key, cmd.version),
+                WHERE id=? AND version=? AND state IN ('protected','review')
+                  AND receipt_id IN (SELECT u.id FROM upgrade_receipt u
+                    JOIN upgrade_item i ON i.id=u.item_id JOIN upgrade_run r ON r.id=i.run_id WHERE r.root_id=?)""",
+                    (key, cmd.version, root()),
                 )
                 .rowcount
             ):
                 raise HTTPException(409, "回收记录已变化")
             return {"id": key, "version": cmd.version + 1}
 
-        return execute(db(), "keep/" + key, cmd, action)
+        return execute(db(), recycle_scope(key, "keep"), cmd, action)
 
     @router.post("/upgrade-runs/{key}/confirm", status_code=202)
     async def confirm(key: str, cmd: Confirmation):
@@ -697,12 +904,14 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/recycle-entries/{key}/restore", status_code=202)
     async def restore(key: str, cmd: Command):
-        return execute(
-            db(),
-            root() + "/restore/" + key,
-            cmd,
-            lambda: replacement.restore(db(), key, cmd.version, root()),
-        )
+        recycle_entry(key)
+
+        def action():
+            if not recycle_entry(key)["canRestore"]:
+                raise HTTPException(409, "旧版不可恢复，请重新核对文件和引用")
+            return replacement.restore(db(), key, cmd.version, root())
+
+        return execute(db(), recycle_scope(key, "restore"), cmd, action)
 
     @router.get("/organize-plans/{key}")
     async def detail(key: str):
@@ -739,7 +948,10 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/recycle-entries/{key}/confirm", status_code=202)
     async def confirm_recycle(key: str, cmd: Command):
+        recycle_entry(key)
+
         def action():
+            recycle_entry(key)
             from app.application import recycling
 
             if (
@@ -754,8 +966,14 @@ def create_router(services: Any) -> APIRouter:
                 .rowcount
             ):
                 raise HTTPException(409, "回收授权或文件版本已变化")
+            # Check the unchanged receipt and every active reference inside the
+            # transaction. The worker still verifies everything again before I/O.
+            try:
+                recycling.eligible(db(), {"id": key, "version": cmd.version + 1}, datetime.now(timezone.utc))
+            except (KeyError, TypeError, ValueError):
+                raise HTTPException(409, "回收凭据、文件或引用已变化") from None
             return {"id": key, "version": cmd.version + 1}
 
-        return execute(db(), "recycle/" + key, cmd, action)
+        return execute(db(), recycle_scope(key, "confirm"), cmd, action)
 
     return router

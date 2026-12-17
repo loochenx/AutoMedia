@@ -1,6 +1,9 @@
 """Message work owns a file-thread connection and the caller's transaction."""
 from dataclasses import dataclass
 from collections.abc import Callable,Sequence
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
 import sqlite3
 import threading
 
@@ -9,6 +12,7 @@ from app.job_center.resources_enqueue import enqueue_share_scan
 from app.job_center.store import JobStore
 from app.pipeline_store import PipelineStore
 from app.services.pipeline_intake import MessageIntake
+from app.transactions import repository_write
 
 
 @dataclass(frozen=True)
@@ -37,8 +41,37 @@ def _intake(own: sqlite3.Connection,checkpoint: Callable[[],None]) -> MessageInt
     return MessageIntake(own,PipelineStore(own),subscription,movie_gap,pack_gaps,lambda:queue,checkpoint=checkpoint)
 
 
+class MessageOperationConflict(ValueError):
+    """An operation ID already belongs to a different authorization."""
+
+
+def read_receipt(conn: sqlite3.Connection, operation_id: str) -> dict | None:
+    row = conn.execute("SELECT response FROM resource_command WHERE id=?", ("intake:" + operation_id,)).fetchone()
+    return json.loads(row["response"]) if row else None
+
+
+def commit_with_receipt(
+    conn: sqlite3.Connection, service: MessageIntake, text: str, selections: Sequence[dict], operation_id: str,
+) -> dict:
+    key = "intake:" + operation_id
+    # Store a digest rather than pasted message text, provider links, or access codes.
+    digest = sha256(json.dumps([text, selections], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    with repository_write(conn):
+        existing = conn.execute("SELECT digest,response FROM resource_command WHERE id=?", (key,)).fetchone()
+        if existing:
+            if existing["digest"] != digest:
+                raise MessageOperationConflict("这次授权的范围已变更，请核对原操作")
+            return json.loads(existing["response"])
+        response = service.commit_message_links(text, selections)
+        conn.execute(
+            "INSERT INTO resource_command VALUES(?,?,?,?)",
+            (key, digest, json.dumps(response), datetime.now(timezone.utc).isoformat()),
+        )
+        return response
+
+
 async def message_work_async(conn: sqlite3.Connection,text: str, *, subscription_ids: Sequence[str] | None=None,
-                             selections: Sequence[dict] | None=None) -> dict:
+                             selections: Sequence[dict] | None=None, operation_id: str | None=None) -> dict:
     if conn.in_transaction:raise RuntimeError('message_work_requires_idle_owner')
     if len(text.encode())>131072:raise ValueError('消息内容过长，请分批预览')
     if (subscription_ids is None)==(selections is None):raise ValueError('请选择预览或提交')
@@ -56,7 +89,10 @@ async def message_work_async(conn: sqlite3.Connection,text: str, *, subscription
                 result=service.preview_message_links(text,subscription_ids)
             else:
                 assert selections is not None
-                result=service.commit_message_links(text,selections)
+                result = (
+                    commit_with_receipt(own, service, text, selections, operation_id)
+                    if operation_id else service.commit_message_links(text, selections)
+                )
             checkpoint();return result
         finally:own.rollback();own.set_progress_handler(None,0)
     return await filesystem_work(conn,lambda:None,execute)

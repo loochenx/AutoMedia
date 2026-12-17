@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import { api, post } from "../api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { api, ApiError, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, Status } from "../components/UI";
+import { createRequestId } from "../requestId";
 import { markFormSaved, useActionFeedback } from "../hooks";
 import type {
   PackRow,
@@ -10,6 +11,8 @@ import type {
   PackScanResumable as Resumable,
 } from "../types";
 import { episodeCode, fileSizeLabel, packRowStatusLabel } from "../uiLabels";
+
+import { packOperation, setPackOperation } from "./packReceipts";
 
 export type { Resumable };
 
@@ -53,7 +56,7 @@ export function PackFillDialog({
 }: {
   subscriptionId: string;
   scanId?: string;
-  onClose: () => void;
+  onClose: (transferId?: string) => void;
   onDone: () => Promise<void>;
   onRestart?: { label: string; run: () => void };
 }) {
@@ -63,11 +66,23 @@ export function PackFillDialog({
   const [url, setUrl] = useState("");
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const action = useActionFeedback();
+  const ownOp=useRef("");
+  const [unknown,setUnknown]=useState("");
+  const [posted,setPosted]=useState("");
+  const scope = { subscriptionId, jobId };
+  const operationId = packOperation(params, scope);
+  const verify=!!operationId && (operationId!==ownOp.current || operationId===unknown);
+  const receipt=useQuery({
+    queryKey:["pack-receipt",subscriptionId,operationId],enabled:verify,retry:false,
+    queryFn:({signal})=>api<{transferId:string;episodeCount:number}>(
+      `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/operations/${encodeURIComponent(operationId)}`, {signal}),
+  });
 
   const setScan = (next: string | null) => setParams((current) => {
     const value = new URLSearchParams(current);
     if (next) value.set("scan", next);
     else value.delete("scan");
+    value.delete("packOp");
     return value;
   }, { replace: true });
 
@@ -76,7 +91,7 @@ export function PackFillDialog({
     queryFn: () => api<PackScanResult>(
       `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/scan/${encodeURIComponent(jobId || "")}`,
     ),
-    enabled: Boolean(jobId),
+    enabled: Boolean(jobId) && !verify,
     // 一次 115 目录读取要一秒，一个分享扫完通常在分钟级；两秒一问既跟得上进度，
     // 也不会把速率预算浪费在轮询上。
     refetchInterval: (query) => {
@@ -101,7 +116,7 @@ export function PackFillDialog({
     queryFn: () => api<{ scan: Resumable | null }>(
       `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/scan`,
     ),
-    enabled: !jobId,
+    enabled: !jobId && !verify,
   });
   const previous = resumable.data?.scan;
 
@@ -122,6 +137,19 @@ export function PackFillDialog({
       checked: checked && row.options.length > 0,
     },
   ])));
+
+  if (verify) return <section className="pack-panel">
+    {receipt.isFetching ? <Loading>正在核对原授权…</Loading> : receipt.data?.transferId ? <>
+      <p role="status">{receipt.data.episodeCount} 集已排队转存，尚未确认入库。</p>
+      <div className="button-row">
+        <Link to={"/resources?view=transfers&batch="+encodeURIComponent(receipt.data.transferId)}>查看获取批次</Link>
+        <button onClick={() => onClose(receipt.data.transferId)}>{onRestart ? "完成这条" : "完成"}</button>
+      </div>
+    </> : <>
+      <p role="status">暂未查到原授权，不代表提交失败。请勿再次转存。</p>
+      <button className="primary" onClick={()=>void receipt.refetch()}>核对原授权</button>
+    </>}
+  </section>;
 
   if (!jobId) {
     return (
@@ -313,32 +341,47 @@ export function PackFillDialog({
         <button disabled={action.busy} onClick={restart}>{backLabel}</button>
         <button
           className="primary"
-          disabled={action.busy || !selected.length}
+          disabled={action.busy || !selected.length || !!posted}
           onClick={event => {
             const button = event.currentTarget;
             void action.run(async () => {
-              const result = await post<{ episodeCount: number }>(
-                `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/commit`,
-                {
-                  url: preview.url,
-                  selections: selected.map((row) => ({
-                    taskId: row.taskId,
-                    fileId: choices[row.taskId].fileId,
-                    fileName: (
-                      row.options.find((option) => option.fileId === choices[row.taskId].fileId)?.name
-                      || row.fileName
-                    ),
+              const id=createRequestId();
+              ownOp.current=id;
+              setParams(previous=>{
+                const next=new URLSearchParams(previous);
+                setPackOperation(next, scope, id);
+                return next;
+              },{replace:true});
+              let result:{episodeCount:number;transferId:string};
+              try {
+                result=await post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/commit`,{
+                  url:preview.url, operationId:id,
+                  selections:selected.map(row=>({
+                    taskId:row.taskId,fileId:choices[row.taskId].fileId,
+                    fileName:row.options.find(option=>option.fileId===choices[row.taskId].fileId)?.name || row.fileName,
                   })),
-                },
-              );
+                });
+              } catch(error) {
+                if (!(error instanceof ApiError) || ![400,403,404,422].includes(error.status)){
+                  if (button.isConnected) markFormSaved(button);
+                  setUnknown(id);
+                } else if (button.isConnected) {
+                  setParams(previous=>{
+                    const next=new URLSearchParams(previous);setPackOperation(next, scope, null);return next;
+                  },{replace:true});
+                }
+                throw error;
+              }
+              setPosted(id);
               if (button.isConnected) markFormSaved(button);
               void client.invalidateQueries({ queryKey: ["pack-scan", subscriptionId], refetchType: "none" });
               await onDone();
               if (button.isConnected) {
-                if (!scanId) onClose();
+                if (!scanId) onClose(result.transferId);
                 else {
                   const updated = await scan.refetch();
-                  if (button.isConnected && updated.isSuccess && !updated.data?.preview?.rows.some(row => row.options.length)) onClose();
+                  if (button.isConnected && updated.isSuccess && !updated.data?.preview?.rows.some(row => row.options.length)) onClose(result.transferId);
+                  else if (updated.isSuccess) setPosted("");
                 }
               }
               return result;

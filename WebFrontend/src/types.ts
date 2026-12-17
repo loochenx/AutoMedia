@@ -66,7 +66,6 @@ export type TelegramChannelItem = components["schemas"]["TelegramChannelItem"];
 export type TelegramTaskStatus = components["schemas"]["TelegramTaskStatus"];
 
 export type LibraryItem = components["schemas"]["LibraryItem"];
-export type LibraryPage = components["schemas"]["LibraryPage"];
 export type LibraryOption = components["schemas"]["LibraryOptionItem"];
 export type LibraryDetail = components["schemas"]["LibraryDetailResponse"];
 

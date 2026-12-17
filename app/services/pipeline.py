@@ -943,9 +943,11 @@ class PipelineEngine:
     def manual_movie_gap(self, subscription_id: str) -> Optional[Dict[str, Any]]:
         return self.manual_packs.manual_movie_gap(subscription_id)
 
-    async def commit_manual_pack_async(self,subscription_id: str,url: str,selections: Sequence[Dict[str,Any]]) -> dict:
+    async def commit_manual_pack_async(self,subscription_id: str,url: str,selections: Sequence[Dict[str,Any]], *,
+                                       operation_id: str | None=None) -> dict:
         from app.services.episode_identity.manual_command import commit_identity_pack_async
-        return await commit_identity_pack_async(self.conn, self.config, subscription_id, url, selections, AppPaths.STRM_KEY)
+        return await commit_identity_pack_async(self.conn, self.config, subscription_id, url, selections, AppPaths.STRM_KEY,
+                                                operation_id=operation_id)
 
     def preview_message_links(self, text: str, subscription_ids: Sequence[str]) -> Dict[str, Any]:
         return self.message_intake.preview_message_links(text, subscription_ids)
@@ -954,9 +956,9 @@ class PipelineEngine:
         from app.application.message_commands import message_work_async
         return await message_work_async(self.conn,text,subscription_ids=subscription_ids)
 
-    async def commit_message_links_async(self,text: str,selections: Sequence[dict]) -> dict:
+    async def commit_message_links_async(self,text: str,selections: Sequence[dict], *, operation_id: str | None=None) -> dict:
         from app.application.message_commands import message_work_async
-        return await message_work_async(self.conn,text,selections=selections)
+        return await message_work_async(self.conn,text,selections=selections,operation_id=operation_id)
 
     def _known_resources(self, urls: Iterable[str]) -> Dict[str, Dict[str, Any]]:
         return self.message_intake._known_resources(urls)

@@ -145,6 +145,16 @@ def test_gap_routes_reject_stale_selection_and_redact_invalid_source(setup):
         api.include_router(route.create_router(services))
     with TestClient(api) as client:
         assert client.get("/subscriptions/gaps").json()["total"] == 1
+        subscription = task["subscription_id"]
+        query = {"subscriptionId": subscription, "season": 1, "episode": 1}
+        scoped = client.get("/subscriptions/gaps", params=query).json()
+        assert scoped["scope"] == query
+        assert scoped["total"] == 1 and scoped["items"][0]["taskId"] == task["id"]
+        for change in ({"subscriptionId": "unknown"}, {"season": 2}, {"episode": 2}):
+            excluded = client.get("/subscriptions/gaps", params={**query, **change}).json()
+            assert excluded["total"] == 0 and excluded["items"] == []
+        assert client.get("/subscriptions/gaps", params={"season": 1}).status_code == 422
+        assert client.get("/subscriptions/gaps", params={"subscriptionId": subscription, "episode": 1}).status_code == 422
         assert client.post("/subscriptions/gaps/refresh", json={"taskIds": ["gone"]}).status_code == 409
         assert client.post("/subscriptions/gaps/refresh", json={"taskIds": [task["id"]]}).json()["jobId"]
         result = client.post("/api/v1/external-sources", json={"url": "https://example.com/?token=private"})
@@ -387,3 +397,46 @@ def test_gap_link_wait_and_scheduled_hold_are_not_manual_decisions():
     task = {"state": "pending_search", "episode_hold_reason": None, "gap_status": None}
     assert _state(task, {"reason": "link_backoff"}, True) == ("processing", "等待自动核对资源链接")
     assert _state({**task, "episode_hold_reason": "scheduled"}, {}, False) == ("waiting", "等待计划播出")
+
+
+def test_scoped_gap_closes_after_independent_local_delivery_without_requeue(setup):
+    """Between the detail read and manual action a new, signed STRM reaches the active catalog."""
+    from pathlib import Path
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.application.asset_inventory import scan_root
+    from app.config import AppPaths
+    from app.routes.episode_gaps import create_router
+    from app.services.strm import build_strm_url
+    from app.services.episode_identity.inventory_backfill import backfill_inventory_page
+
+    conn, engine, center, task = setup
+    services = SimpleNamespace(db_conn=SimpleNamespace(connection=lambda: conn),
+                               library=lambda: engine.snapshots, api_jobs=center, api_pipeline=engine)
+    app = FastAPI()
+    app.include_router(create_router(services))
+    scope = {"subscriptionId": task["subscription_id"], "season": 1, "episode": 1}
+    with TestClient(app) as client:
+        assert client.get("/subscriptions/gaps", params=scope).json()["total"] == 1
+        key = AppPaths.STRM_KEY.read_bytes()
+        show = Path(engine.config.localMediaRoot) / "剧集" / "测试剧 {tmdb-901}"
+        season = show / "Season 1"
+        season.mkdir(parents=True)
+        (show/"tvshow.nfo").write_text("<tvshow><tmdbid>901</tmdbid></tvshow>")
+        target = season / "S01E01.strm"
+        target.write_text(build_strm_url("http://media.invalid", "/Media/example.mkv", "fixture", "drive", key=key))
+        target.with_suffix(".nfo").write_text("<episodedetails><season>1</season><episode>1</episode></episodedetails>")
+        root_id = engine.config.inventory["rootId"]
+        assert scan_root(conn, root_id, signing_key=key)["status"] == "published"
+        before = conn.execute("SELECT COUNT(*) FROM job_run").fetchone()[0]
+        blocked = client.get("/subscriptions/gaps", params=scope).json()
+        assert blocked["inventoryBlocked"] == 1 and not blocked["items"]
+        assert client.post("/subscriptions/gaps/refresh", json={"taskIds":[task["id"]]}).status_code == 409
+        scan = conn.execute("SELECT published_scan_id FROM asset_root WHERE id=?", (root_id,)).fetchone()[0]
+        backfill_inventory_page(conn, root_id, scan, checkpoint=lambda: None)
+        assert engine.snapshots.present_episodes(901) == {(1, 1)}
+        assert client.post("/subscriptions/gaps/refresh", json={"taskIds":[task["id"]]}).status_code == 409
+        empty = client.get("/subscriptions/gaps", params=scope).json()
+        assert empty["scope"] == scope and empty["items"] == [] and empty["counts"]["all"] == 0
+        assert conn.execute("SELECT COUNT(*) FROM job_run").fetchone()[0] == before
+        assert not conn.execute("SELECT 1 FROM transfer_job").fetchone() and target.is_file()

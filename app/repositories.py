@@ -186,6 +186,13 @@ class SubscriptionRepo:
             subs.append(s)
         return subs
 
+    def work_scopes(self, tmdb_id: int, kind: str) -> List[Dict[str, Any]]:
+        """Only expose exact catalog scopes, including past subscriptions, newest archive first."""
+        return [dict(row) for row in self.conn.execute(
+            """SELECT id,season,archived_at FROM subscription WHERE tmdb_id=? AND kind=?
+               ORDER BY archived_at DESC, id""", (tmdb_id, kind),
+        )]
+
     def get(self, identifier: str) -> Dict[str, Any] | None:
         row = self.conn.execute("SELECT * FROM subscription WHERE id=?", (identifier,)).fetchone()
         if row is None:

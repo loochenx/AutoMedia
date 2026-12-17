@@ -95,7 +95,8 @@ test("单文件获取先核对再授权，丢回执仍沿用同一授权，不�
   await installMobileFixtures(page);
   let state = "";
   let transferCalls = 0;
-  const requests: unknown[] = [];
+  const requests: Array<{operationId:string;previewId:string}> = [];
+  let receiptReads=0;
   let runSaves = 0;
   await page.route("**/api/v1/upgrade-assets", route => route.fulfill({ json: [{
     id: "asset-copy", path: "电影/测试电影/在库.strm", ownership: "system",
@@ -128,9 +129,17 @@ test("单文件获取先核对再授权，丢回执仍沿用同一授权，不�
   });
   await page.route("**/api/v1/upgrade-runs/preview-copy/items/item-copy/acquisition-confirm", route => {
     requests.push(route.request().postDataJSON());
-    if (requests.length === 1) return route.abort("failed");
-    state = "observe_only";
-    return route.fulfill({ status: 202, json: { id: "copy-a", state: "authorized" } });
+    return route.abort("failed");
+  });
+  await page.route("**/api/v1/upgrade-runs/preview-copy/acquisition-operations/*", route=>{
+    const u=new URL(route.request().url());
+    expect(route.request().method()).toBe("GET");
+    expect(u.pathname.split("/").at(-1)).toBe(requests[0].operationId);
+    expect(u.searchParams.get("itemId")).toBe("item-copy");
+    expect(u.searchParams.get("previewId")).toBe(requests[0].previewId);
+    if(++receiptReads===1)return route.fulfill({status:404,json:{detail:"暂未找到"}});
+    state="observe_only";
+    return route.fulfill({json:{id:"copy-a",state:"authorized"}});
   });
   await page.route("**/api/v1/upgrade-runs/preview-copy/confirm", route => {
     transferCalls += 1;
@@ -148,9 +157,11 @@ test("单文件获取先核对再授权，丢回执仍沿用同一授权，不�
   expect(requests).toEqual([]);
   await page.getByRole("button", { name: "获取这个文件，保留原版" }).click();
   await expect(page.getByText(/暂未收到授权回执/)).toBeVisible();
-  await page.getByRole("button", { name: "核对本次授权" }).click();
+  await expect(page.getByRole("button",{name:"获取这个文件，保留原版"})).toHaveCount(0);
+  await page.reload();
   await expect(page.getByText(/正在核对原请求，不会再次提交/)).toBeVisible();
-  expect(requests).toEqual([requests[0], requests[0]]);
+  expect(receiptReads).toBeGreaterThanOrEqual(2);
+  expect(requests).toHaveLength(1);
   expect(requests[0]).toMatchObject({ confirm: true, version: 1, operationId: expect.stringMatching(requestIdV4) });
   expect(transferCalls).toBe(0);
   await expect(page.getByRole("button", { name: "确认洗版", exact: true })).toHaveCount(0);
@@ -163,8 +174,8 @@ test("单文件获取先核对再授权，丢回执仍沿用同一授权，不�
 
 test("同一分享的多集只产生一次批次授权，不自动替换任何原版", async ({ page }) => {
   await installMobileFixtures(page);
-  let accepted = false;
-  const calls: unknown[] = [];
+  let accepted = false, lookedUp=0;
+  const calls: Array<{operationId:string;previewId:string}|string> = [];
   await page.route("**/api/v1/upgrade-assets", route=>route.fulfill({json:[]}));
   await page.route("**/api/v1/upgrade-runs?*", route=>route.fulfill({json:[]}));
   await page.route("**/api/v1/upgrade-runs/batch-demo", route=>route.fulfill({json:{
@@ -187,8 +198,18 @@ test("同一分享的多集只产生一次批次授权，不自动替换任何�
   });
   await page.route("**/api/v1/upgrade-runs/batch-demo/acquisition-group-confirm", route=>{
     calls.push(route.request().postDataJSON());
-    accepted = true;
-    return route.fulfill({status:202,json:{id:"batch-demo-receipt",state:"authorized"}});
+    return route.abort("connectionreset");
+  });
+  await page.route("**/api/v1/upgrade-runs/batch-demo/acquisition-operations/*",route=>{
+    const u=new URL(route.request().url());
+    const sent=calls[0]; if(typeof sent!=="object")throw Error("missing authorization");
+    expect(route.request().method()).toBe("GET");
+    expect(u.pathname.split("/").at(-1)).toBe(sent.operationId);
+    expect(u.searchParams.get("previewId")).toBe(sent.previewId);
+    expect(u.searchParams.has("itemId")).toBe(false);
+    if(++lookedUp===1)return route.fulfill({status:404,json:{detail:"暂未找到"}});
+    accepted=true;
+    return route.fulfill({json:{id:"batch-demo-receipt",state:"authorized"}});
   });
   await page.route("**/api/v1/upgrade-runs/batch-demo/confirm", route=>{
     calls.push("不应替换");
@@ -203,7 +224,11 @@ test("同一分享的多集只产生一次批次授权，不自动替换任何�
   await expect(page.getByText(/第二集.2160p.mkv/)).toBeVisible();
   expect(calls).toEqual([]);
   await page.getByRole("button",{name:"获取 2 个文件，保留原版"}).click();
+  await expect(page.getByText(/暂未收到授权回执/)).toBeVisible();
+  await expect(page.getByLabel("选择同分享候选")).toHaveCount(0);
+  await page.getByRole("button",{name:"核对整批授权"}).click();
   await expect(page.getByText("已授权获取，等待处理。原版保留。")).toHaveCount(2);
+  expect(lookedUp).toBe(2);
   expect(calls).toEqual([{
     version:1,operationId:expect.stringMatching(requestIdV4),confirm:true,
     previewId:"11111111-1111-4111-8111-111111111111",
@@ -262,8 +287,10 @@ test("长期规则需确认自动操作，排除集随规则提交", async ({ pa
     return route.fulfill({ json: { id: "rule-a", version: 1 } });
   });
   await page.goto("/library/upgrades");
+  await expect(page.getByRole("button",{name:"启用长期检查"})).toHaveCount(0);
+  await page.getByRole("button",{name:"长期规则",exact:true}).click();
+  await page.getByRole("button",{name:"新建规则"}).click();
   await page.getByLabel("作品").selectOption("tv-13");
-  await page.getByText("长期规则设置", { exact: true }).click();
   await expect(page.getByLabel("执行方式")).toHaveValue("review");
   await page.getByLabel("执行方式").selectOption("both");
   await page.getByLabel("排除分集").fill("第一集");
@@ -306,9 +333,9 @@ test("长期规则目录命中只显示待核对入口", async ({ page }) => {
 test("批次详情把 STRM 交付和待选候选分开显示", async ({ page }) => {
   await installMobileFixtures(page);
   await page.route("**/api/v1/upgrade-assets", route => route.fulfill({json:[]}));
-  await page.route("**/api/v1/transfers?*", route => route.fulfill({json:[
+  await page.route("**/api/v1/storage/resources?*", route => route.fulfill({json:{items:[
     {id:"batch-demo",state:"completed",path:"同分享测试批次",files:2,tasks:1},
-  ]}));
+  ],total:1}}));
   await page.route("**/api/v1/transfers/batch-demo", route=>route.fulfill({json:{
     summary:{files:2,subscriptionRequests:1,subscriptionDelivered:1,
       upgradeRequests:1,upgradeCandidates:1,upgradeReview:0,upgradeDelivered:0,truncated:false},
@@ -317,12 +344,12 @@ test("批次详情把 STRM 交付和待选候选分开显示", async ({ page }) 
     upgradeMembers:[{item_id:"item-b",run_id:"run-demo",asset_path:"第2集.strm",file_path:"第2集.mkv",
       outcome:"candidate",state:"candidate",receipt_id:null}],
   }}));
-  await page.goto("/library/upgrades");
-  await page.getByRole("button",{name:"获取批次"}).click();
+  await page.goto("/resources");
+  await page.getByRole("link",{name:"获取记录",exact:true}).click();
   await page.getByText("查看批次详情",{exact:true}).click();
   await expect(page.getByText("第 1 季第 1 集 · 已交付，有 STRM 回执")).toBeVisible();
   await expect(page.getByText("· 候选待选，未换版",{exact:false})).toBeVisible();
-  await expect(page.getByRole("link",{name:"第2集.strm"})).toHaveAttribute("href","/library/upgrades?run=run-demo");
+  await expect(page.getByRole("link",{name:"第2集.strm"})).toHaveAttribute("href","/library/upgrades?run=run-demo&item=item-b");
   await expect(page.getByText("识别到 2 个云端文件。文件已获取不等于已入库。")).toBeVisible();
 });
 
@@ -383,4 +410,115 @@ test("历史资产按回执区分管理权限，确认只提交所选版本", as
   await expect(page.getByText("文件归属 · 1 项待核对")).toBeVisible();
   expect(commands).toEqual([{operationId:expect.stringMatching(requestIdV4),version:7,
     versionId:"version-1",ownership:"system",confirm:true}]);
+});
+
+test("取消最后一集不会把洗版范围扩大为全剧", async ({ page }) => {
+  await installMobileFixtures(page);
+  const submitted: unknown[] = [];
+  await page.route("**/api/v1/upgrade-assets", route => route.fulfill({ json: [1, 2].map(episode => ({
+    id: "asset-" + episode, path: "测试剧 S01E0" + episode + ".strm", ownership: "system",
+    identity: { kind: "tv", tmdb_id: 42, season: 1, episode },
+  })) }));
+  await page.route("**/api/v1/upgrade-runs", route => {
+    submitted.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { detail: "测试仅核对请求范围" } });
+  });
+  await page.goto("/library/upgrades");
+  await page.getByLabel("作品").selectOption("tv-42");
+  await page.getByRole("radio", { name: /指定集/ }).check();
+  const first = page.getByRole("checkbox", { name: "测试剧 S01E01.strm" });
+  const preview = page.getByRole("button", { name: "预览洗版" });
+  await first.check();
+  await first.uncheck();
+  await expect(page.getByRole("radio", { name: "指定集 · 已选 0 集" })).toBeChecked();
+  await expect(preview).toBeDisabled();
+  expect(submitted).toHaveLength(0);
+  await first.check();
+  await preview.click();
+  await expect.poll(() => submitted.length).toBe(1);
+  expect(submitted[0]).toEqual(expect.objectContaining({ scopeMode: "selected", assets: ["asset-1"] }));
+});
+
+test("从计划记录打开具体项目，刷新仍定位且不提交", async ({ page }) => {
+  await installMobileFixtures(page);
+  await page.route("**/api/v1/upgrade-assets", route => route.fulfill({json:[]}));
+  await page.route("**/api/v1/upgrade-runs/page?*", route => route.fulfill({json:{items:[{
+    id:"stored-run",state:"preview",createdAt:"2026-12-17T00:00:00Z",title:"保存的计划",
+    ruleId:null,kind:"movie",tmdbId:21,season:null,items:1,delivered:0,skipped:0,review:1,uncertain:0,
+  }],total:1,newer:null,older:null}}));
+  let writes = 0;
+  await page.route("**/api/v1/upgrade-runs/stored-run", route => {
+    if (route.request().method() !== "GET") writes++;
+    return route.fulfill({json:{
+      id:"stored-run",state:"preview",version:1,writesEnabled:false,items:[
+        {id:"stored-item",path:"保留证据.strm",state:"review",reason:"upgrade",stale:0},
+      ],
+    }});
+  });
+  await page.goto("/library/upgrades?view=upgrade-runs");
+  await page.getByRole("button",{name:"查看计划"}).click();
+  await expect(page).toHaveURL(/run=stored-run/);
+  await page.reload();
+  await expect(page.getByText("保留证据.strm")).toBeVisible();
+  await page.goto("/library/upgrades?run=stored-run&item=stored-item");
+  await expect(page.locator("#upgrade-item-stored-item")).toBeFocused();
+  expect(writes).toBe(0);
+});
+
+test("编辑长期规则复用版本，保留高级限制，不启动手动洗版",async({page})=>{
+  await installMobileFixtures(page);
+  const calls: Array<{method:string,body:unknown}> = [];
+  await page.route("**/api/v1/upgrade-assets",route=>route.fulfill({json:[{
+    id:"episode-4",path:"剧集/已有剧/S02E04.strm",ownership:"system",
+    identity:{kind:"tv",tmdb_id:21,season:2},
+  }]}));
+  await page.route("**/api/v1/upgrade-rules",route=>route.fulfill({json:[{
+    id:"rule-existing",enabled:0,version:7,state:"paused",
+    policy:{kind:"tv",tmdbId:21,season:2,resolution:null,dynamic:["HDR","DV"],hours:24,
+      codec:"H.265",excludeEpisodes:["S02E05"],maxBytes:100000},
+  }]}));
+  await page.route("**/api/v1/upgrade-rules/rule-existing",route=>{
+    calls.push({method:route.request().method(),body:route.request().postDataJSON()});
+    return route.fulfill({json:{id:"rule-existing",version:8}});
+  });
+  await page.goto("/library/upgrades?view=upgrade-rules");
+  await page.getByRole("button",{name:"编辑规则"}).click();
+  await expect(page.getByRole("button",{name:"预览洗版"})).toHaveCount(0);
+  await page.getByLabel("检查间隔").selectOption("12");
+  await page.getByRole("button",{name:"保存规则"}).click();
+  await expect.poll(()=>calls).toEqual([{method:"PATCH",body:expect.objectContaining({
+    version:7,enabled:false,policy:expect.objectContaining({season:2,resolution:null,dynamic:["HDR","DV"],
+      hours:12,codec:"H.265",excludeEpisodes:["S02E05"],maxBytes:100000,autoAcquire:false,autoReplace:false}),
+  })}]);
+});
+
+test("规则检查断线后刷新只查原回执，定位去重后的计划而非最新手动记录",async({page})=>{
+  await installMobileFixtures(page);
+  const submissions:string[]=[];
+  await page.route("**/api/v1/upgrade-assets",route=>route.fulfill({json:[]}));
+  await page.route("**/api/v1/upgrade-rules",route=>route.fulfill({json:[{
+    id:"rule-demo",enabled:1,version:2,policy:{kind:"tv",tmdbId:99,season:1,hours:24},
+  }]}));
+  await page.route("**/api/v1/upgrade-rules/rule-demo/check",route=>{
+    submissions.push(route.request().postDataJSON().operationId);return route.abort("connectionreset");
+  });
+  await page.route("**/api/v1/upgrade-rules/rule-demo/checks/*",route=>{
+    expect(route.request().method()).toBe("GET");
+    expect(new URL(route.request().url()).pathname.split("/").at(-1)).toBe(submissions[0]);
+    return route.fulfill({json:{state:"checked",runId:"earlier-exact-plan",executionRunId:null}});
+  });
+  await page.route("**/api/v1/upgrade-runs/page?*",route=>route.fulfill({json:{
+    items:[],total:0,newer:null,older:null,
+  }}));
+  await page.route("**/api/v1/upgrade-runs/earlier-exact-plan",route=>route.fulfill({json:{
+    id:"earlier-exact-plan",state:"satisfied",items:[],version:1,writesEnabled:false,rule_id:"rule-demo",
+  }}));
+  await page.goto("/library/upgrades?view=upgrade-rules");
+  await page.getByRole("button",{name:"立即检查"}).click();
+  await expect(page.getByRole("button",{name:"查看本次结果"})).toBeVisible();
+  await page.reload();
+  await page.getByRole("button",{name:"查看本次结果"}).click();
+  await expect(page).toHaveURL(/run=earlier-exact-plan/);
+  await expect(page.getByRole("heading",{name:"已达标 · 0 项"})).toBeVisible();
+  expect(submissions).toHaveLength(1);
 });

@@ -288,6 +288,7 @@ class JobQueueBucket(TransportModel):
 
 
 class JobSummaryResponse(TransportModel):
+    decisionInbox: bool | None = None
     modules: dict[JobModule, JobCounts]
     functions: dict[JobFunction, JobCounts]
     queue: dict[JobFunction, JobQueueBucket]

@@ -1,5 +1,6 @@
 import { lazy, type ReactNode, Suspense } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { configTabUrl, maintenanceOrigin } from "./configPaths";
 import { Loading, PageHeader } from "../components/UI";
 
 const Drives = lazy(() => import("./config/Pan115Panel").then(module => ({ default: module.Drives })));
@@ -43,15 +44,16 @@ const LEGACY_SECTION_LANDING: Record<string, string> = { services: "115", runtim
 export function ConfigurationPage() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  const origin = maintenanceOrigin(params);
   const requested = params.get("tab") || LEGACY_SECTION_LANDING[params.get("section") || ""];
   const active = items.find((item) => item.tab === requested) ?? items[0];
   return <>
-    <PageHeader title="配置中心" />
+    <PageHeader title="配置中心" extra={origin && <Link className="button-link" to={`/maintenance?operation=${encodeURIComponent(origin)}`}>返回维护事项</Link>} />
     <div className="config-detail-layout">
       <nav className="config-detail-nav" aria-label="配置分区">
-        {groups.map((group) => <div key={group.label}><p>{group.label}</p>{group.items.map((item) => <Link key={item.tab} to={`/config?tab=${item.tab}`} aria-current={active.tab === item.tab ? "page" : undefined}>{item.label}</Link>)}</div>)}
+        {groups.map((group) => <div key={group.label}><p>{group.label}</p>{group.items.map((item) => <Link key={item.tab} to={configTabUrl(item.tab, origin)} aria-current={active.tab === item.tab ? "page" : undefined}>{item.label}</Link>)}</div>)}
       </nav>
-      <select className="config-section-select" aria-label="配置项" value={active.tab} onChange={(event) => navigate(`/config?tab=${event.target.value}`)}>
+      <select className="config-section-select" aria-label="配置项" value={active.tab} onChange={(event) => navigate(configTabUrl(event.target.value, origin))}>
         {groups.map((group) => <optgroup key={group.label} label={group.label}>{group.items.map((item) => <option key={item.tab} value={item.tab}>{item.label}</option>)}</optgroup>)}
       </select>
       <div className="config-panel">

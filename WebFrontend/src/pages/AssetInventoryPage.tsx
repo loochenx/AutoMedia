@@ -99,12 +99,11 @@ export function AssetInventoryPage() {
   });
 
   return <>
-    <PageHeader title="本地资产索引" actions={[{ key: "refresh", label: "刷新状态", onSelect: () => void refresh() }]} />
+    <PageHeader title="媒体目录" actions={[{ key: "refresh", label: "刷新状态", onSelect: () => void refresh() }]} />
     {confirmation.element}
     <ActionNotice feedback={action.feedback} />
-    {overview.data && <p className="muted">{overview.data.inventorySource === "filesystem"
-      ? "本地库存已接管；目录异常时暂停补集。"
-      : "试运行：仅供核对，不参与自动补集或任务完成。"}</p>}
+    {overview.data && overview.data.inventorySource !== "filesystem" &&
+      <p className="muted">当前库存仅供核对，不参与补集。</p>}
     {overview.isLoading ? <Loading /> : overview.error ? <ErrorState error={overview.error} /> : <div className="panel-stack asset-report">
       {!roots.some((item) => item.path === overview.data?.configuredPath) && <section className="panel">
         <h2>登记媒体目录</h2>
@@ -115,7 +114,7 @@ export function AssetInventoryPage() {
       </section>}
       {root && <>
         <section className="panel">
-          <div className="panel-head"><h2>媒体目录</h2></div>
+          <div className="panel-head"><h2>已登记目录</h2></div>
           {roots.length > 1 && <label>选择目录<select aria-label="选择媒体目录" value={root.id} onChange={(event) => {
             const next = new URLSearchParams(params);
             next.set("root", event.target.value);
@@ -131,6 +130,9 @@ export function AssetInventoryPage() {
           </div>
           <p className="muted">上次完整扫描：{root.lastCompleteAt ? dateTimeLabel(root.lastCompleteAt) : "尚未完成"}</p>
           {root.reason && <p role="status">{assetIssueLabel(root.reason)}</p>}
+          {root.publishedScanId && (scanning || root.health === "incomplete") &&
+            <p role="status">本次扫描尚未形成完整库存，仍显示上次完整结果。</p>}
+          {!!root.issueCount && <p><a href="#inventory-scan-issues">查看扫描异常 · {root.issueCount} 项</a></p>}
           {!!root.localChanges?.pendingCount && <p role="status">本地修改待核对：{root.localChanges.pendingCount} 项；扫描目录会先核对修改结果。</p>}
           {!!root.localChanges?.recentConflicts.length && <div role="status">
             <p>最近的本地修改有冲突记录，核对文件后可重新扫描。</p>
@@ -155,7 +157,7 @@ export function AssetInventoryPage() {
             {" · "}<Link to="/maintenance#inventory-schedule">管理定时扫描</Link>
           </p>
         </section>
-        <section className="panel">
+        <section className="panel" id="inventory-scan-issues">
           <div className="panel-head"><h2>扫描问题</h2>{scans.data?.length ? <select aria-label="选择扫描记录" value={scanId} onChange={(event) => setScanChoice({ rootId: root.id, scanId: event.target.value })}>
             {scans.data.map((item) => <option key={item.id} value={item.id}>{dateTimeLabel(item.startedAt)} · {assetScanLabels[item.status] || "待核对"}</option>)}
           </select> : null}</div>
@@ -175,12 +177,22 @@ export function AssetInventoryPage() {
           {assets.isLoading ? <Loading /> : assets.error ? <ErrorState error={assets.error} /> : !assets.data?.items.length ? <Empty action={filter !== "all" && <button type="button" onClick={() => setFilter("all")}>清除筛选</button>}>
             {filter === "all" ? "暂无文件记录" : "没有匹配的文件"}
           </Empty> : <>
-            <div className="list">{assets.data.items.map((asset) => <article className="list-row asset-row" key={asset.id}>
+            <div className="list">{assets.data.items.map((asset) => {
+              const identity = asset.observation.identity;
+              const tmdbId = asset.episodeOutput?.tmdbId ?? identity?.tmdbId;
+              const mediaUrl = asset.state === "present" && asset.observation.status === "verified" &&
+                identity && tmdbId && root.id
+                ? `/library/${encodeURIComponent(`asset:${root.id}:${identity.kind}:${tmdbId}`)}` : null;
+              return <article className="list-row asset-row" key={asset.id}>
               <div><strong className="break-all">{asset.observation.path}</strong><p className="muted">{identityLabel(asset.observation)} · {assetPresenceLabels[asset.state] || "待核对"}</p>
                 {asset.episodeOutput && <p className="muted">当前整理编号 {episodeOutputLabel(asset.episodeOutput)}</p>}
                 <Provenance items={asset.provenance} /></div>
-              <button onClick={() => setVersionChoice({ rootId: root.id, assetId: asset.id })}>查看版本</button>
-            </article>)}</div>
+              <div className="button-row">
+                {mediaUrl && <Link to={mediaUrl}>查看媒体</Link>}
+                <button onClick={() => setVersionChoice({ rootId: root.id, assetId: asset.id })}>查看版本</button>
+              </div>
+            </article>;
+            })}</div>
             <OffsetPager label="资产文件分页" limit={PAGE_SIZE} total={assets.data.total} offset={assetOffset} onChange={(offset) => setAssetPage({ key: assetKey, offset })} />
           </>}
           {selectedAsset && <div className="asset-versions">

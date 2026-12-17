@@ -33,7 +33,7 @@ export function episodeBucket(episode: SubscriptionEpisode): string {
   return "running";
 }
 
-export type EpisodeTaskActions = {
+type EpisodeTaskActions = {
   onRetry: (taskId: string) => void;
   onCancel: (taskId: string) => void;
   onResearch: (taskId: string) => void;

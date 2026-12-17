@@ -78,7 +78,12 @@ jobs:
           path: .mypy_cache
           key: mypy-${{ runner.os }}-${{ hashFiles('app/**/*.py') }}
           restore-keys: mypy-${{ runner.os }}-
+      - name: Fetch immutable v6.0.1 source for offline compatibility fixture
+        if: needs.changes.outputs.backend != 'web'
+        run: git fetch --no-tags --depth=1 origin edc0cea39fb46b435b7f1388ba6669ec89c7d233
       - if: needs.changes.outputs.backend != 'web'
+        env:
+          AUTOMEDIA_REQUIRE_V601_BASELINE: "1"
         run: make check-backend
       - if: needs.changes.outputs.backend == 'web'
         run: .venv/bin/python -m pytest -q tests/test_frontend_security.py tests/test_api_contracts.py tests/test_release_version.py
@@ -187,6 +192,16 @@ jobs:
           with TemporaryDirectory() as root:
               print(exercise(Path(root), "automedia:ci", "automedia-hold:ci", None, None, offline=True))
           PYTHON
+      - name: Verify both image migration CLIs on the same v6.0.1 UX fixture
+        shell: bash
+        env:
+          UX_BASELINE: edc0cea39fb46b435b7f1388ba6669ec89c7d233
+        run: |
+          legacy=$(mktemp -d "$RUNNER_TEMP/ux-v601.XXXXXX")
+          git fetch --no-tags --depth=1 origin "$UX_BASELINE"
+          git archive "$UX_BASELINE" app tests/current_pipeline.py | tar -x -C "$legacy"
+          chmod 0755 "$legacy"
+          sudo python3 tools/ux_image_rehearsal.py "$legacy" "$GITHUB_SHA"
       - uses: actions/setup-python@v7
         if: needs.changes.result == 'skipped' || needs.changes.outputs.backend == 'full'
         with:

@@ -4,14 +4,23 @@ import { installMobileFixtures } from "./mobileFixtures";
 for (const width of [320, 390, 430, 768, 1024, 1440]) {
   test(`${width}px 的核心页面与触控区域`, async ({ page }, testInfo) => {
     // Each viewport covers dozens of navigations and several full-page screenshots.
-    test.setTimeout(60_000);
+    test.setTimeout(90_000);
     const state = await installMobileFixtures(page);
     state.showcase = true;
+    await page.route("**/api/v1/storage/resources?*",route=>route.fulfill({json:{items:[{
+      id:"file-layout",path:"/library/共享目录/需要多看一眼的剧集名称.S02E39.2160p.mkv",
+      state:"delivered",ownership:"system",references_count:1,
+    }],total:1}}));
+    await page.route("**/api/v1/upgrade-assets",route=>route.fulfill({json:[{
+      id:"asset-layout",path:"剧集/布局测试剧/S01E04.strm",ownership:"system",
+      identity:{kind:"tv",tmdb_id:42,season:1},
+    }]}));
     await page.setViewportSize({ width, height: width >= 768 ? 900 : 844 });
     for (const [name, path] of [
       ["subscriptions", "/subscriptions"], ["archive", "/subscriptions?status=archived"], ["add", "/subscriptions/add"],
       ["confirm", "/subscriptions/tmdb/tv/271016?discover=1&q=九门"], ["manage", "/manage"], ["config", "/config?tab=network"],
       ["subscription", "/subscriptions/sub-1"], ["library", "/library"], ["resources", "/resources"],
+      ["resource-storage", "/resources?view=files"], ["upgrade", "/library/upgrades?work=tv-42"],
       ["media-detail", "/library/media-1"], ["resource-detail", "/resources/res-1"], ["jobs", "/jobs"], ["job-detail", "/jobs/job:mobile-1"],
       ["logs", "/jobs?view=logs"], ["maintenance", "/maintenance"], ["updates", "/manage/updates"],
       ["assets", "/library/assets"], ["import", "/library/import"], ["import-history", "/library/import/history/history-1"],
@@ -19,6 +28,8 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
     ]) {
       await page.goto(path);
       await expect(page.locator(".page-header h1")).toBeVisible();
+      if(name==="resource-storage") await expect(page.getByText("需要多看一眼的剧集名称.S02E39.2160p.mkv",{exact:true})).toBeVisible();
+      if(name==="upgrade") await expect(page.getByRole("button",{name:"预览洗版"})).toBeVisible();
       const overflow = await page.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth }));
       expect(overflow.scroll, `${name} ${width}px 页面横向溢出`).toBeLessThanOrEqual(overflow.width);
       if (width < 768) {
@@ -37,7 +48,7 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
       }
       const undersized = await page.locator('input:not([type="checkbox"]):not([type="radio"]), select, textarea').evaluateAll(fields => fields.filter(field => field.getClientRects().length && parseFloat(getComputedStyle(field).fontSize) < 16).length);
       expect(undersized, `${name} 输入框字号`).toBe(0);
-      if (["library", "media-detail", "jobs", "job-detail", "subscriptions", "manage", "config", "subscription"].includes(name)) {
+      if (["library", "media-detail", "jobs", "job-detail", "subscriptions", "manage", "config", "subscription", "resource-storage", "upgrade"].includes(name)) {
         await page.screenshot({ path: testInfo.outputPath(`${width}-${name}.png`), fullPage: true });
       }
     }

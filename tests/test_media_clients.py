@@ -9,7 +9,7 @@ import pytest
 
 from app.config import CredentialStore
 from app.services.notify import NoticeRetry, NotifyRouter, format_ingest_batch
-from app.services.organizer import AutoOrganizer, MediaNaming, decision_lines
+from app.services.organizer import AutoOrganizer, MediaNaming
 from app.services.pan115 import CloudFile
 from app.services.tmdb import TMDBClient, TMDBSearchUnavailable
 
@@ -232,7 +232,6 @@ def test_a_file_with_no_rival_leaves_no_decision_to_explain():
         drive, CloudFile("new", "raw.S01E187.mp4", "/MediaTemp/raw.S01E187.mp4", 2_000, False)
     )
     assert result["decision"] is None
-    assert decision_lines(result["decision"]) == []
 
 
 
@@ -308,16 +307,6 @@ def test_movie_extras_are_not_treated_as_a_second_copy_of_the_feature():
     drive.delete_file_id.assert_not_awaited()
     assert result["removed"] == []
     drive.move_file_id.assert_awaited_once()
-
-
-@pytest.mark.parametrize("old,new,axis",[
-    ("1080p","2160p","分辨率"),("SDR","HDR","动态范围"),
-    ("8bit","10bit","位深"),("2160p","2160p","体积"),("SDR","DoVi","动态范围"),
-])
-def test_candidate_sorting_cannot_authorize_any_file_operation(old,new,axis):
-    from app.services.organizer import _verdict
-    assert _verdict("quality",(new+".mkv",200),(old+".mkv",100))==(True,axis)
-    assert _verdict("size",(new+".mkv",100),(old+".mkv",200))==(False,"体积")
 
 
 def test_one_message_per_work_says_which_episodes_landed():

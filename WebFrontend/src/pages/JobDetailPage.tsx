@@ -1,3 +1,4 @@
+import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DiagnosticDetails } from "../components/DiagnosticDetails";
 import { useState } from "react";
@@ -43,6 +44,7 @@ export function JobDetailPage() {
         queryClient.invalidateQueries({ queryKey: ["jobs"] }),
         queryClient.invalidateQueries({ queryKey: ["job", jobId], exact: true }),
         queryClient.invalidateQueries({ queryKey: ["job-summary"] }),
+        queryClient.invalidateQueries({ queryKey: ["decision-inbox"] }),
         queryClient.invalidateQueries({ queryKey: ["subscriptions", "gaps"] }),
       ]);
       if (path.endsWith("/retry") && result.id && result.id !== job.id) {
@@ -79,7 +81,8 @@ export function JobDetailPage() {
   if (job.completedAt) logWindow.set("until", job.completedAt);
   return (
     <>
-      <BackLink />
+      {!returnState?.decision && <BackLink />}
+      <ReviewNextLink/>
       <PageHeader title={job.title || "任务详情"} />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />

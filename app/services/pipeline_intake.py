@@ -300,7 +300,29 @@ class MessageIntake:
         references = {
             normalize_share_url(item.url): item for item in extract_resource_references(text)
         }
+        actions = {selection.get("action") for selection in selections}
+        if actions != {None} and (len(actions) != 1 or None in actions):
+            raise ValueError("扫描、转存和离线下载须分别确认")
+        if actions and actions != {None}:
+            targets = [task_id for selection in selections for task_id in selection.get("taskIds", [])]
+            if len(set(targets)) != len(targets):
+                raise ValueError("同一缺口只能选择一个来源")
         with repository_write(self.conn):
+            current_scope: dict[tuple[str, str], set[str]] = {}
+            if actions and actions != {None}:
+                # Re-evaluate the same read-only preview inside the commit transaction.
+                # An open gap alone is not evidence that this link covers that episode.
+                subscriptions = [str(selection.get("subscriptionId") or "") for selection in selections]
+                preview = self.preview_message_links(text, subscriptions)
+                current_scope = {
+                    (normalize_share_url(row["url"]), match["subscriptionId"]):
+                    {fill["taskId"] for fill in match["fills"]}
+                    for row in preview["rows"] for match in row["matches"]
+                }
+                for selection in selections:
+                    target = normalize_share_url(str(selection.get("url") or "")), str(selection.get("subscriptionId") or "")
+                    if target not in current_scope or not set(selection.get("taskIds") or []).issubset(current_scope[target]):
+                        raise ValueError("所选链接已不覆盖指定缺口，请重新预览")
             scan_jobs: List[Dict[str, Any]] = []
             attached: List[Dict[str, Any]] = []
             for selection in selections:
@@ -314,12 +336,17 @@ class MessageIntake:
                     raise ValueError("这条链接不在刚才那段消息里，请重新预览")
                 subscription = self._subscription(subscription_id)
                 transfer_type = reference.transfer_type
+                scan_only = transfer_type == "share" and subscription.get("kind") != "movie"
+                if selection.get("action") is not None:
+                    actual_action = "scan_share" if scan_only else "transfer_share" if transfer_type == "share" else "offline_download"
+                    if selection["action"] != actual_action or (scan_only and selection.get("taskIds")):
+                        raise ValueError("所选链接与已确认的操作不一致，请重新预览")
                 url = (
                     resource_url_with_access(reference.url, reference.access_code)
                     if transfer_type == "share"
                     else reference.url
                 )
-                if transfer_type == "share" and subscription.get("kind") != "movie":
+                if scan_only:
                     if not self.job_center:
                         raise ValueError("作业中心未就绪，无法扫描分享链接")
                     job = self.job_center.enqueue_share_scan(subscription_id, url, "manual")

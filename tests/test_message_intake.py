@@ -406,3 +406,25 @@ def test_a_share_the_catalog_has_never_seen_is_not_flagged(engine):
     show = series(engine)
     preview = engine.preview_message_links(MESSAGE, [show["id"]])
     assert row_of(preview, "share")["knownResource"] is None
+
+
+def test_grouped_authorization_revalidates_link_coverage_for_exact_gap(engine):
+    show = series(engine)
+    preview = engine.preview_message_links(MESSAGE, [show["id"]])
+    link = row_of(preview, "magnet")
+    another = row_of(preview, "ed2k")["matches"][0]["fills"][0]["taskId"]
+    with pytest.raises(ValueError, match="不覆盖指定缺口"):
+        engine.commit_message_links(MESSAGE, [{
+            "url": link["url"], "subscriptionId": show["id"], "taskIds": [another],
+            "action": "offline_download",
+        }])
+    assert engine.store.get_task(another)["state"] == TaskState.WAITING_RESOURCE.value
+    assert not engine.conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    target = link["matches"][0]["fills"][0]["taskId"]
+    result = engine.commit_message_links(MESSAGE, [{
+        "url": link["url"], "subscriptionId": show["id"], "taskIds": [target],
+        "action": "offline_download",
+    }])
+    assert result["attachedTasks"] == [{"taskId": target, "subscriptionId": show["id"]}]
+    assert result["scanJobs"] == []
+    assert engine.store.get_task(another)["state"] == TaskState.WAITING_RESOURCE.value

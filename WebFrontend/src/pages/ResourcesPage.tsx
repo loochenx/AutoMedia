@@ -8,6 +8,7 @@ import { useDebouncedValue, useFilters } from "../hooks";
 import type { CursorPage, DashboardResponse, ResourceListItem, ResourceStats } from "../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel } from "../uiLabels";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
+import { ResourceStorageNav, ResourceStoragePage } from "./ResourceStoragePage";
 import { MessageIntakeDialog } from "./messageIntake";
 import { resourceDate, resourceKind, transferLabel } from "./resourceParts";
 
@@ -18,6 +19,15 @@ type TelegramStats = {
 };
 
 export function ResourcesPage() {
+  const [params] = useSearchParams();
+  const view=params.get("view");
+  if (params.get("action")!=="message" && (view==="files" || view==="recycle" || view==="transfers")) {
+    return <ResourceStoragePage key={view} view={view}/>;
+  }
+  return <ResourceSearchPage/>;
+}
+
+function ResourceSearchPage() {
   const navigate = useNavigate();
   const { state: origin } = useLocation();
   const [params, setParams] = useSearchParams();
@@ -94,7 +104,7 @@ export function ResourcesPage() {
     else value.delete("action");
     // 关掉弹窗就得把它在地址里存的那点位置一起带走：这一批要挑哪几部、当前
     // 挑到哪一部、读的是哪次扫描。留着的话，下次点开会直接落回挑集那一屏。
-    if (!next) ["works", "sub", "scan", "batchScan"].forEach((name) => value.delete(name));
+    if (!next) ["works", "sub", "scan", "batchScan", "intakeOp", "packOp"].forEach((name) => value.delete(name));
     return value;
   });
 
@@ -105,6 +115,7 @@ export function ResourcesPage() {
 
   return (
     <>
+      <ResourceStorageNav/>
       <PageHeader
         title="资源检索"
         actions={[{

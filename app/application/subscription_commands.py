@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 from app.application.subscriptions import (
-    SubscriptionApplicationService, SubscriptionNotFound, SubscriptionValidationError,
+    SubscriptionAlreadyExists, SubscriptionApplicationService, SubscriptionNotFound, SubscriptionValidationError,
     validate_preferences,
 )
 from app.contracts.media import TMDB_POSTER_BASE_URL, tmdb_poster_path
@@ -79,13 +79,20 @@ class SubscriptionCommands:
             _TransactionRepository(self.conn, source), lambda _: 0, self._enqueue,
         )
 
-    def create(self, command: SubscriptionCommand):
+    def create(self, command: SubscriptionCommand, *, create_only: bool = False):
         with command_transaction(self.conn):
             stored = self.conn.execute(
                 """SELECT id FROM subscription WHERE tmdb_id=? AND kind=? AND archived_at IS NOT NULL
                    AND (kind='movie' OR season IS ?) ORDER BY archived_at DESC LIMIT 1""",
                 (command.tmdb_id, command.kind, command.season),
             ).fetchone()
+            if create_only and stored:
+                raise SubscriptionAlreadyExists("该范围已有归档订阅，请查看原记录后恢复")
+            if create_only and command.kind == "tv" and self.conn.execute(
+                """SELECT 1 FROM subscription WHERE kind='tv' AND tmdb_id=? AND archived_at IS NULL
+                   AND (season IS NULL OR ? IS NULL)""", (command.tmdb_id, command.season),
+            ).fetchone():
+                raise SubscriptionAlreadyExists("整剧与分季订阅的范围重叠，请查看原订阅")
             if stored:
                 self._require_reconcile(stored["id"])
             return self._rules().create(command)

@@ -8,12 +8,10 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 
-from app.services.filesystem_catalog.reader import CatalogReadError
-from app.services.filesystem_catalog.shadow import _paths
 
 _SHA = re.compile(r"[a-f0-9]{64}")
 
@@ -34,10 +32,15 @@ def delivery_window(
         return {}, "unsupported_generation_window"
     seqs: set[int] = set()
     latest: dict[str, tuple[int, str]] = {}
-    try:
-        _paths(intent.path for intent in intents)
-    except CatalogReadError:
-        return {}, "unbounded_shadow_scope"
+    # Only the journal's bounded relative STRM paths may stand for observed changes.
+    paths: set[str] = set()
+    for intent in intents:
+        raw = intent.path
+        path = PurePosixPath(raw)
+        paths.add(raw)
+        if (len(paths) > 128 or path.is_absolute() or str(path) != raw or ".." in path.parts or "\x00" in raw
+                or len(path.parts) > 64 or path.suffix.lower() != ".strm"):
+            return {}, "unbounded_shadow_scope"
     for i in intents:
         if (not start < i.prepared < i.committed <= end
                 or i.prepared in seqs or i.committed in seqs or not _SHA.fullmatch(i.sha256)):

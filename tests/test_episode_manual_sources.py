@@ -340,3 +340,33 @@ def test_share_capture_rejects_traversal_duplicates_and_generated_context_never_
         capture_share_files([{'fileId':'file','name':'file.mkv','parents':['..']}])
     with pytest.raises(EpisodeIdentityError,match='identity_invalid'):
         capture_share_files([{'fileId':'same','name':'1.mkv','parents':[]},{'fileId':'same','name':'2.mkv','parents':[]}])
+
+
+def test_pack_receipt_replays_same_authorization_before_rechecking_mutable_tasks(waiting):
+    from app.services.episode_identity.manual_command import pack_operation_receipt
+    conn, engine, task, subscription, _ = waiting
+    scan(waiting)
+    operation_id = "08596017-bcfa-4b75-8c6f-90c3acebde91"
+    args = subscription["id"], URL, [{"taskId": task["id"], "fileId": "f54"}]
+    first = asyncio.run(engine.commit_manual_pack_async(*args, operation_id=operation_id))
+    assert first["episodeCount"] == first["fileCount"] == 1
+    assert pack_operation_receipt(conn, subscription["id"], operation_id) == first
+    assert pack_operation_receipt(conn, "another-subscription", operation_id) is None
+    assert asyncio.run(engine.commit_manual_pack_async(*args, operation_id=operation_id)) == first
+    with pytest.raises(ValueError, match="绑定其他文件"):
+        asyncio.run(engine.commit_manual_pack_async(
+            subscription["id"], URL, [{"taskId": task["id"], "fileId": "different"}], operation_id=operation_id,
+        ))
+    assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('name', ['沧元图 S01E54-55.mkv', '沧元图 S01E54.nfo', '另一作品 S01E54.mkv'])
+def test_manual_pack_does_not_offer_an_unusable_file_for_the_gap(waiting, name):
+    # Same stable episode and matching byte size can't turn a compound file,
+    # sidecar or unrelated work into an eligible source.
+    rows, _ = scan(waiting, [{'fileId': 'entry', 'name': name, 'parents': [], 'size': 54}])
+    assert len(rows) == 1
+    assert rows[0]['options'] == []
+    assert rows[0]['status'] == 'identity_review'
+    assert rows[0]['fileId'] is None and not rows[0]['selected']

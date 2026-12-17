@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
+import { useDecisionInbox } from "../features/jobs/decisionInbox";
 import { api } from "../api";
 import { Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
 import { dateTimeLabel } from "../uiLabels";
@@ -22,7 +23,8 @@ export function ManagePage() {
     }),
     { attention: 0, active: 0 },
   );
-  const attention = jobs.data?.attentionCount ?? counts.attention;
+  const inbox=useDecisionInbox("all",jobs.data?.decisionInbox===true);
+  const attention = jobs.data?.decisionInbox ? inbox.data?.pages[0]?.total ?? 0 : jobs.data?.attentionCount ?? counts.attention;
   const recentImported = (dashboard.data?.recentImported || [])
     .filter(task => task.state === "completed" || task.state === "adopted").slice(0, 5);
 

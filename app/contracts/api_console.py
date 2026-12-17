@@ -634,9 +634,18 @@ class LibraryPrewarmState(TransportModel):
     resultCount: int
 
 
+class LibraryGapScope(TransportModel):
+    subscriptionId: str
+    title: str
+    season: int | None = None
+    startEpisode: int
+
+
 class LibraryDetailResponse(LibraryItem):
     episodes: list[LibraryEpisode]
     prewarm: LibraryPrewarmState
+    gapScopes: list[LibraryGapScope] = Field(default_factory=list)
+    subscriptionScopes: list[LibraryGapScope] = Field(default_factory=list)
 
 
 class DiscoverySearchItem(TransportModel):
@@ -664,6 +673,7 @@ class DiscoverySeasonItem(TransportModel):
     episodeCount: int
     name: str | None = None
     subscriptionId: str | None = None
+    archivedSubscriptionId: str | None = None
 
 
 class SubscriptionRangePreview(TransportModel):
@@ -692,6 +702,7 @@ class DiscoveryDetailResponse(TransportModel):
     subscribed: bool
     subscriptionId: str | None = None
     wholeSeriesSubscriptionId: str | None = None
+    archivedSubscriptionId: str | None = None
     inLibrary: bool | None = None
     name: str | None = None
     tmdbId: int | None = None
@@ -1016,9 +1027,15 @@ class MessageCommitScanJob(TransportModel):
     jobId: str
 
 
+class MessageCommitTask(TransportModel):
+    taskId: str
+    subscriptionId: str
+
+
 class MessageCommitResponse(TransportModel):
     scanJobs: list[MessageCommitScanJob]
     attachedTaskCount: int
+    attachedTasks: list[MessageCommitTask] = Field(default_factory=list)
 
 
 # Temp import
@@ -1208,6 +1225,7 @@ class NotificationCondition(TransportModel):
 
 
 class NotificationsResponse(TransportModel):
+    decisionInbox: bool | None = None
     unread: int = 0
     items: list[NotificationItem] = Field(default_factory=list)
     conditions: list[NotificationCondition] = Field(default_factory=list)

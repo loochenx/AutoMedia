@@ -1206,15 +1206,31 @@ def test_message_intake_api_previews_then_commits_through_the_existing_paths(mon
             }]},
         ).status_code == 400
 
-        commit = client.post(
-            "/api/v1/message/commit", headers=headers,
-            json={"text": text, "selections": [{
-                "url": row["url"], "subscriptionId": subscription_id,
-                "taskIds": [row["matches"][0]["fills"][0]["taskId"]],
-            }]},
-        )
+        selection = {
+            "url": row["url"], "subscriptionId": subscription_id,
+            "taskIds": [row["matches"][0]["fills"][0]["taskId"]],
+        }
+        before = store.get_task(task["id"])["state"]
+        for invalid in (
+            [{**selection, "action": "scan_share"}],
+            [{**selection, "action": "offline_download"}, {**selection, "action": "transfer_share"}],
+            [{**selection, "action": "offline_download"}, {**selection, "action": "offline_download"}],
+        ):
+            assert client.post(
+                "/api/v1/message/commit", headers=headers, json={"text": text, "selections": invalid},
+            ).status_code == 400
+            assert store.get_task(task["id"])["state"] == before
+
+        operation_id = str(uuid.uuid4())
+        operation_url = f"/api/v1/message/operations/{operation_id}"
+        body = {"text": text, "operationId": operation_id, "selections": [{**selection, "action": "offline_download"}]}
+        assert client.get(operation_url, headers=headers).status_code == 404
+        commit = client.post("/api/v1/message/commit", headers=headers, json=body)
         assert commit.status_code == 200
-        assert commit.json()["attachedTaskCount"] == 1
+        assert commit.json()["attachedTasks"] == [{"taskId": task["id"], "subscriptionId": subscription_id}]
+        assert client.get(operation_url, headers=headers).json() == commit.json()
+        assert client.post("/api/v1/message/commit", headers=headers, json=body).json() == commit.json()
+        assert client.post("/api/v1/message/commit", headers=headers, json={**body, "text": text + "!"}).status_code == 409
         assert store.get_task(task["id"])["state"] == TaskState.PENDING_TRANSFER.value
     finally:
         client.__exit__(None, None, None)

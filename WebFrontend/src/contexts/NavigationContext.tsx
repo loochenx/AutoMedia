@@ -5,13 +5,44 @@ import { posterListPosition } from "../components/posterReturn";
 import { DraftContext, type DraftRegistry } from "./DraftContext";
 export { useUnsavedChanges } from "./DraftContext";
 
+function onlyIntakeReceiptChanged(currentSearch: string, nextSearch: string): boolean {
+  const current=new URLSearchParams(currentSearch), next=new URLSearchParams(nextSearch);
+  if(current.get("action")!=="message" || next.get("action")!=="message") return false;
+  current.delete("intakeOp"); next.delete("intakeOp");
+  return current.toString()===next.toString();
+}
+
 export function NavigationProvider({ children }: { children: ReactNode }) {
   const drafts = useRef(new Set<string>());
   const registry = useRef<DraftRegistry>({
     set: (id, dirty) => { if (dirty) drafts.current.add(id); else drafts.current.delete(id); },
   });
-  const blocker = useBlocker(useCallback<BlockerFunction>(({ currentLocation, nextLocation }) =>
-    drafts.current.size > 0 && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search), []));
+  const blocker = useBlocker(useCallback<BlockerFunction>(({ currentLocation, nextLocation }) => {
+    if (!drafts.current.size) return false;
+    if (nextLocation.pathname === currentLocation.pathname) {
+      if (currentLocation.pathname === "/resources"
+        && onlyIntakeReceiptChanged(currentLocation.search,nextLocation.search)) return false;
+      const a=new URLSearchParams(currentLocation.search), b=new URLSearchParams(nextLocation.search);
+      const action=a.get("action");
+      if (action === b.get("action") &&
+        ((currentLocation.pathname === "/resources" && action === "message") ||
+        (/^\/subscriptions\/[^/]+$/.test(currentLocation.pathname) && action === "pack"))) {
+        a.delete("packOp");b.delete("packOp");
+        if (a.toString()===b.toString()) return false;
+      }
+    }
+    // The manual import page holds group drafts above the filters and readers.
+    // Read-only selection changes keep the editor mounted; leaving still blocks.
+    if (currentLocation.pathname === "/library/import" && nextLocation.pathname === currentLocation.pathname) {
+      const context = (search: string) => {
+        const params = new URLSearchParams(search);
+        for (const key of ["run", "group", "status", "offset"]) params.delete(key);
+        return params.toString();
+      };
+      if (context(currentLocation.search) === context(nextLocation.search)) return false;
+    }
+    return currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search;
+  }, []));
   useBeforeUnload(useCallback((event) => {
     if (!drafts.current.size) return;
     event.preventDefault();

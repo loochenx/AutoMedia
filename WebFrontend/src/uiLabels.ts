@@ -24,15 +24,7 @@ export const stateLabels: Record<string, string> = {
   cancelled: "已取消",
 };
 
-export const pipelineStageLabels: Record<string, string> = {
-  asset_register: "目录登记",
-  asset_scan: "资产扫描",
-  asset_publish: "索引更新",
-  search: "检索",
-  transfer: "转存",
-  organize: "整理",
-  strm: "生成 STRM",
-  delivery: "交付",
+const episodePipelineLabels = {
   pending_search: "待检索",
   searching: "检索中",
   waiting_resource: "等待资源",
@@ -45,6 +37,18 @@ export const pipelineStageLabels: Record<string, string> = {
   generating_strm: "生成 STRM",
   pending_delivery: "待交付",
   awaiting_delivery: "待确认",
+};
+
+export const pipelineStageLabels: Record<string, string> = {
+  asset_register: "目录登记",
+  asset_scan: "资产扫描",
+  asset_publish: "索引更新",
+  search: "检索",
+  transfer: "转存",
+  organize: "整理",
+  strm: "生成 STRM",
+  delivery: "交付",
+  ...episodePipelineLabels,
   completed: "已入库",
   adopted: "已入库",
   queued: "排队中",
@@ -63,18 +67,7 @@ export const episodeStatusLabels: Record<string, string> = {
   not_aired: "待播出",
   air_date_unknown: "排期待确认",
   not_in_library: "未入库",
-  pending_search: "待检索",
-  searching: "检索中",
-  waiting_resource: "等待资源",
-  awaiting_selection: "待选源",
-  pending_transfer: "待转存",
-  transferring: "转存中",
-  pending_organize: "待整理",
-  organizing: "整理中",
-  pending_strm: "待生成 STRM",
-  generating_strm: "生成 STRM",
-  pending_delivery: "待交付",
-  awaiting_delivery: "待确认",
+  ...episodePipelineLabels,
   delivery_held: "交付暂停",
   completed: "已入库",
   adopted: "已入库",
@@ -126,7 +119,7 @@ export const resourceWaitLabels: Record<components["schemas"]["ResourceWait"]["r
 };
 
 // 手动补集的预览表：每一行说的是「这一集在这个包里是什么处境」。
-export const packRowStatusLabels: Record<string, string> = {
+const packRowStatusLabels: Record<string, string> = {
   identity_review: "剧集身份待核对",
   matched: "已匹配",
   season_unknown: "季号不明",
@@ -134,7 +127,7 @@ export const packRowStatusLabels: Record<string, string> = {
   missing: "未找到",
 };
 
-export const linkStateLabels: Record<string, string> = {
+const linkStateLabels: Record<string, string> = {
   ok: "可用",
   unchecked: "待检测",
   bad: "临时失效",
@@ -147,7 +140,7 @@ export const linkStateLabels: Record<string, string> = {
   not_applicable: "无需检测",
 };
 
-export const transferStateLabels: Record<string, string> = {
+const transferStateLabels: Record<string, string> = {
   submitted: "提交成功",
   waiting_confirmation: "待 115 确认",
   discovered: "已发现文件",
@@ -164,7 +157,7 @@ export const transferStateLabels: Record<string, string> = {
   transferring: "转存中",
 };
 
-export const providerStateLabels: Record<string, string> = {
+const providerStateLabels: Record<string, string> = {
   pending: "处理中",
   completed: "已完成",
   failed: "失败",
@@ -182,7 +175,7 @@ export const transferDiagnosticStageLabels: Record<string, string> = {
   provider_terminal: "115 处理结束", provider_receipt: "115 回执",
 };
 
-export const sourceLabels: Record<string, string> = {
+const sourceLabels: Record<string, string> = {
   manual: "手动",
   scheduled: "定时",
   subscription: "订阅",
@@ -197,7 +190,7 @@ export const operationGroupLabels = {
   maintenance: "文件与元数据",
 };
 
-export const operationLabels: Record<string, { name: string; hint: string }> = {
+const operationLabels: Record<string, { name: string; hint: string }> = {
   "subscription.reconcile": {
     name: "订阅缺集核对",
     hint: "核对库存，检索缺集。",

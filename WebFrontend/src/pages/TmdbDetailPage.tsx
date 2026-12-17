@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, post } from "../api";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { ApiError, api, post } from "../api";
 import { MediaOverview } from "../components/MediaOverview";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, type HeaderAction, Loading, PageActions, PageHeader } from "../components/UI";
 import { useUnsavedChanges } from "../contexts/NavigationContext";
@@ -12,7 +12,7 @@ import type {
 } from "../types";
 import type { components } from "../generated/api";
 import { mediaTypeLabel } from "../uiLabels";
-import { detailUrl, listUrl } from "./detailNav";
+import { detailUrl, libraryOriginUrl, listUrl } from "./detailNav";
 
 /**
  * TMDB 搜索结果的详情。先展示作品和订阅范围，创建后进入新订阅的详情。
@@ -38,10 +38,11 @@ export function TmdbDetailPage() {
   if (returnKeyword) addParams.set("q", returnKeyword);
   if (returnKind) addParams.set("kind", returnKind);
   const addQuery = addParams.toString();
-  const backUrl = fromAdd
+  const mediaOrigin = libraryOriginUrl(params);
+  const backUrl = mediaOrigin ?? (fromAdd
     ? `/subscriptions/add${addQuery ? `?${addQuery}` : ""}`
-    : listUrl("/subscriptions", params);
-  const back = <DetailBackLink to={backUrl}>{fromAdd ? "返回搜索结果" : "返回订阅"}</DetailBackLink>;
+    : listUrl("/subscriptions", params));
+  const back = <DetailBackLink to={backUrl}>{mediaOrigin ? "返回媒体详情" : fromAdd ? "返回搜索结果" : "返回订阅"}</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["discover-detail", kind, tmdbId],
     queryFn: ({ signal }) => api<TmdbDiscoveryDetail>(`/api/v1/discovery/${kind}/${encodeURIComponent(tmdbId)}`, { signal }),
@@ -49,10 +50,10 @@ export function TmdbDetailPage() {
   });
 
   const seasonOptions = kind === "tv"
-    ? (detail.data?.seasons || []).filter((item) => item.season > 0)
+    ? (detail.data?.seasons || []).filter(item => item.season > 0 || (item.season === 0 && (item.subscriptionId || item.archivedSubscriptionId)))
     : [];
   const defaultSeason = kind === "tv"
-    ? (seasonOptions.find((item) => !item.subscriptionId)?.season ?? seasonOptions[0]?.season ?? 1)
+    ? (seasonOptions.find(item => !item.subscriptionId && !item.archivedSubscriptionId)?.season ?? seasonOptions[0]?.season ?? null)
     : null;
 
   const selectedSeason = draftSeason ?? defaultSeason;
@@ -63,8 +64,8 @@ export function TmdbDetailPage() {
   }, [kind, tmdbId]);
 
   const currentSeason = seasonOptions.find(item => item.season === selectedSeason);
-  const hasSubscription = Boolean(currentSeason?.subscriptionId || detail.data?.wholeSeriesSubscriptionId
-    || (!seasonOptions.length && detail.data?.subscriptionId));
+  const hasSubscription = Boolean(currentSeason?.subscriptionId || detail.data?.wholeSeriesSubscriptionId);
+  const archivedId = kind === "movie" ? detail.data?.archivedSubscriptionId : currentSeason?.archivedSubscriptionId;
   const parsedStartEpisode = Number(startEpisode);
   const validStartEpisode = Number.isSafeInteger(parsedStartEpisode) && parsedStartEpisode >= 1;
   const requestedStart = range === "custom" && validStartEpisode ? parsedStartEpisode : 1;
@@ -75,17 +76,17 @@ export function TmdbDetailPage() {
       `/api/v1/discovery/tv/${encodeURIComponent(tmdbId)}/seasons/${selectedSeason}/subscription-preview?startEpisode=${previewStart}`,
       { signal },
     ),
-    enabled: kind === "tv" && Boolean(detail.data && tmdbId && selectedSeason) && !hasSubscription,
+    enabled: kind === "tv" && Boolean(detail.data && tmdbId && selectedSeason) && !hasSubscription && !archivedId,
     retry: false,
     staleTime: 15_000,
   });
   const summary = previewStart === requestedStart && !preview.isError ? preview.data : undefined;
   const followFrom = summary?.followFromEpisode ?? null;
   const normalizedStartEpisode = range === "future" ? followFrom : requestedStart;
-  const validRange = range === "season" || (range === "custom" && validStartEpisode)
-    || (range === "future" && followFrom !== null && !preview.isFetching);
+  const validRange = Boolean(currentSeason) && selectedSeason !== null && selectedSeason > 0 && (range === "season" || (range === "custom" && validStartEpisode)
+    || (range === "future" && followFrom !== null && !preview.isFetching));
   const { markSaved } = useUnsavedChanges(
-    kind === "tv" && selectedSeason !== null && (selectedSeason !== defaultSeason || range !== "season"),
+    kind === "tv" && !hasSubscription && !archivedId && selectedSeason !== null && (selectedSeason !== defaultSeason || range !== "season"),
   );
 
   if (detail.isLoading) return <>{back}<Loading /></>;
@@ -94,15 +95,20 @@ export function TmdbDetailPage() {
 
   const media = detail.data;
   const subscriptionId = kind === "movie" ? media.subscriptionId
-    : currentSeason?.subscriptionId || media.wholeSeriesSubscriptionId
-      || (seasonOptions.length === 0 ? media.subscriptionId : null);
+    : currentSeason?.subscriptionId || media.wholeSeriesSubscriptionId;
   const subscribed = Boolean(subscriptionId || (kind === "movie" && media.subscribed));
-  const actions: HeaderAction[] = subscribed ? (
-    subscriptionId ? [{
+  const activeOrArchived = subscribed || Boolean(archivedId);
+  const availableRecord = subscriptionId || archivedId;
+  const openRecord = (id: string) => {
+    markSaved();
+    navigate(detailUrl("/subscriptions", id, params));
+  };
+  const actions: HeaderAction[] = activeOrArchived ? (
+    availableRecord ? [{
       key: "open-subscription",
-      label: "查看订阅",
+      label: subscriptionId ? "查看订阅" : "查看归档订阅",
       primary: true,
-      onSelect: () => navigate(detailUrl("/subscriptions", subscriptionId, params)),
+      onSelect: () => openRecord(availableRecord),
     }] : []
   ) : [{
     key: "subscribe",
@@ -112,9 +118,11 @@ export function TmdbDetailPage() {
     onSelect: () => {
       if (submitting.current || (kind === "tv" && (!validRange || normalizedStartEpisode === null))) return;
       submitting.current = true;
+      // A concurrent archive can change the default season; keep the one the user confirmed.
+      if (kind === "tv") setSelectedSeason(selectedSeason);
       void action.run(async () => {
         try {
-          const result = await post<SubscriptionCreateResult>("/api/v1/subscriptions", {
+          const result = await post<SubscriptionCreateResult>("/api/v1/subscriptions/create-only", {
             title: media.title || media.name,
             originalTitle: media.originalTitle,
             tmdbId: Number(media.tmdbId || tmdbId),
@@ -128,6 +136,8 @@ export function TmdbDetailPage() {
           });
           await client.invalidateQueries({ queryKey: ["subscriptions"] });
           await client.invalidateQueries({ queryKey: ["discover"] });
+          await client.invalidateQueries({ queryKey: ["library-item"], refetchType: "none" });
+          await client.invalidateQueries({ queryKey: ["library"], refetchType: "none" });
           await client.invalidateQueries({ queryKey: ["discover-detail", kind, tmdbId] });
           // 先解除离开拦截，再进入刚创建的订阅详情。
           if (result?.id) {
@@ -135,6 +145,12 @@ export function TmdbDetailPage() {
             navigate(detailUrl("/subscriptions", result.id, params), { replace: true });
           }
           return result;
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 409) await detail.refetch();
+          if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+            throw new Error("当前服务不支持仅创建新订阅，请更新服务后再试。", {cause:error});
+          }
+          throw error;
         } finally {
           submitting.current = false;
         }
@@ -160,32 +176,36 @@ export function TmdbDetailPage() {
                 订阅季
                 <select
                   aria-label="订阅季"
-                  value={selectedSeason ?? defaultSeason ?? 1}
-                  onChange={(event) => setSelectedSeason(Number(event.target.value))}
+                  value={selectedSeason ?? ""}
+                  disabled={action.busy}
+                  onChange={(event) => {
+                    setSelectedSeason(Number(event.target.value));
+                    setRange("season");
+                    setStartEpisode("1");
+                  }}
                 >
-                  {(seasonOptions.length
-                    ? seasonOptions
-                    : [{ season: 1, episodeCount: 0, name: "第 1 季" }]
-                  ).map((item) => (
+                  {!seasonOptions.length && <option value="">季信息待核对</option>}
+                  {seasonOptions.map((item) => (
                     <option key={item.season} value={item.season}>
-                      {item.name || `第 ${item.season} 季`}
+                      {item.name || (item.season === 0 ? "特别篇" : `第 ${item.season} 季`)}
                       {item.episodeCount > 0 ? ` · ${item.episodeCount} 集` : ""}
-                      {"subscriptionId" in item && item.subscriptionId ? " · 已订阅" : ""}
+                      {item.subscriptionId ? " · 已订阅" : item.archivedSubscriptionId ? " · 已归档" : ""}
                     </option>
                   ))}
                 </select>
               </label>
-              {!subscribed && <label>
+              {!activeOrArchived && currentSeason && <label>
                 追更范围
-                <select value={range} onChange={event => setRange(event.target.value as typeof range)}>
+                <select disabled={action.busy} value={range} onChange={event => setRange(event.target.value as typeof range)}>
                   <option value="season">补齐本季并追更</option>
                   <option value="future">仅追本季后续</option>
                   <option value="custom">自定义起始集</option>
                 </select>
               </label>}
-              {!subscribed && range === "custom" && <label>
+              {!activeOrArchived && range === "custom" && <label>
                 起始集数
                 <input
+                  disabled={action.busy}
                   aria-invalid={!validStartEpisode || undefined}
                   aria-describedby={!validStartEpisode ? "subscription-start-error" : undefined}
                   type="number"
@@ -197,7 +217,7 @@ export function TmdbDetailPage() {
                 {!validStartEpisode && <span id="subscription-start-error" className="form-error" role="alert">请输入大于或等于 1 的整数</span>}
               </label>}
             </div>
-            {!subscribed && <p className="muted subscription-range-summary" aria-live="polite">
+            {!activeOrArchived && currentSeason && <p className="muted subscription-range-summary" aria-live="polite">
               {range === "future" ? (followFrom !== null ? `从第 ${followFrom} 集开始，不补更早的集数。`
                 : preview.isFetching ? "正在核对本季排期…" : "暂不能确认后续起始集，请改用自定义范围。")
                 : range === "custom" && !validStartEpisode ? "填写起始集后显示范围。"
@@ -210,7 +230,12 @@ export function TmdbDetailPage() {
             </p>}
           </section>
         )}
-        {(!compact || subscribed) && <PageActions actions={actions} />}
+        {kind === "tv" && !seasonOptions.length && !subscribed && <p>尚未确认可订阅的季，未创建订阅。</p>}
+        {!subscribed && archivedId && <p>此范围已归档，可在原订阅中恢复。</p>}
+        {kind === "tv" && !activeOrArchived && media.archivedSubscriptionId && (
+          <p>另有已归档的整剧订阅。<Link to={detailUrl("/subscriptions", media.archivedSubscriptionId, params)}>查看整剧归档</Link></p>
+        )}
+        {(!compact || activeOrArchived) && <PageActions actions={actions} />}
         <details className="secondary-details">
           <summary>作品信息</summary>
           <dl className="detail-grid">
@@ -219,11 +244,11 @@ export function TmdbDetailPage() {
             <dt>首播</dt><dd>{media.firstAirDate || media.releaseDate || "—"}</dd>
             {media.genres?.length ? <><dt>类型标签</dt><dd>{media.genres.join("、")}</dd></> : null}
             {media.inLibrary != null && <><dt>媒体库</dt><dd>{media.inLibrary ? "已入库" : "未入库"}</dd></>}
-            <dt>订阅</dt><dd>{subscribed ? "已订阅" : "未订阅"}</dd>
+            <dt>订阅</dt><dd>{subscribed ? "已订阅" : archivedId ? "已归档" : "未订阅"}</dd>
           </dl>
         </details>
       </div>
-      {compact && !subscribed && <div className="subscription-create-footer">{actions.map(action => <button type="button" key={action.key} className="primary" disabled={action.disabled} onClick={action.onSelect}>{action.label}</button>)}</div>}
+      {compact && !activeOrArchived && <div className="subscription-create-footer">{actions.map(action => <button type="button" key={action.key} className="primary" disabled={action.disabled} onClick={action.onSelect}>{action.label}</button>)}</div>}
     </>
   );
 }

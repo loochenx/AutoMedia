@@ -524,10 +524,6 @@
 
 .job-next-actions { padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 
-.job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
-
-.job-actions:empty { display: none; }
-
 .job-progress-note { color: var(--muted); font-size: var(--fs-3); margin: var(--s-1) 0 0; }
 
 .job-failure { color: var(--danger-fg-2) !important; overflow-wrap: anywhere; }
@@ -628,7 +624,6 @@ body:has(dialog[open]) .job-float { visibility: hidden; }
   .notification-panel .dialog-close, .notification-action { min-height: 44px; }
   .notification-panel .dialog-close { width: 44px; }
   .job-card { grid-template-columns: minmax(0, 1fr); }
-  .job-actions { justify-content: flex-start; }
   .job-float { right: 8px; bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px) + 8px); width: calc(100% - 16px); max-height: 60dvh; }
   .job-float.collapsed { width: calc(100% - 16px); }
   .job-float-head { font-size: 14px; }

@@ -180,6 +180,9 @@ def test_recover_move_and_reverse(library):
     assert drive.calls == ["rename", "move"]
     assert strm.parse_signed_redirect_url(path.read_text()) == (drive.paths["2"], "pc2", "d")
     entry = client.get("/recycle-entries").json()[0]
+    run = conn.execute("SELECT run_id FROM upgrade_item WHERE id=?", (key,)).fetchone()[0]
+    delivery = client.get("/upgrade-runs/" + run).json()["items"][0]["deliveries"][0]
+    assert (delivery["isCurrent"], delivery["oldOwnership"], delivery["protectedUntil"]) == (1, "system", entry["due_at"])
     committed = conn.execute("SELECT committed_at FROM upgrade_receipt").fetchone()[0]
     assert datetime.fromisoformat(entry["due_at"]) - datetime.fromisoformat(committed) == timedelta(
         days=7
@@ -189,6 +192,8 @@ def test_recover_move_and_reverse(library):
     )
     asyncio.run(replacement.step(engine))
     assert path.read_bytes() == original
+    previous = client.get("/upgrade-runs/" + run).json()["items"][0]["deliveries"][0]
+    assert previous["isCurrent"] == 0 and previous["oldFileState"] == "restored"
     assert conn.execute("SELECT count(*) FROM upgrade_receipt").fetchone()[0] == 2
     assert not conn.execute("PRAGMA foreign_key_check").fetchall()
 
@@ -592,9 +597,26 @@ def test_api_previews_then_authorizes_once_and_never_accepts_replacement(acquisi
     assert preview.status_code == 200
     assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
     request = cmd(1, previewId=preview.json()["previewId"], confirm=True)
+    receipt = f"/upgrade-runs/{run}/acquisition-operations/{request['operationId']}"
+    params = {"itemId": item, "version": 1, "previewId": request["previewId"]}
+    assert client.get(receipt, params=params).status_code == 404
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
     assert client.post(base + "confirm", json={**request, "confirm": False}).status_code == 422
     confirmed = client.post(base + "confirm", json=request)
     assert confirmed.status_code == 202 and confirmed.json()["state"] == "authorized"
+    before = tuple(conn.iterdump())
+    engine.drive = lambda _: pytest.fail("receipt must not access the provider")
+    assert client.get(receipt, params=params).json() == confirmed.json()
+    assert client.get(receipt, params={**params, "version": 2}).status_code == 404
+    assert client.get(receipt, params={**params, "previewId": str(uuid4())}).status_code == 404
+    assert client.get(receipt, params={**params, "itemId": "unrelated"}).status_code == 404
+    assert client.get(receipt, params={k:v for k,v in params.items() if k!="itemId"}).status_code == 404
+    assert client.get(receipt.replace(run,"unrelated"), params=params).status_code == 404
+    previous_root = engine.config.inventory["rootId"]
+    engine.config.inventory["rootId"] = "unrelated"
+    assert client.get(receipt, params=params).status_code == 404
+    engine.config.inventory["rootId"] = previous_root
+    assert tuple(conn.iterdump()) == before
     assert client.post(base + "confirm", json=request).json() == confirmed.json()
     assert client.post(base + "confirm", json={**request, "operationId": str(uuid4())}).status_code == 409
     assert path.read_bytes() == original and not conn.execute("SELECT 1 FROM organize_plan").fetchone()
@@ -899,6 +921,12 @@ def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(
         body=cmd(1,previewId=ticket["previewId"],confirm=True)
         approved=client.post(uri+"/acquisition-group-confirm",json=body)
         assert approved.status_code==202,approved.text
+        receipt = uri+"/acquisition-operations/"+body["operationId"]
+        lookup_params = {"version": 1, "previewId": ticket["previewId"]}
+        assert client.get(receipt, params=lookup_params).json()==approved.json()
+        assert client.get(receipt, params={**lookup_params,"itemId":ticket["items"][0]["itemId"]}).status_code==404
+        assert client.get(receipt, params={**lookup_params,"previewId":str(uuid4())}).status_code==404
+        assert provider.reads==1 and provider.writes==0
         assert client.post(uri+"/acquisition-group-confirm",json=body).json()==approved.json()
         key=approved.json()["id"]
         assert client.post(uri+"/acquisition-group-confirm",json={**body,"operationId":str(uuid4())}).status_code==409
@@ -1522,3 +1550,365 @@ def test_history_binding_refuses_changed_evidence(library, fault):
     assert result.status_code == 409
     assert not conn.execute("SELECT * FROM cloud_file_reference").fetchall()
     assert not drive.calls
+
+
+@pytest.mark.parametrize(
+    "scope, selected, season, status",
+    [
+        ("selected", [], None, 422),
+        ("selected", ["a", "a"], None, 422),
+        ("selected", ["a", "stale"], None, 409),
+        ("selected", ["a"], None, 200),
+        ("all", [], None, 200),
+        ("all", ["a"], None, 422),
+        ("season", [], None, 422),
+    ],
+)
+def test_explicit_preview_never_widens_or_partially_accepts_scope(library, scope, selected, season, status):
+    conn, _, drive, _, client = library
+    body = cmd(policy={**POLICY, "season": season}, assets=selected, scopeMode=scope)
+    response = client.post("/upgrade-runs", json=body)
+    assert response.status_code == status, response.text
+    assert drive.calls == []
+    if status == 200:
+        assert client.post("/upgrade-runs", json=body).json() == response.json()
+        run = client.get("/upgrade-runs/" + response.json()["id"]).json()
+        assert [item["asset_id"] for item in run["items"]] == ["a"]
+    else:
+        assert client.get("/upgrade-runs").json() == []
+        assert conn.execute("SELECT COUNT(*) FROM resource_command").fetchone()[0] == 0
+
+
+def test_legacy_preview_replays_original_operation_digest(library):
+    conn, _, _, _, client = library
+    from app.routes.resource_management import Preview
+
+    body = cmd(policy=POLICY, assets=[])
+    # The live v6.0.1 client digest excluded any new scope field.
+    canonical = Preview.model_validate(body).model_dump_json(exclude={"scopeMode"})
+    digest = sha256((f"{library[1].config.inventory['rootId']}/runs" + canonical).encode()).hexdigest()
+    response = {"id": "prior-existing-run", "version": 1}
+    with write_transaction(conn):
+        conn.execute("INSERT INTO resource_command VALUES(?,?,?,?)", (body["operationId"], digest, json.dumps(response), "now"))
+    assert client.post("/upgrade-runs", json=body).json() == response
+    assert client.post("/upgrade-runs", json={**body, "scopeMode": "all"}).status_code == 409
+
+
+def test_review_queue_paginates_more_than_200_with_stable_ties(library):
+    conn, engine, drive, _, client = library
+    root = engine.config.inventory["rootId"]
+    with write_transaction(conn):
+        for index in range(223):
+            run_id = f"review-run-{index:04d}"
+            conn.execute(
+                "INSERT INTO upgrade_run VALUES(?,?,NULL,NULL,?,'preview',1,?)",
+                (run_id, root, json.dumps(POLICY), "2026-12-17T00:00:00+00:00"),
+            )
+            conn.execute(
+                "INSERT INTO upgrade_item(id,run_id,asset_id,version_id,state,reason) VALUES(?,?,'a','v','review','ownership')",
+                (f"review-item-{index:04d}", run_id),
+            )
+    assert len(client.get("/reviews?scope=upgrade").json()) == 200
+    cursor = None
+    collected = []
+    for page_number in range(3):
+        response = client.get("/reviews/page", params={"limit":100, **({"cursor":cursor} if cursor else {})})
+        assert response.status_code == 200, response.text
+        payload=response.json()
+        assert payload["total"] == 223
+        assert len(payload["items"]) == (23 if page_number == 2 else 100)
+        assert all(item["item_id"] == item["id"] for item in payload["items"])
+        collected.extend(item["id"] for item in payload["items"])
+        cursor = payload["nextCursor"]
+    assert cursor is None
+    assert collected == sorted(set(collected), reverse=True)
+    assert len(collected) == 223
+    assert client.get("/reviews/page", params={"cursor": "invalid"}).status_code == 400
+    assert drive.calls == []
+
+
+def test_storage_views_filter_before_pagination_without_provider_requests(library):
+    _, _, drive, _, client = library
+    response = client.get("/storage/resources", params={"view": "files", "limit": 1})
+    assert response.status_code == 200, response.text
+    first = response.json()
+    second = client.get("/storage/resources", params={"view": "files", "limit": 1, "offset": 1}).json()
+    assert first["total"] == second["total"] == 2
+    assert first["items"][0]["id"] != second["items"][0]["id"]
+    visible = client.get("/storage/resources", params={"view": "files", "state": "delivered", "query": "1080p"}).json()
+    assert visible["total"] == 1 and visible["items"][0]["references_count"] == 1
+    assert client.get("/storage/resources", params={"view": "transfers"}).json() == {"items": [], "total": 0}
+    assert client.get("/storage/resources", params={"view": "recycle"}).json() == {"items": [], "total": 0}
+    assert drive.calls == []
+
+
+def test_unified_inbox_counts_page_and_notification_navigation_share_scope(library):
+    conn, engine, drive, _, client = library
+    root = engine.config.inventory["rootId"]
+    stamp = "2026-12-17T10:00:00+00:00"
+    with write_transaction(conn):
+        for i in range(207):
+            identifier = f"pending-{i:03d}"
+            conn.execute("""INSERT INTO job_run(id,module,kind,title,source,dedupe_key,state,created_at,updated_at)
+                         VALUES(?,'system','strm_rebuild',?,'manual',?,'failed',?,?)""",
+                         (identifier, identifier, identifier, stamp, stamp))
+        conn.execute("""INSERT INTO job_run(id,module,kind,title,source,dedupe_key,state,created_at,updated_at)
+                     VALUES('auto','system','strm_rebuild','自动重试','scheduler','auto','waiting_retry',?,?)""",
+                     (stamp, stamp))
+        for run_id, sort_at in [("import-old", "2025"), ("import-new", stamp)]:
+            conn.execute("""INSERT INTO job_run(id,module,kind,title,source,dedupe_key,state,created_at,updated_at)
+                         VALUES(?,'system','temp_import_run','入库测试','manual',?,'succeeded',?,?)""",
+                         (run_id, run_id, sort_at, sort_at))
+            conn.execute("""INSERT INTO temp_import_group(run_id,group_id,folder,status)
+                         VALUES(?,'g1','需识别的分组','needs_identification')""", (run_id,))
+        conn.execute("INSERT INTO upgrade_run VALUES('same-run',?,NULL,NULL,?,'preview',1,?)",
+                     (root, json.dumps(POLICY), stamp))
+        conn.execute("""INSERT INTO media_asset(id,root_id,path,first_seen_scan_id,last_seen_scan_id)
+                     VALUES('b',?,'B.strm','s','s')""",(root,))
+        conn.execute("INSERT INTO asset_version VALUES('v2','b','fp2','{}','s','now')")
+        conn.execute("UPDATE media_asset SET current_version_id='v2' WHERE id='b'")
+        for rid, aid, vid in [("item-1","a","v"), ("item-2","b","v2")]:
+            conn.execute("""INSERT INTO upgrade_item(id,run_id,asset_id,version_id,state,reason)
+                         VALUES(?,'same-run',?,?,'review','ownership')""",(rid,aid,vid))
+    first=client.get("/reviews/inbox",params={"limit":1})
+    assert first.status_code==200, first.text
+    following=first.json()
+    assert following["total"]==210
+    observed = []
+    while True:
+        observed.extend(r["id"] for r in following["items"])
+        if not following["nextCursor"]:
+            break
+        assert following["nextCursor"]==following["items"][-1]["cursor"]
+        following=client.get("/reviews/inbox",params={"cursor":following["nextCursor"],"limit":100}).json()
+    assert len(observed)==len(set(observed))==210
+    assert "import:import-new:g1" in observed
+    assert "import:import-old:g1" not in observed and "job:auto" not in observed
+    resources=client.get("/reviews/inbox",params={"scope":"resources"}).json()
+    assert resources["total"]==2
+    assert {i["itemId"] for i in resources["items"]}=={"item-1","item-2"}
+    assert client.get("/reviews/inbox",params={"scope":"resources","cursor":first.json()["items"][0]["cursor"]}).status_code==400
+    with write_transaction(conn):
+        conn.execute("UPDATE upgrade_item SET state='cancelled' WHERE id='item-1'")
+    assert client.get("/reviews/inbox",params={"scope":"resources"}).json()["total"]==1
+    assert client.get("/reviews/inbox").json()["total"]==209
+    with write_transaction(conn):
+        conn.execute("""INSERT INTO job_run(id,module,kind,title,source,dedupe_key,state,created_at,updated_at)
+                     VALUES('scan-active','system','temp_import_run','刷新中','manual','scan-active','running','2027-01-01T00:00:00+00:00','2027-01-01T00:00:00+00:00')""")
+    # A newer unfinished scan must not expose decisions from an older snapshot.
+    assert client.get("/reviews/inbox").json()["total"]==208
+    assert drive.calls==[]
+
+
+def test_unified_inbox_keeps_episode_scope_and_hides_resolved_history(library):
+    conn, _, drive, _, client = library
+    stamp = "2026-12-17T10:00:00+00:00"
+    with write_transaction(conn):
+        conn.execute("INSERT INTO subscription(id,title,tmdb_id,season,kind,created_at) VALUES('inbox-sub','测试剧',42,1,'tv',?)",(stamp,))
+        conn.execute("""INSERT INTO pipeline_task(id,subscription_id,tmdb_id,media_kind,title,season,episode,state,
+                     failure_code,created_at,updated_at) VALUES('inbox-task','inbox-sub',42,'tv','测试剧',1,2,
+                     'failed','season_unknown',?,?)""",(stamp,stamp))
+    for scope in ["all","resources"]:
+        page=client.get("/reviews/inbox",params={"scope":scope}).json()
+        assert page["total"]==1
+        row=page["items"][0]
+        assert (row["id"],row["reason"],row["subscriptionId"],row["season"],row["episode"])==(
+            "media:inbox-task","episode_mapping","inbox-sub",1,2)
+    with write_transaction(conn):
+        conn.execute("UPDATE pipeline_task SET history_hidden_at=? WHERE id='inbox-task'",(stamp,))
+    assert client.get("/reviews/inbox").json()["total"]==0
+    with write_transaction(conn):
+        conn.execute("""INSERT INTO pipeline_task(id,subscription_id,tmdb_id,media_kind,title,season,episode,state,
+                     completion_policy,retryable,failure_code,created_at,updated_at) VALUES('local-write','inbox-sub',42,'tv','测试剧',1,3,
+                     'failed','asset_delivery_v1',1,'local_write_failed',?,?)""",(stamp,stamp))
+    # A repairable local write failure is actionable, but not a resource identity decision.
+    assert client.get("/reviews/inbox").json()["total"]==1
+    assert client.get("/reviews/inbox", params={"scope":"resources"}).json()["total"]==0
+    assert not drive.calls
+
+
+def test_rule_check_receipts_follow_exact_check_and_unchanged_evidence(library):
+    conn, engine, drive, _, client = library
+    root = engine.config.inventory["rootId"]
+    rule = client.post("/upgrade-rules", json=cmd(enabled=True, policy=POLICY)).json()["id"]
+    route = f"/upgrade-rules/{rule}"
+    first = cmd(1)
+    created = client.post(route + "/check", json=first)
+    assert created.status_code == 202, created.text
+    assert client.post(route + "/check", json=first).json() == created.json()
+    receipt = route + "/checks/" + first["operationId"]
+    assert client.get(receipt).json() == {"state": "scheduled", "runId": None, "executionRunId": None}
+    # A later, unrelated manual preview is never substituted for a rule check.
+    manual = client.post("/upgrade-runs", json=cmd(policy=POLICY)).json()["id"]
+    now = datetime.now(timezone.utc) + timedelta(seconds=2)
+    upgrades.check_due(conn, root, now)
+    result = client.get(receipt).json()
+    assert result["state"] == "checked" and result["runId"] != manual and result["executionRunId"] is None
+    assert client.get("/upgrade-runs/" + result["runId"]).json()["rule_id"] == rule
+    second = cmd(1)
+    client.post(route + "/check", json=second).raise_for_status()
+    upgrades.check_due(conn, root, now + timedelta(minutes=1))
+    # Same evidence deliberately deduplicates the transient run but BOTH receipts remain readable.
+    assert client.get(route + "/checks/" + second["operationId"]).json() == result
+    assert len(client.get("/upgrade-runs").json()) == 2
+    third = cmd(1)
+    client.post(route + "/check", json=third).raise_for_status()
+    client.patch(route, json=cmd(1, enabled=False, policy=POLICY)).raise_for_status()
+    assert client.get(route + "/checks/" + third["operationId"]).json() == {
+        "state": "superseded", "runId": None, "executionRunId": None,
+    }
+    assert client.get(receipt).json() == result
+    assert client.get("/upgrade-rules/other/checks/" + first["operationId"]).status_code == 404
+    engine.config.inventory["rootId"] = "unrelated"
+    assert client.get(receipt).status_code == 404
+    assert not drive.calls
+
+
+def test_run_history_stable_across_100_and_equal_dates_and_concurrent_insert(library):
+    conn, engine, drive, _, client = library
+    root = engine.config.inventory["rootId"]
+    policy = json.dumps(POLICY)
+    rule = client.post("/upgrade-rules", json=cmd(enabled=False, policy=POLICY)).json()["id"]
+    sql = "INSERT INTO upgrade_run VALUES(?,?,?,1,?,?,1,?)"
+    with conn:
+        conn.executemany(sql, [
+            (f"r{i:03d}", root, rule if i < 150 else None, policy, "preview" if i % 2 else "cancelled", "same")
+            for i in range(173)
+        ])
+    assert len(client.get("/upgrade-runs").json()) == 100
+    api = "/upgrade-runs/page"
+    params = {"ruleId": rule, "limit": 27}
+    first = client.get(api, params=params).json()
+    assert first["total"] == 150 and first["newer"] is None
+    assert all(row["tmdbId"] == 13 and row["ruleId"] == rule for row in first["items"])
+    ordered = [row["id"] for row in first["items"]]
+    with conn:
+        conn.execute(sql, ("z-new", root, rule, policy, "preview", "tomorrow"))
+    cursor = first["older"]
+    while cursor:
+        page = client.get(api, params={**params, "edge": cursor}).json()
+        assert page["total"] == 151
+        if len(ordered) == 27:
+            back = client.get(api, params={**params, "edge":page["newer"], "newer":"true"}).json()
+            assert [r["id"] for r in back["items"]] == ordered
+        ordered.extend(row["id"] for row in page["items"])
+        cursor = page["older"]
+    assert ordered == [f"r{i:03d}" for i in reversed(range(150))]
+    assert client.get(api, params={**params, "state":"cancelled"}).json()["total"] == 75
+    assert client.get(api, params={"edge":"bogus"}).status_code == 400
+    engine.config.inventory["rootId"] = "unrelated"
+    assert client.get(api).json()["total"] == 0 and not drive.calls
+
+
+def test_recycle_decision_receipt_binds_entry_version_and_root(library, monkeypatch):
+    conn, engine, drive, _, client = library
+    authorize(client)
+    asyncio.run(replacement.step(engine))
+    before = list(drive.calls)
+    config = engine.config.inventory
+    root_id = config["rootId"]
+    def items():
+        return client.get("/storage/resources", params={"view":"recycle"}).json()["items"]
+    entry = items()[0]
+    prefix = "/recycle-entries/" + entry["id"]
+    assert entry["canRestore"] and entry["canKeep"] and entry["asset_path"] == "A.strm"
+    assert entry["mediaId"] == f"asset:{root_id}:movie:13"
+    with monkeypatch.context() as flags:
+        flags.setenv("AUTOMEDIA_PAUSE_REPLACEMENTS","1")
+        assert items()[0]["canRestore"] is False
+        assert items()[0]["canKeep"] is True
+
+    keep = cmd(entry["version"])
+    verify = prefix + "/operations/" + keep["operationId"]
+    params = {"decision":"keep","version":entry["version"]}
+    assert client.get(verify, params=params).json()["result"] is None
+    response = client.post(prefix + "/keep",json=keep)
+    assert response.status_code == 200
+    assert client.post(prefix + "/keep",json=keep).json() == response.json()
+    receipt = client.get(verify,params=params).json()
+    assert receipt["result"] == response.json() and receipt["entry"]["state"] == "kept"
+    assert client.get(verify,params={**params,"version":entry["version"]+1}).status_code == 409
+    assert client.get(verify,params={**params,"decision":"restore"}).status_code == 409
+
+    config["rootId"] = "other-library"
+    assert items() == [] and client.get("/recycle-entries").json() == []
+    assert client.get(verify,params=params).status_code == 404
+    config["rootId"] = root_id
+    assert drive.calls == before
+
+
+@pytest.mark.parametrize("condition", ["referenced","metadata_changed","ownership_changed"])
+def test_restore_capability_follows_frozen_file_and_current_references(library, condition):
+    conn, engine, drive, _, client = library
+    authorize(client)
+    asyncio.run(replacement.step(engine))
+    before = list(drive.calls)
+    (key,) = conn.execute("SELECT id FROM recycle_entry").fetchone()
+    with conn:
+        if condition=="referenced":
+            conn.execute("INSERT INTO cloud_file_reference VALUES('1','task','synthetic-other',1)")
+        elif condition=="metadata_changed":
+            conn.execute("UPDATE cloud_file SET size=size+1 WHERE id='1'")
+        else:
+            conn.execute("UPDATE cloud_file SET ownership='user' WHERE id='1'")
+    entry = client.get("/storage/resources?view=recycle").json()["items"][0]
+    assert entry["canKeep"] and not entry["canRestore"]
+    assert client.post(f"/recycle-entries/{key}/restore",json=cmd(entry["version"])).status_code==409
+    assert conn.execute("SELECT count(*) FROM organize_plan WHERE intent='recovery'").fetchone()[0]==0
+    assert drive.calls==before
+
+
+def test_restore_lookup_only_tracks_exact_recovery_and_completed_state(library):
+    conn, engine, drive, path, client = library
+    original=path.read_bytes()
+    authorize(client)
+    asyncio.run(replacement.step(engine))
+    entry=client.get("/storage/resources?view=recycle").json()["items"][0]
+    prefix="/recycle-entries/"+entry["id"]
+    command=cmd(entry["version"])
+    accepted=client.post(prefix+"/restore",json=command)
+    assert accepted.status_code==202
+    assert client.post(prefix+"/restore",json=command).json()==accepted.json()
+    lookup=prefix+"/operations/"+command["operationId"]
+    params={"decision":"restore","version":entry["version"]}
+    receipt=client.get(lookup,params=params).json()
+    assert receipt["entry"]["state"]=="restoring" and receipt["result"]==accepted.json()
+    assert not receipt["entry"]["canRestore"] and path.read_bytes()!=original
+    asyncio.run(replacement.step(engine))
+    before=list(drive.calls)
+    assert path.read_bytes()==original
+    receipt=client.get(lookup,params=params).json()
+    assert receipt["entry"]["state"]=="restored" and receipt["result"]==accepted.json()
+    assert client.post(prefix+"/restore",json=command).json()==accepted.json()
+    assert conn.execute("SELECT count(*) FROM organize_plan WHERE intent='recovery'").fetchone()[0]==1
+    assert drive.calls==before
+
+
+def test_personal_file_review_only_explicit_same_version_unreferenced(library,monkeypatch):
+    conn, engine, drive, _, client = library
+    with conn:
+        conn.execute("UPDATE cloud_file SET ownership='user' WHERE id='1'")
+    run=client.post("/upgrade-runs",json=cmd(policy=POLICY)).json()["id"]
+    item=client.get("/upgrade-runs/"+run).json()["items"][0]
+    choice=dict(id=item["id"],fileId="2",versionId="v",confirmOwned=True)
+    assert client.post("/upgrade-runs/"+run+"/confirm",json=cmd(1,items=[choice])).status_code==202
+    asyncio.run(replacement.step(engine))
+    before=list(drive.calls)
+    entry=client.get("/storage/resources?view=recycle").json()["items"][0]
+    assert entry["state"]=="review" and not entry["canRestore"] and entry["canKeep"]
+    path="/recycle-entries/"+entry["id"]+"/confirm"
+    command=cmd(entry["version"])
+    assert client.post(path,json=command).status_code==409  # flag off
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_RECYCLE","1")
+    with conn:
+        conn.execute("INSERT INTO cloud_file_reference VALUES('1','task','synthetic-other',1)")
+    assert client.post(path,json=command).status_code==409
+    assert conn.execute("SELECT state FROM recycle_entry").fetchone()[0]=="review"
+    with conn:
+        conn.execute("UPDATE cloud_file_reference SET active=0 WHERE owner='synthetic-other'")
+    assert client.post(path,json=cmd(entry["version"]+1)).status_code==409
+    accepted=client.post(path,json=command)
+    assert accepted.status_code==202, accepted.text
+    assert client.post(path,json=command).json()==accepted.json()
+    assert conn.execute("SELECT state FROM recycle_entry").fetchone()[0]=="authorized"
+    assert drive.calls==before  # not a provider call; no recycle worker run

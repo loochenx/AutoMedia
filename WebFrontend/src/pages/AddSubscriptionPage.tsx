@@ -23,7 +23,7 @@ export function AddSubscriptionPage() {
       <FilterBar
         search={{
           value: filters.q,
-          placeholder: "搜索片名或原名",
+          placeholder: "搜索片名",
           onChange: (value) => update("q", value),
         }}
       >

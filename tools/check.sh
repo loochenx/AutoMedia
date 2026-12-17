@@ -52,7 +52,7 @@ if wants backend; then
         tools/nas_runtime_build.py \
         tools/nas_compose_guard.py tools/nas_upgrade_preflight.py tools/nas_migration.py tools/nas_offline_boot.py tools/export_api_contracts.py \
         tools/nas_refactor_probe.py tools/nas_refactor_cold.py \
-        tools/release_bundle.py tools/compose_file.py \
+        tools/compose_file.py \
         tools/release_catalog.py tools/update_feedback.py \
         tools/publish_release_set.py \
         tools/code_package.py tools/code_registry.py tools/code_update.py tools/start_application.py tools/runtime_supervisor.py tools/runtime_acceptance.py tools/update_owner.py \

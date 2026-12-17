@@ -84,4 +84,4 @@ PR 和 main 推送按改动选择检查。后端改动检查 Python 与镜像，
 
 NAS 常驻 AutoMedia、Drivemby Agent 和 PanSou。沿用原 bridge、端口和数据卷。飞牛负责镜像更新；管理页可热更新网页，或等待作业完成后重启单个业务进程。旧安装按[三容器切换步骤](docs/system-updates.md#首次切换到三容器)迁移。
 
-[架构](docs/architecture.md) · [运维](docs/operations.md) · [更新](docs/system-updates.md) · [恢复](docs/nas-release-recovery.md) · [剧集身份计划](docs/episode-identity-implementation.md)
+[架构](docs/architecture.md) · [运维](docs/operations.md) · [更新](docs/system-updates.md) · [恢复](docs/nas-release-recovery.md) · [剧集身份与只读核对](docs/episode-identity-implementation.md)

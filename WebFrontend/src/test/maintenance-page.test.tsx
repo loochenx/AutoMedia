@@ -44,7 +44,7 @@ function response(payload: unknown) {
   });
 }
 
-function renderPage() {
+function renderPage(entry = "/maintenance") {
   const calls: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
@@ -55,7 +55,7 @@ function renderPage() {
   }));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[entry]}>
         <MaintenancePage />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -69,6 +69,20 @@ function row(name: string) {
 
 describe("计划与维护", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("从配置返回时只显示原事项，未知键不回退到全局操作", async () => {
+    const calls = renderPage("/maintenance?operation=telegram.index.recent");
+    await screen.findByText("索引最近消息");
+    expect(screen.getAllByRole("button", { name: "立即运行" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "立即运行" })).toBeDisabled();
+    expect(screen.queryByText("整理 115 临时目录")).toBeNull();
+    expect(screen.getByRole("link", { name: "查看全部计划" })).toHaveAttribute("href", "/maintenance");
+    expect(calls.every(call => call.startsWith("GET "))).toBe(true);
+    cleanup();
+    renderPage("/maintenance?operation=deleted.job");
+    await screen.findByText("原维护事项已不可用。");
+    expect(screen.queryByRole("button", { name: "立即运行" })).toBeNull();
+  });
 
   // 这条自动化从「只删空文件夹」扩成了「认领、去重、补库」，名字必须跟着变，
   // 否则用户按名字判断它会做什么，判断的是上一个版本。
@@ -94,7 +108,7 @@ describe("计划与维护", () => {
     renderPage();
     await screen.findByText("整理 115 临时目录");
     expect(row("订阅缺集核对").textContent).toMatch(/上次.*成功.*定时触发/);
-    expect(within(row("重建元数据")).getByText(/30 天内没跑过/)).toBeTruthy();
+    expect(within(row("重建元数据")).getByText(/近 30 天无记录/)).toBeTruthy();
   });
 
   // 这行字存在的理由就是「失败了要看得出来」。和「成功」长得一模一样的话，
@@ -138,6 +152,21 @@ describe("计划与维护", () => {
     await waitFor(() => expect(calls).toContain("POST /api/v1/operations/subscription.reconcile/run"));
   });
 
+  it("启用有文件影响的定时计划独立确认，取消不排期也不触发单次运行", async () => {
+    const calls = renderPage();
+    await screen.findByText("整理 115 临时目录");
+    const toggle = within(row("整理 115 临时目录")).getByRole("button", { name: "启用定时" });
+    fireEvent.click(toggle);
+    const dialog = await screen.findByRole("dialog", { name: "定时运行：整理 115 临时目录" });
+    expect(dialog).toHaveTextContent("每天 04:40 自动执行");
+    expect(dialog).toHaveTextContent("移入 115 回收站");
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(calls.filter(c => !c.startsWith("GET "))).toEqual([]);
+    fireEvent.click(toggle);
+    fireEvent.click(await screen.findByRole("button", { name: "确认启用定时" }));
+    await waitFor(() => expect(calls.filter(c => !c.startsWith("GET "))).toEqual(["PUT /api/v1/operations/temp.organize/schedule"]));
+  });
+
   it("会动真文件的动作先问一句，不动文件的直接跑", async () => {
     const calls = renderPage();
     await screen.findByText("整理 115 临时目录");
@@ -176,7 +205,7 @@ describe("计划与维护", () => {
     expect(telegram.getByText("Telegram 未登录")).toBeTruthy();
     expect(telegram.getByRole("button", { name: "立即运行" })).toBeDisabled();
     expect(telegram.getByRole("link", { name: "去登录" }).getAttribute("href"))
-      .toBe("/config?tab=telegram");
+      .toBe("/config?tab=telegram&return=maintenance&operation=telegram.index.recent");
   });
 
   // 孤儿清单是报表不是作业，以前混在任务中心的作业菜单里。

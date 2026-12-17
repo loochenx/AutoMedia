@@ -286,13 +286,14 @@ describe("批量补集", () => {
     await toPreview();
 
     fireEvent.click(await screen.findByLabelText("用 115 分享 swzboth 补 凡人修仙传"));
-    expect(await screen.findByText("确认后立即收下 1 部电影；1 部先扫描目录再挑集"))
-      .toBeInTheDocument();
+    expect(await screen.findByRole("radio", { name: "扫描分享" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "转存文件" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "选择操作" })).toBeDisabled();
     fireEvent.click(screen.getByLabelText("用 115 分享 swzboth 补 流浪地球2"));
-    expect(screen.getByText("1 部先扫描目录再挑集")).toBeInTheDocument();
+    expect(screen.getByText("只扫描 1 个分享，不转存文件")).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText("用 115 分享 swzboth 补 凡人修仙传"));
-    expect(screen.getByText("还没有勾选任何一条")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "确认" })).toBeDisabled();
+    expect(screen.getByText("未选中链接")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "选择操作" })).toBeDisabled();
   });
 
   it("标题对不上的资源默认不勾选，人工确认后仍可选", async () => {
@@ -300,7 +301,7 @@ describe("批量补集", () => {
     renderPage();
     await toPreview();
 
-    expect(await screen.findByText("标题对不上，确认一下别贴错了")).toBeInTheDocument();
+    expect(await screen.findByText("片名不符，请核对")).toBeInTheDocument();
     const share = screen.getByLabelText(/^用 115 分享 .+ 补 凡人修仙传$/);
     const magnet = screen.getByLabelText(/^用 磁力 .+ 补 凡人修仙传$/);
     expect(share).toBeChecked();
@@ -333,7 +334,7 @@ describe("批量补集", () => {
     expect(await screen.findByText("对不上你选的任何一部的缺口，这一条不会动。")).toBeInTheDocument();
     // 一个什么都管不着的勾选框比没有勾选框更难解释。
     expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(screen.getByRole("button", { name: "确认" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "选择操作" })).toBeDisabled();
   });
 
   it("确认时把原文一起送回去，分享不带任务号，离线链接带", async () => {
@@ -341,25 +342,21 @@ describe("批量补集", () => {
     renderPage();
     await toPreview();
     fireEvent.click(await screen.findByLabelText(/^用 磁力 .+ 补 凡人修仙传$/));
-    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
-
+    fireEvent.click(await screen.findByRole("radio", { name: "扫描分享" }));
+    fireEvent.click(screen.getByRole("button", { name: "扫描 1 个分享" }));
+    await screen.findByText("已受理");
+    fireEvent.click(screen.getByRole("button", { name: "离线下载 · 1 项" }));
     await waitFor(() => {
-      expect(calls.some((call) => call.url.includes("/message/commit"))).toBe(true);
+      expect(calls.filter(call=>call.url.includes("/message/commit")).map(call=>call.body)).toEqual([
+        { text: "一段消息", operationId: expect.any(String), selections: [
+          { url: "https://115.com/s/swzpack", subscriptionId: "sub-tv", taskIds: [], action: "scan_share" },
+        ] },
+        { text: "一段消息", operationId: expect.any(String), selections: [{
+          url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+          subscriptionId: "sub-tv", taskIds: ["task-15"], action: "offline_download",
+        }] },
+      ]);
     });
-    const commit = calls.find((call) => call.url.includes("/message/commit")) as {
-      url: string;
-      body: { text: string; selections: unknown };
-    };
-    // 访问码写在正文里，服务端重读原文才补得回链接上——所以原文要跟着回去。
-    expect(commit.body.text).toBe("一段消息");
-    expect(commit.body.selections).toEqual([
-      { url: "https://115.com/s/swzpack", subscriptionId: "sub-tv", taskIds: [] },
-      {
-        url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
-        subscriptionId: "sub-tv",
-        taskIds: ["task-15"],
-      },
-    ]);
   });
 
   it("分享扫起来之后就地挑集，不跳去订阅页", async () => {
@@ -374,15 +371,84 @@ describe("批量补集", () => {
     });
     renderPage();
     await toPreview();
-    fireEvent.click(await screen.findByRole("button", { name: "确认" }));
+    fireEvent.click(await screen.findByRole("button", { name: "扫描 1 个分享" }));
 
     // 核对表就在这一页里长出来，地址还停在资源检索上。
     expect(await screen.findByLabelText("选中 S01E12")).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByTestId("address")).toHaveTextContent(
-        "/resources?action=message&batchScan=sub-tv%2Cjob-1&scan=job-1",
+        /\/resources\?action=message.*batchScan=sub-tv%2Cjob-1&scan=job-1/,
       );
     });
+  });
+
+  it("恢复多个操作的回执，部分待核对时不重发", async () => {
+    const calls: StubCall[] = [];
+    const op = "467d2e0b-98a3-4a58-8905-bda03e7e93d2";
+    const unknown = "f9d7487a-ee2c-42c9-a5b5-9fbad134aa86";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url=String(input);
+      calls.push({url,body:init?.body || null});
+      if(url.endsWith("/message/operations/"+op)) {
+        return response({scanJobs:[],attachedTaskCount:1,attachedTasks:[{taskId:"kept-task",subscriptionId:"sub-tv"}]});
+      }
+      if(url.endsWith("/message/operations/"+unknown)) return response({detail:"暂未确认"},404);
+      return response({items:[],total:0,nextCursor:null});
+    }));
+    renderPage("/resources?action=message&intakeOp="+op+"&intakeOp="+unknown);
+    expect(await screen.findByRole("link",{name:"查看获取任务 1"})).toHaveAttribute("href","/jobs/media%3Akept-task");
+    expect(await screen.findByText("1 次提交暂未查到回执。请勿重复提交。")).toBeInTheDocument();
+    expect(calls.filter(call=>call.url.includes("/message/"))).toEqual([
+      {url:"/api/v1/message/operations/"+op,body:null},
+      {url:"/api/v1/message/operations/"+unknown,body:null},
+    ]);
+  });
+
+  it("同一作品的两个扫描各自恢复授权，切换、刷新均不会转存或串用回执", async () => {
+    const calls: { url: string; method: string }[] = [];
+    const a = "f1f9b884-ecbb-47b8-b9df-b639356a505a";
+    const b = "cfec1369-545a-47bd-9c5f-bd137a6506f4";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({url, method:init?.method || "GET"});
+      if (url.endsWith("/pack/operations/"+a)) return response({transferId:"batch-a",episodeCount:1});
+      if (url.endsWith("/pack/operations/"+b)) return response({detail:"未查到"},404);
+      if (url.endsWith("/subscriptions")) return response(subscriptions);
+      return response({items:[],total:0,nextCursor:null});
+    }));
+    const params = new URLSearchParams("action=message&batchScan=sub-tv%2Cjob-1&batchScan=sub-tv%2Cjob-2&scan=job-1");
+    params.append("packOp", a); // migrated old link for the active tab
+    params.append("packOp", JSON.stringify(["sub-tv","job-2",b]));
+    renderPage("/resources?"+params);
+    expect(await screen.findByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=batch-a");
+    fireEvent.click(screen.getByRole("button",{name:"凡人修仙传 · 扫描 2"}));
+    expect(await screen.findByRole("button",{name:"核对原授权"})).toBeInTheDocument();
+    expect(screen.queryByRole("link",{name:"查看获取批次"})).not.toBeInTheDocument();
+    const refreshed = screen.getByTestId("address").textContent!;
+    cleanup();
+    renderPage(refreshed);
+    expect(await screen.findByRole("button",{name:"核对原授权"})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"凡人修仙传 · 扫描 1"}));
+    expect(await screen.findByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=batch-a");
+    expect(calls.filter(call=>call.url.includes("/pack/")).map(call=>call.url.split("/").pop())).toEqual([a,b,b,a]);
+    expect(calls.every(call=>call.method==="GET")).toBe(true);
+  });
+
+  it("老 works 地址即使原扫描已无法续选，也保留原授权结果", async () => {
+    const id = "03ce0437-8ec7-40d7-b774-74fc94854214";
+    const writes: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if ((init?.method || "GET") !== "GET") writes.push(url);
+      if (url.endsWith("/pack/operations/"+id)) return response({transferId:"old",episodeCount:4});
+      if (url.endsWith("/pack/scan")) return response({scan:null});
+      if (url.endsWith("/subscriptions")) return response(subscriptions);
+      return response({items:[],total:0,nextCursor:null});
+    }));
+    renderPage("/resources?action=message&works=sub-tv,sub-movie&sub=sub-tv&scan=old-job&packOp="+id);
+    expect(await screen.findByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=old");
+    expect(screen.getByTestId("address")).toHaveTextContent("scan=old-job");
+    expect(writes).toEqual([]);
   });
 
   it("同一作品的两个扫描独立恢复，切换请求对应作业", async () => {

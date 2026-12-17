@@ -5,7 +5,7 @@
 
 // Parameters that only mean something on a detail view. They must not follow
 // the user back to the list, or the next detail link would inherit them.
-const DETAIL_ONLY = ["id", "job", "task", "action", "episode", "ep", "scan"];
+const DETAIL_ONLY = ["id", "job", "task", "action", "episode", "ep", "scan", "intakeOp", "receipt", "packOp", "packBatch"];
 
 function listSearch(search: URLSearchParams) {
   const next = new URLSearchParams(search);
@@ -42,4 +42,27 @@ export function tmdbDetailUrl(
   const query = listSearch(search);
   const path = `/subscriptions/tmdb/${encodeURIComponent(mediaType)}/${encodeURIComponent(String(tmdbId))}`;
   return query ? `${path}?${query}` : path;
+}
+
+const libraryFilters = ["query", "kind", "libraryId", "status"] as const;
+
+export function libraryOrigin(itemId: string, search: URLSearchParams) {
+  const origin = new URLSearchParams({ fromLibrary: itemId });
+  for (const filter of libraryFilters) {
+    const value = search.get(filter);
+    if (value) origin.set(`library_${filter}`, value);
+  }
+  return origin;
+}
+
+/** Restore only this app's media route and known filters, never a caller-provided URL. */
+export function libraryOriginUrl(search: URLSearchParams) {
+  const id = search.get("fromLibrary");
+  if (!id || id === "." || id === "..") return null;
+  const filters = new URLSearchParams();
+  for (const filter of libraryFilters) {
+    const value = search.get(`library_${filter}`);
+    if (value) filters.set(filter, value);
+  }
+  return detailUrl("/library", id, filters);
 }

@@ -27,6 +27,7 @@ GapFilter = Literal["all", "waiting", "unavailable", "review", "processing"]
 
 def _missing(
     conn: sqlite3.Connection, inventory: LibraryInventory, subscription_ids: set[str] | None = None,
+    *, require_inventory: bool = True,
 ) -> tuple[list[tuple[dict, set[Episode]]], int]:
     """Share schedule, scope and cross-numbering inventory semantics with subscription progress."""
     scope = json.dumps(sorted(subscription_ids)) if subscription_ids is not None else None
@@ -50,7 +51,7 @@ def _missing(
     except InventoryUnavailable:
         # The list view can report a blocked count. A scoped verification must
         # never tell a worker that an unreadable inventory has no gaps.
-        if subscription_ids is not None:
+        if subscription_ids is not None and require_inventory:
             raise
         return [], len(subscriptions)
 
@@ -178,7 +179,8 @@ def _load_history(conn: sqlite3.Connection, items: list[dict]) -> None:
 
 def gap_page(
     conn: sqlite3.Connection, inventory: LibraryInventory, *, limit: int, offset: int, group: GapFilter,
-    pipeline: PipelineEngine | None = None,
+    pipeline: PipelineEngine | None = None, subscription_id: str | None = None,
+    season_filter: int | None = None, episode_filter: int | None = None,
 ) -> dict:
     from app.services.episode_gaps import searchable_tasks
 
@@ -187,7 +189,7 @@ def gap_page(
     items: list[dict] = []
     gap_ids: list[str] = []
     with CatalogQuery(conn).snapshot():
-        gaps, blocked = _missing(conn, inventory)
+        gaps, blocked = _missing(conn, inventory, {subscription_id} if subscription_id else None, require_inventory=False)
         if gaps:
             tasks = _gap_tasks(conn, [sub["id"] for sub, _ in gaps])
             work = episode_activity(conn, {t["id"]: t["transfer_job_id"] for t in tasks.values()})
@@ -195,6 +197,8 @@ def gap_page(
             waits = resource_waits(conn, list(tasks.values()))
             for sub, episodes in gaps:
                 for season, episode in sorted(episodes):
+                    if (season_filter is not None and season != season_filter) or (episode_filter is not None and episode != episode_filter):
+                        continue
                     task = tasks.get((sub["id"], season, episode))
                     task_id = task["id"] if task else None
                     if task_id:

@@ -55,7 +55,7 @@ test("批量补集保留同一订阅的两个扫描，错配离线链接须手�
   };
   const shares = ["https://115.com/s/first", "https://115.com/s/second"];
   const jobs = ["job:first", "job:second"];
-  let selections: unknown;
+  const submissions: unknown[] = [];
   await page.route("**/api/v1/**", route => {
     const { pathname } = new URL(route.request().url());
     if (pathname === "/api/v1/auth/session") return route.fulfill({ json: { authenticated: true, csrfToken: "test" } });
@@ -69,7 +69,7 @@ test("批量补集保留同一订阅的两个扫描，错配离线链接须手�
       ] },
     });
     if (pathname.endsWith("/message/commit")) {
-      selections = route.request().postDataJSON().selections;
+      submissions.push(route.request().postDataJSON().selections);
       return route.fulfill({ json: { attachedTaskCount: 0, scanJobs: jobs.map(jobId => ({ subscriptionId: "sub-1", title: detail.title, jobId })) } });
     }
     if (pathname.includes("/pack/scan/")) return route.fulfill({ json: pack });
@@ -82,12 +82,98 @@ test("批量补集保留同一订阅的两个扫描，错配离线链接须手�
   await page.getByRole("button", { name: "看看能补什么" }).click();
   const mismatch = page.getByRole("checkbox", { name: /用 磁力/ });
   await expect(mismatch).not.toBeChecked();
+  await mismatch.check();
   await page.getByRole("checkbox", { name: /用 115 分享 skip/ }).uncheck();
-  await page.getByRole("button", { name: "确认", exact: true }).click();
+  await expect(page.getByRole("button", { name: "选择操作", exact: true })).toBeDisabled();
+  await page.getByRole("radio", { name: "扫描分享" }).check();
+  await page.getByRole("button", { name: "扫描 2 个分享", exact: true }).click();
+  await expect(page.getByText("已受理", { exact: true })).toHaveCount(2);
+  await expect(page.getByRole("button", { name: /离线下载/ })).toBeEnabled();
+  await page.getByRole("button", { name: "查看本批进度" }).click();
   await expect(page.getByRole("button", { name: "补集测试剧 · 扫描 2" })).toBeVisible();
   await page.getByRole("button", { name: "补集测试剧 · 扫描 2" }).click();
   await expect(page).toHaveURL(/scan=job%3Asecond/);
   await page.reload();
   await expect(page.getByRole("button", { name: "补集测试剧 · 扫描 2" })).toHaveAttribute("aria-pressed", "true");
-  expect(selections).toEqual(shares.map(url => ({ url, subscriptionId: "sub-1", taskIds: [] })));
+  expect(submissions).toEqual([shares.map(url => ({ url, subscriptionId: "sub-1", taskIds: [], action: "scan_share" }))]);
+});
+
+test("40 集中已入库 10 集、待核对 1 集，断线只查 29 集的原授权",async({page})=>{
+  const candidates=Array.from({length:30},(_,index)=>{
+    const ep=index+11;
+    const name="S01E"+String(ep).padStart(2,"0")+".mp4";
+    return {
+      taskId:"task-"+ep, season:1,episode:ep,status:ep===40?"season_unknown":"matched",
+      selected:ep!==40,fileId:ep===40?null:"file-"+ep,fileName:ep===40?null:name,
+      options:ep===40 ? [] : [{fileId:"file-"+ep,name,path:name,size:ep}],
+    };
+  });
+  const submissions:Array<{operationId:string;selections:{taskId:string}[]}>=[];
+  await page.route("**/api/v1/**",route=>{
+    const {pathname}=new URL(route.request().url());
+    if(pathname==="/api/v1/auth/session") return route.fulfill({json:{authenticated:true,csrfToken:"test"}});
+    if(pathname==="/api/v1/subscriptions/sub-1") return route.fulfill({json:detail});
+    if(pathname.includes("/pack/scan/")) return route.fulfill({json:{state:"succeeded",preview:{
+      url:"https://115.com/s/example",wantedCount:30,matchedCount:29,seasonUnknownCount:1,rows:candidates,
+    }}});
+    if(pathname.endsWith("/pack/commit")){
+      submissions.push(route.request().postDataJSON());
+      return route.abort("connectionreset");
+    }
+    if(pathname.endsWith("/pack/operations/"+submissions[0]?.operationId)) return route.fulfill({json:{
+      transferId:"receipt-transfer",targetDir:"/example",episodeCount:29,fileCount:29,
+    }});
+    return route.fulfill({json:{}});
+  });
+  await page.goto("/subscriptions/sub-1?action=pack&scan=job%3Aforty");
+  await expect(page.getByRole("checkbox",{name:"选中 S01E10"})).toHaveCount(0);
+  await expect(page.getByRole("checkbox",{name:"选中 S01E40"})).toBeDisabled();
+  await page.getByRole("button",{name:"转存选中的 29 集"}).click();
+  await expect(page.getByRole("link",{name:"查看获取批次"})).toBeVisible();
+  await page.getByRole("button",{name:"关闭",exact:true}).click();
+  await expect(page.getByRole("button",{name:"核对上次补集"})).toBeVisible();
+  await page.reload();
+  await page.getByRole("button",{name:"核对上次补集"}).click();
+  await expect(page.getByRole("button",{name:"开始扫描"})).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=receipt-transfer");
+  await page.getByRole("button",{name:"完成",exact:true}).click();
+  await page.reload();
+  await expect(page.getByRole("link",{name:"查看本次获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=receipt-transfer");
+  expect(submissions).toHaveLength(1);
+  expect(submissions[0].selections.map(item=>item.taskId)).toEqual(Array.from({length:29},(_,i)=>"task-"+(i+11)));
+});
+
+test("同一订阅跨扫描切换并刷新，断线的授权只属于原扫描", async ({page}) => {
+  const commits: string[] = [];
+  const reads: string[] = [];
+  await page.route("**/api/v1/**",route=>{
+    const {pathname}=new URL(route.request().url());
+    if(pathname==="/api/v1/auth/session") return route.fulfill({json:{authenticated:true,csrfToken:"test"}});
+    if(pathname==="/api/v1/resources") return route.fulfill({json:{items:[],total:0,nextCursor:null}});
+    if(pathname==="/api/v1/subscriptions") return route.fulfill({json:[detail]});
+    if(pathname.includes("/pack/scan/")) return route.fulfill({json:pack});
+    if(pathname.endsWith("/pack/commit")){
+      commits.push(route.request().postDataJSON().operationId);
+      return route.abort("connectionreset");
+    }
+    if(pathname.includes("/pack/operations/")){
+      reads.push(pathname);
+      return route.fulfill({json:{transferId:"batch-first",episodeCount:1}});
+    }
+    return route.fulfill({json:{}});
+  });
+  await page.goto("/resources?action=message&batchScan=sub-1%2Cfirst&batchScan=sub-1%2Csecond&scan=first");
+  await page.getByRole("checkbox",{name:"选中 S01E04"}).check();
+  await page.getByRole("button",{name:"转存选中的 1 集"}).click();
+  await expect(page.getByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=batch-first");
+  await page.getByRole("button",{name:"补集测试剧 · 扫描 2"}).click();
+  await expect(page.getByRole("checkbox",{name:"选中 S01E04"})).not.toBeChecked();
+  await expect(page.getByRole("link",{name:"查看获取批次"})).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("button",{name:"补集测试剧 · 扫描 2"})).toHaveAttribute("aria-pressed","true");
+  await page.getByRole("button",{name:"补集测试剧 · 扫描 1"}).click();
+  await expect(page.getByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=batch-first");
+  expect(commits).toHaveLength(1);
+  expect(new Set(reads)).toEqual(new Set(["/api/v1/subscriptions/sub-1/pack/operations/"+commits[0]]));
 });

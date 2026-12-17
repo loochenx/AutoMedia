@@ -83,6 +83,13 @@ def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
                         expected.add(target[1:])
     missing = set() if expected is None else expected - present
     latest = snapshots.latest_episode(int(tmdb_id))
+    # Reading a subscription stays useful during pause/reconciliation, but only an
+    # eligible active scope may open the gap list or authorize its actions.
+    exact_scopes = [
+        (sub, {"subscriptionId": sub["id"], "title": sub["title"], "season": sub.get("season"),
+               "startEpisode": max(1, int(sub.get("start_episode") or 1))})
+        for sub in subscriptions if int(sub["tmdb_id"]) == tmdb_id and not sub.get("archived_at")
+    ]
     return {
         "status": library_snapshot_status(
             item["kind"], present, expected, snapshots.series_status(int(tmdb_id))
@@ -93,6 +100,10 @@ def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
         "missingEpisodeCount": len(missing),
         "activeTaskCount": len(active),
         "subscriptionTracked": bool(subscriptions),
+        # A displayed season uses the canonical work's numbering. Do not
+        # point it at a differently numbered alias or guess by title.
+        "subscriptionScopes": [scope for _, scope in exact_scopes],
+        "gapScopes": [scope for sub, scope in exact_scopes if sub.get("enabled") and not sub.get("reconcile_token")],
         "latestEpisodeSeason": latest["season"] if latest else None,
         "latestEpisodeNumber": latest["episode"] if latest else None,
         "latestEpisodeSource": latest["source"] if latest else None,

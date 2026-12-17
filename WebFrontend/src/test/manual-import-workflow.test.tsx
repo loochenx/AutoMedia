@@ -1,0 +1,74 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { afterEach, expect, it, vi } from "vitest";
+import { TempImportPage } from "../pages/TempImportPage";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function Location() {
+  const { search } = useLocation();
+  return <p data-testid="search">{search}</p>;
+}
+
+function setup(entry: string, endpoint: (url: string) => unknown) {
+  const calls: { url: string; method: string; body: unknown }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, method: init?.method || "GET", body: init?.body ? JSON.parse(init.body as string) : null });
+    return Response.json(endpoint(url));
+  }));
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <MemoryRouter initialEntries={[entry]}><TempImportPage /><Location /></MemoryRouter>
+  </QueryClientProvider>);
+  return calls;
+}
+
+it("先明确扫描和自动入库影响，确认后从原地址查这次作业", async () => {
+  const calls = setup("/library/import", (url) => {
+    if (url.endsWith("/settings")) return { tempDir: "/TempTest" };
+    if (url.endsWith("/runs/latest")) return null;
+    if (url.endsWith("/runs")) return { jobId: "new-run" };
+    if (url.endsWith("/runs/new-run")) return { runId: "new-run", state: "succeeded",
+      directories: { done: 5, total: 5 }, counts: { queued: 2, imported: 1, failed: 1 } };
+    return { total: 0, offset: 0, items: [] };
+  });
+  await screen.findByText("/TempTest/人工入库");
+  fireEvent.click(screen.getByRole("button", { name: /^扫描并入库$/ }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText(/扫描 \/TempTest\/人工入库/)).toBeTruthy();
+  expect(dialog.getByText(/没有文件冲突的分组将自动入库/)).toBeTruthy();
+  expect(calls.filter(({method}) => method === "POST")).toEqual([]);
+  fireEvent.click(dialog.getByRole("button", { name: "开始扫描并入库" }));
+  await waitFor(() => expect(screen.getByTestId("search").textContent).toContain("run=new-run"));
+  expect(await screen.findByText("扫描完成", { exact: true })).toBeTruthy();
+  expect(screen.getByText(/已入库 1 组.*失败 1 组.*2 组入库中/)).toBeTruthy();
+  expect(calls.filter(({method}) => method === "POST")).toHaveLength(1);
+});
+
+it("深链接恢复原分组，遇到文件冲突不给确认替换的入口", async () => {
+  const selection = { tmdbId: 1, kind: "movie", title: "唯一作品", category: "电影" };
+  const source = { name: "source.mkv", path: "/TempTest/人工入库/source.mkv", size: 10 };
+  const group = { groupId: "g-1", folder: "待入库", query: "唯一作品", status: "recycle", fileCount: 1, revision: 1, selection,
+    candidates: [], files: [{ fileId: "f-1", source, status: "ready", sameEpisode: [], recycle: [] }] };
+  const calls = setup("/library/import?run=old-run&group=g-1", url => {
+    if (url.endsWith("/settings")) return { tempDir: "/TempTest" };
+    if (url.endsWith("/runs/latest")) return { runId: "new-run" };
+    if (url.endsWith("/runs/old-run")) return { runId: "old-run", state: "succeeded" };
+    if (url.includes("/groups?")) return { items: [], total: 0, offset: 0 };
+    if (url.endsWith("/import")) return { requiresConfirmation: true, token: "legacy", conflict: { selection, recycle: true,
+      files: [{ fileId: "f-1", source, target: "/Media/source.mkv", toRecycle: ["/Media/old.mkv"], sameEpisode: [] }] } };
+    return group;
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "本组入库" }));
+  expect(await screen.findByText("库中已有文件，不会覆盖或回收")).toBeTruthy();
+  expect(screen.getByText("会影响：/Media/old.mkv")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /确认.*入库/ })).toBeNull();
+  expect(calls.filter(({method}) => method === "POST")).toEqual([
+    expect.objectContaining({ url: "/api/v1/temp-import/runs/old-run/groups/g-1/import",
+      body: expect.not.objectContaining({confirmToken: expect.anything()}) }),
+  ]);
+});

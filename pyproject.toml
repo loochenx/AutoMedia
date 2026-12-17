@@ -1,6 +1,6 @@
 [project]
 name = "automedia"
-version = "6.0.1"
+version = "6.1.0"
 requires-python = ">=3.12"
 
 [tool.pytest.ini_options]
