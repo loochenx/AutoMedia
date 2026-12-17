@@ -414,6 +414,8 @@ class JobCenter:
         self.pipeline._prune_caches_if_due()
         self.pipeline._prune_task_events_if_due()
         self.asset_catalog.prune_scan_evidence()
+        from app.application.upgrades import check_due
+        check_due(self.conn,self.pipeline.config.inventory.get("rootId") or "",utcnow())
         self._checkpoint(job["id"])
         await self.pipeline._flush_ingest_notices()
 

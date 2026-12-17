@@ -561,3 +561,14 @@ export const subscriptionStatusLabels = {
 export function nativeMappingLabel(state: "mapped" | "unmapped" | "conflict" | "pending"): string {
   return { mapped: "已有输出对应", unmapped: "输出坐标待确认", conflict: "原生身份冲突", pending: "身份资料待补齐" }[state];
 }
+
+export const upgradeLabels: Record<string,string> = {
+  ...stateLabels, preview: "预览", review: "待确认", satisfied: "已达标", search: "暂无候选",
+  protected: "保护中", kept: "已保留", restored: "已恢复", candidate: "候选", delivered: "已交付",
+  authorized: "已授权", executing: "执行中", uncertain: "待核对", verified: "已核验", transferring: "获取中",
+  upgrade: "目标规格提升", unchanged: "未确认提升", unknown: "规格不明", ownership: "需确认文件归属",
+  probe_required: "需核验实际规格", verify_operation: "需核对原操作", conflict: "身份冲突",
+  no_candidate: "暂无候选", file_not_matched: "未找到文件", provider_unconfirmed: "原请求待核对",
+  file_identity_unconfirmed: "文件待确认", file_target_conflict: "编号冲突", skipped: "已跳过",
+  pending: "等待处理", incomplete: "清单不完整", not_found: "未找到记录", restoring: "恢复中",
+};

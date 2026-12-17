@@ -1,0 +1,447 @@
+"""Resource evidence and independent, versioned upgrade decisions."""
+
+from __future__ import annotations
+from hashlib import sha256
+import json
+from pathlib import PurePosixPath
+import sqlite3
+from typing import Any
+from uuid import uuid4
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.application import acquisition, upgrades, replacement
+from app.application.transfer_recovery import verify_source
+from app.repositories import write_transaction
+
+
+class Command(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operationId: str = Field(min_length=8, max_length=100)
+    version: int = Field(ge=0)
+
+
+class RuleCommand(Command):
+    policy: upgrades.Policy
+    enabled: bool = False
+
+
+class Selection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str
+    versionId: str
+    fileId: str
+    confirmOwned: bool = False
+
+
+class Confirmation(Command):
+    items: list[Selection] = Field(min_length=1, max_length=1000)
+
+
+class Preview(Command):
+    policy: upgrades.Policy
+    assets: list[str] = Field(default_factory=list, max_length=1000)
+
+
+def execute(conn, scope, cmd, action):
+    digest = sha256((scope + cmd.model_dump_json()).encode()).hexdigest()
+    try:
+        with write_transaction(conn):
+            previous = conn.execute(
+                "SELECT * FROM resource_command WHERE id=?", (cmd.operationId,)
+            ).fetchone()
+            if previous:
+                if previous["digest"] != digest:
+                    raise HTTPException(409, "操作标识已使用")
+                return json.loads(previous["response"])
+            result = action()
+            conn.execute(
+                "INSERT INTO resource_command VALUES(?,?,?,?)",
+                (cmd.operationId, digest, json.dumps(result), acquisition.stamp()),
+            )
+            return result
+    except (sqlite3.IntegrityError, ValueError):
+        raise HTTPException(409, "范围重复或版本已变化，请刷新") from None
+
+
+def one(conn, sql, *args):
+    row = conn.execute(sql, args).fetchone()
+    if not row:
+        raise HTTPException(404, "记录不存在")
+    return dict(row)
+
+
+def rows(conn, sql, *args):
+    return [dict(row) for row in conn.execute(sql, args)]
+
+
+FILES = "SELECT id,transfer_id,path,original_path,size,ownership,state,observed_at FROM cloud_file"
+TRANSFERS = """SELECT j.id,j.transfer_type,j.state,j.updated_at,j.failure_code,coalesce(b.path,j.target_dir) AS path,
+   (SELECT count(*) FROM cloud_file f WHERE f.transfer_id=j.id) AS files,
+   (SELECT count(*) FROM transfer_job_task t WHERE t.transfer_job_id=j.id) AS tasks
+   FROM transfer_job j LEFT JOIN transfer_target_binding b ON b.transfer_id=j.id"""
+
+
+def create_router(services: Any) -> APIRouter:
+    router = APIRouter()
+
+    def db():
+        return services.api_pipeline.conn
+
+    def root():
+        return services.api_pipeline.config.inventory.get("rootId") or ""
+
+    @router.get("/transfers")
+    async def transfers(offset: int = 0):
+        return rows(
+            db(), TRANSFERS + " ORDER BY j.updated_at DESC,j.id LIMIT 100 OFFSET ?", max(0, offset)
+        )
+
+    @router.get("/transfers/{key}")
+    async def transfer(key: str):
+        info = one(db(), TRANSFERS + " WHERE j.id=?", key)
+        info["items"] = rows(db(), FILES + " WHERE transfer_id=?", key)
+        info["linked"] = rows(
+            db(),
+            """SELECT t.id,t.state,t.season,t.episode,t.delivery_receipt_id FROM pipeline_task t
+             JOIN transfer_job_task l ON l.task_id=t.id WHERE l.transfer_job_id=?""",
+            key,
+        )
+        return info
+
+    @router.post("/transfers/{key}/recheck")
+    async def recheck(key: str):
+        one(db(), "SELECT id FROM transfer_job WHERE id=?", key)
+        engine = services.api_pipeline
+        item = engine.store.get_transfer(key)
+        binding = (
+            db()
+            .execute("SELECT * FROM transfer_target_binding WHERE transfer_id=?", (key,))
+            .fetchone()
+        )
+        try:
+            _, client = engine.drive(item["drive_id"])
+            state, files = await acquisition.observe(
+                client,
+                item,
+                binding
+                or {
+                    "path": item["target_dir"],
+                    "cid": item["provider_target_cid"],
+                    "expected_json": "[]",
+                },
+            )
+        except (ValueError, RuntimeError, OSError):
+            raise HTTPException(409, "暂时无法核对原请求") from None
+        return {"state": state, "count": len(files)}
+
+    @router.get("/cloud-files")
+    async def files(offset: int = 0):
+        return rows(
+            db(), FILES + " ORDER BY observed_at DESC,id LIMIT 100 OFFSET ?", max(0, offset)
+        )
+
+    @router.get("/cloud-files/{key}")
+    async def file(key: str):
+        info = one(db(), FILES + " WHERE id=?", key)
+        info["references"] = rows(
+            db(), "SELECT kind,owner,active FROM cloud_file_reference WHERE file_id=?", key
+        )
+        info["history"] = rows(
+            db(),
+            "SELECT path,observed_at FROM cloud_file_observation WHERE file_id=? ORDER BY id DESC LIMIT 100",
+            key,
+        )
+        return info
+
+    @router.post("/cloud-files/{key}/verify")
+    async def verify(key: str):
+        item = one(db(), "SELECT * FROM cloud_file WHERE id=?", key)
+        proof = dict(
+            id=item["fid"],
+            name=PurePosixPath(item["path"]).name,
+            path=item["path"],
+            size=item["size"],
+            pickcode=item["pickcode"],
+        )
+        try:
+            _, client = services.api_pipeline.drive(item["drive_id"])
+            await verify_source(client, proof)
+        except (ValueError, RuntimeError, OSError):
+            raise HTTPException(409, "无法核验文件，请检查原目录和文件身份") from None
+        with write_transaction(db()):
+            now = acquisition.stamp()
+            if (
+                not db()
+                .execute(
+                    "UPDATE cloud_file SET observed_at=? WHERE id=? AND observed_at=? AND state=?",
+                    (now, key, item["observed_at"], item["state"]),
+                )
+                .rowcount
+            ):
+                raise HTTPException(409, "文件已变化")
+            db().execute(
+                "INSERT INTO cloud_file_observation(file_id,path,evidence_json,observed_at) VALUES(?,?,?,?)",
+                (key, item["path"], json.dumps(proof), now),
+            )
+        return {"state": "verified"}
+
+    @router.get("/upgrade-assets")
+    async def inventory():
+        result = []
+        for record in upgrades.assets(db(), root()):
+            identity = json.loads(record["observation_json"]).get("identity")
+            if identity and identity.get("tmdb_id"):
+                result.append(
+                    dict(
+                        id=record["id"],
+                        path=record["path"],
+                        identity=identity,
+                        ownership=record["ownership"] or "unknown",
+                        specs=upgrades.specs(record["original_path"] or record["path"]),
+                    )
+                )
+        return result
+
+    @router.get("/upgrade-rules")
+    async def rules():
+        records = rows(
+            db(),
+            "SELECT * FROM upgrade_rule WHERE root_id=? AND deleted_at IS NULL ORDER BY scope",
+            root(),
+        )
+        for rule in records:
+            rule["policy"] = json.loads(rule.pop("policy_json"))
+        return records
+
+    def change_rule(key, cmd, mode):
+        conn = db()
+        rid = root()
+
+        def change():
+            now = acquisition.stamp()
+            if not rid:
+                raise HTTPException(409, "请先绑定媒体库")
+            if mode != "create":
+                rule = one(
+                    conn,
+                    "SELECT * FROM upgrade_rule WHERE id=? AND root_id=? AND deleted_at IS NULL",
+                    key,
+                    rid,
+                )
+                if rule["version"] != cmd.version:
+                    raise HTTPException(409, "规则版本已变化")
+                if mode == "check":
+                    if not rule["enabled"]:
+                        raise HTTPException(409, "规则已暂停")
+                    conn.execute("UPDATE upgrade_rule SET next_at=? WHERE id=?", (now, key))
+                    return {"id": key, "version": cmd.version}
+                conn.execute(
+                    "UPDATE upgrade_run SET state='cancelled',version=version+1 WHERE rule_id=? AND state='preview'",
+                    (key,),
+                )
+                if mode == "delete":
+                    conn.execute(
+                        "UPDATE upgrade_rule SET enabled=0,deleted_at=?,version=version+1 WHERE id=?",
+                        (now, key),
+                    )
+                    return {"id": key, "version": cmd.version + 1}
+            elif cmd.version:
+                raise HTTPException(409, "新规则版本无效")
+            policy = cmd.policy
+            if not (
+                policy.resolution or policy.dynamic or policy.depth or policy.audio or policy.codec
+            ):
+                raise HTTPException(422, "请指定目标规格")
+            identifier = key or str(uuid4())
+            if mode == "create":
+                conn.execute(
+                    "INSERT INTO upgrade_rule VALUES(?,?,?,1,?,?,?,0,NULL)",
+                    (identifier, rid, policy.scope(), cmd.enabled, policy.model_dump_json(), now),
+                )
+            else:
+                conn.execute(
+                    """UPDATE upgrade_rule SET scope=?,enabled=?,policy_json=?,next_at=?,misses=0,version=version+1 WHERE id=?""",
+                    (policy.scope(), cmd.enabled, policy.model_dump_json(), now, identifier),
+                )
+            return {"id": identifier, "version": cmd.version + 1}
+
+        return execute(conn, f"{rid}/rules/{key}/{mode}", cmd, change)
+
+    @router.post("/upgrade-rules")
+    async def create(cmd: RuleCommand):
+        return change_rule("", cmd, "create")
+
+    @router.patch("/upgrade-rules/{key}")
+    async def edit(key: str, cmd: RuleCommand):
+        return change_rule(key, cmd, "edit")
+
+    @router.delete("/upgrade-rules/{key}")
+    async def stop(key: str, cmd: Command):
+        return change_rule(key, cmd, "delete")
+
+    @router.post("/upgrade-rules/{key}/check", status_code=202)
+    async def schedule(key: str, cmd: Command):
+        return change_rule(key, cmd, "check")
+
+    @router.post("/upgrade-runs")
+    async def preview(cmd: Preview):
+        rid = root()
+        if cmd.version or not rid:
+            raise HTTPException(409, "请检查媒体库绑定和版本")
+        return execute(
+            db(),
+            rid + "/runs",
+            cmd,
+            lambda: {"id": upgrades.plan(db(), rid, cmd.policy, cmd.assets), "version": 1},
+        )
+
+    @router.get("/upgrade-runs")
+    async def runs():
+        return rows(
+            db(),
+            """SELECT r.id,r.rule_id,r.state,r.version,r.created_at,count(i.id) AS items
+            FROM upgrade_run r LEFT JOIN upgrade_item i ON i.run_id=r.id
+            WHERE r.root_id=? GROUP BY r.id ORDER BY r.created_at DESC LIMIT 100""",
+            root(),
+        )
+
+    @router.get("/upgrade-runs/{key}")
+    async def run(key: str):
+        record = one(db(), "SELECT * FROM upgrade_run WHERE id=? AND root_id=?", key, root())
+        record["writesEnabled"] = replacement.enabled()
+        record["policy"] = json.loads(record.pop("policy_json"))
+        record["items"] = rows(
+            db(),
+            """SELECT i.*,a.path,a.current_version_id!=i.version_id AS stale,
+            f.path AS candidate,f.size FROM upgrade_item i JOIN media_asset a ON a.id=i.asset_id
+            LEFT JOIN cloud_file f ON f.id=i.file_id WHERE i.run_id=? ORDER BY a.path""",
+            key,
+        )
+        return record
+
+    @router.post("/upgrade-runs/{key}/cancel")
+    async def cancel(key: str, cmd: Command):
+        def action():
+            if (
+                not db()
+                .execute(
+                    """UPDATE upgrade_run SET state='cancelled',version=version+1
+                WHERE id=? AND root_id=? AND version=? AND state='preview'""",
+                    (key, root(), cmd.version),
+                )
+                .rowcount
+            ):
+                raise HTTPException(409, "计划已变化")
+            return {"id": key, "version": cmd.version + 1}
+
+        return execute(db(), root() + "/cancel/" + key, cmd, action)
+
+    @router.get("/reviews")
+    async def reviews():
+        return rows(
+            db(),
+            """SELECT i.id,i.run_id,i.reason,a.path FROM upgrade_item i JOIN upgrade_run r ON i.run_id=r.id
+          JOIN media_asset a ON a.id=i.asset_id AND a.current_version_id=i.version_id
+          WHERE r.root_id=? AND r.state='preview' AND i.state='review'
+          UNION ALL SELECT id,NULL,failure_code,cloud_path FROM pipeline_task WHERE state='failed' AND
+          failure_code IN ('provider_unconfirmed','file_identity_unconfirmed','file_target_conflict','file_not_matched') LIMIT 200""",
+            root(),
+        )
+
+    @router.get("/recycle-entries")
+    async def recycling():
+        return rows(
+            db(),
+            """SELECT e.id,e.version,e.state,e.due_at,f.path,f.ownership FROM recycle_entry e
+            JOIN cloud_file f ON f.id=e.file_id ORDER BY e.due_at LIMIT 200""",
+        )
+
+    @router.post("/recycle-entries/{key}/keep")
+    async def keep(key: str, cmd: Command):
+        def action():
+            if (
+                not db()
+                .execute(
+                    """UPDATE recycle_entry SET state='kept',version=version+1
+                WHERE id=? AND version=? AND state IN ('protected','review')""",
+                    (key, cmd.version),
+                )
+                .rowcount
+            ):
+                raise HTTPException(409, "回收记录已变化")
+            return {"id": key, "version": cmd.version + 1}
+
+        return execute(db(), "keep/" + key, cmd, action)
+
+    @router.post("/upgrade-runs/{key}/confirm", status_code=202)
+    async def confirm(key: str, cmd: Confirmation):
+        return execute(
+            db(),
+            root() + "/confirm/" + key,
+            cmd,
+            lambda: replacement.authorize(
+                db(), key, cmd.version, [item.model_dump() for item in cmd.items], root()
+            ),
+        )
+
+    @router.post("/recycle-entries/{key}/restore", status_code=202)
+    async def restore(key: str, cmd: Command):
+        return execute(
+            db(),
+            root() + "/restore/" + key,
+            cmd,
+            lambda: replacement.restore(db(), key, cmd.version, root()),
+        )
+
+    @router.get("/organize-plans/{key}")
+    async def detail(key: str):
+        record = one(
+            db(), "SELECT id,intent,state,version,created_at FROM organize_plan WHERE id=?", key
+        )
+        record["operations"] = rows(
+            db(), "SELECT action,state,created_at FROM cloud_operation WHERE plan_id=?", key
+        )
+        return record
+
+    @router.post("/organize-plans/{key}/confirm", status_code=202)
+    async def resume(key: str, cmd: Command):
+        def action():
+            if (
+                not replacement.enabled()
+                or not db()
+                .execute(
+                    """UPDATE organize_plan SET state='executing',version=version+1
+                  WHERE id=? AND version=? AND state='uncertain' AND intent IN ('manual_upgrade','recovery')""",
+                    (key, cmd.version),
+                )
+                .rowcount
+            ):
+                raise HTTPException(409, "计划或授权已变化")
+            return {"id": key, "version": cmd.version + 1}
+
+        return execute(db(), "resume/" + key, cmd, action)
+
+    @router.post("/recycle-entries/{key}/confirm", status_code=202)
+    async def confirm_recycle(key: str, cmd: Command):
+        def action():
+            from app.application import recycling
+
+            if (
+                not recycling.enabled()
+                or not db()
+                .execute(
+                    """UPDATE recycle_entry SET state='authorized',version=version+1,
+                due_at=? WHERE id=? AND version=? AND state='review' AND file_id IN
+                (SELECT id FROM cloud_file WHERE ownership='user' AND state='protected')""",
+                    (acquisition.stamp(), key, cmd.version),
+                )
+                .rowcount
+            ):
+                raise HTTPException(409, "回收授权或文件版本已变化")
+            return {"id": key, "version": cmd.version + 1}
+
+        return execute(db(), "recycle/" + key, cmd, action)
+
+    return router

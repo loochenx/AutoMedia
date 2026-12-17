@@ -43,6 +43,12 @@ class CatalogStore:
             value = json.loads(row['observation_json'])
             if value.get('path') == row['path'] and value.get('sha256') == row['expected_sha256']:
                 versions.setdefault(row['asset_id'], []).append((row['id'], value))
+        if self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='upgrade_receipt'").fetchone():
+            for row in self.conn.execute("""SELECT v.asset_id,v.id,v.observation_json FROM upgrade_receipt r
+                JOIN asset_version v ON v.id=r.new_version JOIN media_asset a ON a.id=v.asset_id AND a.current_version_id=v.id
+                JOIN asset_scan s ON s.id=v.scan_id WHERE a.root_id=? AND s.binding_version=?""",
+                (root["id"],root["binding_version"])):
+                versions.setdefault(row["asset_id"],[]).insert(0,(row["id"],json.loads(row["observation_json"])))
         return versions
 
     def _transaction_required(self) -> None:

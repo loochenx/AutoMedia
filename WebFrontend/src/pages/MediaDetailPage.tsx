@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useParams, useSearchParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { MediaOverview } from "../components/MediaOverview";
 import { useRetainPosterPages } from "../components/posterReturn";
@@ -75,6 +75,7 @@ export function MediaDetailPage() {
           </section>
         )}
         <div className="button-row">
+          {media.tmdbId && <Link className="button-link" to={`/library/upgrades?work=${media.kind}-${media.tmdbId}`}>洗版</Link>}
           {media.kind === "tv" && !media.subscriptionTracked && media.tmdbId && (
             <button
               className="primary"

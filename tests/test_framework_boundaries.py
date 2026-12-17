@@ -157,7 +157,7 @@ def test_runtime_scheduler_start_is_idempotent_and_stop_waits(connection):
 
 def test_runtime_maintenance_runs_in_system_worker_and_deduplicates(connection):
     pipeline = SimpleNamespace(
-        config=SimpleNamespace(),
+        config=SimpleNamespace(inventory={}),
         _refresh_pansou_health_if_due=AsyncMock(),
         _prune_caches_if_due=Mock(),
         _prune_task_events_if_due=Mock(),

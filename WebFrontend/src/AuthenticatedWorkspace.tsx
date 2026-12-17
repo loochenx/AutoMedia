@@ -11,6 +11,7 @@ const ConfigurationPage = lazy(() => import("./pages/ConfigurationPage").then(mo
 const JobDetailPage = lazy(() => import("./pages/JobDetailPage").then(module => ({ default: module.JobDetailPage })));
 const JobsPage = lazy(() => import("./pages/JobsPage").then(module => ({ default: module.JobsPage })));
 const LibraryPage = lazy(() => import("./pages/LibraryPage").then(module => ({ default: module.LibraryPage })));
+const UpgradePage = lazy(() => import("./pages/UpgradePage"));
 const MaintenancePage = lazy(() => import("./pages/MaintenancePage").then(module => ({ default: module.MaintenancePage })));
 const AssetInventoryPage = lazy(() => import("./pages/AssetInventoryPage").then(module => ({ default: module.AssetInventoryPage })));
 const TempImportPage = lazy(() => import("./pages/TempImportPage").then(module => ({ default: module.TempImportPage })));
@@ -52,6 +53,7 @@ export function AuthenticatedWorkspace() {
                 <Route element={<ModuleSections module="library" />}>
                   <Route path="/library" element={<LibraryPage />} />
                   <Route path="/library/assets" element={<AssetInventoryPage />} />
+                  <Route path="/library/upgrades" element={<UpgradePage />} />
                   <Route path="/library/import" element={<TempImportPage />} />
                   <Route path="/library/import/history/:previewId" element={<TempImportHistoryPage />} />
                 </Route>
