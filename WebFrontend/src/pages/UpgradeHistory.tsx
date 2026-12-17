@@ -45,7 +45,9 @@ export function UpgradeHistory({onRun}:{onRun:(id:string)=>void}) {
       if(edge) {search.set("edge",edge);search.set("newer",String(newer));}
       try {
         const result=await api<Page>(base+"upgrade-runs/page?"+search,{signal});
-        if(!Array.isArray(result?.items)) throw new Error("记录返回格式无效");
+        if(!Number.isInteger(result?.total) || result.total<0 || !Array.isArray(result?.items)
+            || result.items.some(row=>!row || typeof row.id!=="string" || typeof row.createdAt!=="string"))
+          throw new Error("记录返回格式无效");
         return {page:result};
       } catch(error) {
         // Never present an unrelated list as the scoped result on an older server.

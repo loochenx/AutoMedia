@@ -442,11 +442,12 @@ test("取消最后一集不会把洗版范围扩大为全剧", async ({ page }) 
 test("从计划记录打开具体项目，刷新仍定位且不提交", async ({ page }) => {
   await installMobileFixtures(page);
   await page.route("**/api/v1/upgrade-assets", route => route.fulfill({json:[]}));
-  await page.route("**/api/v1/upgrade-runs?*", route => route.fulfill({json:[{
-    id:"stored-run", state:"preview", version:1, created_at:"2026-12-17T00:00:00Z",
-  }]}));
+  await page.route("**/api/v1/upgrade-runs/page?*", route => route.fulfill({json:{items:[{
+    id:"stored-run",state:"preview",createdAt:"2026-12-17T00:00:00Z",title:"保存的计划",
+    ruleId:null,kind:"movie",tmdbId:21,season:null,items:1,delivered:0,skipped:0,review:1,uncertain:0,
+  }],total:1,newer:null,older:null}}));
   let writes = 0;
-  await page.route("**/api/v1/upgrade-runs/**", route => {
+  await page.route("**/api/v1/upgrade-runs/stored-run", route => {
     if (route.request().method() !== "GET") writes++;
     return route.fulfill({json:{
       id:"stored-run",state:"preview",version:1,writesEnabled:false,items:[
