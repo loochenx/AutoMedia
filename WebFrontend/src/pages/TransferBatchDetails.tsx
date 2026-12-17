@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api } from "../api";
+import { api, post } from "../api";
+import { ActionNotice } from "../components/UI";
+import { useActionFeedback } from "../hooks";
 import { upgradeLabels } from "../uiLabels";
 
 type Batch = {
+  state?:string;failure_code?:string|null;
   summary: {files:number;subscriptionRequests:number;subscriptionDelivered:number;
     upgradeRequests:number;upgradeCandidates:number;upgradeReview:number;
     upgradeDelivered:number;truncated:boolean};
@@ -22,17 +25,25 @@ const subscriptionState = (item: Batch["linked"][number]) =>
     item.state === "completed" ? "任务已完成，未见 STRM 回执" :
     item.state === "failed" ? "任务执行失败，未交付" : "尚未交付";
 
-export function TransferBatchDetails({id,onRun}:{id:string;onRun:(run:string)=>void}) {
-  const [open,setOpen]=useState(false);
+export function TransferBatchDetails({id,onRun,initiallyOpen=false}:{id:string;onRun?:(run:string)=>void;initiallyOpen?:boolean}) {
+  const [open,setOpen]=useState(initiallyOpen);
+  const action=useActionFeedback();
   const batch=useQuery({queryKey:["upgrade","transfer-detail",id],enabled:open,
     queryFn:()=>api<Batch>("/api/v1/transfers/"+encodeURIComponent(id))});
   const info=batch.data;
-  return <details onToggle={e=>setOpen(e.currentTarget.open)}>
+  return <details open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>查看批次详情</summary>
     {batch.isLoading && <p role="status">正在读取批次…</p>}
     {batch.error && <p role="alert">{batch.error.message}</p>}
     {info && <>
       <p>识别到 {info.summary.files} 个云端文件。文件已获取不等于已入库。</p>
+      <ActionNotice feedback={action.feedback}/>
+      {(info.failure_code === "provider_unconfirmed" || info.state === "unconfirmed" || info.state === "unknown") &&
+        <button disabled={action.busy} onClick={()=>void action.run(async()=>{
+          const result=await post("/api/v1/transfers/"+encodeURIComponent(id)+"/recheck");
+          await batch.refetch();
+          return result;
+        },"已核对原请求，没有重新提交")}>核对原请求</button>}
       {info.summary.subscriptionRequests>0 && <section aria-label="订阅交付">
         <p>订阅任务 {info.summary.subscriptionRequests} 项 · 有 STRM 回执 {info.summary.subscriptionDelivered} 项</p>
         <ul>{info.linked.map(item=><li key={item.id}>
@@ -42,7 +53,7 @@ export function TransferBatchDetails({id,onRun}:{id:string;onRun:(run:string)=>v
       {info.summary.upgradeRequests>0 && <section aria-label="洗版候选">
         <p>洗版任务 {info.summary.upgradeRequests} 项 · 候选待选 {info.summary.upgradeCandidates} 项 · 待核对 {info.summary.upgradeReview} 项 · 有换版回执 {info.summary.upgradeDelivered} 项</p>
         <ul>{info.upgradeMembers.map(member=><li key={member.item_id}>
-          <Link to={"/library/upgrades?run="+encodeURIComponent(member.run_id)} onClick={()=>onRun(member.run_id)}>
+          <Link to={"/library/upgrades?run="+encodeURIComponent(member.run_id)+"&item="+encodeURIComponent(member.item_id)} onClick={()=>onRun?.(member.run_id)}>
             {title(member.asset_path)}</Link>
           {" · "}{member.receipt_id ? "已换版，有 STRM 回执" : member.outcome==="review"
             ? "身份待核对，未换版" : member.outcome==="candidate"

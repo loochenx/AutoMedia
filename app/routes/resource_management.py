@@ -38,6 +38,11 @@ class UpgradeReview(ResourceReview):
     item_id: str
 
 
+class StoragePage(BaseModel):
+    items: list[dict[str, Any]]
+    total: int
+
+
 class ReviewPage(BaseModel):
     items: list[UpgradeReview]
     total: int
@@ -241,6 +246,51 @@ def create_router(services: Any) -> APIRouter:
 
     def root():
         return services.api_pipeline.config.inventory.get("rootId") or ""
+
+    @router.get("/storage/resources", response_model=StoragePage)
+    async def storage_resources(
+        view: Literal["files", "transfers", "recycle"],
+        query: str = Query(default="", max_length=128),
+        state: str = Query(default="", max_length=40),
+        offset: int = Query(default=0, ge=0, le=100000),
+        limit: int = Query(default=50, ge=1, le=100),
+    ):
+        conn = db()
+        params: tuple = ()
+        if view == "files":
+            base = """
+                SELECT f.id,f.transfer_id,f.path,f.original_path,f.size,f.ownership,f.state,f.observed_at AS sort_at,
+                       (SELECT count(*) FROM cloud_file_reference ref WHERE ref.file_id=f.id AND ref.active=1) AS references_count
+                FROM cloud_file f
+            """
+        elif view == "transfers":
+            base = f"SELECT source.*,source.updated_at AS sort_at FROM ({TRANSFERS}) source"
+        else:
+            base = """SELECT e.id,e.version,e.state,e.due_at,f.path,f.ownership,e.due_at AS sort_at,
+                        e.state IN ('protected','review') AND f.state='protected' AS can_keep,
+                        e.state IN ('protected','kept') AND a.state='present'
+                          AND a.current_version_id=u.new_version AND f.state='protected' AS can_restore
+                      FROM recycle_entry e JOIN cloud_file f ON f.id=e.file_id
+                      JOIN upgrade_receipt u ON u.id=e.receipt_id JOIN upgrade_item i ON i.id=u.item_id
+                      JOIN upgrade_run r ON r.id=i.run_id JOIN media_asset a ON a.id=i.asset_id AND a.root_id=r.root_id
+                      WHERE r.root_id=?"""
+            params = (root(),)
+        page = rows(
+            conn, f"""WITH available AS ({base}), filtered AS (
+                SELECT * FROM available WHERE (?='' OR state=?)
+                  AND (?='' OR instr(lower(COALESCE(path,'')),lower(?))>0)
+            ) SELECT counted.total,item.* FROM (SELECT count(*) AS total FROM filtered) counted
+              LEFT JOIN (SELECT * FROM filtered ORDER BY sort_at DESC,id DESC LIMIT ? OFFSET ?) item ON 1=1
+              ORDER BY item.sort_at DESC,item.id DESC""",
+            *params, state, state, query, query, limit, offset,
+        )
+        items = [item for item in page if item["id"] is not None]
+        if view == "recycle":
+            for item in items:
+                can_restore = bool(item.pop("can_restore"))
+                item["canRestore"] = replacement.enabled() and can_restore
+                item["canKeep"] = bool(item.pop("can_keep"))
+        return {"items": items, "total": page[0]["total"]}
 
     @router.get("/transfers")
     async def transfers(offset: int = 0):
@@ -752,8 +802,10 @@ def create_router(services: Any) -> APIRouter:
                 not db()
                 .execute(
                     """UPDATE recycle_entry SET state='kept',version=version+1
-                WHERE id=? AND version=? AND state IN ('protected','review')""",
-                    (key, cmd.version),
+                WHERE id=? AND version=? AND state IN ('protected','review')
+                  AND receipt_id IN (SELECT u.id FROM upgrade_receipt u
+                    JOIN upgrade_item i ON i.id=u.item_id JOIN upgrade_run r ON r.id=i.run_id WHERE r.root_id=?)""",
+                    (key, cmd.version, root()),
                 )
                 .rowcount
             ):

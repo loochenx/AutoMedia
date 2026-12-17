@@ -8,6 +8,7 @@ import { useDebouncedValue, useFilters } from "../hooks";
 import type { CursorPage, DashboardResponse, ResourceListItem, ResourceStats } from "../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel } from "../uiLabels";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
+import { ResourceStorageNav, ResourceStoragePage } from "./ResourceStoragePage";
 import { MessageIntakeDialog } from "./messageIntake";
 import { resourceDate, resourceKind, transferLabel } from "./resourceParts";
 
@@ -18,6 +19,15 @@ type TelegramStats = {
 };
 
 export function ResourcesPage() {
+  const [params] = useSearchParams();
+  const view=params.get("view");
+  if (params.get("action")!=="message" && (view==="files" || view==="recycle" || view==="transfers")) {
+    return <ResourceStoragePage key={view} view={view}/>;
+  }
+  return <ResourceSearchPage/>;
+}
+
+function ResourceSearchPage() {
   const navigate = useNavigate();
   const { state: origin } = useLocation();
   const [params, setParams] = useSearchParams();
@@ -105,6 +115,7 @@ export function ResourcesPage() {
 
   return (
     <>
+      <ResourceStorageNav/>
       <PageHeader
         title="资源检索"
         actions={[{

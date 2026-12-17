@@ -1597,3 +1597,18 @@ def test_review_queue_paginates_more_than_200_with_stable_ties(library):
     assert len(collected) == 223
     assert client.get("/reviews/page", params={"cursor": "invalid"}).status_code == 400
     assert drive.calls == []
+
+
+def test_storage_views_filter_before_pagination_without_provider_requests(library):
+    _, _, drive, _, client = library
+    response = client.get("/storage/resources", params={"view": "files", "limit": 1})
+    assert response.status_code == 200, response.text
+    first = response.json()
+    second = client.get("/storage/resources", params={"view": "files", "limit": 1, "offset": 1}).json()
+    assert first["total"] == second["total"] == 2
+    assert first["items"][0]["id"] != second["items"][0]["id"]
+    visible = client.get("/storage/resources", params={"view": "files", "state": "delivered", "query": "1080p"}).json()
+    assert visible["total"] == 1 and visible["items"][0]["references_count"] == 1
+    assert client.get("/storage/resources", params={"view": "transfers"}).json() == {"items": [], "total": 0}
+    assert client.get("/storage/resources", params={"view": "recycle"}).json() == {"items": [], "total": 0}
+    assert drive.calls == []

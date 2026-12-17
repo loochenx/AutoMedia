@@ -1763,6 +1763,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/storage/resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Storage Resources */
+        get: operations["storage_resources_api_v1_storage_resources_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/subscribe/": {
         parameters: {
             query?: never;
@@ -7463,6 +7480,15 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** StoragePage */
+        StoragePage: {
+            /** Items */
+            items: {
+                [key: string]: unknown;
+            }[];
+            /** Total */
+            total: number;
+        };
         /** StrmGenerate */
         StrmGenerate: {
             /**
@@ -12550,6 +12576,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServiceTestResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    storage_resources_api_v1_storage_resources_get: {
+        parameters: {
+            query: {
+                view: "files" | "transfers" | "recycle";
+                query?: string;
+                state?: string;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoragePage"];
                 };
             };
             /** @description Validation Error */

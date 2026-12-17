@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { Empty, PageHeader, useConfirm } from "../components/UI";
 import { upgradeLabels } from "../uiLabels";
@@ -8,7 +8,6 @@ import { createRequestId } from "../requestId";
 import type { components } from "../generated/api";
 import { UpgradeBatchAcquisition } from "./UpgradeBatchAcquisition";
 import { UpgradeTrackCheck } from "./UpgradeTrackCheck";
-import { TransferBatchDetails } from "./TransferBatchDetails";
 import "./upgrade.css";
 
 type Policy = components["schemas"]["Policy"];
@@ -39,8 +38,8 @@ const acquisitionCopy: Record<Acquisition["state"],string> = {
   blocked:"文件或核对依据已变化，未提交获取。",
   cancelled:"已取消获取。",
 };
-const tabs = [["upgrade-assets","手动洗版"],["upgrade-rules","长期规则"],["upgrade-runs","执行记录"],["transfers","获取批次"],
-  ["cloud-files","云端文件"],["recycle-entries","待回收"]];
+const tabs = [["upgrade-assets","手动洗版"],["upgrade-rules","长期规则"],["upgrade-runs","执行记录"]];
+const legacyStorage:Record<string,string>={"cloud-files":"files","recycle-entries":"recycle",transfers:"transfers"};
 const base = "/api/v1/";
 const label = (value:string) => upgradeLabels[value] || "需关注";
 const workKey = (a:Asset) => a.identity.kind+"-"+a.identity.tmdb_id;
@@ -109,8 +108,8 @@ function CatalogCandidates({ runId, itemId, version, enabled, acquisition }: {
     setConsent(next);
     confirm.mutate(next);
   };
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>查看资源库候选</summary>
+  return <details open={open}>
+    <summary onClick={event=>{event.preventDefault();setOpen(value=>!value);}}>查看资源库候选</summary>
     <p className="muted">只查已收录的来源，不下载。下面的规格是标题预估，不能用于直接替换。</p>
     {search.isPending && open && <p role="status">正在查询资源库…</p>}
     {search.error && <p role="alert">{search.error.message}</p>}
@@ -151,6 +150,17 @@ function CatalogCandidates({ runId, itemId, version, enabled, acquisition }: {
 }
 
 export default function UpgradePage(){
+  const [params] = useSearchParams();
+  const storage=legacyStorage[params.get("view") || ""];
+  if(storage && !params.get("run")){
+    const next = new URLSearchParams({view:storage});
+    const offset = params.get("offset"); if(offset && /^\d+$/.test(offset)) next.set("offset",offset);
+    return <Navigate replace to={"/resources?"+next}/>;
+  }
+  return <UpgradeWorkspace/>;
+}
+
+function UpgradeWorkspace(){
   const confirmation=useConfirm();
   const [params,setParams] = useSearchParams();
   const {state} = useLocation();
@@ -163,11 +173,6 @@ export default function UpgradePage(){
   const tab=run ? "upgrade-runs" : tabs.find(([id])=>id===requestedView)?.[0] || "upgrade-assets";
   const rawOffset=Number(params.get("offset"));
   const offset=Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
-  const setOffset=(value:number)=>setParams(previous=>{
-    const next=new URLSearchParams(previous);
-    if(value) next.set("offset",String(value)); else next.delete("offset");
-    return next;
-  });
   const openView=(view:string, runId?:string, itemId?:string)=>setParams(previous=>{
     const next=new URLSearchParams(previous);
     next.set("view",view);
@@ -290,7 +295,10 @@ export default function UpgradePage(){
   const error=action.error || assets.error || list.error || preview.error;
   return <div className="upgrade-center">
     <PageHeader title="洗版中心"/>{confirmation.element}
-    <Link to={"/jobs?"+reviewSearch.toString()}>{params.get("from") === "reviews" ? "返回资源待确认" : "查看资源待确认"}</Link>
+    <div className="button-row">
+      <Link to={"/jobs?"+reviewSearch.toString()}>{params.get("from") === "reviews" ? "返回资源待确认" : "查看资源待确认"}</Link>
+      <Link to="/resources?view=transfers">查看获取记录</Link>
+    </div>
     <div className="button-row work-tabs">{tabs.map(([id,name])=><button key={id} aria-pressed={id===tab}
       className={id===tab?"is-current":""} onClick={()=>{if(id!==tab || run) { openView(id); setRuleDraft(null); }
         if(id==="upgrade-assets" && tab==="upgrade-rules"){
@@ -482,20 +490,11 @@ export default function UpgradePage(){
               {!!row.enabled && <button disabled={busy} onClick={()=>send(url+"/check",command(row.version))}>立即检查</button>}
               <button disabled={busy} onClick={()=>{confirmation.ask({title:"停止规则",message:"停止此规则并保留历史？",onConfirm:()=>send(url,command(row.version),"DELETE")});}}>停止</button></>}
             {(tab==="upgrade-runs" || row.run_id) && <button onClick={()=>{setSelection([]);openView("upgrade-runs",row.run_id||row.id);}}>查看计划</button>}
-            {tab==="transfers" && <TransferBatchDetails key={row.id} id={row.id} onRun={id=>{
-              setSelection([]);openView("upgrade-runs",id);
-            }}/>}
-            {tab==="transfers" && <button disabled={busy} onClick={()=>send(url+"/recheck")}>重新核对</button>}
-            {tab==="cloud-files" && <button disabled={busy} onClick={()=>send(url+"/verify")}>核验文件</button>}
-            {tab==="recycle-entries" && row.state==="protected" && <>
-              <button disabled={busy} onClick={()=>send(url+"/keep",command(row.version))}>保留文件</button>
-              <button disabled={busy} onClick={()=>{confirmation.ask({title:"恢复旧版",message:"恢复 "+row.path+" 并暂停该作品的洗版规则？",onConfirm:()=>send(url+"/restore",command(row.version))});}}>恢复旧版</button></>}
+
           </div>
         </div>;
       })}
-      {["transfers","cloud-files"].includes(tab) && <div className="button-row">
-        <button disabled={!offset} onClick={()=>setOffset(offset-100)}>上一页</button>
-        <button disabled={list.data.length<100} onClick={()=>setOffset(offset+100)}>下一页</button></div>}
+
     </section>}
   </div>;
 }
