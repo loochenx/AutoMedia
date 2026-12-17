@@ -21,6 +21,7 @@ from app.repositories import write_transaction
 def reserve(conn: sqlite3.Connection, item_id: str, source_hash: str, now: datetime) -> str:
     if (
         os.getenv("AUTOMEDIA_ENABLE_AUTO_ACQUISITION") != "1"
+        or os.getenv("AUTOMEDIA_ENABLE_VERIFIED_115_WRITES") != "1"
         or os.getenv("AUTOMEDIA_PAUSE_UPGRADES") == "1"
         or os.getenv("AUTOMEDIA_PAUSE_ACQUISITION") == "1"
     ):
@@ -46,6 +47,13 @@ def reserve(conn: sqlite3.Connection, item_id: str, source_hash: str, now: datet
         if len(row) != 1 or row[0]["ownership"] != "system":
             raise ValueError("规则、资产或文件归属已变化")
         current = row[0]
+        if conn.execute(
+            """SELECT 1 FROM pipeline_task WHERE state IN ('pending_transfer','transferring')
+               AND (cloud_drive_id=? OR cloud_drive_id IS NULL)
+               AND (next_run_at IS NULL OR next_run_at<=?) LIMIT 1""",
+            (current["drive_id"], now.astimezone(timezone.utc).isoformat()),
+        ).fetchone():
+            raise ValueError("订阅获取优先，尚未预留自动获取")
         policy = upgrades.Policy.model_validate_json(current["policy_json"])
         identity = json.loads(current["observation_json"])["identity"]
         if not policy.autoAcquire or not policy.matches(identity):
