@@ -506,3 +506,90 @@ def test_tv_upgrade_proof_pins_unique_manifest_file_without_subscription(publish
             exact_episode_file(conn, episode_id, claim.origin_id, claim.source_sha256, manifest)
     assert not conn.execute("SELECT 1 FROM pipeline_task").fetchone()
     assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+
+
+@pytest.mark.parametrize("blocker", [None,"lease","selected","remote_link","write_intent","neighbor"])
+def test_additive_upgrade_keeps_confirmed_numbering_on_quiescent_source_review(tmp_path, monkeypatch, blocker):
+    from contextlib import closing
+    from pathlib import Path
+    import sqlite3
+    from unittest.mock import Mock
+
+    from app import migrations
+    from app.db import Database
+    from app.repositories import write_transaction
+    from app.services.episode_identity.metadata_store import EpisodeMetadataStore
+    from app.services.episode_identity.publication import publish_observations
+    from current_pipeline import engine_for, movie_subscription
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "tools"))
+    from nas_migration import migrate, preflight
+    from nas_release import ReleaseBusy, require_idle
+
+    with monkeypatch.context() as baseline:
+        versions = [version for version in migrations.discover() if version[0] <= 124]
+        baseline.setattr(migrations, "discover", lambda: versions)
+        conn,engine=engine_for(tmp_path)
+    drive=Mock(side_effect=AssertionError("此验收不访问真实提供方"))
+    monkeypatch.setattr(engine,"_drive",drive)
+    sub={**movie_subscription("review-upgrade"),"kind":"tv","tmdb_id":229192,
+         "title":"沧元图","original_title":None,"category":"动漫","season":1}
+    engine.subscription_repo.add(sub)
+    with write_transaction(conn):
+        EpisodeMetadataStore(conn).save(observation(),expected_revision=0)
+        publish_observations(conn,229192)
+    series=conn.execute("SELECT id FROM episode_series").fetchone()[0]
+    sources=seed((conn,series,None,None),offset=53)
+    task,_=engine.store.create_task(sub,1,54)
+    engine.store.set_fields(task["id"],state="waiting_resource")
+    resource,statement=sources[0]
+    with write_transaction(conn):
+        token=preview(conn,resource,statement)["proposals"][0]["token"]
+        assert approve(conn,resource,statement,token)["rematched"]==1
+    candidate,=engine.store.candidates(task["id"])
+    assert not candidate["selected"]
+    assert engine.store.get_task(task["id"])["state"]=="awaiting_selection"
+    blocked_id=task["id"]
+    if blocker=="lease":
+        engine.store.set_fields(task["id"],lease_until="2099-01-01T00:00:00+00:00")
+    elif blocker=="selected":
+        with write_transaction(conn):
+            conn.execute("UPDATE resource_candidate SET selected=1 WHERE id=?",(candidate["id"],))
+    elif blocker=="remote_link":
+        context=engine._asset_delivery_context(task)
+        transfer=engine.store.find_or_create_transfer(task["id"],"https://115.com/s/historical",
+                                                    context.drive_id,context.transfer_target_dir)
+        engine.store.update_transfer(transfer["id"],state="transferring",submitted_at="2026-12-16T00:00:00+00:00")
+        engine.store.set_fields(task["id"],transfer_job_id=None)
+    elif blocker=="write_intent":
+        engine.store.set_fields(task["id"],organizer_intent_json="{}")
+    elif blocker=="neighbor":
+        other,_=engine.store.create_task(sub,1,55)
+        engine.store.set_fields(other["id"],state="transferring",lease_until="2099-01-01T00:00:00+00:00")
+        blocked_id=other["id"]
+    tables=("pipeline_task","resource_candidate","episode_numbering_review","episode_statement_choice",
+            "episode_statement_resolution","transfer_job","transfer_job_task","asset_delivery_receipt")
+    before={table:tuple(map(tuple,conn.execute(f"SELECT * FROM {table}"))) for table in tables}
+    signing = Path(tmp_path/"strm-sign.key").read_bytes()
+    local = Path(engine.config.localMediaRoot)/"synthetic-existing.strm"
+    local.write_bytes(b"https://invalid.example/keep-unchanged")
+    if blocker:
+        with pytest.raises(ReleaseBusy) as raised:
+            require_idle(conn)
+        assert raised.value.task_ids==[blocked_id]
+    else:
+        require_idle(conn)
+    Database.close_connection()
+    checked=preflight(tmp_path,"a"*40,"v6.0.0")
+    assert checked.state==("blocked" if blocker else "ready"),checked.model_dump()
+    assert checked.blockers.taskIds==([blocked_id] if blocker else [])
+    applied=migrate(tmp_path,"a"*40,"v6.0.0")
+    assert applied.state==("blocked" if blocker else "succeeded"),applied.model_dump()
+    if not blocker:
+        assert migrate(tmp_path,"a"*40,"v6.0.0").state=="succeeded"
+    with closing(sqlite3.connect(tmp_path/"automedia.sqlite")) as opened:
+        for table,rows in before.items():
+            assert tuple(map(tuple,opened.execute(f"SELECT * FROM {table}")))==rows
+    assert local.read_bytes()==b"https://invalid.example/keep-unchanged"
+    assert Path(tmp_path/"strm-sign.key").read_bytes()==signing
+    drive.assert_not_called()
