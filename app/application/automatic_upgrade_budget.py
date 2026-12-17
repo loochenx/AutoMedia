@@ -1,0 +1,102 @@
+"""Readiness and quota gate for the automatic acquisition adapter.
+
+Reserving budget does not submit a request or grant replacement rights.
+A scheduler that cannot identify an exact safe source must not call this.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import re
+import sqlite3
+from uuid import uuid4
+
+from app.application import upgrades
+from app.application.verified_media_specs import existing_inspection, verified_compare
+from app.repositories import write_transaction
+
+
+def reserve(conn: sqlite3.Connection, item_id: str, source_hash: str, now: datetime) -> str:
+    if (
+        os.getenv("AUTOMEDIA_ENABLE_AUTO_ACQUISITION") != "1"
+        or os.getenv("AUTOMEDIA_PAUSE_UPGRADES") == "1"
+        or os.getenv("AUTOMEDIA_PAUSE_ACQUISITION") == "1"
+    ):
+        raise ValueError("自动获取未启用")
+    if not re.fullmatch(r"[0-9a-f]{64}", source_hash) or now.tzinfo is None:
+        raise ValueError("来源指纹或时间无效")
+    with write_transaction(conn):
+        row = conn.execute(
+            """SELECT u.id AS rule_id,u.version,u.policy_json,a.current_version_id,v.observation_json,
+                      f.id AS file_id,f.ownership,f.drive_id
+               FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
+               JOIN upgrade_rule u ON u.id=r.rule_id AND u.version=r.rule_version AND u.root_id=r.root_id
+               JOIN media_asset a ON a.id=i.asset_id AND a.current_version_id=i.version_id
+               JOIN asset_version v ON v.id=i.version_id
+               JOIN asset_root root ON root.id=r.root_id AND root.id=a.root_id
+               JOIN cloud_file_reference ref ON ref.owner=v.id AND ref.kind='asset' AND ref.active=1
+               JOIN cloud_file f ON f.id=ref.file_id
+               WHERE i.id=? AND u.enabled=1 AND u.deleted_at IS NULL
+                 AND r.state='preview' AND a.state='present' AND root.health='healthy'
+                 AND json_extract(v.observation_json,'$.status')='verified'""",
+            (item_id,),
+        ).fetchall()
+        if len(row) != 1 or row[0]["ownership"] != "system":
+            raise ValueError("规则、资产或文件归属已变化")
+        current = row[0]
+        policy = upgrades.Policy.model_validate_json(current["policy_json"])
+        identity = json.loads(current["observation_json"])["identity"]
+        if not policy.autoAcquire or not policy.matches(identity):
+            raise ValueError("规则未授权自动获取")
+        old = existing_inspection(conn, current["file_id"])
+        if not old or old.conflicts or None in (old.resolution, old.dynamic, old.depth):
+            raise ValueError("在库规格未核验")
+        if verified_compare(policy, old, old) == "satisfied":
+            raise ValueError("现有版本已达标")
+        for file in conn.execute(
+            """SELECT f.id FROM cloud_file f WHERE f.identity_json=? AND f.drive_id=?
+               AND f.state='candidate' AND f.ownership='system'
+               AND NOT EXISTS(SELECT 1 FROM cloud_file_reference r WHERE r.file_id=f.id AND active=1)""",
+            (json.dumps(identity, sort_keys=True), current["drive_id"]),
+        ):
+            prior = existing_inspection(conn, file["id"])
+            if prior and verified_compare(policy, old, prior) == "upgrade":
+                raise ValueError("已有核验候选，请先复用")
+        if conn.execute(
+            """SELECT 1 FROM transfer_job WHERE drive_id=? AND COALESCE(share_hash,url_hash)=?
+               AND (submitted_at IS NOT NULL OR state NOT IN ('failed','cancelled')) LIMIT 1""",
+            (current["drive_id"], source_hash),
+        ).fetchone():
+            raise ValueError("同一来源已有请求，禁止重复获取")
+        start = (now.astimezone(timezone.utc) - timedelta(days=1)).isoformat()
+        work = f"{policy.kind}:{policy.tmdbId}"
+        budgets = conn.execute(
+            """SELECT COUNT(*) AS total, SUM(CASE WHEN work_key=? THEN 1 ELSE 0 END) AS work
+               FROM automatic_upgrade_budget WHERE reserved_at>?""",
+            (work, start),
+        ).fetchone()
+        if budgets["total"] >= 3 or budgets["work"]:
+            raise ValueError("已达自动获取预算")
+        if conn.execute(
+            """SELECT 1 FROM automatic_upgrade_budget WHERE rule_id=? AND rule_version=?
+               AND asset_version_id=? AND source_sha256=?""",
+            (current["rule_id"], current["version"], current["current_version_id"], source_hash),
+        ).fetchone():
+            raise ValueError("相同规则和资产已尝试此来源")
+        key = str(uuid4())
+        conn.execute(
+            "INSERT INTO automatic_upgrade_budget VALUES(?,?,?,?,?,?,?,?)",
+            (
+                key,
+                item_id,
+                current["rule_id"],
+                current["version"],
+                current["current_version_id"],
+                work,
+                source_hash,
+                now.astimezone(timezone.utc).isoformat(),
+            ),
+        )
+        return key

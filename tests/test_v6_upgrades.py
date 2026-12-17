@@ -656,3 +656,34 @@ def test_changed_track_evidence_invalidates_previous_wash_preview(library):
     assert item["current"]["evidence"] == "inspected_tracks"
     assert item["options"][0]["evidence"] == "inspected_tracks"
     assert item["options"][0]["selectable"]
+
+
+def test_automatic_budget_is_opt_in_and_never_retries_same_source(library, monkeypatch):
+    from app.application.automatic_upgrade_budget import reserve
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from test_v6_verified_media_specs import media
+
+    conn, engine, drive, path, client = library
+    root = engine.config.inventory["rootId"]
+    conn.execute("UPDATE asset_root SET health='healthy' WHERE id=?", (root,))
+    conn.commit()
+    record_inspected_tracks(conn, "1", current_fingerprint(conn, "1"), media())
+    rule = client.post("/upgrade-rules", json=cmd(policy={**POLICY, "autoAcquire":True}, enabled=True))
+    assert rule.status_code == 200, rule.text
+    now = datetime.now(timezone.utc)
+    upgrades.check_due(conn, root, now)
+    item = conn.execute("SELECT id FROM upgrade_item").fetchone()[0]
+    old = path.read_bytes()
+    monkeypatch.delenv("AUTOMEDIA_ENABLE_AUTO_ACQUISITION", raising=False)
+    with pytest.raises(ValueError, match="未启用"):
+        reserve(conn, item, "a"*64, now)
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_ACQUISITION", "1")
+    key = reserve(conn, item, "a"*64, now)
+    assert key
+    with pytest.raises(ValueError, match="获取预算"):
+        reserve(conn, item, "b"*64, now + timedelta(hours=1))
+    with pytest.raises(ValueError, match="已尝试"):
+        reserve(conn, item, "a"*64, now + timedelta(hours=25))
+    assert conn.execute("SELECT COUNT(*) FROM automatic_upgrade_budget").fetchone()[0] == 1
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    assert path.read_bytes() == old and not drive.calls
