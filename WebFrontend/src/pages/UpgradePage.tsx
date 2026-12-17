@@ -33,6 +33,29 @@ const describeSpecs = (file: {specs:FileSpecs;size:number|null}) => {
   return [values.length ? values.join(" · ") : "文件名未提供规格", size].join(" · ");
 };
 
+function CatalogCandidates({ runId, itemId }: { runId:string; itemId:string }) {
+  const [open, setOpen] = useState(false);
+  const search = useQuery({
+    queryKey: ["upgrade", "catalog", runId, itemId], enabled: open,
+    queryFn: () => api<{items:Array<{title:string; source:string; specs:FileSpecs; reason:string}>}>(
+      base + "upgrade-runs/" + encodeURIComponent(runId) + "/items/" + encodeURIComponent(itemId) + "/catalog-candidates",
+    ),
+    retry: false, refetchOnWindowFocus: false,
+  });
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>查看资源库候选</summary>
+    <p className="muted">只查已收录的来源，不下载。下面的规格是标题预估，不能用于直接替换。</p>
+    {search.isPending && open && <p role="status">正在查询资源库…</p>}
+    {search.error && <p role="alert">{search.error.message}</p>}
+    {search.data && (search.data.items.length ? <ul>
+      {search.data.items.map((option, index) => <li key={option.title + index}>
+        {option.title} · {option.source || "未知来源"} · {label(option.reason)}
+        <p className="muted">{describeSpecs({ ...option, size: null })}</p>
+      </li>)}
+    </ul> : <p>未找到身份及规格可供核对的来源。</p>)}
+  </details>;
+}
+
 export default function UpgradePage(){
   const confirmation=useConfirm();
   const [params] = useSearchParams();
@@ -131,6 +154,8 @@ export default function UpgradePage(){
                 <p className="muted">{describeSpecs(option)}</p>
               </li>)}</ul>
             </details>}
+            {result.state === "preview" && !result.rule_id && !i.stale && ["search", "review"].includes(i.state) &&
+              <CatalogCandidates key={i.id} runId={result.id} itemId={i.id} />}
           </div>
           <span>{i.stale ? "版本已变化" : label(i.reason)}</span>
           {canChoose && options.some(option => option.selectable) && <div className="upgrade-fields">

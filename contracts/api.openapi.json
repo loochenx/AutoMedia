@@ -28015,6 +28015,52 @@
         },
         "summary": "Confirm"
       }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/catalog-candidates": {
+      "get": {
+        "operationId": "catalog_candidates_api_v1_upgrade_runs__key__items__item_id__catalog_candidates_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Catalog Candidates"
+      }
     }
   }
 }

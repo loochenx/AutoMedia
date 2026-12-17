@@ -327,3 +327,25 @@ def test_manual_upgrade_requires_explicit_user_owned_consent(library, ownership,
     ))
     assert response.status_code == (202 if ownership == "user" and allow else 409)
     assert not drive.calls
+
+
+def test_manual_catalog_discovery_does_not_expose_provider_credentials_or_start_acquisition(library):
+    from app.resource_catalog import ResourceCatalog
+
+    conn, _, drive, _, client = library
+    catalog = ResourceCatalog(conn)
+    url = "https://115.com/s/mock-share-secret?password=xyz1"
+    resource, _ = catalog.ingest("telegram", "测试电影 (2020) 2160p SDR", url)
+    catalog.bind_resource_to_media(resource, tmdb_id=13, media_kind="movie", title="测试电影", release_date="2020-01-01")
+    created = client.post("/upgrade-runs", json=cmd(policy=POLICY))
+    preview = "/upgrade-runs/" + created.json()["id"]
+    item, = client.get(preview).json()["items"]
+    response = client.get(preview + f"/items/{item['id']}/catalog-candidates")
+    assert response.status_code == 200, response.text
+    candidate, = response.json()["items"]
+    assert candidate["evidence"] == "catalog_title_only"
+    assert candidate["specs"]["resolution"] == 2160
+    assert "mock-share-secret" not in response.text and "xyz1" not in response.text
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    assert not conn.execute("SELECT 1 FROM resource_fetch_job").fetchone()
+    assert not drive.calls

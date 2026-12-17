@@ -275,6 +275,61 @@ def select_frozen_option(conn, run_id: str, item_id: str, file_id: str, version_
     conn.execute("UPDATE upgrade_item SET file_id=?,reason=? WHERE id=?", (file_id, candidate["reason"], item_id))
 
 
+def catalog_candidates(conn, run_id: str, item_id: str, root_id: str) -> list[dict]:
+    """Read exact catalog identities for a preview; never create a fetch or download."""
+    from app.resource_catalog import ResourceCatalog
+    from app.security import redact_sensitive
+
+    row = conn.execute(
+        """SELECT r.policy_json,a.path,v.observation_json, f.original_path,
+                  e.episode_id,e.output_tmdb_id,e.output_season,e.output_episode
+           FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
+           JOIN media_asset a ON a.id=i.asset_id AND a.current_version_id=i.version_id
+           JOIN asset_version v ON v.id=i.version_id
+           LEFT JOIN cloud_file_reference ref ON ref.owner=v.id AND ref.kind='asset' AND ref.active=1
+           LEFT JOIN cloud_file f ON f.id=ref.file_id
+           LEFT JOIN episode_asset_identity e ON e.asset_version_id=v.id
+           WHERE r.id=? AND i.id=? AND r.root_id=? AND r.state='preview'
+             AND r.rule_id IS NULL AND a.root_id=r.root_id AND a.state='present'
+             AND json_extract(v.observation_json,'$.status')='verified'""",
+        (run_id, item_id, root_id),
+    ).fetchall()
+    if len(row) != 1:
+        raise ValueError("资产或计划已变化，请重新预览")
+    work = row[0]
+    identity = json.loads(work["observation_json"]).get("identity")
+    policy = Policy.model_validate_json(work["policy_json"])
+    if not identity or not policy.matches(identity):
+        raise ValueError("作品身份或目标范围已变化，请重新预览")
+    tmdb_id, kind = identity["tmdb_id"], identity["kind"]
+    season, episode = identity.get("season") or 0, identity.get("episode") or 0
+    key = work["episode_id"]
+    if kind == "tv" and (
+        not key or (tmdb_id, season, episode)
+        != (work["output_tmdb_id"], work["output_season"], work["output_episode"])
+    ):
+        return []  # Never fall back to title-only or loose episode matching.
+    old = specs(work["original_path"] or work["path"])
+    sources = ResourceCatalog(conn).structured_search(
+        tmdb_id, kind, season, episode, limit=30, episode_identity_id=key,
+        preferred_source=policy.preferredSource,
+    )
+    result = []
+    for source in sources:
+        if source.get("auto_excluded") or not source.get("high_confidence"):
+            continue
+        title = redact_sensitive(source["title"])
+        value = specs(source["title"])
+        reason = compare(policy, old, value, source["title"], 0)
+        if reason not in {"upgrade", "unknown"}:
+            continue
+        result.append({
+            "title": title, "source": redact_sensitive(source.get("source") or ""),
+            "specs": value, "reason": reason, "evidence": "catalog_title_only",
+        })
+    return result[:MAX_PREVIEW_OPTIONS]
+
+
 def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
     identifier = str(uuid4())
     now = datetime.now(timezone.utc).isoformat()

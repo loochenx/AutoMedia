@@ -60,6 +60,12 @@ test("个人旧文件的备选版本必须单独确认才会授权洗版", async
         { fileId: "alternative", path: "备选.mkv", size: 190000000, specs: { resolution: 2160 }, reason: "upgrade", selectable: true },
       ] }],
   } }));
+  await page.route("**/api/v1/upgrade-runs/preview-user/items/item-user/catalog-candidates", route => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ json: { items: [{
+      title: "目录候选 2160p", source: "模拟来源", specs: { resolution: 2160 }, reason: "upgrade",
+    }] } });
+  });
   await page.route("**/api/v1/upgrade-runs/preview-user/confirm", route => {
     permissions.push(route.request().postDataJSON());
     return route.fulfill({ status: 202, json: { id: "preview-user", version: 2 } });
@@ -69,6 +75,9 @@ test("个人旧文件的备选版本必须单独确认才会授权洗版", async
   await page.getByRole("button", { name: "预览洗版" }).click();
   await page.getByText("对比当前版本和 2 个候选").click();
   await expect(page.getByText(/规格来自文件名，尚未核验视频轨道/)).toBeVisible();
+  await page.getByText("查看资源库候选").click();
+  await expect(page.getByText(/目录候选 2160p · 模拟来源/)).toBeVisible();
+  expect(permissions).toEqual([]);
   await page.getByLabel("选择候选版本").selectOption("alternative");
   await expect(page.getByRole("button", { name: "确认洗版", exact: true })).toHaveCount(0);
   await page.getByLabel("允许替换播放入口，保留我提供的旧文件").check();
