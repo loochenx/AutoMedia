@@ -148,6 +148,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - name: Select Docker validation identity
+        id: docker_identity
+        run: |
+          version=v0.0.0
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            version=v$(python3 -c 'import runpy; print(runpy.run_path("app/version.py")["VERSION"])')
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
       - uses: docker/build-push-action@v7
         with:
@@ -156,14 +164,22 @@ jobs:
           load: true
           build-args: |
             AUTOMEDIA_REVISION=${{ github.sha }}
-            AUTOMEDIA_VERSION=v0.0.0
+            AUTOMEDIA_VERSION=${{ steps.docker_identity.outputs.version }}
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Verify application hot update and rollback
+        env:
+          IMAGE_VERSION: ${{ steps.docker_identity.outputs.version }}
         run: |
           docker build --build-arg AUTOMEDIA_RUNTIME_IMAGE=automedia:ci \
             -f deploy/automedia-hold.Dockerfile -t automedia-hold:ci .
+          for role in normal hold; do
+            image=automedia:ci
+            if [ "$role" = hold ]; then image=automedia-hold:ci; fi
+            identity=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "io.automedia.role"}}' "$image")
+            test "$identity" = "$GITHUB_SHA $IMAGE_VERSION $role"
+          done
           sudo python3 - <<'PYTHON'
           from pathlib import Path
           from tempfile import TemporaryDirectory
