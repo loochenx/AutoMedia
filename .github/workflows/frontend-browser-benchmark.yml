@@ -1,0 +1,55 @@
+name: Browser list benchmark
+on:
+  pull_request:
+    paths: ['WebFrontend/**', '.github/workflows/frontend-browser-benchmark.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: browser-list-benchmark-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    name: Browser list benchmark (${{ matrix.profile }})
+    runs-on: ubuntu-24.04
+    container:
+      image: mcr.microsoft.com/playwright:v1.62.0-noble@sha256:baed2032d533817f3dbe6425de795788430ba345e819a1201337009ba17c9d07
+      options: --ipc=host
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [desktop, mobile]
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: edc0cea39fb46b435b7f1388ba6669ec89c7d233
+          path: .tmp/benchmark-base
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: WebFrontend/package-lock.json
+      - name: Build both production bundles with their own locks
+        run: |
+          for dir in .tmp/benchmark-base/WebFrontend WebFrontend; do
+            npm ci --prefix "$dir" --no-audit --no-fund
+            npm run build --prefix "$dir"
+          done
+      - name: Fixture contracts
+        run: node --test WebFrontend/bench/list-fixture.test.mjs
+      - name: Compare 30 navigations per cell
+        run: node WebFrontend/bench/list-benchmark.mjs .tmp/benchmark-base/WebFrontend/dist WebFrontend/dist browser-list-${{ matrix.profile }}.json ${{ matrix.profile }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: browser-list-${{ matrix.profile }}
+          path: browser-list-${{ matrix.profile }}.json
+          if-no-files-found: warn
