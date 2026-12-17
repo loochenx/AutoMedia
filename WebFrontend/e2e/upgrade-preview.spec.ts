@@ -262,8 +262,10 @@ test("长期规则需确认自动操作，排除集随规则提交", async ({ pa
     return route.fulfill({ json: { id: "rule-a", version: 1 } });
   });
   await page.goto("/library/upgrades");
+  await expect(page.getByRole("button",{name:"启用长期检查"})).toHaveCount(0);
+  await page.getByRole("button",{name:"长期规则",exact:true}).click();
+  await page.getByRole("button",{name:"新建规则"}).click();
   await page.getByLabel("作品").selectOption("tv-13");
-  await page.getByText("长期规则设置", { exact: true }).click();
   await expect(page.getByLabel("执行方式")).toHaveValue("review");
   await page.getByLabel("执行方式").selectOption("both");
   await page.getByLabel("排除分集").fill("第一集");
@@ -435,4 +437,31 @@ test("从计划记录打开具体项目，刷新仍定位且不提交", async ({
   await page.goto("/library/upgrades?run=stored-run&item=stored-item");
   await expect(page.locator("#upgrade-item-stored-item")).toBeFocused();
   expect(writes).toBe(0);
+});
+
+test("编辑长期规则复用版本，保留高级限制，不启动手动洗版",async({page})=>{
+  await installMobileFixtures(page);
+  const calls: Array<{method:string,body:unknown}> = [];
+  await page.route("**/api/v1/upgrade-assets",route=>route.fulfill({json:[{
+    id:"episode-4",path:"剧集/已有剧/S02E04.strm",ownership:"system",
+    identity:{kind:"tv",tmdb_id:21,season:2},
+  }]}));
+  await page.route("**/api/v1/upgrade-rules?*",route=>route.fulfill({json:[{
+    id:"rule-existing",enabled:0,version:7,state:"paused",
+    policy:{kind:"tv",tmdbId:21,season:2,resolution:null,dynamic:["HDR","DV"],hours:24,
+      codec:"H.265",excludeEpisodes:["S02E05"],maxBytes:100000},
+  }]}));
+  await page.route("**/api/v1/upgrade-rules/rule-existing",route=>{
+    calls.push({method:route.request().method(),body:route.request().postDataJSON()});
+    return route.fulfill({json:{id:"rule-existing",version:8}});
+  });
+  await page.goto("/library/upgrades?view=upgrade-rules");
+  await page.getByRole("button",{name:"编辑规则"}).click();
+  await expect(page.getByRole("button",{name:"预览洗版"})).toHaveCount(0);
+  await page.getByLabel("检查间隔").selectOption("12");
+  await page.getByRole("button",{name:"保存规则"}).click();
+  await expect.poll(()=>calls).toEqual([{method:"PATCH",body:expect.objectContaining({
+    version:7,enabled:false,policy:expect.objectContaining({season:2,resolution:null,dynamic:["HDR","DV"],
+      hours:12,codec:"H.265",excludeEpisodes:["S02E05"],maxBytes:100000,autoAcquire:false,autoReplace:false}),
+  })}]);
 });

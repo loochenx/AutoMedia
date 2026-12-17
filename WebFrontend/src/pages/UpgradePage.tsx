@@ -39,7 +39,7 @@ const acquisitionCopy: Record<Acquisition["state"],string> = {
   blocked:"文件或核对依据已变化，未提交获取。",
   cancelled:"已取消获取。",
 };
-const tabs = [["upgrade-assets","新建"],["upgrade-rules","长期规则"],["upgrade-runs","执行记录"],["transfers","获取批次"],
+const tabs = [["upgrade-assets","手动洗版"],["upgrade-rules","长期规则"],["upgrade-runs","执行记录"],["transfers","获取批次"],
   ["cloud-files","云端文件"],["recycle-entries","待回收"]];
 const base = "/api/v1/";
 const label = (value:string) => upgradeLabels[value] || "需关注";
@@ -179,17 +179,20 @@ export default function UpgradePage(){
   const [season,setSeason] = useState("");
   const [ids,setIds] = useState<string[]>([]);
   const [pickEpisodes,setPickEpisodes] = useState(false);
-  const [resolution,setResolution] = useState<720|1080|2160>(2160);
+  const [resolution,setResolution] = useState<720|1080|2160|"">(2160);
   const [hours,setHours] = useState(24);
   const [automatic,setAutomatic] = useState("review");
   const [excluded,setExcluded] = useState("");
   const [depth,setDepth] = useState("");
-  const [dynamic,setDynamic] = useState("");
+  const [dynamic,setDynamic] = useState<string[]>([]);
+  const [ruleDraft,setRuleDraft] = useState<Row | "new" | null>(null);
   const [selection,setSelection] = useState<Selection[]>([]);
   const client = useQueryClient();
+  const editingRule=tab==="upgrade-rules" && ruleDraft!==null;
+  const originalRule=ruleDraft && ruleDraft!=="new" ? ruleDraft : null;
   const assets = useQuery({queryKey:["upgrade","assets"],queryFn:()=>api<Asset[]>(base+"upgrade-assets")});
   const capabilities = useQuery({queryKey:["upgrade","capabilities"],
-    queryFn:()=>api<Capabilities>(base+"upgrade-capabilities"),enabled:tab==="upgrade-assets"});
+    queryFn:()=>api<Capabilities>(base+"upgrade-capabilities"),enabled:tab==="upgrade-assets" || tab==="upgrade-rules"});
   const canAcquire=capabilities.data?.automaticAcquisition===true;
   const canReplace=capabilities.data?.automaticReplacement===true;
   const works = new Map((assets.data || []).map(a=>[workKey(a),a]));
@@ -208,10 +211,10 @@ export default function UpgradePage(){
   const action=useMutation({
     mutationFn:({url,body,method="POST"}:{url:string;body?:object;method?:string})=>
       api<{id:string;state?:string}>(base+url,{method,body:body?JSON.stringify(body):undefined}),
-    onSuccess:async (response,{url})=>{
+    onSuccess:async (response,{url,method})=>{
       setSelection([]);
       if(url==="upgrade-runs" && response.id) openView("upgrade-runs", response.id);
-      if(url==="upgrade-rules") openView("upgrade-rules");
+      if(url==="upgrade-rules" || (url.startsWith("upgrade-rules/") && method==="PATCH")) setRuleDraft(null);
       await client.invalidateQueries({queryKey:["upgrade"]});
     },
   });
@@ -233,14 +236,41 @@ export default function UpgradePage(){
     });
   };
   const policy=current && {kind:current.identity.kind,tmdbId:current.identity.tmdb_id,season:season?Number(season):null,
-    resolution,depth:depth?Number(depth):null,dynamic:dynamic?[dynamic]:[],hours,autoAcquire:false,autoReplace:false};
+    resolution:resolution||null,depth:depth?Number(depth):null,dynamic,hours,autoAcquire:false,autoReplace:false};
   const exclusions=excluded.toUpperCase().split(/[，,\s]+/).filter(Boolean);
   const badExclusions=exclusions.some(key=>!/^S(?:0[0-9]|[1-9][0-9]{1,3})E(?:0[1-9]|[1-9][0-9]{1,4})$/.test(key));
   const automaticPolicy={
-    ...policy,
+    ...originalRule?.policy, ...policy,
     autoAcquire:canAcquire && ["acquire","both"].includes(automatic),
     autoReplace:canReplace && ["replace","both"].includes(automatic),
     excludeEpisodes:current?.identity.kind==="tv" ? [...new Set(exclusions)] : [],
+  };
+  const startRule=(row?:Row)=>{
+    const previous=row?.policy;
+    setWork(previous ? previous.kind+"-"+previous.tmdbId : "");
+    setSeason(previous?.season==null ? "" : String(previous.season));
+    setIds([]);setPickEpisodes(false);
+    setResolution(previous ? previous.resolution || "" : 2160);
+    setDynamic(previous?.dynamic || []);
+    setDepth(previous?.depth ? String(previous.depth) : "");
+    setHours(previous?.hours ?? 24);
+    setExcluded((previous?.excludeEpisodes || []).join(" "));
+    setAutomatic(previous?.autoAcquire ? (previous.autoReplace ? "both" : "acquire") : previous?.autoReplace ? "replace" : "review");
+    setRuleDraft(row || "new");
+  };
+  const blockedAutomatic=(automatic==="both" || automatic==="acquire") && !canAcquire
+    || (automatic==="both" || automatic==="replace") && !canReplace;
+  const saveRule=()=>{
+    if(!current || badExclusions || blockedAutomatic) return;
+    const enabled=originalRule ? !!originalRule.enabled : true;
+    const localPolicy = automaticPolicy;
+    const submit=()=>send(originalRule ? "upgrade-rules/"+encodeURIComponent(originalRule.id) : "upgrade-rules",
+      {...command(originalRule?.version ?? 0), enabled, policy:localPolicy}, originalRule ? "PATCH" : "POST");
+    if(enabled && (localPolicy.autoAcquire || localPolicy.autoReplace)) confirmation.ask({
+      title:"启用长期自动规则",
+      message:`${localPolicy.autoAcquire ? "可能自动获取符合条件的候选。" : ""}${localPolicy.autoReplace ? "实际核验后，可能切换由 AutoMedia 管理的 STRM；保留原文件。" : "不会替换现有 STRM。"}`,
+      confirmLabel:"确认",onConfirm:submit,
+    }); else submit();
   };
   const result=preview.data;
   const hasTarget=!!item && !!result?.items.some(row=>row.id===item);
@@ -262,29 +292,37 @@ export default function UpgradePage(){
     <PageHeader title="洗版中心"/>{confirmation.element}
     <Link to={"/jobs?"+reviewSearch.toString()}>{params.get("from") === "reviews" ? "返回资源待确认" : "查看资源待确认"}</Link>
     <div className="button-row work-tabs">{tabs.map(([id,name])=><button key={id} aria-pressed={id===tab}
-      className={id===tab?"is-current":""} onClick={()=>{if(id!==tab || run) openView(id);setSelection([]);action.reset();}}>{name}</button>)}</div>
+      className={id===tab?"is-current":""} onClick={()=>{if(id!==tab || run) { openView(id); setRuleDraft(null); }
+        if(id==="upgrade-assets" && tab==="upgrade-rules"){
+          setWork(params.get("work") || "");setSeason("");setIds([]);setPickEpisodes(false);
+          setResolution(2160);setDynamic([]);setDepth("");
+        }
+        setSelection([]);action.reset();}}>{name}</button>)}</div>
     {error && <p role="alert">{error.message}</p>}
     {action.isSuccess && <p role="status">{action.variables.url.endsWith("/bind") ? "文件归属已核验，请重新预览洗版。" : action.data.state?label(action.data.state):"操作已记录"}</p>}
     {(assets.isLoading || list.isLoading || preview.isLoading) && <p role="status">正在加载…</p>}
-    {tab==="upgrade-assets" && assets.data && <section className="panel">
+    {tab==="upgrade-rules" && !editingRule && <button className="primary" onClick={()=>startRule()}>新建规则</button>}
+    {(tab==="upgrade-assets" || editingRule) && assets.data && <section className="panel">
       {!works.size?<Empty>暂无可核验的媒体资产</Empty>:<>
         <h2>选择已入库作品</h2>
         <div className="upgrade-fields">
-          <label>作品<select value={work} onChange={e=>{setWork(e.target.value);setIds([]);setPickEpisodes(false);setSeason("");setAutomatic("review");setExcluded("");}}>
+          <label>作品<select value={work} disabled={!!originalRule} onChange={e=>{setWork(e.target.value);setIds([]);setPickEpisodes(false);setSeason("");setAutomatic("review");setExcluded("");}}>
             <option value="">请选择</option>{[...works].map(([k,a])=><option key={k} value={k}>{workName(a)} · {a.identity.tmdb_id}</option>)}
           </select></label>
-          {current?.identity.kind==="tv" && <label>季<select value={season} onChange={e=>{setSeason(e.target.value);setIds([]);}}>
+          {current?.identity.kind==="tv" && <label>季<select value={season} disabled={!!originalRule} onChange={e=>{setSeason(e.target.value);setIds([]);}}>
             <option value="">全剧</option>{[...new Set(members.map(a=>a.identity.season))].map(n=><option key={n} value={String(n)}>第 {n} 季</option>)}</select></label>}
-          <label>目标分辨率<select value={resolution} onChange={e=>setResolution(Number(e.target.value) as typeof resolution)}>
-            {[720,1080,2160].map(n=><option key={n} value={n}>{n}p</option>)}</select></label>
-          <label>动态范围<select value={dynamic} onChange={e=>setDynamic(e.target.value)}><option value="">不限</option>
+          <label>目标分辨率<select value={resolution} onChange={e=>setResolution(e.target.value?Number(e.target.value) as 720|1080|2160:"")}>
+            <option value="">不限</option>{[720,1080,2160].map(n=><option key={n} value={n}>{n}p</option>)}</select></label>
+          <label>动态范围<select value={dynamic.join(",")} onChange={e=>setDynamic(e.target.value?e.target.value.split(","):[])}>
+            <option value="">不限</option>
+            {dynamic.length>1 && <option value={dynamic.join(",")}>{dynamic.join("、")}</option>}
             {["SDR","HDR","DV"].map(v=><option key={v}>{v}</option>)}</select></label>
           <label>最低位深<select value={depth} onChange={e=>setDepth(e.target.value)}><option value="">不限</option>
             {[8,10,12].map(n=><option key={n} value={n}>{n} bit</option>)}</select></label>
-          <label>检查间隔<select value={hours} onChange={e=>setHours(Number(e.target.value))}>
-            {[6,12,24,72].map(n=><option key={n} value={n}>{n} 小时</option>)}</select></label>
+          {editingRule && <label>检查间隔<select value={hours} onChange={e=>setHours(Number(e.target.value))}>
+            {[6,12,24,72].map(n=><option key={n} value={n}>{n} 小时</option>)}</select></label>}
         </div>
-        {current?.identity.kind==="tv" && <fieldset>
+        {!editingRule && current?.identity.kind==="tv" && <fieldset>
           <legend>洗版范围</legend>
           <label><input type="radio" name="upgrade-scope" checked={!pickEpisodes}
             onChange={()=>{setPickEpisodes(false);setIds([]);}}/>{season ? "本季全部" : "全剧已入库"} · {matches.length} 集</label>
@@ -296,7 +334,7 @@ export default function UpgradePage(){
             {ids.length !== validIds.length && <button type="button" onClick={()=>setIds(validIds)}>移除失效选择</button>}
           </div>}
         </fieldset>}
-        {matches.some(a => a.versionId && a.bindingVersion) && <details>
+        {!editingRule && matches.some(a => a.versionId && a.bindingVersion) && <details>
           <summary>文件归属 · {matches.filter(a => a.ownership === "unknown").length} 项待核对</summary>
           <p className="muted">只登记你有权管理的文件。缺少原始交付回执的版本不能恢复系统管理。</p>
           {matches.map(a => <div className="upgrade-row" key={a.id}>
@@ -307,30 +345,26 @@ export default function UpgradePage(){
             </div> : <span>{{system:"系统管理", user:"个人文件", external:"外部管理"}[a.ownership] || "待核对"}</span>}
           </div>)}
         </details>}
-        <details><summary>长期规则设置</summary>
+        {editingRule && <fieldset><legend>{originalRule ? "编辑长期规则" : "新建长期规则"}</legend>
           <label>执行方式<select value={automatic} onChange={e=>setAutomatic(e.target.value)}>
             <option value="review">仅检查，留待确认</option>
-            {canAcquire && <option value="acquire">自动获取候选，不替换</option>}
-            {canReplace && <option value="replace">自动替换已核验候选，不获取新文件</option>}
-            {canAcquire && canReplace && <option value="both">自动获取，核验后替换</option>}
+            {((canAcquire) || automatic==="acquire") && <option value="acquire" disabled={!(canAcquire)}>自动获取候选，不替换</option>}
+            {((canReplace) || automatic==="replace") && <option value="replace" disabled={!(canReplace)}>自动替换已核验候选，不获取新文件</option>}
+            {((canAcquire && canReplace) || automatic==="both") && <option value="both" disabled={!(canAcquire && canReplace)}>自动获取，核验后替换</option>}
           </select></label>
           {current?.identity.kind==="tv" && <label>排除分集<input value={excluded} placeholder="S01E05, S01E08"
             aria-invalid={badExclusions} onChange={e=>setExcluded(e.target.value)}/></label>}
           {badExclusions && <p role="alert">排除分集须使用 S01E05 格式，多集用逗号分隔。</p>}
           {(!canAcquire && !canReplace) && <p className="muted">当前环境未开放自动获取和换版。</p>}
           <p className="muted">只处理已入库且由 AutoMedia 管理的版本。获取只登记为候选；替换要求核验新旧规格和文件身份。</p>
-        </details>
-        <p className="muted">手动预览只比较已获取文件，不会使用长期规则的自动操作。</p>
+        </fieldset>}
+        {!editingRule && <p className="muted">手动预览只比较已获取文件，不会使用长期规则的自动操作。</p>}
         <div className="button-row">
-          <button className="primary" disabled={busy||!canPreview} onClick={()=>send("upgrade-runs",{...command(),policy,scopeMode,assets:pickEpisodes?validIds:[]})}>预览洗版</button>
-          <button disabled={busy||!current||pickEpisodes||badExclusions} onClick={()=>{
-            const save=()=>send("upgrade-rules",{...command(),enabled:true,policy:automaticPolicy});
-            if (automaticPolicy.autoAcquire || automaticPolicy.autoReplace) confirmation.ask({
-              title:"启用长期自动规则",
-              message:`${automaticPolicy.autoAcquire ? "可能自动获取符合条件的候选。" : ""}${automaticPolicy.autoReplace ? "实际核验后，可能切换由 AutoMedia 管理的 STRM；保留原文件。" : "不会替换现有 STRM。"}`,
-              onConfirm:save,
-            }); else save();
-          }}>启用长期检查</button>
+          {editingRule ? <>
+            <button className="primary" disabled={busy||!current||badExclusions||blockedAutomatic||!(resolution || dynamic?.length || depth || originalRule?.policy?.audio || originalRule?.policy?.codec)}
+              onClick={saveRule}>{originalRule ? "保存规则" : "启用长期检查"}</button>
+            <button disabled={busy} onClick={()=>setRuleDraft(null)}>取消编辑</button>
+          </> : <button className="primary" disabled={busy||!canPreview||!(resolution || depth || dynamic.length)} onClick={()=>send("upgrade-runs",{...command(),policy,scopeMode,assets:pickEpisodes?validIds:[]})}>预览洗版</button>}
         </div>
       </>}
     </section>}
@@ -422,7 +456,7 @@ export default function UpgradePage(){
         {result.state==="preview" && <button disabled={busy} onClick={()=>send("upgrade-runs/"+run+"/cancel",command(result.version))}>取消计划</button>}
       </div>
     </section>}
-    {tab!=="upgrade-assets" && list.data && <section className="panel">
+    {tab!=="upgrade-assets" && !editingRule && list.data && <section className="panel">
       {!list.data.length && <Empty>暂无记录</Empty>}
       {list.data.map(row=>{
         const url=tab+"/"+row.id;
@@ -437,7 +471,14 @@ export default function UpgradePage(){
               {row.due_at && "保护至 "+new Date(row.due_at).toLocaleString()}</p></div>
           <span>{p?(row.enabled?"已启用":"已暂停"):label(row.reason||row.state)}</span>
           <div className="button-row">
-            {p && <><button disabled={busy} onClick={()=>send(url,{...command(row.version),policy:p,enabled:!row.enabled},"PATCH")}>{row.enabled?"暂停":"启用"}</button>
+            {p && tab==="upgrade-rules" && <><button disabled={busy} onClick={()=>startRule(row)}>编辑规则</button>
+              <button disabled={busy || (!row.enabled && ((p.autoAcquire && !canAcquire) || (p.autoReplace && !canReplace)))} onClick={()=>{
+                const submit=()=>send(url,{...command(row.version),policy:p,enabled:!row.enabled},"PATCH");
+                if (!row.enabled && (p.autoAcquire || p.autoReplace)) confirmation.ask({
+                  title:"恢复长期自动规则",message:"恢复后会重新按此规则自动检查；已授权的获取或替换也会重新启用。",
+                  confirmLabel:"确认恢复",onConfirm:submit,
+                }); else submit();
+              }}>{row.enabled?"暂停":"启用"}</button>
               {!!row.enabled && <button disabled={busy} onClick={()=>send(url+"/check",command(row.version))}>立即检查</button>}
               <button disabled={busy} onClick={()=>{confirmation.ask({title:"停止规则",message:"停止此规则并保留历史？",onConfirm:()=>send(url,command(row.version),"DELETE")});}}>停止</button></>}
             {(tab==="upgrade-runs" || row.run_id) && <button onClick={()=>{setSelection([]);openView("upgrade-runs",row.run_id||row.id);}}>查看计划</button>}
