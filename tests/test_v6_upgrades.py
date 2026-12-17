@@ -484,6 +484,12 @@ def test_independent_acquisition_only_adds_candidate(acquisition_scope, lost_res
     assert asyncio.run(upgrade.advance(conn, key, p)) == "observe_only"
     assert not conn.execute("SELECT 1 FROM cloud_file WHERE transfer_id=?", (key,)).fetchone()
     p.ready = True
+    if lost_response:
+        assert asyncio.run(upgrade.advance(conn, key, p)) == "observe_only"
+        assert asyncio.run(upgrade.advance(conn, key, p)) == "observe_only"
+        assert not conn.execute("SELECT 1 FROM cloud_file WHERE transfer_id=?", (key,)).fetchone()
+        with conn:
+            conn.execute("UPDATE transfer_job SET last_checked_at='2020-01-01T00:00:00+00:00' WHERE id=?", (key,))
     assert asyncio.run(upgrade.advance(conn, key, p)) == "candidate"
     assert asyncio.run(upgrade.advance(conn, key, p)) == "candidate"
     assert p.count == 1
@@ -914,6 +920,9 @@ def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(
     if invalidate_after_receive:
         with write_transaction(conn):
             conn.execute("UPDATE media_asset SET path='用户另选了第40集.strm' WHERE id='asset-40'")
+    assert asyncio.run(upgrade.advance(conn,key,provider))=="observe_only"
+    with conn:
+        conn.execute("UPDATE transfer_job SET last_checked_at='2020-01-01T00:00:00+00:00' WHERE id=?", (key,))
     assert asyncio.run(upgrade.advance(conn,key,provider))=="candidate"
     assert asyncio.run(upgrade.advance(conn,key,provider))=="candidate"
     assert provider.reads==2 and provider.writes==1

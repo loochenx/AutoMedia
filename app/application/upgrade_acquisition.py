@@ -696,7 +696,11 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
             url, path, target_cid=cid, file_ids=[selected.fid for selected in selection]
         )
         with write_transaction(conn):
-            if result.get("type") == "share" and result.get("target_cid") == cid:
+            if result.get("type") != "share" or result.get("target_cid") != cid:
+                # Preserve contradictory evidence across restart; never fall
+                # back to the pre-submit manifest after a target mismatch.
+                conn.execute("UPDATE transfer_job SET failure_code='provider_target_mismatch' WHERE id=?", (key,))
+            else:
                 conn.execute(
                     """UPDATE transfer_job SET submit_result_json=?,provider_receive_id=?,updated_at=?
                        WHERE id=? AND state='submitting'""",
@@ -708,6 +712,8 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
                                     "share_code": Pan115Client._share_credentials(url)[0],
                                     "duplicate": bool(result.get("duplicate")),
                                     "accepted": result.get("accepted"),
+                                    "provider_target_cid": result.get("provider_target_cid"),
+                                    "provider_file_refs": result.get("provider_file_refs") or [],
                                 }
                             }
                         ),
@@ -721,7 +727,7 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
     binding = conn.execute(
         "SELECT * FROM transfer_target_binding WHERE transfer_id=?", (key,)
     ).fetchone()
-    if not binding or not row["submit_result_json"]:
+    if not binding or not row["submit_result_json"] or row["failure_code"]:
         return "observe_only"
     submitted = json.loads(row["submit_result_json"])
     if submitted.get("result", {}).get("accepted") is False and not row["provider_receive_id"]:
@@ -732,19 +738,39 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
         binding,
     )
     by_name = {(f["name"], f["size"]): f for f in files}
-    if (
-        remote_state != "verified"
-        or len(files) != len(selection)
-        or len(by_name) != len(files)
-        or set(by_name) != {(f.name, f.size) for f in selection}
-    ):
-        return "observe_only"
+    valid = (
+        remote_state == "verified"
+        and len(files) == len(selection)
+        and len(by_name) == len(files)
+        and set(by_name) == {(f.name, f.size) for f in selection}
+    )
     with write_transaction(conn):
         current = conn.execute(
-            "SELECT state FROM upgrade_acquisition WHERE id=?", (key,)
+            """SELECT a.state,t.last_checked_at,t.discovered_files_json,t.submit_result_json
+               FROM upgrade_acquisition a JOIN transfer_job t ON t.id=a.transfer_id WHERE a.id=?""",
+            (key,),
         ).fetchone()
         if not current or current["state"] != "observe_only":
             return str(current["state"]) if current else "blocked"
+        if (current["submit_result_json"] != row["submit_result_json"]
+                or current["last_checked_at"] != row["last_checked_at"]):
+            return "observe_only"  # Another observer already consumed this sample.
+        # Without a bound receipt ID, a single early listing must never become
+        # a managed candidate. Persist the sample so a restart cannot bypass it.
+        if not row["provider_receive_id"]:
+            now = datetime.now(timezone.utc)
+            prior = current["last_checked_at"]
+            sample = _json(files) if valid else None
+            if not prior or not valid or current["discovered_files_json"] != sample:
+                conn.execute(
+                    "UPDATE transfer_job SET last_checked_at=?,discovered_files_json=? WHERE id=?",
+                    (now.isoformat(), sample, key),
+                )
+                return "observe_only"
+            if now < datetime.fromisoformat(prior) + timedelta(seconds=30):
+                return "observe_only"
+        if not valid:
+            return "observe_only"
         acquisition.register_files(conn, row, files)
         any_valid = False
         for member, chosen in zip(members, selection, strict=True):
@@ -777,8 +803,9 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
             (result_state, acquisition.stamp(), key),
         )
         conn.execute(
-            "UPDATE transfer_job SET state='completed',updated_at=? WHERE id=? AND state='submitting'",
-            (acquisition.stamp(), key),
+            """UPDATE transfer_job SET state='completed',receive_phase='completed',discovered_files_json=?,
+               updated_at=? WHERE id=? AND state='submitting'""",
+            (_json(files), acquisition.stamp(), key),
         )
     return result_state
 

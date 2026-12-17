@@ -450,19 +450,14 @@ def _provider_state_token(value: Any) -> str:
     return text
 
 
-def _provider_receive_id(row: Dict[str, Any]) -> Optional[str]:
-    """Extract a short provider receive identifier without retaining payload."""
-    for key in (
-        "id", "receive_id", "receiveId", "record_id", "recordId",
-        "task_id", "taskId", "rid",
-    ):
-        value = str(row.get(key) or "").strip()
-        if re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value):
-            return value
-    nested = row.get("data")
-    if isinstance(nested, dict):
-        return _provider_receive_id(nested)
-    return None
+def _receive_history_ids(records: Sequence[Dict[str, Any]]) -> set[str]:
+    """Retain conflicting aliases so a generic row ID cannot mask a different receipt."""
+    return {
+        str(record[key]).strip()
+        for record in records
+        for key in ("id", "receive_id", "receiveId", "record_id", "recordId", "task_id", "taskId", "rid")
+        if record.get(key) not in (None, "")
+    }
 
 
 def _provider_nodes(payload: Any, max_depth: int = 3) -> List[Dict[str, Any]]:
@@ -630,7 +625,7 @@ def parse_share_receive_response(payload: Dict[str, Any]) -> Dict[str, Any]:
                     status_values.append(token)
     status_text = " ".join(status_values)
     explicit_failed = any(token in status_text for token in ("fail", "error", "reject", "cancel", "expire", "失败", "取消", "过期"))
-    explicit_completed = any(token in status_values for token in ("success", "completed", "complete", "finished", "finish", "done", "成功", "已完成", "完成")) or (bool(refs) and not status_values)
+    explicit_completed = any(token in status_values for token in ("success", "completed", "complete", "finished", "finish", "done", "成功", "已完成", "完成"))
     explicit_pending = any(token in status_text for token in ("pending", "process", "running", "queue", "wait", "等待", "进行"))
     # Do not infer duplication from generic provider messages such as
     # "already exists".  115 uses those messages for directory/file
@@ -1810,15 +1805,28 @@ class Pan115Client:
         if not payload.get("state"):
             return {"found": False, "state": "unknown", "reason": "provider_rejected"}
 
-        rows: Any = payload.get("data")
-        if isinstance(rows, dict):
-            rows = rows.get("list") or rows.get("data") or rows.get("items")
-        if not isinstance(rows, list):
-            rows = payload.get("list") or payload.get("items") or []
-        if not isinstance(rows, list):
-            rows = []
-
         exact_request = exact_request or bool(provider_receive_id) or bool(submitted_at)
+        # Only a complete, well-formed empty result may be used as negative evidence.
+        # A malformed or truncated response must never enable directory-only recovery.
+        container = payload.get("data")
+        envelopes = [payload]
+        if isinstance(container, dict):
+            envelopes.append(container)
+        rows = container if isinstance(container, list) else next(
+            (obj[k] for obj in reversed(envelopes) for k in ("list", "items", "data")
+             if k in obj and not isinstance(obj[k], dict)), None,
+        )
+        if (payload.get("state") not in (True, 1) or not isinstance(rows, list)
+                or any(not isinstance(item, dict) or not item for item in rows)
+                or any(("offset" in obj and _nonnegative_provider_int(obj["offset"]) != 0)
+                       for obj in envelopes)):
+            return {"found": False, "state": "unknown", "reason": "provider_response_invalid"}
+        partial = len(rows) >= 1150 or any(
+            (field in obj and _nonnegative_provider_int(obj[field]) != len(rows))
+            for obj in envelopes for field in ("count", "total", "total_count")
+        )
+        if exact_request and partial and not provider_receive_id:
+            return {"found": False, "state": "unknown", "reason": "original_request_ambiguous"}
         share_text = str(share_code or "").strip()
         submitted = _parse_provider_timestamp(submitted_at)
         matches = []
@@ -1826,16 +1834,23 @@ class Pan115Client:
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            provider_id = _provider_receive_id(row)
-            id_match = bool(
-                provider_receive_id and provider_id
-                and provider_receive_id == provider_id
-            )
             nested = row.get("data")
             values = (row, nested) if isinstance(nested, dict) else (row,)
+            ids = _receive_history_ids(values)
             codes = {str(record[key]) for record in values
                      for key in ("share_code", "shareCode") if record.get(key)}
             share_match = bool(share_text and codes == {share_text})
+            provider_id = next(iter(ids), None)
+            if exact_request:
+                if provider_receive_id and ids and provider_receive_id not in ids:
+                    continue
+                if not provider_receive_id and codes and share_text not in codes:
+                    continue
+                if (len(ids) != 1 or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", provider_id or "")
+                        or (not share_match and (codes or not provider_receive_id))):
+                    uncertain = True
+                    continue
+            id_match = bool(provider_receive_id and provider_receive_id == provider_id)
             if provider_receive_id and (not id_match or (codes and not share_match)):
                 continue
             # A target CID by itself is not enough: many receive records can
@@ -1848,7 +1863,11 @@ class Pan115Client:
                 if row_time is not None and abs((row_time - submitted).total_seconds()) > 1800:
                     continue
             row_time = _provider_row_timestamp(row)
-            normalized = parse_share_receive_response(row)
+            # A history row's generic id identifies a receive, not its file.
+            history = {k: v for k, v in row.items() if k != "id"}
+            if isinstance(nested, dict):
+                history["data"] = {k: v for k, v in nested.items() if k != "id"}
+            normalized = parse_share_receive_response(history)
             if exact_request and not id_match:
                 if normalized.get("providerTargetCid") and str(normalized["providerTargetCid"]) != str(target_cid):
                     continue
@@ -1877,7 +1896,7 @@ class Pan115Client:
             if not exact_request:
                 return result
             matches.append(result)
-        if exact_request and (uncertain or len(matches)>1 or (matches and not provider_receive_id and len(rows)>=1150)):
+        if exact_request and (uncertain or len(matches) > 1 or (partial and not matches)):
             return {"found":False, "state":"unknown", "reason":"original_request_ambiguous"}
         if matches:
             return matches[0]

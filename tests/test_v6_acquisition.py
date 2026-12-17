@@ -171,3 +171,64 @@ def test_task_details_do_not_claim_local_submission_was_accepted(
         })
     assert summary["transferState"] == expected
     assert not summary["canResubmit"]
+
+
+@pytest.mark.parametrize("payload", [
+    {"state": True}, {"state": True, "data": "bad"}, {"state": True, "data": [None]},
+    {"state": True, "count": 2, "data": []},
+    {"state": True, "data": {"count": 1, "list": []}},
+    {"state": True, "offset": 20, "data": []},
+    {"state": True, "data": [{"share_code": "other"}] * 1150},
+])
+def test_partial_history_cannot_authorize_file_only_fallback(payload):
+    drive = client(payload)
+    result = asyncio.run(drive.share_receive_status(
+        "current", "42", submitted_at="2026-12-17T00:00:00Z", exact_request=True,
+    ))
+    assert result["state"] == "unknown"
+
+
+@pytest.mark.parametrize("ref", [
+    {"id": "different"}, {"id": "actual", "size": 11},
+    {"id": "actual", "pickcode": "another"}, {"id": "actual", "name": "other.mkv"},
+])
+@pytest.mark.parametrize("source", ["submit", "history"])
+def test_same_name_and_size_cannot_override_conflicting_receipt(source, ref):
+    from app.application.acquisition import observe
+
+    drive = client()
+    result = {"type": "share", "share_code": "current", "provider_receive_id": "request"}
+    row = {"state": "completed", "providerReceiveId": "request", "found": True}
+    if source == "submit":
+        result["provider_file_refs"] = [ref]
+    else:
+        row["providerFileRefs"] = [ref]
+    drive.share_receive_status = AsyncMock(return_value=row)
+    drive.list_bound_directory = AsyncMock(return_value=[
+        CloudFile("actual", "video.mkv", "/batch/video.mkv", 10, False, pickcode="p", parent_id="42")
+    ])
+    transfer = {"id": "transfer", "submitted_at": "2026-12-17T00:00:00Z", "submit_result": {"result": result}}
+    binding = {"path": "/batch", "cid": "42", "expected_json": '[["video.mkv",10]]'}
+    assert asyncio.run(observe(drive, transfer, binding)) == ("conflict", [])
+
+
+def test_receipt_id_with_name_is_not_a_file_or_terminal_state():
+    drive = client({"state": True, "data": [{"id": "r1", "name": "pack", "share_code": "s"}]})
+    result = asyncio.run(drive.share_receive_status("s", "42", provider_receive_id="r1"))
+    assert result["state"] != "completed"
+    assert not result.get("providerFileRefs")
+
+
+@pytest.mark.parametrize(("record", "bound"), [
+    ({"id": "current", "receive_id": "old", "share_code": "s", "status": "done"}, "current"),
+    ({"id": "current", "data": {"receiveId": "old"}, "status": "done"}, "current"),
+    ({"id": "current", "share_code": "s", "data": {"shareCode": "other"}}, None),
+    ({"id": "unidentified", "status": "pending"}, None),
+    ({"unexpected": True}, None),
+])
+def test_inconsistent_history_cannot_prove_completion_or_absence(record, bound):
+    drive = client({"state": True, "data": [record]})
+    result = asyncio.run(drive.share_receive_status(
+        "s", "42", submitted_at="2026-12-17T00:00:00Z", provider_receive_id=bound,
+    ))
+    assert result["state"] == "unknown"

@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import tomllib
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -43,6 +44,21 @@ def test_source_and_package_versions_cannot_drift():
     assert 'publish_pointers(*sys.argv[1:])' in workflow
     assert 'git/ref/heads/main' not in workflow
     assert '    concurrency:\n      group: publish-runtime\n      queue: max' in workflow
+
+
+def test_npm_registry_dependency_tarball_matches_locked_version():
+    root = Path(__file__).parents[1]
+    lock = json.loads((root / "WebFrontend/package-lock.json").read_text())
+    mismatches = []
+    for name, package in lock["packages"].items():
+        resolved = urlsplit(package.get("resolved", ""))
+        version = package.get("version")
+        if resolved.hostname != "registry.npmjs.org" or "/-/" not in resolved.path or not version:
+            continue
+        tarball = unquote(resolved.path).rsplit("/", 1)[-1]
+        if not tarball.endswith(f"-{version}.tgz"):
+            mismatches.append((name, version, tarball))
+    assert not mismatches
 
 
 @pytest.mark.parametrize('labels,created,expected', [

@@ -152,6 +152,9 @@ async def observe(client: Any, transfer: dict, binding: Any) -> tuple[str, list[
     path, cid = binding["path"], binding["cid"]
     if (
         not cid
+        or result.get("target_cid") not in (None, "", cid)
+        or result.get("provider_target_cid") not in (None, "", cid)
+        or result.get("provider_receive_id") not in (None, "", provider)
         or not transfer.get("submitted_at")
         or transfer.get("provider_target_cid") not in (None, "", cid)
     ):
@@ -177,6 +180,8 @@ async def observe(client: Any, transfer: dict, binding: Any) -> tuple[str, list[
             provider_receive_id=provider,
             exact_request=True,
         )
+        if row["state"] == "completed" and (not row.get("found") or (provider and row.get("providerReceiveId") != provider)):
+            return "conflict", []
         if row.get("providerTargetCid") not in (None, "", cid) or (
             provider and row.get("found") and row.get("providerReceiveId") != provider
         ):
@@ -199,15 +204,31 @@ async def observe(client: Any, transfer: dict, binding: Any) -> tuple[str, list[
             and frozen_batch
             and expected
             and row["state"] == "not_found"
+            and result.get("accepted") is not False
             and not result.get("duplicate")
         ):
             return row["state"], []
         files = await read_tree(client, path, cid)
-        refs = row.get("providerFileRefs") or result.get("provider_file_refs") or []
+        by_id = {f["id"]: f for f in files}
+        confirmed = set()
+        # Compare both independent provider responses. A later partial receipt
+        # cannot erase an earlier conflicting destination ID or fingerprint.
+        for refs in (result.get("provider_file_refs"), row.get("providerFileRefs")):
+            for ref in refs or []:
+                if not isinstance(ref, dict):
+                    return "conflict", []
+                if not ref.get("id"):
+                    continue
+                actual = by_id.get(str(ref["id"]))
+                if not actual or any(
+                    ref.get(k) not in (None, "", actual[k]) for k in ("size", "name", "pickcode")
+                ):
+                    return "conflict", []
+                confirmed.add(actual["id"])
         if expected:
             if Counter(map(tuple, expected)) != Counter((f["name"], f["size"]) for f in files):
                 return "incomplete", []
-        elif not refs or {f["id"] for f in files} != {str(r.get("id")) for r in refs}:
+        elif not confirmed or set(by_id) != confirmed:
             return "unknown", []
     else:
         return "unknown", []
