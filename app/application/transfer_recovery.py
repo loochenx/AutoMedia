@@ -36,6 +36,7 @@ from app.services.pan115_guard import (
 
 
 Row = dict[str, Any]
+PRIOR_ACQUISITION = "identity_prior_acquisition_requires_reconciliation"
 FILE_REVIEW_FAILURES = ("file_not_matched", "file_identity_unconfirmed", "file_target_conflict")
 NUMBERING_WARNING = "原转存季号与入库编号冲突，请先核对剧集映射"
 _manifest_checks: set[str] = set()
@@ -243,6 +244,11 @@ class CompletedTransferRecovery:
         common = (task_id, task["updated_at"], task.get("transfer_job_id"), None)
         if task.get("failure_code") == "season_unknown":
             return RecoveryReview(*common, "choose_source", "季号或作品证据不足，请选择正确来源", "season_unknown")
+        if task.get("failure_code") == PRIOR_ACQUISITION:
+            return RecoveryReview(
+                task_id, task["updated_at"], None, None, "reconcile",
+                "同一来源已有历史获取。只核对原请求和文件，不会重新提交。", PRIOR_ACQUISITION,
+            )
         if task.get("failure_code") == "transfer_timeout":
             return RecoveryReview(*common, "reconcile", "先核对原下载与目标目录，不要重复提交转存", "transfer_timeout")
         if held_file_review(task):
@@ -598,9 +604,131 @@ class CompletedTransferRecovery:
                 })
             return replacement
 
+    def _prior_file_snapshot(self, task_id: str) -> tuple[str, str, str, str, str, Row] | None:
+        """Propose reuse only from immutable, independently confirmed past acquisition."""
+        from app.contracts.episodes import AirState
+        from app.services.episode_identity.candidates import candidate_proof
+        from app.services.episode_identity.execution_files import _received_manifest
+        from app.services.episode_identity.files import (
+            capture_original_files, conflicting_file_identity, resolve_original_files,
+        )
+        from app.services.episode_identity.schedule import episode_air_state
+        from app.services.episode_identity.submission import received_submission
+        from app.services.filesystem_catalog.query import CatalogQuery
+
+        with CatalogQuery(self.conn).snapshot():
+            task = self.store.get_task(task_id)
+            lease = parse_iso(task.get("lease_until"))
+            if (
+                task["state"] != "failed" or task.get("failure_code") != PRIOR_ACQUISITION
+                or task.get("delivery_hold_reason") or task.get("episode_hold_reason")
+                or task.get("history_hidden_at") or (lease and lease > utcnow())
+                or not subscription_wants_task(self.conn, task_id)
+            ):
+                return None
+            context = self.context(task)
+            candidate = self.store.selected_candidate(task_id)
+            if not isinstance(context, FrozenDeliveryContextV2) or not candidate:
+                return None
+            proof = candidate_proof(self.conn, task, candidate)
+            episode_id = context.episode_identity_id
+            if (
+                episode_air_state(
+                    self.conn, episode_id, context.output_tmdb_id, context.output_season,
+                    context.output_episode,
+                ) != AirState.DUE
+                or replacement_target_present(self.conn, task, context)
+            ):
+                return None
+            from app.domain import resource_share_hash
+
+            # One exact old request, not the newly allocated local placeholder.
+            # Multiple results, in-progress owners and uncertain receipts all stop.
+            old_rows = self.conn.execute(
+                """SELECT t.*,s.task_id AS original_task,s.resource_id AS original_resource,
+                          owner.state AS original_state
+                   FROM episode_transfer_submission s JOIN transfer_job t ON t.id=s.transfer_job_id
+                   JOIN delivery_transfer_submit_guard g ON g.transfer_job_id=t.id
+                   JOIN pipeline_task owner ON owner.id=s.task_id
+                   WHERE s.drive_id=? AND s.source_sha256=? AND s.no_effect_at IS NULL LIMIT 2""",
+                (context.drive_id, resource_share_hash(candidate["transfer_url"])),
+            ).fetchall()
+            if len(old_rows) != 1:
+                return None
+            old = old_rows[0]
+            if (
+                old["original_task"] == task_id or old["original_resource"] != candidate["resource_id"]
+                or old["drive_id"] != context.drive_id or old["target_dir"] != context.transfer_target_dir
+                or old["state"] != "completed" or old["receive_phase"] != "completed"
+                or not old["submitted_at"] or old["original_state"] not in {"cancelled", "completed", "failed"}
+            ):
+                return None
+            original_source, _ = received_submission(self.conn, old, old["original_task"])
+            current_source = proof.claim
+            # The provider provenance stays frozen. Only the interpretation
+            # of an identical, single-episode source may use today's proof.
+            if (
+                original_source.excluded or current_source.excluded
+                or original_source.series_id != current_source.series_id
+                or original_source.season != current_source.season
+                or original_source.episodes != current_source.episodes
+                or len(current_source.episodes) != 1
+            ):
+                return None
+            receipt = json.loads(old["submit_result_json"] or "{}")
+            if not isinstance(receipt, dict) or receipt.get("snapshotTruncated") is not False:
+                return None
+            listed = _received_manifest(old)
+            observations = capture_original_files(listed, physical_root(self.conn, old))
+            videos = [
+                m for m in resolve_original_files(self.conn, current_source, observations)
+                if m.reason != "not_a_video"
+            ]
+            if (
+                len(videos) != 1 or videos[0].state != "resolved"
+                or videos[0].episode_ids != (episode_id,)
+            ):
+                return None
+            fid = videos[0].file.file_id
+            files = [item for item in listed if item.get("id") == fid]
+            if len(files) != 1 or conflicting_file_identity(self.conn, old["id"], fid, episode_id):
+                return None
+            if self.conn.execute(
+                """SELECT 1 FROM asset_delivery_receipt WHERE drive_id=? AND cloud_file_id=?
+                   UNION ALL SELECT 1 FROM pipeline_task WHERE cloud_drive_id=?
+                    AND COALESCE(transferred_cloud_file_id,cloud_file_id)=?
+                    AND state NOT IN ('completed','cancelled','failed')
+                   UNION ALL SELECT 1 FROM cloud_file f JOIN cloud_file_reference r ON r.file_id=f.id
+                    WHERE f.drive_id=? AND f.fid=? AND r.active=1 LIMIT 1""",
+                (context.drive_id, fid, context.drive_id, fid, context.drive_id, fid),
+            ).fetchone():
+                return None
+            return (
+                task["updated_at"], old["id"], old["updated_at"], context.drive_id,
+                proof.dependency_sha256, _proof(files[0]),
+            )
+
+    async def _inspect_prior_file(self, task_id: str) -> RecoveryRemoteCheck:
+        proposal = self._prior_file_snapshot(task_id)
+        if proposal is None:
+            return RecoveryRemoteCheck(
+                "unmatched", "没有能唯一核验的历史文件；没有重新提交或入库。", 0, 0, False,
+            )
+        _, client = self.drive(proposal[3])
+        file = proposal[-1]
+        await verify_source(client, file)
+        if self._prior_file_snapshot(task_id) != proposal:
+            raise ValueError("核对期间文件、任务或编号已变化，请重新核对")
+        return RecoveryRemoteCheck(
+            "matched", "历史文件及当前集号已核验。此操作未入库，也未向 115 提交。",
+            1, 1, False, file["id"], file["name"], True,
+        )
+
     async def inspect_remote(self, task_id: str) -> RecoveryRemoteCheck:
         """Bounded read only: finding a file cannot settle an uncertain submit."""
         task = self.store.get_task(task_id)
+        if task.get("failure_code") == PRIOR_ACQUISITION:
+            return await self._inspect_prior_file(task_id)
         if task['state'] != 'failed' or task.get('failure_stage') != 'transfer' or not task.get('transfer_job_id'):
             raise ValueError('当前任务没有可核对的失败转存')
         context = self.context(task)

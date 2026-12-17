@@ -167,6 +167,20 @@ describe("任务详情", () => {
     expect(await screen.findByText("?episode=2x1&task=task-late&action=check-transfer")).toBeInTheDocument();
   });
 
+  it("重复获取拦截只提供历史核对入口，不重新提交", async () => {
+    mountDetail({
+      id: "media:task-old-download", kind: "media_pipeline", module: "media", title: "已有历史下载",
+      state: "failed", season: 1, episode: 42, subscriptionId: "sub-1",
+      domainTaskId: "task-old-download", canRetry: true,
+      error: { code: "identity_prior_acquisition_requires_reconciliation" }, events: [],
+    });
+    await screen.findByRole("button", { name: "核对历史下载" });
+    expect(screen.queryByRole("button", { name: "重试" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "核对历史下载" }));
+    expect(await screen.findByText("?episode=1x42&task=task-old-download&action=check-transfer")).toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+  });
+
   it("资产策略缺少交付回执时保持待核对，不把完成状态当成交付成功", async () => {
     const { container } = mountDetail({
       id: "job-delivery-pending", kind: "media_pipeline", module: "media", title: "待核对交付",
