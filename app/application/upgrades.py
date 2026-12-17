@@ -30,7 +30,7 @@ class Policy(BaseModel):
     preferredSource: Literal["telegram", "rss", "pansou", "torznab"] | None = None
     maxBytes: int | None = Field(default=None, gt=0)
     hours: Literal[6, 12, 24, 72] = 24
-    autoAcquire: bool = True
+    autoAcquire: bool = False
 
     @model_validator(mode="after")
     def valid_scope(self):
@@ -145,11 +145,30 @@ def assets(conn, root_id):
     )
 
 
+def _spec_evidence(conn, file_id: str | None, name: str):
+    from app.application.verified_media_specs import existing_inspection
+
+    tracks = existing_inspection(conn, file_id) if file_id else None
+    if tracks is None:
+        return {"specs": specs(name), "evidence": "filename_only"}, None
+    return {
+        "specs": tracks.as_values(),
+        "evidence": "conflicting_tracks" if tracks.conflicts else "inspected_tracks",
+    }, tracks
+
+
+def _same_spec_evidence(conn, frozen: dict, observed: dict) -> bool:
+    live, _ = _spec_evidence(conn, observed["id"], observed["original_path"])
+    return live["specs"] == frozen["specs"] and live["evidence"] == frozen.get("evidence", "filename_only")
+
+
 def candidates(conn, asset, policy: Policy):
     identity = json.loads(asset["observation_json"]).get("identity")
     if not identity or not policy.matches(identity):
         return []
-    old = specs(asset["original_path"] or asset["path"])
+    from app.application.verified_media_specs import verified_compare
+
+    old, old_tracks = _spec_evidence(conn, asset["old_id"], asset["original_path"] or asset["path"])
     rows = conn.execute(
         """SELECT * FROM cloud_file f WHERE f.identity_json=? AND state='candidate'
         AND NOT EXISTS(SELECT 1 FROM cloud_file_reference r WHERE r.file_id=f.id AND active=1)
@@ -158,15 +177,19 @@ def candidates(conn, asset, policy: Policy):
     )
     options = []
     for row in rows:
-        new = specs(row["original_path"])
-        reason = compare(policy, old, new, row["original_path"], row["size"])
+        new, new_tracks = _spec_evidence(conn, row["id"], row["original_path"])
+        reason = compare(policy, old["specs"], new["specs"], row["original_path"], row["size"])
+        if "conflicting_tracks" in {old["evidence"], new["evidence"]}:
+            reason = "unknown"
+        elif old_tracks and new_tracks and reason != "excluded":
+            reason = verified_compare(policy, old_tracks, new_tracks)
         if reason not in {"excluded", "downgrade", "incompatible"}:
             options.append(
                 {
                     "fileId": row["id"],
                     "path": row["path"],
                     "size": row["size"],
-                    "specs": new,
+                    **new,
                     "reason": reason,
                 }
             )
@@ -174,6 +197,7 @@ def candidates(conn, asset, policy: Policy):
         options,
         key=lambda r: (
             r["reason"] == "upgrade",
+            r["evidence"] == "inspected_tracks",
             reached(policy, r["specs"]),
             r["specs"]["resolution"] or 0,
             r["specs"]["depth"] or 0,
@@ -206,7 +230,7 @@ def freeze_options(conn, item_id: str, asset, options: list[dict]) -> None:
         versionId=asset["current_version_id"],
         path=asset["path"],
         file=_cloud_fact(conn, asset["old_id"]),
-        specs=specs(asset["original_path"] or asset["path"]),
+        **_spec_evidence(conn, asset["old_id"], asset["original_path"] or asset["path"])[0],
     )
     conn.executemany(
         """INSERT INTO upgrade_preview_option(item_id,file_id,rank,current_json,candidate_json)
@@ -232,7 +256,7 @@ def preview_options(conn, item_id: str) -> tuple[dict | None, list[dict]]:
         "specs": saved["specs"], "path": saved["path"],
         "size": current_file["size"] if current_file else None,
         "ownership": current_file["ownership"] if current_file else "unknown",
-        "evidence": "filename_only",
+        "evidence": saved.get("evidence", "filename_only"),
     }
     result = []
     for row in found:
@@ -242,10 +266,13 @@ def preview_options(conn, item_id: str) -> tuple[dict | None, list[dict]]:
             continue
         result.append({
             **saved_candidate,
-            "evidence": "filename_only",
+            "evidence": saved_candidate.get("evidence", "filename_only"),
             "selectable": bool(current_file and current_file["ownership"] in {"system", "user"}
                                and frozen["ownership"] == "system"
-                               and _cloud_fact(conn, frozen["id"]) == frozen),
+                               and _cloud_fact(conn, frozen["id"]) == frozen
+                               and "conflicting_tracks" not in {current["evidence"], saved_candidate.get("evidence")}
+                               and _same_spec_evidence(conn, saved, current_file)
+                               and _same_spec_evidence(conn, saved_candidate, frozen)),
         })
     return current, result
 
@@ -270,6 +297,9 @@ def select_frozen_option(conn, run_id: str, item_id: str, file_id: str, version_
         or (saved["versionId"], saved["path"], saved["file"])
         != (row[0]["current_version_id"], row[0]["path"], _cloud_fact(conn, row[0]["old_id"]))
         or candidate["file"] != _cloud_fact(conn, file_id)
+        or "conflicting_tracks" in {saved.get("evidence"), candidate.get("evidence")}
+        or not _same_spec_evidence(conn, saved, saved["file"])
+        or not _same_spec_evidence(conn, candidate, candidate["file"])
     ):
         raise ValueError("候选或在库版本已变化，请重新预览")
     conn.execute("UPDATE upgrade_item SET file_id=?,reason=? WHERE id=?", (file_id, candidate["reason"], item_id))
@@ -361,6 +391,8 @@ def catalog_candidates(conn, run_id: str, item_id: str, root_id: str) -> list[di
 
 
 def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
+    from app.application.verified_media_specs import verified_compare
+
     identifier = str(uuid4())
     now = datetime.now(timezone.utc).isoformat()
     conn.execute(
@@ -385,19 +417,24 @@ def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
         ):
             continue
         count += 1
-        old = specs(asset["original_path"] or asset["path"])
+        old, inspected = _spec_evidence(conn, asset["old_id"], asset["original_path"] or asset["path"])
         options = candidates(conn, asset, policy)
         candidate = options[0] if options else None
         status = "review" if candidate else "search"
         reason = candidate["reason"] if candidate else "no_candidate"
-        if reached(policy, old):
+        satisfied = (
+            inspected is not None and verified_compare(policy, inspected, inspected) == "satisfied"
+        ) if rule else old["evidence"] != "conflicting_tracks" and reached(policy, old["specs"])
+        if satisfied:
             status = reason = "satisfied"
         elif rule and asset["ownership"] != "system":
             status, reason = "review", "ownership"
         elif rule and candidate and reason == "upgrade":
             # File names are preselection evidence only. A trusted probe must
             # independently confirm the actual tracks before automatic writes.
-            status, reason = "review", "probe_required"
+            status, reason = "review", (
+                "verified_candidate" if inspected and candidate["evidence"] == "inspected_tracks" else "probe_required"
+            )
         item_id = str(uuid4())
         conn.execute(
             """INSERT INTO upgrade_item(id,run_id,asset_id,version_id,file_id,state,reason)

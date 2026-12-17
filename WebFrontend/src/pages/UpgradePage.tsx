@@ -13,8 +13,8 @@ type Asset = {id:string;path:string;identity:{kind:"movie"|"tv";tmdb_id:number;s
 type Row = {id:string;path?:string;state:string;version:number;reason?:string;policy?:Policy;enabled?:number;
   created_at?:string;due_at?:string;run_id?:string;size?:number;files?:number;tasks?:number;items?:number};
 type FileSpecs = {resolution?:number|null; depth?:number|null; dynamic?:string|null; codec?:string|null; audio?:string|null};
-type Option = {fileId:string; path:string; size:number; specs:FileSpecs; reason:string; selectable:boolean};
-type CurrentVersion = {path:string; specs:FileSpecs; size:number|null; ownership:string};
+type Option = {fileId:string; path:string; size:number; specs:FileSpecs; reason:string; selectable:boolean; evidence?:string};
+type CurrentVersion = {path:string; specs:FileSpecs; size:number|null; ownership:string; evidence?:string};
 type Acquisition = {id:string;state:"authorized"|"observe_only"|"candidate"|"blocked"|"cancelled"};
 type AcquisitionTicket = components["schemas"]["AcquisitionTicket"];
 type AcquisitionConsent = components["schemas"]["AcquisitionConsent"];
@@ -39,6 +39,8 @@ const label = (value:string) => upgradeLabels[value] || "需关注";
 const workKey = (a:Asset) => a.identity.kind+"-"+a.identity.tmdb_id;
 const workName = (a:Asset) => a.path.split("/").filter(Boolean).slice(-3, -2)[0] || a.path;
 const command = (version=0) => ({version,operationId:createRequestId()});
+const describeEvidence = (source?:string) => source === "inspected_tracks" ? "已核验视频轨道"
+  : source === "conflicting_tracks" ? "轨道证据冲突，需重新核对" : "来自文件名，未核验视频轨道";
 const describeSize = (size:number|null) => size ? `${(size / 1024 / 1024).toFixed(0)} MB` : "大小未知";
 const describeSpecs = (file: {specs:FileSpecs;size:number|null}) => {
   const spec = file.specs;
@@ -235,11 +237,11 @@ export default function UpgradePage(){
           <div>{i.path}<p className="muted">{i.candidate || label(i.reason)}</p>
             {i.current && options.length > 0 && <details>
               <summary>对比当前版本和 {options.length} 个候选</summary>
-              <p className="muted">规格来自文件名，尚未核验视频轨道。不确定的属性不视为降级或升级。</p>
-              <p>当前版本：{describeSpecs(i.current)}</p>
+              <p className="muted">规格来自文件名，尚未核验视频轨道的，仅供对比。已核验轨道会单独标注。</p>
+              <p>当前版本：{describeSpecs(i.current)} · {describeEvidence(i.current.evidence)}</p>
               <ul>{options.map(option => <li key={option.fileId}>
                 <span>{option.path} · {label(option.reason)}</span>
-                <p className="muted">{describeSpecs(option)}</p>
+                <p className="muted">{describeSpecs(option)} · {describeEvidence(option.evidence)}</p>
               </li>)}</ul>
             </details>}
             {result.state === "preview" && !result.rule_id && !i.stale && ["search", "review"].includes(i.state) &&
