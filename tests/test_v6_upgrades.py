@@ -1139,7 +1139,8 @@ def test_automatic_acquisition_is_single_use_and_separate_from_replacement(acqui
             return {"state": "completed", "found": True, "providerReceiveId": "receipt"}
 
     provider = Provider()
-    call = lambda: upgrade.authorize_single_automatic(conn, root, run, item, "d", provider, "/temp")
+    def call():
+        return upgrade.authorize_single_automatic(conn, root, run, item, "d", provider, "/temp")
     if mode == "ambiguous":
         with pytest.raises(ValueError):
             asyncio.run(call())
