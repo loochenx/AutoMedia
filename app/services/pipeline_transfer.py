@@ -1812,7 +1812,7 @@ class TransferStage:
         while queue and expanded < self.SNAPSHOT_MAX_DIRECTORIES:
             path = queue.pop(0)
             expanded += 1
-            for item in await client.list(path):
+            for item in await client.list(path, strict=True, fresh=True):
                 if item.is_directory:
                     directories[str(item.id)] = item.path
                     queue.append(item.path)

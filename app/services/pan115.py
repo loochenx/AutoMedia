@@ -887,7 +887,7 @@ class Pan115Client:
         pages = 0
         while True:
             pages += 1
-            if expected_directory_id is not None and pages > 32:
+            if strict and pages > 32:
                 raise Pan115DirectoryError("原转存目录超过分页核对范围")
             resp = await self._request(
                 "GET",
@@ -913,7 +913,7 @@ class Pan115Client:
                 raise Pan115DirectoryResponseError() from exc
             if not isinstance(r, dict):
                 raise Pan115DirectoryResponseError()
-            if not r.get("state"):
+            if r.get("state") not in (True, 1):
                 logger.error(f"115 list error for {path}: {r.get('error') or r.get('message')}")
                 # A page that fails halfway would otherwise look like a shorter
                 # directory, which is exactly the lie a caller must not be told.
@@ -921,10 +921,10 @@ class Pan115Client:
                     raise Pan115DirectoryResponseError()
                 return []
 
-            rows = r.get("data") if expected_directory_id is not None else r.get("data") or []
+            rows = r.get("data") if strict else r.get("data") or []
             if not isinstance(rows, list):
                 raise Pan115DirectoryResponseError()
-            if expected_directory_id is not None:
+            if strict:
                 count = _nonnegative_provider_int(r.get("count"))
                 response_offset = r.get("offset")
                 response_cid = r.get("cid")
@@ -1000,7 +1000,7 @@ class Pan115Client:
                 fid = str(fid_value)
                 fname = str(name_value or "")
                 fpath = clean_p.rstrip("/") + "/" + fname
-                if expected_directory_id is not None:
+                if strict:
                     parent = row.get("pid") if is_dir else row.get("cid")
                     if fid in seen or (parent not in (None, "") and str(parent) != cid):
                         raise Pan115DirectoryError("原转存目录条目重复或归属已变化")
@@ -1364,6 +1364,7 @@ class Pan115Client:
             kind="write", priority=30,
         )
         self._confirm_file_write(response)
+        self.guard.invalidate_cache_prefix("list:")
 
     def invalidate_directory_cache(self, cid: str) -> None:
         # 目录列表是一页一个 key（``list:{cid}:{offset}``），所以要连着页码一起
@@ -1405,6 +1406,7 @@ class Pan115Client:
             kind="write", priority=30,
         )
         self._confirm_file_write(response)
+        self.guard.invalidate_cache_prefix("list:")
         self.invalidate_directory_cache(to_cid)
 
     @staticmethod
@@ -1791,6 +1793,7 @@ class Pan115Client:
         if not isinstance(rows, list):
             rows = []
 
+        exact_request = exact_request or bool(provider_receive_id) or bool(submitted_at)
         share_text = str(share_code or "").strip()
         submitted = _parse_provider_timestamp(submitted_at)
         matches = []
@@ -1803,15 +1806,13 @@ class Pan115Client:
                 provider_receive_id and provider_id
                 and provider_receive_id == provider_id
             )
-            if exact_request:
-                nested = row.get("data")
-                values = (row, nested) if isinstance(nested, dict) else (row,)
-                share_match = bool(share_text and any(record.get(key) == share_text for record in values
-                                       for key in ("share_code", "shareCode")))
-                if provider_receive_id and not id_match:
-                    continue
-            else:
-                share_match = bool(share_text and share_text in json.dumps(row, ensure_ascii=False))
+            nested = row.get("data")
+            values = (row, nested) if isinstance(nested, dict) else (row,)
+            codes = {str(record[key]) for record in values
+                     for key in ("share_code", "shareCode") if record.get(key)}
+            share_match = bool(share_text and codes == {share_text})
+            if provider_receive_id and (not id_match or (codes and not share_match)):
+                continue
             # A target CID by itself is not enough: many receive records can
             # share the same destination.  Match by provider ID or share
             # code, otherwise the record must remain unconfirmed.
@@ -1954,6 +1955,8 @@ class Pan115Client:
                 share_code, receive_code, cid, file_ids=file_ids,
                 api_base=api_base,
             )
+            self.guard.invalidate_cache("receive-history")
+            self.invalidate_directory_cache(cid)
             logger.info("115 share transfer response state=%s for CID %s", receive.get("state"), cid)
             return {
                 "type": "share", "share_code": share_code, "target_cid": cid,
@@ -1989,6 +1992,8 @@ class Pan115Client:
         if not isinstance(r, dict):
             raise Pan115ShareUncertainError("115 离线任务返回格式异常")
         protocol = parsed.scheme.lower() or "url"
+        self.guard.invalidate_cache_prefix("offline-page:")
+        self.invalidate_directory_cache(cid)
         normalized = parse_offline_response(r, protocol, cid)
         if normalized.get("state") == "failed" or not normalized.get("accepted"):
             code = normalized.get("providerCode") or r.get("errno")
@@ -2009,6 +2014,7 @@ class Pan115Client:
         return {
             "type": "offline",
             "protocol": protocol,
+            "target_cid": cid,
             "accepted": normalized.get("accepted"),
             "provider_receive_id": normalized.get("providerReceiveId"),
             "provider_code": normalized.get("providerCode"),
@@ -2020,70 +2026,20 @@ class Pan115Client:
             "provider_next_check_at": normalized.get("providerNextCheckAt"),
         }
 
-    async def offline_task_status(self, task_id: str, *, original_target: str | None = None, submitted_at: str | None = None) -> Dict[str, Any]:
-        """Read one 115 cloud-download task without submitting another task."""
-        response = await self._request(
-            "GET", "https://clouddownload.115.com/",
-            params={"ac": "task_lists", "page": "1", "page_size": "100"},
-            headers=self._browser_headers(), kind="read", priority=10,
-            cache_key=f"offline-task:{task_id}", cache_ttl=30,
-            cache_predicate=self._cacheable_business_response,
-        )
-        try:
-            payload = response.json()
-        except (ValueError, TypeError):
-            return {"found": False, "state": "unknown", "providerMessage": "115 离线任务响应格式异常"}
-        nodes = _provider_nodes(payload)
-        original_records = []
-        unknown = False
+    async def _offline_records(self, task_id: str, target_id: str | None, submitted_at: str | None,
+                               *, fresh: bool) -> List[Dict[str, Any]]:
         submitted = _parse_provider_timestamp(submitted_at)
-        for node in nodes:
-            values = [node.get(key) for key in ("task_id", "taskId", "offline_id", "offlineId", "info_hash", "infoHash", "hash", "id")]
-            if str(task_id) not in {str(value) for value in values if value not in (None, "")}:
-                continue
-            target = next((str(node[k]) for k in ("wp_path_id","save_path_id","target_cid","targetCid","cid") if node.get(k)),None)
-            stamp = _provider_row_timestamp(node)
-            if original_target is not None:
-                if (target and target != original_target) or (submitted and stamp and abs((stamp-submitted).total_seconds())>1800):
-                    continue
-                if not (target and stamp and submitted):
-                    unknown = True
-                    continue
-            state_value = node.get("status", node.get("state"))
-            state = _provider_state_token(state_value)
-            if isinstance(state_value, (int, float)):
-                state = {12: "pending", 11: "completed", 9: "failed"}.get(int(state_value), "unknown")
-            record = {
-                "found": True, "state": state or "unknown",
-                "providerReceiveId": str(task_id),
-                "providerProgress": _provider_progress([node]),
-                "providerMessage": _provider_message([node]),
-                "providerCode": safe_share_response_code(node),
-                "providerNextCheckAt": _provider_next_check_at([node]),
-                "providerFileRefs": _provider_file_refs([node]),
-            }
-            if original_target is None:
-                return record
-            record.update(providerTargetCid=target,recordAt=stamp.isoformat() if stamp else None)
-            original_records.append(record)
-        if unknown or len(original_records)>1 or (original_records and len(nodes)>=100):
-            return {"found": False, "state":"unknown", "reason":"original_request_ambiguous"}
-        if original_records:
-            return original_records[0]
-        return {"found": False, "state": "not_found", "providerReceiveId": str(task_id)}
-
-    async def offline_task_output(self, task_id: str, target_id: str, submitted_at: str) -> OfflineTaskOutput:
-        """Read the output ID and size of one original, completed offline request."""
-        submitted = _parse_provider_timestamp(submitted_at)
-        if submitted is None:
+        if target_id is not None and submitted is None:
             raise ValueError("原下载缺少提交时间，无法核对产物")
-        records: list[dict[str, Any]] = []
+        records = []
         expected_pages = None
         for page in range(1, 21):
             response = await self._request(
                 "GET", "https://clouddownload.115.com/",
                 params={"ac": "task_lists", "page": str(page), "page_size": "100"},
-                headers=self._browser_headers(), priority=10, bypass_cache=True,
+                headers=self._browser_headers(), kind="read", priority=10,
+                cache_key=f"offline-page:{page}", cache_ttl=30, bypass_cache=fresh,
+                cache_predicate=self._cacheable_business_response,
             )
             try:
                 payload = response.json()
@@ -2093,31 +2049,62 @@ class Pan115Client:
                 raise Pan115DirectoryResponseError()
             tasks = payload.get("tasks")
             pages = _nonnegative_provider_int(payload.get("page_count"))
-            current_page = _nonnegative_provider_int(payload.get("page"))
-            if (not isinstance(tasks, list) or pages is None or current_page != page
-                    or expected_pages not in (None, pages) or (not tasks and page < pages)):
+            current = _nonnegative_provider_int(payload.get("page"))
+            if (not fresh and "page_count" not in payload and "page" not in payload
+                    and isinstance(tasks, list) and len(tasks) < 100 and page == 1):
+                current = pages = 1
+            if (not isinstance(tasks, list) or pages is None or current != page
+                    or expected_pages not in (None, pages) or (not tasks and page < pages)
+                    or (pages < page and (tasks or page != 1))):
                 raise Pan115DirectoryError("115 原下载记录分页不完整或已变化")
             expected_pages = pages
             for task in tasks:
                 if not isinstance(task, dict):
                     raise Pan115DirectoryResponseError()
-                ids = {str(task[key]) for key in ("task_id", "taskId", "info_hash", "infoHash", "id") if task.get(key)}
-                if task_id not in ids:
+                ids = {str(task[k]) for k in ("task_id", "taskId", "offline_id", "offlineId",
+                        "info_hash", "infoHash", "hash", "id") if task.get(k)}
+                if not task_id or task_id not in ids:
                     continue
-                target = task.get("wp_path_id") or task.get("save_path_id")
-                created = _parse_provider_timestamp(task.get("add_time") or task.get("create_time")
-                                                     or task.get("created_at"))
-                if target and str(target) != target_id:
-                    continue
-                if created and abs((created - submitted).total_seconds()) > 1800:
-                    continue
-                if not target or not created:
-                    raise ValueError("115 原下载记录缺少目标目录或提交时间")
+                target = _provider_value([task], ("wp_path_id","save_path_id","target_cid","targetCid"))
+                created = _parse_provider_timestamp(_provider_value([task],
+                    ("add_time","create_time","created_at","createTime","createdAt")))
+                if target_id is not None:
+                    if target and str(target) != target_id:
+                        continue
+                    if created and submitted and abs((created-submitted).total_seconds()) > 1800:
+                        continue
+                    if not target or not created:
+                        raise ValueError("115 原下载记录缺少目标目录或提交时间")
                 records.append(task)
             if page >= pages:
-                break
-        else:
-            raise ValueError("115 原下载记录超过核对范围，请在下载记录中确认")
+                return records
+        raise ValueError("115 原下载记录超过核对范围，请在下载记录中确认")
+
+    async def offline_task_status(self, task_id: str, *, original_target: str | None = None,
+                                  submitted_at: str | None = None) -> Dict[str, Any]:
+        try:
+            records = await self._offline_records(task_id, original_target, submitted_at, fresh=False)
+        except (ValueError, Pan115DirectoryError):
+            return {"found": False, "state":"unknown", "reason":"original_request_ambiguous"}
+        if not records:
+            return {"found":False,"state":"not_found","providerReceiveId":task_id}
+        if len(records) != 1:
+            return {"found":False,"state":"unknown","reason":"original_request_ambiguous"}
+        node = records[0]
+        state, _ = _offline_output_status(node.get("status", node.get("state")))
+        stamp = _parse_provider_timestamp(node.get("add_time")) or _provider_row_timestamp(node)
+        return {
+            "found": True, "state": state, "providerReceiveId": task_id,
+            "providerProgress": _provider_progress([node]), "providerMessage": _provider_message([node]),
+            "providerCode": safe_share_response_code(node), "providerNextCheckAt": _provider_next_check_at([node]),
+            "providerFileRefs": _provider_file_refs([node]), "providerTargetCid": original_target,
+            "recordAt": stamp.isoformat() if stamp else None,
+            "outputId": str(_nonnegative_provider_int(node.get("file_id")) or ""),
+            "outputSize": _nonnegative_provider_int(node.get("size")),
+        }
+
+    async def offline_task_output(self, task_id: str, target_id: str, submitted_at: str) -> OfflineTaskOutput:
+        records = await self._offline_records(task_id, target_id, submitted_at, fresh=True)
         if len(records) != 1:
             raise OfflineTaskReviewError("115 未返回唯一的原下载记录，请先核对原下载")
         record = records[0]
