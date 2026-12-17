@@ -1322,3 +1322,51 @@ def test_rule_track_check_is_bounded_read_only_and_replans_only_after_success(li
     assert not drive.calls and path.read_bytes() == before
     assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
     assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()
+
+
+def test_automatic_discovery_is_one_work_query_and_revocation_fences_fetch(acquisition_scope,monkeypatch):
+    from app.application import upgrade_catalog_search as discover
+    from app.job_center.store import JobStore
+    from app.resource_catalog import ResourceCatalog
+
+    (conn, engine, drive, path, client), (root,*_) = acquisition_scope
+    conn.execute("UPDATE cloud_file SET state='protected' WHERE id='2'")
+    conn.execute("UPDATE asset_root SET health='healthy' WHERE id=?", (root,))
+    conn.commit()
+    engine.config.resourcePrewarmScope="subscriptions"
+    engine.config.pansouAPIAddress="http://pansou.invalid"
+    created=client.post("/upgrade-rules",json=cmd(policy={**POLICY,"autoAcquire":True},enabled=True))
+    assert created.status_code==200,created.text
+    rid=created.json()["id"]
+    now=datetime.now(timezone.utc)
+    upgrades.check_due(conn,root,now)
+    monkeypatch.delenv("AUTOMEDIA_ENABLE_AUTO_UPGRADE_SEARCH",raising=False)
+    assert not discover.enqueue(conn,engine.config,root,now)
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_UPGRADE_SEARCH","1")
+    assert discover.enqueue(conn,engine.config,root,now)
+    assert not discover.enqueue(conn,engine.config,root,now+timedelta(minutes=5))
+    job=JobStore(conn).acquire()
+    assert job["target_id"]=="movie:13" and job["kind"]=="upgrade_catalog_search"
+    scope=discover.require_job_scope(conn,engine.config,job)
+    before=path.read_bytes()
+    got=[]
+
+    async def execute_fetch():
+        catalog=ResourceCatalog(conn)
+        fetch=catalog.acquire_fetch()
+        discover.authorize_fetch(conn,engine.config,fetch)
+        got.append((fetch["query_text"],fetch["season"],fetch["provider"]))
+        catalog.finish_fetch(fetch,"success",0)
+
+    asyncio.run(discover.execute(conn,engine.config,job,lambda:None,execute_fetch))
+    assert got==[(scope["title"],0,"pansou")]
+    assert not drive.calls and path.read_bytes()==before
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()
+    with write_transaction(conn):
+        conn.execute("UPDATE upgrade_rule SET enabled=0,version=version+1 WHERE id=?",(rid,))
+    with pytest.raises(ValueError,match="规则或媒体库"):
+        discover.authorize_fetch(conn,engine.config,dict(
+            reason=discover.FETCH_PREFIX+job["id"],provider="pansou",
+            query_text=scope["title"],media_kind="movie",season=0,
+        ))
