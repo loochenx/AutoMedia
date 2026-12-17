@@ -133,7 +133,7 @@ export function TelegramAccount() {
         </div>
         {account.isLoading ? <Loading /> : account.error ? <ErrorState error={account.error} /> : authorized ? (
           <div className="detail-stack">
-            <p className="form-hint">仅读频道链接，不发送消息；频道在「资源频道」管理。</p>
+            <p className="form-hint">只读频道链接，不发消息。</p>
             <div className="button-row">
               <button className="danger" disabled={action.busy} onClick={() => void action.run(async () => {
                 const result = await post("/api/v1/telegram/auth/logout");
@@ -224,7 +224,7 @@ export function TelegramChannels() {
         {!authorized ? (
           <Empty hint={<>先在 <Link to="/config?tab=telegram">Telegram 账号</Link> 扫码登录。</>}>请先登录</Empty>
         ) : !channels.data?.length ? (
-          <Empty hint="添加频道以索引分享链接。">还没有频道</Empty>
+          <Empty>暂无资源频道</Empty>
         ) : (
           <div className="list">
             {channels.data.map((channel) => {
@@ -302,7 +302,7 @@ export function TelegramChannels() {
                 <span className="muted">复核 {countLabel(accessCodeReconcile.data?.processed)}/{countLabel(accessCodeReconcile.data?.messageCount)} · 修正 {countLabel(accessCodeReconcile.data?.corrected)} · 待确认 {countLabel(accessCodeReconcile.data?.review)}</span>
               </div>
             </div>
-            <p className="form-hint">在<Link to="/maintenance">计划与维护</Link>执行。</p>
+            <Link className="button-link" to="/maintenance">计划与维护</Link>
             {diagnostics?.jobId && (
               <details className="index-diagnostics">
                 <summary>解析诊断</summary>

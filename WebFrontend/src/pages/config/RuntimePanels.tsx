@@ -169,14 +169,14 @@ function PathsTab({ form, set, canChoose115Folder, drivesLoading, onPick }: TabP
 }) {
   return (
     <>
-      <FormSection title="115 网盘目录" hint="先转存，再整理到媒体目录。">
+      <FormSection title="115 网盘目录" hint={!form.tempDir || !form.targetDir ? "先转存，再整理到媒体目录。" : undefined}>
         <CloudPathField label="115 临时目录" value={form.tempDir} disabled={!canChoose115Folder} onChoose={() => onPick("tempDir")} onClear={() => set("tempDir", "")} />
         <CloudPathField label="115 媒体目录" value={form.targetDir} disabled={!canChoose115Folder} onChoose={() => onPick("targetDir")} onClear={() => set("targetDir", "")} />
         {!canChoose115Folder && !drivesLoading && (
           <p className="form-hint">先在 <Link to="/config?tab=115">115 网盘</Link> 添加默认云盘。</p>
         )}
       </FormSection>
-      <FormSection title="本地与外部地址" hint="本地存 STRM，播放使用重定向地址。">
+      <FormSection title="本地与外部地址" hint={!form.localMediaRoot || !form.redirectBaseURL ? "本地存 STRM，播放使用重定向地址。" : undefined}>
         <Field label="NAS 本地根目录" value={form.localMediaRoot} onChange={(value) => set("localMediaRoot", value)} />
         <Field label="公开重定向地址" value={form.redirectBaseURL} onChange={(value) => set("redirectBaseURL", value)} />
       </FormSection>
@@ -191,7 +191,7 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
 }) {
   return (
     <>
-      <FormSection title="出站代理" hint="用于 TMDB、Telegram 等服务。">
+      <FormSection title="出站代理">
         <Field label="HTTP 代理" value={form.httpProxy} onChange={(value) => set("httpProxy", value)} placeholder="留空不使用" />
       </FormSection>
       <FormSection title="TMDB 元数据">
@@ -221,9 +221,10 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
             options={tmdbHostOptions(form.tmdbAPIBaseURLChoices, form.tmdbAPIBaseURL)}
             onChange={(value) => set("tmdbAPIBaseURL", value)}
           />
-          <p className="form-hint">连接失败可切换接口或代理。</p>
+
           <SwitchField label="TMDB 请求走 HTTP 代理" checked={Boolean(form.tmdbUseProxy)} disabled={!form.httpProxy} onChange={(value) => set("tmdbUseProxy", value)} />
-          <p className="form-hint">{form.httpProxy ? "关闭后直连。" : "未配置代理，使用直连。"}</p>
+          {!form.httpProxy && <p className="form-hint">未设代理，直连。</p>}
+          <details className="network-help"><summary>连接排查</summary><p>出站代理供 TMDB、Telegram 等服务使用。TMDB 连接失败时，可切换接口或代理。</p></details>
         </div>
       </FormSection>
     </>

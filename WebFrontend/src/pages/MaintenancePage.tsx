@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListX, Play } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { configTabUrl } from "./configPaths";
 import { JobReceipt, useJobReceipt } from "../components/JobReceipt";
 import { api, post } from "../api";
 import { StrmOrphanDialog } from "../components/StrmOrphanDialog";
@@ -75,6 +76,8 @@ export function MaintenancePage() {
   const client = useQueryClient();
   const action = useActionFeedback();
   const receipt = useJobReceipt();
+  const [params] = useSearchParams();
+  const scope = params.get("operation");
   const confirmation = useConfirm();
   const [orphansOpen, setOrphansOpen] = useState(false);
   const operations = useQuery({
@@ -82,17 +85,26 @@ export function MaintenancePage() {
     queryFn: () => api<{ items: Operation[] }>("/api/v1/operations"),
   });
   const refresh = () => client.invalidateQueries({ queryKey: ["operations"] });
-  const items = operations.data?.items || [];
+  const items = (operations.data?.items || []).filter(item => scope === null || item.id === scope);
 
-  const toggle = (operation: Operation) => void action.run(async () => {
-    const result = await api(`/api/v1/operations/${encodeURIComponent(operation.id)}/schedule`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: !operation.enabled, cron: operation.cron }),
+  const toggle = (operation: Operation) => {
+    const change = () => void action.run(async () => {
+      const result = await api(`/api/v1/operations/${encodeURIComponent(operation.id)}/schedule`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !operation.enabled, cron: operation.cron }),
+      });
+      await refresh();
+      return result;
+    }, operation.enabled ? "定时已停用" : "定时已启用");
+    if (operation.enabled || !operation.danger) return change();
+    confirmation.ask({
+      title: `定时运行：${operationName(operation.id)}`,
+      message: `${cronLabel(operation.cron)} 自动执行。${operationHint(operation.id) || "此操作会改动文件。"}`,
+      confirmLabel: "确认启用定时",
+      onConfirm: change,
     });
-    await refresh();
-    return result;
-  }, operation.enabled ? "定时已停用" : "定时已启用");
+  };
 
   const run = (operation: Operation) => {
     const start = () => void action.run(async () => {
@@ -116,13 +128,14 @@ export function MaintenancePage() {
 
   return (
     <>
-      <PageHeader title="计划与维护" />
+      <PageHeader title="计划与维护" extra={scope !== null && <Link to="/maintenance" className="button-link">查看全部计划</Link>} />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       <JobReceipt jobId={receipt.jobId} />
       {orphansOpen && <StrmOrphanDialog onClose={() => setOrphansOpen(false)} />}
       <div className="panel-stack">
-        <InventoryScanSchedule />
+        {scope === null && <InventoryScanSchedule />}
+        {scope !== null && operations.isSuccess && !items.length && <p role="status">原维护事项已不可用。</p>}
         {operations.isLoading ? <Loading /> : operations.error ? <ErrorState error={operations.error} /> :
           GROUP_ORDER.map((group) => {
             const rows = items.filter((item) => item.group === group);
@@ -134,10 +147,10 @@ export function MaintenancePage() {
                 </div>
                 <div className="list">
                   {rows.map((operation) => (
-                    <article className="list-row op-row" key={operation.id}>
+                    <article className="list-row op-row" key={operation.id} aria-labelledby={`op-title-${operation.id}`}>
                       <div className="op-main">
-                        <strong>{operationName(operation.id)}</strong>
-                        <p>{operationHint(operation.id)}</p>
+                        <strong id={`op-title-${operation.id}`}>{operationName(operation.id)}</strong>
+                        {operationHint(operation.id) && <p>{operationHint(operation.id)}</p>}
                         <p className="op-meta">
                           {scheduleSummary(operation) && `${scheduleSummary(operation)} · `}
                           <LastRun operation={operation} />
@@ -150,20 +163,21 @@ export function MaintenancePage() {
                           <>
                             <Status value="failed" label={operation.unavailableReason || "暂不可用"} />
                             {operation.requires === "telegram" && (
-                              <Link className="button-link" to="/config?tab=telegram">去登录</Link>
+                              <Link className="button-link" to={configTabUrl("telegram", operation.id)}>去登录</Link>
                             )}
                           </>
                         )}
                         {operation.schedulable && (
                           <div className="op-schedule-control">
-                            <button disabled={action.busy} onClick={() => toggle(operation)}>
+                            <button aria-describedby={`op-title-${operation.id}`} disabled={action.busy} onClick={() => toggle(operation)}>
                               {operation.enabled ? "停用定时" : "启用定时"}
                             </button>
                           </div>
                         )}
                         <div className="op-run-control">
                           <button
-                            className="primary"
+                            className={scope !== null ? "primary" : undefined}
+                            aria-describedby={`op-title-${operation.id}`}
                             disabled={action.busy || !!operation.active || !operation.available}
                             onClick={() => run(operation)}
                           >
@@ -177,10 +191,10 @@ export function MaintenancePage() {
               </section>
             );
           })}
-        <section className="panel op-panel">
+        {scope === null && <section className="panel op-panel">
           <div className="panel-head"><h2>STRM 孤儿清单</h2><button onClick={() => setOrphansOpen(true)}><ListX size={16} />查看清单</button></div>
-          <p className="muted">本地存在、云端文件缺失的 STRM，播放可能失败。</p>
-        </section>
+          <p className="muted">云端文件缺失，可能无法播放。</p>
+        </section>}
       </div>
     </>
   );

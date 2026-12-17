@@ -14,6 +14,17 @@ function mount(entry: string) {
 describe("配置中心信息架构", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+  it("经维护进入，切换配置后仍能返回原事项；外部地址不生成返回链接", async () => {
+    mount("/config?tab=telegram&return=maintenance&operation=telegram.index.recent");
+    const picker = screen.getByRole("combobox", { name: "配置项" });
+    fireEvent.change(picker, { target: { value: "network" } });
+    expect(await screen.findByRole("link", { name: "返回维护事项" })).toHaveAttribute("href", "/maintenance?operation=telegram.index.recent");
+    expect(screen.getByRole("link", { name: "Telegram 账号" })).toHaveAttribute("href", "/config?tab=telegram&return=maintenance&operation=telegram.index.recent");
+    cleanup();
+    mount("/config?tab=telegram&return=maintenance&operation=https://outside.invalid");
+    expect(screen.queryByRole("link", { name: "返回维护事项" })).toBeNull();
+  });
+
   it("默认打开 115 网盘，服务连接和运行参数可直接切换", async () => {
     mount("/config");
     expect(screen.getByRole("heading", { name: "配置中心" })).toBeInTheDocument();
