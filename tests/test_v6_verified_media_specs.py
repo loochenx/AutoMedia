@@ -278,3 +278,103 @@ def test_ffprobe_reads_a_locally_generated_header_without_playing_it(tmp_path):
     with fixture.open("rb") as stream:
         spec = parse_tracks(_inspect(stream.read(MAX_HEADER_BYTES)))
     assert (spec.resolution, spec.dynamic, spec.depth, spec.codec) == (720, "SDR", 8, "H.264")
+
+
+def test_account_probe_pins_drive_uses_shared_guard_and_never_sends_cookies(tmp_path, monkeypatch):
+    import asyncio
+    import sqlite3
+    from types import SimpleNamespace
+
+    import httpx
+
+    from app.application import (
+        account_media_probe as account_probe,
+        media_header_probe as header_probe,
+    )
+    from app.db import Database
+    from app.services.pan115 import CloudFile
+
+    conn = sqlite3.connect(tmp_path / "account-probe.sqlite")
+    conn.row_factory = sqlite3.Row
+    Database.run_migrations(conn)
+    count = header_probe.MAX_HEADER_BYTES
+    total = 3 * count
+    conn.execute(
+        """INSERT INTO cloud_file VALUES('a','owned-drive','owned-fid',NULL,'/a.mkv','/a.mkv',?,
+           'pick','system','candidate',NULL,'now')""",
+        (total,),
+    )
+    conn.commit()
+    calls = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"\x1a\x45\xdf\xa3" + bytes(count - 4)
+
+    def deliver(request):
+        calls.append("http")
+        assert (
+            request.url.host == "pinned.example"
+            and request.headers["range"] == f"bytes=0-{count - 1}"
+        )
+        assert not any(header in request.headers for header in ("cookie", "authorization"))
+        assert request.headers["user-agent"] == "same-agent"
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Range": f"bytes 0-{count - 1}/{total}",
+                "Content-Length": str(count),
+            },
+            stream=Body(),
+        )
+
+    class Account:
+        instance_id = "owned-drive"
+        user_agent = "same-agent"
+        guard = None
+
+        async def list(self, path, **kwargs):
+            calls.append("verify")
+            assert path == "/" and kwargs["fresh"]
+            return [CloudFile("owned-fid", "a.mkv", "/a.mkv", total, False, pickcode="pick")]
+
+        async def direct_link(self, pickcode, path, user_agent):
+            calls.append("sign")
+            assert (pickcode, path, user_agent) == ("pick", "/a.mkv", "same-agent")
+            return "https://pinned.example/file?credential=mock"
+
+    async def guarded(operation, **kwargs):
+        calls.append("guard")
+        assert kwargs == {
+            "kind": "read",
+            "priority": 40,
+            "bypass_cache": True,
+            "authenticated": False,
+        }
+        return await operation()
+
+    def client_factory(proxy, *, direct):
+        assert proxy is None and direct
+        return httpx.AsyncClient(transport=httpx.MockTransport(deliver), cookies={"cookie": "mock"})
+
+    account = Account()
+    account.guard = SimpleNamespace(execute=guarded)
+    engine = SimpleNamespace(conn=conn, drive=lambda key: ({}, account))
+    monkeypatch.setattr(account_probe, "get_httpx_client", client_factory)
+    monkeypatch.setattr(header_probe, "_inspect", lambda header: media())
+    monkeypatch.delenv("AUTOMEDIA_ENABLE_MEDIA_HEADER_PROBES", raising=False)
+    assert asyncio.run(account_probe.inspect_cloud_file(engine, "a")) is None
+    assert not calls
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_MEDIA_HEADER_PROBES", "1")
+    monkeypatch.setenv("AUTOMEDIA_MEDIA_HEADER_HOSTS", "pinned.example")
+    account.instance_id = "different-drive"
+    with pytest.raises(ValueError, match="账号"):
+        asyncio.run(account_probe.inspect_cloud_file(engine, "a"))
+    assert not calls
+    account.instance_id = "owned-drive"
+    actual = asyncio.run(account_probe.inspect_cloud_file(engine, "a"))
+    assert actual and actual.resolution == 1080
+    assert calls == ["verify", "sign", "guard", "http", "verify"]
+    assert asyncio.run(account_probe.inspect_cloud_file(engine, "a")) == actual
+    assert calls.count("http") == 1
+    conn.close()
