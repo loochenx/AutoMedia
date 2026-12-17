@@ -252,10 +252,14 @@ def create_router(services: Any) -> APIRouter:
     ):
         conn = db()
         params: tuple = ()
+        # Resolve reference counts only for visible rows, not every matched
+        # file while counting/sorting. Keep totals and evidence in one read.
+        extra = ""
         if view == "files":
+            extra = """, (SELECT count(*) FROM cloud_file_reference ref
+                WHERE ref.file_id=item.id AND ref.active=1) AS references_count"""
             base = """
-                SELECT f.id,f.transfer_id,f.path,f.original_path,f.size,f.ownership,f.state,f.observed_at AS sort_at,
-                       (SELECT count(*) FROM cloud_file_reference ref WHERE ref.file_id=f.id AND ref.active=1) AS references_count
+                SELECT f.id,f.transfer_id,f.path,f.original_path,f.size,f.ownership,f.state,f.observed_at AS sort_at
                 FROM cloud_file f
             """
         elif view == "transfers":
@@ -267,7 +271,7 @@ def create_router(services: Any) -> APIRouter:
             conn, f"""WITH available AS ({base}), filtered AS (
                 SELECT * FROM available WHERE (?='' OR id=?) AND (?='' OR state=?)
                   AND (?='' OR instr(lower(COALESCE(path,'')),lower(?))>0)
-            ) SELECT counted.total,item.* FROM (SELECT count(*) AS total FROM filtered) counted
+            ) SELECT counted.total,item.*{extra} FROM (SELECT count(*) AS total FROM filtered) counted
               LEFT JOIN (SELECT * FROM filtered ORDER BY sort_at DESC,id DESC LIMIT ? OFFSET ?) item ON 1=1
               ORDER BY item.sort_at DESC,item.id DESC""",
             *params, entry, entry, state, state, query, query, limit, offset,
