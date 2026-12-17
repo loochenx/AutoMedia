@@ -9587,7 +9587,7 @@
             "type": "string"
           },
           "autoAcquire": {
-            "default": true,
+            "default": false,
             "title": "Autoacquire",
             "type": "boolean"
           },

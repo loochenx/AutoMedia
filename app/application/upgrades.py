@@ -30,7 +30,7 @@ class Policy(BaseModel):
     preferredSource: Literal["telegram", "rss", "pansou", "torznab"] | None = None
     maxBytes: int | None = Field(default=None, gt=0)
     hours: Literal[6, 12, 24, 72] = 24
-    autoAcquire: bool = True
+    autoAcquire: bool = False
 
     @model_validator(mode="after")
     def valid_scope(self):

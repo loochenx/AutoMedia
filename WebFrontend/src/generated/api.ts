@@ -6267,7 +6267,7 @@ export interface components {
             audio?: string;
             /**
              * Autoacquire
-             * @default true
+             * @default false
              */
             autoAcquire?: boolean;
             /** Codec */
