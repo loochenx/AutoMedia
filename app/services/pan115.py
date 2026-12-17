@@ -630,7 +630,7 @@ def parse_share_receive_response(payload: Dict[str, Any]) -> Dict[str, Any]:
                     status_values.append(token)
     status_text = " ".join(status_values)
     explicit_failed = any(token in status_text for token in ("fail", "error", "reject", "cancel", "expire", "失败", "取消", "过期"))
-    explicit_completed = any(token in status_values for token in ("success", "completed", "complete", "finished", "finish", "done", "成功", "已完成", "完成")) or (bool(refs) and not status_values)
+    explicit_completed = any(token in status_values for token in ("success", "completed", "complete", "finished", "finish", "done", "成功", "已完成", "完成"))
     explicit_pending = any(token in status_text for token in ("pending", "process", "running", "queue", "wait", "等待", "进行"))
     # Do not infer duplication from generic provider messages such as
     # "already exists".  115 uses those messages for directory/file
@@ -1810,15 +1810,28 @@ class Pan115Client:
         if not payload.get("state"):
             return {"found": False, "state": "unknown", "reason": "provider_rejected"}
 
-        rows: Any = payload.get("data")
-        if isinstance(rows, dict):
-            rows = rows.get("list") or rows.get("data") or rows.get("items")
-        if not isinstance(rows, list):
-            rows = payload.get("list") or payload.get("items") or []
-        if not isinstance(rows, list):
-            rows = []
-
         exact_request = exact_request or bool(provider_receive_id) or bool(submitted_at)
+        # Only a complete, well-formed empty result may be used as negative evidence.
+        # A malformed or truncated response must never enable directory-only recovery.
+        container = payload.get("data")
+        envelopes = [payload]
+        if isinstance(container, dict):
+            envelopes.append(container)
+        rows = container if isinstance(container, list) else next(
+            (obj[k] for obj in reversed(envelopes) for k in ("list", "items", "data")
+             if k in obj and not isinstance(obj[k], dict)), None,
+        )
+        if (payload.get("state") not in (True, 1) or not isinstance(rows, list)
+                or any(not isinstance(item, dict) or not item for item in rows)
+                or any(("offset" in obj and _nonnegative_provider_int(obj["offset"]) != 0)
+                       for obj in envelopes)):
+            return {"found": False, "state": "unknown", "reason": "provider_response_invalid"}
+        partial = len(rows) >= 1150 or any(
+            (field in obj and _nonnegative_provider_int(obj[field]) != len(rows))
+            for obj in envelopes for field in ("count", "total", "total_count")
+        )
+        if exact_request and partial and not provider_receive_id:
+            return {"found": False, "state": "unknown", "reason": "original_request_ambiguous"}
         share_text = str(share_code or "").strip()
         submitted = _parse_provider_timestamp(submitted_at)
         matches = []
@@ -1848,7 +1861,8 @@ class Pan115Client:
                 if row_time is not None and abs((row_time - submitted).total_seconds()) > 1800:
                     continue
             row_time = _provider_row_timestamp(row)
-            normalized = parse_share_receive_response(row)
+            # A history row's generic id identifies a receive, not its file.
+            normalized = parse_share_receive_response({k:v for k,v in row.items() if k != "id"})
             if exact_request and not id_match:
                 if normalized.get("providerTargetCid") and str(normalized["providerTargetCid"]) != str(target_cid):
                     continue
@@ -1877,7 +1891,7 @@ class Pan115Client:
             if not exact_request:
                 return result
             matches.append(result)
-        if exact_request and (uncertain or len(matches)>1 or (matches and not provider_receive_id and len(rows)>=1150)):
+        if exact_request and (uncertain or len(matches) > 1 or (partial and not matches)):
             return {"found":False, "state":"unknown", "reason":"original_request_ambiguous"}
         if matches:
             return matches[0]
