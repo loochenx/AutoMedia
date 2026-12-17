@@ -374,7 +374,7 @@ def test_acquisition_consent_is_separate_and_single_use(acquisition_scope):
 
     (conn, _, drive, path, _), scope = acquisition_scope
     original = path.read_bytes()
-    selected = upgrade.ShareFile("123", "测试电影.2160p.mkv", 200)
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
     proof = upgrade.preview(conn, *scope, selected)
     with pytest.raises(ValueError, match="文件范围"):
         upgrade.authorize(conn, *scope, upgrade.ShareFile("124", selected.name, 200), proof, "/temp")
@@ -406,7 +406,7 @@ def test_stale_asset_and_original_unconfirmed_block_acquisition(acquisition_scop
     from app.domain import resource_url_hash, resource_share_hash
 
     (conn, _, drive, _, _), scope = acquisition_scope
-    selected = upgrade.ShareFile("123", "测试电影.2160p.mkv", 200)
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
     proof = upgrade.preview(conn, *scope, selected)
     with write_transaction(conn):
         conn.execute("UPDATE media_asset SET path='Changed.strm'")
@@ -434,7 +434,7 @@ def test_independent_acquisition_only_adds_candidate(acquisition_scope, lost_res
 
     (conn, _, _, path, client), scope = acquisition_scope
     before = path.read_bytes()
-    selected = upgrade.ShareFile("123", "测试电影.2160p.mkv", 200)
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
 
     class Provider:
         count = 0
@@ -501,7 +501,7 @@ def test_acquisition_stops_if_manifest_grew_after_approval(acquisition_scope):
     from app.application import upgrade_acquisition as upgrade
 
     (conn, _, _, _, _), scope = acquisition_scope
-    selected = upgrade.ShareFile("123", "测试电影.2160p.mkv", 200)
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
 
     class ChangedShare:
         async def walk_share(self, url, **kwargs):
@@ -514,3 +514,13 @@ def test_acquisition_stops_if_manifest_grew_after_approval(acquisition_scope):
     assert asyncio.run(upgrade.advance(conn, key, ChangedShare())) == "blocked"
     assert conn.execute("SELECT state FROM transfer_job").fetchone()[0] == "cancelled"
     assert not conn.execute("SELECT 1 FROM transfer_target_binding").fetchone()
+
+
+@pytest.mark.parametrize("name", ["测试电影2.2020.2160p.mkv", "测试电影.2019.2160p.mkv", "测试电影.2160p.mkv"])
+def test_acquisition_requires_exact_film_title_and_year(acquisition_scope, name):
+    from app.application import upgrade_acquisition as upgrade
+
+    (conn, _, _, _, _), scope = acquisition_scope
+    with pytest.raises(ValueError, match="作品或年份"):
+        upgrade.preview(conn, *scope, upgrade.ShareFile("123", name, 200))
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
