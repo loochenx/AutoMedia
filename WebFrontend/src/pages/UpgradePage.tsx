@@ -26,7 +26,9 @@ type Item = {id:string;asset_id:string;path:string;candidate:string|null;file_id
   current?:CurrentVersion|null; options?:Option[]; acquisitions?:Acquisition[]};
 type Selection = {id:string;fileId:string;versionId:string;confirmOwned:boolean};
 type Run = {id:string;version:number;writesEnabled:boolean;acquisitionEnabled?:boolean;trackInspectionEnabled?:boolean;policy:Policy;
-  rule_id:string|null;items:Item[];state:string};
+  rule_id:string|null;items:Item[];state:string;
+  catalogReview?: {total:number;completedAt:string;needsReview:{id:string;title:string}[]} | null};
+
 const liveAcquisition = (a:Acquisition) => a.state === "authorized" || a.state === "observe_only";
 const acquisitionCopy: Record<Acquisition["state"],string> = {
   authorized:"已授权获取，等待处理。原版保留。",
@@ -266,6 +268,17 @@ export default function UpgradePage(){
     </section>}
     {run && result && <section className="panel">
       <h2>{label(result.state)} · {result.items.length} 项</h2>
+      {result.catalogReview && <details>
+        <summary>目录检索 · {result.catalogReview.total} 条结果</summary>
+        <p className="muted">命中不代表已确认作品或分集，不会自动接收未核对的文件。</p>
+        {result.catalogReview.needsReview.length > 0 && <ul>
+          {result.catalogReview.needsReview.map(resource =>
+            <li key={resource.id}><Link to={"/resources/"+encodeURIComponent(resource.id)}>
+              {resource.title || "未命名候选"}
+            </Link></li>)}
+        </ul>}
+      </details>}
+
       {!result.writesEnabled && <p className="muted">当前仅可核对候选，替换已暂停。</p>}
       {result.acquisitionEnabled && result.state === "preview" && !result.rule_id && result.policy?.kind === "tv" &&
        result.items.length>1 && <UpgradeBatchAcquisition key={result.id} run={result.id} version={result.version}

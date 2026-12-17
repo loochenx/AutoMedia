@@ -283,3 +283,22 @@ test("长期规则需确认自动操作，排除集随规则提交", async ({ pa
     }),
   })]);
 });
+
+test("长期规则目录命中只显示待核对入口", async ({ page }) => {
+  await installMobileFixtures(page);
+  await page.route("**/api/v1/upgrade-assets", route => route.fulfill({ json: [] }));
+  await page.route("**/api/v1/upgrade-runs/scheduled-demo", route => route.fulfill({json:{
+    id:"scheduled-demo",version:1,rule_id:"rule-demo",state:"preview",writesEnabled:false,items:[],
+    policy:{kind:"tv",tmdbId:42,resolution:2160},
+    catalogReview:{total:1,completedAt:"2026-12-17T08:00:00Z",
+      needsReview:[{id:"resource-a",title:"同名结果仍需核对"}]},
+  }}));
+  await page.goto("/library/upgrades?run=scheduled-demo");
+  const result = page.getByText("目录检索 · 1 条结果", {exact:true});
+  await expect(result).toBeVisible();
+  const link = page.getByRole("link",{name:"同名结果仍需核对"});
+  await expect(link).toBeHidden();
+  await result.click();
+  await expect(link).toHaveAttribute("href","/resources/resource-a");
+  await expect(page.getByRole("button",{name:"确认洗版"})).toHaveCount(0);
+});

@@ -139,5 +139,57 @@ async def execute(conn,config,job,checkpoint,process_fetch):
     with write_transaction(conn):
         checkpoint()
         require_job_scope(conn,config,job)
+        completion = ResourceCatalog(conn).query("pansou",proof["title"],proof["kind"],0)
+        if completion and completion["state"] == "success":
+            conn.execute(
+                """UPDATE job_run SET metadata_json=json_set(metadata_json,'$.catalogResult',json(?))
+                   WHERE id=? AND kind='upgrade_catalog_search'""",
+                (json.dumps(dict(query=completion["id"], completed=completion["completed_at"])),job["id"]),
+            )
         conn.execute("UPDATE upgrade_rule SET next_at=MIN(next_at,?) WHERE id=? AND version=?",
                      (datetime.now(timezone.utc).isoformat(),proof["rule"],proof["version"]))
+
+
+def review(conn,root,run):
+    """Redacted links for fresh unbound results, never an acquisition approval."""
+    from app.security import redact_sensitive
+
+    row = conn.execute(
+        """SELECT r.rule_id,r.rule_version,r.policy_json,u.version AS live_version
+           FROM upgrade_run r JOIN upgrade_rule u ON u.id=r.rule_id AND u.root_id=r.root_id
+           WHERE r.id=? AND r.root_id=? AND u.deleted_at IS NULL""",(run,root),
+    ).fetchone()
+    if not row or row["rule_version"] != row["live_version"]:
+        return None
+    policy = Policy.model_validate_json(row["policy_json"])
+    previous = conn.execute(
+        """SELECT json_extract(j.metadata_json,'$.catalogResult.query') AS query,
+                  json_extract(j.metadata_json,'$.catalogResult.completed') AS completed
+           FROM job_run j WHERE j.kind='upgrade_catalog_search' AND j.target_id=?
+           AND json_extract(j.metadata_json,'$.upgradeSearch.rule')=?
+           AND json_extract(j.metadata_json,'$.upgradeSearch.version')=?
+           AND json_extract(j.metadata_json,'$.upgradeSearch.root')=?
+           AND json_type(j.metadata_json,'$.catalogResult')='object'
+           ORDER BY j.created_at DESC LIMIT 1""",(f"{policy.kind}:{policy.tmdbId}",
+            row["rule_id"],row["rule_version"],root),
+    ).fetchone()
+    if not previous:
+        return None
+    evidence = conn.execute(
+        """SELECT id,result_count,completed_at FROM resource_query
+           WHERE id=? AND completed_at=? AND state='success' AND expires_at>?""",
+        (previous["query"],previous["completed"],datetime.now(timezone.utc).isoformat()),
+    ).fetchone()
+    if not evidence:
+        return None
+    matches = conn.execute(
+        """SELECT i.id,i.title,MIN(x.rank) AS result_rank FROM resource_query_result x
+           JOIN resource_item i ON i.id=x.resource_id JOIN resource_origin o ON o.id=x.origin_id AND o.enabled=1
+           WHERE x.query_id=? AND i.permanent_state IS NULL AND NOT EXISTS(
+             SELECT 1 FROM resource_media_binding b JOIN catalog_media m ON m.id=b.media_id
+             WHERE b.resource_id=i.id AND m.tmdb_id=? AND m.media_kind=? AND b.match_state='confirmed'
+           ) GROUP BY i.id ORDER BY result_rank,i.id LIMIT 8""",
+        (evidence["id"],policy.tmdbId,policy.kind),
+    ).fetchall()
+    return dict(completedAt=evidence["completed_at"],total=evidence["result_count"],
+                needsReview=[dict(id=item["id"],title=redact_sensitive(item["title"] or "")) for item in matches])
