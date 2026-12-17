@@ -472,11 +472,11 @@ def test_media_task_commands_include_tracker_job_id(monkeypatch):
     monkeypatch.setattr(
         main.services.api_pipeline.store,
         "select_candidate",
-        lambda received, candidate_id, force: {
+        lambda received, candidate_id, force, *, confirm_reviewed_numbering: {
             "id": received,
             "state": "pending_transfer",
             "selected_candidate_id": candidate_id,
-            "forced_candidate_id": candidate_id if force else None,
+            "forced_candidate_id": candidate_id if force or confirm_reviewed_numbering else None,
         },
     )
     client, csrf = authenticated_client(monkeypatch)
@@ -490,7 +490,15 @@ def test_media_task_commands_include_tracker_job_id(monkeypatch):
             headers=headers,
             json={"candidateId": "candidate-1", "force": False},
         )
-        assert retried.status_code == selected.status_code == 200
+        reviewed = client.post(
+            f"/api/v1/tasks/{task_id}/select-candidate",
+            headers=headers,
+            json={"candidateId": "candidate-2", "confirmReviewedNumbering": True},
+        )
+        assert retried.status_code == selected.status_code == reviewed.status_code == 200
+        assert selected.json().get("forcedCandidateId") is None
+        assert reviewed.json()["forcedCandidateId"] == "candidate-2"
+        assert reviewed.json()["jobId"] == f"media:{task_id}"
         assert retried.json()["jobId"] == f"media:{task_id}"
         assert selected.json()["jobId"] == f"media:{task_id}"
     finally:

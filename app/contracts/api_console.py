@@ -929,6 +929,7 @@ class TaskCandidateItem(TransportModel):
     shareHash: str | None = None
     sources: list[TaskCandidateSource | str]
     matchReasons: list[str]
+    requiresNumberingConfirmation: bool = False
     autoExcluded: bool
     sourceCount: int
     coverageKind: str | None = None

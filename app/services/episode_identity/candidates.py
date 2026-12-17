@@ -35,7 +35,8 @@ def proofs_for_target(conn: sqlite3.Connection,episode_id: str, *, origin_id: st
         and proof.dependency_sha256==payload['dependency_sha256']]
 
 
-def candidate_proof(conn: sqlite3.Connection,task: dict,candidate: dict) -> Resolution:
+def candidate_proof(conn: sqlite3.Connection,task: dict,candidate: dict, *,
+                    confirming_reviewed_numbering: bool = False) -> Resolution:
     context=json.loads(task.get('delivery_context_json') or '{}')
     if context.get('schema')!=2 or not candidate.get('origin_id'):
         raise EpisodeIdentityError('identity_candidate_proof_required')
@@ -47,7 +48,11 @@ def candidate_proof(conn: sqlite3.Connection,task: dict,candidate: dict) -> Reso
     if not proofs:
         raise EpisodeIdentityError('identity_candidate_not_resolved')
     from .numbering_review import PREFIX
-    if (proofs[0].claim.variant_id or '').startswith(PREFIX) and (not candidate.get('id') or task.get('forced_candidate_id') != candidate['id']):
+    if (proofs[0].claim.variant_id or '').startswith(PREFIX) and (
+        not candidate.get('id') or (
+            not confirming_reviewed_numbering and task.get('forced_candidate_id') != candidate['id']
+        )
+    ):
         raise EpisodeIdentityError('reviewed_numbering_transfer_requires_explicit_source')
     if candidate.get('origin_evidence_sha256')!=proofs[0].claim.source_sha256:
         raise EpisodeIdentityError('identity_candidate_source_changed')

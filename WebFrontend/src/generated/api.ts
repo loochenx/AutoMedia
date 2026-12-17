@@ -6290,6 +6290,11 @@ export interface components {
             /** Candidateid */
             candidateId: string;
             /**
+             * Confirmreviewednumbering
+             * @default false
+             */
+            confirmReviewedNumbering?: boolean;
+            /**
              * Force
              * @default false
              */
@@ -7230,6 +7235,11 @@ export interface components {
             publishedAt?: string | null;
             /** Qualityscore */
             qualityScore: number;
+            /**
+             * Requiresnumberingconfirmation
+             * @default false
+             */
+            requiresNumberingConfirmation?: boolean;
             /** Resolution */
             resolution?: string | null;
             /** Resourceid */

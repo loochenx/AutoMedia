@@ -25,6 +25,7 @@ from app.services.pan115_guard import (
 class SelectCandidate(BaseModel):
     candidateId: str
     force: bool = False
+    confirmReviewedNumbering: bool = False
 
 
 class ConfirmTransferFile(BaseModel):
@@ -246,7 +247,10 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/tasks/{task_id}/select-candidate", response_model=TaskActionResult, response_model_exclude_unset=True)
     async def choose_candidate(task_id: str, payload: SelectCandidate):
         try:
-            task = to_camel(services.api_pipeline.store.select_candidate(task_id, payload.candidateId, payload.force))
+            task = to_camel(services.api_pipeline.store.select_candidate(
+                task_id, payload.candidateId, payload.force,
+                confirm_reviewed_numbering=payload.confirmReviewedNumbering,
+            ))
             return {**task, "jobId": f"media:{task_id}"}
         except KeyError: raise HTTPException(404, "任务或候选资源不存在") from None
         except ValueError as exc: raise redacted_http_error(409, exc) from None

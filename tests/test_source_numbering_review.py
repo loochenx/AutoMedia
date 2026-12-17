@@ -119,3 +119,56 @@ def test_approval_parks_the_actual_bound_task_without_dispatch(tmp_path):
     conn.rollback()
     assert engine.store.get_task(wanted["id"])["state"]=="waiting_resource"
     assert not engine.store.candidates(wanted["id"])
+
+
+def test_explicit_selection_authorizes_only_the_current_reviewed_source(tmp_path):
+    from current_pipeline import engine_for, movie_subscription
+    from app.services.episode_identity.candidates import candidate_proof
+    from app.services.episode_identity.metadata_store import EpisodeMetadataStore
+    from app.services.episode_identity.publication import publish_observations
+
+    conn, engine = engine_for(tmp_path)
+    sub = {**movie_subscription("numbering-select"), "title": "沧元图", "original_title": None,
+           "kind": "tv", "tmdb_id": 229192, "category": "动漫", "season": 1}
+    engine.subscription_repo.add(sub)
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        EpisodeMetadataStore(conn).save(observation(), expected_revision=0)
+        publish_observations(conn, 229192)
+    series = conn.execute("SELECT id FROM episode_series").fetchone()[0]
+    resources = seed((conn, series, None, None))
+    task, _ = engine.store.create_task(sub, 1, 31)
+    task_id = task["id"]
+    engine.store.set_fields(task_id, state="waiting_resource")
+    resource, statement = resources[0]
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        token = preview(conn, resource, statement)["proposals"][0]["token"]
+        assert approve(conn, resource, statement, token)["rematched"] == 1
+    candidate, = engine.store.candidates(task_id)
+    candidate_id = candidate["id"]
+    assert candidate["requires_numbering_confirmation"]
+    for force in (False, True):
+        with pytest.raises(ValueError, match="请单独确认提交"):
+            engine.store.select_candidate(task_id, candidate_id, force=force)
+    assert engine.store.get_task(task_id)["state"] == "awaiting_selection"
+    assert engine.store.selected_candidate(task_id) is None
+    digest = conn.execute("SELECT origin_evidence_sha256 FROM resource_candidate WHERE id=?", (candidate_id,)).fetchone()[0]
+    with conn:
+        conn.execute("UPDATE resource_candidate SET origin_evidence_sha256=? WHERE id=?", ("changed", candidate_id))
+    with pytest.raises(ValueError, match="资源编号尚未对应"):
+        engine.store.select_candidate(task_id, candidate_id, confirm_reviewed_numbering=True)
+    assert engine.store.selected_candidate(task_id) is None
+    with conn:
+        conn.execute("UPDATE resource_candidate SET origin_evidence_sha256=? WHERE id=?", (digest, candidate_id))
+    result = engine.store.select_candidate(task_id, candidate_id, confirm_reviewed_numbering=True)
+    assert result["state"] == "pending_transfer"
+    assert result["selected_candidate_id"] == result["forced_candidate_id"] == candidate_id
+    assert conn.execute("SELECT count(*) FROM transfer_job").fetchone()[0] == 0
+    raw_candidate = dict(conn.execute("SELECT * FROM resource_candidate WHERE id=?", (candidate_id,)).fetchone())
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        assert candidate_proof(conn, result, raw_candidate).matches[0].output.episode == 31
+        unpinned = {**result, "forced_candidate_id": None}
+        with pytest.raises(EpisodeIdentityError, match="requires_explicit_source"):
+            candidate_proof(conn, unpinned, raw_candidate)

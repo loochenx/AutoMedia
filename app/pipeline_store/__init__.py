@@ -251,9 +251,11 @@ class PipelineStore:
         return self._candidates.known_invalid_resources(urls)
 
     def select_candidate(
-        self, task_id: str, candidate_id: str, force: bool = False
+        self, task_id: str, candidate_id: str, force: bool = False, *, confirm_reviewed_numbering: bool = False
     ) -> Dict[str, Any]:
-        return self._candidates.select_candidate(task_id, candidate_id, force)
+        return self._candidates.select_candidate(
+            task_id, candidate_id, force, confirm_reviewed_numbering=confirm_reviewed_numbering,
+        )
 
     def selected_candidate(self, task_id: str) -> Optional[Dict[str, Any]]:
         return self._candidates.selected_candidate(task_id)

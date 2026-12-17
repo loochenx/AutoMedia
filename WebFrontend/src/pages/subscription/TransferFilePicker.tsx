@@ -324,6 +324,19 @@ export function SubscriptionCandidates({
     queryFn: ({ signal }) => api<TaskCandidate[]>(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates`, { signal }),
   });
   const action = useActionFeedback();
+  const [confirming, setConfirming] = useState<TaskCandidate | null>(null);
+  const select = (item: TaskCandidate, confirmReviewedNumbering = false) => void (async () => {
+    const outcome = await action.run(async () => {
+      await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/select-candidate`, {
+        candidateId: item.id,
+        force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState || ""),
+        confirmReviewedNumbering,
+      });
+      await onDone();
+      return true;
+    });
+    if (outcome) onSelected();
+  })();
   if (candidates.isLoading) return <Loading />;
   if (candidates.error) return <ErrorState error={candidates.error} />;
   const hasCheckable = (candidates.data || []).some((item) => item.linkCheckApplicable !== false && item.transferType !== "ed2k" && item.transferType !== "magnet");
@@ -338,19 +351,22 @@ export function SubscriptionCandidates({
           key={item.id}
           item={item}
           busy={action.busy}
-          onSelect={() => void (async () => {
-            const outcome = await action.run(async () => {
-              await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/select-candidate`, {
-                candidateId: item.id,
-                force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState || ""),
-              });
-              await onDone();
-              return true;
-            });
-            if (outcome) onSelected();
-          })()}
+          onSelect={() => item.requiresNumberingConfirmation
+            ? setConfirming(item)
+            : select(item)}
         />
       ))}
+      {confirming && <Dialog title="确认转存本集" onClose={() => setConfirming(null)}>
+        <p>将使用这条已核对编号的资源提交 115 转存。转存后仍会核验文件，未确认的文件不会入库。</p>
+        {(confirming.coverageKind === "season_pack" || (confirming.coveredEpisodeCount || 0) > 1) &&
+          <p>115 可能转入整包；此次选择只针对当前集。</p>}
+        <button onClick={() => setConfirming(null)}>取消</button>
+        <button className="primary" onClick={() => {
+          const item = confirming;
+          setConfirming(null);
+          select(item, true);
+        }}>确认提交 115</button>
+      </Dialog>}
       <ActionNotice feedback={action.feedback} />
     </section>
   );
