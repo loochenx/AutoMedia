@@ -18007,6 +18007,58 @@
         "title": "TmdbSiblingsResponse",
         "type": "object"
       },
+      "TrackInspection": {
+        "additionalProperties": false,
+        "properties": {
+          "candidateFileId": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidatefileid"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "version"
+        ],
+        "title": "TrackInspection",
+        "type": "object"
+      },
+      "TrackInspectionAccepted": {
+        "properties": {
+          "deduplicated": {
+            "title": "Deduplicated",
+            "type": "boolean"
+          },
+          "jobId": {
+            "title": "Jobid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "deduplicated"
+        ],
+        "title": "TrackInspectionAccepted",
+        "type": "object"
+      },
       "TransferFileCheckOutcome": {
         "additionalProperties": true,
         "properties": {
@@ -28590,6 +28642,64 @@
           }
         },
         "summary": "Catalog Candidates"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/inspect-tracks": {
+      "post": {
+        "operationId": "inspect_tracks_api_v1_upgrade_runs__key__items__item_id__inspect_tracks_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackInspection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackInspectionAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Inspect Tracks"
       }
     }
   }

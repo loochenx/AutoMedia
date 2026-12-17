@@ -12,7 +12,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.application import acquisition, upgrades, replacement, upgrade_acquisition
+from app.application import acquisition, upgrades, replacement, upgrade_acquisition, upgrade_track_probe
 from app.application.transfer_recovery import verify_source
 from app.repositories import write_transaction
 from app.services.filesystem_catalog.query import CatalogQuery
@@ -75,6 +75,15 @@ class AcquisitionGroupTicket(BaseModel):
 class AcquisitionConsent(Command):
     previewId: str = Field(min_length=36, max_length=36)
     confirm: Literal[True]
+
+
+class TrackInspection(Command):
+    candidateFileId: str | None = Field(default=None,max_length=100)
+
+
+class TrackInspectionAccepted(BaseModel):
+    jobId: str
+    deduplicated: bool
 
 
 class RuleCommand(Command):
@@ -367,6 +376,7 @@ def create_router(services: Any) -> APIRouter:
         record = one(db(), "SELECT * FROM upgrade_run WHERE id=? AND root_id=?", key, root())
         record["writesEnabled"] = replacement.enabled()
         record["acquisitionEnabled"] = upgrade_acquisition.enabled()
+        record["trackInspectionEnabled"] = upgrade_track_probe.enabled()
         record["policy"] = json.loads(record.pop("policy_json"))
         record["items"] = rows(
             db(),
@@ -469,6 +479,11 @@ def create_router(services: Any) -> APIRouter:
             return {"id":identifier,"state":"authorized"}
 
         return execute(db(),root()+"/acquisition-group/"+key,cmd,action)
+
+    @router.post("/upgrade-runs/{key}/items/{item_id}/inspect-tracks",status_code=202,response_model=TrackInspectionAccepted)
+    async def inspect_tracks(key: str,item_id: str,cmd: TrackInspection):
+        return execute(db(),root()+"/track-inspection/"+key+"/"+item_id,cmd,lambda:
+            upgrade_track_probe.enqueue(db(),root(),key,item_id,cmd.version,cmd.candidateFileId))
 
     @router.post("/upgrade-runs/{key}/cancel")
     async def cancel(key: str, cmd: Command):

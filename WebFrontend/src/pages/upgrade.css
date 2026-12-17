@@ -12,3 +12,4 @@
 .upgrade-acquisition .button-row > label > select { max-width:100%; }
 .upgrade-ticket { display:grid; gap:var(--s-2); padding:var(--s-3); border:1px solid var(--line); border-radius:.5rem; }
 .upgrade-acquisition-status > button { justify-self:start; }
+.upgrade-track-observation { display:grid; gap:var(--s-2); justify-items:start; margin-block:var(--s-3); }

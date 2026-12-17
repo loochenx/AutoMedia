@@ -210,3 +210,38 @@ test("同一分享的多集只产生一次批次授权，不自动替换任何�
   }]);
   await expect(page.getByRole("button",{name:"确认洗版",exact:true})).toHaveCount(0);
 });
+
+test("核验轨道只排一个读取任务，成功后重新预览，不直接替换", async ({page}) => {
+  await installMobileFixtures(page);
+  await page.route("**/api/v1/upgrade-assets", route=>route.fulfill({json:[]}));
+  await page.route("**/api/v1/upgrade-runs?*", route=>route.fulfill({json:[]}));
+  await page.route("**/api/v1/upgrade-runs/tracks-demo", route=>route.fulfill({json:{
+    id:"tracks-demo",version:1,state:"preview",rule_id:null,writesEnabled:true,trackInspectionEnabled:true,
+    policy:{kind:"movie",tmdbId:123,resolution:2160,hours:24},
+    items:[{id:"tracks-item",asset_id:"film",path:"测试电影.strm",version_id:"v",state:"review",
+      reason:"upgrade",stale:0,current:{path:"测试电影.strm",size:100,specs:{resolution:1080},ownership:"system"},
+      options:[{fileId:"candidate-f",path:"测试候选.mkv",size:100,specs:{resolution:2160},reason:"upgrade",selectable:true}],
+    }],
+  }}));
+  let requests = 0;
+  let replacements = 0;
+  await page.route("**/api/v1/upgrade-runs/tracks-demo/items/tracks-item/inspect-tracks", route=>{
+    requests+=1;
+    expect(route.request().postDataJSON()).toMatchObject({
+      version:1, operationId:expect.stringMatching(requestIdV4), candidateFileId:"candidate-f",
+    });
+    return route.fulfill({status:202,json:{jobId:"job:track-demo",deduplicated:false}});
+  });
+  await page.route("**/api/v1/jobs/job%3Atrack-demo", route=>route.fulfill({json:{id:"job:track-demo",state:"succeeded"}}));
+  await page.route("**/api/v1/upgrade-runs/tracks-demo/confirm", route=>{
+    replacements+=1; return route.fulfill({status:500,json:{}});
+  });
+  await page.goto("/library/upgrades?run=tracks-demo");
+  await page.getByText("对比当前版本和 1 个候选").click();
+  await page.getByLabel("选择候选版本").selectOption("candidate-f");
+  await page.getByRole("button",{name:"核验当前版与所选候选"}).click();
+  await expect(page.getByText("已核验轨道，重新预览可查看新证据。")).toBeVisible();
+  await expect(page.getByRole("button",{name:"用新证据重新预览"})).toBeVisible();
+  expect(requests).toBe(1);
+  expect(replacements).toBe(0);
+});
