@@ -524,3 +524,28 @@ def test_acquisition_requires_exact_film_title_and_year(acquisition_scope, name)
     with pytest.raises(ValueError, match="作品或年份"):
         upgrade.preview(conn, *scope, upgrade.ShareFile("123", name, 200))
     assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+
+
+def test_confirm_requires_server_preview_and_consumes_it_in_same_transaction(acquisition_scope):
+    from app.application import upgrade_acquisition as upgrade
+
+    (conn, _, _, _, _), scope = acquisition_scope
+    root, run, item, _ = scope
+
+    class ReadOnlyShare:
+        async def walk_share(self, url, **kwargs):
+            return {"files": [
+                {"fileId": "private-id", "name": "测试电影.2020.2160p.mkv", "size": 200, "parents": []},
+            ], "truncated": None}
+
+    preview = asyncio.run(upgrade.prepare(conn, *scope, "d", ReadOnlyShare()))
+    assert preview["size"] == 200 and "private-id" not in json.dumps(preview)
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    with pytest.raises(ValueError, match="预览已失效"):
+        upgrade.authorize_prepared(conn, root, run, item, "invented-token", 1, "/temp")
+    with pytest.raises(ValueError, match="不属于"):
+        upgrade.authorize_prepared(conn, root, run, item, preview["previewId"], 2, "/temp")
+    key = upgrade.authorize_prepared(conn, root, run, item, preview["previewId"], 1, "/temp")
+    assert conn.execute("SELECT state FROM upgrade_acquisition WHERE id=?", (key,)).fetchone()[0] == "authorized"
+    with pytest.raises(ValueError, match="预览已失效"):
+        upgrade.authorize_prepared(conn, root, run, item, preview["previewId"], 1, "/temp")

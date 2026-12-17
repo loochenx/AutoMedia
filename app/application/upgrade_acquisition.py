@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
@@ -269,7 +270,7 @@ def consume(conn: sqlite3.Connection, key: str, selected: ShareFile) -> tuple[st
     return url, binding["path"], binding["cid"]
 
 
-def manifest_selection(manifest: dict, fid: str) -> ShareFile:
+def manifest_selection(manifest: dict, fid: str | None = None) -> ShareFile:
     """V1 only supports a standalone movie, not a pack or nested files."""
     from app.domain import VIDEO_EXTENSIONS
     from app.services.organizer import is_movie_extra
@@ -283,14 +284,91 @@ def manifest_selection(manifest: dict, fid: str) -> ShareFile:
             videos.append(entry)
     if (
         len(videos) != 1
-        or videos[0]["fileId"] != fid
+        or (fid is not None and videos[0]["fileId"] != fid)
         or videos[0]["parents"]
         or is_movie_extra(videos[0]["name"])
     ):
         raise ValueError("不是可唯一确认的独立电影文件")
-    value = ShareFile(fid, videos[0]["name"], videos[0]["size"])
+    value = ShareFile(videos[0]["fileId"], videos[0]["name"], videos[0]["size"])
     value.validate()
     return value
+
+
+async def prepare(
+    conn: sqlite3.Connection,
+    root_id: str,
+    run_id: str,
+    item_id: str,
+    resource_id: str,
+    drive_id: str,
+    client: Any,
+) -> dict:
+    """Read exact provider scope and mint a short-lived, private approval ticket."""
+    from app.security import redact_sensitive
+
+    if not enabled() or conn.in_transaction:
+        raise ValueError("获取未开启或核对无法独立执行")
+    scope, url = _current(conn, root_id, run_id, item_id, resource_id)
+    if scope["drive_id"] != drive_id or _other_transfer(conn, scope):
+        raise ValueError("获取账号或原请求已变化，请先核对原结果")
+    listing = await client.walk_share(url, names_work=lambda _: True, max_directories=1)
+    file = manifest_selection(listing)
+    _validate_movie_file(scope, file)
+    expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+    key = str(uuid4())
+    with write_transaction(conn):
+        latest, _ = _current(conn, root_id, run_id, item_id, resource_id)
+        if latest != scope or not enabled() or _other_transfer(conn, scope):
+            raise ValueError("获取依据已变化，请重新预览")
+        require_drive_for_binding(conn, drive_id)
+        conn.execute(
+            "DELETE FROM upgrade_acquisition_preview WHERE expires_at<=?", (acquisition.stamp(),)
+        )
+        conn.execute(
+            "INSERT INTO upgrade_acquisition_preview VALUES(?,?,?,?)",
+            (key, item_id, _json(dict(scope, file=asdict(file))), expires),
+        )
+    return dict(previewId=key, expiresAt=expires, name=redact_sensitive(file.name), size=file.size)
+
+
+def authorize_prepared(
+    conn: sqlite3.Connection,
+    root_id: str,
+    run_id: str,
+    item_id: str,
+    key: str,
+    version: int,
+    target: str,
+) -> str:
+    """Only accept a ticket saved by the server after an exact provider listing."""
+    with write_transaction(conn):
+        row = conn.execute(
+            """SELECT scope_json FROM upgrade_acquisition_preview
+               WHERE id=? AND item_id=? AND expires_at>?""",
+            (key, item_id, acquisition.stamp()),
+        ).fetchone()
+        if not row:
+            raise ValueError("获取预览已失效，请重新核对")
+        scope = json.loads(row["scope_json"])
+        if (scope["root_id"], scope["run_id"], scope["item_id"], scope["run_version"]) != (
+            root_id,
+            run_id,
+            item_id,
+            version,
+        ):
+            raise ValueError("获取预览不属于此计划或版本")
+        result = authorize(
+            conn,
+            root_id,
+            run_id,
+            item_id,
+            scope["resource_id"],
+            ShareFile(**scope["file"]),
+            _hash(scope),
+            target,
+        )
+        conn.execute("DELETE FROM upgrade_acquisition_preview WHERE id=?", (key,))
+        return result
 
 
 async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:

@@ -29,4 +29,15 @@ def apply(conn: sqlite3.Connection) -> None:
            ON upgrade_acquisition(drive_id, share_hash)
            WHERE state IN ('authorized','observe_only')"""
     )
+    conn.execute(
+        """CREATE TABLE upgrade_acquisition_preview (
+            id TEXT PRIMARY KEY,
+            item_id TEXT NOT NULL REFERENCES upgrade_item(id) ON DELETE CASCADE,
+            scope_json TEXT NOT NULL CHECK(json_valid(scope_json)),
+            expires_at TEXT NOT NULL
+        )"""
+    )
+    conn.execute(
+        "CREATE INDEX idx_upgrade_acquisition_preview_expiry ON upgrade_acquisition_preview(expires_at)"
+    )
     conn.execute("INSERT INTO schema_migration VALUES(?,?)", (VERSION, utc_stamp()))
