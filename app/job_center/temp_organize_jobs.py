@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.application.delivery_reservation import TRANSFER_RECONCILIATION_CODES
+from app.application.organize_operation_ledger import OrganizeOperationLedger
+from app.services.temp_import import cloud_from_snapshot, cloud_snapshot
 from app.domain import (
     SETTLED_STATE_SQL,
     CandidateMatcher,
@@ -44,6 +46,7 @@ from app.services.strm_plan import (
     walk_cloud_entries,
 )
 
+from app.repositories import write_transaction
 from app.services.local_media import LocalMediaWrites
 from .inventory_context import freeze_inventory_context
 
@@ -262,6 +265,25 @@ class TempOrganizeJobs:
             excluded_roots={root + "/人工入库",root + "/自动获取"},
         )
 
+        if not preview:
+            # A rename can hide the old name, and a move can hide the file
+            # from this scan altogether. Recover outstanding, scoped plans
+            # from their original immutable file evidence instead.
+            pending = []
+            for record in self.dependencies.conn.execute(
+                """SELECT plan_json FROM organize_plan
+                   WHERE intent='temp_organize' AND state IN ('executing','ready_delivery')
+                     AND json_extract(json_extract(plan_json,'$.scope'),'$.drive')=?
+                     AND json_extract(json_extract(plan_json,'$.scope'),'$.rootId')=?
+                     AND json_extract(json_extract(plan_json,'$.scope'),'$.tempRoot')=?
+                   ORDER BY created_at LIMIT ?""",
+                (drive["id"], root_id, root, self.dependencies.temp_organize_max_writes),
+            ):
+                scope = json.loads(json.loads(record["plan_json"])["scope"])
+                pending.append(cloud_from_snapshot(scope["source"]))
+            pending_ids = {item.id for item in pending}
+            entries = pending + [item for item in entries if item.id not in pending_ids]
+
         reserved_dirs, reserved_ids = self.temp_reserved(drive["id"])
         subscriptions = [
             dict(item) for item in self.dependencies.subscriptions.fetch_all(True)
@@ -345,10 +367,30 @@ class TempOrganizeJobs:
                 unknown.append(path)
                 continue
             try:
+                organize_options: dict[str, Any] = {}
+                ledger = None
+                if not preview:
+                    def fence() -> None:
+                        self.dependencies.checkpoint(job["id"])
+
+                    ledger = OrganizeOperationLedger.for_file(
+                        self.dependencies.conn, drive["id"], entry.id, "temp_organize",
+                        {"source": cloud_snapshot(entry), "tempRoot": root, "rootId": root_id,
+                         "targetDir": target_dir, "localRoot": str(local_root), "task": task,
+                         "binding": {key: (local_writes.root or {}).get(key) for key in ("id", "binding_version")},
+                         "metadata": metadata, "category": category, "rule": config.organizeDedupeRule},
+                        fence,
+                    )
+                    prepared = ledger.prepared()
+                    organize_options = {
+                        "operation_ledger": ledger, "side_effect_fence": fence,
+                        **({"prepared_intent": prepared} if prepared is not None
+                           else {"prepare_intent": ledger.prepare_return}),
+                    }
                 result = await self.dependencies.organizer.organize_task_file(
                     client, entry, task, category, target_dir,
                     metadata=metadata, rule=config.organizeDedupeRule,
-                    dry_run=preview,
+                    dry_run=preview, **organize_options,
                 )
             except FileExistsError:
                 tally["deduped"] += 1
@@ -367,11 +409,14 @@ class TempOrganizeJobs:
                 tally["deduped"] += 1
             else:
                 tally["organized"] += 1
-                touched.setdefault(f"{category}/{identity}", {
+                follow_up = touched.setdefault(f"{category}/{identity}", {
                     "tmdbId": tmdb_id,
                     "kind": "movie" if movie else "tv",
                     "dir": str(local_root / category / identity),
+                    "planIds": [],
                 })
+                if ledger is not None:
+                    follow_up["planIds"].append(ledger.id)
             if index % 5 == 0 or not kept_existing:
                 self.dependencies.jobs.progress(
                     job["id"], "organize",
@@ -442,6 +487,12 @@ class TempOrganizeJobs:
             self.dependencies.jobs.relate(
                 job["id"], "job_run", scrape["jobId"], "related", f"刮削 {subpath}",
             )
+            with write_transaction(self.dependencies.conn):
+                self.dependencies.conn.executemany(
+                    """UPDATE organize_plan SET state='complete'
+                       WHERE id=? AND intent='temp_organize' AND state='ready_delivery'""",
+                    [(plan_id,) for plan_id in info["planIds"]],
+                )
         if local_writes.root_id and not preview:
             dirty = self.dependencies.conn.execute("""SELECT 1 FROM asset_root r
                 LEFT JOIN asset_scan s ON s.id=r.published_scan_id

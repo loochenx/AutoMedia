@@ -2298,11 +2298,12 @@ def test_manual_preview_blocks_any_same_episode(tmp_path, incoming_quality, expe
     assert len(drive.tree[NINE_GATES_SEASON]) == 1
 
 
-def test_manual_movie_apply_moves_once_and_writes_playable_strm(tmp_path):
+@pytest.mark.parametrize("lost", [None, "rename", "move"])
+def test_manual_movie_apply_moves_once_and_writes_strm(tmp_path, lost):
     connection = database(tmp_path)
     root = "/MediaTemp/人工入库"
     folder = root + "/电影/流浪地球 (2019)"
-    video = folder + "/流浪地球.2019.2160p.mkv"
+    video = folder + "/流浪地球 2019 2160p.mkv"
     drive = _TempDrive({
         root: [_cloud(root + "/电影", directory=True)],
         root + "/电影": [_cloud(folder, directory=True)],
@@ -2329,10 +2330,26 @@ def test_manual_movie_apply_moves_once_and_writes_playable_strm(tmp_path):
         preview_id=preview_id, revision=first["revision"], choices=choices,
     ))
     apply_id = center.enqueue_temp_import_apply(preview_id, reviewed["revision"], choices)["jobId"]
+    if lost:
+        rpc_name = f"{lost}_file" if lost == "rename" else "move_file_id"
+        rpc = getattr(drive, rpc_name)
+
+        async def reply_lost(*args):
+            await rpc(*args)
+            raise TimeoutError("response lost")
+
+        setattr(drive, rpc_name, reply_lost)
+        with pytest.raises(RuntimeError, match="已保留逐项结果"):
+            asyncio.run(center._temp_import_apply(center.store.get(apply_id)))
+        assert not list(local_root.rglob("*.strm"))
+        op = connection.execute("SELECT state FROM cloud_operation WHERE action=?", (lost,)).fetchone()
+        assert op["state"] == "submitting"
+        setattr(drive, rpc_name, rpc)
     asyncio.run(center._temp_import_apply(center.store.get(apply_id)))
     actual = center.temp_import_view(preview_id)["items"][0]["result"]
     assert actual["status"] == "moved"
-    assert len(drive.moved) == 1
+    assert len(drive.renamed) == len(drive.moved) == 1
+    assert {record["state"] for record in connection.execute("SELECT state FROM cloud_operation")} == {"verified"}
     local = (local_root / actual["actualPath"].removeprefix("/Media/")).with_suffix(".strm")
     assert local.exists()
     assert parse_redirect_url(local.read_text()) is not None
@@ -2593,6 +2610,63 @@ def test_a_preview_says_what_it_would_do_and_then_does_none_of_it(tmp_path):
     assert not drive.deleted and not drive.moved
     assert store.get_task(task_id)["cloud_path"] == library
     connection.close()
+
+
+def test_scheduled_organize_recovers_the_same_move_across_jobs_without_replay(tmp_path, monkeypatch):
+    connection = database(tmp_path)
+    parent = "/MediaTemp/九门 (2026)"
+    file = _cloud(parent + "/九门.2026.S01E02.第2集.1080p.mp4", size=100)
+    from copy import copy
+    stale = copy(file)
+    media_root, tree, _ = _nine_gates_library(
+        tmp_path, connection,
+        {"/MediaTemp": [_cloud(parent, directory=True)], parent: [file]},
+    )
+    drive = _TempDrive(tree)
+    original_move = drive.move_file_id
+    original_list = drive.list
+    delayed = True
+
+    async def move(fid, cid):
+        await original_move(fid, cid)
+        raise TimeoutError("response lost")
+
+    async def browse(path, **kwargs):
+        if delayed and drive.moved:
+            if path == parent:
+                return [stale]
+            if path == NINE_GATES_SEASON:
+                return []
+        return await original_list(path, **kwargs)
+
+    drive.move_file_id = move
+    drive.list = browse
+    center = _cleanup_center(connection, drive, media_root=media_root)
+    first_jobs = []
+    for _ in range(2):
+        job_id = center.enqueue_temp_organize()["jobId"]
+        with pytest.raises(RuntimeError, match="处理失败"):
+            asyncio.run(center._temp_organize(center.store.get(job_id)))
+        center.store.finish(job_id, "failed", "原整理请求待核对")
+        first_jobs.append(job_id)
+    assert first_jobs[0] != first_jobs[1]
+    assert len(drive.moved) == 1
+    assert connection.execute("SELECT state FROM cloud_operation WHERE action='move'").fetchone()[0] == "submitting"
+    assert not connection.execute("SELECT 1 FROM job_run WHERE kind='strm_generate'").fetchone()
+    delayed = False
+    next_job = center.enqueue_temp_organize()["jobId"]
+    with monkeypatch.context() as boundary:
+        boundary.setattr(center, "enqueue_strm_generate", Mock(side_effect=RuntimeError("enqueue interrupted")))
+        with pytest.raises(RuntimeError, match="enqueue interrupted"):
+            asyncio.run(center._temp_organize(center.store.get(next_job)))
+    center.store.finish(next_job, "failed", "尚未安排本地交付")
+    assert connection.execute("SELECT state FROM organize_plan WHERE intent='temp_organize'").fetchone()[0] == "ready_delivery"
+    assert not connection.execute("SELECT 1 FROM job_run WHERE kind='strm_generate'").fetchone()
+    _run_temp_organize(center)
+    assert len(drive.moved) == 1 and not drive.deleted
+    assert connection.execute("SELECT state FROM cloud_operation WHERE action='move'").fetchone()[0] == "verified"
+    assert connection.execute("SELECT state FROM organize_plan WHERE intent='temp_organize'").fetchone()[0] == "complete"
+    assert connection.execute("SELECT count(*) FROM job_run WHERE kind='strm_generate'").fetchone()[0] == 1
 
 
 def test_an_episode_the_library_lacks_is_organized_and_queued_for_strm(tmp_path):
