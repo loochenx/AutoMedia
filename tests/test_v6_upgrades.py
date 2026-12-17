@@ -630,3 +630,29 @@ def test_replacement_cannot_use_same_plan_while_an_acquisition_is_unresolved(acq
     assert response.status_code == 409
     assert path.read_bytes() == before and not drive.calls
     assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()
+
+
+def test_changed_track_evidence_invalidates_previous_wash_preview(library):
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from test_v6_verified_media_specs import hdr, media
+
+    conn, _, drive, path, client = library
+    before = path.read_bytes()
+    r = client.post("/upgrade-runs", json=cmd(policy=POLICY)).json()
+    uri = "/upgrade-runs/" + r["id"]
+    previous, = client.get(uri).json()["items"]
+    option, = previous["options"]
+    assert option["selectable"] and option["evidence"] == "filename_only"
+    record_inspected_tracks(conn, "1", current_fingerprint(conn, "1"), media())
+    record_inspected_tracks(conn, "2", current_fingerprint(conn, "2"), hdr())
+    updated, = client.get(uri).json()["items"]
+    assert not updated["options"][0]["selectable"]
+    response = client.post(uri + "/confirm", json=cmd(
+        1, items=[dict(id=previous["id"], fileId="2", versionId="v")],
+    ))
+    assert response.status_code == 409 and path.read_bytes() == before and not drive.calls
+    latest = client.post("/upgrade-runs", json=cmd(policy={**POLICY, "dynamic":["HDR"]})).json()
+    item, = client.get("/upgrade-runs/" + latest["id"]).json()["items"]
+    assert item["current"]["evidence"] == "inspected_tracks"
+    assert item["options"][0]["evidence"] == "inspected_tracks"
+    assert item["options"][0]["selectable"]
