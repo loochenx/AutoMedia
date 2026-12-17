@@ -319,6 +319,8 @@ def create_router(services: Any) -> APIRouter:
             LEFT JOIN cloud_file f ON f.id=i.file_id WHERE i.run_id=? ORDER BY a.path""",
             key,
         )
+        for item in record["items"]:
+            item["current"], item["options"] = upgrades.preview_options(db(), item["id"])
         return record
 
     @router.post("/upgrade-runs/{key}/cancel")
