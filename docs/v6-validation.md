@@ -7,7 +7,7 @@
 - `tests/test_v6_acquisition.py`：不完整目录、独立观测、原接收 ID、离线分页和状态类型；无接收记录的降级仅认当前绑定的独立获取目录；只有真实受理证据时才展示“提交成功”。
 - `tests/test_pipeline_delivery_context.py::test_v6_cold_upgrade_preserves_v561_delivery_and_unconfirmed_request`：生成使用 v124 架构的合成历史数据，包含已交付版本和原请求结果未知的任务，通过正式冷迁移入口运行 v125 预检和迁移。比对历史任务、获取、版本、凭据及 STRM 字节；确保迁移不创建任何洗版、回收或外部操作。
 - `tests/test_v6_upgrades.py`：比较规格、规则版本、移动超时恢复、交付中断及 7 天保护。长期检查的相同结果复用上一条待确认，新证据只保留一条当前预览。
-- `tests/test_source_numbering_review.py::test_original_acquisition_preview_uses_current_numbering_without_writes`：同一历史请求的单个文件按当前已核对的编号预检，检查真实文件 ID、大小、文件名与目录。旧清单不完整、文件变化或期间撤销编号时不返回可复用证据。原任务和原获取记录不改写，预检不发起下载或交付。
+- `tests/test_source_numbering_review.py::test_original_acquisition_preview_uses_current_numbering_without_writes`：同一历史请求的单个文件按当前已核对的编号预检，检查真实文件 ID、大小、文件名与目录。旧清单不完整、文件变化或期间撤销编号时不返回可复用证据。原任务和原获取记录不改写，预检不发起下载或交付。另验证人工确认的发布组编号贯穿文件匹配和整理前复核，撤销后必须停止。
 - `WebFrontend/e2e/upgrade-preview.spec.ts`：模拟局域网 HTTP，验证预览命令的操作 ID 与可见结果；替换关闭时无确认入口，预览本身不授权下载。
 
 ## 剩余发布阻塞

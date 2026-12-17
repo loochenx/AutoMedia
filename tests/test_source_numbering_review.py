@@ -299,3 +299,75 @@ def test_original_acquisition_preview_uses_current_numbering_without_writes(
     assert engine.store.get_task(original["id"]) == history
     assert engine.store.get_transfer(transfer["id"]) == old_evidence
     assert not conn.execute("SELECT 1 FROM asset_delivery_receipt").fetchone()
+
+
+def test_reviewed_numbering_is_revalidated_through_organize_boundary(tmp_path):
+    from datetime import datetime, timezone
+
+    from app.application.delivery_reservation import DeliveryReservationService
+    from app.contracts.delivery_reservation import ReservationRequest
+    from app.domain import resource_share_hash
+    from app.services.episode_identity.candidates import candidate_proof
+    from app.services.episode_identity.execution_files import settle_received_files, validated_output_task
+    from app.services.episode_identity.metadata_store import EpisodeMetadataStore
+    from app.services.episode_identity.publication import publish_observations
+    from current_pipeline import engine_for, movie_subscription
+
+    conn, engine = engine_for(tmp_path)
+    sub = {
+        **movie_subscription("organize-reviewed"), "title": "沧元图", "original_title": None,
+        "kind": "tv", "tmdb_id": 229192, "category": "动漫", "season": 1,
+    }
+    engine.subscription_repo.add(sub)
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        EpisodeMetadataStore(conn).save(observation(), expected_revision=0)
+        publish_observations(conn, 229192)
+    series = conn.execute("SELECT id FROM episode_series").fetchone()[0]
+    resource, statement = seed((conn, series, None, None), offset=53)[0]
+    task, _ = engine.store.create_task(sub, 1, 54)
+    task_id = task["id"]
+    engine.store.set_fields(task_id, state="waiting_resource")
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        token = preview(conn, resource, statement)["proposals"][0]["token"]
+        assert approve(conn, resource, statement, token)["rematched"] == 1
+    candidate, = engine.store.candidates(task_id)
+    task = engine.store.select_candidate(task_id, candidate["id"], confirm_reviewed_numbering=True)
+    assert task["state"] == "pending_transfer"
+    context = engine._asset_delivery_context(task)
+    stored = engine.store.selected_candidate(task_id)
+    with conn:
+        conn.execute("BEGIN")
+        proof = candidate_proof(conn, task, stored)
+    url = stored["transfer_url"]
+    service = DeliveryReservationService(conn)
+    decision = service.reserve(
+        ReservationRequest(task_id, context.root_id, context.binding_version, context.drive_id,
+                           "tv", 229192, 1, 54, resource_share_hash(url)),
+        identity_proof=proof,
+    )
+    tid = engine.store.find_or_create_transfer(task_id, url, context.drive_id, context.transfer_target_dir)["id"]
+    service.bind_transfer(decision.reservation.id, task_id, tid)
+    deadline = datetime.now(timezone.utc) + timedelta(minutes=3)
+    assert service.authorize_submit(decision.reservation.id, task_id, "mock-worker", lease_until=deadline).action == "submit_once"
+    filename = "[Example-Group][国漫][沧元图 第2季][2026][01][GB][1080P].mkv"
+    engine.store.update_transfer(
+        tid, state="completed", receive_phase="completed", submit_result={"snapshotTruncated": False},
+        discovered_files=[dict(id="file", name=filename, path=context.transfer_target_dir + "/" + filename,
+                               size=10, pickcode="synthetic")],
+    )
+    service.record_outcome(decision.reservation.id, tid, "2d0d3b78-11fe-44d8-a16f-bcc5f3405ad1", "completed")
+    engine.store.set_fields(task_id, state="transferring")
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        assert settle_received_files(conn, task_id, checkpoint=lambda: None)
+    task = engine.store.get_task(task_id)
+    assert task["state"] == "pending_organize"
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        output = validated_output_task(conn, task)
+        assert (output["tmdb_id"], output["season"], output["episode"]) == (229192, 1, 54)
+        revoke(conn, 229192, token)
+        with pytest.raises(EpisodeIdentityError, match="original_file_mapping_changed"):
+            validated_output_task(conn, task)
