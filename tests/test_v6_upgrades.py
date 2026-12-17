@@ -891,3 +891,45 @@ def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(li
     members={i["asset_id"]:i["acquisitions"][0]["state"] for i in client.get(uri).json()["items"]}
     assert members["asset-40"]==("review" if invalidate_after_receive else "candidate")
     assert path.read_bytes()==current
+
+
+def test_track_inspection_queues_only_pinned_assets_and_does_not_replace(library,monkeypatch):
+    from app.application import upgrade_track_probe as probe
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from app.job_center.store import JobStore
+    from test_v6_verified_media_specs import media
+
+    conn,engine,drive,path,client=library
+    before=path.read_bytes()
+    run=client.post("/upgrade-runs",json=cmd(policy=POLICY)).json()
+    item,=client.get("/upgrade-runs/"+run["id"]).json()["items"]
+    uri=f"/upgrade-runs/{run['id']}/items/{item['id']}/inspect-tracks"
+    request=cmd(1,candidateFileId="2")
+    monkeypatch.delenv("AUTOMEDIA_ENABLE_MEDIA_HEADER_PROBES",raising=False)
+    assert client.post(uri,json=request).status_code==409
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_MEDIA_HEADER_PROBES","1")
+    monkeypatch.setenv("AUTOMEDIA_MEDIA_HEADER_HOSTS","mock.example")
+    assert client.post(uri,json=cmd(1,candidateFileId="different-work")).status_code==409
+    accepted=client.post(uri,json=request)
+    assert accepted.status_code==202
+    assert client.post(uri,json=request).json()==accepted.json()
+    assert client.post(uri,json=cmd(1,candidateFileId="2")).json()["deduplicated"]
+    key=accepted.json()["jobId"].removeprefix("job:")
+    job=JobStore(conn).get(key)
+    assert job["kind"]=="upgrade_track_probe"
+    assert conn.execute("SELECT count(*) FROM job_run WHERE kind='upgrade_track_probe'").fetchone()[0]==1
+    called=[]
+    async def inspect(engine,file):
+        called.append(file)
+        return record_inspected_tracks(engine.conn,file,current_fingerprint(engine.conn,file),media())
+    monkeypatch.setattr(probe,"inspect_cloud_file",inspect)
+    asyncio.run(probe.execute(engine,job,lambda:None))
+    assert called==["1","2"] and not drive.calls
+    assert path.read_bytes()==before
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()
+    with write_transaction(conn):
+        conn.execute("UPDATE cloud_file SET size=size+1 WHERE id='2'")
+    with pytest.raises(ValueError,match="文件已变化"):
+        asyncio.run(probe.execute(engine,job,lambda:None))
+    assert called==["1","2"]

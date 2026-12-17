@@ -3483,6 +3483,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/inspect-tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Inspect Tracks */
+        post: operations["inspect_tracks_api_v1_upgrade_runs__key__items__item_id__inspect_tracks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -8589,6 +8606,22 @@ export interface components {
             siblings: components["schemas"]["TmdbSibling"][];
         } & {
             [key: string]: unknown;
+        };
+        /** TrackInspection */
+        TrackInspection: {
+            /** Candidatefileid */
+            candidateFileId?: string | null;
+            /** Operationid */
+            operationId: string;
+            /** Version */
+            version: number;
+        };
+        /** TrackInspectionAccepted */
+        TrackInspectionAccepted: {
+            /** Deduplicated */
+            deduplicated: boolean;
+            /** Jobid */
+            jobId: string;
         };
         /** TransferFileCheckOutcome */
         TransferFileCheckOutcome: {
@@ -15555,6 +15588,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    inspect_tracks_api_v1_upgrade_runs__key__items__item_id__inspect_tracks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrackInspection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackInspectionAccepted"];
                 };
             };
             /** @description Validation Error */

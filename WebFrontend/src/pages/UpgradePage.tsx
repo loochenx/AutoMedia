@@ -7,6 +7,7 @@ import { upgradeLabels } from "../uiLabels";
 import { createRequestId } from "../requestId";
 import type { components } from "../generated/api";
 import { UpgradeBatchAcquisition } from "./UpgradeBatchAcquisition";
+import { UpgradeTrackCheck } from "./UpgradeTrackCheck";
 import "./upgrade.css";
 
 type Policy = components["schemas"]["Policy"];
@@ -23,7 +24,7 @@ type CatalogOption = {title:string;source:string;specs:FileSpecs;reason:string;r
 type Item = {id:string;asset_id:string;path:string;candidate:string|null;file_id:string;version_id:string;reason:string;state:string;stale:number;
   current?:CurrentVersion|null; options?:Option[]; acquisitions?:Acquisition[]};
 type Selection = {id:string;fileId:string;versionId:string;confirmOwned:boolean};
-type Run = {id:string;version:number;writesEnabled:boolean;acquisitionEnabled?:boolean;policy:Policy;
+type Run = {id:string;version:number;writesEnabled:boolean;acquisitionEnabled?:boolean;trackInspectionEnabled?:boolean;policy:Policy;
   rule_id:string|null;items:Item[];state:string};
 const liveAcquisition = (a:Acquisition) => a.state === "authorized" || a.state === "observe_only";
 const acquisitionCopy: Record<Acquisition["state"],string> = {
@@ -249,6 +250,11 @@ export default function UpgradePage(){
                 <span>{option.path} · {label(option.reason)}</span>
                 <p className="muted">{describeSpecs(option)} · {describeEvidence(option.evidence)}</p>
               </li>)}</ul>
+              {result.trackInspectionEnabled && result.state==="preview" && !i.stale &&
+                <UpgradeTrackCheck key={result.id+":"+i.id} run={result.id} item={i.id} version={result.version}
+                  candidate={selected?.fileId} onRepreview={result.policy && i.asset_id ? ()=>send("upgrade-runs", {
+                    ...command(),policy:{...result.policy,autoAcquire:false},assets:[i.asset_id],
+                  }) : undefined} />}
             </details>}
             {result.state === "preview" && !result.rule_id && !i.stale && ["search", "review"].includes(i.state) &&
               <CatalogCandidates key={i.id} runId={result.id} itemId={i.id} version={result.version}
