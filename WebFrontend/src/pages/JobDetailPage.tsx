@@ -1,3 +1,4 @@
+import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DiagnosticDetails } from "../components/DiagnosticDetails";
 import { useState } from "react";
@@ -80,6 +81,7 @@ export function JobDetailPage() {
   return (
     <>
       <BackLink />
+      <ReviewNextLink/>
       <PageHeader title={job.title || "任务详情"} />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />

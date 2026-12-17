@@ -201,6 +201,7 @@ describe("手动补集", () => {
     const request = fetchMock.mock.calls.find(([input]) => String(input).includes("/pack/commit"));
     expect(request?.[0]).toContain("/api/v1/subscriptions/sub-1/pack/commit");
     expect(JSON.parse(String((request?.[1] as RequestInit).body))).toEqual({
+      operationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       url: "https://115.com/s/pack",
       selections: [{ taskId: "task-85", fileId: "fid-85", fileName: "吞噬星空 S01E85 4K.mp4" }],
     });

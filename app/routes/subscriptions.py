@@ -1,6 +1,7 @@
 import json
 import logging
 from typing import Annotated, Any, Dict, List, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
@@ -206,6 +207,7 @@ class PackSelection(BaseModel):
 class PackCommit(BaseModel):
     url: str
     selections: List[PackSelection]=Field(max_length=1000)
+    operationId: UUID | None = None
 
 
 def create_router(services: Any) -> APIRouter:
@@ -628,6 +630,15 @@ def create_router(services: Any) -> APIRouter:
         except KeyError:
             raise HTTPException(404, "扫描作业不存在") from None
 
+    @router.get("/subscriptions/{subscription_id}/pack/operations/{operation_id}", response_model=PackCommitResult)
+    async def pack_operation(subscription_id: str, operation_id: UUID):
+        from app.services.episode_identity.manual_command import pack_operation_receipt
+
+        result = pack_operation_receipt(services.api_pipeline.conn, subscription_id, str(operation_id))
+        if result is None:
+            raise HTTPException(404, "暂未查到这次转存授权")
+        return result
+
     @router.post("/subscriptions/{subscription_id}/pack/commit", response_model=PackCommitResult, response_model_exclude_unset=True)
     async def commit_pack(subscription_id: str, payload: PackCommit):
         item = next(
@@ -640,10 +651,12 @@ def create_router(services: Any) -> APIRouter:
         if not item:
             raise HTTPException(404, "订阅不存在")
         try:
-            return await services.api_pipeline.commit_manual_pack_async(
-                subscription_id, payload.url.strip(),
-                [selection.model_dump() for selection in payload.selections],
-            )
+            selections = [selection.model_dump() for selection in payload.selections]
+            if payload.operationId is not None:
+                return await services.api_pipeline.commit_manual_pack_async(
+                    subscription_id, payload.url.strip(), selections, operation_id=str(payload.operationId),
+                )
+            return await services.api_pipeline.commit_manual_pack_async(subscription_id, payload.url.strip(), selections)
         except TransferAlreadySubmittedError as exc:
             raise redacted_http_error(409, exc) from None
         except KeyError:

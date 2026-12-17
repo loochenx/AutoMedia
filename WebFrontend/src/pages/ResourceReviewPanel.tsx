@@ -80,6 +80,7 @@ export function ResourceReviewPanel({search}: {search:string}) {
     ...((media.data?.pages.flatMap(page=>page.items) || []).filter(job=>["waiting_user","failed"].includes(job.state)).map(mediaEntry)),
   ];
   const unique = [...new Map(entries.map(entry=>[entry.id,entry])).values()];
+  const order=(Object.keys(labels) as Entry["category"][]).flatMap(category=>unique.filter(entry=>entry.category===category));
   const error = upgrades.error || media.error;
   const upgradeTotal=upgrades.data?.pages[0]?.total;
   const mediaTotal=media.data?.pages[0]?.total;
@@ -98,7 +99,7 @@ export function ResourceReviewPanel({search}: {search:string}) {
         <h2>{labels[category][0]}</h2>
         <ul className="resource-review-list">{group.map(entry=>
           <li key={entry.id}><span>{entry.title}</span>
-            <Link className="button-link" to={entry.href} state={{jobSearch:search}}>{entry.action}</Link>
+            <Link className="button-link" to={entry.href} state={{jobSearch:search,reviewTrail:order.slice(order.indexOf(entry)+1,order.indexOf(entry)+51).map(item=>item.href)}}>{entry.action}</Link>
           </li>
         )}</ul>
       </section>;

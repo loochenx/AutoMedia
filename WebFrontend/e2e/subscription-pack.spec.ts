@@ -97,3 +97,41 @@ test("批量补集保留同一订阅的两个扫描，错配离线链接须手�
   await expect(page.getByRole("button", { name: "补集测试剧 · 扫描 2" })).toHaveAttribute("aria-pressed", "true");
   expect(submissions).toEqual([shares.map(url => ({ url, subscriptionId: "sub-1", taskIds: [], action: "scan_share" }))]);
 });
+
+test("40 集中已入库 10 集、待核对 1 集，断线只查 29 集的原授权",async({page})=>{
+  const candidates=Array.from({length:30},(_,index)=>{
+    const ep=index+11;
+    const name="S01E"+String(ep).padStart(2,"0")+".mp4";
+    return {
+      taskId:"task-"+ep, season:1,episode:ep,status:ep===40?"season_unknown":"matched",
+      selected:ep!==40,fileId:ep===40?null:"file-"+ep,fileName:ep===40?null:name,
+      options:ep===40 ? [] : [{fileId:"file-"+ep,name,path:name,size:ep}],
+    };
+  });
+  const submissions:Array<{operationId:string;selections:{taskId:string}[]}>=[];
+  await page.route("**/api/v1/**",route=>{
+    const {pathname}=new URL(route.request().url());
+    if(pathname==="/api/v1/auth/session") return route.fulfill({json:{authenticated:true,csrfToken:"test"}});
+    if(pathname==="/api/v1/subscriptions/sub-1") return route.fulfill({json:detail});
+    if(pathname.includes("/pack/scan/")) return route.fulfill({json:{state:"succeeded",preview:{
+      url:"https://115.com/s/example",wantedCount:30,matchedCount:29,seasonUnknownCount:1,rows:candidates,
+    }}});
+    if(pathname.endsWith("/pack/commit")){
+      submissions.push(route.request().postDataJSON());
+      return route.abort("connectionreset");
+    }
+    if(pathname.endsWith("/pack/operations/"+submissions[0]?.operationId)) return route.fulfill({json:{
+      transferId:"receipt-transfer",targetDir:"/example",episodeCount:29,fileCount:29,
+    }});
+    return route.fulfill({json:{}});
+  });
+  await page.goto("/subscriptions/sub-1?action=pack&scan=job%3Aforty");
+  await expect(page.getByRole("checkbox",{name:"选中 S01E10"})).toHaveCount(0);
+  await expect(page.getByRole("checkbox",{name:"选中 S01E40"})).toBeDisabled();
+  await page.getByRole("button",{name:"转存选中的 29 集"}).click();
+  await expect(page.getByRole("link",{name:"查看获取批次"})).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=receipt-transfer");
+  expect(submissions).toHaveLength(1);
+  expect(submissions[0].selections.map(item=>item.taskId)).toEqual(Array.from({length:29},(_,i)=>"task-"+(i+11)));
+});

@@ -1,3 +1,4 @@
+import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
@@ -298,6 +299,7 @@ function UpgradeWorkspace(){
     <div className="button-row">
       <Link to={"/jobs?"+reviewSearch.toString()}>{params.get("from") === "reviews" ? "返回资源待确认" : "查看资源待确认"}</Link>
       <Link to="/resources?view=transfers">查看获取记录</Link>
+      <ReviewNextLink/>
     </div>
     <div className="button-row work-tabs">{tabs.map(([id,name])=><button key={id} aria-pressed={id===tab}
       className={id===tab?"is-current":""} onClick={()=>{if(id!==tab || run) { openView(id); setRuleDraft(null); }

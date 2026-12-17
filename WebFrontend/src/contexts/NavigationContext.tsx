@@ -19,8 +19,18 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
   });
   const blocker = useBlocker(useCallback<BlockerFunction>(({ currentLocation, nextLocation }) => {
     if (!drafts.current.size) return false;
-    if (currentLocation.pathname === "/resources" && nextLocation.pathname === currentLocation.pathname
-      && onlyIntakeReceiptChanged(currentLocation.search,nextLocation.search)) return false;
+    if (nextLocation.pathname === currentLocation.pathname) {
+      if (currentLocation.pathname === "/resources"
+        && onlyIntakeReceiptChanged(currentLocation.search,nextLocation.search)) return false;
+      const a=new URLSearchParams(currentLocation.search), b=new URLSearchParams(nextLocation.search);
+      const action=a.get("action");
+      if (action === b.get("action") &&
+        ((currentLocation.pathname === "/resources" && action === "message") ||
+        (/^\/subscriptions\/[^/]+$/.test(currentLocation.pathname) && action === "pack"))) {
+        a.delete("packOp");b.delete("packOp");
+        if (a.toString()===b.toString()) return false;
+      }
+    }
     // The manual import page holds group drafts above the filters and readers.
     // Read-only selection changes keep the editor mounted; leaving still blocks.
     if (currentLocation.pathname === "/library/import" && nextLocation.pathname === currentLocation.pathname) {

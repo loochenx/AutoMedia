@@ -8851,6 +8851,18 @@
       },
       "PackCommit": {
         "properties": {
+          "operationId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operationid"
+          },
           "selections": {
             "items": {
               "$ref": "#/components/schemas/PackSelection"
@@ -25609,6 +25621,55 @@
           }
         },
         "summary": "Commit Pack"
+      }
+    },
+    "/api/v1/subscriptions/{subscription_id}/pack/operations/{operation_id}": {
+      "get": {
+        "operationId": "pack_operation_api_v1_subscriptions__subscription_id__pack_operations__operation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "subscription_id",
+            "required": true,
+            "schema": {
+              "title": "Subscription Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackCommitResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pack Operation"
       }
     },
     "/api/v1/subscriptions/{subscription_id}/pack/scan": {

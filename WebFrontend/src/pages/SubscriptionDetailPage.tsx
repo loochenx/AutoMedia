@@ -1,3 +1,4 @@
+import { ReviewNextLink } from "../components/ReviewNextLink";
 import { episodeWorkActive } from "../features/episodes/episodeWork";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, Layers, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react";
@@ -112,6 +113,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     const next = new URLSearchParams(current);
     next.delete("task");
     next.delete("scan");
+    next.delete("packOp");
     next.delete("action");
     return next;
   }, { replace: true });
@@ -126,6 +128,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     const next = new URLSearchParams(current);
     next.delete("action");
     next.delete("scan");
+    next.delete("packOp");
     return next;
   }, { replace: true });
 
@@ -311,6 +314,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   return (
     <>
       {back}
+      <ReviewNextLink/>
       <PageHeader title={detail.data.title || "订阅详情"} actions={actions} />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
