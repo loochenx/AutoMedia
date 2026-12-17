@@ -458,8 +458,12 @@ def create_router(services: Any) -> APIRouter:
         record["items"] = rows(
             db(),
             """SELECT i.*,a.path,a.current_version_id!=i.version_id AS stale,
-            f.path AS candidate,f.size FROM upgrade_item i JOIN media_asset a ON a.id=i.asset_id
-            LEFT JOIN cloud_file f ON f.id=i.file_id WHERE i.run_id=? ORDER BY a.path""",
+            f.path AS candidate,f.size,p.version AS cancellablePlanVersion
+            FROM upgrade_item i JOIN media_asset a ON a.id=i.asset_id
+            LEFT JOIN cloud_file f ON f.id=i.file_id
+            LEFT JOIN organize_plan p ON p.id=i.id AND p.state='authorized'
+              AND p.intent IN ('manual_upgrade','automatic_upgrade')
+            WHERE i.run_id=? ORDER BY a.path""",
             key,
         )
         for item in record["items"]:
@@ -695,6 +699,11 @@ def create_router(services: Any) -> APIRouter:
             return {"id": key, "version": cmd.version + 1}
 
         return execute(db(), "resume/" + key, cmd, action)
+
+    @router.post("/organize-plans/{key}/cancel")
+    async def cancel_unused_plan(key: str, cmd: Command):
+        return execute(db(), root()+"/organize-cancel/"+key, cmd,
+                       lambda: replacement.cancel_unused(db(), key, cmd.version, root()))
 
     @router.post("/recycle-entries/{key}/confirm", status_code=202)
     async def confirm_recycle(key: str, cmd: Command):

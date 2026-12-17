@@ -1391,3 +1391,57 @@ def test_automatic_discovery_is_one_work_query_and_revocation_fences_fetch(acqui
             reason=discover.FETCH_PREFIX+job["id"],provider="pansou",
             query_text=scope["title"],media_kind="movie",season=0,
         ))
+
+
+def test_cancel_unstarted_replacement_releases_candidate_without_any_write(library):
+    conn, engine, drive, path, client = library
+    before = path.read_bytes()
+    key = authorize(client)
+    endpoint = f"/organize-plans/{key}/cancel"
+    command = cmd(1)
+    cancelled = client.post(endpoint,json=command)
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["state"] == "cancelled"
+    assert client.post(endpoint,json=command).json() == cancelled.json()
+    assert client.post(endpoint,json=cmd(1)).status_code == 409
+    assert not asyncio.run(replacement.step(engine))
+    assert path.read_bytes() == before and not drive.calls
+    assert conn.execute("SELECT state FROM cloud_file WHERE id='2'").fetchone()[0] == "candidate"
+    assert conn.execute("SELECT active FROM cloud_file_reference WHERE kind='upgrade'").fetchone()[0] == 0
+    assert not conn.execute("SELECT 1 FROM upgrade_receipt").fetchone()
+
+
+def test_cancel_rejects_a_replacement_after_provider_evidence(library):
+    conn, engine, drive, path, client = library
+    before = path.read_bytes()
+    key = authorize(client)
+    drive.timeout = True
+    assert asyncio.run(replacement.step(engine))
+    assert client.post(f"/organize-plans/{key}/cancel",json=cmd(2)).status_code == 409
+    assert path.read_bytes() == before
+    assert drive.calls == ["rename","move"]
+    assert conn.execute("SELECT active FROM cloud_file_reference WHERE kind='upgrade'").fetchone()[0] == 1
+
+
+def test_cancelled_automatic_candidate_is_not_requeued_by_same_rule(library,monkeypatch):
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from test_v6_verified_media_specs import hdr,media
+
+    conn,engine,drive,path,client=library
+    root=engine.config.inventory["rootId"]
+    conn.execute("UPDATE asset_root SET health='healthy' WHERE id=?", (root,))
+    conn.commit()
+    for fid,spec in (("1",media()),("2",hdr())):
+        record_inspected_tracks(conn,fid,current_fingerprint(conn,fid),spec)
+    assert client.post("/upgrade-rules",json=cmd(
+        policy={**POLICY,"autoReplace":True,"dynamic":["HDR"]},enabled=True,
+    )).status_code == 200
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_REPLACE","1")
+    now=datetime.now(timezone.utc)
+    upgrades.check_due(conn,root,now)
+    key=conn.execute("SELECT id FROM organize_plan").fetchone()[0]
+    assert client.post(f"/organize-plans/{key}/cancel",json=cmd(1)).status_code == 200
+    upgrades.check_due(conn,root,now+timedelta(minutes=31))
+    assert conn.execute("SELECT COUNT(*) FROM organize_plan").fetchone()[0] == 1
+    assert not asyncio.run(replacement.step(engine))
+    assert not drive.calls

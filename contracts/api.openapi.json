@@ -23042,6 +23042,53 @@
         "summary": "Detail"
       }
     },
+    "/api/v1/organize-plans/{key}/cancel": {
+      "post": {
+        "operationId": "cancel_unused_plan_api_v1_organize_plans__key__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Command"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Unused Plan"
+      }
+    },
     "/api/v1/organize-plans/{key}/confirm": {
       "post": {
         "operationId": "resume_api_v1_organize_plans__key__confirm_post",
