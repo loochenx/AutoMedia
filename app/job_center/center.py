@@ -420,6 +420,8 @@ class JobCenter:
         now = utcnow()
         check_due(self.conn, root, now)
         enqueue_automatic(self.conn, root, now)
+        from app.application.upgrade_catalog_search import enqueue as enqueue_upgrade_search
+        enqueue_upgrade_search(self.conn, self.pipeline.config, root, now)
         self._checkpoint(job["id"])
         await self.pipeline._flush_ingest_notices()
 
@@ -1289,6 +1291,11 @@ class JobCenter:
         from app.application.upgrade_track_probe import execute
         await execute(self.pipeline, job, lambda:self._checkpoint(job["id"]))
 
+    async def _upgrade_catalog_search(self, job: dict) -> None:
+        from app.application.upgrade_catalog_search import execute
+        await execute(self.conn, self.pipeline.config, job,
+                      lambda: self._checkpoint(job["id"]), self.pipeline.process_resource_fetch)
+
     async def _execute(self, job: Dict[str, Any]) -> None:
         handlers = {
             "runtime_maintenance": self._runtime_maintenance,
@@ -1296,6 +1303,7 @@ class JobCenter:
             "asset_root_register": self.asset_catalog.register,
             "asset_inventory_scan": self.asset_catalog.scan,
             "upgrade_track_probe": self._upgrade_track_probe,
+            "upgrade_catalog_search": self._upgrade_catalog_search,
             "strm_video_sizes": self.video_sizes.execute,
             "subscription_reconcile": self._reconcile,
             "subscription_restart": self._restart_subscription,
