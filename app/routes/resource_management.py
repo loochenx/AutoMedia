@@ -143,7 +143,11 @@ def rows(conn, sql, *args):
 FILES = "SELECT id,transfer_id,path,original_path,size,ownership,state,observed_at FROM cloud_file"
 TRANSFERS = """SELECT j.id,j.transfer_type,j.state,j.updated_at,j.failure_code,coalesce(b.path,j.target_dir) AS path,
    (SELECT count(*) FROM cloud_file f WHERE f.transfer_id=j.id) AS files,
-   (SELECT count(*) FROM transfer_job_task t WHERE t.transfer_job_id=j.id) AS tasks
+   (SELECT count(*) FROM transfer_job_task t WHERE t.transfer_job_id=j.id) AS tasks,
+   (SELECT sum(CASE WHEN k.n>0 THEN k.n ELSE 1 END) FROM
+      (SELECT count(m.item_id) AS n FROM upgrade_acquisition a
+       LEFT JOIN upgrade_acquisition_member m ON m.acquisition_id=a.id
+       WHERE a.transfer_id=j.id GROUP BY a.id) k) AS candidate_requests
    FROM transfer_job j LEFT JOIN transfer_target_binding b ON b.transfer_id=j.id"""
 
 
@@ -164,14 +168,65 @@ def create_router(services: Any) -> APIRouter:
 
     @router.get("/transfers/{key}")
     async def transfer(key: str):
-        info = one(db(), TRANSFERS + " WHERE j.id=?", key)
-        info["items"] = rows(db(), FILES + " WHERE transfer_id=?", key)
-        info["linked"] = rows(
-            db(),
-            """SELECT t.id,t.state,t.season,t.episode,t.delivery_receipt_id FROM pipeline_task t
-             JOIN transfer_job_task l ON l.task_id=t.id WHERE l.transfer_job_id=?""",
-            key,
-        )
+        with CatalogQuery(db()).snapshot():
+            info = one(db(), TRANSFERS + " WHERE j.id=?", key)
+            info["items"] = rows(db(), FILES + " WHERE transfer_id=? ORDER BY path,id LIMIT 200", key)
+            info["linked"] = rows(
+                db(),
+                """SELECT t.id,t.state,t.season,t.episode,t.failure_code,receipt.id AS delivery_receipt_id
+                 FROM pipeline_task t JOIN transfer_job_task l ON l.task_id=t.id
+                 LEFT JOIN asset_delivery_receipt receipt ON receipt.id=t.delivery_receipt_id
+                   AND receipt.task_id=t.id AND receipt.transfer_job_id=l.transfer_job_id
+                 WHERE l.transfer_job_id=? ORDER BY t.season,t.episode,t.id LIMIT 200""",
+                key,
+            )
+            info["upgradeMembers"] = rows(
+                db(),
+                """WITH members AS (
+                    SELECT a.id AS acquisition_id,i.id AS item_id,i.run_id,i.asset_id,
+                           m.cloud_file_id,m.outcome,a.state
+                    FROM upgrade_acquisition a
+                    JOIN upgrade_acquisition_member m ON m.acquisition_id=a.id
+                    JOIN upgrade_item i ON i.id=m.item_id WHERE a.transfer_id=?
+                    UNION ALL
+                    SELECT a.id,i.id,i.run_id,i.asset_id,
+                           (SELECT CASE WHEN count(*)=1 THEN MIN(id) END FROM cloud_file
+                            WHERE transfer_id=a.transfer_id),
+                           CASE a.state WHEN 'candidate' THEN 'candidate'
+                           WHEN 'blocked' THEN 'review' ELSE 'waiting' END,a.state
+                    FROM upgrade_acquisition a JOIN upgrade_item i ON i.id=a.item_id
+                    WHERE a.transfer_id=? AND NOT EXISTS (
+                        SELECT 1 FROM upgrade_acquisition_member WHERE acquisition_id=a.id)
+                ), receipts AS (
+                    SELECT i.file_id,MAX(r.id) AS receipt_id FROM upgrade_receipt r
+                    JOIN upgrade_item i ON i.id=r.item_id
+                    JOIN cloud_file f ON f.id=i.file_id AND f.transfer_id=?
+                    GROUP BY i.file_id
+                )
+                SELECT m.item_id,m.run_id,a.path AS asset_path,f.path AS file_path,m.state,
+                       CASE WHEN m.outcome='review' THEN 'review'
+                            WHEN m.outcome='candidate' AND f.id IS NOT NULL THEN 'candidate'
+                            ELSE 'waiting' END AS outcome,receipts.receipt_id
+                FROM members m JOIN media_asset a ON a.id=m.asset_id
+                LEFT JOIN cloud_file f ON f.id=m.cloud_file_id
+                LEFT JOIN receipts ON receipts.file_id=f.id
+                ORDER BY a.path,m.item_id LIMIT 200""",
+                key, key, key,
+            )
+            linked, members = info["linked"], info["upgradeMembers"]
+            subscription_delivered = db().execute(
+                "SELECT count(*) FROM asset_delivery_receipt WHERE transfer_job_id=?", (key,),
+            ).fetchone()[0]
+            info["summary"] = dict(
+                files=info["files"], subscriptionRequests=info["tasks"],
+                subscriptionDelivered=subscription_delivered,
+                upgradeRequests=info["candidate_requests"] or 0,
+                upgradeCandidates=sum(m["outcome"] == "candidate" and not m["receipt_id"] for m in members),
+                upgradeReview=sum(m["outcome"] == "review" for m in members),
+                upgradeDelivered=sum(bool(m["receipt_id"]) for m in members),
+                truncated=(info["files"]>len(info["items"]) or info["tasks"]>len(linked)
+                           or (info["candidate_requests"] or 0)>len(members)),
+            )
         return info
 
     @router.post("/transfers/{key}/recheck")
