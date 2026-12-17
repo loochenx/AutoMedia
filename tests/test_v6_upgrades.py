@@ -1669,6 +1669,11 @@ def test_unified_inbox_counts_page_and_notification_navigation_share_scope(libra
         conn.execute("UPDATE upgrade_item SET state='cancelled' WHERE id='item-1'")
     assert client.get("/reviews/inbox",params={"scope":"resources"}).json()["total"]==1
     assert client.get("/reviews/inbox").json()["total"]==209
+    with write_transaction(conn):
+        conn.execute("""INSERT INTO job_run(id,module,kind,title,source,dedupe_key,state,created_at,updated_at)
+                     VALUES('scan-active','system','temp_import_run','刷新中','manual','scan-active','running','2027-01-01T00:00:00+00:00','2027-01-01T00:00:00+00:00')""")
+    # A newer unfinished scan must not expose decisions from an older snapshot.
+    assert client.get("/reviews/inbox").json()["total"]==208
     assert drive.calls==[]
 
 

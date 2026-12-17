@@ -32,7 +32,9 @@ function DecisionNext({context,search}:{context:DecisionContext;search:string}){
   const [status,setStatus]=useState<"idle"|"loading"|"done"|"error">("idle");
   const request=useRef<AbortController|null>(null);
   useEffect(()=>()=>request.current?.abort(),[]);
-  const back="/jobs?"+(search || (context.scope==="resources"?"view=reviews":"state=attention"));
+  const backParams=new URLSearchParams(search || (context.scope==="resources"?"view=reviews":"state=attention"));
+  if(context.previousCursor) backParams.set("after",context.previousCursor);
+  const back="/jobs?"+backParams.toString();
   const next=async()=>{
     if(request.current) return;
     const controller=new AbortController();
@@ -43,11 +45,13 @@ function DecisionNext({context,search}:{context:DecisionContext;search:string}){
       if(controller.signal.aborted) return;
       const item=page.items[0];
       if(!item){setStatus("done");return;}
-      navigate(decisionTarget(item,context.scope).href,{state:{jobSearch:search,decision:{scope:context.scope,cursor:item.cursor,hasMore:!!page.nextCursor}}});
+      // The global draft guard can keep this screen mounted if the user stays.
+      setStatus("idle");
+      navigate(decisionTarget(item,context.scope).href,{state:{jobSearch:search,decision:{scope:context.scope,cursor:item.cursor,originId:item.id,previousCursor:context.cursor,hasMore:!!page.nextCursor}}});
     }catch{if(!controller.signal.aborted) setStatus("error");}
     finally{request.current=null;}
   };
-  return <div className="button-row"><Link to={back}>返回待办</Link>
+  return <div className="button-row"><Link to={back} state={{reviewFocus:context.originId}}>返回待办</Link>
     {context.hasMore && status!=="done" && <button type="button" disabled={status==="loading"} onClick={()=>void next()}>
       {status==="loading"?"正在查找…":"下一项"}</button>}
     {status==="error" && <span role="alert">未能读取下一项，可重试。</span>}

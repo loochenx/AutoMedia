@@ -40,6 +40,6 @@ it("跨页只查当前游标后的待办，已经完成的旧条目不进入下�
     await waitFor(()=>expect(screen.getByTestId("address")).toHaveTextContent("/jobs/job%3Anew"));
     expect(calls).toEqual(["/api/v1/reviews/inbox?scope=all&limit=1&cursor=boundary"]);
     expect(screen.queryByRole("button",{name:"下一项"})).toBeNull();
-    expect(screen.getByRole("link",{name:"返回待办"})).toHaveAttribute("href","/jobs?state=attention");
+    expect(screen.getByRole("link",{name:"返回待办"})).toHaveAttribute("href","/jobs?state=attention&after=boundary");
   }finally{vi.unstubAllGlobals();}
 });

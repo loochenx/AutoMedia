@@ -99,7 +99,7 @@ export function JobsPage() {
   });
   const inboxScope=view==="reviews" ? "resources" : "all";
   const canReadInbox=summary.data?.decisionInbox===true && view!=="logs";
-  const inbox=useDecisionInbox(inboxScope,canReadInbox);
+  const inbox=useDecisionInbox(inboxScope,canReadInbox,params.get("after") || "");
   const inboxTotal=inbox.data?.pages[0]?.total;
   const countOf = (functionName: string, keys: readonly (keyof JobCounts)[]) => {
     const values = summary.data?.functions?.[functionName];

@@ -79,8 +79,8 @@ def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int
           SELECT 'import:'||g.run_id||':'||g.group_id,'import',g.folder,g.status,g.run_id,g.group_id,j.updated_at
             FROM temp_import_group g JOIN job_run j ON j.id=g.run_id WHERE ?='all'
               AND g.status IN ('needs_identification','recycle') AND j.state='succeeded'
-              AND j.id=(SELECT id FROM job_run WHERE kind='temp_import_run' AND state='succeeded'
-                        AND retired_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1)
+              AND j.retired_at IS NULL AND j.id=(SELECT id FROM job_run WHERE kind='temp_import_run'
+                        ORDER BY created_at DESC,id DESC LIMIT 1)
           UNION ALL
           SELECT 'recycle:'||e.id,'recycle',f.path,'recycle_review',e.id,NULL,receipt.committed_at
             FROM recycle_entry e JOIN cloud_file f ON f.id=e.file_id

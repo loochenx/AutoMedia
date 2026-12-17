@@ -33,6 +33,12 @@ test("通知与任务共用待办计数；下一项可以到未加载页，且�
   await page.getByRole("button",{name:"下一项"}).click();
   await expect(page.getByRole("heading",{name:"当前决策 job:task-41"})).toBeVisible();
   await expect(page.getByRole("button",{name:"下一项"})).toHaveCount(0);
+  await page.getByRole("link",{name:"返回待办"}).click();
+  await expect(page).toHaveURL(/after=cursor-40/);
+  const returned=page.getByRole("listitem").filter({hasText:"人工决策 41"}).getByRole("link");
+  await expect(returned).toBeFocused();
+  await page.getByRole("link",{name:"回到待办首页"}).click();
+  await expect(page.getByText("已显示 40 项 · 共 41 项")).toBeVisible();
   expect(pageCalls).toContain("scope=all&limit=1&cursor=cursor-40");
   expect(operations).toEqual([]);
 });

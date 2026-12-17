@@ -6,7 +6,7 @@ import { useVisiblePollInterval } from "../../hooks";
 
 export type Decision = components["schemas"]["DecisionItem"];
 export type DecisionScope = "all" | "resources";
-export type DecisionContext = {scope:DecisionScope;cursor:string;hasMore:boolean};
+export type DecisionContext = {scope:DecisionScope;cursor:string;hasMore:boolean;originId?:string;previousCursor?:string};
 type Page = components["schemas"]["DecisionPage"];
 
 export function decisionPage(scope:DecisionScope,cursor:string,limit:number,signal?:AbortSignal) {
@@ -15,10 +15,10 @@ export function decisionPage(scope:DecisionScope,cursor:string,limit:number,sign
   return api<Page>("/api/v1/reviews/inbox?"+params,{signal});
 }
 
-export function useDecisionInbox(scope:DecisionScope,enabled:boolean){
+export function useDecisionInbox(scope:DecisionScope,enabled:boolean,after=""){
   const poll=useVisiblePollInterval(10_000);
   return useInfiniteQuery({
-    queryKey:["decision-inbox",scope],enabled,initialPageParam:"",
+    queryKey:["decision-inbox",scope,after],enabled,initialPageParam:after,
     queryFn:({pageParam,signal})=>decisionPage(scope,pageParam,40,signal),
     getNextPageParam:last=>last.nextCursor || undefined,
     staleTime:3_000, refetchOnMount:"always",
