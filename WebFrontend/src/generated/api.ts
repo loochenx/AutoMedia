@@ -1676,6 +1676,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reviews/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Paged Reviews */
+        get: operations["paged_reviews_api_v1_reviews_page_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings": {
         parameters: {
             query?: never;
@@ -7014,6 +7031,17 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ReviewPage */
+        ReviewPage: {
+            /** Asof */
+            asOf: string;
+            /** Items */
+            items: components["schemas"]["UpgradeReview"][];
+            /** Nextcursor */
+            nextCursor: string | null;
+            /** Total */
+            total: number;
+        };
         /** RuleCommand */
         RuleCommand: {
             /**
@@ -9068,6 +9096,24 @@ export interface components {
              * @enum {string}
              */
             state?: "pending" | "running" | "succeeded" | "failed" | "recovered" | "skipped";
+        };
+        /** UpgradeReview */
+        UpgradeReview: {
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "version_choice" | "ownership" | "media_spec" | "original_request" | "file_selection" | "identity_conflict";
+            /** Id */
+            id: string;
+            /** Item Id */
+            item_id: string;
+            /** Path */
+            path: string | null;
+            /** Reason */
+            reason: string;
+            /** Run Id */
+            run_id: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -12262,6 +12308,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResourceReview"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    paged_reviews_api_v1_reviews_page_get: {
+        parameters: {
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewPage"];
                 };
             };
             /** @description Validation Error */

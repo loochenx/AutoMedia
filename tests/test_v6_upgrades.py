@@ -1564,3 +1564,36 @@ def test_legacy_preview_replays_original_operation_digest(library):
         conn.execute("INSERT INTO resource_command VALUES(?,?,?,?)", (body["operationId"], digest, json.dumps(response), "now"))
     assert client.post("/upgrade-runs", json=body).json() == response
     assert client.post("/upgrade-runs", json={**body, "scopeMode": "all"}).status_code == 409
+
+
+def test_review_queue_paginates_more_than_200_with_stable_ties(library):
+    conn, engine, drive, _, client = library
+    root = engine.config.inventory["rootId"]
+    with write_transaction(conn):
+        for index in range(223):
+            run_id = f"review-run-{index:04d}"
+            conn.execute(
+                "INSERT INTO upgrade_run VALUES(?,?,NULL,NULL,?,'preview',1,?)",
+                (run_id, root, json.dumps(POLICY), "2026-12-17T00:00:00+00:00"),
+            )
+            conn.execute(
+                "INSERT INTO upgrade_item(id,run_id,asset_id,version_id,state,reason) VALUES(?,?,'a','v','review','ownership')",
+                (f"review-item-{index:04d}", run_id),
+            )
+    assert len(client.get("/reviews?scope=upgrade").json()) == 200
+    cursor = None
+    collected = []
+    for page_number in range(3):
+        response = client.get("/reviews/page", params={"limit":100, **({"cursor":cursor} if cursor else {})})
+        assert response.status_code == 200, response.text
+        payload=response.json()
+        assert payload["total"] == 223
+        assert len(payload["items"]) == (23 if page_number == 2 else 100)
+        assert all(item["item_id"] == item["id"] for item in payload["items"])
+        collected.extend(item["id"] for item in payload["items"])
+        cursor = payload["nextCursor"]
+    assert cursor is None
+    assert collected == sorted(set(collected), reverse=True)
+    assert len(collected) == 223
+    assert client.get("/reviews/page", params={"cursor": "invalid"}).status_code == 400
+    assert drive.calls == []

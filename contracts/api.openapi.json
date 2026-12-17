@@ -11897,6 +11897,44 @@
         "title": "ResourceWait",
         "type": "object"
       },
+      "ReviewPage": {
+        "properties": {
+          "asOf": {
+            "title": "Asof",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UpgradeReview"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcursor"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "nextCursor",
+          "asOf"
+        ],
+        "title": "ReviewPage",
+        "type": "object"
+      },
       "RuleCommand": {
         "additionalProperties": false,
         "properties": {
@@ -19178,6 +19216,66 @@
         "title": "UpdateStep",
         "type": "object"
       },
+      "UpgradeReview": {
+        "properties": {
+          "category": {
+            "enum": [
+              "version_choice",
+              "ownership",
+              "media_spec",
+              "original_request",
+              "file_selection",
+              "identity_conflict"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "reason",
+          "path",
+          "category",
+          "item_id"
+        ],
+        "title": "UpgradeReview",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -24294,6 +24392,65 @@
           }
         },
         "summary": "Reviews"
+      }
+    },
+    "/api/v1/reviews/page": {
+      "get": {
+        "operationId": "paged_reviews_api_v1_reviews_page_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Paged Reviews"
       }
     },
     "/api/v1/settings": {

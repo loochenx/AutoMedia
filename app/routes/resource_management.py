@@ -1,6 +1,8 @@
 """Resource evidence and independent, versioned upgrade decisions."""
 
 from __future__ import annotations
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import PurePosixPath
@@ -9,7 +11,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.application import acquisition, historical_assets, upgrades, replacement, upgrade_acquisition, upgrade_track_probe
@@ -30,6 +32,57 @@ class ResourceReview(BaseModel):
     reason: str
     path: str | None
     category: Literal["version_choice", "ownership", "media_spec", "original_request", "file_selection", "identity_conflict"]
+
+
+class UpgradeReview(ResourceReview):
+    item_id: str
+
+
+class ReviewPage(BaseModel):
+    items: list[UpgradeReview]
+    total: int
+    nextCursor: str | None
+    asOf: str
+
+
+UPGRADE_REVIEWS = """SELECT COALESCE(alert.id,i.id) AS id,r.id AS run_id,a.path, i.id AS item_id,
+       COALESCE(alert.updated_at,r.created_at) AS sort_at,
+       CASE WHEN alert.id IS NOT NULL THEN 'provider_unconfirmed' ELSE i.reason END AS reason,
+       CASE WHEN alert.id IS NOT NULL THEN 'original_request'
+            WHEN i.reason='ownership' THEN 'ownership'
+            WHEN i.reason='probe_required' THEN 'media_spec'
+            ELSE 'version_choice' END AS category
+FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
+JOIN media_asset a ON a.id=i.asset_id AND a.root_id=r.root_id
+LEFT JOIN upgrade_acquisition alert ON alert.id=(
+  SELECT open.id FROM upgrade_acquisition open WHERE open.item_id=i.id AND open.state='observe_only'
+    AND julianday(open.updated_at) <= julianday('now','-1 day')
+  ORDER BY open.updated_at DESC,open.id DESC LIMIT 1
+)
+WHERE r.root_id=? AND (alert.id IS NOT NULL OR (
+    r.state='preview' AND i.state='review' AND a.state='present' AND a.current_version_id=i.version_id
+    AND NOT EXISTS(SELECT 1 FROM upgrade_acquisition held
+      WHERE held.state IN ('authorized','observe_only') AND (
+        held.item_id=i.id OR EXISTS(SELECT 1 FROM upgrade_acquisition_member member
+                                    WHERE member.acquisition_id=held.id AND member.item_id=i.id)
+      ))
+))"""
+
+
+def review_cursor(root: str, sort_at: str, identifier: str) -> str:
+    return urlsafe_b64encode(json.dumps([root, sort_at, identifier]).encode()).decode().rstrip("=")
+
+
+def decode_review_cursor(root: str, cursor: str) -> tuple[str, str]:
+    try:
+        bound_root, sort_at, identifier = json.loads(urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        if bound_root != root or not isinstance(sort_at, str) or not isinstance(identifier, str):
+            raise ValueError
+        if not sort_at or not identifier or len(sort_at) > 100 or len(identifier) > 100:
+            raise ValueError
+        return sort_at, identifier
+    except (ValueError, TypeError):
+        raise HTTPException(400, "待办游标无效，请重新打开列表") from None
 
 
 class AcquisitionPreview(BaseModel):
@@ -631,6 +684,33 @@ def create_router(services: Any) -> APIRouter:
 
         return execute(db(), root() + "/cancel/" + key, cmd, action)
 
+    @router.get("/reviews/page", response_model=ReviewPage)
+    async def paged_reviews(
+        cursor: str | None = Query(default=None, max_length=512),
+        limit: int = Query(default=50, ge=1, le=100),
+    ):
+        conn = db()
+        root_id = root()
+        selected = f"WITH review_rows AS ({UPGRADE_REVIEWS}) "
+        where = "WHERE (sort_at,id) < (?,?)" if cursor else ""
+        args = decode_review_cursor(root_id, cursor) if cursor else ()
+        # Count by the same scope, not by page length. The outer LEFT JOIN
+        # preserves the count even when a concurrent decision emptied this page.
+        result = rows(
+            conn,
+            selected + f"""SELECT counted.total, page.* FROM (SELECT COUNT(*) AS total FROM review_rows) counted
+                LEFT JOIN (SELECT * FROM review_rows {where} ORDER BY sort_at DESC,id DESC LIMIT ?) page ON 1=1
+                ORDER BY page.sort_at DESC,page.id DESC""",
+            root_id, *args, limit + 1,
+        )
+        items = [row for row in result if row["id"] is not None]
+        page = items[:limit]
+        next_cursor = review_cursor(root_id, page[-1]["sort_at"], page[-1]["id"]) if len(items) > limit else None
+        return {
+            "items": page, "total": result[0]["total"], "nextCursor": next_cursor,
+            "asOf": datetime.now(timezone.utc).isoformat(),
+        }
+
     @router.get("/reviews", response_model=list[ResourceReview])
     async def reviews(scope: Literal["all", "upgrade"] = "all"):
         # Dry view only: a sleeping external request is not a human decision.
@@ -638,25 +718,7 @@ def create_router(services: Any) -> APIRouter:
         root_id = root()
         result = rows(
             conn,
-            """SELECT COALESCE(alert.id,i.id) AS id,r.id AS run_id,a.path,
-                      CASE WHEN alert.id IS NOT NULL THEN 'provider_unconfirmed' ELSE i.reason END AS reason,
-                      CASE WHEN alert.id IS NOT NULL THEN 'original_request'
-                           WHEN i.reason='ownership' THEN 'ownership'
-                           WHEN i.reason='probe_required' THEN 'media_spec'
-                           ELSE 'version_choice' END AS category
-               FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
-               JOIN media_asset a ON a.id=i.asset_id AND a.root_id=r.root_id
-               LEFT JOIN upgrade_acquisition alert ON alert.item_id=i.id AND alert.state='observe_only'
-                 AND julianday(alert.updated_at) <= julianday('now','-1 day')
-               WHERE r.root_id=? AND (alert.id IS NOT NULL OR (
-                   r.state='preview' AND i.state='review' AND a.state='present' AND a.current_version_id=i.version_id
-                   AND NOT EXISTS(SELECT 1 FROM upgrade_acquisition held
-                     WHERE held.state IN ('authorized','observe_only') AND (
-                       held.item_id=i.id OR EXISTS(SELECT 1 FROM upgrade_acquisition_member member
-                                                   WHERE member.acquisition_id=held.id AND member.item_id=i.id)
-                     ))
-               ))
-               ORDER BY COALESCE(alert.updated_at,r.created_at) DESC,id LIMIT 200""",
+            UPGRADE_REVIEWS + " ORDER BY sort_at DESC,id DESC LIMIT 200",
             root_id,
         )
         if scope == "all" and len(result) < 200:

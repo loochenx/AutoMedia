@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { Empty, PageHeader, useConfirm } from "../components/UI";
 import { upgradeLabels } from "../uiLabels";
@@ -153,6 +153,9 @@ function CatalogCandidates({ runId, itemId, version, enabled, acquisition }: {
 export default function UpgradePage(){
   const confirmation=useConfirm();
   const [params,setParams] = useSearchParams();
+  const {state} = useLocation();
+  const reviewSearch=new URLSearchParams(typeof state?.jobSearch==="string" ? state.jobSearch : "");
+  reviewSearch.set("view","reviews");
   const [work,setWork] = useState(params.get("work") || "");
   const run=params.get("run") || "";
   const item=params.get("item") || "";
@@ -257,7 +260,7 @@ export default function UpgradePage(){
   const error=action.error || assets.error || list.error || preview.error;
   return <div className="upgrade-center">
     <PageHeader title="洗版中心"/>{confirmation.element}
-    <Link to="/jobs?view=reviews">{params.get("from") === "reviews" ? "返回资源待确认" : "查看资源待确认"}</Link>
+    <Link to={"/jobs?"+reviewSearch.toString()}>{params.get("from") === "reviews" ? "返回资源待确认" : "查看资源待确认"}</Link>
     <div className="button-row work-tabs">{tabs.map(([id,name])=><button key={id} aria-pressed={id===tab}
       className={id===tab?"is-current":""} onClick={()=>{if(id!==tab || run) openView(id);setSelection([]);action.reset();}}>{name}</button>)}</div>
     {error && <p role="alert">{error.message}</p>}
