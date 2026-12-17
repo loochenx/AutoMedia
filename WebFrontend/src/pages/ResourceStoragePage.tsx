@@ -83,7 +83,7 @@ export function ResourceStoragePage({view}: {view:StorageView}) {
     void action.run(async()=>{
       const data=await post(path,payload);
       await Promise.all([client.invalidateQueries({queryKey:["resource-storage"]}),
-        client.invalidateQueries({queryKey:["resource-storage-file",item.id]})]);
+        client.invalidateQueries({queryKey:["decision-inbox"]}),client.invalidateQueries({queryKey:["resource-storage-file",item.id]})]);
       return data;
     },"操作已受理");
   };

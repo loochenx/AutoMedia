@@ -32,6 +32,7 @@ export function SourceNumberingReview({ tmdbId, readOnly }: { tmdbId: number; re
         });
         await Promise.all([
           client.invalidateQueries({ queryKey }),
+          client.invalidateQueries({ queryKey: ["decision-inbox"] }),
           client.invalidateQueries({ queryKey: ["resource-episode-resolution"] }),
           client.invalidateQueries({ queryKey: ["subscription"] }),
           client.invalidateQueries({ queryKey: ["job"] }),
@@ -52,6 +53,7 @@ export function SourceNumberingReview({ tmdbId, readOnly }: { tmdbId: number; re
         );
         await Promise.all([
           client.invalidateQueries({ queryKey }),
+          client.invalidateQueries({ queryKey: ["decision-inbox"] }),
           client.invalidateQueries({ queryKey: ["resource-episode-resolution"] }),
         ]);
         return result;

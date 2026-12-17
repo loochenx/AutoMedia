@@ -104,6 +104,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       client.invalidateQueries({ queryKey: ["subscription-history", updatedSubscriptionId] }),
       client.invalidateQueries({ queryKey: ["jobs"], refetchType: "none" }),
       client.invalidateQueries({ queryKey: ["job-summary"], refetchType: "none" }),
+      client.invalidateQueries({ queryKey: ["decision-inbox"] }),
       client.invalidateQueries({ queryKey: ["dashboard"], refetchType: "none" }),
       ...(updatedTaskId ? [client.invalidateQueries({ queryKey: ["job", `media:${updatedTaskId}`], exact: true })] : []),
     ]);

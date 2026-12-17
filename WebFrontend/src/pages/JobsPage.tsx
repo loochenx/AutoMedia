@@ -185,6 +185,7 @@ export function JobsPage() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["jobs"] }),
       queryClient.invalidateQueries({ queryKey: ["job-summary"] }),
+      queryClient.invalidateQueries({ queryKey: ["decision-inbox"] }),
       queryClient.invalidateQueries({ queryKey: ["job"] }),
       queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
     ]);
@@ -202,6 +203,7 @@ export function JobsPage() {
         queryClient.invalidateQueries({ queryKey: ["jobs"] }),
         queryClient.invalidateQueries({ queryKey: ["job"] }),
         queryClient.invalidateQueries({ queryKey: ["job-summary"] }),
+      queryClient.invalidateQueries({ queryKey: ["decision-inbox"] }),
         queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
         queryClient.invalidateQueries({ queryKey: ["notifications"] }),
       ]);

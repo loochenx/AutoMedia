@@ -93,6 +93,7 @@ function CatalogCandidates({ runId, itemId, version, enabled, acquisition }: {
         }),
       });
       void queryClient.invalidateQueries({queryKey:runKey});
+      void queryClient.invalidateQueries({queryKey:["decision-inbox"]});
     },
     onError: () => { void queryClient.invalidateQueries({queryKey:runKey}); },
     retry:false,
@@ -229,7 +230,7 @@ function UpgradeWorkspace(){
       setSelection([]);
       if(url==="upgrade-runs" && response.id) openView("upgrade-runs", response.id);
       if(url==="upgrade-rules" || (url.startsWith("upgrade-rules/") && method==="PATCH")) setRuleDraft(null);
-      await client.invalidateQueries({queryKey:["upgrade"]});
+      await Promise.all([client.invalidateQueries({queryKey:["upgrade"]}),client.invalidateQueries({queryKey:["decision-inbox"]})]);
     },
   });
   const send=(url:string,body?:object,method?:string)=>action.mutate({url,body,method});

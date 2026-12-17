@@ -158,6 +158,7 @@ export function TempImportPage() {
   const refresh = async (groupId: string) => {
     await Promise.all([
       client.invalidateQueries({ queryKey: ["temp-import-run", runId], exact: true }),
+      client.invalidateQueries({ queryKey: ["decision-inbox"] }),
       client.invalidateQueries({ queryKey: ["temp-import-groups", runId] }),
       client.invalidateQueries({ queryKey: ["temp-import-group", runId, groupId], exact: true }),
     ]);

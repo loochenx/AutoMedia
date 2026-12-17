@@ -44,6 +44,7 @@ export function JobDetailPage() {
         queryClient.invalidateQueries({ queryKey: ["jobs"] }),
         queryClient.invalidateQueries({ queryKey: ["job", jobId], exact: true }),
         queryClient.invalidateQueries({ queryKey: ["job-summary"] }),
+        queryClient.invalidateQueries({ queryKey: ["decision-inbox"] }),
         queryClient.invalidateQueries({ queryKey: ["subscriptions", "gaps"] }),
       ]);
       if (path.endsWith("/retry") && result.id && result.id !== job.id) {
