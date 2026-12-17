@@ -171,3 +171,63 @@ def test_bounded_header_is_not_whole_file_and_rechecks_identity(
     assert (existing_inspection(conn, "a") is not None) is expected
     assert operations == (["verify", "read_prefix", "verify"] if size_factor > 1 else [])
     conn.close()
+
+
+@pytest.mark.parametrize(
+    "mode", ["valid", "redirect", "full", "wrong_length", "wrong_total", "encoded", "oversized"]
+)
+def test_range_reader_refuses_full_response_redirects_and_wrong_proof(mode):
+    import asyncio
+    import httpx
+
+    from app.application.media_header_probe import strict_range_prefix
+
+    class Stream(httpx.AsyncByteStream):
+        closed = False
+        read = False
+
+        async def __aiter__(self):
+            self.read = True
+            yield b"1234" if mode != "oversized" else b"12345678"
+
+        async def aclose(self):
+            self.closed = True
+
+    stream = Stream()
+
+    def transport(request):
+        assert request.headers["range"] == "bytes=0-3"
+        assert "cookie" not in request.headers
+        assert "authorization" not in request.headers
+        headers = {
+            "Content-Range": "bytes 0-3/100" if mode != "wrong_total" else "bytes 0-3/1000",
+            "Content-Length": "4" if mode != "wrong_length" else "100",
+        }
+        if mode == "encoded":
+            headers["Content-Encoding"] = "gzip"
+        if mode == "redirect":
+            headers["Location"] = "https://elsewhere.example/private"
+        return httpx.Response(
+            {"redirect": 302, "full": 200}.get(mode, 206), stream=stream, headers=headers
+        )
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(transport), cookies={"auth": "mock"}
+        ) as client:
+            return await strict_range_prefix(
+                client,
+                "https://example.org/share",
+                provider_hosts=frozenset({"example.org"}),
+                user_agent="test",
+                expected_size=100,
+                limit=4,
+            )
+
+    if mode == "valid":
+        assert asyncio.run(check()) == b"1234"
+    else:
+        with pytest.raises(ValueError):
+            asyncio.run(check())
+        assert stream.read is (mode == "oversized")
+    assert stream.closed

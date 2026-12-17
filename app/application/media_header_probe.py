@@ -7,6 +7,9 @@ import asyncio
 import json
 import sqlite3
 import subprocess
+from urllib.parse import urlsplit
+
+import httpx
 
 from app.application.verified_media_specs import (
     Tracks,
@@ -17,6 +20,66 @@ from app.application.verified_media_specs import (
 
 MAX_HEADER_BYTES = 1024 * 1024
 PROBE_SECONDS = 5
+
+
+async def strict_range_prefix(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    provider_hosts: frozenset[str],
+    user_agent: str,
+    expected_size: int,
+    limit: int,
+) -> bytes:
+    """Fetch only the exact byte window from a deployment-pinned provider host."""
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        if (
+            parsed.scheme != "https"
+            or host not in provider_hosts
+            or parsed.port not in (443, None)
+            or parsed.username
+            or parsed.password
+            or parsed.fragment
+            or not user_agent
+            or not 0 < limit <= MAX_HEADER_BYTES
+            or expected_size <= limit
+        ):
+            raise ValueError
+    except ValueError:
+        raise ValueError("受限探测地址或范围不可用") from None
+    # The caller only supplies a downurl resolved by the verified 115 account.
+    # Never send its authorization cookie to the download host.
+    request = httpx.Request(
+        "GET",
+        url,
+        headers={
+            "Range": f"bytes=0-{limit - 1}",
+            "Accept-Encoding": "identity",
+            "User-Agent": user_agent,
+        },
+    )
+    response = await client.send(request, stream=True, follow_redirects=False, auth=None)
+    try:
+        length = response.headers.get("content-length")
+        if (
+            response.status_code != 206
+            or response.headers.get("content-range") != f"bytes 0-{limit - 1}/{expected_size}"
+            or (length is not None and length != str(limit))
+            or response.headers.get("content-encoding", "identity").lower() != "identity"
+        ):
+            raise ValueError("提供方没有返回已核验的字节范围")
+        header = bytearray()
+        async for chunk in response.aiter_raw():
+            if len(header) + len(chunk) > limit:
+                raise ValueError("媒体文件头超过预算")
+            header.extend(chunk)
+        if len(header) != limit:
+            raise ValueError("媒体文件头不完整")
+        return bytes(header)
+    finally:
+        await response.aclose()
 
 
 def _container(header: bytes) -> str:
