@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 import sqlite3
 from typing import Literal
 from uuid import uuid4
@@ -39,6 +40,13 @@ class Policy(BaseModel):
             self.season is not None or self.excludeSeasons or self.excludeEpisodes
         ):
             raise ValueError("电影不能设置季集范围")
+        if any(
+            not re.fullmatch(r"S[0-9]{2,4}E[0-9]{2,5}", key)
+            or int(key.split("E")[1]) <= 0
+            or key != f"S{int(key[1:key.index('E')]):02d}E{int(key.split('E')[1]):02d}"
+            for key in self.excludeEpisodes
+        ):
+            raise ValueError("排除分集须使用 S01E01 格式")
         if any(not term.strip() or len(term) > 100 for term in [*self.include, *self.exclude]):
             raise ValueError("关键词无效")
         return self
@@ -323,6 +331,9 @@ def catalog_source_rows(conn, run_id: str, item_id: str, root_id: str, *, automa
            LEFT JOIN episode_asset_identity e ON e.asset_version_id=v.id
            WHERE r.id=? AND i.id=? AND r.root_id=? AND r.state='preview'
              AND (r.rule_id IS NOT NULL)=? AND a.root_id=r.root_id AND a.state='present'
+             AND (r.rule_id IS NULL OR EXISTS(
+               SELECT 1 FROM upgrade_rule u WHERE u.id=r.rule_id AND u.version=r.rule_version
+               AND u.root_id=r.root_id AND u.enabled=1 AND u.deleted_at IS NULL))
              AND json_extract(v.observation_json,'$.status')='verified'""",
         (run_id, item_id, root_id, automatic),
     ).fetchall()
