@@ -1,0 +1,123 @@
+import pytest
+
+from app.application.upgrades import Policy
+from app.application.verified_media_specs import parse_tracks, verified_compare
+
+
+def media(width=1920, height=1080, depth=8, transfer="bt709", primaries="bt709", **kwargs):
+    return {
+        "streams": [
+            dict(
+                codec_type="video",
+                codec_name="hevc",
+                width=width,
+                height=height,
+                bits_per_raw_sample=str(depth),
+                pix_fmt="yuv420p" if depth == 8 else f"yuv420p{depth}le",
+                color_transfer=transfer,
+                color_primaries=primaries,
+                **kwargs,
+            ),
+            {"codec_type": "audio", "codec_name": "aac"},
+            {"codec_type": "video", "codec_name": "mjpeg", "disposition": {"attached_pic": 1}},
+        ]
+    }
+
+
+def hdr(**kwargs):
+    return media(3840, 2160, 10, "smpte2084", "bt2020", **kwargs)
+
+
+def test_parse_verified_formats_cover_art_and_hdr():
+    old = parse_tracks(media())
+    candidate = parse_tracks(hdr())
+    assert old.as_values() == dict(
+        resolution=1080, dynamic="SDR", depth=8, codec="H.265", audio="AAC"
+    )
+    assert candidate.as_values() == dict(
+        resolution=2160, dynamic="HDR", depth=10, codec="H.265", audio="AAC"
+    )
+    assert not old.conflicts and not candidate.conflicts
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "options", "expected"),
+    [
+        (media(), media(3840, 2160), {}, "upgrade"),
+        (media(), hdr(), {"dynamic": ["HDR"]}, "upgrade"),
+        (media(), hdr(), {}, "incompatible"),
+        (hdr(), media(3840, 2160), {"depth": 12}, "downgrade"),
+        (hdr(), media(3840, 2160, 8, "smpte2084", "bt2020"), {"depth": 12}, "downgrade"),
+        (media(), media(3840, 2160, transfer=None), {"dynamic": ["HDR"]}, "unknown"),
+        (media(), media(), {}, "unchanged"),
+        (hdr(), hdr(), {}, "satisfied"),
+    ],
+)
+def test_verified_comparison_never_assumes_compatibility(old, new, options, expected):
+    policy = Policy(kind="movie", tmdbId=123, resolution=2160, **options)
+    assert verified_compare(policy, parse_tracks(old), parse_tracks(new)) == expected
+
+
+def test_uncertain_or_multiple_original_tracks_do_not_count_as_evidence():
+    damaged = hdr()
+    damaged["streams"][0]["bits_per_raw_sample"] = "8"
+    assert parse_tracks(damaged).conflicts == ("depth",)
+    damaged["streams"][0]["color_transfer"] = ["not", "a", "string"]
+    assert parse_tracks(damaged).conflicts == ("dynamic", "depth")
+    damaged["streams"][0]["color_transfer"] = "smpte2084"
+    damaged["streams"].append(damaged["streams"][0])
+    assert parse_tracks(damaged).conflicts == ("video_tracks",)
+
+
+def test_dolby_vision_requires_explicit_policy_and_track_metadata():
+    dv = parse_tracks(hdr(side_data_list=[{"side_data_type": "DOVI configuration record"}]))
+    assert dv.dynamic == "DV"
+    before = parse_tracks(hdr())
+    rule = Policy(kind="movie", tmdbId=123, depth=12, dynamic=["HDR", "DV"])
+    assert verified_compare(rule, before, dv) == "incompatible"
+
+
+def test_audio_requirements_use_exact_codec_not_substring():
+    old = media()
+    old["streams"][1]["codec_name"] = "eac3"
+    new = media()
+    new["streams"][1]["codec_name"] = "ac3"
+    rule = Policy(kind="movie", tmdbId=123, audio="AC3")
+    assert verified_compare(rule, parse_tracks(old), parse_tracks(new)) == "upgrade"
+    assert verified_compare(rule, parse_tracks(new), parse_tracks(old)) == "satisfied"
+
+
+def test_track_evidence_is_idempotent_conflict_preserving_and_expires_on_file_change(tmp_path):
+    import sqlite3
+
+    from app.db import Database
+    from app.application.verified_media_specs import (
+        current_fingerprint,
+        existing_inspection,
+        record_inspected_tracks,
+    )
+
+    conn = sqlite3.connect(tmp_path / "evidence.sqlite")
+    conn.row_factory = sqlite3.Row
+    Database.run_migrations(conn)
+    conn.execute(
+        """INSERT INTO cloud_file VALUES('a','d','fid',NULL,'/a.mkv','/a.mkv',100,
+           'pick','system','candidate',NULL,'now')"""
+    )
+    conn.commit()
+    fingerprint = current_fingerprint(conn, "a")
+    assert fingerprint is not None
+    assert existing_inspection(conn, "a") is None
+    actual = record_inspected_tracks(conn, "a", fingerprint, media())
+    record_inspected_tracks(conn, "a", fingerprint, media())
+    assert existing_inspection(conn, "a") == actual
+    assert conn.execute("SELECT count(*) FROM media_specs_evidence").fetchone()[0] == 1
+    record_inspected_tracks(conn, "a", fingerprint, hdr())
+    assert existing_inspection(conn, "a").conflicts == ("conflicting_inspections",)
+    conn.execute("UPDATE cloud_file SET size=101 WHERE id='a'")
+    conn.commit()
+    assert existing_inspection(conn, "a") is None
+    with pytest.raises(ValueError, match="文件已变化"):
+        record_inspected_tracks(conn, "a", fingerprint, media())
+    assert conn.execute("SELECT count(*) FROM media_specs_evidence").fetchone()[0] == 2
+    conn.close()
