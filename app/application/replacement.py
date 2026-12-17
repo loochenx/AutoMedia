@@ -71,13 +71,18 @@ def authorize(conn, run, version, items, root, *, restore=None):
     )
     for selected in items:
         key = selected["id"]
+        if restore is None:
+            from app.application.upgrades import select_frozen_option
+            select_frozen_option(conn, run, key, selected["fileId"], selected["versionId"])
         data = snapshot(conn, key)
         require(
             data["run_id"] == run
             and data["file_id"] == selected["fileId"]
             and data["version_id"] == selected["versionId"]
         )
-        require(data["old"]["ownership"] == "system" or selected.get("confirmOwned") is True)
+        require(data["old"]["ownership"] == "system" or (
+            data["old"]["ownership"] == "user" and selected.get("confirmOwned") is True
+        ))
         require(
             data["new"]["ownership"] == "system"
             and data["new"]["state"] == ("protected" if restore else "candidate")

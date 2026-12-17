@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.application import acquisition, upgrades, replacement
 from app.application.transfer_recovery import verify_source
 from app.repositories import write_transaction
+from app.services.filesystem_catalog.query import CatalogQuery
 
 
 class Command(BaseModel):
@@ -319,7 +320,17 @@ def create_router(services: Any) -> APIRouter:
             LEFT JOIN cloud_file f ON f.id=i.file_id WHERE i.run_id=? ORDER BY a.path""",
             key,
         )
+        for item in record["items"]:
+            item["current"], item["options"] = upgrades.preview_options(db(), item["id"])
         return record
+
+    @router.get("/upgrade-runs/{key}/items/{item_id}/catalog-candidates")
+    async def catalog_candidates(key: str, item_id: str):
+        with CatalogQuery(db()).snapshot():
+            try:
+                return {"items": upgrades.catalog_candidates(db(), key, item_id, root())}
+            except ValueError:
+                raise HTTPException(409, "资产或计划已变化，请重新预览") from None
 
     @router.post("/upgrade-runs/{key}/cancel")
     async def cancel(key: str, cmd: Command):

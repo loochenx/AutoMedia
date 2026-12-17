@@ -40,3 +40,53 @@ test("局域网 HTTP 可预览洗版，未核验前不能替换或下载", async
       policy: expect.objectContaining({ tmdbId: 13, autoAcquire: false }) }),
   }]);
 });
+
+test("个人旧文件的备选版本必须单独确认才会授权洗版", async ({ page }) => {
+  await installMobileFixtures(page);
+  const permissions: unknown[] = [];
+  await page.route("**/api/v1/upgrade-assets", route => route.fulfill({ json: [{
+    id: "asset-a", path: "电影/测试电影/在库.strm", ownership: "user",
+    identity: { kind: "movie", tmdb_id: 13, season: null },
+  }] }));
+  await page.route("**/api/v1/upgrade-runs?*", route => route.fulfill({ json: [] }));
+  await page.route("**/api/v1/upgrade-runs", route => route.fulfill({ json: { id: "preview-user", version: 1 } }));
+  await page.route("**/api/v1/upgrade-runs/preview-user", route => route.fulfill({ json: {
+    id: "preview-user", version: 1, writesEnabled: true, state: "preview", rule_id: null,
+    items: [{ id: "item-user", path: "在库.strm", candidate: "推荐.mkv", file_id: "recommended",
+      version_id: "version-user", reason: "upgrade", state: "review", stale: 0,
+      current: { path: "在库.strm", size: 100000000, specs: { resolution: 1080 }, ownership: "user" },
+      options: [
+        { fileId: "recommended", path: "推荐.mkv", size: 200000000, specs: { resolution: 2160 }, reason: "upgrade", selectable: true },
+        { fileId: "alternative", path: "备选.mkv", size: 190000000, specs: { resolution: 2160 }, reason: "upgrade", selectable: true },
+      ] }],
+  } }));
+  await page.route("**/api/v1/upgrade-runs/preview-user/items/item-user/catalog-candidates", route => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ json: { items: [{
+      title: "目录候选 2160p", source: "模拟来源", specs: { resolution: 2160 }, reason: "upgrade",
+    }] } });
+  });
+  await page.route("**/api/v1/upgrade-runs/preview-user/confirm", route => {
+    permissions.push(route.request().postDataJSON());
+    return route.fulfill({ status: 202, json: { id: "preview-user", version: 2 } });
+  });
+  await page.goto("/library/upgrades");
+  await page.getByLabel("作品").selectOption("movie-13");
+  await page.getByRole("button", { name: "预览洗版" }).click();
+  await page.getByText("对比当前版本和 2 个候选").click();
+  await expect(page.getByText(/规格来自文件名，尚未核验视频轨道/)).toBeVisible();
+  await page.getByText("查看资源库候选").click();
+  await expect(page.getByText(/目录候选 2160p · 模拟来源/)).toBeVisible();
+  expect(permissions).toEqual([]);
+  await page.getByLabel("选择候选版本").selectOption("alternative");
+  await expect(page.getByRole("button", { name: "确认洗版", exact: true })).toHaveCount(0);
+  await page.getByLabel("允许替换播放入口，保留我提供的旧文件").check();
+  expect(permissions).toEqual([]);
+  await page.getByRole("button", { name: "确认洗版", exact: true }).click();
+  await page.getByRole("dialog", { name: "确认洗版" }).getByRole("button", { name: "确认", exact: true }).click();
+  await expect.poll(() => permissions).toEqual([{
+    version: 1,
+    operationId: expect.stringMatching(requestIdV4),
+    items: [{ id: "item-user", fileId: "alternative", versionId: "version-user", confirmOwned: true }],
+  }]);
+});

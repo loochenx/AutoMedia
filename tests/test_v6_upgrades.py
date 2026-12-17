@@ -276,3 +276,76 @@ def test_scheduled_rule_reuses_unchanged_review_and_supersedes_changed_preview(l
     assert {run["state"] for run in client.get("/upgrade-runs").json()} == {"preview", "superseded"}
     assert client.get("/upgrade-rules").json()[0]["id"] == rules["id"]
     assert not drive.calls
+
+
+def test_manual_preview_freezes_a_real_alternative_and_rejects_replaced_file(library):
+    conn, _, drive, _, client = library
+    with write_transaction(conn):
+        conn.execute(
+            """INSERT INTO cloud_file
+               SELECT '3',drive_id,'3',NULL,'/temp/B.2160p.mkv','/temp/B.2160p.mkv',
+                      9,'pc3',ownership,state,identity_json,observed_at
+                 FROM cloud_file WHERE id='2'""",
+        )
+    created = client.post("/upgrade-runs", json=cmd(policy=POLICY))
+    url = "/upgrade-runs/" + created.json()["id"]
+    response = client.get(url)
+    item, = response.json()["items"]
+    assert item["current"]["specs"]["resolution"] == 1080
+    assert [option["fileId"] for option in item["options"]] == ["2", "3"]
+    assert {option["evidence"] for option in item["options"]} == {"filename_only"}
+    assert all("pc3" not in json.dumps(option) for option in item["options"])
+
+    with write_transaction(conn):
+        conn.execute("UPDATE cloud_file SET pickcode='changed' WHERE id='2'")
+    for other in ("not-previewed", "2"):
+        rejected = client.post(url + "/confirm", json=cmd(
+            1, items=[dict(id=item["id"], fileId=other, versionId="v")],
+        ))
+        assert rejected.status_code == 409
+        assert client.get(url).json()["state"] == "preview"
+    accepted = client.post(url + "/confirm", json=cmd(
+        1, items=[dict(id=item["id"], fileId="3", versionId="v")],
+    ))
+    assert accepted.status_code == 202, accepted.text
+    assert client.get(url).json()["items"][0]["file_id"] == "3"
+    assert not drive.calls  # confirmation queues a plan; it doesn't touch 115
+
+
+@pytest.mark.parametrize(("ownership", "allow"), [
+    ("user", False), ("user", True), ("unknown", True), ("external", True),
+])
+def test_manual_upgrade_requires_explicit_user_owned_consent(library, ownership, allow):
+    conn, _, drive, _, client = library
+    with write_transaction(conn):
+        conn.execute("UPDATE cloud_file SET ownership=? WHERE id='1'", (ownership,))
+    created = client.post("/upgrade-runs", json=cmd(policy=POLICY))
+    url = "/upgrade-runs/" + created.json()["id"]
+    item, = client.get(url).json()["items"]
+    response = client.post(url + "/confirm", json=cmd(
+        1, items=[dict(id=item["id"], fileId="2", versionId="v", confirmOwned=allow)],
+    ))
+    assert response.status_code == (202 if ownership == "user" and allow else 409)
+    assert not drive.calls
+
+
+def test_manual_catalog_discovery_does_not_expose_provider_credentials_or_start_acquisition(library):
+    from app.resource_catalog import ResourceCatalog
+
+    conn, _, drive, _, client = library
+    catalog = ResourceCatalog(conn)
+    url = "https://115.com/s/mock-share-secret?password=xyz1"
+    resource, _ = catalog.ingest("telegram", "测试电影 (2020) 2160p SDR", url)
+    catalog.bind_resource_to_media(resource, tmdb_id=13, media_kind="movie", title="测试电影", release_date="2020-01-01")
+    created = client.post("/upgrade-runs", json=cmd(policy=POLICY))
+    preview = "/upgrade-runs/" + created.json()["id"]
+    item, = client.get(preview).json()["items"]
+    response = client.get(preview + f"/items/{item['id']}/catalog-candidates")
+    assert response.status_code == 200, response.text
+    candidate, = response.json()["items"]
+    assert candidate["evidence"] == "catalog_title_only"
+    assert candidate["specs"]["resolution"] == 2160
+    assert "mock-share-secret" not in response.text and "xyz1" not in response.text
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    assert not conn.execute("SELECT 1 FROM resource_fetch_job").fetchone()
+    assert not drive.calls

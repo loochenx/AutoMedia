@@ -183,6 +183,153 @@ def candidates(conn, asset, policy: Policy):
     )
 
 
+MAX_PREVIEW_OPTIONS = 8
+_FILE_FACTS = ("id", "drive_id", "fid", "original_path", "path", "size", "ownership",
+               "identity_json", "state", "transfer_id")
+
+
+def _cloud_fact(conn, key):
+    row = conn.execute("SELECT * FROM cloud_file WHERE id=?", (key,)).fetchone()
+    if row is None:
+        return None
+    # Keep the provider code out of preview responses. A changed code still
+    # invalidates authorization, even if the rest of the metadata looks alike.
+    from hashlib import sha256
+    return {
+        **{name: row[name] for name in _FILE_FACTS},
+        "provider_sha256": sha256(row["pickcode"].encode()).hexdigest(),
+    }
+
+
+def freeze_options(conn, item_id: str, asset, options: list[dict]) -> None:
+    current = dict(
+        versionId=asset["current_version_id"],
+        path=asset["path"],
+        file=_cloud_fact(conn, asset["old_id"]),
+        specs=specs(asset["original_path"] or asset["path"]),
+    )
+    conn.executemany(
+        """INSERT INTO upgrade_preview_option(item_id,file_id,rank,current_json,candidate_json)
+           VALUES(?,?,?,?,?)""",
+        (
+            (item_id, option["fileId"], index, json.dumps(current, sort_keys=True),
+             json.dumps({**option, "file": _cloud_fact(conn, option["fileId"])}, sort_keys=True))
+            for index, option in enumerate(options[:MAX_PREVIEW_OPTIONS])
+        ),
+    )
+
+
+def preview_options(conn, item_id: str) -> tuple[dict | None, list[dict]]:
+    found = conn.execute(
+        """SELECT current_json,candidate_json FROM upgrade_preview_option
+           WHERE item_id=? ORDER BY rank""", (item_id,),
+    ).fetchall()
+    if not found:
+        return None, []
+    saved = json.loads(found[0]["current_json"])
+    current_file = saved["file"]
+    current = {
+        "specs": saved["specs"], "path": saved["path"],
+        "size": current_file["size"] if current_file else None,
+        "ownership": current_file["ownership"] if current_file else "unknown",
+        "evidence": "filename_only",
+    }
+    result = []
+    for row in found:
+        saved_candidate = json.loads(row["candidate_json"])
+        frozen = saved_candidate.pop("file")
+        if frozen is None:
+            continue
+        result.append({
+            **saved_candidate,
+            "evidence": "filename_only",
+            "selectable": bool(current_file and current_file["ownership"] in {"system", "user"}
+                               and frozen["ownership"] == "system"
+                               and _cloud_fact(conn, frozen["id"]) == frozen),
+        })
+    return current, result
+
+
+def select_frozen_option(conn, run_id: str, item_id: str, file_id: str, version_id: str) -> None:
+    row = conn.execute(
+        """SELECT o.current_json,o.candidate_json,a.path,a.current_version_id,ref.file_id AS old_id
+           FROM upgrade_preview_option o JOIN upgrade_item i ON i.id=o.item_id
+           JOIN media_asset a ON a.id=i.asset_id
+           JOIN cloud_file_reference ref ON ref.owner=a.current_version_id
+               AND ref.kind='asset' AND ref.active=1
+           WHERE i.run_id=? AND i.id=? AND i.version_id=? AND i.state='review' AND o.file_id=?
+             AND a.current_version_id=i.version_id AND a.state='present'""",
+        (run_id, item_id, version_id, file_id),
+    ).fetchall()
+    if len(row) != 1:
+        raise ValueError("候选或在库版本已变化，请重新预览")
+    saved = json.loads(row[0]["current_json"])
+    candidate = json.loads(row[0]["candidate_json"])
+    if (
+        not saved["file"] or not candidate["file"]
+        or (saved["versionId"], saved["path"], saved["file"])
+        != (row[0]["current_version_id"], row[0]["path"], _cloud_fact(conn, row[0]["old_id"]))
+        or candidate["file"] != _cloud_fact(conn, file_id)
+    ):
+        raise ValueError("候选或在库版本已变化，请重新预览")
+    conn.execute("UPDATE upgrade_item SET file_id=?,reason=? WHERE id=?", (file_id, candidate["reason"], item_id))
+
+
+def catalog_candidates(conn, run_id: str, item_id: str, root_id: str) -> list[dict]:
+    """Read exact catalog identities for a preview; never create a fetch or download."""
+    from app.resource_catalog import ResourceCatalog
+    from app.security import redact_sensitive
+
+    row = conn.execute(
+        """SELECT r.policy_json,a.path,v.observation_json, f.original_path,
+                  e.episode_id,e.output_tmdb_id,e.output_season,e.output_episode
+           FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
+           JOIN media_asset a ON a.id=i.asset_id AND a.current_version_id=i.version_id
+           JOIN asset_version v ON v.id=i.version_id
+           LEFT JOIN cloud_file_reference ref ON ref.owner=v.id AND ref.kind='asset' AND ref.active=1
+           LEFT JOIN cloud_file f ON f.id=ref.file_id
+           LEFT JOIN episode_asset_identity e ON e.asset_version_id=v.id
+           WHERE r.id=? AND i.id=? AND r.root_id=? AND r.state='preview'
+             AND r.rule_id IS NULL AND a.root_id=r.root_id AND a.state='present'
+             AND json_extract(v.observation_json,'$.status')='verified'""",
+        (run_id, item_id, root_id),
+    ).fetchall()
+    if len(row) != 1:
+        raise ValueError("资产或计划已变化，请重新预览")
+    work = row[0]
+    identity = json.loads(work["observation_json"]).get("identity")
+    policy = Policy.model_validate_json(work["policy_json"])
+    if not identity or not policy.matches(identity):
+        raise ValueError("作品身份或目标范围已变化，请重新预览")
+    tmdb_id, kind = identity["tmdb_id"], identity["kind"]
+    season, episode = identity.get("season") or 0, identity.get("episode") or 0
+    key = work["episode_id"]
+    if kind == "tv" and (
+        not key or (tmdb_id, season, episode)
+        != (work["output_tmdb_id"], work["output_season"], work["output_episode"])
+    ):
+        return []  # Never fall back to title-only or loose episode matching.
+    old = specs(work["original_path"] or work["path"])
+    sources = ResourceCatalog(conn).structured_search(
+        tmdb_id, kind, season, episode, limit=30, episode_identity_id=key,
+        preferred_source=policy.preferredSource,
+    )
+    result = []
+    for source in sources:
+        if source.get("auto_excluded") or not source.get("high_confidence"):
+            continue
+        title = redact_sensitive(source["title"])
+        value = specs(source["title"])
+        reason = compare(policy, old, value, source["title"], 0)
+        if reason not in {"upgrade", "unknown"}:
+            continue
+        result.append({
+            "title": title, "source": redact_sensitive(source.get("source") or ""),
+            "specs": value, "reason": reason, "evidence": "catalog_title_only",
+        })
+    return result[:MAX_PREVIEW_OPTIONS]
+
+
 def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
     identifier = str(uuid4())
     now = datetime.now(timezone.utc).isoformat()
@@ -221,11 +368,12 @@ def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
             # File names are preselection evidence only. A trusted probe must
             # independently confirm the actual tracks before automatic writes.
             status, reason = "review", "probe_required"
+        item_id = str(uuid4())
         conn.execute(
             """INSERT INTO upgrade_item(id,run_id,asset_id,version_id,file_id,state,reason)
             VALUES(?,?,?,?,?,?,?)""",
             (
-                str(uuid4()),
+                item_id,
                 identifier,
                 asset["id"],
                 asset["current_version_id"],
@@ -234,6 +382,8 @@ def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
                 reason,
             ),
         )
+        if not rule and status == "review":
+            freeze_options(conn, item_id, asset, options)
     if selected and count != len(set(selected)):
         raise ValueError("所选资产已变化")
     if not count and not rule:

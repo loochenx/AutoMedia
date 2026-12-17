@@ -12,7 +12,12 @@ type Policy = components["schemas"]["Policy"];
 type Asset = {id:string;path:string;identity:{kind:"movie"|"tv";tmdb_id:number;season:number|null};ownership:string};
 type Row = {id:string;path?:string;state:string;version:number;reason?:string;policy?:Policy;enabled?:number;
   created_at?:string;due_at?:string;run_id?:string;size?:number;files?:number;tasks?:number;items?:number};
-type Item = {id:string;path:string;candidate:string|null;file_id:string;version_id:string;reason:string;state:string;stale:number};
+type FileSpecs = {resolution?:number|null; depth?:number|null; dynamic?:string|null; codec?:string|null; audio?:string|null};
+type Option = {fileId:string; path:string; size:number; specs:FileSpecs; reason:string; selectable:boolean};
+type CurrentVersion = {path:string; specs:FileSpecs; size:number|null; ownership:string};
+type Item = {id:string;path:string;candidate:string|null;file_id:string;version_id:string;reason:string;state:string;stale:number;
+  current?:CurrentVersion|null; options?:Option[]};
+type Selection = {id:string;fileId:string;versionId:string;confirmOwned:boolean};
 type Run = {id:string;version:number;writesEnabled:boolean;rule_id:string|null;items:Item[];state:string};
 const tabs = [["upgrade-assets","新建"],["upgrade-rules","长期规则"],["upgrade-runs","执行记录"],["transfers","获取批次"],
   ["cloud-files","云端文件"],["reviews","待确认"],["recycle-entries","待回收"]];
@@ -21,6 +26,35 @@ const label = (value:string) => upgradeLabels[value] || "需关注";
 const workKey = (a:Asset) => a.identity.kind+"-"+a.identity.tmdb_id;
 const workName = (a:Asset) => a.path.split("/").filter(Boolean).slice(-3, -2)[0] || a.path;
 const command = (version=0) => ({version,operationId:createRequestId()});
+const describeSpecs = (file: {specs:FileSpecs;size:number|null}) => {
+  const spec = file.specs;
+  const values = [spec.resolution ? `${spec.resolution}p` : null, spec.dynamic, spec.depth ? `${spec.depth} bit` : null, spec.codec, spec.audio].filter(Boolean);
+  const size = file.size ? `${(file.size / 1024 / 1024).toFixed(0)} MB` : "大小未知";
+  return [values.length ? values.join(" · ") : "文件名未提供规格", size].join(" · ");
+};
+
+function CatalogCandidates({ runId, itemId }: { runId:string; itemId:string }) {
+  const [open, setOpen] = useState(false);
+  const search = useQuery({
+    queryKey: ["upgrade", "catalog", runId, itemId], enabled: open,
+    queryFn: () => api<{items:Array<{title:string; source:string; specs:FileSpecs; reason:string}>}>(
+      base + "upgrade-runs/" + encodeURIComponent(runId) + "/items/" + encodeURIComponent(itemId) + "/catalog-candidates",
+    ),
+    retry: false, refetchOnWindowFocus: false,
+  });
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>查看资源库候选</summary>
+    <p className="muted">只查已收录的来源，不下载。下面的规格是标题预估，不能用于直接替换。</p>
+    {search.isPending && open && <p role="status">正在查询资源库…</p>}
+    {search.error && <p role="alert">{search.error.message}</p>}
+    {search.data && (search.data.items.length ? <ul>
+      {search.data.items.map((option, index) => <li key={option.title + index}>
+        {option.title} · {option.source || "未知来源"} · {label(option.reason)}
+        <p className="muted">{describeSpecs({ ...option, size: null })}</p>
+      </li>)}
+    </ul> : <p>未找到身份及规格可供核对的来源。</p>)}
+  </details>;
+}
 
 export default function UpgradePage(){
   const confirmation=useConfirm();
@@ -35,7 +69,7 @@ export default function UpgradePage(){
   const [depth,setDepth] = useState("");
   const [dynamic,setDynamic] = useState("");
   const [run,setRun] = useState("");
-  const [selection,setSelection] = useState<Item[]>([]);
+  const [selection,setSelection] = useState<Selection[]>([]);
   const client = useQueryClient();
   const assets = useQuery({queryKey:["upgrade","assets"],queryFn:()=>api<Asset[]>(base+"upgrade-assets")});
   const works = new Map((assets.data || []).map(a=>[workKey(a),a]));
@@ -61,6 +95,11 @@ export default function UpgradePage(){
     resolution,depth:depth?Number(depth):null,dynamic:dynamic?[dynamic]:[],hours,autoAcquire:false};
   const result=preview.data;
   const busy=action.isPending;
+  const confirmed = selection.filter(picked => result?.items.some(i => (
+    i.id === picked.id && i.version_id === picked.versionId && !i.stale &&
+    i.options?.some(option => option.fileId === picked.fileId && option.selectable) &&
+    (i.current?.ownership === "system" || (i.current?.ownership === "user" && picked.confirmOwned))
+  )));
   const error=action.error || assets.error || list.error || preview.error;
   return <div className="upgrade-center">
     <PageHeader title="洗版中心"/>{confirmation.element}
@@ -100,16 +139,49 @@ export default function UpgradePage(){
     {run && result && <section className="panel">
       <h2>{label(result.state)} · {result.items.length} 项</h2>
       {!result.writesEnabled && <p className="muted">当前仅可核对候选，替换已暂停。</p>}
-      {result.items.map(i=><div className="upgrade-row" key={i.id}>
-        <div>{i.path}<p className="muted">{i.candidate || label(i.reason)}</p></div>
-        <span>{i.stale?"版本已变化":label(i.reason)}</span>
-        {result.writesEnabled && result.state==="preview" && !result.rule_id && i.candidate && !i.stale && i.state==="review" &&
-          <label><input type="checkbox" checked={selection.includes(i)} onChange={e=>setSelection(e.target.checked?[...selection,i]:selection.filter(v=>v.id!==i.id))}/>选择</label>}
-      </div>)}
+      {result.items.map(i => {
+        const options = i.options || [];
+        const selected = selection.find(v => v.id === i.id);
+        const canChoose = result.writesEnabled && result.state === "preview" && !result.rule_id && !i.stale && i.state === "review";
+        return <div className="upgrade-row" key={i.id}>
+          <div>{i.path}<p className="muted">{i.candidate || label(i.reason)}</p>
+            {i.current && options.length > 0 && <details>
+              <summary>对比当前版本和 {options.length} 个候选</summary>
+              <p className="muted">规格来自文件名，尚未核验视频轨道。不确定的属性不视为降级或升级。</p>
+              <p>当前版本：{describeSpecs(i.current)}</p>
+              <ul>{options.map(option => <li key={option.fileId}>
+                <span>{option.path} · {label(option.reason)}</span>
+                <p className="muted">{describeSpecs(option)}</p>
+              </li>)}</ul>
+            </details>}
+            {result.state === "preview" && !result.rule_id && !i.stale && ["search", "review"].includes(i.state) &&
+              <CatalogCandidates key={i.id} runId={result.id} itemId={i.id} />}
+          </div>
+          <span>{i.stale ? "版本已变化" : label(i.reason)}</span>
+          {canChoose && options.some(option => option.selectable) && <div className="upgrade-fields">
+            <label>选择候选版本<select value={selected?.fileId || ""} disabled={busy} onChange={e => {
+              const fileId = e.target.value;
+              setSelection(previous => [
+                ...previous.filter(v => v.id !== i.id),
+                ...(fileId ? [{ id: i.id, versionId: i.version_id, fileId, confirmOwned: false }] : []),
+              ]);
+            }}>
+              <option value="">不替换</option>
+              {options.filter(option => option.selectable).map(option => <option value={option.fileId} key={option.fileId}>{option.path}</option>)}
+            </select></label>
+            {selected && i.current?.ownership === "user" && <label>
+              <input type="checkbox" checked={selected.confirmOwned} disabled={busy} onChange={e => {
+                const confirmOwned = e.target.checked;
+                setSelection(previous => previous.map(v => v.id === i.id ? { ...v, confirmOwned } : v));
+              }} /> 允许替换播放入口，保留我提供的旧文件
+            </label>}
+          </div>}
+        </div>;
+      })}
       <div className="button-row">
-        {!!selection.length && <button disabled={busy} onClick={()=>{
-          confirmation.ask({title:"确认洗版",message:`替换所选 ${selection.length} 个版本？系统旧文件保护 7 天，用户文件保留。`,onConfirm:()=>
-            send("upgrade-runs/"+run+"/confirm",{...command(result.version),items:selection.map(i=>({id:i.id,fileId:i.file_id,versionId:i.version_id}))})});
+        {result.writesEnabled && result.state === "preview" && confirmed.length > 0 && <button disabled={busy} onClick={()=>{
+          confirmation.ask({title:"确认洗版",message:`替换所选 ${confirmed.length} 个版本？系统旧文件保护 7 天，你提供的旧文件不会自动回收。`,onConfirm:()=>
+            send("upgrade-runs/"+run+"/confirm",{...command(result.version),items:confirmed})});
         }}>确认洗版</button>}
         {result.state==="preview" && <button disabled={busy} onClick={()=>send("upgrade-runs/"+run+"/cancel",command(result.version))}>取消计划</button>}
       </div>
