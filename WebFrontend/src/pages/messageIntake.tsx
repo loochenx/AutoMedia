@@ -1,6 +1,6 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading } from "../components/UI";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
@@ -10,6 +10,8 @@ import type {
   MessageLinkRow as LinkRow,
   MessagePreviewResponse as Preview,
 } from "../types";
+import { jobDetailUrl } from "../features/jobs/presentation";
+import { createRequestId } from "../requestId";
 import { episodeCode, linkKindLabel } from "../uiLabels";
 import { PackFillDialog, type Resumable } from "./packParts";
 
@@ -545,6 +547,14 @@ export function MessageIntakeDialog({
   const [completed, setCompleted] = useState<Set<string>>(new Set());
   const [unknown, setUnknown] = useState(false);
   const action = useActionFeedback();
+  const localOperation = useRef("");
+  const operationId = params.get("intakeOp") || "";
+  const lookup = useQuery({
+    queryKey:["intake-receipt",operationId],
+    queryFn:({signal})=>api<CommitResult>("/api/v1/message/operations/"+encodeURIComponent(operationId),{signal}),
+    enabled:!!operationId && (unknown || operationId !== localOperation.current),
+    retry:false,
+  });
 
   const works = (params.get("works") || "").split(",").filter(Boolean);
   const batch = readBatchScans(params);
@@ -570,13 +580,14 @@ export function MessageIntakeDialog({
     return data;
   });
 
-  const viewResult = (data: CommitResult) => {
-    if (data.scanJobs.length) {
+  const viewResult = (data: CommitResult, receiptId?: string) => {
+    if (data.scanJobs.length || receiptId) {
       setParams(current => {
         const next = new URLSearchParams(current);
         for (const name of ["works", "sub", "scan", "batchScan"]) next.delete(name);
         data.scanJobs.forEach(job => next.append("batchScan", encodeBatchScan(job)));
-        next.set("scan", data.scanJobs[0].jobId);
+        if (data.scanJobs.length) next.set("scan", data.scanJobs[0].jobId);
+        if (receiptId) next.set("intakeOp",receiptId);
         return next;
       }, { replace: true });
     }
@@ -592,23 +603,36 @@ export function MessageIntakeDialog({
       url: row.url, subscriptionId: match.subscriptionId, action: mode,
       taskIds: mode === "scan_share" ? [] : match.fills.map(fill=>fill.taskId),
     }));
+    const operationId = createRequestId();
+    localOperation.current = operationId;
+    setParams(current => {
+      const next = new URLSearchParams(current);
+      next.set("intakeOp",operationId);
+      return next;
+    }, {replace:true});
     let data: CommitResult;
     try {
-      data = await post<CommitResult>("/api/v1/message/commit", { text, selections });
+      data = await post<CommitResult>("/api/v1/message/commit", { text, selections, operationId });
     } catch (error) {
       if (!(error instanceof ApiError) || ![400, 403, 404, 422].includes(error.status)) {
         setUnknown(true);
         throw new Error("结果待核对，请先查看原任务。", { cause: error });
       }
+      setParams(current=>{
+        const next=new URLSearchParams(current);
+        next.delete("intakeOp");
+        return next;
+      }, {replace:true});
       throw error;
     }
     const next: CommitResult = {
       scanJobs: [...new Map([...accepted.scanJobs, ...data.scanJobs].map(job=>[job.jobId,job])).values()],
       attachedTaskCount: accepted.attachedTaskCount + data.attachedTaskCount,
+      attachedTasks: [...(accepted.attachedTasks || []), ...(data.attachedTasks || [])],
     };
     setAccepted(next);
     setCompleted(new Set([...completed, ...chosen.map(link=>link.id)]));
-    if (chosen.length === remaining.length) viewResult(next);
+    if (chosen.length === remaining.length) viewResult(next, operationId);
     return next;
   }, undefined, { commitDraft: true });
 
@@ -623,6 +647,18 @@ export function MessageIntakeDialog({
           onClose={onClose}
           onDone={onDone}
         />
+      ) : operationId && (unknown || operationId !== localOperation.current) ? (
+        <section className="pack-panel">
+          {lookup.isFetching ? <Loading>正在核对本次提交…</Loading> : lookup.data ? <>
+            <p role="status">已受理 · {lookup.data.scanJobs.length} 个分享扫描 · {lookup.data.attachedTaskCount} 项获取任务</p>
+            {lookup.data.scanJobs.length > 0 && <button className="primary" onClick={()=>{if(lookup.data) viewResult(lookup.data,operationId);}}>查看本批进度</button>}
+            <Link to="/jobs">查看任务</Link>
+          </> : <>
+            <p role="status">暂未查到本次回执。不代表提交失败，请勿重复提交。</p>
+            <button className="primary" onClick={()=>void lookup.refetch()}>再次核对回执</button>
+            <Link to="/jobs">查看任务</Link>
+          </>}
+        </section>
       ) : preview ? (
         <PreviewScreen
           preview={preview}
@@ -645,6 +681,11 @@ export function MessageIntakeDialog({
           busy={action.busy}
         />
       )}
+      {(result?.attachedTasks?.length || lookup.data?.attachedTasks?.length) ? (
+        <ul aria-label="本次获取任务">{(result?.attachedTasks || lookup.data?.attachedTasks || []).map((task,index)=>
+          <li key={task.taskId}><Link to={jobDetailUrl("media:"+task.taskId)}>查看获取任务 {index+1}</Link></li>
+        )}</ul>
+      ) : null}
       <ActionNotice feedback={action.feedback} />
     </>
   );

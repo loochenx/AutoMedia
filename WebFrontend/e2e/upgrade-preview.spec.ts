@@ -411,3 +411,28 @@ test("取消最后一集不会把洗版范围扩大为全剧", async ({ page }) 
   await expect.poll(() => submitted.length).toBe(1);
   expect(submitted[0]).toEqual(expect.objectContaining({ scopeMode: "selected", assets: ["asset-1"] }));
 });
+
+test("从计划记录打开具体项目，刷新仍定位且不提交", async ({ page }) => {
+  await installMobileFixtures(page);
+  await page.route("**/api/v1/upgrade-assets", route => route.fulfill({json:[]}));
+  await page.route("**/api/v1/upgrade-runs?*", route => route.fulfill({json:[{
+    id:"stored-run", state:"preview", version:1, created_at:"2026-12-17T00:00:00Z",
+  }]}));
+  let writes = 0;
+  await page.route("**/api/v1/upgrade-runs/**", route => {
+    if (route.request().method() !== "GET") writes++;
+    return route.fulfill({json:{
+      id:"stored-run",state:"preview",version:1,writesEnabled:false,items:[
+        {id:"stored-item",path:"保留证据.strm",state:"review",reason:"upgrade",stale:0},
+      ],
+    }});
+  });
+  await page.goto("/library/upgrades?view=upgrade-runs");
+  await page.getByRole("button",{name:"查看计划"}).click();
+  await expect(page).toHaveURL(/run=stored-run/);
+  await page.reload();
+  await expect(page.getByText("保留证据.strm")).toBeVisible();
+  await page.goto("/library/upgrades?run=stored-run&item=stored-item");
+  await expect(page.locator("#upgrade-item-stored-item")).toBeFocused();
+  expect(writes).toBe(0);
+});

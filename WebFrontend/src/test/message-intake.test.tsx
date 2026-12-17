@@ -348,10 +348,10 @@ describe("批量补集", () => {
     fireEvent.click(screen.getByRole("button", { name: "离线下载 · 1 项" }));
     await waitFor(() => {
       expect(calls.filter(call=>call.url.includes("/message/commit")).map(call=>call.body)).toEqual([
-        { text: "一段消息", selections: [
+        { text: "一段消息", operationId: expect.any(String), selections: [
           { url: "https://115.com/s/swzpack", subscriptionId: "sub-tv", taskIds: [], action: "scan_share" },
         ] },
-        { text: "一段消息", selections: [{
+        { text: "一段消息", operationId: expect.any(String), selections: [{
           url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
           subscriptionId: "sub-tv", taskIds: ["task-15"], action: "offline_download",
         }] },
@@ -377,9 +377,25 @@ describe("批量补集", () => {
     expect(await screen.findByLabelText("选中 S01E12")).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByTestId("address")).toHaveTextContent(
-        "/resources?action=message&batchScan=sub-tv%2Cjob-1&scan=job-1",
+        /\/resources\?action=message.*batchScan=sub-tv%2Cjob-1&scan=job-1/,
       );
     });
+  });
+
+  it("从原操作链接只读取回执，不重新提交", async () => {
+    const calls: StubCall[] = [];
+    const op = "467d2e0b-98a3-4a58-8905-bda03e7e93d2";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url=String(input);
+      calls.push({url,body:init?.body || null});
+      if(url.endsWith("/message/operations/"+op)) {
+        return response({scanJobs:[],attachedTaskCount:1,attachedTasks:[{taskId:"kept-task",subscriptionId:"sub-tv"}]});
+      }
+      return response({items:[],total:0,nextCursor:null});
+    }));
+    renderPage("/resources?action=message&intakeOp="+op);
+    expect(await screen.findByRole("link",{name:"查看获取任务 1"})).toHaveAttribute("href","/jobs/media%3Akept-task");
+    expect(calls.filter(call=>call.url.includes("/message/"))).toEqual([{url:"/api/v1/message/operations/"+op,body:null}]);
   });
 
   it("同一作品的两个扫描独立恢复，切换请求对应作业", async () => {

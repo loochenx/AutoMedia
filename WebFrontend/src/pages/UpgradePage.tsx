@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
@@ -152,10 +152,27 @@ function CatalogCandidates({ runId, itemId, version, enabled, acquisition }: {
 
 export default function UpgradePage(){
   const confirmation=useConfirm();
-  const [params] = useSearchParams();
+  const [params,setParams] = useSearchParams();
   const [work,setWork] = useState(params.get("work") || "");
-  const [tab,setTab] = useState(params.get("run") ? "upgrade-runs" : "upgrade-assets");
-  const [offset,setOffset] = useState(0);
+  const run=params.get("run") || "";
+  const item=params.get("item") || "";
+  const requestedView=params.get("view");
+  const tab=run ? "upgrade-runs" : tabs.find(([id])=>id===requestedView)?.[0] || "upgrade-assets";
+  const rawOffset=Number(params.get("offset"));
+  const offset=Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+  const setOffset=(value:number)=>setParams(previous=>{
+    const next=new URLSearchParams(previous);
+    if(value) next.set("offset",String(value)); else next.delete("offset");
+    return next;
+  });
+  const openView=(view:string, runId?:string, itemId?:string)=>setParams(previous=>{
+    const next=new URLSearchParams(previous);
+    next.set("view",view);
+    if(view !== tab) next.delete("offset");
+    if(runId) next.set("run",runId); else next.delete("run");
+    if(itemId) next.set("item",itemId); else next.delete("item");
+    return next;
+  });
   const [season,setSeason] = useState("");
   const [ids,setIds] = useState<string[]>([]);
   const [pickEpisodes,setPickEpisodes] = useState(false);
@@ -165,7 +182,6 @@ export default function UpgradePage(){
   const [excluded,setExcluded] = useState("");
   const [depth,setDepth] = useState("");
   const [dynamic,setDynamic] = useState("");
-  const [run,setRun] = useState(params.get("run") || "");
   const [selection,setSelection] = useState<Selection[]>([]);
   const client = useQueryClient();
   const assets = useQuery({queryKey:["upgrade","assets"],queryFn:()=>api<Asset[]>(base+"upgrade-assets")});
@@ -191,8 +207,8 @@ export default function UpgradePage(){
       api<{id:string;state?:string}>(base+url,{method,body:body?JSON.stringify(body):undefined}),
     onSuccess:async (response,{url})=>{
       setSelection([]);
-      if(url==="upgrade-runs"){setTab("upgrade-runs");setRun(response.id);}
-      if(url==="upgrade-rules")setTab("upgrade-rules");
+      if(url==="upgrade-runs" && response.id) openView("upgrade-runs", response.id);
+      if(url==="upgrade-rules") openView("upgrade-rules");
       await client.invalidateQueries({queryKey:["upgrade"]});
     },
   });
@@ -224,6 +240,13 @@ export default function UpgradePage(){
     excludeEpisodes:current?.identity.kind==="tv" ? [...new Set(exclusions)] : [],
   };
   const result=preview.data;
+  const hasTarget=!!item && !!result?.items.some(row=>row.id===item);
+  useEffect(()=>{
+    if (!hasTarget) return;
+    const target=document.getElementById("upgrade-item-"+item);
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView({block:"nearest"});
+  }, [run,item,hasTarget]);
   const busy=action.isPending;
   const isAcquiring = result?.items.some(item=>item.acquisitions?.some(liveAcquisition));
   const confirmed = selection.filter(picked => result?.items.some(i => (
@@ -236,7 +259,7 @@ export default function UpgradePage(){
     <PageHeader title="洗版中心"/>{confirmation.element}
     <Link to="/jobs?view=reviews">{params.get("from") === "reviews" ? "返回资源待确认" : "查看资源待确认"}</Link>
     <div className="button-row work-tabs">{tabs.map(([id,name])=><button key={id} aria-pressed={id===tab}
-      className={id===tab?"is-current":""} onClick={()=>{setTab(id);setRun("");setOffset(0);setSelection([]);action.reset();}}>{name}</button>)}</div>
+      className={id===tab?"is-current":""} onClick={()=>{if(id!==tab || run) openView(id);setSelection([]);action.reset();}}>{name}</button>)}</div>
     {error && <p role="alert">{error.message}</p>}
     {action.isSuccess && <p role="status">{action.variables.url.endsWith("/bind") ? "文件归属已核验，请重新预览洗版。" : action.data.state?label(action.data.state):"操作已记录"}</p>}
     {(assets.isLoading || list.isLoading || preview.isLoading) && <p role="status">正在加载…</p>}
@@ -310,6 +333,7 @@ export default function UpgradePage(){
     </section>}
     {run && result && <section className="panel">
       <h2>{label(result.state)} · {result.items.length} 项</h2>
+      {item && !hasTarget && <p role="status">找不到原处理项，已打开所属计划。</p>}
       {result.catalogReview && <details>
         <summary>目录检索 · {result.catalogReview.total} 条结果</summary>
         <p className="muted">命中不代表已确认作品或分集，不会自动接收未核对的文件。</p>
@@ -330,7 +354,7 @@ export default function UpgradePage(){
         const selected = selection.find(v => v.id === i.id);
         const acquisition = i.acquisitions?.[0];
         const canChoose = !isAcquiring && result.writesEnabled && result.state === "preview" && !result.rule_id && !i.stale && i.state === "review";
-        return <div className="upgrade-row" key={i.id}>
+        return <div className="upgrade-row" key={i.id} id={"upgrade-item-"+i.id} tabIndex={-1}>
           <div>{i.path}<p className="muted">{i.candidate || label(i.reason)}</p>
             {i.current && options.length > 0 && <details>
               <summary>对比当前版本和 {options.length} 个候选</summary>
@@ -413,9 +437,9 @@ export default function UpgradePage(){
             {p && <><button disabled={busy} onClick={()=>send(url,{...command(row.version),policy:p,enabled:!row.enabled},"PATCH")}>{row.enabled?"暂停":"启用"}</button>
               {!!row.enabled && <button disabled={busy} onClick={()=>send(url+"/check",command(row.version))}>立即检查</button>}
               <button disabled={busy} onClick={()=>{confirmation.ask({title:"停止规则",message:"停止此规则并保留历史？",onConfirm:()=>send(url,command(row.version),"DELETE")});}}>停止</button></>}
-            {(tab==="upgrade-runs" || row.run_id) && <button onClick={()=>{setSelection([]);setRun(row.run_id||row.id);}}>查看计划</button>}
+            {(tab==="upgrade-runs" || row.run_id) && <button onClick={()=>{setSelection([]);openView("upgrade-runs",row.run_id||row.id);}}>查看计划</button>}
             {tab==="transfers" && <TransferBatchDetails key={row.id} id={row.id} onRun={id=>{
-              setSelection([]);setTab("upgrade-runs");setRun(id);setOffset(0);
+              setSelection([]);openView("upgrade-runs",id);
             }}/>}
             {tab==="transfers" && <button disabled={busy} onClick={()=>send(url+"/recheck")}>重新核对</button>}
             {tab==="cloud-files" && <button disabled={busy} onClick={()=>send(url+"/verify")}>核验文件</button>}

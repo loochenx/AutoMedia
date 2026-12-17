@@ -1016,9 +1016,15 @@ class MessageCommitScanJob(TransportModel):
     jobId: str
 
 
+class MessageCommitTask(TransportModel):
+    taskId: str
+    subscriptionId: str
+
+
 class MessageCommitResponse(TransportModel):
     scanJobs: list[MessageCommitScanJob]
     attachedTaskCount: int
+    attachedTasks: list[MessageCommitTask] = Field(default_factory=list)
 
 
 # Temp import

@@ -7551,6 +7551,18 @@
       },
       "MessageCommit": {
         "properties": {
+          "operationId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operationid"
+          },
           "selections": {
             "items": {
               "$ref": "#/components/schemas/MessageSelection"
@@ -7578,6 +7590,13 @@
           "attachedTaskCount": {
             "title": "Attachedtaskcount",
             "type": "integer"
+          },
+          "attachedTasks": {
+            "items": {
+              "$ref": "#/components/schemas/MessageCommitTask"
+            },
+            "title": "Attachedtasks",
+            "type": "array"
           },
           "scanJobs": {
             "items": {
@@ -7616,6 +7635,25 @@
           "jobId"
         ],
         "title": "MessageCommitScanJob",
+        "type": "object"
+      },
+      "MessageCommitTask": {
+        "additionalProperties": true,
+        "properties": {
+          "subscriptionId": {
+            "title": "Subscriptionid",
+            "type": "string"
+          },
+          "taskId": {
+            "title": "Taskid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "subscriptionId"
+        ],
+        "title": "MessageCommitTask",
         "type": "object"
       },
       "MessageFill": {
@@ -22855,6 +22893,46 @@
           }
         },
         "summary": "Commit Message"
+      }
+    },
+    "/api/v1/message/operations/{operation_id}": {
+      "get": {
+        "operationId": "get_message_operation_api_v1_message_operations__operation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageCommitResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Message Operation"
       }
     },
     "/api/v1/message/preview": {

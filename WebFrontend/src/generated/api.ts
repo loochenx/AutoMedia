@@ -1204,6 +1204,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/message/operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Message Operation */
+        get: operations["get_message_operation_api_v1_message_operations__operation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/message/preview": {
         parameters: {
             query?: never;
@@ -5725,6 +5742,8 @@ export interface components {
         };
         /** MessageCommit */
         MessageCommit: {
+            /** Operationid */
+            operationId?: string | null;
             /** Selections */
             selections: components["schemas"]["MessageSelection"][];
             /** Text */
@@ -5734,6 +5753,8 @@ export interface components {
         MessageCommitResponse: {
             /** Attachedtaskcount */
             attachedTaskCount: number;
+            /** Attachedtasks */
+            attachedTasks?: components["schemas"]["MessageCommitTask"][];
             /** Scanjobs */
             scanJobs: components["schemas"]["MessageCommitScanJob"][];
         } & {
@@ -5747,6 +5768,15 @@ export interface components {
             subscriptionId: string;
             /** Title */
             title: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** MessageCommitTask */
+        MessageCommitTask: {
+            /** Subscriptionid */
+            subscriptionId: string;
+            /** Taskid */
+            taskId: string;
         } & {
             [key: string]: unknown;
         };
@@ -11307,6 +11337,37 @@ export interface operations {
                 "application/json": components["schemas"]["MessageCommit"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageCommitResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_message_operation_api_v1_message_operations__operation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

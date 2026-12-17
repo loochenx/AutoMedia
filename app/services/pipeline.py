@@ -954,9 +954,9 @@ class PipelineEngine:
         from app.application.message_commands import message_work_async
         return await message_work_async(self.conn,text,subscription_ids=subscription_ids)
 
-    async def commit_message_links_async(self,text: str,selections: Sequence[dict]) -> dict:
+    async def commit_message_links_async(self,text: str,selections: Sequence[dict], *, operation_id: str | None=None) -> dict:
         from app.application.message_commands import message_work_async
-        return await message_work_async(self.conn,text,selections=selections)
+        return await message_work_async(self.conn,text,selections=selections,operation_id=operation_id)
 
     def _known_resources(self, urls: Iterable[str]) -> Dict[str, Dict[str, Any]]:
         return self.message_intake._known_resources(urls)
