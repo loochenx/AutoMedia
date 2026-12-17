@@ -160,3 +160,53 @@ test("单文件获取先核对再授权，丢回执仍沿用同一授权，不�
   await expect.poll(() => runSaves).toBe(2);
   expect(transferCalls).toBe(0);
 });
+
+test("同一分享的多集只产生一次批次授权，不自动替换任何原版", async ({ page }) => {
+  await installMobileFixtures(page);
+  let accepted = false;
+  const calls: unknown[] = [];
+  await page.route("**/api/v1/upgrade-assets", route=>route.fulfill({json:[]}));
+  await page.route("**/api/v1/upgrade-runs?*", route=>route.fulfill({json:[]}));
+  await page.route("**/api/v1/upgrade-runs/batch-demo", route=>route.fulfill({json:{
+    id:"batch-demo",version:1,state:"preview",rule_id:null,writesEnabled:true,acquisitionEnabled:true,
+    policy:{kind:"tv",tmdbId:123,season:1,resolution:2160,hours:24},
+    items:[1,2].map(n=>({id:"item"+n,asset_id:"asset"+n,path:`第 ${n} 集.strm`,
+      version_id:"v"+n,state:"search",reason:"no_candidate",stale:0,options:[],
+      acquisitions:accepted?[{id:"batch-demo-receipt",state:"authorized"}]:[],
+    })),
+  }}));
+  await page.route("**/api/v1/upgrade-runs/batch-demo/acquisition-groups", route=>route.fulfill({json:[
+    {id:"g".repeat(64),title:"测试剧同分享",count:2},
+  ]}));
+  await page.route("**/api/v1/upgrade-runs/batch-demo/acquisition-group-preview", route=>{
+    expect(route.request().postDataJSON()).toEqual({groupId:"g".repeat(64)});
+    return route.fulfill({json:{
+      previewId:"11111111-1111-4111-8111-111111111111",expiresAt:"2099-01-01T00:00:00Z",
+      items:[{itemId:"item1",name:"第一集.2160p.mkv",size:2000000},{itemId:"item2",name:"第二集.2160p.mkv",size:2100000}],
+    }});
+  });
+  await page.route("**/api/v1/upgrade-runs/batch-demo/acquisition-group-confirm", route=>{
+    calls.push(route.request().postDataJSON());
+    accepted = true;
+    return route.fulfill({status:202,json:{id:"batch-demo-receipt",state:"authorized"}});
+  });
+  await page.route("**/api/v1/upgrade-runs/batch-demo/confirm", route=>{
+    calls.push("不应替换");
+    return route.fulfill({status:500,json:{}});
+  });
+  await page.goto("/library/upgrades?run=batch-demo");
+  await page.getByText("查找同一分享的多集文件", {exact:true}).click();
+  await page.getByLabel("选择同分享候选").selectOption("g".repeat(64));
+  await page.getByRole("button",{name:"核对整批文件"}).click();
+  await expect(page.getByText("已核对 2 个文件")).toBeVisible();
+  await page.getByText("查看逐集文件",{exact:true}).click();
+  await expect(page.getByText(/第二集.2160p.mkv/)).toBeVisible();
+  expect(calls).toEqual([]);
+  await page.getByRole("button",{name:"获取 2 个文件，保留原版"}).click();
+  await expect(page.getByText("已授权获取，等待处理。原版保留。")).toHaveCount(2);
+  expect(calls).toEqual([{
+    version:1,operationId:expect.stringMatching(requestIdV4),confirm:true,
+    previewId:"11111111-1111-4111-8111-111111111111",
+  }]);
+  await expect(page.getByRole("button",{name:"确认洗版",exact:true})).toHaveCount(0);
+});

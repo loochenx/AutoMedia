@@ -49,6 +49,29 @@ class AcquisitionAccepted(BaseModel):
     state: Literal["authorized"]
 
 
+class AcquisitionGroup(BaseModel):
+    id: str
+    title: str
+    count: int
+
+
+class AcquisitionGroupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    groupId: str = Field(min_length=64,max_length=64)
+
+
+class AcquisitionGroupFile(BaseModel):
+    itemId: str
+    name: str
+    size: int
+
+
+class AcquisitionGroupTicket(BaseModel):
+    previewId: str
+    expiresAt: str
+    items: list[AcquisitionGroupFile]
+
+
 class AcquisitionConsent(Command):
     previewId: str = Field(min_length=36, max_length=36)
     confirm: Literal[True]
@@ -356,8 +379,15 @@ def create_router(services: Any) -> APIRouter:
             item["current"], item["options"] = upgrades.preview_options(db(), item["id"])
             item["acquisitions"] = rows(
                 db(),
-                """SELECT id,state,created_at,updated_at FROM upgrade_acquisition
-                   WHERE item_id=? ORDER BY created_at DESC LIMIT 8""", item["id"],
+                """SELECT a.id,
+                          CASE WHEN m.outcome='review' OR (a.state='blocked' AND t.state='completed')
+                               THEN 'review' ELSE a.state END AS state,
+                          a.created_at,a.updated_at
+                   FROM upgrade_acquisition a JOIN transfer_job t ON t.id=a.transfer_id
+                   LEFT JOIN upgrade_acquisition_member m
+                        ON m.acquisition_id=a.id AND m.item_id=?
+                   WHERE a.item_id=? OR m.item_id IS NOT NULL ORDER BY a.created_at DESC LIMIT 8""",
+                item["id"],item["id"],
             )
         return record
 
@@ -401,6 +431,45 @@ def create_router(services: Any) -> APIRouter:
 
         return execute(db(), root() + "/acquisition/" + key + "/" + item_id, cmd, action)
 
+    @router.get("/upgrade-runs/{key}/acquisition-groups", response_model=list[AcquisitionGroup])
+    async def acquisition_groups(key: str):
+        one(db(),"SELECT id FROM upgrade_run WHERE id=? AND root_id=?",key,root())
+        if not upgrade_acquisition.enabled():
+            return []
+        return [dict(id=g["id"],title=g["title"],count=len(g["selections"]))
+                for g in upgrade_acquisition.group_suggestions(db(),root(),key)]
+
+    @router.post("/upgrade-runs/{key}/acquisition-group-preview", response_model=AcquisitionGroupTicket)
+    async def preview_acquisition_group(key: str, cmd: AcquisitionGroupRequest):
+        engine = services.api_pipeline
+        try:
+            if not upgrade_acquisition.enabled():
+                raise ValueError("获取未开启")
+            group = next((g for g in upgrade_acquisition.group_suggestions(db(),root(),key)
+                          if g["id"]==cmd.groupId),None)
+            if not group:
+                raise ValueError("分享范围已变化")
+            item,resource=group["selections"][0]
+            scope,_=upgrade_acquisition._current(db(),root(),key,item,resource)
+            _,client=engine.drive(scope["drive_id"])
+            return await upgrade_acquisition.prepare_group(
+                db(),root(),key,group["selections"],scope["drive_id"],client,
+            )
+        except (ValueError,RuntimeError,OSError,httpx.HTTPError):
+            raise HTTPException(409,"无法确认同一分享中每集的唯一文件，未提交获取") from None
+
+    @router.post("/upgrade-runs/{key}/acquisition-group-confirm", status_code=202, response_model=AcquisitionAccepted)
+    async def confirm_acquisition_group(key: str, cmd: AcquisitionConsent):
+        def action():
+            config=services.api_pipeline.config
+            target=upgrade_acquisition.isolated_temp_root(
+                getattr(config,"tempDir",None),getattr(config,"targetDir",None),
+            )
+            identifier=upgrade_acquisition.authorize_group(db(),root(),key,cmd.previewId,cmd.version,target)
+            return {"id":identifier,"state":"authorized"}
+
+        return execute(db(),root()+"/acquisition-group/"+key,cmd,action)
+
     @router.post("/upgrade-runs/{key}/cancel")
     async def cancel(key: str, cmd: Command):
         def action():
@@ -438,7 +507,10 @@ def create_router(services: Any) -> APIRouter:
                WHERE r.root_id=? AND (alert.id IS NOT NULL OR (
                    r.state='preview' AND i.state='review' AND a.state='present' AND a.current_version_id=i.version_id
                    AND NOT EXISTS(SELECT 1 FROM upgrade_acquisition held
-                     WHERE held.item_id=i.id AND held.state IN ('authorized','observe_only'))
+                     WHERE held.state IN ('authorized','observe_only') AND (
+                       held.item_id=i.id OR EXISTS(SELECT 1 FROM upgrade_acquisition_member member
+                                                   WHERE member.acquisition_id=held.id AND member.item_id=i.id)
+                     ))
                ))
                ORDER BY COALESCE(alert.updated_at,r.created_at) DESC,id LIMIT 200""",
             root_id,

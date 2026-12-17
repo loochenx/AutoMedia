@@ -55,6 +55,94 @@
         "title": "AcquisitionConsent",
         "type": "object"
       },
+      "AcquisitionGroup": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "count"
+        ],
+        "title": "AcquisitionGroup",
+        "type": "object"
+      },
+      "AcquisitionGroupFile": {
+        "properties": {
+          "itemId": {
+            "title": "Itemid",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "itemId",
+          "name",
+          "size"
+        ],
+        "title": "AcquisitionGroupFile",
+        "type": "object"
+      },
+      "AcquisitionGroupRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "groupId": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Groupid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "groupId"
+        ],
+        "title": "AcquisitionGroupRequest",
+        "type": "object"
+      },
+      "AcquisitionGroupTicket": {
+        "properties": {
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AcquisitionGroupFile"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "previewId": {
+            "title": "Previewid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "previewId",
+          "expiresAt",
+          "items"
+        ],
+        "title": "AcquisitionGroupTicket",
+        "type": "object"
+      },
       "AcquisitionPreview": {
         "additionalProperties": false,
         "properties": {
@@ -28105,6 +28193,147 @@
           }
         },
         "summary": "Run"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/acquisition-group-confirm": {
+      "post": {
+        "operationId": "confirm_acquisition_group_api_v1_upgrade_runs__key__acquisition_group_confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionConsent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Acquisition Group"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/acquisition-group-preview": {
+      "post": {
+        "operationId": "preview_acquisition_group_api_v1_upgrade_runs__key__acquisition_group_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionGroupTicket"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Acquisition Group"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/acquisition-groups": {
+      "get": {
+        "operationId": "acquisition_groups_api_v1_upgrade_runs__key__acquisition_groups_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AcquisitionGroup"
+                  },
+                  "title": "Response Acquisition Groups Api V1 Upgrade Runs  Key  Acquisition Groups Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Acquisition Groups"
       }
     },
     "/api/v1/upgrade-runs/{key}/cancel": {

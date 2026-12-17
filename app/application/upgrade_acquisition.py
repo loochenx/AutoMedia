@@ -178,6 +178,106 @@ def _other_transfer(conn: sqlite3.Connection, scope: dict, own_id: str = "") -> 
     )
 
 
+def _members(frozen: dict) -> list[dict]:
+    raw = frozen.get("members")
+    return raw if raw is not None else [frozen]
+
+
+def _select_members(conn: sqlite3.Connection, members: list[dict]) -> tuple[list[dict], str]:
+    if not (1 <= len(members) <= 40):
+        raise ValueError("批次最多核对 40 个文件")
+    anchor = members[0]
+    urls = set()
+    selection = []
+    for saved in members:
+        scope, url = _current(
+            conn, saved["root_id"], saved["run_id"], saved["item_id"], saved["resource_id"]
+        )
+        file = ShareFile(**saved["file"])
+        _validate_file_scope(scope, file)
+        if dict(scope, file=asdict(file)) != saved or any(
+            saved.get(k) != anchor.get(k)
+            for k in ("run_id", "root_id", "run_version", "drive_id", "share_hash", "url_hash")
+        ):
+            raise ValueError("候选、文件范围或在库版本已变化，请重新预览")
+        urls.add(url)
+        selection.append(file)
+    if (
+        len(urls) != 1
+        or len({m["item_id"] for m in members}) != len(members)
+        or len({f.fid for f in selection}) != len(members)
+        or len({f.name.casefold() for f in selection}) != len(members)
+        or (
+            len(members) > 1
+            and (
+                not all(m.get("episode_id") for m in members)
+                or len({m["episode_id"] for m in members}) != len(members)
+            )
+        )
+    ):
+        raise ValueError("批次文件或分集身份相互冲突")
+    return members, next(iter(urls))
+
+
+def _insert_permission(conn: sqlite3.Connection, members: list[dict], url: str, target: str) -> str:
+    anchor = members[0]
+    require_drive_for_binding(conn, anchor["drive_id"])
+    if _other_transfer(conn, anchor):
+        raise ValueError("同一来源已有获取记录，请先核对原结果，未重复提交")
+    for member in members:
+        if conn.execute(
+            """SELECT 1 FROM upgrade_acquisition a LEFT JOIN upgrade_acquisition_member m ON m.acquisition_id=a.id
+               JOIN upgrade_item reserved ON reserved.id=COALESCE(m.item_id,a.item_id)
+               JOIN upgrade_item wanted ON wanted.id=?
+               WHERE a.state IN ('authorized','observe_only') AND reserved.asset_id=wanted.asset_id
+                 AND reserved.version_id=wanted.version_id LIMIT 1""",
+            (member["item_id"],),
+        ).fetchone():
+            raise ValueError("已有获取等待核对")
+    key = str(uuid4())
+    work = PurePosixPath(target)
+    if not work.is_absolute() or ".." in work.parts or not work.name:
+        raise ValueError("获取工作目录无效")
+    target = str(work.parent / "洗版候选" / work.name)
+    acquisition.batch_path(target, key)
+    now = acquisition.stamp()
+    conn.execute(
+        """INSERT INTO transfer_job(id,url,url_hash,share_hash,drive_id,target_dir,
+           transfer_type,state,selected_file_ids_json,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,'share','pending',?,?,?)""",
+        (
+            key,
+            url,
+            anchor["url_hash"],
+            anchor["share_hash"],
+            anchor["drive_id"],
+            target,
+            _json([m["file"]["fid"] for m in members]),
+            now,
+            now,
+        ),
+    )
+    conn.execute(
+        """INSERT INTO upgrade_acquisition VALUES(?,?,?,?,?,?,'authorized',?,?,NULL)""",
+        (
+            key,
+            anchor["item_id"],
+            key,
+            anchor["drive_id"],
+            anchor["share_hash"],
+            _json(anchor if len(members) == 1 else {"members": members}),
+            now,
+            now,
+        ),
+    )
+    if len(members) > 1:
+        conn.executemany(
+            "INSERT INTO upgrade_acquisition_member VALUES(?,?,?,NULL,'waiting')",
+            ((key, m["item_id"], m["file"]["fid"]) for m in members),
+        )
+    return key
+
+
 def authorize(
     conn: sqlite3.Connection,
     root_id: str,
@@ -191,48 +291,18 @@ def authorize(
     """Record explicit approval. Caller resolves target from trusted drive config."""
     if not enabled():
         raise ValueError("获取未开启")
-    file.validate()
     with write_transaction(conn):
         scope, url = _current(conn, root_id, run_id, item_id, resource_id)
         _validate_file_scope(scope, file)
         scope["file"] = asdict(file)
         if _hash(scope) != proof:
             raise ValueError("候选、文件范围或在库版本已变化，请重新预览")
-        require_drive_for_binding(conn, scope["drive_id"])
-        if _other_transfer(conn, scope):
-            raise ValueError("同一来源已有获取记录，请先核对原结果，未重复提交")
-        key = str(uuid4())
-        # Dedicated logical target prevents subscription jobs adopting the wash-only transfer.
-        work = PurePosixPath(target)
-        if not work.is_absolute() or ".." in work.parts or not work.name:
-            raise ValueError("获取工作目录无效")
-        target = str(work.parent / "洗版候选" / work.name)
-        acquisition.batch_path(target, key)
-        now = acquisition.stamp()
-        conn.execute(
-            """INSERT INTO transfer_job(id,url,url_hash,share_hash,drive_id,target_dir,
-               transfer_type,state,selected_file_ids_json,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,'share','pending',?,?,?)""",
-            (
-                key,
-                url,
-                scope["url_hash"],
-                scope["share_hash"],
-                scope["drive_id"],
-                target,
-                _json([file.fid]),
-                now,
-                now,
-            ),
-        )
-        conn.execute(
-            """INSERT INTO upgrade_acquisition VALUES(?,?,?,?,?,?,'authorized',?,?,NULL)""",
-            (key, item_id, key, scope["drive_id"], scope["share_hash"], _json(scope), now, now),
-        )
-    return key
+        return _insert_permission(conn, [scope], url, target)
 
 
-def consume(conn: sqlite3.Connection, key: str, selected: ShareFile) -> tuple[str, str, str]:
+def consume(
+    conn: sqlite3.Connection, key: str, selected: ShareFile | list[ShareFile]
+) -> tuple[str, str, str]:
     """Once consumed, worker restarts may only observe this exact provider request."""
     if not enabled() or conn.in_transaction:
         raise ValueError("获取已暂停或许可无法独立持久化")
@@ -245,27 +315,26 @@ def consume(conn: sqlite3.Connection, key: str, selected: ShareFile) -> tuple[st
         if not row:
             raise ValueError("授权已消耗或任务已变化，未再次提交")
         frozen = json.loads(row["scope_json"])
-        scope, url = _current(
-            conn, frozen["root_id"], frozen["run_id"], frozen["item_id"], frozen["resource_id"]
-        )
-        _validate_file_scope(scope, selected)
-        expected = dict(scope, file=asdict(selected))
+        members, url = _select_members(conn, _members(frozen))
+        scope = members[0]
+        chosen = selected if isinstance(selected, list) else [selected]
+        expected = [m["file"] for m in members]
         binding = conn.execute(
             "SELECT * FROM transfer_target_binding WHERE transfer_id=?", (key,)
         ).fetchone()
         if (
-            expected != frozen
+            [asdict(file) for file in chosen] != expected
             or _other_transfer(conn, scope, key)
             or row["url"] != url
             or row["drive_id"] != scope["drive_id"]
-            or json.loads(row["selected_file_ids_json"]) != [selected.fid]
+            or json.loads(row["selected_file_ids_json"]) != [f.fid for f in chosen]
             or binding is None
             or binding["drive_id"] != scope["drive_id"]
             or binding["work_root"] != row["target_dir"]
             or binding["path"] != acquisition.batch_path(row["target_dir"], key)
             or not binding["cid"]
             or binding["cid"] == "0"
-            or json.loads(binding["expected_json"]) != [[selected.name, selected.size]]
+            or json.loads(binding["expected_json"]) != sorted([f.name, f.size] for f in chosen)
         ):
             raise ValueError("授权、文件或目录证明已变化，未提交获取")
         require_drive_for_binding(conn, scope["drive_id"])
@@ -413,6 +482,143 @@ def authorize_prepared(
         return result
 
 
+def group_suggestions(conn: sqlite3.Connection, root: str, run: str) -> list[dict]:
+    """Recommend a bounded group from existing catalog rows, without provider IO."""
+    from app.security import redact_sensitive
+    from app.services.filesystem_catalog.query import CatalogQuery
+
+    groups: dict[tuple[str, str], dict] = {}
+    with CatalogQuery(conn).snapshot():
+        items = conn.execute(
+            """SELECT i.id FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
+               JOIN media_asset a ON a.id=i.asset_id AND a.current_version_id=i.version_id
+               WHERE r.id=? AND r.root_id=? AND r.rule_id IS NULL AND r.state='preview'
+                 AND i.state IN ('search','review') AND a.state='present'
+               ORDER BY a.path LIMIT 161""",
+            (run, root),
+        ).fetchall()
+        if len(items) > 160:
+            return []  # Ask for a narrower preview; don't silently truncate a group.
+        for item in items:
+            work, sources = upgrades.catalog_source_rows(conn, run, item["id"], root)
+            if not work.get("episode_id") or not work.get("drive_id"):
+                continue
+            for source in sources:
+                url = source.get("transfer_url") or ""
+                if (
+                    not is_115_share(url)
+                    or source.get("transfer_type") != "share"
+                    or source.get("access_code_review_required")
+                    or source.get("share_hash") != resource_share_hash(url)
+                ):
+                    continue
+                key = (work["drive_id"], resource_url_hash(url))
+                group = groups.get(key)
+                if group is None:
+                    if _other_transfer(
+                        conn,
+                        dict(drive_id=key[0], share_hash=source["share_hash"], url_hash=key[1]),
+                    ):
+                        continue
+                    group = groups[key] = dict(
+                        id=_hash([run, *key]),
+                        title=redact_sensitive(source["title"]),
+                        selections=[],
+                    )
+                group["selections"].append((item["id"], source["resource_id"]))
+    return sorted(
+        (group for group in groups.values() if 2 <= len(group["selections"]) <= 40),
+        key=lambda group: (-len(group["selections"]), group["id"]),
+    )[:8]
+
+
+async def prepare_group(
+    conn: sqlite3.Connection,
+    root_id: str,
+    run_id: str,
+    selections: list[tuple[str, str]],
+    drive_id: str,
+    client: Any,
+) -> dict:
+    """One provider read / one explicit preview for a bounded set of exact episodes."""
+    from app.security import redact_sensitive
+
+    if not enabled() or conn.in_transaction or not 2 <= len(selections) <= 40:
+        raise ValueError("批次需要 2 至 40 个可核对的分集")
+    scopes, urls = [], set()
+    with write_transaction(conn):
+        for item, resource in selections:
+            scope, url = _current(conn, root_id, run_id, item, resource)
+            if scope["drive_id"] != drive_id or not scope.get("episode_id"):
+                raise ValueError("所选分集不属于同一账号或编号未核对")
+            scopes.append(scope)
+            urls.add(url)
+        if len(urls) != 1 or _other_transfer(conn, scopes[0]):
+            raise ValueError("请选同一分享，已有原请求不能重复获取")
+    manifest = await client.walk_share(
+        next(iter(urls)), names_work=lambda _: True, max_directories=8
+    )
+    with write_transaction(conn):
+        frozen = [
+            dict(scope, file=asdict(_verified_manifest_file(conn, scope, manifest)))
+            for scope in scopes
+        ]
+        _select_members(conn, frozen)
+        require_drive_for_binding(conn, drive_id)
+        if not enabled() or _other_transfer(conn, frozen[0]):
+            raise ValueError("获取依据已变化，请重新预览")
+        expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+        key = str(uuid4())
+        conn.execute(
+            "DELETE FROM upgrade_acquisition_preview WHERE expires_at<=?", (acquisition.stamp(),)
+        )
+        conn.execute(
+            "INSERT INTO upgrade_acquisition_preview VALUES(?,?,?,?)",
+            (key, frozen[0]["item_id"], _json({"members": frozen}), expires),
+        )
+    return dict(
+        previewId=key,
+        expiresAt=expires,
+        items=[
+            dict(
+                itemId=member["item_id"],
+                name=redact_sensitive(member["file"]["name"]),
+                size=member["file"]["size"],
+            )
+            for member in frozen
+        ],
+    )
+
+
+def authorize_group(
+    conn: sqlite3.Connection,
+    root_id: str,
+    run_id: str,
+    key: str,
+    version: int,
+    target: str,
+) -> str:
+    if not enabled():
+        raise ValueError("获取未开启")
+    with write_transaction(conn):
+        saved = conn.execute(
+            "SELECT scope_json FROM upgrade_acquisition_preview WHERE id=? AND expires_at>?",
+            (key, acquisition.stamp()),
+        ).fetchone()
+        if not saved:
+            raise ValueError("获取预览已失效，请重新核对")
+        members = json.loads(saved["scope_json"]).get("members") or []
+        if len(members) < 2 or any(
+            (scope["root_id"], scope["run_id"], scope["run_version"]) != (root_id, run_id, version)
+            for scope in members
+        ):
+            raise ValueError("批次授权不属于此计划或版本")
+        members, url = _select_members(conn, members)
+        identifier = _insert_permission(conn, members, url, target)
+        conn.execute("DELETE FROM upgrade_acquisition_preview WHERE id=?", (key,))
+        return identifier
+
+
 async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
     """Process one persisted permission with the existing account's 115 client."""
     from app.services.pan115 import Pan115DirectoryError
@@ -427,22 +633,27 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
     state = row["acquisition_state"]
     if not enabled() or state not in {"authorized", "observe_only"}:
         return state
-    scope = json.loads(row["scope_json"])
+    members = _members(json.loads(row["scope_json"]))
+    selection = [ShareFile(**member["file"]) for member in members]
     if state == "authorized":
         try:
-            current, url = _current(
-                conn, scope["root_id"], scope["run_id"], scope["item_id"], scope["resource_id"]
-            )
-            selected = ShareFile(**scope["file"])
-            if dict(current, file=scope["file"]) != scope or _other_transfer(conn, scope, key):
+            _, url = _select_members(conn, members)
+            if _other_transfer(conn, members[0], key):
                 raise ValueError("原授权或同来源的获取记录已变化")
             live = await client.walk_share(
-                url, names_work=lambda _: True, max_directories=8 if "episode_id" in scope else 1
+                url,
+                names_work=lambda _: True,
+                max_directories=8 if "episode_id" in members[0] else 1,
             )
-            if _verified_manifest_file(conn, scope, live, selected.fid) != selected:
+            if any(
+                _verified_manifest_file(conn, member, live, file.fid) != file
+                for member, file in zip(members, selection, strict=True)
+            ):
                 raise ValueError("选中的分享文件已经变化")
-            await acquisition.bind_empty(conn, client, dict(row), [(selected.name, selected.size)])
-            url, path, cid = consume(conn, key, selected)
+            await acquisition.bind_empty(
+                conn, client, dict(row), [(f.name, f.size) for f in selection]
+            )
+            url, path, cid = consume(conn, key, selection)
         except (ValueError, Pan115DirectoryError):
             # Only cancel a not-yet-consumed permit; another runner could have
             # committed the claim already, including if its response is delayed.
@@ -460,7 +671,9 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
             return "blocked" if changed else "observe_only"
         # Durable before the external action. Propagated exceptions are handled
         # by the runner; they never restore "authorized" or permit a resubmit.
-        result = await client.offload(url, path, target_cid=cid, file_ids=[selected.fid])
+        result = await client.offload(
+            url, path, target_cid=cid, file_ids=[selected.fid for selected in selection]
+        )
         with write_transaction(conn):
             if result.get("type") == "share" and result.get("target_cid") == cid:
                 conn.execute(
@@ -497,38 +710,56 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
         {**dict(row), "submit_result": submitted},
         binding,
     )
-    if remote_state != "verified" or len(files) != 1:
-        return "observe_only"
-    selected = ShareFile(**scope["file"])
-    if (files[0]["name"], files[0]["size"]) != (selected.name, selected.size):
+    by_name = {(f["name"], f["size"]): f for f in files}
+    if (
+        remote_state != "verified"
+        or len(files) != len(selection)
+        or len(by_name) != len(files)
+        or set(by_name) != {(f.name, f.size) for f in selection}
+    ):
         return "observe_only"
     with write_transaction(conn):
-        changed = conn.execute(
-            """UPDATE upgrade_acquisition SET state='candidate',updated_at=?
-               WHERE id=? AND state='observe_only'""",
-            (acquisition.stamp(), key),
-        ).rowcount
-        if changed:
-            acquisition.register_files(conn, row, files)
-            # The only selected file from the exact movie binding becomes a
-            # candidate. Blank identity if the frozen source was invalidated.
+        current = conn.execute(
+            "SELECT state FROM upgrade_acquisition WHERE id=?", (key,)
+        ).fetchone()
+        if not current or current["state"] != "observe_only":
+            return str(current["state"]) if current else "blocked"
+        acquisition.register_files(conn, row, files)
+        any_valid = False
+        for member, chosen in zip(members, selection, strict=True):
             try:
-                current, _ = _current(
-                    conn, scope["root_id"], scope["run_id"], scope["item_id"], scope["resource_id"]
-                )
-                identity = (
-                    _json(scope["identity"]) if dict(current, file=scope["file"]) == scope else None
-                )
+                _select_members(conn, [member])
+                identity = _json(member["identity"])
+                any_valid = True
             except ValueError:
+                # Record exact output even when a member's proof was revoked
+                # during receive. Never offer it as a candidate for replacement.
                 identity = None
+            got = by_name[(chosen.name, chosen.size)]
+            record = conn.execute(
+                "SELECT id FROM cloud_file WHERE drive_id=? AND fid=? AND transfer_id=?",
+                (row["drive_id"], got["id"], key),
+            ).fetchone()
+            if not record:
+                raise ValueError("获取文件未持久化")
             conn.execute(
-                "UPDATE cloud_file SET identity_json=? WHERE transfer_id=?", (identity, key)
+                "UPDATE cloud_file SET identity_json=? WHERE id=?", (identity, record["id"])
             )
             conn.execute(
-                """UPDATE transfer_job SET state='completed',updated_at=? WHERE id=? AND state='submitting'""",
-                (acquisition.stamp(), key),
+                """UPDATE upgrade_acquisition_member SET cloud_file_id=?,outcome=?
+                   WHERE acquisition_id=? AND item_id=?""",
+                (record["id"], "candidate" if identity else "review", key, member["item_id"]),
             )
-    return "candidate"
+        result_state = "candidate" if any_valid else "blocked"
+        conn.execute(
+            "UPDATE upgrade_acquisition SET state=?,updated_at=? WHERE id=?",
+            (result_state, acquisition.stamp(), key),
+        )
+        conn.execute(
+            "UPDATE transfer_job SET state='completed',updated_at=? WHERE id=? AND state='submitting'",
+            (acquisition.stamp(), key),
+        )
+    return result_state
 
 
 def isolated_temp_root(temp_dir: str | None, library_dir: str | None) -> str:

@@ -63,8 +63,10 @@ def snapshot(conn, key):
 def authorize(conn, run, version, items, root, *, restore=None):
     require(enabled() and items)
     require(not conn.execute(
-        """SELECT 1 FROM upgrade_acquisition a JOIN upgrade_item i ON i.id=a.item_id
-           WHERE i.run_id=? AND a.state IN ('authorized','observe_only') LIMIT 1""", (run,),
+        """SELECT 1 FROM upgrade_acquisition a LEFT JOIN upgrade_acquisition_member m ON m.acquisition_id=a.id
+           JOIN upgrade_item active ON active.id=COALESCE(m.item_id,a.item_id)
+           JOIN upgrade_item wanted ON wanted.run_id=? AND wanted.asset_id=active.asset_id
+           WHERE a.state IN ('authorized','observe_only') AND wanted.version_id=active.version_id LIMIT 1""", (run,),
     ).fetchone())
     require(
         conn.execute(

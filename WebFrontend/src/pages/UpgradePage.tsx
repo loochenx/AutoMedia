@@ -6,6 +6,7 @@ import { Empty, PageHeader, useConfirm } from "../components/UI";
 import { upgradeLabels } from "../uiLabels";
 import { createRequestId } from "../requestId";
 import type { components } from "../generated/api";
+import { UpgradeBatchAcquisition } from "./UpgradeBatchAcquisition";
 import "./upgrade.css";
 
 type Policy = components["schemas"]["Policy"];
@@ -15,7 +16,7 @@ type Row = {id:string;path?:string;state:string;version:number;reason?:string;po
 type FileSpecs = {resolution?:number|null; depth?:number|null; dynamic?:string|null; codec?:string|null; audio?:string|null};
 type Option = {fileId:string; path:string; size:number; specs:FileSpecs; reason:string; selectable:boolean; evidence?:string};
 type CurrentVersion = {path:string; specs:FileSpecs; size:number|null; ownership:string; evidence?:string};
-type Acquisition = {id:string;state:"authorized"|"observe_only"|"candidate"|"blocked"|"cancelled"};
+type Acquisition = {id:string;state:"authorized"|"observe_only"|"candidate"|"review"|"blocked"|"cancelled"};
 type AcquisitionTicket = components["schemas"]["AcquisitionTicket"];
 type AcquisitionConsent = components["schemas"]["AcquisitionConsent"];
 type CatalogOption = {title:string;source:string;specs:FileSpecs;reason:string;resourceId?:string;canCheckFile?:boolean};
@@ -29,6 +30,7 @@ const acquisitionCopy: Record<Acquisition["state"],string> = {
   authorized:"已授权获取，等待处理。原版保留。",
   observe_only:"正在核对原请求，不会再次提交。原版保留。",
   candidate:"已核对候选，原版未替换。",
+  review:"文件已接收，分集证据待核对。原版未替换。",
   blocked:"文件或核对依据已变化，未提交获取。",
   cancelled:"已取消获取。",
 };
@@ -229,6 +231,9 @@ export default function UpgradePage(){
     {run && result && <section className="panel">
       <h2>{label(result.state)} · {result.items.length} 项</h2>
       {!result.writesEnabled && <p className="muted">当前仅可核对候选，替换已暂停。</p>}
+      {result.acquisitionEnabled && result.state === "preview" && !result.rule_id && result.policy?.kind === "tv" &&
+       result.items.length>1 && <UpgradeBatchAcquisition key={result.id} run={result.id} version={result.version}
+          disabled={busy || !!isAcquiring} />}
       {result.items.map(i => {
         const options = i.options || [];
         const selected = selection.find(v => v.id === i.id);
