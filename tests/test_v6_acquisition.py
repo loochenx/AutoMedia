@@ -217,3 +217,18 @@ def test_receipt_id_with_name_is_not_a_file_or_terminal_state():
     result = asyncio.run(drive.share_receive_status("s", "42", provider_receive_id="r1"))
     assert result["state"] != "completed"
     assert not result.get("providerFileRefs")
+
+
+@pytest.mark.parametrize(("record", "bound"), [
+    ({"id": "current", "receive_id": "old", "share_code": "s", "status": "done"}, "current"),
+    ({"id": "current", "data": {"receiveId": "old"}, "status": "done"}, "current"),
+    ({"id": "current", "share_code": "s", "data": {"shareCode": "other"}}, None),
+    ({"id": "unidentified", "status": "pending"}, None),
+    ({"unexpected": True}, None),
+])
+def test_inconsistent_history_cannot_prove_completion_or_absence(record, bound):
+    drive = client({"state": True, "data": [record]})
+    result = asyncio.run(drive.share_receive_status(
+        "s", "42", submitted_at="2026-12-17T00:00:00Z", provider_receive_id=bound,
+    ))
+    assert result["state"] == "unknown"

@@ -450,19 +450,14 @@ def _provider_state_token(value: Any) -> str:
     return text
 
 
-def _provider_receive_id(row: Dict[str, Any]) -> Optional[str]:
-    """Extract a short provider receive identifier without retaining payload."""
-    for key in (
-        "id", "receive_id", "receiveId", "record_id", "recordId",
-        "task_id", "taskId", "rid",
-    ):
-        value = str(row.get(key) or "").strip()
-        if re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value):
-            return value
-    nested = row.get("data")
-    if isinstance(nested, dict):
-        return _provider_receive_id(nested)
-    return None
+def _receive_history_ids(records: Sequence[Dict[str, Any]]) -> set[str]:
+    """Retain conflicting aliases so a generic row ID cannot mask a different receipt."""
+    return {
+        str(record[key]).strip()
+        for record in records
+        for key in ("id", "receive_id", "receiveId", "record_id", "recordId", "task_id", "taskId", "rid")
+        if record.get(key) not in (None, "")
+    }
 
 
 def _provider_nodes(payload: Any, max_depth: int = 3) -> List[Dict[str, Any]]:
@@ -1839,16 +1834,23 @@ class Pan115Client:
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            provider_id = _provider_receive_id(row)
-            id_match = bool(
-                provider_receive_id and provider_id
-                and provider_receive_id == provider_id
-            )
             nested = row.get("data")
             values = (row, nested) if isinstance(nested, dict) else (row,)
+            ids = _receive_history_ids(values)
             codes = {str(record[key]) for record in values
                      for key in ("share_code", "shareCode") if record.get(key)}
             share_match = bool(share_text and codes == {share_text})
+            provider_id = next(iter(ids), None)
+            if exact_request:
+                if provider_receive_id and ids and provider_receive_id not in ids:
+                    continue
+                if not provider_receive_id and codes and share_text not in codes:
+                    continue
+                if (len(ids) != 1 or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", provider_id or "")
+                        or (not share_match and (codes or not provider_receive_id))):
+                    uncertain = True
+                    continue
+            id_match = bool(provider_receive_id and provider_receive_id == provider_id)
             if provider_receive_id and (not id_match or (codes and not share_match)):
                 continue
             # A target CID by itself is not enough: many receive records can
@@ -1862,7 +1864,10 @@ class Pan115Client:
                     continue
             row_time = _provider_row_timestamp(row)
             # A history row's generic id identifies a receive, not its file.
-            normalized = parse_share_receive_response({k:v for k,v in row.items() if k != "id"})
+            history = {k: v for k, v in row.items() if k != "id"}
+            if isinstance(nested, dict):
+                history["data"] = {k: v for k, v in nested.items() if k != "id"}
+            normalized = parse_share_receive_response(history)
             if exact_request and not id_match:
                 if normalized.get("providerTargetCid") and str(normalized["providerTargetCid"]) != str(target_cid):
                     continue
