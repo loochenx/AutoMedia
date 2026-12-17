@@ -1265,3 +1265,59 @@ def test_safe_rule_member_can_queue_without_hiding_a_manual_review(library, monk
     assert conn.execute("SELECT current_version_id FROM media_asset WHERE id='user-asset'").fetchone()[0] == "user-version"
     assert conn.execute("SELECT COUNT(*) FROM upgrade_receipt").fetchone()[0] == 1
     assert conn.execute("SELECT state FROM upgrade_item WHERE asset_id='user-asset'").fetchone()[0] == "review"
+
+
+@pytest.mark.parametrize("paused_after_first", [False, True])
+def test_rule_track_check_is_bounded_read_only_and_replans_only_after_success(library, monkeypatch, paused_after_first):
+    from app.application import upgrade_track_probe as probe
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from app.job_center.store import JobStore
+    from test_v6_verified_media_specs import hdr, media
+
+    conn, engine, drive, path, client = library
+    root = engine.config.inventory["rootId"]
+    before = path.read_bytes()
+    conn.execute("UPDATE asset_root SET health='healthy' WHERE id=?", (root,))
+    conn.commit()
+    configured = client.post("/upgrade-rules", json=cmd(
+        policy={**POLICY,"autoReplace":True},enabled=True,
+    ))
+    assert configured.status_code == 200, configured.text
+    rule = configured.json()["id"]
+    now = datetime.now(timezone.utc)
+    upgrades.check_due(conn, root, now)
+    old_next = conn.execute("SELECT next_at FROM upgrade_rule WHERE id=?", (rule,)).fetchone()[0]
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_MEDIA_HEADER_PROBES","1")
+    monkeypatch.setenv("AUTOMEDIA_MEDIA_HEADER_HOSTS","mock.example")
+    monkeypatch.delenv("AUTOMEDIA_ENABLE_AUTO_TRACK_PROBES",raising=False)
+    assert not probe.enqueue_automatic(conn,root,now)
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_TRACK_PROBES","1")
+    assert probe.enqueue_automatic(conn,root,now)
+    assert not probe.enqueue_automatic(conn,root,now+timedelta(minutes=1))
+    jobid = conn.execute("SELECT id FROM job_run WHERE kind='upgrade_track_probe'").fetchone()[0]
+    job = JobStore(conn).get(jobid)
+    called = []
+
+    async def read(engine, fid, *, checkpoint):
+        checkpoint()
+        called.append(fid)
+        result = record_inspected_tracks(engine.conn, fid, current_fingerprint(engine.conn,fid),
+                                         media() if fid == "1" else hdr())
+        if paused_after_first:
+            with write_transaction(conn):
+                conn.execute("UPDATE upgrade_rule SET enabled=0,version=version+1 WHERE id=?", (rule,))
+        return result
+
+    monkeypatch.setattr(probe,"inspect_cloud_file",read)
+    if paused_after_first:
+        with pytest.raises(ValueError,match="规则已变化"):
+            asyncio.run(probe.execute(engine,job,lambda:None))
+        assert called == ["1"]
+        assert conn.execute("SELECT next_at FROM upgrade_rule WHERE id=?", (rule,)).fetchone()[0] == old_next
+    else:
+        asyncio.run(probe.execute(engine,job,lambda:None))
+        assert called == ["1","2"]
+        assert conn.execute("SELECT next_at FROM upgrade_rule WHERE id=?", (rule,)).fetchone()[0] < old_next
+    assert not drive.calls and path.read_bytes() == before
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()

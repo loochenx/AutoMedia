@@ -415,7 +415,11 @@ class JobCenter:
         self.pipeline._prune_task_events_if_due()
         self.asset_catalog.prune_scan_evidence()
         from app.application.upgrades import check_due
-        check_due(self.conn,self.pipeline.config.inventory.get("rootId") or "",utcnow())
+        from app.application.upgrade_track_probe import enqueue_automatic
+        root = self.pipeline.config.inventory.get("rootId") or ""
+        now = utcnow()
+        check_due(self.conn, root, now)
+        enqueue_automatic(self.conn, root, now)
         self._checkpoint(job["id"])
         await self.pipeline._flush_ingest_notices()
 

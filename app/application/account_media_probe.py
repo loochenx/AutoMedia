@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import PurePosixPath
 import re
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -29,7 +29,8 @@ def configured_hosts() -> frozenset[str]:
     return frozenset(hosts)
 
 
-async def inspect_cloud_file(engine: Any, file_id: str) -> Tracks | None:
+async def inspect_cloud_file(engine: Any, file_id: str, *, checkpoint: Callable[[], None] = lambda: None) -> Tracks | None:
+    checkpoint()
     if (
         os.getenv("AUTOMEDIA_ENABLE_MEDIA_HEADER_PROBES") != "1"
         or os.getenv("AUTOMEDIA_PAUSE_UPGRADES") == "1"
@@ -64,18 +65,23 @@ async def inspect_cloud_file(engine: Any, file_id: str) -> Tracks | None:
     )
 
     async def verify(fingerprint: str) -> bool:
+        checkpoint()
         if fingerprint != fixed or current_fingerprint(conn, file_id) != fixed:
             return False
         await verify_source(account, proof)
+        checkpoint()
         return current_fingerprint(conn, file_id) == fixed
 
     async def read_prefix(limit: int) -> bytes:
+        checkpoint()
         if current_fingerprint(conn, file_id) != fixed:
             raise ValueError("探测前文件已变化")
         agent = account.user_agent
         url = await account.direct_link(scope["pickcode"], scope["path"], user_agent=agent)
+        checkpoint()
 
         async def operation() -> bytes:
+            checkpoint()
             try:
                 async with get_httpx_client(None, direct=True) as direct:
                     return await media_header_probe.strict_range_prefix(
