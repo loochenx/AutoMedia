@@ -465,3 +465,34 @@ test("编辑长期规则复用版本，保留高级限制，不启动手动洗�
       hours:12,codec:"H.265",excludeEpisodes:["S02E05"],maxBytes:100000,autoAcquire:false,autoReplace:false}),
   })}]);
 });
+
+test("规则检查断线后刷新只查原回执，定位去重后的计划而非最新手动记录",async({page})=>{
+  await installMobileFixtures(page);
+  const submissions:string[]=[];
+  await page.route("**/api/v1/upgrade-assets",route=>route.fulfill({json:[]}));
+  await page.route("**/api/v1/upgrade-rules?*",route=>route.fulfill({json:[{
+    id:"rule-demo",enabled:1,version:2,policy:{kind:"tv",tmdbId:99,season:1,hours:24},
+  }]}));
+  await page.route("**/api/v1/upgrade-rules/rule-demo/check",route=>{
+    submissions.push(route.request().postDataJSON().operationId);return route.abort("connectionreset");
+  });
+  await page.route("**/api/v1/upgrade-rules/rule-demo/checks/*",route=>{
+    expect(route.request().method()).toBe("GET");
+    expect(new URL(route.request().url()).pathname.split("/").at(-1)).toBe(submissions[0]);
+    return route.fulfill({json:{state:"checked",runId:"earlier-exact-plan",executionRunId:null}});
+  });
+  await page.route("**/api/v1/upgrade-runs/page?*",route=>route.fulfill({json:{
+    items:[],total:0,newer:null,older:null,
+  }}));
+  await page.route("**/api/v1/upgrade-runs/earlier-exact-plan",route=>route.fulfill({json:{
+    id:"earlier-exact-plan",state:"satisfied",items:[],version:1,writesEnabled:false,rule_id:"rule-demo",
+  }}));
+  await page.goto("/library/upgrades?view=upgrade-rules");
+  await page.getByRole("button",{name:"立即检查"}).click();
+  await expect(page.getByRole("button",{name:"查看本次结果"})).toBeVisible();
+  await page.reload();
+  await page.getByRole("button",{name:"查看本次结果"}).click();
+  await expect(page).toHaveURL(/run=earlier-exact-plan/);
+  await expect(page.getByRole("heading",{name:"已达标 · 0 项"})).toBeVisible();
+  expect(submissions).toHaveLength(1);
+});

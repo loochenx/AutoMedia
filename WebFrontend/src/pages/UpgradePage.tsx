@@ -7,6 +7,7 @@ import { Empty, PageHeader, useConfirm } from "../components/UI";
 import { upgradeLabels } from "../uiLabels";
 import { createRequestId } from "../requestId";
 import type { components } from "../generated/api";
+import { RuleCheckReceipt, UpgradeHistory } from "./UpgradeHistory";
 import { UpgradeBatchAcquisition } from "./UpgradeBatchAcquisition";
 import { UpgradeTrackCheck } from "./UpgradeTrackCheck";
 import "./upgrade.css";
@@ -24,6 +25,7 @@ type AcquisitionTicket = components["schemas"]["AcquisitionTicket"];
 type AcquisitionConsent = components["schemas"]["AcquisitionConsent"];
 type CatalogOption = {title:string;source:string;specs:FileSpecs;reason:string;resourceId?:string;canCheckFile?:boolean};
 type Item = {id:string;asset_id:string;path:string;candidate:string|null;file_id:string;version_id:string;reason:string;state:string;stale:number;
+  deliveries?:{committedAt:string;newVersion:string;isCurrent:number;oldFileState:string|null;oldOwnership:string|null;protectedUntil:string|null}[];
   current?:CurrentVersion|null; options?:Option[]; acquisitions?:Acquisition[]; cancellablePlanVersion?:number|null};
 type Selection = {id:string;fileId:string;versionId:string;confirmOwned:boolean};
 type Run = {id:string;version:number;writesEnabled:boolean;acquisitionEnabled?:boolean;trackInspectionEnabled?:boolean;policy:Policy;
@@ -177,9 +179,15 @@ function UpgradeWorkspace(){
   const openView=(view:string, runId?:string, itemId?:string)=>setParams(previous=>{
     const next=new URLSearchParams(previous);
     next.set("view",view);
-    if(view !== tab) next.delete("offset");
+    if(view !== tab) { next.delete("offset"); for(const key of ["edge","dir","rule","check","runState"]) next.delete(key); }
     if(runId) next.set("run",runId); else next.delete("run");
     if(itemId) next.set("item",itemId); else next.delete("item");
+    return next;
+  });
+  const history=(rule:string,check?:string)=>setParams(previous=>{
+    const next=new URLSearchParams(previous);next.set("view","upgrade-runs");next.set("rule",rule);
+    for(const k of ["edge","dir","run","item","runState","check"]) next.delete(k);
+    if(check) next.set("check",check);
     return next;
   });
   const [season,setSeason] = useState("");
@@ -196,7 +204,7 @@ function UpgradeWorkspace(){
   const client = useQueryClient();
   const editingRule=tab==="upgrade-rules" && ruleDraft!==null;
   const originalRule=ruleDraft && ruleDraft!=="new" ? ruleDraft : null;
-  const assets = useQuery({queryKey:["upgrade","assets"],queryFn:()=>api<Asset[]>(base+"upgrade-assets")});
+  const assets = useQuery({enabled:tab!=="upgrade-runs",queryKey:["upgrade","assets"],queryFn:()=>api<Asset[]>(base+"upgrade-assets")});
   const capabilities = useQuery({queryKey:["upgrade","capabilities"],
     queryFn:()=>api<Capabilities>(base+"upgrade-capabilities"),enabled:tab==="upgrade-assets" || tab==="upgrade-rules"});
   const canAcquire=capabilities.data?.automaticAcquisition===true;
@@ -209,7 +217,7 @@ function UpgradeWorkspace(){
   const scopeMode=pickEpisodes ? "selected" : season ? "season" : "all";
   const canPreview=!!current && matches.length > 0
     && (!pickEpisodes || (validIds.length > 0 && validIds.length === ids.length));
-  const list = useQuery({queryKey:["upgrade",tab,offset],enabled:tab!=="upgrade-assets",
+  const list = useQuery({queryKey:["upgrade",tab,offset],enabled:tab==="upgrade-rules",
     queryFn:()=>api<Row[]>(base+tab+"?offset="+offset)});
   const preview = useQuery({queryKey:["upgrade","detail",run],enabled:!!run,
     queryFn:()=>api<Run>(base+"upgrade-runs/"+run),refetchInterval:q=>q.state.data?.state==="authorized" ||
@@ -293,7 +301,7 @@ function UpgradeWorkspace(){
     i.options?.some(option => option.fileId === picked.fileId && option.selectable) &&
     (i.current?.ownership === "system" || (i.current?.ownership === "user" && picked.confirmOwned))
   )));
-  const error=action.error || assets.error || list.error || preview.error;
+  const error=(action.variables?.url.endsWith("/check") ? null : action.error) || (tab!=="upgrade-runs" && assets.error) || (tab==="upgrade-rules" && list.error) || (run && preview.error);
   return <div className="upgrade-center">
     <PageHeader title="洗版中心"/>{confirmation.element}
     <div className="button-row">
@@ -309,7 +317,9 @@ function UpgradeWorkspace(){
         }
         setSelection([]);action.reset();}}>{name}</button>)}</div>
     {error && <p role="alert">{error.message}</p>}
-    {action.isSuccess && <p role="status">{action.variables.url.endsWith("/bind") ? "文件归属已核验，请重新预览洗版。" : action.data.state?label(action.data.state):"操作已记录"}</p>}
+    {run && action.error instanceof ApiError && action.error.status===409 && <button disabled={preview.isFetching}
+      onClick={()=>{setSelection([]);action.reset();void preview.refetch();}}>核对计划最新状态</button>}
+    {action.isSuccess && !action.variables.url.endsWith("/check") && <p role="status">{action.variables.url.endsWith("/bind") ? "文件归属已核验，请重新预览洗版。" : action.data.state?label(action.data.state):"操作已记录"}</p>}
     {(assets.isLoading || list.isLoading || preview.isLoading) && <p role="status">正在加载…</p>}
     {tab==="upgrade-rules" && !editingRule && <button className="primary" onClick={()=>startRule()}>新建规则</button>}
     {(tab==="upgrade-assets" || editingRule) && assets.data && <section className="panel">
@@ -428,7 +438,16 @@ function UpgradeWorkspace(){
               }>重新预览这个版本</button>}
             </div>}
           </div>
+          {!!i.deliveries?.length && <div>{i.deliveries.map((d,index)=><div key={d.newVersion+index}>
+            <strong>{d.isCurrent ? "已交付，当前使用此版本" : "已交付，当前版本已变化"}</strong>
+            <p>{d.oldOwnership==="user" ? "个人旧文件不会自动回收。" :
+              d.oldFileState==="protected" && d.protectedUntil ? "系统旧文件保护至 "+new Date(d.protectedUntil).toLocaleString() :
+              d.oldFileState ? "旧文件："+label(d.oldFileState) : "没有可核对的旧文件状态。"}</p>
+          </div>)}</div>}
           <span>{i.stale ? "版本已变化" : label(i.reason)}</span>
+          {!!i.stale && !i.deliveries?.length && result.policy && i.asset_id && <button disabled={busy} onClick={()=>
+            send("upgrade-runs",{...command(),policy:{...result.policy,autoAcquire:false,autoReplace:false},
+              scopeMode:"selected",assets:[i.asset_id]})}>按当前版本重新预览</button>}
           {i.cancellablePlanVersion != null && <button disabled={busy} onClick={()=>{
             confirmation.ask({title:"取消尚未执行的换版",message:"保留原版和候选文件。已经开始的操作不能取消。",
               confirmLabel:"取消换版",onConfirm:()=>send("organize-plans/"+i.id+"/cancel",
@@ -466,7 +485,11 @@ function UpgradeWorkspace(){
         {result.state==="preview" && <button disabled={busy} onClick={()=>send("upgrade-runs/"+run+"/cancel",command(result.version))}>取消计划</button>}
       </div>
     </section>}
-    {tab!=="upgrade-assets" && !editingRule && list.data && <section className="panel">
+    {tab==="upgrade-runs" && !run && <>
+      {params.get("check") && params.get("rule") && <RuleCheckReceipt rule={params.get("rule")!} check={params.get("check")!}
+        sending={action.isPending} onRun={id=>openView("upgrade-runs",id)}/>}
+      <UpgradeHistory onRun={id=>openView("upgrade-runs",id)}/></>}
+    {tab==="upgrade-rules" && !editingRule && list.data && <section className="panel">
       {!list.data.length && <Empty>暂无记录</Empty>}
       {list.data.map(row=>{
         const url=tab+"/"+row.id;
@@ -489,9 +512,16 @@ function UpgradeWorkspace(){
                   confirmLabel:"确认恢复",onConfirm:submit,
                 }); else submit();
               }}>{row.enabled?"暂停":"启用"}</button>
-              {!!row.enabled && <button disabled={busy} onClick={()=>send(url+"/check",command(row.version))}>立即检查</button>}
+              <button onClick={()=>{action.reset();history(row.id);}}>查看规则记录</button>
+              {!!row.enabled && <button disabled={busy || (p.autoAcquire && !canAcquire) || (p.autoReplace && !canReplace)} onClick={()=>{
+                const schedule=()=>{const body=command(row.version);history(row.id,body.operationId);send(url+"/check",body);};
+                if(p.autoAcquire || p.autoReplace) confirmation.ask({title:"提前执行自动规则",
+                  message:"检查会提前运行，并可能执行这条规则已经授权的"+(p.autoAcquire && p.autoReplace ? "获取和替换" : p.autoAcquire ? "获取" : "替换")+"。",
+                  confirmLabel:"确认检查",onConfirm:schedule});
+                else schedule();
+              }}>立即检查</button>}
               <button disabled={busy} onClick={()=>{confirmation.ask({title:"停止规则",message:"停止此规则并保留历史？",onConfirm:()=>send(url,command(row.version),"DELETE")});}}>停止</button></>}
-            {(tab==="upgrade-runs" || row.run_id) && <button onClick={()=>{setSelection([]);openView("upgrade-runs",row.run_id||row.id);}}>查看计划</button>}
+            {row.run_id && <button onClick={()=>{setSelection([]);openView("upgrade-runs",row.run_id||row.id);}}>查看计划</button>}
 
           </div>
         </div>;

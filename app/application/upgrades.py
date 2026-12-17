@@ -486,7 +486,7 @@ def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
     return identifier
 
 
-def _dedupe_rule_preview(conn: sqlite3.Connection, run: str, rule: sqlite3.Row) -> None:
+def _dedupe_rule_preview(conn: sqlite3.Connection, run: str, rule: sqlite3.Row) -> str:
     """Keep one actionable snapshot of the same rule version and evidence."""
     previous = conn.execute(
         """SELECT id,state FROM upgrade_run WHERE rule_id=? AND rule_version=?
@@ -494,7 +494,7 @@ def _dedupe_rule_preview(conn: sqlite3.Connection, run: str, rule: sqlite3.Row) 
         (rule["id"], rule["version"], run),
     ).fetchone()
     if not previous:
-        return
+        return run
 
     def facts(identifier: str) -> list[tuple]:
         return [
@@ -513,17 +513,19 @@ def _dedupe_rule_preview(conn: sqlite3.Connection, run: str, rule: sqlite3.Row) 
                 "UPDATE upgrade_run SET state='superseded',version=version+1 WHERE id=?",
                 (previous["id"],),
             )
-        return
+        return run
     if facts(run) == facts(previous["id"]):
         # The new preview is still internal to this transaction; no command
         # or operation can have observed it or refer to its provisional IDs.
         conn.execute("DELETE FROM upgrade_item WHERE run_id=?", (run,))
         conn.execute("DELETE FROM upgrade_run WHERE id=?", (run,))
+        return str(previous["id"])
     elif previous["state"] == "preview":
         conn.execute(
             "UPDATE upgrade_run SET state='superseded',version=version+1 WHERE id=?",
             (previous["id"],),
         )
+    return run
 
 
 def check_due(conn: sqlite3.Connection, root_id: str, now: datetime) -> None:
@@ -544,8 +546,13 @@ def check_due(conn: sqlite3.Connection, root_id: str, now: datetime) -> None:
             misses = min(5, rule["misses"] + 1) if actionable else 0
             if not actionable:
                 conn.execute("UPDATE upgrade_run SET state='satisfied' WHERE id=?", (run,))
-            queued = bool(actionable and policy.autoReplace and _queue_single_verified_replacement(conn, run))
-            _dedupe_rule_preview(conn, run, rule)
+            queued = _queue_single_verified_replacement(conn, run) if actionable and policy.autoReplace else None
+            observed = _dedupe_rule_preview(conn, run, rule)
+            conn.execute(
+                """UPDATE upgrade_rule_check SET run_id=?,execution_run_id=?,checked_at=?
+                   WHERE rule_id=? AND rule_version=? AND checked_at IS NULL""",
+                (observed, queued, now.isoformat(), rule["id"], rule["version"]),
+            )
             interval = timedelta(hours=min(168, policy.hours * 2 ** max(0, misses - 1)))
             if queued:
                 # Recheck the work after the queued replacement can settle,
@@ -557,7 +564,7 @@ def check_due(conn: sqlite3.Connection, root_id: str, now: datetime) -> None:
             )
 
 
-def _queue_single_verified_replacement(conn, run: str) -> bool:
+def _queue_single_verified_replacement(conn, run: str) -> str | None:
     from app.application.replacement import authorize_automatic
 
     items = conn.execute(
@@ -571,6 +578,7 @@ def _queue_single_verified_replacement(conn, run: str) -> bool:
         conn.execute("SAVEPOINT scheduled_verified_replacement")
         try:
             selected = item["id"]
+            child = run
             if mixed:
                 # The preview was just created by this transaction. Keep all
                 # unresolved members visible; only the chosen member leaves
@@ -589,7 +597,7 @@ def _queue_single_verified_replacement(conn, run: str) -> bool:
         except (ValueError, sqlite3.IntegrityError):
             conn.execute("ROLLBACK TO scheduled_verified_replacement")
         else:
-            return True
+            return child
         finally:
             conn.execute("RELEASE scheduled_verified_replacement")
-    return False
+    return None

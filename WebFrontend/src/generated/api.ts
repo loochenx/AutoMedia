@@ -3448,6 +3448,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/upgrade-rules/{key}/checks/{check_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Rule Check */
+        get: operations["rule_check_api_v1_upgrade_rules__key__checks__check_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/upgrade-runs": {
         parameters: {
             query?: never;
@@ -3460,6 +3477,23 @@ export interface paths {
         put?: never;
         /** Preview */
         post: operations["preview_api_v1_upgrade_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-runs/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Run History */
+        get: operations["run_history_api_v1_upgrade_runs_page_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3947,6 +3981,18 @@ export interface components {
             enabled?: boolean | null;
             /** Trustscore */
             trustScore?: number | null;
+        };
+        /** CheckReceipt */
+        CheckReceipt: {
+            /** Executionrunid */
+            executionRunId: string | null;
+            /** Runid */
+            runId: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "scheduled" | "checked" | "superseded";
         };
         /** ClearFailedResponse */
         ClearFailedResponse: {
@@ -7175,6 +7221,46 @@ export interface components {
             policy: components["schemas"]["Policy"];
             /** Version */
             version: number;
+        };
+        /** RunPage */
+        RunPage: {
+            /** Items */
+            items: components["schemas"]["RunSummary"][];
+            /** Newer */
+            newer: string | null;
+            /** Older */
+            older: string | null;
+            /** Total */
+            total: number;
+        };
+        /** RunSummary */
+        RunSummary: {
+            /** Createdat */
+            createdAt: string;
+            /** Delivered */
+            delivered: number;
+            /** Id */
+            id: string;
+            /** Items */
+            items: number;
+            /** Kind */
+            kind: string | null;
+            /** Review */
+            review: number;
+            /** Ruleid */
+            ruleId: string | null;
+            /** Season */
+            season: number | null;
+            /** Skipped */
+            skipped: number;
+            /** State */
+            state: string;
+            /** Title */
+            title: string | null;
+            /** Tmdbid */
+            tmdbId: number | null;
+            /** Uncertain */
+            uncertain: number;
         };
         /** ScanScheduleRequest */
         ScanScheduleRequest: {
@@ -15784,6 +15870,38 @@ export interface operations {
             };
         };
     };
+    rule_check_api_v1_upgrade_rules__key__checks__check_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                check_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     runs_api_v1_upgrade_runs_get: {
         parameters: {
             query?: never;
@@ -15824,6 +15942,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_history_api_v1_upgrade_runs_page_get: {
+        parameters: {
+            query?: {
+                ruleId?: string | null;
+                state?: string | null;
+                edge?: string | null;
+                newer?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunPage"];
                 };
             };
             /** @description Validation Error */

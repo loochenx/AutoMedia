@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.application import acquisition, historical_assets, upgrades, replacement, upgrade_acquisition, upgrade_track_probe
+from app.application.upgrade_history import CheckReceipt, RunPage, history as upgrade_history
 from app.application.transfer_recovery import verify_source
 from app.file_work import read_snapshot
 from app.job_center.decision_inbox import UPGRADE_REVIEWS, DecisionPage, decision_page
@@ -505,7 +506,11 @@ def create_router(services: Any) -> APIRouter:
                     if not rule["enabled"]:
                         raise HTTPException(409, "规则已暂停")
                     conn.execute("UPDATE upgrade_rule SET next_at=? WHERE id=?", (now, key))
-                    return {"id": key, "version": cmd.version}
+                    conn.execute(
+                        "INSERT INTO upgrade_rule_check(id,rule_id,rule_version,requested_at) VALUES(?,?,?,?)",
+                        (cmd.operationId, key, cmd.version, now),
+                    )
+                    return {"id": key, "version": cmd.version, "checkId": cmd.operationId}
                 conn.execute(
                     "UPDATE upgrade_run SET state='cancelled',version=version+1 WHERE rule_id=? AND state='preview'",
                     (key,),
@@ -554,6 +559,15 @@ def create_router(services: Any) -> APIRouter:
     async def schedule(key: str, cmd: Command):
         return change_rule(key, cmd, "check")
 
+    @router.get("/upgrade-rules/{key}/checks/{check_id}", response_model=CheckReceipt)
+    async def rule_check(key: str, check_id: str):
+        return one(db(), """SELECT c.run_id AS runId,c.execution_run_id AS executionRunId,
+            CASE WHEN c.checked_at IS NOT NULL THEN 'checked'
+                 WHEN u.version!=c.rule_version OR u.enabled=0 OR u.deleted_at IS NOT NULL THEN 'superseded'
+                 ELSE 'scheduled' END AS state
+            FROM upgrade_rule_check c JOIN upgrade_rule u ON u.id=c.rule_id
+            WHERE u.root_id=? AND u.id=? AND c.id=?""", root(), key, check_id)
+
     @router.post("/upgrade-runs")
     async def preview(cmd: Preview):
         rid = root()
@@ -572,9 +586,18 @@ def create_router(services: Any) -> APIRouter:
             db(),
             """SELECT r.id,r.rule_id,r.state,r.version,r.created_at,count(i.id) AS items
             FROM upgrade_run r LEFT JOIN upgrade_item i ON i.run_id=r.id
-            WHERE r.root_id=? GROUP BY r.id ORDER BY r.created_at DESC LIMIT 100""",
+            WHERE r.root_id=? GROUP BY r.id ORDER BY r.created_at DESC,r.id DESC LIMIT 100""",
             root(),
         )
+
+    @router.get("/upgrade-runs/page", response_model=RunPage)
+    async def run_history(
+        ruleId: str | None = Query(default=None, max_length=100),
+        state: str | None = Query(default=None, max_length=40),
+        edge: str | None = Query(default=None, max_length=100),
+        newer: bool = False, limit: int = Query(default=30, ge=1, le=100),
+    ):
+        return upgrade_history(db(), root(), ruleId, state, edge, newer, limit)
 
     @router.get("/upgrade-runs/{key}")
     async def run(key: str):
@@ -597,7 +620,19 @@ def create_router(services: Any) -> APIRouter:
             WHERE i.run_id=? ORDER BY a.path""",
             key,
         )
+        receipts = rows(db(), """SELECT i.id AS item,rc.committed_at AS committedAt,
+                rc.new_version=a.current_version_id AS isCurrent,rc.new_version AS newVersion,
+                e.state AS oldFileState,e.due_at AS protectedUntil,cf.ownership AS oldOwnership
+            FROM upgrade_item i JOIN media_asset a ON a.id=i.asset_id AND a.root_id=?
+            JOIN upgrade_receipt rc ON rc.item_id=i.id
+            LEFT JOIN recycle_entry e ON e.receipt_id=rc.id
+            LEFT JOIN cloud_file cf ON cf.id=e.file_id WHERE i.run_id=? ORDER BY e.id""", root(), key)
+        # Historical data may have several protected files. Never infer a deadline for personal files.
+        by_item: dict[str, list[dict]] = {}
+        for receipt in receipts:
+            by_item.setdefault(receipt.pop("item"), []).append(receipt)
         for item in record["items"]:
+            item["deliveries"] = by_item.get(item["id"], [])
             item["current"], item["options"] = upgrades.preview_options(db(), item["id"])
             item["acquisitions"] = rows(
                 db(),

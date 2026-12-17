@@ -180,6 +180,9 @@ def test_recover_move_and_reverse(library):
     assert drive.calls == ["rename", "move"]
     assert strm.parse_signed_redirect_url(path.read_text()) == (drive.paths["2"], "pc2", "d")
     entry = client.get("/recycle-entries").json()[0]
+    run = conn.execute("SELECT run_id FROM upgrade_item WHERE id=?", (key,)).fetchone()[0]
+    delivery = client.get("/upgrade-runs/" + run).json()["items"][0]["deliveries"][0]
+    assert (delivery["isCurrent"], delivery["oldOwnership"], delivery["protectedUntil"]) == (1, "system", entry["due_at"])
     committed = conn.execute("SELECT committed_at FROM upgrade_receipt").fetchone()[0]
     assert datetime.fromisoformat(entry["due_at"]) - datetime.fromisoformat(committed) == timedelta(
         days=7
@@ -189,6 +192,8 @@ def test_recover_move_and_reverse(library):
     )
     asyncio.run(replacement.step(engine))
     assert path.read_bytes() == original
+    previous = client.get("/upgrade-runs/" + run).json()["items"][0]["deliveries"][0]
+    assert previous["isCurrent"] == 0 and previous["oldFileState"] == "restored"
     assert conn.execute("SELECT count(*) FROM upgrade_receipt").fetchone()[0] == 2
     assert not conn.execute("PRAGMA foreign_key_check").fetchall()
 
@@ -1685,3 +1690,76 @@ def test_unified_inbox_keeps_episode_scope_and_hides_resolved_history(library):
         conn.execute("UPDATE pipeline_task SET history_hidden_at=? WHERE id='inbox-task'",(stamp,))
     assert client.get("/reviews/inbox").json()["total"]==0
     assert not drive.calls
+
+
+def test_rule_check_receipts_follow_exact_check_and_unchanged_evidence(library):
+    conn, engine, drive, _, client = library
+    root = engine.config.inventory["rootId"]
+    rule = client.post("/upgrade-rules", json=cmd(enabled=True, policy=POLICY)).json()["id"]
+    route = f"/upgrade-rules/{rule}"
+    first = cmd(1)
+    created = client.post(route + "/check", json=first)
+    assert created.status_code == 202, created.text
+    assert client.post(route + "/check", json=first).json() == created.json()
+    receipt = route + "/checks/" + first["operationId"]
+    assert client.get(receipt).json() == {"state": "scheduled", "runId": None, "executionRunId": None}
+    # A later, unrelated manual preview is never substituted for a rule check.
+    manual = client.post("/upgrade-runs", json=cmd(policy=POLICY)).json()["id"]
+    now = datetime.now(timezone.utc) + timedelta(seconds=2)
+    upgrades.check_due(conn, root, now)
+    result = client.get(receipt).json()
+    assert result["state"] == "checked" and result["runId"] != manual and result["executionRunId"] is None
+    assert client.get("/upgrade-runs/" + result["runId"]).json()["rule_id"] == rule
+    second = cmd(1)
+    client.post(route + "/check", json=second).raise_for_status()
+    upgrades.check_due(conn, root, now + timedelta(minutes=1))
+    # Same evidence deliberately deduplicates the transient run but BOTH receipts remain readable.
+    assert client.get(route + "/checks/" + second["operationId"]).json() == result
+    assert len(client.get("/upgrade-runs").json()) == 2
+    third = cmd(1)
+    client.post(route + "/check", json=third).raise_for_status()
+    client.patch(route, json=cmd(1, enabled=False, policy=POLICY)).raise_for_status()
+    assert client.get(route + "/checks/" + third["operationId"]).json() == {
+        "state": "superseded", "runId": None, "executionRunId": None,
+    }
+    assert client.get(receipt).json() == result
+    assert client.get("/upgrade-rules/other/checks/" + first["operationId"]).status_code == 404
+    engine.config.inventory["rootId"] = "unrelated"
+    assert client.get(receipt).status_code == 404
+    assert not drive.calls
+
+
+def test_run_history_stable_across_100_and_equal_dates_and_concurrent_insert(library):
+    conn, engine, drive, _, client = library
+    root = engine.config.inventory["rootId"]
+    policy = json.dumps(POLICY)
+    rule = client.post("/upgrade-rules", json=cmd(enabled=False, policy=POLICY)).json()["id"]
+    sql = "INSERT INTO upgrade_run VALUES(?,?,?,1,?,?,1,?)"
+    with conn:
+        conn.executemany(sql, [
+            (f"r{i:03d}", root, rule if i < 150 else None, policy, "preview" if i % 2 else "cancelled", "same")
+            for i in range(173)
+        ])
+    assert len(client.get("/upgrade-runs").json()) == 100
+    api = "/upgrade-runs/page"
+    params = {"ruleId": rule, "limit": 27}
+    first = client.get(api, params=params).json()
+    assert first["total"] == 150 and first["newer"] is None
+    assert all(row["tmdbId"] == 13 and row["ruleId"] == rule for row in first["items"])
+    ordered = [row["id"] for row in first["items"]]
+    with conn:
+        conn.execute(sql, ("z-new", root, rule, policy, "preview", "tomorrow"))
+    cursor = first["older"]
+    while cursor:
+        page = client.get(api, params={**params, "edge": cursor}).json()
+        assert page["total"] == 151
+        if len(ordered) == 27:
+            back = client.get(api, params={**params, "edge":page["newer"], "newer":"true"}).json()
+            assert [r["id"] for r in back["items"]] == ordered
+        ordered.extend(row["id"] for row in page["items"])
+        cursor = page["older"]
+    assert ordered == [f"r{i:03d}" for i in reversed(range(150))]
+    assert client.get(api, params={**params, "state":"cancelled"}).json()["total"] == 75
+    assert client.get(api, params={"edge":"bogus"}).status_code == 400
+    engine.config.inventory["rootId"] = "unrelated"
+    assert client.get(api).json()["total"] == 0 and not drive.calls
