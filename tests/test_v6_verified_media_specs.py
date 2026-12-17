@@ -231,3 +231,50 @@ def test_range_reader_refuses_full_response_redirects_and_wrong_proof(mode):
             asyncio.run(check())
         assert stream.read is (mode == "oversized")
     assert stream.closed
+
+
+def test_ffprobe_reads_a_locally_generated_header_without_playing_it(tmp_path):
+    import shutil
+    import subprocess
+
+    from app.application.media_header_probe import _inspect, MAX_HEADER_BYTES
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("需要可选的本地 ffmpeg 和 ffprobe")
+    fixture = tmp_path / "test-tone.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:size=1280x720:rate=1",
+            "-frames:v",
+            "2",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "1",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-movflags",
+            "+faststart",
+            str(fixture),
+        ],
+        check=True,
+        timeout=15,
+    )
+    with fixture.open("rb") as stream:
+        spec = parse_tracks(_inspect(stream.read(MAX_HEADER_BYTES)))
+    assert (spec.resolution, spec.dynamic, spec.depth, spec.codec) == (720, "SDR", 8, "H.264")
