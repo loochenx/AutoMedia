@@ -7,7 +7,7 @@ import ci_scope
 
 
 class ScopeTests(unittest.TestCase):
-    def test_documentation_and_backend_still_build_the_release_archive(self):
+    def test_documentation_and_backend_keep_the_docker_gate(self):
         docs = ci_scope.scope(["docs/architecture.md"])
         self.assertEqual(docs, {"backend": "skip", "frontend": "skip", "e2e": "skip", "docker": "run"})
         self.assertEqual(ci_scope.scope(["app/main.py", "tests/test_api_contracts.py"]), dict(docs, backend="full"))

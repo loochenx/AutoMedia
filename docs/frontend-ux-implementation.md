@@ -18,7 +18,7 @@
 - 订阅只补缺集。资源归类、编号确认、文件归属、获取、替换和回收分别授权。保留原版保护、7 天规则、手动恢复和原交付凭据。禁止为了打通流程自动建立订阅或自动启用规则。
 - 现有链接补集以订阅缺口为目标。没有匹配订阅时可「选择其他订阅」「添加订阅」，已有云端文件走「人工入库」或「比较版本」。不承诺把任意外链一键下载到未订阅作品。若需独立一次性下载，另行设计授权、存放目录和恢复。
 - 不改搜索引擎、质量判定、调度并发、媒体命名或 115 写入策略。不开启新增自动获取、自动换版、回收和轨道探测。无真实隔离账号时仅在模拟环境验证这些分支。
-- 复用 [移动端规范](frontend-mobile.md)、[既有走查](frontend-workflow-review.md)、[订阅决策](subscription-decisions.md) 和 [前端文案规范](../WebFrontend/AGENTS.md)。新旧入口并存时调用同一操作组件和命令，避免两套提交逻辑。
+- 复用 [移动端规范](frontend-mobile.md)、[v5.0.11 走查记录](https://github.com/loochenx/AutoMedia/blob/862e6643d2b1c35823b62e6c42eadcce439bfa0e/docs/frontend-workflow-review.md)、[订阅决策](subscription-decisions.md) 和 [前端文案规范](../WebFrontend/AGENTS.md)。新旧入口并存时调用同一操作组件和命令，避免两套提交逻辑。
 
 ## 2. 导航和信息层级
 

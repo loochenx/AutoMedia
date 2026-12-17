@@ -2,7 +2,7 @@
 
 This entry point never attaches production data or provider credentials. Keep
 the normal Runtime workers running; only the Telegram transport is synthetic.
-The caller samples the four unchanged companion containers separately.
+The caller samples companion containers separately.
 """
 
 from __future__ import annotations
