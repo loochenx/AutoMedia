@@ -62,26 +62,8 @@ def _current(
 ) -> tuple[dict, str]:
     work, sources = upgrades.catalog_source_rows(conn, run_id, item_id, root_id)
     matches = [s for s in sources if s["resource_id"] == resource_id]
-    if (
-        len(matches) != 1
-        or not work.get("file_id")
-        or work["state"] not in {"search", "review"}
-        or work["identity"]["kind"] != "movie"
-    ):
+    if len(matches) != 1 or not work.get("file_id") or work["state"] not in {"search", "review"}:
         raise ValueError("候选或在库版本已变化，请重新预览")
-    # Auto-classification (even high confidence) is not consent to get a file.
-    binding = conn.execute(
-        """SELECT m.title,m.original_title,m.release_date,b.id FROM resource_media_binding b
-           JOIN catalog_media m ON m.id=b.media_id
-           WHERE b.resource_id=? AND m.tmdb_id=? AND m.media_kind='movie'
-             AND b.match_state='confirmed'""",
-        (resource_id, work["identity"]["tmdb_id"]),
-    ).fetchall()
-    if len(binding) != 1 or not str(binding[0]["release_date"] or "")[:4].isdigit():
-        raise ValueError("该资源需先核实电影身份及上映年份")
-    titles = sorted(
-        {normalize_title(t) for t in (binding[0]["title"], binding[0]["original_title"]) if t}
-    )
     source = matches[0]
     url = source.get("transfer_url") or ""
     share = resource_share_hash(url)
@@ -93,6 +75,40 @@ def _current(
         or source.get("access_code_review_required")
     ):
         raise ValueError("此来源尚不能用于单文件获取")
+    traits: dict = {}
+    if work["identity"]["kind"] == "tv":
+        from app.application.upgrade_episode_proof import exact_source_proof
+
+        episode = work.get("episode_id")
+        if not episode:
+            raise ValueError("在库分集身份缺失")
+        proof = exact_source_proof(
+            conn, episode, source["origin_id"], source["origin_evidence_sha256"]
+        )
+        traits = dict(
+            episode_id=episode,
+            source_statement=proof.claim.declaration_id,
+            source_dependency=proof.dependency_sha256,
+        )
+    else:
+        # Auto-classification (even high confidence) is not consent to get a file.
+        bindings = conn.execute(
+            """SELECT m.title,m.original_title,m.release_date,b.id FROM resource_media_binding b
+               JOIN catalog_media m ON m.id=b.media_id
+               WHERE b.resource_id=? AND m.tmdb_id=? AND m.media_kind='movie'
+                 AND b.match_state='confirmed'""",
+            (resource_id, work["identity"]["tmdb_id"]),
+        ).fetchall()
+        if len(bindings) != 1 or not str(bindings[0]["release_date"] or "")[:4].isdigit():
+            raise ValueError("该资源需先核实电影身份及上映年份")
+        binding = bindings[0]
+        traits = dict(
+            binding_id=binding["id"],
+            year=int(binding["release_date"][:4]),
+            movie_titles=sorted(
+                {normalize_title(t) for t in (binding["title"], binding["original_title"]) if t}
+            ),
+        )
     scope = dict(
         root_id=root_id,
         run_id=run_id,
@@ -107,15 +123,17 @@ def _current(
         origin_sha256=source["origin_evidence_sha256"],
         share_hash=share,
         url_hash=resource_url_hash(url),
-        binding_id=binding[0]["id"],
-        movie_titles=titles,
-        year=int(binding[0]["release_date"][:4]),
+        **traits,
     )
     return scope, url
 
 
-def _validate_movie_file(scope: dict, file: ShareFile) -> None:
+def _validate_file_scope(scope: dict, file: ShareFile) -> None:
     file.validate()
+    if "episode_id" in scope:
+        # For TV only the full provider-manifest resolver establishes file
+        # identity. The public ticket originates there, and the worker rechecks.
+        return
     parsed = parse_resource_structure(PurePosixPath(file.name).stem)
     if (
         parsed.year != scope["year"]
@@ -137,7 +155,7 @@ def preview(
 ) -> str:
     file.validate()
     scope, _ = _current(conn, root_id, run_id, item_id, resource_id)
-    _validate_movie_file(scope, file)
+    _validate_file_scope(scope, file)
     return _hash({**scope, "file": asdict(file)})
 
 
@@ -176,7 +194,7 @@ def authorize(
     file.validate()
     with write_transaction(conn):
         scope, url = _current(conn, root_id, run_id, item_id, resource_id)
-        _validate_movie_file(scope, file)
+        _validate_file_scope(scope, file)
         scope["file"] = asdict(file)
         if _hash(scope) != proof:
             raise ValueError("候选、文件范围或在库版本已变化，请重新预览")
@@ -230,7 +248,7 @@ def consume(conn: sqlite3.Connection, key: str, selected: ShareFile) -> tuple[st
         scope, url = _current(
             conn, frozen["root_id"], frozen["run_id"], frozen["item_id"], frozen["resource_id"]
         )
-        _validate_movie_file(scope, selected)
+        _validate_file_scope(scope, selected)
         expected = dict(scope, file=asdict(selected))
         binding = conn.execute(
             "SELECT * FROM transfer_target_binding WHERE transfer_id=?", (key,)
@@ -297,6 +315,25 @@ def manifest_selection(manifest: dict, fid: str | None = None) -> ShareFile:
     return value
 
 
+def _verified_manifest_file(
+    conn: sqlite3.Connection, scope: dict, manifest: dict, fid: str | None = None
+) -> ShareFile:
+    if "episode_id" not in scope:
+        return manifest_selection(manifest, fid)
+    from app.application.upgrade_episode_proof import exact_episode_file
+
+    file = exact_episode_file(
+        conn, scope["episode_id"], scope["origin_id"], scope["origin_sha256"], manifest
+    )
+    if (
+        file.declaration_id != scope["source_statement"]
+        or file.dependency_sha256 != scope["source_dependency"]
+        or (fid is not None and file.fid != fid)
+    ):
+        raise ValueError("分享分集文件或源编号已经变化")
+    return ShareFile(file.fid, file.name, file.size)
+
+
 async def prepare(
     conn: sqlite3.Connection,
     root_id: str,
@@ -314,9 +351,11 @@ async def prepare(
     scope, url = _current(conn, root_id, run_id, item_id, resource_id)
     if scope["drive_id"] != drive_id or _other_transfer(conn, scope):
         raise ValueError("获取账号或原请求已变化，请先核对原结果")
-    listing = await client.walk_share(url, names_work=lambda _: True, max_directories=1)
-    file = manifest_selection(listing)
-    _validate_movie_file(scope, file)
+    listing = await client.walk_share(
+        url, names_work=lambda _: True, max_directories=8 if "episode_id" in scope else 1
+    )
+    file = _verified_manifest_file(conn, scope, listing)
+    _validate_file_scope(scope, file)
     expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
     key = str(uuid4())
     with write_transaction(conn):
@@ -397,8 +436,10 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
             selected = ShareFile(**scope["file"])
             if dict(current, file=scope["file"]) != scope or _other_transfer(conn, scope, key):
                 raise ValueError("原授权或同来源的获取记录已变化")
-            live = await client.walk_share(url, names_work=lambda _: True, max_directories=1)
-            if manifest_selection(live, selected.fid) != selected:
+            live = await client.walk_share(
+                url, names_work=lambda _: True, max_directories=8 if "episode_id" in scope else 1
+            )
+            if _verified_manifest_file(conn, scope, live, selected.fid) != selected:
                 raise ValueError("选中的分享文件已经变化")
             await acquisition.bind_empty(conn, client, dict(row), [(selected.name, selected.size)])
             url, path, cid = consume(conn, key, selected)

@@ -712,3 +712,59 @@ def test_reviews_do_not_list_waiting_acquisitions_until_a_decision_is_needed(acq
     assert review["category"] == "original_request" and review["run_id"] == scope[1]
     assert not drive.calls
     assert conn.execute("SELECT state FROM transfer_job").fetchone()[0] == "pending"
+
+
+def test_tv_upgrade_ticket_uses_current_confirmed_numbering_and_never_submits_after_revocation(library):
+    from app.application import upgrade_acquisition as upgrade
+    from app.services.episode_identity import EpisodeResolver
+    from app.services.episode_identity.metadata_store import EpisodeMetadataStore
+    from app.services.episode_identity.numbering_review import approve, preview, revoke
+    from app.services.episode_identity.publication import publish_observations
+    from app.services.episode_identity.source_store import EpisodeSourceStore
+    from test_episode_provider_publication import observation
+    from test_source_numbering_review import seed
+
+    conn, engine, _, path, client = library
+    with write_transaction(conn):
+        EpisodeMetadataStore(conn).save(observation(), expected_revision=0)
+        publish_observations(conn, 229192)
+    series = conn.execute("SELECT id FROM episode_series").fetchone()[0]
+    resource, statement = seed((conn, series, None, None))[0]
+    with write_transaction(conn):
+        token = preview(conn, resource, statement)["proposals"][0]["token"]
+        approve(conn, resource, statement, token)
+        declaration = EpisodeSourceStore(conn).claim(statement)
+        episode, = EpisodeResolver(conn).resolve(declaration).targets
+        identity = dict(kind="tv", tmdb_id=229192, season=1, episode=31)
+        saved = json.loads(conn.execute("SELECT observation_json FROM asset_version WHERE id='v'").fetchone()[0])
+        saved["identity"] = identity
+        conn.execute("UPDATE asset_version SET observation_json=? WHERE id='v'", (json.dumps(saved),))
+        conn.execute("INSERT INTO episode_asset_identity VALUES('v',?,229192,1,31,'now')", (episode,))
+        conn.execute("UPDATE cloud_file SET original_path='/library/series.720p.mkv' WHERE id='1'")
+        conn.execute("INSERT INTO cloud_drive_instance VALUES('d','模拟','pan115',1,'now')")
+    root = engine.config.inventory["rootId"]
+    run = client.post("/upgrade-runs", json=cmd(policy=dict(kind="tv", tmdbId=229192, resolution=1080))).json()
+    item, = client.get("/upgrade-runs/" + run["id"]).json()["items"]
+    prefix = f"/upgrade-runs/{run['id']}/items/{item['id']}"
+    found, = client.get(prefix+"/catalog-candidates").json()["items"]
+    assert found["canCheckFile"] and found["resourceId"] == resource
+    calls = []
+
+    class Share:
+        async def walk_share(self, url, **kwargs):
+            calls.append("read")
+            return {"files":[
+                {"fileId":"e31", "name":"[Example-Group][国漫][沧元图 第2季][2026][01][GB][1080P].mkv", "size":100, "parents":[]}
+            ]}
+
+    provider = Share()
+    ticket = asyncio.run(upgrade.prepare(conn, root, run["id"], item["id"], resource, "d", provider))
+    key = upgrade.authorize_prepared(conn, root, run["id"], item["id"], ticket["previewId"], 1, "/pending")
+    transfer = conn.execute("SELECT selected_file_ids_json FROM transfer_job WHERE id=?", (key,)).fetchone()
+    assert json.loads(transfer[0]) == ["e31"]
+    assert not conn.execute("SELECT 1 FROM transfer_job_task").fetchone()
+    before = path.read_bytes()
+    with write_transaction(conn):
+        revoke(conn, 229192, token)
+    assert asyncio.run(upgrade.advance(conn, key, provider)) == "blocked"
+    assert calls == ["read"] and path.read_bytes() == before
