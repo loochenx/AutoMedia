@@ -264,9 +264,31 @@ def _verified_reuse(conn: sqlite3.Connection, task_id: str, observation_id: str,
     frozen, _ = received_submission(conn, transfer, transfer["original_task"])
     if (
         frozen.series_id != source.series_id or frozen.season != source.season
-        or frozen.episodes != source.episodes or source.excluded or frozen.excluded
+        or len(source.episodes) != 1 or source.episodes[0] not in frozen.episodes
+        or source.excluded or frozen.excluded
     ):
         raise EpisodeIdentityError("original_file_reuse_changed")
+    if len(frozen.episodes) > 1:
+        from app.application.acquisition import physical_root
+        from app.application.transfer_recovery import historical_pack_member, isolated_historical_pack
+        from .execution_files import _received_manifest
+
+        binding = conn.execute(
+            "SELECT * FROM transfer_target_binding WHERE transfer_id=?", (transfer["id"],),
+        ).fetchone()
+        listed = _received_manifest(transfer)
+        if not binding or not isolated_historical_pack(dict(binding), dict(transfer), listed):
+            raise EpisodeIdentityError("original_file_reuse_changed")
+        task = conn.execute("SELECT delivery_context_json FROM pipeline_task WHERE id=?", (task_id,)).fetchone()
+        context = json.loads(task[0])
+        root = physical_root(conn, transfer)
+        observations = capture_original_files(listed, root)
+        result = historical_pack_member(
+            frozen, source, resolve_original_files(conn, source, observations),
+            context["episode_identity_id"],
+        )
+        if not result or result.file_id != file_id or "/" in result.original_relative_path:
+            raise EpisodeIdentityError("original_file_reuse_changed")
     return True
 
 
