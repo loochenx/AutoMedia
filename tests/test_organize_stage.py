@@ -11,7 +11,6 @@ from app.config import AppConfig, AppPaths
 from app.db import Database, SubscriptionRepo
 from app.domain import TaskState
 from app.pipeline_store import PipelineStore
-from app.services.local_media import remove_replaced_strm
 from app.services.pipeline_organize import OrganizeDependencies, OrganizeStage
 
 
@@ -67,29 +66,6 @@ def test_invalid_delivery_context_does_not_start_cloud_organize(standalone):
         asyncio.run(stage.run(task))
     organizer.organize_task_file.assert_not_awaited()
     assert stage.store.get_task(task["id"]) == task
-
-
-def test_replaced_sidecar_cleanup_is_limited_to_the_configured_media_root(tmp_path):
-    media = tmp_path / "media"
-    media.mkdir()
-    old = media / "电影" / "old.strm"
-    old.parent.mkdir()
-    old.write_text("old pointer")
-    old.with_suffix(".nfo").write_text("old metadata")
-    keep = old.with_name("keep.strm")
-    keep.write_text("keep pointer")
-    outside = tmp_path / "outside.strm"
-    outside.write_text("outside pointer")
-    (media / "escape").symlink_to(tmp_path, target_is_directory=True)
-
-    remove_replaced_strm(str(media), "/Media", [
-        "/Media/电影/old.mkv", "/incoming/keep.mkv", "/Media/../outside.mkv",
-        "/Media/escape/outside.mkv",
-    ])
-
-    assert not old.exists() and not old.with_suffix(".nfo").exists()
-    assert keep.read_text() == "keep pointer"
-    assert outside.read_text() == "outside pointer"
 
 
 def test_engine_builds_each_stage_from_current_configuration(tmp_path):

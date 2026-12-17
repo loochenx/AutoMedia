@@ -437,10 +437,9 @@ def test_failed_mutation_remains_unknown_and_bad_binding_prevents_disk_write(inv
 
 
 @pytest.mark.parametrize("failure", ["delete", "transition"])
-def test_cleanup_invalidates_inventory_even_when_completion_fails(inventory, monkeypatch, failure):
+def test_bound_removals_invalidate_inventory_even_when_completion_fails(inventory, monkeypatch, failure):
     from app.services.local_media import LocalMediaWrites
     conn, engine, library, target, nfo = inventory
-    cloud_path = "/Media/" + str(target.relative_to(engine.config.localMediaRoot).with_suffix(".mkv"))
     if failure == "delete":
         from app.services.filesystem_catalog.reader import RootReader
         original_unlink = RootReader.unlink_unchanged
@@ -451,7 +450,8 @@ def test_cleanup_invalidates_inventory_even_when_completion_fails(inventory, mon
         monkeypatch.setattr(RootReader, "unlink_unchanged", fail_nfo)
     with pytest.raises(OSError, match="failed"):
         writes = LocalMediaWrites(conn, engine.config)
-        writes.remove_replaced(engine.config.localMediaRoot, "/Media", [cloud_path])
+        writes.remove(target)
+        writes.remove(nfo)
         raise OSError("transition failed")
     assert not target.exists()
     assert nfo.exists() == (failure == "delete")
