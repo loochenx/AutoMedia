@@ -78,7 +78,12 @@ jobs:
           path: .mypy_cache
           key: mypy-${{ runner.os }}-${{ hashFiles('app/**/*.py') }}
           restore-keys: mypy-${{ runner.os }}-
+      - name: Fetch immutable v6.0.1 source for offline compatibility fixture
+        if: needs.changes.outputs.backend != 'web'
+        run: git fetch --no-tags --depth=1 origin edc0cea39fb46b435b7f1388ba6669ec89c7d233
       - if: needs.changes.outputs.backend != 'web'
+        env:
+          AUTOMEDIA_REQUIRE_V601_BASELINE: "1"
         run: make check-backend
       - if: needs.changes.outputs.backend == 'web'
         run: .venv/bin/python -m pytest -q tests/test_frontend_security.py tests/test_api_contracts.py tests/test_release_version.py
