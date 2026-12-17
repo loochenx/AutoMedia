@@ -94,6 +94,7 @@ class PriorFileProof:
     dependency_sha256: str
     original_file: OriginalFileObservation
     file: Row = field(repr=False)
+    parent_cid: str | None = None
 
     def token(self, task_id: str, placeholder: tuple[str, ...]) -> str:
         return digest(["prior-download-reuse-v1", task_id, placeholder, asdict(self)])
@@ -160,11 +161,20 @@ def _proof(item: Row) -> Row:
     return {key: item[key] for key in ("id", "name", "path", "size", "pickcode")}
 
 
-async def verify_source(client: RecoveryDrive, source: Row) -> None:
+async def verify_source(client: RecoveryDrive, source: Row, *, parent_cid: str | None = None) -> None:
     # This client belongs to the application's account coordinator. Never
     # construct a second provider loop or use a cached listing as current proof.
     try:
-        files = await client.list(str(PurePosixPath(source["path"]).parent), strict=True, fresh=True, max_items=20001)
+        parent = str(PurePosixPath(source["path"]).parent)
+        if parent_cid is None:
+            files = await client.list(parent, strict=True, fresh=True, max_items=20001)
+        else:
+            reader = getattr(client, "list_bound_directory", None)
+            if reader is None:
+                raise ValueError("无法按原批次目录核对文件")
+            files = await reader(parent, parent_cid, max_items=20001)
+            if any(item.parent_id != parent_cid for item in files):
+                raise ValueError("文件不在原批次目录，请重新核对")
     except FileNotFoundError:
         raise ValueError("原文件目录已不存在，请核对云盘结果") from None
     if len(files) > 20000:
@@ -185,6 +195,7 @@ async def verify_recovered_source(conn: sqlite3.Connection, task: Row, client: R
     if row is None or task.get("organizer_intent_json"):
         return
     source = json.loads(row["source_json"])
+    parent_cid = source.pop("parent_cid", None)
     if (
         task.get("transfer_job_id") != row["transfer_id"]
         or task.get("cloud_drive_id") != row["drive_id"]
@@ -193,7 +204,7 @@ async def verify_recovered_source(conn: sqlite3.Connection, task: Row, client: R
         or task.get("pickcode") != source["pickcode"]
     ):
         raise ValueError("恢复后的任务已变化，请核对原文件")
-    await verify_source(client, source)
+    await verify_source(client, source, parent_cid=parent_cid)
 
 
 class CompletedTransferRecovery:
@@ -733,6 +744,7 @@ class CompletedTransferRecovery:
             if not isinstance(receipt, dict) or receipt.get("snapshotTruncated") is not False:
                 return None
             listed = _received_manifest(old)
+            parent_cid = None
             if len(original_source.episodes) > 1:
                 # Old shared destination listings were not per-request evidence.
                 # A pack is reusable only in its original isolated batch with
@@ -742,6 +754,7 @@ class CompletedTransferRecovery:
                 ).fetchone()
                 if not binding or not isolated_historical_pack(dict(binding),dict(old),listed):
                     return None
+                parent_cid = binding["cid"]
             observations = capture_original_files(listed, physical_root(self.conn, old))
             selected = historical_pack_member(
                 original_source, current_source,
@@ -765,10 +778,13 @@ class CompletedTransferRecovery:
                 (context.drive_id, fid, context.drive_id, fid, context.drive_id, fid, context.drive_id, fid),
             ).fetchone():
                 return None
+            selected_file = _proof(files[0])
+            if parent_cid and str(PurePosixPath(selected_file["path"]).parent) != physical_root(self.conn, old):
+                return None  # No frozen CID for a nested directory.
             return PriorFileProof(
                 task["updated_at"], old["id"], old["updated_at"], old["request_sha256"],
                 context.drive_id, current_source, proof.dependency_sha256, selected,
-                _proof(files[0]),
+                selected_file, parent_cid,
             )
 
     def _unused_placeholder(self, task_id: str, original: PriorFileProof) -> tuple[str, ...] | None:
@@ -837,7 +853,7 @@ class CompletedTransferRecovery:
         if proposal is None or placeholder is None or proposal.token(task_id, placeholder) != token:
             raise ValueError("原文件、编号或任务已变化，请重新核对")
         _, client = self.drive(proposal.drive_id)
-        await verify_source(client, proposal.file)
+        await verify_source(client, proposal.file, parent_cid=proposal.parent_cid)
         with write_transaction(self.conn):
             if (previous := replay()) is not None:
                 return previous
@@ -849,6 +865,7 @@ class CompletedTransferRecovery:
             reservation_id, empty_id, _, _ = placeholder
             old = self.store.get_transfer(proposal.transfer_id)
             f = proposal.file
+            recovered_source = dict(f, parent_cid=proposal.parent_cid) if proposal.parent_cid else f
             now = iso()
             observation = record_original_observation(
                 self.conn, proposal.claim, (proposal.original_file,), stage="received",
@@ -896,7 +913,7 @@ class CompletedTransferRecovery:
                    (task_id,task_version,transfer_id,transfer_version,drive_id,file_id,source_json,created_at)
                    VALUES (?,?,?,?,?,?,?,?)""",
                 (task_id, proposal.task_version, proposal.transfer_id, proposal.transfer_version,
-                 proposal.drive_id, f["id"], json.dumps(f, sort_keys=True), now),
+                 proposal.drive_id, f["id"], json.dumps(recovered_source, sort_keys=True), now),
             )
             result = self.store.transition(
                 task_id, TaskState.PENDING_ORGANIZE, "transfer",
@@ -918,7 +935,7 @@ class CompletedTransferRecovery:
         placeholder = self._unused_placeholder(task_id, proposal)
         _, client = self.drive(proposal.drive_id)
         file = proposal.file
-        await verify_source(client, file)
+        await verify_source(client, file, parent_cid=proposal.parent_cid)
         if self._prior_file_snapshot(task_id) != proposal or self._unused_placeholder(task_id, proposal) != placeholder:
             raise ValueError("核对期间文件、任务或编号已变化，请重新核对")
         return RecoveryRemoteCheck(
