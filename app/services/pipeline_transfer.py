@@ -4,6 +4,9 @@
 """
 
 import logging
+import json
+import os
+from app.application import acquisition
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
@@ -615,7 +618,22 @@ class TransferStage:
                 if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
                     return
                 try:
-                    cid = await client.ensure_dir_id(target_dir)
+                    if os.getenv("AUTOMEDIA_PAUSE_ACQUISITION") == "1":
+                        self.store.release(task["id"],utcnow()+timedelta(minutes=5))
+                        return
+                    physical_dir = target_dir
+                    expected = []
+                    if hasattr(client, "list_bound_directory"):
+                        if transfer_type_for_url(candidate["transfer_url"]) == "share":
+                            manifest = await client.walk_share(candidate["transfer_url"],names_work=lambda _:True)
+                            rows = manifest["files"]
+                            if file_ids:
+                                rows = [row for row in rows if row["fileId"] in file_ids]
+                            if not manifest.get("truncated") and rows and all(row["size"]>0 for row in rows):
+                                expected = [(row["name"],row["size"]) for row in rows]
+                        physical_dir,cid = await acquisition.bind_empty(self.conn,client,transfer,expected)
+                    else:
+                        cid = await client.ensure_dir_id(target_dir)
                     if not file_ids and transfer_type_for_url(candidate["transfer_url"]) == "share":
                         if check_progress and not checked_file_id:
                             # A restarted or deferred reservation has no in-memory preflight.
@@ -624,7 +642,7 @@ class TransferStage:
                         file_ids = await client.share_root_file_ids(candidate["transfer_url"])
                         if check_progress and (not checked_file_id or file_ids != [checked_file_id]):
                             raise Pan115ShareUncertainError("分享文件已变化，未提交转存")
-                    baseline = await self._snapshot_temp(client, target_dir)
+                    baseline = TempSnapshot([],False,{}) if physical_dir!=target_dir else await self._snapshot_temp(client, target_dir)
                 except (Pan115CircuitOpenError, Pan115TransientError, httpx.TransportError) as exc:
                     delay = max(30, getattr(exc, "retry_after", None) or 0)
                     self.store.release(task["id"], utcnow() + timedelta(seconds=delay))
@@ -744,10 +762,16 @@ class TransferStage:
                             or tuple(submission.selected_file_ids) != preflight_selection):
                         self._fail_reserved_task(task, "identity_submit_request_changed", "转存请求已变化，未请求 115")
                         return
+            if hasattr(client,"list_bound_directory"):
+                bound=self.conn.execute("SELECT cid FROM transfer_target_binding WHERE transfer_id=?", (transfer["id"],)).fetchone()
+                if (not bound or bound["cid"]!=cid or physical_dir!=acquisition.physical_root(self.conn,transfer)
+                        or os.getenv("AUTOMEDIA_PAUSE_ACQUISITION")=="1"):
+                    self._fail_reserved_task(task,"identity_submit_request_changed","获取授权或目录已变化，未请求 115")
+                    return
             try:
                 result = await client.offload(
                     submission_url,
-                    target_dir,
+                    physical_dir,
                     target_cid=cid, file_ids=file_ids,
                 )
             except Pan115AccessCodeError as exc:
@@ -877,6 +901,8 @@ class TransferStage:
                     task["id"], "transfer", exc.code, detail, True, TaskState.PENDING_SEARCH
                 )
                 return
+            if physical_dir != target_dir:
+                result = {**result,"target_cid":cid}
             self.resources.clear_share_suspicion(
                 candidate.get("share_hash") or resource_share_hash(candidate["url"]),
                 "115 已受理转存请求",
@@ -1413,7 +1439,7 @@ class TransferStage:
                 or transfer.get("discovered_files")
             )
             failure_detail = (
-                "115 已提示存在原转存，但未找到接收记录或目标文件，可重新提交"
+                "原转存尚未确认，请核对 115 接收记录与目录"
                 if failure_code in {"provider_unconfirmed", "duplicate_unresolved"}
                 else f"共享{completion_term}任务失败"
             )
@@ -1426,7 +1452,15 @@ class TransferStage:
                 TaskState.PENDING_TRANSFER,
             )
             return
-        if transfer["state"] == "completed" and not any(
+        binding = self.conn.execute("SELECT * FROM transfer_target_binding WHERE transfer_id=?", (transfer["id"],)).fetchone()
+        if binding is None and hasattr(client,"list_bound_directory") and transfer["state"]!="completed":
+            binding={"path":transfer["target_dir"],"cid":transfer.get("provider_target_cid"),"expected_json":"[]","legacy":True}
+        if binding is not None and transfer["state"]!="completed":
+            acquisition.physical_root(self.conn,transfer)
+            if not await self._confirm_batch(task,transfer,client,binding):
+                return
+            transfer=self.store.get_transfer(transfer["id"])
+        if binding is None and transfer["state"] == "completed" and not any(
             Path(item.get("name") or "").suffix.lower() in VIDEO_EXTENSIONS
             for item in transfer.get("discovered_files") or []
         ):
@@ -1577,7 +1611,7 @@ class TransferStage:
                         share_code,
                         target_cid,
                         submitted_at=transfer.get("submitted_at"),
-                        provider_receive_id=receive_result.get("provider_receive_id"),
+                        provider_receive_id=provider_id,
                     )
                     submit_result["receiveStatus"] = receive_status
                     now = utcnow()
@@ -1600,7 +1634,7 @@ class TransferStage:
                         discovered = status_files
                     provider_id = status_id
                     status_target = str(receive_status.get("providerTargetCid") or "").strip()
-                    if status_target and status_target != target_cid and (not discovered):
+                    if status_target and status_target != target_cid:
                         self.store.update_transfer(
                             transfer["id"],
                             state="failed",
@@ -1702,7 +1736,7 @@ class TransferStage:
                                 task["id"],
                                 "transfer",
                                 "provider_unconfirmed",
-                                "115 已提示存在原转存，但未找到接收记录或目标文件，可重新提交",
+                                "原转存尚未确认，请核对 115 接收记录与目录",
                                 False,
                                 TaskState.PENDING_TRANSFER,
                             )
@@ -1798,6 +1832,45 @@ class TransferStage:
     # 走完一个临时目录最多展开这么多层子目录。每展开一层就是一次 115 读，
     # 调高它是拿风控换深度，所以上限不动——但走没走完必须说出来。
     SNAPSHOT_MAX_DIRECTORIES = 20
+
+    async def _confirm_batch(self, task, transfer, client, binding) -> bool:
+        checks = int(transfer.get("receive_check_count") or 0)
+        delay = 30 if not checks or transfer.get("discovered_files") else min(300,60*2**min(3,checks-1))
+        last = parse_iso(transfer.get("last_checked_at"))
+        if last and last+timedelta(seconds=delay)>utcnow():
+            self.store.release(task["id"],last+timedelta(seconds=delay))
+            return False
+        try:
+            state, files = await acquisition.observe(client, transfer, binding)
+        except (ValueError, FileNotFoundError):
+            state, files = "incomplete", []
+        current=self.store.get_task(task["id"])
+        if current["state"]!="transferring" or current.get("delivery_hold_reason") or current["transfer_job_id"]!=transfer["id"]:
+            return False
+        self._delivery_context(current)
+        deadline = parse_iso(transfer.get("deadline_at"))
+        if state in {"conflict","failed"} or (deadline and utcnow()>=deadline):
+            self.store.update_transfer(transfer["id"],state="failed",failure_code="provider_unconfirmed")
+            self.store.fail(task["id"],"transfer","provider_unconfirmed","原请求或文件未确认，请核对 115 记录，未重复提交",False,TaskState.PENDING_TRANSFER)
+            return False
+        evidence = dict(transfer["submit_result"])
+        complete = bool(files and evidence.get("verifiedSample") and files == transfer.get("discovered_files"))
+        evidence.update(verifiedSample=bool(files),snapshotTruncated=False,observation=state)
+        now=iso()
+        with self.conn:
+            updated=self.conn.execute("""UPDATE transfer_job SET state=?,receive_phase=?,last_checked_at=?,
+                receive_check_count=coalesce(receive_check_count,0)+1,stable_observations=?,discovered_files_json=?,
+                submit_result_json=?,updated_at=?,provider_receive_state=?
+                WHERE id=? AND state='transferring' AND updated_at=?""",
+                ("completed" if complete else "transferring","completed" if complete else "discovered" if files else "waiting_confirmation",
+                 now,int(complete),json.dumps(files),json.dumps(evidence),now,"completed" if complete else "pending",
+                 transfer["id"],transfer["updated_at"]))
+            if updated.rowcount and complete:
+                if "legacy" not in binding.keys():
+                    acquisition.register_files(self.conn, transfer, files)
+                return True
+        self.store.release(task["id"],utcnow()+timedelta(seconds=30 if files else min(300,60*2**min(3,checks))))
+        return False
 
     async def _snapshot_temp(
         self, client: Pan115Client, target_dir: Optional[str] = None

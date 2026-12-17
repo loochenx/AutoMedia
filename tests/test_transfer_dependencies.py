@@ -79,7 +79,7 @@ def test_one_stage_uses_reloaded_settings_for_its_next_directory_read(independen
     asyncio.run(stage._snapshot_temp(client))
     current["config"] = AppConfig(tempDir="/replacement")
     asyncio.run(stage._snapshot_temp(client))
-    assert client.list.await_args_list == [call("/incoming"), call("/replacement")]
+    assert client.list.await_args_list == [call("/incoming", strict=True, fresh=True), call("/replacement", strict=True, fresh=True)]
 
 
 def test_context_rotation_across_await_blocks_submit_without_an_engine(independent_stage):
@@ -114,7 +114,7 @@ def test_engine_does_not_retain_stages_and_held_stage_observes_reload(tmp_path):
         engine.reload(AppConfig(tempDir="/new-settings"), None)
         client = SimpleNamespace(list=AsyncMock(return_value=[]))
         asyncio.run(stage._snapshot_temp(client))
-        client.list.assert_awaited_once_with("/new-settings")
+        client.list.assert_awaited_once_with("/new-settings", strict=True, fresh=True)
         reference = weakref.ref(stage)
         del stage
         assert reference() is None

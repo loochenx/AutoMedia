@@ -34,7 +34,6 @@ from app.services.pan115_guard import (
 )
 from app.services.organizer import (
     VIDEO_EXTENSIONS,
-    decision_lines,
     identity_title,
     is_movie_extra,
 )
@@ -46,7 +45,6 @@ from app.services.strm_plan import (
 )
 
 from app.services.local_media import LocalMediaWrites
-from app.file_work import filesystem_work
 from .inventory_context import freeze_inventory_context
 
 from .constants import (
@@ -227,24 +225,7 @@ class TempOrganizeJobs:
         return repointed
 
     async def temp_organize(self, job: Dict[str, Any]) -> None:
-        """把 115 临时目录里剩下的东西整理掉，最后再删空文件夹。
-
-        整包分享是这里所有遗留物的来源：一个包收进来三十个文件，只有被任务挑中
-        的那一个走完了整理，其余的没有任何人再看它们一眼。线上因此攒下 295GB
-        文件和零个空目录——原来只删空目录的清理等于空跑。
-
-        五步：盘点整棵树；跳过还有主的；按文件名认领订阅与集号；能认出来的交给
-        整理去比一比（残留更好就顶替入库，不占优就删掉，库里缺就补进去），认不
-        出的视频和字幕留下并报告，其余杂项进回收站；最后扫掉空目录。
-
-        删除走的是 115 自己的回收站，判断错了还能整体还原。
-
-        ``mode == "preview"`` 是预演：认领、集号、去重判定原样跑一遍，但一个
-        字节都不写——不删、不改名、不搬、不建目录、不改任务、不排后续作业。
-        判定用的是同一段代码（``organize_task_file(dry_run=True)``），所以预演
-        报的和执行做的不会是两回事。
-        """
-
+        """仅整理可确认的缺失视频。受保护批次与未识别文件留在原位。"""
         config = deepcopy(self.dependencies.config)
         local_writes = LocalMediaWrites(self.dependencies.conn, config,
                                        root=self.dependencies.local_writes.root, owner_id=job["id"])
@@ -278,7 +259,7 @@ class TempOrganizeJobs:
         entries = await walk_cloud_entries(
             client, root, on_directory=on_directory,
             max_directories=self.dependencies.temp_cleanup_max_directories,
-            excluded_roots={root + "/人工入库"},
+            excluded_roots={root + "/人工入库",root + "/自动获取"},
         )
 
         reserved_dirs, reserved_ids = self.temp_reserved(drive["id"])
@@ -316,17 +297,6 @@ class TempOrganizeJobs:
                 if suffix in self.dependencies.temp_sidecar_extensions:
                     sidecars.append(path)
                     continue
-                if not preview:
-                    try:
-                        await client.delete_file_id(entry.id, entry.parent_id)
-                    except (Pan115CircuitOpenError, Pan115CredentialError,
-                            _CancelledAtCheckpoint):
-                        raise
-                    except Exception:
-                        logger.exception("Dropping temp file %s failed", path)
-                        errors += 1
-                        continue
-                    writes += 1
                 tally["dropped"] += 1
                 continue
 
@@ -380,6 +350,9 @@ class TempOrganizeJobs:
                     metadata=metadata, rule=config.organizeDedupeRule,
                     dry_run=preview,
                 )
+            except FileExistsError:
+                tally["deduped"] += 1
+                continue
             except (Pan115CircuitOpenError, Pan115CredentialError, _CancelledAtCheckpoint):
                 raise
             except Exception:
@@ -387,22 +360,9 @@ class TempOrganizeJobs:
                 errors += 1
                 continue
 
-            removed = [str(item) for item in (result.get("removed") or [])]
-            if not preview:
-                # 删掉的可能不止本次这一份：库里同集的其他副本也在里面，它们的
-                # STRM 和 NFO 一起失效。
-                if str(config.localMediaRoot or "").strip() and removed:
-                    def remove_local(conn, stop, removed=tuple(removed)):
-                        if stop.is_set():
-                            raise RuntimeError("local_mutation_cancelled")
-                        owner = LocalMediaWrites(conn, config, root=local_writes.root, owner_id=job["id"])
-                        owner.remove_replaced(config.localMediaRoot, target_dir, removed)
-
-                    await filesystem_work(self.dependencies.conn,
-                                          lambda: self.dependencies.checkpoint(job["id"]), remove_local)
             kept_existing = bool(result.get("keptExisting"))
             if not preview:
-                writes += len(removed) + (0 if kept_existing else 2)
+                writes += 0 if kept_existing else 2
             if kept_existing:
                 tally["deduped"] += 1
             else:
@@ -412,30 +372,7 @@ class TempOrganizeJobs:
                     "kind": "movie" if movie else "tv",
                     "dir": str(local_root / category / identity),
                 })
-            basis = "画质" if config.organizeDedupeRule == "quality" else "体积"
-            lines = decision_lines(result.get("decision"))
-            tally["repointed"] += self.temp_repoint_tasks(
-                tmdb_id, removed, str(result["cloudPath"]),
-                result.get("cloudFileId") or entry.id,
-                result.get("pickcode") or entry.pickcode,
-                "\n".join([
-                    f"整理临时目录：同集只留{basis}更优的一份，任务已改指该文件",
-                    *lines,
-                ]),
-                dry_run=preview, config=config,
-            )
-            if lines:
-                # 每一次去重都单独记一条，不只是累加计数：这一步删了文件，而删
-                # 完之后能查的只有事件——两边分别是什么、谁赢了、凭哪一条赢的，
-                # 不写在这里就再也拼不回来。
-                self.dependencies.jobs.progress(
-                    job["id"], "organize",
-                    "\n".join([
-                        f"{'预演 · ' if preview else ''}同集去重 {identity}", *lines,
-                    ]),
-                    index, len(entries),
-                )
-            elif index % 5 == 0 or not kept_existing:
+            if index % 5 == 0 or not kept_existing:
                 self.dependencies.jobs.progress(
                     job["id"], "organize",
                     f"已处理 {index}/{len(entries)} 个文件",
@@ -518,8 +455,8 @@ class TempOrganizeJobs:
         if preview:
             summary = (
                 f"预演：将入库 {tally['organized']} 个，"
-                f"库里已有同集将删除 {tally['deduped']} 个，"
-                f"杂项将删除 {tally['dropped']} 个，"
+                f"已有版本跳过 {tally['deduped']} 个，"
+                f"杂项保留 {tally['dropped']} 个，"
                 f"保留 {len(unknown)} 个认不出的视频、{len(sidecars)} 个字幕"
             )
             if tally["reserved"]:
@@ -530,8 +467,8 @@ class TempOrganizeJobs:
         else:
             summary = (
                 f"入库 {tally['organized']} 个，"
-                f"库里已有同集删除 {tally['deduped']} 个，"
-                f"杂项删除 {tally['dropped']} 个，"
+                f"已有版本跳过 {tally['deduped']} 个，"
+                f"杂项保留 {tally['dropped']} 个，"
                 f"保留 {len(unknown)} 个认不出的视频、{len(sidecars)} 个字幕，"
                 f"删除 {swept} 个空文件夹"
             )
@@ -604,66 +541,7 @@ class TempOrganizeJobs:
     async def temp_sweep(
         self, job: Dict[str, Any], client: Any, root: str, root_id: str, drive_id: str
     ) -> Tuple[int, int]:
-        """Drop the 115 temp directories that 整理 emptied out.
-
-        Every receive lands in its own folder -- 115 makes one for an offline
-        download, and we make one per series for a share (see
-        ``PipelineEngine._transfer_target_dir``).  整理 moves the file into the
-        library and the folder stays behind forever; nothing ever removed them.
-        They are not merely untidy: ``_snapshot_temp`` walks at most 20
-        directories, so a temp root that keeps growing eventually stops finding
-        the files a transfer just received.
-
-        A directory goes only when its own listing is empty and every child was
-        emptied first, and only when 115 really answered -- ``strict`` makes a
-        failed listing raise instead of reading as "nothing in here".  Deletion
-        is 115's own 回收站, so a wrong call stays reversible.
-        """
-
-        removed: List[str] = []
-        state = {"kept": 0, "errors": 0, "visited": 0}
-        reserved_dirs, _ = self.temp_reserved(drive_id)
-
-        async def sweep(path: str, dir_id: str, depth: int) -> bool:
-            """Whether ``path`` holds nothing once its children are handled."""
-
-            self.dependencies.checkpoint(job["id"])
-            if self._reserved_path(path, reserved_dirs):
-                return False
-            state["visited"] += 1
-            if state["visited"] > self.dependencies.temp_cleanup_max_directories:
-                return False
-            if depth > self.dependencies.temp_cleanup_max_depth:
-                return False
-            empty = True
-            for item in await client.list(path, strict=True):
-                if not item.is_directory:
-                    empty = False
-                    continue
-                if item.path.rstrip("/") == root.rstrip("/") + "/人工入库":
-                    empty = False
-                    continue
-                try:
-                    if not await sweep(item.path, item.id, depth + 1):
-                        empty = False
-                        state["kept"] += 1
-                        continue
-                    await client.delete_file_id(item.id, dir_id)
-                    removed.append(item.path)
-                    self.dependencies.jobs.progress(
-                        job["id"], "system", f"已删除 {len(removed)} 个空文件夹",
-                        len(removed), len(removed) + state["kept"],
-                    )
-                except (Pan115CircuitOpenError, Pan115CredentialError, _CancelledAtCheckpoint):
-                    raise
-                except Exception:
-                    logger.exception("Cleaning 115 temp directory %s failed", item.path)
-                    state["errors"] += 1
-                    empty = False
-            return empty and not any(directory.startswith(path + "/") for directory in reserved_dirs)
-
-        # The root itself is configuration, not leftovers -- it stays whatever
-        # it holds.  A listing failure here fails the job: a sweep that cannot
-        # read the directory it sweeps has nothing to report.
-        await sweep(root, root_id, 0)
-        return len(removed), state["errors"]
+        """Never delete a user directory, including one that currently appears empty."""
+        # The provider cannot atomically assert emptiness at delete time. Only a
+        # dedicated managed-batch reclamation job may authorize directory writes.
+        return 0, 0

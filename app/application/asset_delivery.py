@@ -408,6 +408,10 @@ class AssetDelivery:
                 (request.root_id, request.relative_path),
             ).fetchone()
             base_version = asset["current_version_id"] if asset else None
+            if base_version and asset["state"]=="present":
+                current=self.conn.execute("SELECT observation_json FROM asset_version WHERE id=?",(base_version,)).fetchone()
+                if not current or json.loads(current[0]).get("sha256")!=request.expected_sha256:
+                    raise AssetDeliveryError("delivery_file_version_conflict")
             active_row = self.conn.execute(
                 """SELECT * FROM artifact_write_intent
                    WHERE root_id = ? AND path = ? AND state = 'prepared'""",
@@ -858,6 +862,16 @@ class AssetDelivery:
                     (str(uuid4()), task["id"], task.get("subscription_id"),
                      "资产已交付", stamp),
                 )
+                cloud = None
+                if self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloud_file'").fetchone():
+                    cloud = self.conn.execute("SELECT id FROM cloud_file WHERE drive_id=? AND fid=? AND transfer_id=?",
+                    (intent.drive_id,intent.cloud_file_id,claim["transfer_job_id"])).fetchone()
+                if cloud:
+                    self.conn.execute("UPDATE cloud_file SET state='delivered',path=?,identity_json=?,observed_at=? WHERE id=?",
+                        (intent.cloud_path,json.dumps(identity,sort_keys=True),stamp,cloud["id"]))
+                    self.conn.execute("INSERT OR IGNORE INTO cloud_file_reference VALUES(?,'asset',?,1)",(cloud["id"],version_id))
+                    self.conn.execute("INSERT INTO cloud_file_observation(file_id,path,evidence_json,observed_at) VALUES(?,?,?,?)",
+                        (cloud["id"],intent.cloud_path,json.dumps({"receipt":receipt_id}),stamp))
                 receipt_rows.append(receipt_id)
 
             from app.services.episode_identity.asset_binding import bind_delivered_version

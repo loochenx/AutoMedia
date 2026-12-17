@@ -203,7 +203,7 @@ def test_pipeline_completes_after_strm_verification_and_preserves_audit_on_clear
     assert not conn.execute('PRAGMA foreign_key_check').fetchall()
 
 
-def test_kept_existing_organizer_proof_links_transfer_source_to_final_file(delivery):
+def test_unapproved_organizer_proof_cannot_repoint_delivery(delivery):
     conn, engine, _root, _subscription = delivery
     engine.config.organizeDedupeRule = 'size'
     task = ready_task(delivery)
@@ -240,24 +240,15 @@ def test_kept_existing_organizer_proof_links_transfer_source_to_final_file(deliv
         return final_result(intent)
 
     engine.organizer.organize_task_file = AsyncMock(side_effect=organize)
-    asyncio.run(engine._organize(task))
-    organized = engine.store.get_task(task['id'])
-    assert organized['transferred_cloud_file_id'] == 'file-a'
-    assert organized['cloud_file_id'] == 'file-library'
-    proof = json.loads(organized['organizer_proof_json'])
-    assert proof['transferJobId'] == organized['transfer_job_id']
-    assert proof['source']['id'] == 'file-a' and proof['target']['id'] == 'file-library'
-    assert callable(engine.organizer.organize_task_file.await_args.kwargs['side_effect_fence'])
-
-    asyncio.run(engine.process(organized))
-    assert engine.store.get_task(task['id'])['state'] == 'completed'
-    assert conn.execute(
-        'SELECT cloud_file_id FROM asset_delivery_receipt WHERE task_id=?', (task['id'],),
-    ).fetchone()[0] == 'file-library'
+    with pytest.raises(DeliveryContextError,match="replacement_forbidden"):
+        asyncio.run(engine._organize(task))
+    organized=engine.store.get_task(task['id'])
+    assert organized["cloud_file_id"]=="file-a"
+    assert organized["delivery_receipt_id"] is None
 
 
-def test_kept_existing_delete_hold_retry_reaches_delivery_receipt(delivery, monkeypatch):
-    """A journal written before delete makes the destructive gap resumable."""
+def test_fill_cannot_authorize_delete(delivery, monkeypatch):
+
     conn, engine, _root, _subscription = delivery
     engine.config.organizeDedupeRule = 'size'
     task = ready_task(delivery)
@@ -299,31 +290,13 @@ def test_kept_existing_delete_hold_retry_reaches_delivery_receipt(delivery, monk
     drive.invalidate_directory_cache = Mock()
     monkeypatch.setattr(engine, '_drive', lambda _drive_id: ({'id': 'drive-a'}, drive))
 
-    with pytest.raises(DeliveryContextError) as raised:
+    with pytest.raises(FileExistsError,match="洗版"):
         asyncio.run(engine.process(task))
-    engine._persist_task_failure(task, raised.value)
-    held = engine.store.get_task(task['id'])
-    assert held['delivery_hold_reason'] == 'delivery_configuration_changed'
-    assert json.loads(held['organizer_intent_json'])['target']['id'] == library.id
-    assert deleted and drive.delete_file_id.await_count == 1
-
-    engine.config.targetDir = '/Media'
-    resumed = engine.retry_task(task['id'])
-    assert resumed['state'] == 'pending_organize'
-    asyncio.run(engine.process(resumed))
-    organized = engine.store.get_task(task['id'])
-    assert organized['state'] == 'pending_strm'
-    assert organized['organizer_intent_json'] is None
-    assert organized['cloud_file_id'] == library.id
-    assert drive.delete_file_id.await_count == 1
-    assert drive.rename_file.await_count == 0 and drive.move_file_id.await_count == 0
-
-    asyncio.run(engine.process(organized))
-    completed = engine.store.get_task(task['id'])
-    assert completed['state'] == 'completed'
-    assert conn.execute(
-        'SELECT cloud_file_id FROM asset_delivery_receipt WHERE task_id=?', (task['id'],),
-    ).fetchone()[0] == library.id
+    assert not deleted
+    drive.delete_file_id.assert_not_awaited()
+    drive.rename_file.assert_not_awaited()
+    drive.move_file_id.assert_not_awaited()
+    assert engine.store.get_task(task["id"])["delivery_receipt_id"] is None
 
 
 def test_move_then_hold_retries_from_target_without_a_second_move(delivery, monkeypatch):

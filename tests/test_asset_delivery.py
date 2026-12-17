@@ -556,7 +556,13 @@ def test_recovery_never_overwrites_a_different_file_version(setup):
 
     replacement = content("pc2")
     transfer = add_task(service.conn, "task-b", pickcode="pc2")
-    intent = service.prepare(request("task-b", setup[3], transfer, replacement), now=NOW)
+    with pytest.raises(AssetDeliveryError, match="delivery_file_version_conflict"):
+        service.prepare(request("task-b", setup[3], transfer, replacement), now=NOW)
+    assert (setup[2] / REF).read_text() == payload
+
+
+def test_external_file_appearing_after_preparation_is_protected(setup):
+    service, intent, replacement = prepare(setup)
     unknown = content("pc3")
     (setup[2] / REF).write_text(unknown)
     with pytest.raises(AssetDeliveryError, match="delivery_file_version_conflict"):

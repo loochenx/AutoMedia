@@ -114,7 +114,7 @@ def test_existing_name_does_not_authorize_deletion_without_current_asset_proof(b
     conn,engine,task,client,stage,state=ready(bound,monkeypatch)
     path='/Media/动漫/沧元图 (2023) {tmdb-229192}/Season 1/沧元图.S01E54.mkv'
     state.append(CloudFile('old','沧元图.S01E54.mkv',path,200,False,pickcode='old-pick'))
-    with pytest.raises(EpisodeIdentityError,match='library_asset_unconfirmed'):
+    with pytest.raises(FileExistsError,match='已有该版本'):
         asyncio.run(stage.run(engine.store.get_task(task['id'])))
     client.delete_file_id.assert_not_awaited()
     client.rename_file.assert_not_awaited()

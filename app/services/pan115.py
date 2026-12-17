@@ -621,7 +621,7 @@ def parse_share_receive_response(payload: Dict[str, Any]) -> Dict[str, Any]:
                     status_values.append(token)
     status_text = " ".join(status_values)
     explicit_failed = any(token in status_text for token in ("fail", "error", "reject", "cancel", "expire", "失败", "取消", "过期"))
-    explicit_completed = bool(refs) or any(token in status_text for token in ("success", "complete", "finish", "done", "成功", "完成"))
+    explicit_completed = any(token in status_values for token in ("success", "completed", "complete", "finished", "finish", "done", "成功", "已完成", "完成")) or (bool(refs) and not status_values)
     explicit_pending = any(token in status_text for token in ("pending", "process", "running", "queue", "wait", "等待", "进行"))
     # Do not infer duplication from generic provider messages such as
     # "already exists".  115 uses those messages for directory/file
@@ -631,7 +631,7 @@ def parse_share_receive_response(payload: Dict[str, Any]) -> Dict[str, Any]:
         token in status_text
         for token in ("duplicate", "already received", "已转存", "重复转存", "重复接收")
     )
-    state = "failed" if explicit_failed else "completed" if explicit_completed else "pending" if explicit_pending else "duplicate" if duplicate else "unknown"
+    state = "failed" if explicit_failed else "duplicate" if duplicate else "pending" if explicit_pending else "completed" if explicit_completed else "unknown"
     if payload.get("state") is True and state == "unknown":
         state = "pending"
     return {
@@ -667,15 +667,13 @@ def parse_offline_response(payload: Dict[str, Any], protocol: str, target_cid: s
             value = node.get(key)
             if value in (None, "", True, False):
                 continue
-            if isinstance(value, (int, float)):
-                # Cloud-download list uses 12=running, 11=completed,
-                # 9=failed; submit endpoints commonly use 1/0 booleans.
-                status_values.append({12: "pending", 11: "completed", 9: "failed"}.get(int(value), "unknown"))
+            if isinstance(value, (int, float)) or str(value).isdigit():
+                status_values.append(_offline_output_status(value)[0])
             else:
                 status_values.append(_provider_state_token(value))
     status_text = " ".join(item for item in status_values if item)
     failed = any(token in status_text for token in ("fail", "error", "reject", "cancel", "expire", "失败", "取消", "过期"))
-    completed = any(token in status_text for token in ("success", "complete", "finish", "done", "成功", "完成"))
+    completed = any(token in status_values for token in ("success", "complete", "completed", "finished", "finish", "done", "成功", "完成"))
     pending = any(token in status_text for token in ("pending", "process", "running", "queue", "wait", "等待", "进行"))
     # Different 115 clients expose acceptance as a boolean ``state``, a
     # textual SUCCESS/processing state, or a zero business error code with a
@@ -1602,6 +1600,7 @@ class Pan115Client:
                     name = _share_row_name(row)
                     row_id = _share_row_id(row)
                     if not name or not row_id:
+                        truncated = "invalid_row"
                         continue
                     if not _share_row_is_directory(row):
                         files.append({
@@ -1612,8 +1611,10 @@ class Pan115Client:
                         })
                         continue
                     if row_id in seen_cids:
+                        truncated = "duplicate_directory"
                         continue
                     if depth + 1 > self.SHARE_WALK_MAX_DEPTH:
+                        truncated = "depth_limit"
                         continue
                     child_matched = matched or bool(names_work and names_work(name))
                     if not child_matched and depth + 1 > self.SHARE_WALK_FREE_DEPTH:

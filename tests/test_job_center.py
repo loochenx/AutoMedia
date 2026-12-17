@@ -1625,7 +1625,7 @@ def _generate_center(tmp_path, connection, tree):
     (media_root / "剧集" / "某剧" / "Season 1").mkdir(parents=True, exist_ok=True)
 
     class Drive:
-        async def list(self, path, *, strict=False):
+        async def list(self, path, *, strict=False, fresh=False):
             return tree.get(path, [])
 
     pipeline = SimpleNamespace(
@@ -1672,7 +1672,7 @@ class _TempDrive:
         self.tree.setdefault(path, [])
         return path
 
-    async def list(self, path, *, strict=False):
+    async def list(self, path, *, strict=False, fresh=False):
         if path in self.failing:
             raise RuntimeError("115 目录读取失败")
         return list(self.tree.get(path, []))
@@ -2003,7 +2003,7 @@ def test_new_manual_import_resumes_directory_scan_after_read_failure(tmp_path):
     assert after["directories"] == {"done": 31, "total": 31}
 
 
-def test_new_manual_import_requires_fresh_group_recycle_confirmation(tmp_path):
+def test_manual_import_never_offers_recycling_as_a_conflict_resolution(tmp_path):
     connection = database(tmp_path)
     root = "/MediaTemp/人工入库"
     folder = root + "/电影/流浪地球 (2019)"
@@ -2032,41 +2032,11 @@ def test_new_manual_import_requires_fresh_group_recycle_confirmation(tmp_path):
     run_id = center.temp_import_run.start()["jobId"]
     _complete_import_scan(center, run_id)
     listed = center.temp_import_run.groups(run_id, "recycle", 0, 30)
-    assert listed["total"] == 1
-    group = listed["items"][0]
-    payload = {"revision": group["revision"], "tmdbId": 535167,
-               "kind": "movie", "category": "电影"}
-    first = asyncio.run(center.temp_import_run.import_group(run_id, group["groupId"], payload))
-    assert first["requiresConfirmation"] is True
-    assert rival in first["conflict"]["files"][0]["toRecycle"]
-    assert "pickcode" not in json.dumps(first)
+    assert listed["total"] == 0
     assert not drive.deleted and not drive.moved
-    changed = initial["targetFolder"] + "/流浪地球.2019.720p.mkv"
-    drive.tree[initial["targetFolder"]].append(_cloud(changed, size=300))
-    second = asyncio.run(center.temp_import_run.import_group(
-        run_id, group["groupId"], {**payload, "confirmToken": first["token"]},
-    ))
-    assert second["requiresConfirmation"] is True
-    assert second["token"] != first["token"]
-    assert changed in second["conflict"]["files"][0]["toRecycle"]
-    queued = asyncio.run(center.temp_import_run.import_group(
-        run_id, group["groupId"], {**payload, "confirmToken": second["token"]},
-    ))
-    assert queued["jobId"]
-    assert not drive.deleted and not drive.moved
-    local_root = tmp_path / "media"
-    local_root.mkdir(exist_ok=True)
-    center.pipeline.config.redirectBaseURL = "http://192.168.0.4:11580"
-    center._metadata_scrape = AsyncMock()
-    asyncio.run(center._temp_import_apply(center.store.get(queued["jobId"])))
-    item = center.temp_import_run.group(run_id, group["groupId"])["files"][0]
-    assert item["result"]["status"] == "moved"
-    assert "actualPickcode" not in item["result"]
-    assert len(drive.moved) == 1 and len(drive.deleted) == 2
-    strm = (local_root / item["result"]["actualPath"].removeprefix("/Media/")).with_suffix(".strm")
-    assert parse_redirect_url(strm.read_text()) is not None
-    asyncio.run(center._temp_import_apply(center.store.get(queued["jobId"])))
-    assert len(drive.moved) == 1 and len(drive.deleted) == 2
+    assert drive.tree[initial["targetFolder"]][0].path == rival
+    assert drive.tree[folder][0].path == video
+    connection.close()
 
 
 def test_new_manual_import_moves_large_group_in_resumable_chunks(tmp_path):
@@ -2121,7 +2091,7 @@ def test_auto_import_write_guard_never_recycles_new_rival(tmp_path):
     ))
     rival = planned["targetFolder"] + "/流浪地球.2019.1080p.mkv"
     drive.tree[planned["targetFolder"]] = [_cloud(rival, size=500)]
-    with pytest.raises(ValueError, match="去重结果已变化"):
+    with pytest.raises(FileExistsError, match="已有该版本"):
         asyncio.run(organizer.organize_task_file(
             drive, drive.tree[parent][0], task, "电影", "/Media",
             metadata=metadata, rule="quality", expected_plan=planned,
@@ -2304,7 +2274,7 @@ def test_manual_rescan_carries_reviewed_choice_when_file_ids_match(tmp_path):
 @pytest.mark.parametrize("incoming_quality, expected_recycled", [
     ("720p", "incoming"), ("2160p", "library"),
 ])
-def test_manual_preview_names_the_quality_loser(tmp_path, incoming_quality, expected_recycled):
+def test_manual_preview_blocks_any_same_episode(tmp_path, incoming_quality, expected_recycled):
     connection = database(tmp_path)
     root = "/MediaTemp/人工入库"
     folder = root + "/九门 第1季"
@@ -2321,12 +2291,11 @@ def test_manual_preview_names_the_quality_loser(tmp_path, incoming_quality, expe
     preview_id = center.enqueue_temp_import_preview()["jobId"]
     asyncio.run(center._temp_import_preview(center.store.get(preview_id)))
     item = center.temp_import_view(preview_id)["items"][0]
-    assert item["status"] == "ready"
-    assert len(item["sameEpisode"]) == 1
-    assert item["plan"]["decision"]["rule"] == "quality"
-    assert item["recycle"] == ([incoming] if expected_recycled == "incoming" else
-                               [f"{NINE_GATES_SEASON}/九门.2026.S01E01.第1集.1080p.mp4"])
+    assert item["status"] == "unresolved"
+    assert not item.get("recycle")
     assert not drive.deleted and not drive.moved
+    assert drive.tree[folder][0].path == incoming
+    assert len(drive.tree[NINE_GATES_SEASON]) == 1
 
 
 def test_manual_movie_apply_moves_once_and_writes_playable_strm(tmp_path):
@@ -2372,7 +2341,7 @@ def test_manual_movie_apply_moves_once_and_writes_playable_strm(tmp_path):
     assert len(drive.moved) == 1
 
 
-def test_manual_better_episode_recycles_old_copy_and_repoints_task(tmp_path):
+def test_manual_better_episode_preserves_existing_asset(tmp_path):
     connection = database(tmp_path)
     root = "/MediaTemp/人工入库"
     folder = root + "/九门 第1季"
@@ -2393,18 +2362,12 @@ def test_manual_better_episode_recycles_old_copy_and_repoints_task(tmp_path):
     asyncio.run(center._temp_import_preview(center.store.get(preview_id)))
     center.store.finish(preview_id, "succeeded", "预演完成")
     reviewed = center.temp_import_view(preview_id)
-    assert reviewed["items"][0]["recycle"] == [f"{NINE_GATES_SEASON}/{old_name}"]
-    apply_id = center.enqueue_temp_import_apply(
-        preview_id, reviewed["revision"], reviewed["choices"],
-    )["jobId"]
-    asyncio.run(center._temp_import_apply(center.store.get(apply_id)))
-    result = center.temp_import_view(preview_id)["items"][0]["result"]
-    assert result["status"] == "moved"
-    assert f"{NINE_GATES_SEASON}/{old_name}" in drive.deleted
-    assert center.pipeline.store.get_task(task_id)["cloud_path"] == result["actualPath"]
+    assert not reviewed["items"][0]["recycle"]
+    assert reviewed["items"][0]["status"] == "unresolved"
+    assert not drive.deleted and not drive.moved
+    assert center.pipeline.store.get_task(task_id)["cloud_path"] == f"{NINE_GATES_SEASON}/{old_name}"
     old_local = media_root / "剧集" / "九门 (2026) {tmdb-271016}" / "Season 1" / old_name
-    assert not old_local.with_suffix(".strm").exists()
-    assert (media_root / result["actualPath"].removeprefix("/Media/")).with_suffix(".strm").exists()
+    assert old_local.with_suffix(".strm").exists()
 
 
 NINE_GATES = {
@@ -2445,7 +2408,7 @@ def _nine_gates_library(tmp_path, connection, drive_tree, *, library_file=None):
     return media_root, tree, task_id
 
 
-def test_only_the_directories_that_hold_nothing_are_swept(tmp_path):
+def test_unmanaged_directories_are_never_swept(tmp_path):
     """整理搬走文件后剩下的空壳要删掉，还装着东西的一个都不能动。"""
 
     connection = database(tmp_path)
@@ -2465,16 +2428,11 @@ def test_only_the_directories_that_hold_nothing_are_swept(tmp_path):
     (tmp_path / "media").mkdir(exist_ok=True)
     job_id = _run_temp_organize(center)
 
-    # 里层先空，外层才跟着空——两层一起走。
-    assert drive.deleted == [
-        "/MediaTemp/搬空了", "/MediaTemp/只剩空目录/Season 1", "/MediaTemp/只剩空目录",
-    ]
-    # 临时目录本身是配置，不是遗留物；根目录下还散着文件也不影响判断。
-    assert "/MediaTemp" not in drive.deleted
+    assert drive.deleted == []
     detail = center.store.events(job_id)[-1]["detail"]
     # 没有订阅认领得了它们，两个视频原样留下。
     assert "保留 2 个认不出的视频" in detail
-    assert "删除 3 个空文件夹" in detail
+    assert "删除 0 个空文件夹" in detail
     connection.close()
 
 
@@ -2504,7 +2462,7 @@ def test_the_sweep_needs_a_temp_directory_to_sweep(tmp_path):
     connection.close()
 
 
-def test_a_leftover_that_loses_the_comparison_goes_and_the_library_stays(tmp_path):
+def test_inferior_leftover_and_library_are_both_preserved(tmp_path):
     """库里已有同集且不比它差——删残留，库里那份一个字节都不动。"""
 
     connection = database(tmp_path)
@@ -2521,7 +2479,7 @@ def test_a_leftover_that_loses_the_comparison_goes_and_the_library_stays(tmp_pat
     center = _cleanup_center(connection, drive, media_root=media_root)
     job_id = _run_temp_organize(center)
 
-    assert leftover in drive.deleted
+    assert not drive.deleted
     library = f"{NINE_GATES_SEASON}/九门.2026.S01E01.第1集.1080p.mp4"
     assert library not in drive.deleted
     assert [item.path for item in drive.tree[NINE_GATES_SEASON]] == [library]
@@ -2529,11 +2487,11 @@ def test_a_leftover_that_loses_the_comparison_goes_and_the_library_stays(tmp_pat
     assert configured_store(connection).get_task(task_id)["cloud_path"] == library
     season = media_root / "剧集" / "九门 (2026) {tmdb-271016}" / "Season 1"
     assert (season / "九门.2026.S01E01.第1集.1080p.strm").exists()
-    assert "库里已有同集删除 1 个" in center.store.events(job_id)[-1]["detail"]
+    assert "已有版本跳过 1 个" in center.store.events(job_id)[-1]["detail"]
     connection.close()
 
 
-def test_a_better_leftover_replaces_the_library_copy_and_repoints_the_task(tmp_path):
+def test_better_leftover_cannot_replace_library_or_repoint_task(tmp_path):
     """残留画质更好就顶替入库，任务指向、STRM 和 NFO 一起跟着修好。"""
 
     connection = database(tmp_path)
@@ -2551,23 +2509,18 @@ def test_a_better_leftover_replaces_the_library_copy_and_repoints_the_task(tmp_p
     _run_temp_organize(center)
 
     old = f"{NINE_GATES_SEASON}/九门.2026.S01E01.第1集.1080p.mp4"
-    replacement = f"{NINE_GATES_SEASON}/九门.2026.S01E01.第1集.2160p.mkv"
-    assert old in drive.deleted
-    assert [item.path for item in drive.tree[NINE_GATES_SEASON]] == [replacement]
-
+    assert not drive.deleted and not drive.moved
+    assert [item.path for item in drive.tree[NINE_GATES_SEASON]] == [old]
     task = configured_store(connection).get_task(task_id)
-    assert task["cloud_path"] == replacement
-    assert task["pickcode"] == "new-pc"
-    # 终态任务原地改字段，状态不该被这次整理推走。
+    assert task["cloud_path"] == old and task["pickcode"] == "old-pc"
     assert task["state"] == "completed"
-
     season = media_root / "剧集" / "九门 (2026) {tmdb-271016}" / "Season 1"
-    assert not (season / "九门.2026.S01E01.第1集.1080p.strm").exists()
-    assert not (season / "九门.2026.S01E01.第1集.1080p.nfo").exists()
+    assert (season / "九门.2026.S01E01.第1集.1080p.strm").read_text()=="old"
+    assert (season / "九门.2026.S01E01.第1集.1080p.nfo").exists()
     connection.close()
 
 
-def test_the_dedupe_event_names_both_files_so_the_deletion_can_be_checked(tmp_path):
+def test_the_organizer_reports_skipped_existing_assets(tmp_path):
     """整理临时目录一次能删掉几十个文件，事后只有事件可查。
 
     作业时间线上原来只有「已处理 3/12 个文件」和一个总数，谁被删了、凭什么删
@@ -2589,22 +2542,9 @@ def test_the_dedupe_event_names_both_files_so_the_deletion_can_be_checked(tmp_pa
     center = _cleanup_center(connection, drive, media_root=media_root)
     job_id = _run_temp_organize(center)
 
-    audit = [
-        "留下 九门.2026.S01E01.第1集.2160p.10bit.mkv（本次）：2160p · 10bit · 200 B",
-        "删除 九门.2026.S01E01.第1集.1080p.mp4（媒体库）：1080p · 100 B",
-        "判定依据 分辨率",
-    ]
-    job_details = [event["detail"] for event in center.store.events(job_id)]
-    assert ["同集去重 九门 (2026) {tmdb-271016}", *audit] in [
-        detail.splitlines() for detail in job_details
-    ]
-    # 任务被改指到了另一个文件，改指的理由要留在这个任务自己的时间线上——
-    # 从媒体卡片点进来的人看不到作业。
-    task_detail = configured_store(connection).events(task_id)[-1]["detail"]
-    assert task_detail.splitlines() == [
-        "整理临时目录：同集只留画质更优的一份，任务已改指该文件",
-        *audit,
-    ]
+    assert "已有版本跳过 1 个" in center.store.events(job_id)[-1]["detail"]
+    assert not drive.deleted and not drive.moved
+    assert configured_store(connection).get_task(task_id)["pickcode"]=="old-pc"
     connection.close()
 
 
@@ -2647,21 +2587,11 @@ def test_a_preview_says_what_it_would_do_and_then_does_none_of_it(tmp_path):
     ).fetchone()[0] == 0
 
     summary = center.store.events(job_id)[-1]["detail"]
-    assert summary.startswith(
-        "预演：将入库 1 个，库里已有同集将删除 0 个，杂项将删除 1 个"
-    )
-    assert "1 个任务的指向会跟着改" in summary
+    assert summary.startswith("预演：将入库 0 个，已有版本跳过 1 个，杂项保留 1 个")
     assert "本次没有动过任何文件" in summary
-    # 去重的凭据照样写下来，只是标明这是预演。
-    assert any(
-        detail.startswith("预演 · 同集去重 九门 (2026) {tmdb-271016}")
-        for detail in (event["detail"] for event in center.store.events(job_id))
-    )
-
-    # 说完就照做：同一个局面真跑一遍，预演点到的三件事一件不少。
     _run_temp_organize(center)
-    assert library in drive.deleted and stray in drive.deleted
-    assert store.get_task(task_id)["cloud_path"].endswith("2160p.mkv")
+    assert not drive.deleted and not drive.moved
+    assert store.get_task(task_id)["cloud_path"] == library
     connection.close()
 
 
@@ -2684,7 +2614,7 @@ def test_an_episode_the_library_lacks_is_organized_and_queued_for_strm(tmp_path)
     assert [item.path for item in drive.tree[NINE_GATES_SEASON]] == [
         f"{NINE_GATES_SEASON}/九门.2026.S01E02.第2集.1080p.mp4"
     ]
-    assert drive.deleted == ["/MediaTemp/九门 (2026)"]
+    assert not drive.deleted
     follow_ups = {
         row["kind"]: row for row in connection.execute(
             "SELECT * FROM job_run WHERE id != ?", (job_id,)
@@ -2724,7 +2654,7 @@ def test_a_stranger_in_the_folder_is_left_alone_and_reported(tmp_path):
     connection.close()
 
 
-def test_stray_files_go_but_subtitles_stay(tmp_path):
+def test_unowned_files_and_subtitles_stay(tmp_path):
     """广告和缩略图直接进回收站；字幕整理从来不搬，删了就配不回去，留下并报告。"""
 
     connection = database(tmp_path)
@@ -2741,9 +2671,9 @@ def test_stray_files_go_but_subtitles_stay(tmp_path):
     (tmp_path / "media").mkdir(exist_ok=True)
     job_id = _run_temp_organize(center)
 
-    assert drive.deleted == ["/MediaTemp/杂物/更多资源.txt", "/MediaTemp/杂物/封面.jpg"]
+    assert not drive.deleted
     detail = center.store.events(job_id)[-1]["detail"]
-    assert "杂项删除 2 个" in detail
+    assert "杂项保留 2 个" in detail
     assert "2 个字幕" in detail
     connection.close()
 
@@ -2813,12 +2743,12 @@ def test_temp_cleanup_preserves_recovery_evidence(tmp_path, receive_state, failu
         cloud_path=None, cloud_file_id=None,
     )
     _run_temp_organize(center)
-    assert drive.deleted == [unused]
+    assert unused not in drive.deleted and not drive.deleted
     assert not drive.moved
 
     store.set_fields(task_id, state="cancelled")
     _run_temp_organize(center)
-    assert folder in drive.deleted
+    assert folder not in drive.deleted
     connection.close()
 
 
@@ -4383,7 +4313,7 @@ def test_a_sync_that_collected_nothing_does_not_pay_for_classification(
 
 def test_temp_organize_freezes_root_across_cloud_await_and_rejects_stale_followups(tmp_path):
     connection = database(tmp_path)
-    leftover = '/MediaTemp/九门 (2026)/九门.2026.S01E01.第1集.2160p.10bit.mkv'
+    leftover = '/MediaTemp/九门 (2026)/九门.2026.S01E02.第2集.2160p.10bit.mkv'
     media_root, tree, _ = _nine_gates_library(tmp_path, connection, {
         '/MediaTemp': [_cloud('/MediaTemp/九门 (2026)', directory=True)],
         '/MediaTemp/九门 (2026)': [_cloud(leftover, pickcode='new-pc', size=200)],
@@ -4401,22 +4331,22 @@ def test_temp_organize_freezes_root_across_cloud_await_and_rejects_stale_followu
         center.pipeline.config.targetDir = '/NewMedia'
 
     drive.move_file_id = move_then_change_settings
-    job_id = _run_temp_organize(center)
+    _run_temp_organize(center)
     assert unrelated.read_text() == 'other root'
     old = media_root / '剧集' / '九门 (2026) {tmdb-271016}' / 'Season 1' / '九门.2026.S01E01.第1集.1080p.strm'
-    assert not old.exists()
+    assert old.exists()
     follow = dict(connection.execute("SELECT * FROM job_run WHERE kind='strm_generate'").fetchone())
     context = _json(follow['metadata_json'])['inventoryContext']
     assert context['config']['localMediaRoot'] == str(media_root)
     assert context['config']['targetDir'] == '/Media'
     assert context['root']['id'] == center.pipeline.config.inventory['rootId']
-    assert connection.execute("SELECT owner_id FROM local_mutation_intent WHERE operation='delete' LIMIT 1").fetchone()[0] == job_id
+    assert connection.execute("SELECT owner_id FROM local_mutation_intent WHERE operation='delete' LIMIT 1").fetchone() is None
     with pytest.raises(ValueError, match='绑定已变化|followup_inventory_context_changed'):
         asyncio.run(center._strm_generate(follow))
     connection.close()
 
 
-def test_temp_organize_partial_local_failure_leaves_durable_scan_duty(tmp_path, monkeypatch):
+def test_temp_organize_never_attempts_local_removal(tmp_path, monkeypatch):
     from app.services.filesystem_catalog.reader import RootReader
 
     connection = database(tmp_path)
@@ -4435,14 +4365,9 @@ def test_temp_organize_partial_local_failure_leaves_durable_scan_duty(tmp_path, 
 
     monkeypatch.setattr(RootReader, 'unlink_unchanged', fail_nfo)
     job_id = center.enqueue_temp_organize()['jobId']
-    with pytest.raises(OSError, match='metadata delete interrupted'):
-        asyncio.run(center._temp_organize(center.store.get(job_id)))
-    rows = connection.execute('SELECT state,owner_id,operation,path FROM local_mutation_intent ORDER BY created_at').fetchall()
-    assert [row['state'] for row in rows] == ['applied', 'no_change']
-    assert all(row['owner_id'] == job_id for row in rows)
-    assert center.asset_catalog.enqueue_due() == 1
-    scan = connection.execute("SELECT target_id FROM job_run WHERE kind='asset_inventory_scan'").fetchone()
-    assert scan['target_id'] == center.pipeline.config.inventory['rootId']
+    asyncio.run(center._temp_organize(center.store.get(job_id)))
+    assert connection.execute("SELECT COUNT(*) FROM local_mutation_intent").fetchone()[0]==0
+    assert len(list(media_root.rglob("*.nfo")))==1
     connection.close()
 
 

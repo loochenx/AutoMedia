@@ -34,7 +34,7 @@ def test_duplicate_offline_pack_requires_matching_folder_identity(
         pack = f"{target}/测试电影全集"
         video = CloudFile("video-1", "测试电影.2026.mkv", f"{pack}/测试电影.2026.mkv", 1024, False)
 
-        async def listed(path):
+        async def listed(path, *, strict, fresh):
             if path == target:
                 return [CloudFile("pack-1", "测试电影全集", pack, 1024, True)]
             assert path == pack

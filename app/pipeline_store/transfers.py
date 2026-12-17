@@ -356,7 +356,7 @@ class PipelineStoreTransfers:
                AND (
                  state NOT IN ('completed','failed','cancelled') OR (
                    state='failed' AND (
-                     (?=1 AND failure_code IN ('share_receive_rejected','share_unavailable_uncertain',
+                     failure_code='offline_unconfirmed' OR (?=1 AND failure_code IN ('share_receive_rejected','share_unavailable_uncertain',
                                               'provider_unconfirmed','duplicate_unresolved'))
                      OR (failure_code IN ('share_not_receivable','share_receive_rejected') AND updated_at>=?)
                    ) AND NOT EXISTS (

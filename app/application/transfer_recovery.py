@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import json
 from pathlib import PurePosixPath
 import sqlite3
+from app.application.acquisition import physical_root
 from typing import Any
 
 from app.application.pipeline_delivery_context import (
@@ -393,7 +394,7 @@ class CompletedTransferRecovery:
             _, client = self.drive(context.drive_id)
             try:
                 async with asyncio.timeout(90):
-                    output, files = await verify_completed_manifest(client, transfer)
+                    output, files = await verify_completed_manifest(client, {**transfer,"target_dir":physical_root(self.conn,transfer)})
             except OfflineTaskReviewError as exc:
                 self._record_file_check_outcome(transfer_id, transfer_version, exc.status, str(exc), exc.provider_status)
                 raise
@@ -607,7 +608,7 @@ class CompletedTransferRecovery:
         if transfer['drive_id'] != context.drive_id or transfer['target_dir'] != context.transfer_target_dir:
             raise ValueError('原转存账号或目标目录与冻结配置不一致')
         _, client = self.drive(context.drive_id)
-        root = context.transfer_target_dir
+        root = physical_root(self.conn,transfer)
         queue = deque([root])
         seen: set[str] = set()
         files: list[Row] = []
@@ -680,7 +681,7 @@ class CompletedTransferRecovery:
         if len(matches) != 1:
             raise ValueError("这个文件不在本次转存的唯一文件清单里")
         source = _proof(matches[0])
-        if not source["path"].startswith(context.transfer_target_dir.rstrip("/") + "/"):
+        if not source["path"].startswith(physical_root(self.conn,transfer).rstrip("/") + "/"):
             raise ValueError("原文件不在冻结的转存目录内")
         _, client = self.drive(context.drive_id)
         await verify_source(client, source)

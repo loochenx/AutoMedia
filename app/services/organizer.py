@@ -369,7 +369,7 @@ class AutoOrganizer:
             if item.id == cloud_file.id:
                 return item.size
         parent = os.path.dirname(cloud_file.path) or "/"
-        for item in await drive_client.list(parent, strict=True):
+        for item in await drive_client.list(parent, strict=True, fresh=True):
             if item.id == cloud_file.id:
                 return item.size
         return 0
@@ -399,7 +399,7 @@ class AutoOrganizer:
         source_parent = str(PurePosixPath(source["path"]).parent)
         source_items = (
             target_items if source_parent == intent["targetFolder"]
-            else await drive_client.list(source_parent, strict=True)
+            else await drive_client.list(source_parent, strict=True, fresh=True)
         )
         observed = {item.id: item for item in [*target_items, *source_items]}
 
@@ -438,17 +438,8 @@ class AutoOrganizer:
             if not exact(target_item, target):
                 raise ValueError("organizer_target_changed")
 
-        for evidence in intent["deletions"]:
-            item = observed.get(evidence["id"])
-            if item is None:
-                continue
-            if not exact(item, evidence):
-                raise ValueError("organizer_deletion_changed")
-            parent_cid = target_cid if str(PurePosixPath(item.path).parent) == intent["targetFolder"] else None
-            if parent_cid is None:
-                await write(drive_client.delete_file_id, item.id)
-            else:
-                await write(drive_client.delete_file_id, item.id, parent_cid)
+        if intent["deletions"] or intent["keptExisting"]:
+            raise ValueError("原整理计划涉及替换，请核对已有版本")
 
         if not intent["keptExisting"] and target_item is None:
             if source_unchanged and source["name"] != target["name"]:
@@ -505,7 +496,7 @@ class AutoOrganizer:
             except FileNotFoundError:
                 target_cid = ""
             target_items = (
-                await drive_client.list(target_folder, strict=True) if target_cid else []
+                await drive_client.list(target_folder, strict=True, fresh=True) if target_cid else []
             )
         else:
             target_cid = await write(drive_client.ensure_dir_id, target_folder)
@@ -516,8 +507,10 @@ class AutoOrganizer:
             # that silently came back empty would read as "no existing copy"
             # and let a duplicate through, and an empty one after a deletion
             # decision would be worse still.
-            target_items = await drive_client.list(target_folder, strict=True)
+            target_items = await drive_client.list(target_folder, strict=True, fresh=True)
         if prepared_intent is not None:
+            if self._same_media(target_items,task,cloud_file.id) or prepared_intent.get("deletions") or prepared_intent.get("keptExisting"):
+                raise FileExistsError("已有版本或原计划涉及替换，请先核对")
             if prepared_intent.get("targetFolder") != target_folder:
                 raise ValueError("organizer_target_changed")
             return await self._resume_intent(
@@ -536,166 +529,28 @@ class AutoOrganizer:
             }
 
         rivals = self._same_media(target_items, task, cloud_file.id)
+        if conflict or rivals:
+            raise FileExistsError("媒体库已有该版本，已保留原文件和候选。如需替换，请使用洗版")
         removed: list[str] = []
-        decision: Dict[str, Any] | None = None
-        losers: list[CloudFile] = []
-        best: CloudFile | None = None
-        # 没有对手就没有比较，一路走到搬运——所以默认是「本次文件进库」。
-        takes_over = True
-        incoming_size = 0
-        # 115 keeps showing a recycled file for a little while.  Every id this
-        # call has just deleted is remembered so a ghost row cannot be mistaken
-        # for a live file holding the destination name.
+        decision = None
         recycled: set[str] = set()
-        if rivals:
+        plan: Dict[str, Any] = {**naming,"removed":removed,"decision":decision}
+        if expected_plan is not None and any(expected_plan.get(key)!=plan.get(key)
+                for key in ("cloudPath","targetFolder","removed","decision","keptExisting")):
+            raise ValueError("整理计划已变化，请重新核对")
+        if dry_run:
+            return {**plan,"dryRun":True}
+        if prepare_intent is not None:
             incoming_size = await self._incoming_size(drive_client, cloud_file, target_items)
             if incoming_size <= 0:
-                # Without a size there is no comparison, and without a
-                # comparison there is nothing that justifies a deletion.
-                raise FileExistsError(
-                    f"目标已存在同集文件，且无法确定本次文件体积：{target_folder}/{new_name}"
-                )
-            # The incoming file is judged on the name it arrived with rather
-            # than the one it is about to get: MediaNaming drops attributes it
-            # has no token for, bit depth among them.
-            incoming = (cloud_file.name, incoming_size)
-            best = rivals[0]
-            for rival in rivals[1:]:
-                if _wins(rule, (rival.name, rival.size), (best.name, best.size)):
-                    best = rival
-            takes_over, axis = _verdict(rule, incoming, (best.name, best.size))
-            # 判定和删除分成两步：先算完，再动手。预演正是在这两步之间返回，
-            # 走的是同一段判定，所以「预演说会删这个」和「执行真的删了这个」
-            # 不会分岔。
-            #
-            # A tie keeps the copy already in the library: it is the one 播放器
-            # has scanned and the one the .strm files point at.
-            losers = rivals if takes_over else [item for item in rivals if item.id != best.id]
-            # Everything the caller needs to write a reviewable event: both
-            # sides by name and size, and the axis that decided.  It is
-            # assembled here because this is the only place that still has the
-            # losing files -- a moment later they are in the recycle bin and
-            # nothing but this record says how big they were.
-            decision = {
-                "rule": rule,
-                "axis": axis,
-                "kept": (
-                    _decision_entry(cloud_file.name, incoming_size, "incoming")
-                    if takes_over
-                    else _decision_entry(best.name, best.size, "library")
-                ),
-                "removed": [
-                    _decision_entry(item.name, item.size, "library") for item in losers
-                ] + ([] if takes_over else [
-                    _decision_entry(cloud_file.name, incoming_size, "incoming")
-                ]),
-            }
-            removed = [item.path for item in losers]
-            if not takes_over:
-                removed.append(cloud_file.path)
-
-        if expected_plan is not None:
-            actual_cloud_path = best.path if not takes_over and best is not None else f"{target_folder}/{new_name}"
-            if (removed != expected_plan.get("removed") or
-                    decision != expected_plan.get("decision") or
-                    actual_cloud_path != expected_plan.get("cloudPath") or
-                    bool(not takes_over and best is not None) != bool(expected_plan.get("keptExisting"))):
-                raise ValueError("去重结果已变化，请重新核对")
-
-        if dry_run:
-            # 预演到此为止。上面全是读操作，下面第一行就开始删。
-            plan: Dict[str, Any] = {
-                "dryRun": True,
-                "cloudPath": f"{target_folder}/{new_name}",
-                "fileName": new_name,
-                "targetFolder": target_folder,
-                "removed": removed,
-                "decision": decision,
-            }
-            if not takes_over and best is not None:
-                plan["cloudPath"] = best.path
-                plan["fileName"] = best.name
-                plan["keptExisting"] = True
-            return plan
-
-        if prepare_intent is not None:
-            if incoming_size <= 0:
-                incoming_size = await self._incoming_size(
-                    drive_client, cloud_file, target_items,
-                )
-            if incoming_size <= 0:
                 raise ValueError("organizer_source_missing")
-            target_file = best if not takes_over and best is not None else cloud_file
-            target_path = (
-                best.path if not takes_over and best is not None
-                else f"{target_folder}/{new_name}"
-            )
-            target_name = best.name if not takes_over and best is not None else new_name
-            target_size = best.size if not takes_over and best is not None else incoming_size
-            deletions = [file_evidence(item) for item in losers]
-            if not takes_over:
-                deletions.append(file_evidence(cloud_file, size=incoming_size))
-            intent = prepare_intent({
-                "schema": 1,
-                "source": file_evidence(cloud_file, size=incoming_size),
-                "target": file_evidence(
-                    target_file, path=target_path, name=target_name, size=target_size,
-                ),
-                "targetFolder": target_folder,
-                "rule": rule,
-                "keptExisting": not takes_over,
-                "decision": decision,
-                "deletions": deletions,
-                "removed": [item["path"] for item in deletions],
+            intent=prepare_intent({
+                "schema":1,"source":file_evidence(cloud_file,size=incoming_size),
+                "target":file_evidence(cloud_file,path=naming["cloudPath"],name=new_name,size=incoming_size),
+                "targetFolder":target_folder,"rule":rule,"keptExisting":False,
+                "decision":None,"deletions":[],"removed":[],
             })
-            return await self._resume_intent(
-                drive_client, intent, target_items, target_cid, side_effect_fence,
-            )
-
-        if not takes_over and best is not None:
-            if side_effect_fence is not None and not all(
-                isinstance(value, str) and value
-                for value in (cloud_file.id, cloud_file.path, cloud_file.pickcode,
-                              best.id, best.path, best.pickcode)
-            ):
-                raise ValueError("organizer_proof_incomplete")
-            for loser in losers:
-                await write(drive_client.delete_file_id, loser.id, target_cid)
-            await write(drive_client.delete_file_id, cloud_file.id)
-            drive_client.invalidate_directory_cache(target_cid)
-            return {
-                "cloudPath": best.path,
-                "fileName": best.name,
-                "targetFolder": target_folder,
-                "cloudFileId": best.id,
-                "pickcode": best.pickcode,
-                "keptExisting": True,
-                "removed": removed,
-                "decision": decision,
-                "organizerProof": {
-                    "schema": 1,
-                    "source": {
-                        "id": cloud_file.id, "path": cloud_file.path,
-                        "pickcode": cloud_file.pickcode,
-                    },
-                    "target": {
-                        "id": best.id, "path": best.path, "pickcode": best.pickcode,
-                    },
-                    "targetFolder": target_folder,
-                    "rule": rule,
-                    "decision": decision,
-                },
-            }
-        if rivals:
-            for loser in losers:
-                await write(drive_client.delete_file_id, loser.id, target_cid)
-                recycled.add(loser.id)
-            drive_client.invalidate_directory_cache(target_cid)
-            target_items = [item for item in target_items if item.id not in recycled]
-            conflict = self._occupant(target_items, new_name, recycled)
-
-        if conflict:
-            raise FileExistsError(f"目标文件已存在：{target_folder}/{new_name}")
+            return await self._resume_intent(drive_client,intent,target_items,target_cid,side_effect_fence)
 
         if cloud_file.name != new_name:
             await write(drive_client.rename_file, cloud_file.id, new_name)
@@ -704,7 +559,9 @@ class AutoOrganizer:
         # the intended destination.  This is a single target-directory check,
         # never a recursive cloud-drive scan.
         drive_client.invalidate_directory_cache(target_cid)
-        target_items = await drive_client.list(target_folder, strict=True)
+        target_items = await drive_client.list(target_folder, strict=True, fresh=True)
+        if self._same_media(target_items,task,cloud_file.id):
+            raise FileExistsError("整理期间出现其他版本，已停止移动")
         conflict = self._occupant(target_items, new_name, recycled)
         if conflict:
             if conflict.id != cloud_file.id:
@@ -717,7 +574,7 @@ class AutoOrganizer:
                 "decision": decision,
             }
 
-        moved = {
+        moved: Dict[str, Any] = {
             "cloudPath": f"{target_folder}/{new_name}",
             "fileName": new_name,
             "targetFolder": target_folder,
