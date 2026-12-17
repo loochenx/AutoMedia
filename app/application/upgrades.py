@@ -544,31 +544,52 @@ def check_due(conn: sqlite3.Connection, root_id: str, now: datetime) -> None:
             misses = min(5, rule["misses"] + 1) if actionable else 0
             if not actionable:
                 conn.execute("UPDATE upgrade_run SET state='satisfied' WHERE id=?", (run,))
-            if actionable and policy.autoReplace:
-                _queue_single_verified_replacement(conn, run)
+            queued = bool(actionable and policy.autoReplace and _queue_single_verified_replacement(conn, run))
             _dedupe_rule_preview(conn, run, rule)
-            interval = min(168, policy.hours * 2 ** max(0, misses - 1))
+            interval = timedelta(hours=min(168, policy.hours * 2 ** max(0, misses - 1)))
+            if queued:
+                # Recheck the work after the queued replacement can settle,
+                # without running remaining episodes against a stale scan.
+                interval = timedelta(minutes=30)
             conn.execute(
                 "UPDATE upgrade_rule SET next_at=?,misses=? WHERE id=?",
-                ((now + timedelta(hours=interval)).isoformat(), misses, rule["id"]),
+                ((now + interval).isoformat(), 0 if queued else misses, rule["id"]),
             )
 
 
-def _queue_single_verified_replacement(conn, run: str) -> None:
+def _queue_single_verified_replacement(conn, run: str) -> bool:
     from app.application.replacement import authorize_automatic
 
-    item = conn.execute(
-        """SELECT id FROM upgrade_item WHERE run_id=? AND state='review'
-           AND reason='verified_candidate' ORDER BY id LIMIT 1""", (run,),
-    ).fetchone()
-    if not item:
-        return
-    conn.execute("SAVEPOINT scheduled_verified_replacement")
-    try:
-        authorize_automatic(conn, item["id"])
-    except (ValueError, sqlite3.IntegrityError):
-        # Stale evidence, another writer, or multiple review items: preserve the
-        # read-only rule preview and let the normal review workflow take over.
-        conn.execute("ROLLBACK TO scheduled_verified_replacement")
-    finally:
-        conn.execute("RELEASE scheduled_verified_replacement")
+    items = conn.execute(
+        """SELECT * FROM upgrade_item WHERE run_id=? AND state='review'
+           AND reason='verified_candidate' ORDER BY asset_id,id LIMIT 8""", (run,),
+    ).fetchall()
+    mixed = conn.execute(
+        "SELECT COUNT(*)>1 FROM upgrade_item WHERE run_id=? AND state!='satisfied'", (run,),
+    ).fetchone()[0]
+    for item in items:
+        conn.execute("SAVEPOINT scheduled_verified_replacement")
+        try:
+            selected = item["id"]
+            if mixed:
+                # The preview was just created by this transaction. Keep all
+                # unresolved members visible; only the chosen member leaves
+                # for an independent immutable execution snapshot.
+                child = str(uuid4())
+                conn.execute(
+                    """INSERT INTO upgrade_run SELECT ?,root_id,rule_id,rule_version,policy_json,
+                       'preview',1,created_at FROM upgrade_run WHERE id=? AND state='preview'""",
+                    (child, run),
+                )
+                if not conn.execute(
+                    "UPDATE upgrade_item SET run_id=? WHERE id=? AND run_id=?", (child, selected, run),
+                ).rowcount:
+                    raise ValueError("待执行项目已变化")
+            authorize_automatic(conn, selected)
+        except (ValueError, sqlite3.IntegrityError):
+            conn.execute("ROLLBACK TO scheduled_verified_replacement")
+        else:
+            return True
+        finally:
+            conn.execute("RELEASE scheduled_verified_replacement")
+    return False

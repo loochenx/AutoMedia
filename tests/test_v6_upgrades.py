@@ -1225,3 +1225,43 @@ def test_automatic_rule_capabilities_are_opt_in_and_pause_independently(library,
     assert client.get(endpoint).json() == {"automaticAcquisition": False, "automaticReplacement": True}
     monkeypatch.setenv("AUTOMEDIA_PAUSE_UPGRADES", "1")
     assert client.get(endpoint).json() == {"automaticAcquisition": False, "automaticReplacement": False}
+
+
+def test_safe_rule_member_can_queue_without_hiding_a_manual_review(library, monkeypatch):
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from test_v6_verified_media_specs import hdr, media
+
+    conn, engine, drive, path, client = library
+    root = engine.config.inventory["rootId"]
+    conn.execute("UPDATE asset_root SET health='healthy' WHERE id=?", (root,))
+    conn.execute("""INSERT INTO media_asset(id,root_id,path,first_seen_scan_id,last_seen_scan_id)
+                    VALUES('user-asset',?,'User.strm','s','s')""", (root,))
+    conn.execute("""INSERT INTO asset_version SELECT 'user-version','user-asset',fingerprint,
+                    observation_json,scan_id,created_at FROM asset_version WHERE id='v'""")
+    conn.execute("UPDATE media_asset SET current_version_id='user-version' WHERE id='user-asset'")
+    conn.execute("""INSERT INTO cloud_file SELECT 'user-file',drive_id,'uf',NULL,'/library/User.mkv',
+                    '/library/User.mkv',size,'upc','user','delivered',identity_json,observed_at
+                    FROM cloud_file WHERE id='1'""")
+    conn.execute("INSERT INTO cloud_file_reference VALUES('user-file','asset','user-version',1)")
+    conn.commit()
+    for fid, spec in (("1", media()), ("2", hdr()), ("user-file", media())):
+        record_inspected_tracks(conn, fid, current_fingerprint(conn, fid), spec)
+    assert client.post("/upgrade-rules", json=cmd(
+        policy={**POLICY,"dynamic":["HDR"],"autoReplace":True},enabled=True,
+    )).status_code == 200
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_REPLACE","1")
+    original = path.read_bytes()
+    upgrades.check_due(conn, root, datetime.now(timezone.utc))
+    facts = conn.execute(
+        """SELECT i.asset_id,i.state,i.reason,r.state FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
+           ORDER BY i.asset_id""",
+    ).fetchall()
+    assert [tuple(row) for row in facts] == [
+        ("a","authorized","verified_candidate","authorized"), ("user-asset","review","ownership","preview"),
+    ]
+    assert not drive.calls and path.read_bytes() == original
+    assert asyncio.run(replacement.step(engine))
+    assert path.read_bytes() != original
+    assert conn.execute("SELECT current_version_id FROM media_asset WHERE id='user-asset'").fetchone()[0] == "user-version"
+    assert conn.execute("SELECT COUNT(*) FROM upgrade_receipt").fetchone()[0] == 1
+    assert conn.execute("SELECT state FROM upgrade_item WHERE asset_id='user-asset'").fetchone()[0] == "review"
