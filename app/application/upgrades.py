@@ -241,6 +241,38 @@ def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
     return identifier
 
 
+def _dedupe_rule_preview(conn: sqlite3.Connection, run: str, rule: sqlite3.Row) -> None:
+    """Keep one actionable snapshot of the same rule version and evidence."""
+    previous = conn.execute(
+        """SELECT id,state FROM upgrade_run WHERE rule_id=? AND rule_version=?
+           AND id!=? AND state IN ('preview','satisfied') ORDER BY created_at DESC,id LIMIT 1""",
+        (rule["id"], rule["version"], run),
+    ).fetchone()
+    if not previous:
+        return
+
+    def facts(identifier: str) -> list[tuple]:
+        return [
+            tuple(row)
+            for row in conn.execute(
+                """SELECT asset_id,version_id,file_id,state,reason FROM upgrade_item
+                   WHERE run_id=? ORDER BY asset_id""",
+                (identifier,),
+            )
+        ]
+
+    if facts(run) == facts(previous["id"]):
+        # The new preview is still internal to this transaction; no command
+        # or operation can have observed it or refer to its provisional IDs.
+        conn.execute("DELETE FROM upgrade_item WHERE run_id=?", (run,))
+        conn.execute("DELETE FROM upgrade_run WHERE id=?", (run,))
+    elif previous["state"] == "preview":
+        conn.execute(
+            "UPDATE upgrade_run SET state='superseded',version=version+1 WHERE id=?",
+            (previous["id"],),
+        )
+
+
 def check_due(conn: sqlite3.Connection, root_id: str, now: datetime) -> None:
     if not root_id or os.getenv("AUTOMEDIA_PAUSE_UPGRADES") == "1":
         return
@@ -259,6 +291,7 @@ def check_due(conn: sqlite3.Connection, root_id: str, now: datetime) -> None:
             misses = min(5, rule["misses"] + 1) if actionable else 0
             if not actionable:
                 conn.execute("UPDATE upgrade_run SET state='satisfied' WHERE id=?", (run,))
+            _dedupe_rule_preview(conn, run, rule)
             interval = min(168, policy.hours * 2 ** max(0, misses - 1))
             conn.execute(
                 "UPDATE upgrade_rule SET next_at=?,misses=? WHERE id=?",

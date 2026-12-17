@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from app.services.pan115 import Pan115Client, Pan115DirectoryError
+from app.services.pan115 import CloudFile, Pan115Client, Pan115DirectoryError
 from app.services.pipeline_transfer import TransferStage
 
 
@@ -91,3 +91,83 @@ def test_offline_page_two_and_status(status, state):
         drive.offline_task_status("2", original_target="42", submitted_at="1760000000")
     )
     assert row["found"] and row["state"] == state
+
+
+@pytest.mark.parametrize(
+    ("binding_kind", "expected_state"),
+    [
+        ("isolated", "verified"), ("legacy", "not_found"), ("different_drive", "not_found"),
+        ("bound_after_submit", "not_found"),
+    ],
+)
+def test_share_without_provider_ack_requires_its_own_frozen_batch(binding_kind, expected_state):
+    from app.application.acquisition import batch_path, observe
+
+    root = "/temp/work"
+    path = batch_path(root, "attempt") if binding_kind != "legacy" else root
+    transfer = {
+        "id": "attempt",
+        "target_dir": root,
+        "drive_id": "fixture-v6",
+        "provider_target_cid": "42",
+        "submitted_at": "2026-12-17T00:00:00Z",
+        "submit_result": {"result": {"type": "share", "share_code": "synthetic"}},
+    }
+    binding = {"path": path, "cid": "42", "expected_json": '[["video.mkv",10]]'}
+    if binding_kind != "legacy":
+        binding.update(
+            transfer_id="attempt",
+            work_root=root,
+            created_at=("2026-12-17T00:01:00+00:00" if binding_kind == "bound_after_submit"
+                        else "2026-12-16T23:59:00+00:00"),
+            drive_id="different" if binding_kind == "different_drive" else "fixture-v6",
+        )
+    drive = client()
+    drive.share_receive_status = AsyncMock(return_value={"state": "not_found"})
+    drive.list_bound_directory = AsyncMock(return_value=[
+        CloudFile(
+            "1", "video.mkv", path + "/video.mkv", 10, False, pickcode="p", parent_id="42",
+        ),
+    ])
+    state, files = asyncio.run(observe(drive, transfer, binding))
+    assert state == expected_state
+    assert bool(files) == (expected_state == "verified")
+    assert drive.list_bound_directory.await_count == (1 if files else 0)
+
+
+@pytest.mark.parametrize(
+    ("transfer_state", "task_state", "failed_because", "sent", "accepted", "expected"),
+    [
+        ("pending", "pending_transfer", None, False, False, "pending"),
+        ("pending", "failed", "identity_prior_acquisition_requires_reconciliation",
+         False, False, "duplicate_unresolved"),
+        ("submitting", "pending_transfer", None, True, False, "submitting"),
+        ("submitting", "failed", None, True, False, "reconciling"),
+        ("transferring", "transferring", None, True, True, "submitted"),
+        ("failed", "failed", None, True, False, "failed"),
+    ],
+)
+def test_task_details_do_not_claim_local_submission_was_accepted(
+    transfer_state, task_state, failed_because, sent, accepted, expected,
+):
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from app.job_center.media_projection import MediaJobProjection
+
+    transfer = {
+        "state": transfer_state,
+        "receive_phase": "submitted",
+        "submitted_at": "2026-12-17T00:00:00+00:00" if sent else None,
+        "provider_receive_id": "synthetic-receipt" if accepted else None,
+    }
+    store = SimpleNamespace(get_transfer=lambda _: transfer, selected_candidate=lambda _: None)
+    with closing(sqlite3.connect(":memory:")) as conn:
+        projection = MediaJobProjection(conn, store)
+        summary = projection._transfer_summary({
+            "id": "task", "transfer_job_id": "attempt", "state": task_state,
+            "failure_code": failed_because,
+        })
+    assert summary["transferState"] == expected
+    assert not summary["canResubmit"]
