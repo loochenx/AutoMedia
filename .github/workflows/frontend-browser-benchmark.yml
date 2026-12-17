@@ -16,6 +16,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.base_ref == 'codex/ux-integration' || github.head_ref == 'codex/ux-integration' ||
+      startsWith(github.head_ref, 'codex/release-') ||
       contains(github.event.pull_request.labels.*.name, 'ux-performance')
     name: Browser list benchmark (${{ matrix.profile }})
     runs-on: ubuntu-24.04

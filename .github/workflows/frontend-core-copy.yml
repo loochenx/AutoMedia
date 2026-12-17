@@ -10,7 +10,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   compare:
-    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'codex/ux-integration-candidate' || contains(github.event.pull_request.labels.*.name, 'ux-acceptance')
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.head_ref == 'codex/ux-integration-candidate' ||
+      startsWith(github.head_ref, 'codex/release-') ||
+      contains(github.event.pull_request.labels.*.name, 'ux-acceptance')
     runs-on: ubuntu-24.04
     timeout-minutes: 16
     container:
