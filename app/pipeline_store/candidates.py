@@ -175,6 +175,10 @@ class PipelineStoreCandidates:
                     item[public_key] = json.loads(item.pop(source_key) or "[]")
                 except json.JSONDecodeError:
                     item[public_key] = []
+            # UI hint only. Selection independently validates the reviewed proof.
+            item["requires_numbering_confirmation"] = (
+                "已核对来源编号，转存需另行确认" in item["match_reasons"]
+            )
             item["access_code_configured"] = bool(item.get("_access_code"))
             item["access_code"] = str(item.get("_access_code") or "") or None
             item["share_url"] = canonical_share_url(
@@ -463,7 +467,7 @@ class PipelineStoreCandidates:
         return {row["share_hash"] for row in rows}
 
     def select_candidate(
-        self, task_id: str, candidate_id: str, force: bool = False
+        self, task_id: str, candidate_id: str, force: bool = False, *, confirm_reviewed_numbering: bool = False
     ) -> Dict[str, Any]:
         with self.conn:
             if not self.conn.in_transaction:
@@ -473,10 +477,12 @@ class PipelineStoreCandidates:
                 raise ValueError("任务正在处理，请稍后选源")
             if task["state"] == "failed" and not can_select_task_candidate(task):
                 raise ValueError("该失败任务不能直接换源，请先核对原转存结果")
-            return self._select_candidate_locked(task_id, candidate_id, force)
+            return self._select_candidate_locked(
+                task_id, candidate_id, force, confirm_reviewed_numbering=confirm_reviewed_numbering,
+            )
 
     def _select_candidate_locked(
-        self, task_id: str, candidate_id: str, force: bool
+        self, task_id: str, candidate_id: str, force: bool, *, confirm_reviewed_numbering: bool = False
     ) -> Dict[str, Any]:
         candidate = self.conn.execute(
             """SELECT candidate.*, origin.access_code AS _access_code
@@ -488,14 +494,23 @@ class PipelineStoreCandidates:
         if candidate is None:
             raise KeyError(candidate_id)
         task=self.dependencies.get_task(task_id)
+        reviewed = False
         if task['media_kind'] == 'tv':
             from app.services.episode_identity.candidates import candidate_proof
             from app.contracts.episode_identity import EpisodeIdentityError
             from app.application.pipeline_delivery_context import DeliveryContextError
+            from app.services.episode_identity.numbering_review import PREFIX
             try:
-                candidate_proof(self.conn,task,dict(candidate))
-            except (EpisodeIdentityError,DeliveryContextError):
+                proof = candidate_proof(
+                    self.conn,task,dict(candidate),confirming_reviewed_numbering=confirm_reviewed_numbering,
+                )
+                reviewed = (proof.claim.variant_id or '').startswith(PREFIX)
+            except (EpisodeIdentityError,DeliveryContextError) as exc:
+                if str(exc) == "reviewed_numbering_transfer_requires_explicit_source":
+                    raise ValueError("来源编号已确认，请单独确认提交 115 转存") from None
                 raise ValueError('资源编号尚未对应当前剧集，请先核对该来源编号') from None
+            if reviewed and not confirm_reviewed_numbering:
+                raise ValueError("来源编号已确认，请单独确认提交 115 转存")
         transfer_type = candidate["transfer_type"] or transfer_type_for_url(candidate["url"])
         health = (
             None
@@ -520,7 +535,7 @@ class PipelineStoreCandidates:
             "已选择资源",
             {
                 "selected_candidate_id": candidate_id,
-                "forced_candidate_id": candidate_id if force else None,
+                "forced_candidate_id": candidate_id if force or reviewed else None,
             },
             utcnow(),
             commit=False,

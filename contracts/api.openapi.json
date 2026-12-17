@@ -11397,6 +11397,11 @@
             "title": "Candidateid",
             "type": "string"
           },
+          "confirmReviewedNumbering": {
+            "default": false,
+            "title": "Confirmreviewednumbering",
+            "type": "boolean"
+          },
           "force": {
             "default": false,
             "title": "Force",
@@ -14813,6 +14818,11 @@
               }
             ],
             "title": "Qualityscore"
+          },
+          "requiresNumberingConfirmation": {
+            "default": false,
+            "title": "Requiresnumberingconfirmation",
+            "type": "boolean"
           },
           "resolution": {
             "anyOf": [
@@ -18460,7 +18470,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "5.6.0"
+    "version": "5.6.1"
   },
   "openapi": "3.1.0",
   "paths": {
