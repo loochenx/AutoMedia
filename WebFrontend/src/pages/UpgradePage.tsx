@@ -33,7 +33,7 @@ const acquisitionCopy: Record<Acquisition["state"],string> = {
   cancelled:"已取消获取。",
 };
 const tabs = [["upgrade-assets","新建"],["upgrade-rules","长期规则"],["upgrade-runs","执行记录"],["transfers","获取批次"],
-  ["cloud-files","云端文件"],["reviews","待确认"],["recycle-entries","待回收"]];
+  ["cloud-files","云端文件"],["recycle-entries","待回收"]];
 const base = "/api/v1/";
 const label = (value:string) => upgradeLabels[value] || "需关注";
 const workKey = (a:Asset) => a.identity.kind+"-"+a.identity.tmdb_id;
@@ -192,7 +192,7 @@ export default function UpgradePage(){
   const error=action.error || assets.error || list.error || preview.error;
   return <div className="upgrade-center">
     <PageHeader title="洗版中心"/>{confirmation.element}
-    {params.get("from") === "reviews" && <Link to="/jobs?view=reviews">返回资源待确认</Link>}
+    <Link to="/jobs?view=reviews">{params.get("from") === "reviews" ? "返回资源待确认" : "查看资源待确认"}</Link>
     <div className="button-row work-tabs">{tabs.map(([id,name])=><button key={id} aria-pressed={id===tab}
       className={id===tab?"is-current":""} onClick={()=>{setTab(id);setRun("");setOffset(0);setSelection([]);action.reset();}}>{name}</button>)}</div>
     {error && <p role="alert">{error.message}</p>}
