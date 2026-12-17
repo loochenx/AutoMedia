@@ -9,7 +9,7 @@ import sqlite3
 from typing import Any
 from uuid import uuid4
 
-from app.services.pan115 import Pan115DirectoryError, OfflineTaskOutput
+from app.services.pan115 import Pan115Client, Pan115DirectoryError, OfflineTaskOutput
 from app.application.completed_transfer_manifest import _output_files
 
 
@@ -53,7 +53,18 @@ async def bind_empty(
     prior = conn.execute(
         "SELECT * FROM transfer_target_binding WHERE transfer_id=?", (transfer["id"],)
     ).fetchone()
-    cid = prior["cid"] if prior else await client.ensure_dir_id(path)
+    def still_pending() -> None:
+        row = conn.execute("SELECT state,drive_id,target_dir FROM transfer_job WHERE id=?", (transfer["id"],)).fetchone()
+        if (not row or row["state"] != "pending" or row["drive_id"] != transfer["drive_id"]
+                or row["target_dir"] != transfer["target_dir"]):
+            raise Pan115DirectoryError("获取任务已变化，未创建目录")
+
+    if prior:
+        cid = prior["cid"]
+    elif isinstance(client, Pan115Client):
+        cid = await client.ensure_dir_id(path, before_create=still_pending)
+    else:
+        cid = await client.ensure_dir_id(path)
     if not cid or cid == "0" or await client.list_bound_directory(path, cid, max_items=1):
         raise Pan115DirectoryError("获取目录已有内容，未提交请求")
     encoded = json.dumps(sorted(expected), ensure_ascii=False)
