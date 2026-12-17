@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.api_utils import redacted_http_error, to_camel
 from app.application.pipeline_delivery_context import frozen_episode_output
+from app.application.transfer_recovery import PRIOR_ACQUISITION
 from app.contracts.api_console import (
     AsyncJobAccepted,
     CandidateCheckResult,
@@ -166,7 +167,7 @@ def create_router(services: Any) -> APIRouter:
             try:
                 review = recovery.review(task_id)
                 result = {
-                    "files": [] if review.reason_code == "manifest_truncated"
+                    "files": [] if review.reason_code in {"manifest_truncated", PRIOR_ACQUISITION}
                     else services.api_pipeline.unmatched_transfer_files(task_id),
                     "recovery": to_camel(asdict(review)),
                 }

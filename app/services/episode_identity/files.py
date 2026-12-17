@@ -278,23 +278,41 @@ def assert_task_file_evidence(conn: sqlite3.Connection,task_id: str) -> Original
         raise EpisodeIdentityError('original_file_evidence_corrupt')
     context=json.loads(row['delivery_context_json'])
     raw=dict(value['query']);raw['episodes']=tuple(raw['episodes']);query=CoordinateQuery(**raw)
-    _,source,_=_read_observation(conn,row['observation_id'])
-    if query.mode!='auto':
-        if (source.mode,source.variant_id,source.source_tmdb_id,source.season)!=(query.mode,query.variant_id,query.source_tmdb_id,query.season) or not set(query.episodes)<=EpisodeSourceStore(conn).confirmed_coordinates(source):
-            raise EpisodeIdentityError('original_file_interpretation_withdrawn')
-    current=EpisodeResolver(conn).resolve_coordinates(query,origin_id=source.origin_id)
-    if (current.status!=ResolutionStatus.RESOLVED or len(current.matches)!=1
-            or current.matches[0].episode_ids!=(row['episode_id'],)
-            or context.get('episode_identity_id')!=row['episode_id']
-            or digest([asdict(query),asdict(current.matches[0])])!=value['dependency_sha256']):
-        raise EpisodeIdentityError('original_file_mapping_changed')
-    output=current.matches[0].output
+    _,source,files=_read_observation(conn,row['observation_id'])
+    from .numbering_review import PREFIX
+    resolver = EpisodeResolver(conn)
+    if (source.variant_id or "").startswith(PREFIX):
+        # Reviewed releases freeze a proof for the actual file and release
+        # mapping. The generic coordinate resolver does not know that scope.
+        matches = [m for m in resolve_original_files(conn, source, files) if m.file.file_id == row["file_id"]]
+        approved = resolver.resolve(source)
+        if (
+            len(matches) != 1 or matches[0].state != "resolved"
+            or matches[0].episode_ids != (row["episode_id"],)
+            or context.get("episode_identity_id") != row["episode_id"]
+            or digest(asdict(matches[0])) != row["proof_sha256"]
+            or approved.status != ResolutionStatus.RESOLVED or len(approved.matches) != 1
+            or approved.matches[0].episode_ids != (row["episode_id"],)
+        ):
+            raise EpisodeIdentityError('original_file_mapping_changed')
+        output = approved.matches[0].output
+    else:
+        if query.mode!='auto':
+            if (source.mode,source.variant_id,source.source_tmdb_id,source.season)!=(query.mode,query.variant_id,query.source_tmdb_id,query.season) or not set(query.episodes)<=EpisodeSourceStore(conn).confirmed_coordinates(source):
+                raise EpisodeIdentityError('original_file_interpretation_withdrawn')
+        current=resolver.resolve_coordinates(query,origin_id=source.origin_id)
+        if (current.status!=ResolutionStatus.RESOLVED or len(current.matches)!=1
+                or current.matches[0].episode_ids!=(row['episode_id'],)
+                or context.get('episode_identity_id')!=row['episode_id']
+                or digest([asdict(query),asdict(current.matches[0])])!=value['dependency_sha256']):
+            raise EpisodeIdentityError('original_file_mapping_changed')
+        output=current.matches[0].output
+        if (output is not None and query.season is None and source.mode == "auto" and source.season and current.snapshot_id
+                and output.episode == query.episodes[0] in source.episodes
+                and season_collision(conn, current.snapshot_id, source.season, output.tmdb_id, output.season)):
+            raise EpisodeIdentityError('original_file_mapping_changed')
     if output is None or (output.tmdb_id,output.season,output.episode)!=tuple(context.get(k) for k in ('output_tmdb_id','output_season','output_episode')):
         raise EpisodeIdentityError('original_file_output_changed')
-    if (query.season is None and source.mode == "auto" and source.season and current.snapshot_id
-            and output.episode == query.episodes[0] in source.episodes
-            and season_collision(conn, current.snapshot_id, source.season, output.tmdb_id, output.season)):
-        raise EpisodeIdentityError('original_file_mapping_changed')
     file=OriginalFileObservation(**value['file'])
     if file.file_id!=row['file_id']:
         raise EpisodeIdentityError('original_file_evidence_corrupt')
