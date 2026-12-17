@@ -350,3 +350,37 @@ test("只有尚未执行的换版可取消，按钮确认后才发请求", async
   await expect.poll(()=>cancelled).toBe(true);
   await expect(page.getByRole("button",{name:"取消换版",exact:true})).toHaveCount(0);
 });
+
+test("历史资产按回执区分管理权限，确认只提交所选版本", async ({page}) => {
+  await installMobileFixtures(page);
+  await page.route("**/api/v1/upgrade-capabilities", r => r.fulfill({
+    json: {automaticAcquisition:false,automaticReplacement:false},
+  }));
+  const files = [1, 2].map(episode => ({
+    id: "asset-" + episode, versionId: "version-" + episode, bindingVersion: 7,
+    hasReceipt: episode === 1, ownership: "unknown", path: "剧集/第一季/E0" + episode + ".strm",
+    identity: {kind: "tv", tmdb_id: 11, season: 1, episode},
+  }));
+  const commands: unknown[] = [];
+  await page.route("**/api/v1/upgrade-assets", r => r.fulfill({json: files}));
+  await page.route("**/api/v1/upgrade-assets/*/bind", r => {
+    commands.push(r.request().postDataJSON());
+    files[0].ownership = "system";
+    return r.fulfill({json:{id:"one",ownership:"system"}});
+  });
+  await page.goto("/library/upgrades");
+  await page.getByLabel("作品").selectOption("tv-11");
+  await page.getByText("文件归属 · 2 项待核对").click();
+  const restore = page.getByRole("button", {name:"恢复系统管理"});
+  await expect(restore).toHaveCount(1);
+  await page.getByRole("button", {name:"登记个人文件"}).last().click();
+  await expect(page.getByRole("dialog")).toContainText("E02.strm");
+  await page.getByRole("button",{name:"取消", exact:true}).click();
+  expect(commands).toEqual([]);
+  await restore.click();
+  await expect(page.getByRole("dialog")).toContainText("7 天");
+  await page.getByRole("button", {name:"确认核对并登记"}).click();
+  await expect(page.getByText("文件归属 · 1 项待核对")).toBeVisible();
+  expect(commands).toEqual([{operationId:expect.stringMatching(requestIdV4),version:7,
+    versionId:"version-1",ownership:"system",confirm:true}]);
+});

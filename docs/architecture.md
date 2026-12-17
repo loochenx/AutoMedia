@@ -361,6 +361,8 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 
 ## 14. 数据与文件归属
 
+历史资产按版本登记。管理接口 `POST /api/v1/upgrade-assets/{key}/bind` 要求明确文件归属、资产版本、目录绑定版本和操作 ID。只读核验期间不持有数据库写事务。核验完整的 115 目录、当前文件和两次本地签名后，在同一事务内复核资产和凭据，保存文件、观测、引用和命令结果。重复命令复用结果，身份冲突拒绝登记。登记不会生成换版、下载或回收任务。
+
 | 数据域 | 主要持久化对象 |
 | --- | --- |
 | 订阅与播放器 | `subscription`、`subscription_source`、`player_subscription_id`、`player_session`、`player_subscription_settings` |
@@ -368,6 +370,7 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 | 资源中心 | `resource_item`、`resource_origin`、查询/结果/采集作业表、健康和覆盖关联 |
 | 库存 | `asset_root`、`asset_scan`、`asset_scan_observation`、`asset_scan_issue`、`media_asset`、`asset_version`、`asset_refresh_retry` |
 | 副作用与交付 | `delivery_reservation*`、`delivery_transfer_submit_guard`、`artifact_write_intent`、`artifact_write_claim`、`local_mutation_intent`、`asset_delivery_receipt`、`local_adoption_receipt` |
+| 文件归属与洗版 | `cloud_file`、`cloud_file_observation`、`cloud_file_reference`、`resource_command`、`upgrade_rule`、`upgrade_run`、`upgrade_item`、`upgrade_receipt`、`recycle_entry` |
 | 视频大小 | `video_size_collection_intent`、`video_size_schedule`、`video_size_publication` |
 | 作业与运行 | `job_run`、`job_relation`、`job_event`、`automation_schedule`、扫描计划、提供方运行状态 |
 | 人工导入 | `temp_import_directory`、`temp_import_group`、`temp_import_file` 与作业元数据 |

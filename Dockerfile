@@ -25,6 +25,12 @@ ARG AUTOMEDIA_VERSION=development
 RUN python tools/code_package.py /release /code "$AUTOMEDIA_REVISION" "$AUTOMEDIA_VERSION"
 
 FROM python:3.12-slim AS final
+# Ship a distro-maintained probe. Runtime access still requires both the
+# explicit feature flag and the account-specific HTTPS host allowlist.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && ffprobe -v error -show_entries stream_side_data_list -sections >/dev/null \
+    && rm -rf /var/lib/apt/lists/*
 ARG AUTOMEDIA_REVISION=development
 ARG AUTOMEDIA_VERSION=development
 LABEL org.opencontainers.image.source="https://github.com/loochenx/AutoMedia" \

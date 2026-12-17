@@ -56,9 +56,11 @@ def _matches_fields_sql(fields: Mapping[str, str]) -> str:
 
 # Only close a transient Telegram alert after the same channel and mode has
 # actually succeeded. A different channel or a running retry is not evidence.
-_RESOLVED_TELEGRAM_FAILURE_SQL = f"""({_matches_fields_sql(_TELEGRAM_REACHABILITY_FAILURE)}
+# SQLite can evaluate both sides of AND in aggregate expressions. CASE keeps
+# the correlated history lookup off the hot path for unrelated jobs.
+_RESOLVED_TELEGRAM_FAILURE_SQL = f"""(CASE WHEN {_matches_fields_sql(_TELEGRAM_REACHABILITY_FAILURE)}
     AND job_run.target_id IS NOT NULL
-    AND EXISTS (
+    THEN EXISTS (
         SELECT 1 FROM job_run recovered
          WHERE recovered.module = 'sync' AND recovered.kind = 'telegram_sync'
            AND recovered.state = 'succeeded'
@@ -66,7 +68,7 @@ _RESOLVED_TELEGRAM_FAILURE_SQL = f"""({_matches_fields_sql(_TELEGRAM_REACHABILIT
            AND recovered.target_id = job_run.target_id
            AND recovered.mode IS job_run.mode
            AND recovered.completed_at > job_run.updated_at
-    ))"""
+    ) ELSE 0 END)"""
 # Clearing completed jobs may hide a recovery receipt, but must not delete
 # the proof and make the resolved alert reappear.
 JOB_RETAIN_RECOVERY_PROOF_SQL = """(job_run.module = 'sync' AND job_run.kind = 'telegram_sync'

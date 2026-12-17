@@ -180,3 +180,29 @@ def test_sync_alert_resolves_only_after_same_channel_and_mode_succeeds(tmp_path)
         store.clear_completed()
         assert read.detail(proof)["state"] == "succeeded"
         assert read.notifications()["unread"] == 1
+
+
+def test_summary_skips_recovery_search_for_successful_sync_history(tmp_path):
+    """Bound SQLite work independently of CPU speed and cache warmth."""
+    with sqlite3.connect(tmp_path / "history.sqlite") as conn:
+        conn.row_factory = sqlite3.Row
+        Database.run_migrations(conn)
+        store = JobStore(conn)
+        for channel in range(250):
+            job = store.enqueue(module="sync", kind="telegram_sync", title="fixture", source="test",
+                                target_type="telegram_channel", target_id=str(channel))["job"]
+            conn.execute("UPDATE job_run SET state='succeeded' WHERE id=?", (job["id"],))
+        ticks = 0
+
+        def progress():
+            nonlocal ticks
+            ticks += 1
+            return 0
+
+        conn.set_progress_handler(progress, 1000)
+        try:
+            summary = JobReadModel(conn, store).summary()
+        finally:
+            conn.set_progress_handler(None, 0)
+        assert summary["modules"]["sync"]["succeeded"] == 250
+        assert ticks < 250

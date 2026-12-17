@@ -111,7 +111,9 @@ def _inspect(header: bytes) -> dict:
             "1000000",
             "-show_entries",
             "stream=codec_type,codec_name,width,height,pix_fmt,bits_per_raw_sample,color_transfer,color_primaries"
-            ":stream_disposition=attached_pic:stream_side_data=side_data_type",
+            # Request only stream side data. The generic side_data selector
+            # also decodes frames and emits invalid JSON on ffprobe 4.4.
+            ":stream_disposition=attached_pic:stream_side_data_list",
             "-of",
             "json",
             "-i",
