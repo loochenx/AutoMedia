@@ -9,6 +9,7 @@ import { createRequestId } from "../requestId";
 import type { components } from "../generated/api";
 import { RuleCheckReceipt, UpgradeHistory } from "./UpgradeHistory";
 import { UpgradeBatchAcquisition } from "./UpgradeBatchAcquisition";
+import { removeAcquisitionReceipt, useUpgradeAcquisitionReceipt } from "./upgradeAcquisitionReceipt";
 import { UpgradeTrackCheck } from "./UpgradeTrackCheck";
 import "./upgrade.css";
 
@@ -22,7 +23,6 @@ type Option = {fileId:string; path:string; size:number; specs:FileSpecs; reason:
 type CurrentVersion = {path:string; specs:FileSpecs; size:number|null; ownership:string; evidence?:string};
 type Acquisition = {id:string;state:"authorized"|"observe_only"|"candidate"|"review"|"blocked"|"cancelled"};
 type AcquisitionTicket = components["schemas"]["AcquisitionTicket"];
-type AcquisitionConsent = components["schemas"]["AcquisitionConsent"];
 type CatalogOption = {title:string;source:string;specs:FileSpecs;reason:string;resourceId?:string;canCheckFile?:boolean};
 type Item = {id:string;asset_id:string;path:string;candidate:string|null;file_id:string;version_id:string;reason:string;state:string;stale:number;
   deliveries?:{committedAt:string;newVersion:string;isCurrent:number;oldFileState:string|null;oldOwnership:string|null;protectedUntil:string|null}[];
@@ -58,16 +58,13 @@ const describeSpecs = (file: {specs:FileSpecs;size:number|null}) => {
   return [values.length ? values.join(" · ") : "文件名未提供规格", size].join(" · ");
 };
 
-function CatalogCandidates({ runId, itemId, version, enabled, acquisition }: {
-  runId:string; itemId:string; version:number; enabled:boolean; acquisition?:Acquisition;
+function CatalogCandidates({ runId, itemId, enabled, acquisition, onAuthorize }: {
+  runId:string; itemId:string; enabled:boolean; acquisition?:Acquisition; onAuthorize:(previewId:string)=>void;
 }) {
   const [open, setOpen] = useState(false);
   const [resource, setResource] = useState("");
   const [ticket, setTicket] = useState<AcquisitionTicket | null>(null);
-  const [consent, setConsent] = useState<AcquisitionConsent | null>(null);
-  const queryClient = useQueryClient();
   const prefix = base + "upgrade-runs/" + encodeURIComponent(runId) + "/items/" + encodeURIComponent(itemId);
-  const runKey = ["upgrade", "detail", runId];
   const search = useQuery({
     queryKey: ["upgrade", "catalog", runId, itemId], enabled: open,
     queryFn: () => api<{items:CatalogOption[]}>(prefix + "/catalog-candidates"),
@@ -77,41 +74,14 @@ function CatalogCandidates({ runId, itemId, version, enabled, acquisition }: {
     mutationFn: (resourceId:string) => api<AcquisitionTicket>(prefix + "/acquisition-preview", {
       method:"POST", body:JSON.stringify({resourceId}),
     }),
-    onSuccess: (next) => { setTicket(next); setConsent(null); },
-    retry:false,
-  });
-  const confirm = useMutation({
-    mutationFn: (body:AcquisitionConsent) => api<components["schemas"]["AcquisitionAccepted"]>(
-      prefix + "/acquisition-confirm", {method:"POST", body:JSON.stringify(body)},
-    ),
-    onSuccess: (accepted) => {
-      setTicket(null);
-      setConsent(null);
-      queryClient.setQueryData<Run>(runKey, (previous) => previous && {
-        ...previous, items:previous.items.map(item => item.id !== itemId ? item : {
-          ...item, acquisitions:[accepted, ...(item.acquisitions || []).filter(a => a.id !== accepted.id)],
-        }),
-      });
-      void queryClient.invalidateQueries({queryKey:runKey});
-      void queryClient.invalidateQueries({queryKey:["decision-inbox"]});
-    },
-    onError: () => { void queryClient.invalidateQueries({queryKey:runKey}); },
+    onSuccess: setTicket,
     retry:false,
   });
   const available = (search.data?.items || []).filter(
     (option): option is CatalogOption & {resourceId:string} => option.canCheckFile === true && !!option.resourceId,
   );
-  const retryOriginal = !!consent && !!confirm.error && !(confirm.error instanceof ApiError && confirm.error.status === 409);
-  const canPrepare = enabled && (!acquisition || acquisition.state === "blocked" || acquisition.state === "cancelled")
-    && !confirm.isSuccess;
-  const reset = () => { setTicket(null); setConsent(null); prepare.reset(); confirm.reset(); };
-  const confirmTicket = () => {
-    if (!ticket) return;
-    // An uncertain response retries only this operation ID, never a new transfer.
-    const next = consent || {...command(version), previewId:ticket.previewId, confirm:true as const};
-    setConsent(next);
-    confirm.mutate(next);
-  };
+  const canPrepare = enabled && (!acquisition || acquisition.state === "blocked" || acquisition.state === "cancelled");
+  const reset = () => { setTicket(null); prepare.reset(); };
   return <details open={open}>
     <summary onClick={event=>{event.preventDefault();setOpen(value=>!value);}}>查看资源库候选</summary>
     <p className="muted">只查已收录的来源，不下载。下面的规格是标题预估，不能用于直接替换。</p>
@@ -138,16 +108,12 @@ function CatalogCandidates({ runId, itemId, version, enabled, acquisition }: {
       {ticket && <div className="upgrade-ticket">
         <p><strong>{ticket.name}</strong> · {describeSize(ticket.size)}</p>
         <p>只获取这一个文件。保留原版，获取后需重新预览才能替换。</p>
-        {confirm.error && <p role="alert">{retryOriginal
-          ? "暂未收到授权回执。重试只会查询或确认同一项授权。"
-          : "获取预览已失效或来源有待核对，请重新核对文件。"}</p>}
         <div className="button-row">
-          {(!confirm.error || retryOriginal) && <button className="primary" disabled={confirm.isPending} onClick={confirmTicket}>
-            {retryOriginal ? "核对本次授权" : "获取这个文件，保留原版"}
-          </button>}
-          {!retryOriginal && <button disabled={confirm.isPending} onClick={reset}>{confirm.error ? "返回重新核对" : "返回"}</button>}
+          <button className="primary" onClick={()=>{onAuthorize(ticket.previewId);reset();}}>
+            获取这个文件，保留原版
+          </button>
+          <button onClick={reset}>返回</button>
         </div>
-        {confirm.isPending && <p role="status">正在确认授权…</p>}
       </div>}
     </div>}
   </details>;
@@ -173,6 +139,7 @@ function UpgradeWorkspace(){
   const [work,setWork] = useState(params.get("work") || "");
   const run=params.get("run") || "";
   const item=params.get("item") || "";
+  const acquisitionReceipt=useUpgradeAcquisitionReceipt(run);
   const requestedView=params.get("view");
   const tab=run ? "upgrade-runs" : tabs.find(([id])=>id===requestedView)?.[0] || "upgrade-assets";
   const rawOffset=Number(params.get("offset"));
@@ -181,6 +148,7 @@ function UpgradeWorkspace(){
     const next=new URLSearchParams(previous);
     next.set("view",view);
     if(view !== tab) { next.delete("offset"); for(const key of ["edge","dir","rule","check","runState"]) next.delete(key); }
+    if(runId!==run) removeAcquisitionReceipt(next);
     if(runId) next.set("run",runId); else next.delete("run");
     if(itemId) next.set("item",itemId); else next.delete("item");
     return next;
@@ -188,6 +156,7 @@ function UpgradeWorkspace(){
   const history=(rule:string,check?:string)=>setParams(previous=>{
     const next=new URLSearchParams(previous);next.set("view","upgrade-runs");next.set("rule",rule);
     for(const k of ["edge","dir","run","item","runState","check"]) next.delete(k);
+    removeAcquisitionReceipt(next);
     if(check) next.set("check",check);
     return next;
   });
@@ -389,6 +358,7 @@ function UpgradeWorkspace(){
         </div>
       </>}
     </section>}
+    {acquisitionReceipt.feedback}
     {run && result && <section className="panel">
       <h2>{label(result.state)} · {result.items.length} 项</h2>
       {item && !hasTarget && <p role="status">找不到原处理项，已打开所属计划。</p>}
@@ -405,13 +375,13 @@ function UpgradeWorkspace(){
 
       {!result.writesEnabled && <p className="muted">当前仅可核对候选，替换已暂停。</p>}
       {result.acquisitionEnabled && result.state === "preview" && !result.rule_id && result.policy?.kind === "tv" &&
-       result.items.length>1 && <UpgradeBatchAcquisition key={result.id} run={result.id} version={result.version}
-          disabled={busy || !!isAcquiring} />}
+       result.items.length>1 && <UpgradeBatchAcquisition key={result.id} run={result.id} disabled={busy || !!isAcquiring || acquisitionReceipt.blocked}
+          onAuthorize={id=>acquisitionReceipt.submit(id,result.version)} />}
       {result.items.map(i => {
         const options = i.options || [];
         const selected = selection.find(v => v.id === i.id);
         const acquisition = i.acquisitions?.[0];
-        const canChoose = !isAcquiring && result.writesEnabled && result.state === "preview" && !result.rule_id && !i.stale && i.state === "review";
+        const canChoose = !isAcquiring && !acquisitionReceipt.blocked && result.writesEnabled && result.state === "preview" && !result.rule_id && !i.stale && i.state === "review";
         return <div className="upgrade-row" key={i.id} id={"upgrade-item-"+i.id} tabIndex={-1}>
           <div>{i.path}<p className="muted">{i.candidate || label(i.reason)}</p>
             {i.current && options.length > 0 && <details>
@@ -429,8 +399,9 @@ function UpgradeWorkspace(){
                   }) : undefined} />}
             </details>}
             {result.state === "preview" && !result.rule_id && !i.stale && ["search", "review"].includes(i.state) &&
-              <CatalogCandidates key={i.id} runId={result.id} itemId={i.id} version={result.version}
-                enabled={!!result.acquisitionEnabled && !busy}
+              <CatalogCandidates key={i.id} runId={result.id} itemId={i.id}
+                enabled={!!result.acquisitionEnabled && !busy && !isAcquiring && !acquisitionReceipt.blocked}
+                onAuthorize={id=>acquisitionReceipt.submit(id,result.version,i.id)}
                 acquisition={acquisition} />}
             {acquisition && <div className="upgrade-acquisition-status">
               <p role="status">{acquisitionCopy[acquisition.state] || "获取状态待核对。"}</p>
@@ -479,7 +450,7 @@ function UpgradeWorkspace(){
         </div>;
       })}
       <div className="button-row">
-        {!isAcquiring && result.writesEnabled && result.state === "preview" && confirmed.length > 0 && <button disabled={busy} onClick={()=>{
+        {!isAcquiring && !acquisitionReceipt.blocked && result.writesEnabled && result.state === "preview" && confirmed.length > 0 && <button disabled={busy} onClick={()=>{
           confirmation.ask({title:"确认洗版",message:`替换所选 ${confirmed.length} 个版本？系统旧文件保护 7 天，你提供的旧文件不会自动回收。`,onConfirm:()=>
             send("upgrade-runs/"+run+"/confirm",{...command(result.version),items:confirmed})});
         }}>确认洗版</button>}

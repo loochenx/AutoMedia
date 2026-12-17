@@ -95,7 +95,8 @@ test("单文件获取先核对再授权，丢回执仍沿用同一授权，不�
   await installMobileFixtures(page);
   let state = "";
   let transferCalls = 0;
-  const requests: unknown[] = [];
+  const requests: Array<{operationId:string;previewId:string}> = [];
+  let receiptReads=0;
   let runSaves = 0;
   await page.route("**/api/v1/upgrade-assets", route => route.fulfill({ json: [{
     id: "asset-copy", path: "电影/测试电影/在库.strm", ownership: "system",
@@ -128,9 +129,17 @@ test("单文件获取先核对再授权，丢回执仍沿用同一授权，不�
   });
   await page.route("**/api/v1/upgrade-runs/preview-copy/items/item-copy/acquisition-confirm", route => {
     requests.push(route.request().postDataJSON());
-    if (requests.length === 1) return route.abort("failed");
-    state = "observe_only";
-    return route.fulfill({ status: 202, json: { id: "copy-a", state: "authorized" } });
+    return route.abort("failed");
+  });
+  await page.route("**/api/v1/upgrade-runs/preview-copy/acquisition-operations/*", route=>{
+    const u=new URL(route.request().url());
+    expect(route.request().method()).toBe("GET");
+    expect(u.pathname.split("/").at(-1)).toBe(requests[0].operationId);
+    expect(u.searchParams.get("itemId")).toBe("item-copy");
+    expect(u.searchParams.get("previewId")).toBe(requests[0].previewId);
+    if(++receiptReads===1)return route.fulfill({status:404,json:{detail:"暂未找到"}});
+    state="observe_only";
+    return route.fulfill({json:{id:"copy-a",state:"authorized"}});
   });
   await page.route("**/api/v1/upgrade-runs/preview-copy/confirm", route => {
     transferCalls += 1;
@@ -148,9 +157,11 @@ test("单文件获取先核对再授权，丢回执仍沿用同一授权，不�
   expect(requests).toEqual([]);
   await page.getByRole("button", { name: "获取这个文件，保留原版" }).click();
   await expect(page.getByText(/暂未收到授权回执/)).toBeVisible();
-  await page.getByRole("button", { name: "核对本次授权" }).click();
+  await expect(page.getByRole("button",{name:"获取这个文件，保留原版"})).toHaveCount(0);
+  await page.reload();
   await expect(page.getByText(/正在核对原请求，不会再次提交/)).toBeVisible();
-  expect(requests).toEqual([requests[0], requests[0]]);
+  expect(receiptReads).toBeGreaterThanOrEqual(2);
+  expect(requests).toHaveLength(1);
   expect(requests[0]).toMatchObject({ confirm: true, version: 1, operationId: expect.stringMatching(requestIdV4) });
   expect(transferCalls).toBe(0);
   await expect(page.getByRole("button", { name: "确认洗版", exact: true })).toHaveCount(0);
@@ -163,8 +174,8 @@ test("单文件获取先核对再授权，丢回执仍沿用同一授权，不�
 
 test("同一分享的多集只产生一次批次授权，不自动替换任何原版", async ({ page }) => {
   await installMobileFixtures(page);
-  let accepted = false;
-  const calls: unknown[] = [];
+  let accepted = false, lookedUp=0;
+  const calls: Array<{operationId:string;previewId:string}|string> = [];
   await page.route("**/api/v1/upgrade-assets", route=>route.fulfill({json:[]}));
   await page.route("**/api/v1/upgrade-runs?*", route=>route.fulfill({json:[]}));
   await page.route("**/api/v1/upgrade-runs/batch-demo", route=>route.fulfill({json:{
@@ -187,8 +198,18 @@ test("同一分享的多集只产生一次批次授权，不自动替换任何�
   });
   await page.route("**/api/v1/upgrade-runs/batch-demo/acquisition-group-confirm", route=>{
     calls.push(route.request().postDataJSON());
-    accepted = true;
-    return route.fulfill({status:202,json:{id:"batch-demo-receipt",state:"authorized"}});
+    return route.abort("connectionreset");
+  });
+  await page.route("**/api/v1/upgrade-runs/batch-demo/acquisition-operations/*",route=>{
+    const u=new URL(route.request().url());
+    const sent=calls[0]; if(typeof sent!=="object")throw Error("missing authorization");
+    expect(route.request().method()).toBe("GET");
+    expect(u.pathname.split("/").at(-1)).toBe(sent.operationId);
+    expect(u.searchParams.get("previewId")).toBe(sent.previewId);
+    expect(u.searchParams.has("itemId")).toBe(false);
+    if(++lookedUp===1)return route.fulfill({status:404,json:{detail:"暂未找到"}});
+    accepted=true;
+    return route.fulfill({json:{id:"batch-demo-receipt",state:"authorized"}});
   });
   await page.route("**/api/v1/upgrade-runs/batch-demo/confirm", route=>{
     calls.push("不应替换");
@@ -203,7 +224,11 @@ test("同一分享的多集只产生一次批次授权，不自动替换任何�
   await expect(page.getByText(/第二集.2160p.mkv/)).toBeVisible();
   expect(calls).toEqual([]);
   await page.getByRole("button",{name:"获取 2 个文件，保留原版"}).click();
+  await expect(page.getByText(/暂未收到授权回执/)).toBeVisible();
+  await expect(page.getByLabel("选择同分享候选")).toHaveCount(0);
+  await page.getByRole("button",{name:"核对整批授权"}).click();
   await expect(page.getByText("已授权获取，等待处理。原版保留。")).toHaveCount(2);
+  expect(lookedUp).toBe(2);
   expect(calls).toEqual([{
     version:1,operationId:expect.stringMatching(requestIdV4),confirm:true,
     previewId:"11111111-1111-4111-8111-111111111111",

@@ -597,9 +597,26 @@ def test_api_previews_then_authorizes_once_and_never_accepts_replacement(acquisi
     assert preview.status_code == 200
     assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
     request = cmd(1, previewId=preview.json()["previewId"], confirm=True)
+    receipt = f"/upgrade-runs/{run}/acquisition-operations/{request['operationId']}"
+    params = {"itemId": item, "version": 1, "previewId": request["previewId"]}
+    assert client.get(receipt, params=params).status_code == 404
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
     assert client.post(base + "confirm", json={**request, "confirm": False}).status_code == 422
     confirmed = client.post(base + "confirm", json=request)
     assert confirmed.status_code == 202 and confirmed.json()["state"] == "authorized"
+    before = tuple(conn.iterdump())
+    engine.drive = lambda _: pytest.fail("receipt must not access the provider")
+    assert client.get(receipt, params=params).json() == confirmed.json()
+    assert client.get(receipt, params={**params, "version": 2}).status_code == 404
+    assert client.get(receipt, params={**params, "previewId": str(uuid4())}).status_code == 404
+    assert client.get(receipt, params={**params, "itemId": "unrelated"}).status_code == 404
+    assert client.get(receipt, params={k:v for k,v in params.items() if k!="itemId"}).status_code == 404
+    assert client.get(receipt.replace(run,"unrelated"), params=params).status_code == 404
+    previous_root = engine.config.inventory["rootId"]
+    engine.config.inventory["rootId"] = "unrelated"
+    assert client.get(receipt, params=params).status_code == 404
+    engine.config.inventory["rootId"] = previous_root
+    assert tuple(conn.iterdump()) == before
     assert client.post(base + "confirm", json=request).json() == confirmed.json()
     assert client.post(base + "confirm", json={**request, "operationId": str(uuid4())}).status_code == 409
     assert path.read_bytes() == original and not conn.execute("SELECT 1 FROM organize_plan").fetchone()
@@ -904,6 +921,12 @@ def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(
         body=cmd(1,previewId=ticket["previewId"],confirm=True)
         approved=client.post(uri+"/acquisition-group-confirm",json=body)
         assert approved.status_code==202,approved.text
+        receipt = uri+"/acquisition-operations/"+body["operationId"]
+        lookup_params = {"version": 1, "previewId": ticket["previewId"]}
+        assert client.get(receipt, params=lookup_params).json()==approved.json()
+        assert client.get(receipt, params={**lookup_params,"itemId":ticket["items"][0]["itemId"]}).status_code==404
+        assert client.get(receipt, params={**lookup_params,"previewId":str(uuid4())}).status_code==404
+        assert provider.reads==1 and provider.writes==0
         assert client.post(uri+"/acquisition-group-confirm",json=body).json()==approved.json()
         key=approved.json()["id"]
         assert client.post(uri+"/acquisition-group-confirm",json={**body,"operationId":str(uuid4())}).status_code==409

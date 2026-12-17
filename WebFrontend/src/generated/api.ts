@@ -3602,6 +3602,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/upgrade-runs/{key}/acquisition-operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Acquisition Receipt
+         * @description Match the same immutable consent digest. A miss is never proof of rejection.
+         */
+        get: operations["acquisition_receipt_api_v1_upgrade_runs__key__acquisition_operations__operation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/upgrade-runs/{key}/cancel": {
         parameters: {
             query?: never;
@@ -16232,6 +16252,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AcquisitionGroup"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    acquisition_receipt_api_v1_upgrade_runs__key__acquisition_operations__operation_id__get: {
+        parameters: {
+            query: {
+                previewId: string;
+                version: number;
+                itemId?: string | null;
+            };
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcquisitionAccepted"];
                 };
             };
             /** @description Validation Error */

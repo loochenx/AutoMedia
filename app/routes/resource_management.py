@@ -692,6 +692,27 @@ def create_router(services: Any) -> APIRouter:
 
         return execute(db(), root() + "/acquisition/" + key + "/" + item_id, cmd, action)
 
+    @router.get("/upgrade-runs/{key}/acquisition-operations/{operation_id}", response_model=AcquisitionAccepted)
+    async def acquisition_receipt(
+        key: str, operation_id: str,
+        previewId: str = Query(min_length=36, max_length=36),
+        version: int = Query(ge=0),
+        itemId: str | None = Query(default=None, min_length=1, max_length=100),
+    ):
+        """Match the same immutable consent digest. A miss is never proof of rejection."""
+        if not 8 <= len(operation_id) <= 100:
+            raise HTTPException(404, "暂未找到本次授权回执")
+        rid = root()
+        cmd = AcquisitionConsent(operationId=operation_id, version=version, previewId=previewId, confirm=True)
+        scope = f"{rid}/acquisition/{key}/{itemId}" if itemId is not None else f"{rid}/acquisition-group/{key}"
+        row = db().execute(
+            "SELECT response FROM resource_command WHERE id=? AND digest=?",
+            (operation_id, sha256((scope + cmd.model_dump_json()).encode()).hexdigest()),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "暂未找到本次授权回执")
+        return json.loads(row["response"])
+
     @router.get("/upgrade-runs/{key}/acquisition-groups", response_model=list[AcquisitionGroup])
     async def acquisition_groups(key: str):
         one(db(),"SELECT id FROM upgrade_run WHERE id=? AND root_id=?",key,root())
