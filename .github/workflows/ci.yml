@@ -192,6 +192,16 @@ jobs:
           with TemporaryDirectory() as root:
               print(exercise(Path(root), "automedia:ci", "automedia-hold:ci", None, None, offline=True))
           PYTHON
+      - name: Verify both image migration CLIs on the same v6.0.1 UX fixture
+        shell: bash
+        env:
+          UX_BASELINE: edc0cea39fb46b435b7f1388ba6669ec89c7d233
+        run: |
+          legacy=$(mktemp -d "$RUNNER_TEMP/ux-v601.XXXXXX")
+          git fetch --no-tags --depth=1 origin "$UX_BASELINE"
+          git archive "$UX_BASELINE" app tests/current_pipeline.py | tar -x -C "$legacy"
+          chmod 0755 "$legacy"
+          sudo python3 tools/ux_image_rehearsal.py "$legacy" "$GITHUB_SHA"
       - uses: actions/setup-python@v7
         if: needs.changes.result == 'skipped' || needs.changes.outputs.backend == 'full'
         with:

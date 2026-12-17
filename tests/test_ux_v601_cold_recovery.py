@@ -15,8 +15,6 @@ import sys
 import tarfile
 from types import SimpleNamespace
 
-import pytest
-
 BASELINE = "edc0cea39fb46b435b7f1388ba6669ec89c7d233"
 ROOT = Path(__file__).resolve().parents[1]
 OPERATION = "18000000-0000-4000-8000-000000000001"
@@ -110,7 +108,18 @@ def create_old_fixture(source, data):
         return response.json()
 
 
+def new_preview(client):
+    result = client.post(
+        "/upgrade-runs",
+        json={**PREVIEW, "scopeMode": "all", "operationId": OPERATION[:-1] + "2"},
+    )
+    assert result.status_code == 200, result.text
+    return result.json()["id"]
+
+
 def historical_source(tmp, git_dir):
+    import pytest
+
     check = subprocess.run(
         ["git", "cat-file", "-e", BASELINE + "^{commit}"], cwd=git_dir, capture_output=True
     )
@@ -168,7 +177,11 @@ def test_actual_v601_facts_survive_candidate_migration_and_restart(tmp_path, mon
             )
         )
 
+    from tools.ux_image_rehearsal import evidence
+
     old = child("seed", source)
+    original = evidence(data)
+    assert original["previews"] == [old["id"]]
     for key, path in vars(AppPaths).copy().items():
         if isinstance(path, Path):
             monkeypatch.setattr(AppPaths, key, data if key == "ROOT" else data / path.name)
@@ -222,19 +235,19 @@ def test_actual_v601_facts_survive_candidate_migration_and_restart(tmp_path, mon
         assert pack_operation_receipt(conn, "movie-sub", OPERATION) is None
         # New shape, same operation id is not permission to perform another command.
         assert client.post("/upgrade-runs", json={**PREVIEW, "scopeMode": "all"}).status_code == 409
-        result = client.post(
-            "/upgrade-runs",
-            json={**PREVIEW, "scopeMode": "all", "operationId": OPERATION[:-1] + "2"},
-        )
-        assert result.status_code == 200, result.text
-        new = result.json()["id"]
+        new = new_preview(client)
         assert new != old["id"]
 
     # A second cold process opens the *current* DB, including post-cutover business.
     # The evidence backup is never restored. Same-revision hold-container boots are a separate Docker CI gate.
+    assert child("preview", ROOT) == new  # Same-id retry must return the original local preview.
+    after = evidence(data)
+    assert sorted(after["previews"]) == sorted([new, old["id"]])
+    assert after["historical"] == original["historical"]
     restart = child("restart", ROOT, revision)
     assert restart["state"] == "succeeded" and restart["holdImage"].endswith(":hold-" + revision)
     assert not (data / CHECKPOINT).exists()
+    assert evidence(data) == after
     with closing(Database.connect()) as conn, closing(sqlite3.connect(backup)) as initial:
         assert {r[0] for r in conn.execute("SELECT id FROM upgrade_run")} == {new, old["id"]}
         for table in (
@@ -262,14 +275,74 @@ def test_actual_v601_facts_survive_candidate_migration_and_restart(tmp_path, mon
     )
 
 
+def test_dockerless_fixture_stages_and_image_command_contract(tmp_path):
+    # Exercise the gate's fixture, byte/receipt comparisons and invocation contract;
+    # the real read-only mount, image roles and supervisor binaries remain Docker CI's job.
+    from tools.ux_image_rehearsal import check_recovery
+
+    legacy = historical_source(tmp_path, ROOT)
+    data = tmp_path / "image-fixture"
+    data.mkdir()
+    revision = "d" * 40
+    calls = []
+
+    def local_stage(argv):
+        assert argv[:4] == ["docker", "run", "--rm", "--network"] and argv[4] == "none"
+        assert "--read-only" in argv and "1000:1001" in argv and "ALL" in argv
+        i = argv.index("--entrypoint")
+        assert argv[i + 1] == "python" and argv[i + 3] == "-I"
+        image, program, *args = argv[i + 2], *argv[i + 4 :]
+        calls.append((image, args[0]))
+        readonly = args[0] == "--migration-preflight"
+        assert f"{data}:/data:{'ro' if readonly else 'rw'}" in argv
+        if program == "/fixture.py":
+            assert any(arg.endswith(":/fixture.py:ro") for arg in argv)
+            source = legacy if args[0] == "seed" else ROOT
+            if source == legacy:
+                assert f"{legacy}:/legacy:ro" in argv
+            cli = [args[0], str(source), str(data)]
+        else:
+            assert program == "/opt/automedia/supervisor.py"
+            cli = ["preflight" if readonly else "restart", str(ROOT), str(data), revision]
+        return subprocess.check_output(
+            [sys.executable, "-I", str(Path(__file__).resolve()), *cli],
+            cwd=tmp_path,
+            env={
+                "AUTOMEDIA_DATA_DIR": str(data),
+                "AUTOMEDIA_DISABLE_WORKER": "true",
+                "PYTHONUTF8": "1",
+            },
+        )
+
+    check_recovery(revision, legacy, local_stage, data)
+    assert calls == [
+        ("automedia:ci", "seed"),
+        ("automedia:ci", "--migration-preflight"),
+        ("automedia:ci", "--migrate"),
+        ("automedia:ci", "preview"),
+        ("automedia-hold:ci", "--migrate"),
+        ("automedia:ci", "--migrate"),
+    ]
+
+
 if __name__ == "__main__":
     stage, code_path, data_dir, *params = sys.argv[1:]
     if stage == "seed":
         print(json.dumps(create_old_fixture(Path(code_path), Path(data_dir))))
-    elif stage == "restart":
-        sys.path[:0] = [code_path, str(Path(code_path) / "tools")]
-        from nas_migration import migrate
+    elif stage == "preview":
+        sys.path.insert(0, code_path)
+        from app.db import Database
 
-        print(migrate(Path(data_dir), params[0], "v6.1.0").model_dump_json())
+        with closing(Database.connect()) as conn:
+            root = conn.execute("SELECT id FROM asset_root").fetchone()[0]
+            engine = SimpleNamespace(conn=conn, config=SimpleNamespace(inventory={"rootId": root}))
+            with client_for(engine) as client:
+                print(json.dumps(new_preview(client)))
+    elif stage in ("restart", "preflight"):
+        sys.path[:0] = [code_path, str(Path(code_path) / "tools")]
+        from nas_migration import migrate, preflight
+
+        operation = preflight if stage == "preflight" else migrate
+        print(operation(Path(data_dir), params[0], "v6.1.0").model_dump_json())
     else:
         raise ValueError(stage)
