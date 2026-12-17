@@ -58,9 +58,17 @@ class ShareFile:
 
 
 def _current(
-    conn: sqlite3.Connection, root_id: str, run_id: str, item_id: str, resource_id: str
+    conn: sqlite3.Connection, root_id: str, run_id: str, item_id: str, resource_id: str, *, automatic=False
 ) -> tuple[dict, str]:
-    work, sources = upgrades.catalog_source_rows(conn, run_id, item_id, root_id)
+    work, sources = upgrades.catalog_source_rows(conn, run_id, item_id, root_id, automatic=automatic)
+    if automatic:
+        sources = [s for s in sources if s["reason"] == "upgrade" and s.get("high_confidence")
+                   and not s.get("auto_excluded") and s.get("transfer_type") == "share"
+                   and not s.get("access_code_review_required")]
+        if (not work or work["identity"]["kind"] != "movie" or work["state"] != "search"
+                or len(sources) != 1):
+            raise ValueError("没有唯一已核实的自动获取候选")
+        resource_id = resource_id or sources[0]["resource_id"]
     matches = [s for s in sources if s["resource_id"] == resource_id]
     if len(matches) != 1 or not work.get("file_id") or work["state"] not in {"search", "review"}:
         raise ValueError("候选或在库版本已变化，请重新预览")
@@ -125,6 +133,8 @@ def _current(
         url_hash=resource_url_hash(url),
         **traits,
     )
+    if automatic:
+        scope["automatic_rule"] = [work["rule_id"], work["rule_version"]]
     return scope, url
 
 
@@ -191,8 +201,11 @@ def _select_members(conn: sqlite3.Connection, members: list[dict]) -> tuple[list
     selection = []
     for saved in members:
         scope, url = _current(
-            conn, saved["root_id"], saved["run_id"], saved["item_id"], saved["resource_id"]
+            conn, saved["root_id"], saved["run_id"], saved["item_id"], saved["resource_id"],
+            automatic=bool(saved.get("automatic_rule")),
         )
+        if saved.get("automatic_rule"):
+            scope["budget_id"] = saved["budget_id"]
         file = ShareFile(**saved["file"])
         _validate_file_scope(scope, file)
         if dict(scope, file=asdict(file)) != saved or any(
@@ -317,6 +330,7 @@ def consume(
         frozen = json.loads(row["scope_json"])
         members, url = _select_members(conn, _members(frozen))
         scope = members[0]
+        _check_automatic_authority(conn, members)
         chosen = selected if isinstance(selected, list) else [selected]
         expected = [m["file"] for m in members]
         binding = conn.execute(
@@ -637,6 +651,7 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
     selection = [ShareFile(**member["file"]) for member in members]
     if state == "authorized":
         try:
+            _check_automatic_authority(conn, members)
             _, url = _select_members(conn, members)
             if _other_transfer(conn, members[0], key):
                 raise ValueError("原授权或同来源的获取记录已变化")
@@ -651,7 +666,8 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
             ):
                 raise ValueError("选中的分享文件已经变化")
             await acquisition.bind_empty(
-                conn, client, dict(row), [(f.name, f.size) for f in selection]
+                conn, client, dict(row), [(f.name, f.size) for f in selection],
+                authorize=lambda: _check_automatic_authority(conn, members),
             )
             url, path, cid = consume(conn, key, selection)
         except Pan115DirectoryPendingError:
@@ -829,3 +845,88 @@ async def step(engine: Any) -> bool:
                     ((now + timedelta(seconds=min(delay, 86400))).isoformat(), row["id"]),
                 )
     return True
+
+
+
+def _check_automatic_authority(conn, members: list[dict]) -> None:
+    from app.application.automatic_upgrade_budget import validate_reservation
+
+    if any(member.get("automatic_rule") for member in members):
+        if len(members) != 1:
+            raise ValueError("自动获取只可核对单个文件")
+        scope = members[0]
+        validate_reservation(conn, scope["budget_id"], scope, now=datetime.now(timezone.utc))
+
+
+async def authorize_single_automatic(conn, root_id, run_id, item_id, drive_id, client, target):
+    """Use a durable budget slot to read one exact film and enqueue a single-use permit."""
+    from app.application.automatic_upgrade_budget import reserve
+
+    if conn.in_transaction:
+        raise ValueError("自动获取需要独立的数据库事务")
+    scope, url = _current(conn, root_id, run_id, item_id, "", automatic=True)
+    if scope["drive_id"] != drive_id:
+        raise ValueError("自动获取账号已变化")
+    key = reserve(conn, item_id, scope["share_hash"], datetime.now(timezone.utc))
+    scope["budget_id"] = key
+    listing = await client.walk_share(url, names_work=lambda _: True, max_directories=1)
+    file = _verified_manifest_file(conn, scope, listing)
+    _validate_file_scope(scope, file)
+    with write_transaction(conn):
+        selected, latest_url = _select_members(conn, [dict(scope, file=asdict(file))])
+        _check_automatic_authority(conn, selected)
+        return _insert_permission(conn, selected, latest_url, target)
+
+
+
+async def step_automatic(engine) -> bool:
+    """Consider at most one eligible automatic movie acquisition every two minutes."""
+    from app.application.automatic_upgrade_budget import require_enabled
+
+    try:
+        require_enabled()
+    except ValueError:
+        return False
+    now = datetime.now(timezone.utc)
+    if getattr(engine, "_automatic_upgrade_after", now) > now:
+        return False
+    engine._automatic_upgrade_after = now + timedelta(minutes=2)
+    root = (getattr(engine.config, "inventory", None) or {}).get("rootId")
+    if not root:
+        return False
+    try:
+        target = isolated_temp_root(
+            getattr(engine.config, "tempDir", None), getattr(engine.config, "targetDir", None),
+        )
+    except ValueError:
+        return False
+    conn = engine.conn
+    recent = (now - timedelta(days=1)).isoformat()
+    rows = conn.execute(
+        """SELECT i.id,r.id AS run_id FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
+           JOIN upgrade_rule u ON u.id=r.rule_id AND u.version=r.rule_version AND u.root_id=r.root_id
+           WHERE r.root_id=? AND r.state='preview' AND i.state='search'
+           AND u.enabled=1 AND u.deleted_at IS NULL
+           AND json_extract(u.policy_json,'$.autoAcquire')=1
+           AND json_extract(u.policy_json,'$.kind')='movie'
+           AND NOT EXISTS (SELECT 1 FROM automatic_upgrade_budget b
+             WHERE b.work_key='movie:'||json_extract(u.policy_json,'$.tmdbId') AND b.reserved_at>?)
+           ORDER BY r.created_at, i.id LIMIT 8""", (root, recent),
+    ).fetchall()
+    for item in rows:
+        try:
+            scope, _ = _current(conn, root, item["run_id"], item["id"], "", automatic=True)
+        except ValueError:
+            continue
+        try:
+            _, client = engine.drive(scope["drive_id"])
+            await authorize_single_automatic(
+                conn, root, item["run_id"], item["id"], scope["drive_id"], client, target,
+            )
+            return True
+        except ValueError:
+            return False
+        except (RuntimeError, OSError, httpx.HTTPError) as exc:
+            logging.getLogger(__name__).warning("自动获取暂不可用：%s", type(exc).__name__)
+            return False
+    return False

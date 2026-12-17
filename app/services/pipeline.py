@@ -265,7 +265,8 @@ class PipelineEngine:
         if not task:
             from app.application.replacement import step
             from app.application import recycling, upgrade_acquisition
-            if await step(self) or await recycling.step(self) or await upgrade_acquisition.step(self):
+            if (await step(self) or await recycling.step(self) or await upgrade_acquisition.step(self)
+                    or await upgrade_acquisition.step_automatic(self)):
                 return
             await asyncio.sleep(1)
             return

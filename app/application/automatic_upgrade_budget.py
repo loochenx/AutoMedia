@@ -18,7 +18,7 @@ from app.application.verified_media_specs import existing_inspection, verified_c
 from app.repositories import write_transaction
 
 
-def reserve(conn: sqlite3.Connection, item_id: str, source_hash: str, now: datetime) -> str:
+def require_enabled() -> None:
     if (
         os.getenv("AUTOMEDIA_ENABLE_AUTO_ACQUISITION") != "1"
         or os.getenv("AUTOMEDIA_ENABLE_VERIFIED_115_WRITES") != "1"
@@ -26,6 +26,11 @@ def reserve(conn: sqlite3.Connection, item_id: str, source_hash: str, now: datet
         or os.getenv("AUTOMEDIA_PAUSE_ACQUISITION") == "1"
     ):
         raise ValueError("自动获取未启用")
+
+
+
+def reserve(conn: sqlite3.Connection, item_id: str, source_hash: str, now: datetime) -> str:
+    require_enabled()
     if not re.fullmatch(r"[0-9a-f]{64}", source_hash) or now.tzinfo is None:
         raise ValueError("来源指纹或时间无效")
     with write_transaction(conn):
@@ -108,3 +113,52 @@ def reserve(conn: sqlite3.Connection, item_id: str, source_hash: str, now: datet
             ),
         )
         return key
+
+
+
+def validate_reservation(conn: sqlite3.Connection, key: str, scope: dict, *, now: datetime) -> None:
+    """Revalidate a reserved budget token before any automatic provider write."""
+    require_enabled()
+    row = conn.execute(
+        """SELECT b.*,u.policy_json,r.policy_json AS frozen_policy,f.id AS file_id,f.ownership
+           FROM automatic_upgrade_budget b JOIN upgrade_item i ON i.id=b.item_id
+           JOIN upgrade_run r ON r.id=i.run_id AND r.rule_id=b.rule_id AND r.rule_version=b.rule_version
+           JOIN upgrade_rule u ON u.id=b.rule_id AND u.version=b.rule_version AND u.root_id=r.root_id
+           JOIN media_asset a ON a.id=i.asset_id AND a.current_version_id=i.version_id AND a.root_id=r.root_id
+           JOIN asset_root root ON root.id=r.root_id AND root.health='healthy'
+           JOIN cloud_file_reference ref ON ref.owner=i.version_id AND ref.kind='asset' AND ref.active=1
+           JOIN cloud_file f ON f.id=ref.file_id AND f.drive_id=?
+           WHERE b.id=? AND b.item_id=? AND b.asset_version_id=i.version_id AND b.source_sha256=?
+           AND r.state='preview' AND a.state='present' AND u.enabled=1 AND u.deleted_at IS NULL""",
+        (scope["drive_id"], key, scope["item_id"], scope["share_hash"]),
+    ).fetchall()
+    if len(row) != 1 or row[0]["ownership"] != "system":
+        raise ValueError("自动获取授权已变化")
+    persisted = row[0]
+    reserved = datetime.fromisoformat(persisted["reserved_at"])
+    if now < reserved or now - reserved > timedelta(minutes=30):
+        raise ValueError("自动获取授权已过期")
+    policy = upgrades.Policy.model_validate_json(persisted["policy_json"])
+    old = existing_inspection(conn, persisted["file_id"])
+    if (
+        not policy.autoAcquire or policy != upgrades.Policy.model_validate_json(persisted["frozen_policy"])
+        or not policy.matches(scope["identity"]) or not old or old.conflicts
+        or None in (old.resolution, old.dynamic, old.depth)
+        or verified_compare(policy, old, old) == "satisfied"
+    ):
+        raise ValueError("自动获取规则或在库规格已变化")
+    if conn.execute(
+        """SELECT 1 FROM pipeline_task WHERE state IN ('pending_transfer','transferring')
+           AND (cloud_drive_id=? OR cloud_drive_id IS NULL)
+           AND (next_run_at IS NULL OR next_run_at<=?) LIMIT 1""",
+        (scope["drive_id"], now.isoformat()),
+    ).fetchone():
+        raise ValueError("订阅获取优先")
+    for candidate in conn.execute(
+        """SELECT id FROM cloud_file WHERE drive_id=? AND state='candidate' AND ownership='system'
+           AND identity_json=? ORDER BY id LIMIT 31""",
+        (scope["drive_id"], json.dumps(scope["identity"], sort_keys=True)),
+    ):
+        evidence = existing_inspection(conn, candidate["id"])
+        if evidence and verified_compare(policy, old, evidence) == "upgrade":
+            raise ValueError("已有核验候选，请先复用")
