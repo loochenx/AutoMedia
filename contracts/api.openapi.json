@@ -1,6 +1,57 @@
 {
   "components": {
     "schemas": {
+      "AcquisitionConsent": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "previewId": {
+            "maxLength": 36,
+            "minLength": 36,
+            "title": "Previewid",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "version",
+          "previewId",
+          "confirm"
+        ],
+        "title": "AcquisitionConsent",
+        "type": "object"
+      },
+      "AcquisitionPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "resourceId": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Resourceid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId"
+        ],
+        "title": "AcquisitionPreview",
+        "type": "object"
+      },
       "AdoptExistingFile": {
         "properties": {
           "assetId": {
@@ -28014,6 +28065,118 @@
           }
         },
         "summary": "Confirm"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/acquisition-confirm": {
+      "post": {
+        "operationId": "confirm_acquisition_api_v1_upgrade_runs__key__items__item_id__acquisition_confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionConsent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Acquisition"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/acquisition-preview": {
+      "post": {
+        "operationId": "prepare_acquisition_api_v1_upgrade_runs__key__items__item_id__acquisition_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionPreview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Prepare Acquisition"
       }
     },
     "/api/v1/upgrade-runs/{key}/items/{item_id}/catalog-candidates": {

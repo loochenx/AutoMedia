@@ -566,3 +566,28 @@ def test_subscription_and_manual_import_cannot_receive_same_pending_wash_source(
         with pytest.raises(TransferAlreadySubmittedError, match="洗版获取记录"):
             store.create_manual_transfer(url, "d", "/manual", ["ordinary"], ["123"])
     assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 1
+
+
+def test_api_previews_then_authorizes_once_and_never_accepts_replacement(acquisition_scope):
+    (conn, engine, _, path, client), (_, run, item, resource) = acquisition_scope
+    original = path.read_bytes()
+    class ReadOnlyShare:
+        async def walk_share(self, url, **kwargs):
+            return {"files": [
+                {"fileId": "private-id", "name": "测试电影.2020.2160p.mkv", "size": 200, "parents": []},
+            ], "truncated": None}
+
+    engine.config.tempDir = "/pending"
+    engine.config.targetDir = "/movie"
+    engine.drive = lambda drive: ({}, ReadOnlyShare())
+    base = f"/upgrade-runs/{run}/items/{item}/acquisition-"
+    preview = client.post(base + "preview", json={"resourceId": resource})
+    assert preview.status_code == 200
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    request = cmd(1, previewId=preview.json()["previewId"], confirm=True)
+    assert client.post(base + "confirm", json={**request, "confirm": False}).status_code == 422
+    confirmed = client.post(base + "confirm", json=request)
+    assert confirmed.status_code == 202 and confirmed.json()["state"] == "authorized"
+    assert client.post(base + "confirm", json=request).json() == confirmed.json()
+    assert client.post(base + "confirm", json={**request, "operationId": str(uuid4())}).status_code == 409
+    assert path.read_bytes() == original and not conn.execute("SELECT 1 FROM organize_plan").fetchone()

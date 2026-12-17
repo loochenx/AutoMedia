@@ -490,6 +490,25 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
     return "candidate"
 
 
+def isolated_temp_root(temp_dir: str | None, library_dir: str | None) -> str:
+    if not temp_dir or not library_dir:
+        raise ValueError("未配置独立获取目录")
+    paths = [PurePosixPath(temp_dir), PurePosixPath(library_dir)]
+    for raw, value in zip((temp_dir, library_dir), paths):
+        if not value.is_absolute() or not value.name or ".." in value.parts or str(value) != raw:
+            raise ValueError("获取或媒体库目录无效")
+    temp, library = paths
+    candidate = temp.parent / "洗版候选"
+    if (
+        temp == candidate
+        or library == candidate
+        or library in candidate.parents
+        or candidate in library.parents
+    ):
+        raise ValueError("独立获取与媒体库不能使用重叠目录")
+    return str(temp)
+
+
 async def step(engine: Any) -> bool:
     """Low-priority acquisition polling, using the normal account client and pacing."""
     conn = engine.conn
@@ -498,10 +517,11 @@ async def step(engine: Any) -> bool:
     now = datetime.now(timezone.utc)
     with write_transaction(conn):
         row = conn.execute(
-            """SELECT id,drive_id FROM upgrade_acquisition
-               WHERE state IN ('authorized','observe_only')
-                 AND (next_check_at IS NULL OR next_check_at<=?)
-               ORDER BY COALESCE(next_check_at,created_at),id LIMIT 1""",
+            """SELECT a.id,a.drive_id,a.state,t.target_dir FROM upgrade_acquisition a
+               JOIN transfer_job t ON t.id=a.transfer_id
+               WHERE a.state IN ('authorized','observe_only')
+                 AND (a.next_check_at IS NULL OR a.next_check_at<=?)
+               ORDER BY COALESCE(a.next_check_at,a.created_at),a.id LIMIT 1""",
             (now.isoformat(),),
         ).fetchone()
         if not row:
@@ -513,6 +533,15 @@ async def step(engine: Any) -> bool:
             ((now + timedelta(minutes=2)).isoformat(), row["id"]),
         )
     try:
+        if row["state"] == "authorized":
+            temp = PurePosixPath(
+                isolated_temp_root(
+                    getattr(engine.config, "tempDir", None),
+                    getattr(engine.config, "targetDir", None),
+                )
+            )
+            if row["target_dir"] != str(temp.parent / "洗版候选" / temp.name):
+                raise ValueError("已授权的获取目录与当前配置不一致")
         _, client = engine.drive(row["drive_id"])
         await advance(conn, row["id"], client)
     except (ValueError, RuntimeError, OSError, httpx.HTTPError) as exc:

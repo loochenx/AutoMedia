@@ -338,6 +338,7 @@ def catalog_candidates(conn, run_id: str, item_id: str, root_id: str) -> list[di
             "specs": source["specs"],
             "reason": source["reason"],
             "evidence": "catalog_title_only",
+            "resourceId": source["resource_id"],
         }
         for source in candidates
     ]
