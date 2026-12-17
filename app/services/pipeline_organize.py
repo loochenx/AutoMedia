@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict
 
+from app.application.organize_operation_ledger import OrganizeOperationLedger
 from app.application.organizer_evidence import (
     OrganizerEvidenceError,
     encode as encode_organizer_intent,
@@ -153,6 +154,8 @@ class OrganizeStage:
         }
         if side_effect_fence is not None:
             organizer_options["side_effect_fence"] = side_effect_fence
+            ledger = OrganizeOperationLedger(self.store.conn, task["id"], assert_active)
+            organizer_options["operation_ledger"] = ledger
             prepared_raw = task.get("organizer_intent_json")
             if prepared_raw is not None:
                 try:
@@ -185,9 +188,7 @@ class OrganizeStage:
                     except (OrganizerEvidenceError, TypeError, KeyError):
                         raise DeliveryContextError("delivery_organizer_intent_invalid") from None
                     self._identity_intent(task,context,validated)
-                    self.store.set_fields(
-                        task["id"], organizer_intent_json=encode_organizer_intent(validated)
-                    )
+                    ledger.prepare(validated)
                     assert_active()
                     return validated
 

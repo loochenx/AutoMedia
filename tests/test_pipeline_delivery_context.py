@@ -650,3 +650,69 @@ def test_v6_cold_upgrade_preserves_v561_delivery_and_unconfirmed_request(tmp_pat
         for table in ("upgrade_rule", "cloud_file", "recycle_entry", "cloud_operation"):
             assert migrated.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
     assert local.read_bytes() == payload
+
+
+@pytest.mark.parametrize("lost", ["rename", "move"])
+def test_organizer_ambiguous_write_waits_for_visibility_without_replay(delivery, monkeypatch, lost):
+    from app.services.pan115 import Pan115DirectoryError
+
+    conn, engine, _, _ = delivery
+    task = ready_task(delivery)
+    task = engine.store.set_fields(
+        task["id"], state="pending_organize", cloud_path="/incoming/raw.mkv",
+        transferred_cloud_file_id=None,
+    )
+    task_id = task["id"]
+    dest = "/Media/电影/测试电影 (2026) {tmdb-901}"
+    final_name = "测试电影.2026.mkv"
+    hidden = True
+    renamed = moved = False
+
+    async def list_remote(folder, **_):
+        shown_moved = moved and (lost != "move" or not hidden)
+        shown_renamed = renamed and (lost != "rename" or not hidden)
+        if folder == dest and shown_moved:
+            return [CloudFile("file-a", final_name, dest + "/" + final_name, 100, False, pickcode="pickcode-a")]
+        if folder == "/incoming" and not shown_moved:
+            name = final_name if shown_renamed else "raw.mkv"
+            return [CloudFile("file-a", name, "/incoming/" + name, 100, False, pickcode="pickcode-a")]
+        return []
+
+    async def rename(*_):
+        nonlocal renamed
+        renamed = True
+        if lost == "rename":
+            raise TimeoutError("response lost")
+
+    async def move(*_):
+        nonlocal moved
+        moved = True
+        if lost == "move":
+            raise TimeoutError("response lost")
+
+    drive = Mock(
+        ensure_dir_id=AsyncMock(return_value="destination-cid"),
+        list=AsyncMock(side_effect=list_remote), rename_file=AsyncMock(side_effect=rename),
+        move_file_id=AsyncMock(side_effect=move),
+    )
+    monkeypatch.setattr(engine, "_drive", lambda _: ({"id": "drive-a"}, drive))
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(engine.process(task))
+    for _ in range(2):
+        retry = engine.store.set_fields(task_id, state="pending_organize")
+        with pytest.raises(Pan115DirectoryError, match="未重复"):
+            asyncio.run(engine.process(retry))
+        op = conn.execute("SELECT state FROM cloud_operation WHERE id=?", (f"subscription/{task_id}/{lost}",)).fetchone()
+        assert op["state"] == "submitting"
+        assert drive.rename_file.await_count == 1
+        assert drive.move_file_id.await_count == (1 if lost == "move" else 0)
+        assert not conn.execute("SELECT 1 FROM asset_delivery_receipt").fetchone()
+    hidden = False
+    retry = engine.store.set_fields(task_id, state="pending_organize")
+    asyncio.run(engine.process(retry))
+    assert engine.store.get_task(task_id)["state"] == "pending_strm"
+    assert [(row["action"], row["state"]) for row in conn.execute(
+        "SELECT action,state FROM cloud_operation ORDER BY action",
+    )] == [("move", "verified"), ("rename", "verified")]
+    assert drive.rename_file.await_count == drive.move_file_id.await_count == 1
