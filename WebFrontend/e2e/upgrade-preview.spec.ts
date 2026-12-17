@@ -308,9 +308,9 @@ test("长期规则目录命中只显示待核对入口", async ({ page }) => {
 test("批次详情把 STRM 交付和待选候选分开显示", async ({ page }) => {
   await installMobileFixtures(page);
   await page.route("**/api/v1/upgrade-assets", route => route.fulfill({json:[]}));
-  await page.route("**/api/v1/transfers?*", route => route.fulfill({json:[
+  await page.route("**/api/v1/storage/resources?*", route => route.fulfill({json:{items:[
     {id:"batch-demo",state:"completed",path:"同分享测试批次",files:2,tasks:1},
-  ]}));
+  ],total:1}}));
   await page.route("**/api/v1/transfers/batch-demo", route=>route.fulfill({json:{
     summary:{files:2,subscriptionRequests:1,subscriptionDelivered:1,
       upgradeRequests:1,upgradeCandidates:1,upgradeReview:0,upgradeDelivered:0,truncated:false},
@@ -319,12 +319,12 @@ test("批次详情把 STRM 交付和待选候选分开显示", async ({ page }) 
     upgradeMembers:[{item_id:"item-b",run_id:"run-demo",asset_path:"第2集.strm",file_path:"第2集.mkv",
       outcome:"candidate",state:"candidate",receipt_id:null}],
   }}));
-  await page.goto("/library/upgrades");
-  await page.getByRole("button",{name:"获取批次"}).click();
+  await page.goto("/resources");
+  await page.getByRole("link",{name:"获取记录",exact:true}).click();
   await page.getByText("查看批次详情",{exact:true}).click();
   await expect(page.getByText("第 1 季第 1 集 · 已交付，有 STRM 回执")).toBeVisible();
   await expect(page.getByText("· 候选待选，未换版",{exact:false})).toBeVisible();
-  await expect(page.getByRole("link",{name:"第2集.strm"})).toHaveAttribute("href","/library/upgrades?run=run-demo");
+  await expect(page.getByRole("link",{name:"第2集.strm"})).toHaveAttribute("href","/library/upgrades?run=run-demo&item=item-b");
   await expect(page.getByText("识别到 2 个云端文件。文件已获取不等于已入库。")).toBeVisible();
 });
 

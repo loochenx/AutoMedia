@@ -28,7 +28,7 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
     ]) {
       await page.goto(path);
       await expect(page.locator(".page-header h1")).toBeVisible();
-      if(name==="resource-storage") await expect(page.getByText(/需要多看一眼的剧集名称/)).toBeVisible();
+      if(name==="resource-storage") await expect(page.getByText("需要多看一眼的剧集名称.S02E39.2160p.mkv",{exact:true})).toBeVisible();
       if(name==="upgrade") await expect(page.getByRole("button",{name:"预览洗版"})).toBeVisible();
       const overflow = await page.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth }));
       expect(overflow.scroll, `${name} ${width}px 页面横向溢出`).toBeLessThanOrEqual(overflow.width);
