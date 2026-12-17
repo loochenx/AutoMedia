@@ -1,0 +1,70 @@
+name: Core page copy inventory
+on:
+  pull_request:
+    paths: ['WebFrontend/**', '.github/workflows/frontend-core-copy.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: core-copy-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'codex/ux-integration-candidate' || contains(github.event.pull_request.labels.*.name, 'ux-acceptance')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    container:
+      image: mcr.microsoft.com/playwright:v1.62.0-noble@sha256:baed2032d533817f3dbe6425de795788430ba345e819a1201337009ba17c9d07
+      options: --ipc=host
+    env:
+      CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      BASELINE_SHA: edc0cea39fb46b435b7f1388ba6669ec89c7d233
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BASELINE_SHA }}
+          path: core-copy-baseline
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: WebFrontend/package-lock.json
+      - name: Exact same acceptance fixture in both checkouts
+        run: |
+          dest=core-copy-baseline/WebFrontend
+          mkdir -p "$dest/bench/core-copy"
+          cp WebFrontend/bench/core-copy/fixture.mjs "$dest/bench/core-copy/"
+          cp WebFrontend/e2e/{mobileFixtures.ts,core-copy.spec.ts} "$dest/e2e/"
+        shell: bash
+      - name: Baseline at desktop and mobile widths
+        working-directory: core-copy-baseline/WebFrontend
+        env:
+          CORE_COPY_SIDE: baseline
+          CORE_COPY_SHA: ${{ env.BASELINE_SHA }}
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright test e2e/core-copy.spec.ts --project=desktop --project=mobile --reporter=dot
+      - name: Candidate at desktop and mobile widths
+        if: '!cancelled()'
+        working-directory: WebFrontend
+        env:
+          CORE_COPY_SHA: ${{ env.CANDIDATE_SHA }}
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright test e2e/core-copy.spec.ts --project=desktop --project=mobile --reporter=dot
+      - name: Matched-state copy score
+        run: node WebFrontend/bench/core-copy/compare.mjs core-copy-baseline/WebFrontend/test-results WebFrontend/test-results > core-copy-diff.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: core-copy-browser-evidence
+          path: |
+            core-copy-diff.json
+            core-copy-baseline/WebFrontend/test-results/
+            WebFrontend/test-results/
+          if-no-files-found: warn

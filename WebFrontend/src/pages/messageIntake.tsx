@@ -136,7 +136,7 @@ function ComposeScreen({
         />
       </label>
       <p className="form-hint">
-        支持 115 分享、电驴和磁力链接，可一次粘贴多条，自动识别旁边的访问码。
+        可批量粘贴 115 分享、电驴或磁力链接，自动识别访问码。
       </p>
       <label className="field-group">
         <span>比对哪几部</span>
@@ -147,7 +147,7 @@ function ComposeScreen({
           onChange={(event) => setQuery(event.target.value)}
         />
       </label>
-      <p className="form-hint">只在你选中的订阅里比对。至少选一部。</p>
+      <p className="form-hint">至少选一部，只比对所选订阅。</p>
       {subscriptions.isLoading ? <Loading /> : subscriptions.error ? (
         <ErrorState error={subscriptions.error} />
       ) : !options.length ? (
