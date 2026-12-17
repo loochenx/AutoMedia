@@ -770,8 +770,13 @@ def test_tv_upgrade_ticket_uses_current_confirmed_numbering_and_never_submits_af
     assert calls == ["read"] and path.read_bytes() == before
 
 
-@pytest.mark.parametrize("invalidate_after_receive", [False, True])
-def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(library, invalidate_after_receive):
+@pytest.mark.parametrize(("mode", "invalidate_after_receive"), [
+    ("manual", False), ("manual", True), ("automatic", False), ("automatic", True),
+    ("excluded", False), ("revoked", False),
+])
+def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(
+    library, monkeypatch, mode, invalidate_after_receive,
+):
     from app.application import upgrade_acquisition as upgrade
     from app.resource_catalog import ResourceCatalog
     from app.services.episode_identity import EpisodeResolver
@@ -780,6 +785,8 @@ def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(li
     from app.services.episode_identity.source_store import EpisodeSourceStore
     from app.services.episode_identity.store import EpisodeIdentityStore
     from test_episode_provider_publication import observation
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from test_v6_verified_media_specs import media
 
     conn, engine, _, path, client = library
     root = engine.config.inventory["rootId"]
@@ -817,9 +824,26 @@ def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(li
             conn.execute("INSERT INTO cloud_file_reference VALUES(?,'asset',?,1)",(file,version))
             conn.execute("INSERT INTO episode_asset_identity VALUES(?,?,229192,1,?,'now')",
                          (version,match.episode_ids[0],n))
-    run = client.post("/upgrade-runs", json=cmd(policy=dict(kind="tv",tmdbId=229192,resolution=2160))).json()
+    policy = dict(kind="tv", tmdbId=229192, resolution=2160)
+    if mode == "manual":
+        run = client.post("/upgrade-runs", json=cmd(policy=policy)).json()
+    else:
+        conn.execute("UPDATE asset_root SET health='healthy' WHERE id=?", (root,))
+        conn.commit()
+        for n in range(1, 41):
+            fid = f"original-{n}"
+            record_inspected_tracks(conn, fid, current_fingerprint(conn, fid), media(1280, 720))
+        policy.update(autoAcquire=True)
+        if mode == "excluded":
+            policy["excludeEpisodes"] = ["S01E40"]
+        rule = client.post("/upgrade-rules", json=cmd(policy=policy, enabled=True))
+        assert rule.status_code == 200, rule.text
+        upgrades.check_due(conn, root, datetime.now(timezone.utc))
+        run = {"id": conn.execute("SELECT id FROM upgrade_run WHERE rule_id IS NOT NULL").fetchone()[0]}
+        monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_ACQUISITION", "1")
     items = client.get("/upgrade-runs/"+run["id"]).json()["items"]
-    assert len(items)==40
+    expected = 39 if mode == "excluded" else 40
+    assert len(items) == expected
     ready = [{"fileId":f"s-{n}", "name":f"沧元图.S01E{n:02}.2160p.mkv", "size":100+n,"parents":[]} for n in range(1,41)]
 
     class Provider:
@@ -839,11 +863,11 @@ def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(li
             if not self.did_submit:
                 return []
             return [CloudFile(file["fileId"],file["name"],path+"/"+file["name"],file["size"],False,
-                              pickcode="receipt-"+file["fileId"],parent_id=cid) for file in ready]
+                              pickcode="receipt-"+file["fileId"],parent_id=cid) for file in ready[:expected]]
 
         async def offload(self, url, path, target_cid, file_ids):
             self.writes += 1
-            assert target_cid=="42" and set(file_ids)=={f["fileId"] for f in ready}
+            assert target_cid=="42" and set(file_ids)=={f["fileId"] for f in ready[:expected]}
             self.did_submit = True
             raise TimeoutError("response lost")
 
@@ -857,19 +881,33 @@ def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(li
     engine.config.targetDir="/media"
     engine.drive=lambda drive: ({},provider)
     uri="/upgrade-runs/"+run["id"]
-    (group,) = client.get(uri+"/acquisition-groups").json()
-    assert group["count"]==40 and provider.reads==0
-    lookup=client.post(uri+"/acquisition-group-preview",json={"groupId":group["id"]})
-    assert lookup.status_code==200, lookup.text
-    ticket=lookup.json()
-    assert len(ticket["items"])==40 and provider.reads==1
-    assert "s-1" not in json.dumps(ticket) and not conn.execute("SELECT 1 FROM transfer_job").fetchone()
-    body=cmd(1,previewId=ticket["previewId"],confirm=True)
-    approved=client.post(uri+"/acquisition-group-confirm",json=body)
-    assert approved.status_code==202,approved.text
-    assert client.post(uri+"/acquisition-group-confirm",json=body).json()==approved.json()
-    key=approved.json()["id"]
-    assert client.post(uri+"/acquisition-group-confirm",json={**body,"operationId":str(uuid4())}).status_code==409
+    if mode == "manual":
+        (group,) = client.get(uri+"/acquisition-groups").json()
+        assert group["count"]==40 and provider.reads==0
+        lookup=client.post(uri+"/acquisition-group-preview",json={"groupId":group["id"]})
+        assert lookup.status_code==200, lookup.text
+        ticket=lookup.json()
+        assert len(ticket["items"])==40 and provider.reads==1
+        assert "s-1" not in json.dumps(ticket) and not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+        body=cmd(1,previewId=ticket["previewId"],confirm=True)
+        approved=client.post(uri+"/acquisition-group-confirm",json=body)
+        assert approved.status_code==202,approved.text
+        assert client.post(uri+"/acquisition-group-confirm",json=body).json()==approved.json()
+        key=approved.json()["id"]
+        assert client.post(uri+"/acquisition-group-confirm",json={**body,"operationId":str(uuid4())}).status_code==409
+    else:
+        assert asyncio.run(upgrade.step_automatic(engine))
+        assert not asyncio.run(upgrade.step_automatic(engine))
+        key = conn.execute("SELECT id FROM upgrade_acquisition").fetchone()[0]
+        assert conn.execute("SELECT COUNT(*) FROM automatic_upgrade_budget").fetchone()[0] == 1
+        assert provider.reads == 1 and provider.writes == 0
+        if mode == "revoked":
+            conn.execute("UPDATE upgrade_rule SET enabled=0,version=version+1")
+            conn.commit()
+            assert asyncio.run(upgrade.advance(conn,key,provider)) == "blocked"
+            assert provider.reads == 1 and provider.writes == 0
+            assert path.read_bytes() == current
+            return
     assert all(i["acquisitions"][0]["state"]=="authorized" for i in client.get(uri).json()["items"])
     with pytest.raises(TimeoutError):
         asyncio.run(upgrade.advance(conn,key,provider))
@@ -886,10 +924,13 @@ def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(li
         """SELECT f.identity_json AS identity,m.share_fid AS fid FROM upgrade_acquisition_member m
            JOIN cloud_file f ON f.id=m.cloud_file_id WHERE m.outcome='candidate' AND m.acquisition_id=?""",(key,),
     ).fetchall()
-    count = 39 if invalidate_after_receive else 40
+    count = 39 if invalidate_after_receive else expected
     assert {json.loads(r["identity"])["episode"]:r["fid"] for r in receipts}=={n:f"s-{n}" for n in range(1,count+1)}
     members={i["asset_id"]:i["acquisitions"][0]["state"] for i in client.get(uri).json()["items"]}
-    assert members["asset-40"]==("review" if invalidate_after_receive else "candidate")
+    if mode == "excluded":
+        assert "asset-40" not in members
+    else:
+        assert members["asset-40"] == ("review" if invalidate_after_receive else "candidate")
     assert path.read_bytes()==current
 
 

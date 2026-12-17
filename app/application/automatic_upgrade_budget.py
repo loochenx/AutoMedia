@@ -121,16 +121,19 @@ def validate_reservation(conn: sqlite3.Connection, key: str, scope: dict, *, now
     require_enabled()
     row = conn.execute(
         """SELECT b.*,u.policy_json,r.policy_json AS frozen_policy,f.id AS file_id,f.ownership
-           FROM automatic_upgrade_budget b JOIN upgrade_item i ON i.id=b.item_id
+           FROM automatic_upgrade_budget b JOIN upgrade_item anchor ON anchor.id=b.item_id
+           JOIN upgrade_item i ON i.run_id=anchor.run_id
            JOIN upgrade_run r ON r.id=i.run_id AND r.rule_id=b.rule_id AND r.rule_version=b.rule_version
            JOIN upgrade_rule u ON u.id=b.rule_id AND u.version=b.rule_version AND u.root_id=r.root_id
            JOIN media_asset a ON a.id=i.asset_id AND a.current_version_id=i.version_id AND a.root_id=r.root_id
            JOIN asset_root root ON root.id=r.root_id AND root.health='healthy'
            JOIN cloud_file_reference ref ON ref.owner=i.version_id AND ref.kind='asset' AND ref.active=1
            JOIN cloud_file f ON f.id=ref.file_id AND f.drive_id=?
-           WHERE b.id=? AND b.item_id=? AND b.asset_version_id=i.version_id AND b.source_sha256=?
+           WHERE b.id=? AND b.item_id=? AND b.asset_version_id=anchor.version_id
+           AND i.id=? AND i.version_id=? AND b.source_sha256=?
            AND r.state='preview' AND a.state='present' AND u.enabled=1 AND u.deleted_at IS NULL""",
-        (scope["drive_id"], key, scope["item_id"], scope["share_hash"]),
+        (scope["drive_id"], key, scope.get("budget_anchor", scope["item_id"]),
+         scope["item_id"], scope["version_id"], scope["share_hash"]),
     ).fetchall()
     if len(row) != 1 or row[0]["ownership"] != "system":
         raise ValueError("自动获取授权已变化")
@@ -147,6 +150,13 @@ def validate_reservation(conn: sqlite3.Connection, key: str, scope: dict, *, now
         or verified_compare(policy, old, old) == "satisfied"
     ):
         raise ValueError("自动获取规则或在库规格已变化")
+    selected = scope.get("file")
+    if selected is not None and (
+        not 0 < selected["size"]
+        or (policy.maxBytes is not None and selected["size"] > policy.maxBytes)
+        or any(term.casefold() in selected["name"].casefold() for term in policy.exclude)
+    ):
+        raise ValueError("实际文件不符合获取范围")
     if conn.execute(
         """SELECT 1 FROM pipeline_task WHERE state IN ('pending_transfer','transferring')
            AND (cloud_drive_id=? OR cloud_drive_id IS NULL)
@@ -154,11 +164,14 @@ def validate_reservation(conn: sqlite3.Connection, key: str, scope: dict, *, now
         (scope["drive_id"], now.isoformat()),
     ).fetchone():
         raise ValueError("订阅获取优先")
-    for candidate in conn.execute(
+    candidates = conn.execute(
         """SELECT id FROM cloud_file WHERE drive_id=? AND state='candidate' AND ownership='system'
            AND identity_json=? ORDER BY id LIMIT 31""",
         (scope["drive_id"], json.dumps(scope["identity"], sort_keys=True)),
-    ):
+    ).fetchall()
+    if len(candidates) >= 31:
+        raise ValueError("本地候选过多，需先人工核对")
+    for candidate in candidates:
         evidence = existing_inspection(conn, candidate["id"])
         if evidence and verified_compare(policy, old, evidence) == "upgrade":
             raise ValueError("已有核验候选，请先复用")

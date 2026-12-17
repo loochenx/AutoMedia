@@ -65,7 +65,7 @@ def _current(
         sources = [s for s in sources if s["reason"] == "upgrade" and s.get("high_confidence")
                    and not s.get("auto_excluded") and s.get("transfer_type") == "share"
                    and not s.get("access_code_review_required")]
-        if (not work or work["identity"]["kind"] != "movie" or work["state"] != "search"
+        if (not work or work["state"] != "search"
                 or len(sources) != 1):
             raise ValueError("没有唯一已核实的自动获取候选")
         resource_id = resource_id or sources[0]["resource_id"]
@@ -206,11 +206,14 @@ def _select_members(conn: sqlite3.Connection, members: list[dict]) -> tuple[list
         )
         if saved.get("automatic_rule"):
             scope["budget_id"] = saved["budget_id"]
+            if "budget_anchor" in saved:
+                scope["budget_anchor"] = saved["budget_anchor"]
         file = ShareFile(**saved["file"])
         _validate_file_scope(scope, file)
         if dict(scope, file=asdict(file)) != saved or any(
             saved.get(k) != anchor.get(k)
-            for k in ("run_id", "root_id", "run_version", "drive_id", "share_hash", "url_hash")
+            for k in ("run_id", "root_id", "run_version", "drive_id", "share_hash", "url_hash",
+                      "automatic_rule", "budget_id", "budget_anchor")
         ):
             raise ValueError("候选、文件范围或在库版本已变化，请重新预览")
         urls.add(url)
@@ -852,10 +855,11 @@ def _check_automatic_authority(conn, members: list[dict]) -> None:
     from app.application.automatic_upgrade_budget import validate_reservation
 
     if any(member.get("automatic_rule") for member in members):
-        if len(members) != 1:
-            raise ValueError("自动获取只可核对单个文件")
-        scope = members[0]
-        validate_reservation(conn, scope["budget_id"], scope, now=datetime.now(timezone.utc))
+        if not all(member.get("automatic_rule") for member in members):
+            raise ValueError("自动获取不能混合人工授权")
+        now = datetime.now(timezone.utc)
+        for scope in members:
+            validate_reservation(conn, scope["budget_id"], scope, now=now)
 
 
 async def authorize_single_automatic(conn, root_id, run_id, item_id, drive_id, client, target):
@@ -865,8 +869,8 @@ async def authorize_single_automatic(conn, root_id, run_id, item_id, drive_id, c
     if conn.in_transaction:
         raise ValueError("自动获取需要独立的数据库事务")
     scope, url = _current(conn, root_id, run_id, item_id, "", automatic=True)
-    if scope["drive_id"] != drive_id:
-        raise ValueError("自动获取账号已变化")
+    if scope["drive_id"] != drive_id or scope["identity"]["kind"] != "movie":
+        raise ValueError("自动获取电影或账号已变化")
     key = reserve(conn, item_id, scope["share_hash"], datetime.now(timezone.utc))
     scope["budget_id"] = key
     listing = await client.walk_share(url, names_work=lambda _: True, max_directories=1)
@@ -879,8 +883,57 @@ async def authorize_single_automatic(conn, root_id, run_id, item_id, drive_id, c
 
 
 
+def automatic_episode_group(conn, root, run) -> tuple[list[dict], str]:
+    """Return one unambiguous share covering all currently eligible episode items."""
+    items = conn.execute(
+        """SELECT i.id FROM upgrade_item i WHERE i.run_id=? AND i.state='search'
+           ORDER BY i.asset_id LIMIT 41""", (run,),
+    ).fetchall()
+    if not 2 <= len(items) <= 40:
+        raise ValueError("自动剧集批次需要 2 至 40 集")
+    pairings = [_current(conn, root, run, item["id"], "", automatic=True) for item in items]
+    scopes = [scope for scope, _ in pairings]
+    urls = {url for _, url in pairings}
+    if (
+        len(urls) != 1 or len({item["drive_id"] for item in scopes}) != 1
+        or len({item["share_hash"] for item in scopes}) != 1
+        or any(not item.get("episode_id") for item in scopes)
+        or len({item["episode_id"] for item in scopes}) != len(scopes)
+    ):
+        raise ValueError("剧集候选不属于唯一账号和同一份分享")
+    return scopes, next(iter(urls))
+
+
+async def authorize_group_automatic(conn, root_id, run_id, drive_id, client, target):
+    """Reserve one work/day budget before reading the shared provider manifest."""
+    from app.application.automatic_upgrade_budget import reserve
+
+    if conn.in_transaction:
+        raise ValueError("自动获取需要独立的数据库事务")
+    scopes, url = automatic_episode_group(conn, root_id, run_id)
+    anchor = scopes[0]
+    if anchor["drive_id"] != drive_id:
+        raise ValueError("自动获取账号已变化")
+    key = reserve(conn, anchor["item_id"], anchor["share_hash"], datetime.now(timezone.utc))
+    for scope in scopes:
+        scope.update(budget_id=key, budget_anchor=anchor["item_id"])
+    _check_automatic_authority(conn, scopes)
+    manifest = await client.walk_share(url, names_work=lambda _: True, max_directories=8)
+    with write_transaction(conn):
+        latest, _ = automatic_episode_group(conn, root_id, run_id)
+        if [{k: v for k, v in scope.items() if k not in {"budget_id", "budget_anchor"}}
+            for scope in scopes] != latest:
+            raise ValueError("同分享分集已变化，请重新核对")
+        frozen, latest_url = _select_members(conn, [
+            dict(scope, file=asdict(_verified_manifest_file(conn, scope, manifest)))
+            for scope in scopes
+        ])
+        _check_automatic_authority(conn, frozen)
+        return _insert_permission(conn, frozen, latest_url, target)
+
+
 async def step_automatic(engine) -> bool:
-    """Consider at most one eligible automatic movie acquisition every two minutes."""
+    """Consider at most one eligible automatic acquisition every two minutes."""
     from app.application.automatic_upgrade_budget import require_enabled
 
     try:
@@ -903,26 +956,34 @@ async def step_automatic(engine) -> bool:
     conn = engine.conn
     recent = (now - timedelta(days=1)).isoformat()
     rows = conn.execute(
-        """SELECT i.id,r.id AS run_id FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
+        """SELECT MIN(i.id) AS id,r.id AS run_id,json_extract(u.policy_json,'$.kind') AS kind
+           FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
            JOIN upgrade_rule u ON u.id=r.rule_id AND u.version=r.rule_version AND u.root_id=r.root_id
            WHERE r.root_id=? AND r.state='preview' AND i.state='search'
            AND u.enabled=1 AND u.deleted_at IS NULL
            AND json_extract(u.policy_json,'$.autoAcquire')=1
-           AND json_extract(u.policy_json,'$.kind')='movie'
            AND NOT EXISTS (SELECT 1 FROM automatic_upgrade_budget b
-             WHERE b.work_key='movie:'||json_extract(u.policy_json,'$.tmdbId') AND b.reserved_at>?)
-           ORDER BY r.created_at, i.id LIMIT 8""", (root, recent),
+             WHERE b.work_key=json_extract(u.policy_json,'$.kind')||':'||
+               json_extract(u.policy_json,'$.tmdbId') AND b.reserved_at>?)
+           GROUP BY r.id ORDER BY r.created_at,r.id LIMIT 8""", (root, recent),
     ).fetchall()
     for item in rows:
         try:
-            scope, _ = _current(conn, root, item["run_id"], item["id"], "", automatic=True)
+            if item["kind"] == "tv":
+                group, _ = automatic_episode_group(conn, root, item["run_id"])
+                scope = group[0]
+            else:
+                scope, _ = _current(conn, root, item["run_id"], item["id"], "", automatic=True)
         except ValueError:
             continue
         try:
             _, client = engine.drive(scope["drive_id"])
-            await authorize_single_automatic(
-                conn, root, item["run_id"], item["id"], scope["drive_id"], client, target,
-            )
+            if item["kind"] == "tv":
+                await authorize_group_automatic(conn, root, item["run_id"], scope["drive_id"], client, target)
+            else:
+                await authorize_single_automatic(
+                    conn, root, item["run_id"], item["id"], scope["drive_id"], client, target,
+                )
             return True
         except ValueError:
             return False
