@@ -9679,6 +9679,11 @@
             "title": "Autoacquire",
             "type": "boolean"
           },
+          "autoReplace": {
+            "default": false,
+            "title": "Autoreplace",
+            "type": "boolean"
+          },
           "codec": {
             "anyOf": [
               {

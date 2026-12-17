@@ -31,6 +31,7 @@ class Policy(BaseModel):
     maxBytes: int | None = Field(default=None, gt=0)
     hours: Literal[6, 12, 24, 72] = 24
     autoAcquire: bool = False
+    autoReplace: bool = False
 
     @model_validator(mode="after")
     def valid_scope(self):
@@ -490,6 +491,14 @@ def _dedupe_rule_preview(conn: sqlite3.Connection, run: str, rule: sqlite3.Row) 
             )
         ]
 
+    fresh = conn.execute("SELECT state FROM upgrade_run WHERE id=?", (run,)).fetchone()
+    if fresh["state"] == "authorized":
+        if previous["state"] == "preview":
+            conn.execute(
+                "UPDATE upgrade_run SET state='superseded',version=version+1 WHERE id=?",
+                (previous["id"],),
+            )
+        return
     if facts(run) == facts(previous["id"]):
         # The new preview is still internal to this transaction; no command
         # or operation can have observed it or refer to its provisional IDs.
@@ -520,9 +529,31 @@ def check_due(conn: sqlite3.Connection, root_id: str, now: datetime) -> None:
             misses = min(5, rule["misses"] + 1) if actionable else 0
             if not actionable:
                 conn.execute("UPDATE upgrade_run SET state='satisfied' WHERE id=?", (run,))
+            if actionable and policy.autoReplace:
+                _queue_single_verified_replacement(conn, run)
             _dedupe_rule_preview(conn, run, rule)
             interval = min(168, policy.hours * 2 ** max(0, misses - 1))
             conn.execute(
                 "UPDATE upgrade_rule SET next_at=?,misses=? WHERE id=?",
                 ((now + timedelta(hours=interval)).isoformat(), misses, rule["id"]),
             )
+
+
+def _queue_single_verified_replacement(conn, run: str) -> None:
+    from app.application.replacement import authorize_automatic
+
+    item = conn.execute(
+        """SELECT id FROM upgrade_item WHERE run_id=? AND state='review'
+           AND reason='verified_candidate' ORDER BY id LIMIT 1""", (run,),
+    ).fetchone()
+    if not item:
+        return
+    conn.execute("SAVEPOINT scheduled_verified_replacement")
+    try:
+        authorize_automatic(conn, item["id"])
+    except (ValueError, sqlite3.IntegrityError):
+        # Stale evidence, another writer, or multiple review items: preserve the
+        # read-only rule preview and let the normal review workflow take over.
+        conn.execute("ROLLBACK TO scheduled_verified_replacement")
+    finally:
+        conn.execute("RELEASE scheduled_verified_replacement")

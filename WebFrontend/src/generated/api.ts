@@ -6370,6 +6370,11 @@ export interface components {
              * @default false
              */
             autoAcquire?: boolean;
+            /**
+             * Autoreplace
+             * @default false
+             */
+            autoReplace?: boolean;
             /** Codec */
             codec?: ("H.264" | "H.265") | null;
             /** Depth */

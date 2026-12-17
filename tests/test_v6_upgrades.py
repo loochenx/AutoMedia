@@ -933,3 +933,151 @@ def test_track_inspection_queues_only_pinned_assets_and_does_not_replace(library
     with pytest.raises(ValueError,match="文件已变化"):
         asyncio.run(probe.execute(engine,job,lambda:None))
     assert called==["1","2"]
+
+
+def test_automatic_replacement_permit_requires_exact_inspected_system_assets(library, monkeypatch):
+    from app.application.automatic_replacement import check
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from test_v6_verified_media_specs import hdr, media
+
+    conn, engine, drive, path, client = library
+    root = engine.config.inventory["rootId"]
+    before = path.read_bytes()
+    conn.execute("UPDATE asset_root SET health='healthy' WHERE id=?", (root,))
+    conn.commit()
+    record_inspected_tracks(conn, "1", current_fingerprint(conn, "1"), media())
+    rules = client.post("/upgrade-rules", json=cmd(
+        policy={**POLICY, "dynamic": ["HDR"], "autoReplace": True}, enabled=True,
+    ))
+    assert rules.status_code == 200, rules.text
+    record_inspected_tracks(conn, "2", current_fingerprint(conn, "2"), hdr())
+    upgrades.check_due(conn, root, datetime.now(timezone.utc))
+    item = conn.execute("SELECT id FROM upgrade_item").fetchone()[0]
+    monkeypatch.delenv("AUTOMEDIA_ENABLE_AUTO_REPLACE", raising=False)
+    with pytest.raises(ValueError):
+        check(conn, item)
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_REPLACE", "1")
+    assert check(conn, item)["newFingerprint"] == current_fingerprint(conn, "2")
+    for change in (
+        "UPDATE upgrade_rule SET version=version+1",
+        "UPDATE asset_root SET health='degraded'",
+        "UPDATE cloud_file SET ownership='user' WHERE id='1'",
+        "UPDATE cloud_file SET size=size+1 WHERE id='2'",
+        "INSERT INTO cloud_file_reference VALUES('1','asset','other-owner',1)",
+    ):
+        conn.execute("SAVEPOINT fence")
+        try:
+            conn.execute(change)
+            with pytest.raises(ValueError):
+                check(conn, item)
+        finally:
+            conn.execute("ROLLBACK TO fence")
+            conn.execute("RELEASE fence")
+    assert path.read_bytes() == before and not drive.calls
+    assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()
+
+
+@pytest.mark.parametrize("outcome", ["success", "paused_before", "paused_after_rename", "paused_after_move", "lost_move"])
+def test_automatic_replacement_fences_actual_writes(library, monkeypatch, outcome):
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from test_v6_verified_media_specs import hdr, media
+
+    conn, engine, drive, path, client = library
+    root = engine.config.inventory["rootId"]
+    before = path.read_bytes()
+    conn.execute("UPDATE asset_root SET health='healthy' WHERE id=?", (root,))
+    conn.commit()
+    record_inspected_tracks(conn, "1", current_fingerprint(conn, "1"), media())
+    record_inspected_tracks(conn, "2", current_fingerprint(conn, "2"), hdr())
+    created = client.post("/upgrade-rules", json=cmd(
+        policy={**POLICY, "dynamic": ["HDR"], "autoReplace": True}, enabled=True,
+    ))
+    assert created.status_code == 200, created.text
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_REPLACE", "1")
+    upgrades.check_due(conn, root, datetime.now(timezone.utc))
+    key = conn.execute("SELECT id FROM upgrade_item WHERE state='authorized'").fetchone()[0]
+
+    def pause():
+        conn.execute("UPDATE upgrade_rule SET enabled=0,version=version+1")
+        conn.commit()
+
+    if outcome == "paused_before":
+        pause()
+    if outcome == "paused_after_rename":
+        rename = drive.rename_file
+
+        async def rename_then_pause(*args):
+            await rename(*args)
+            pause()
+
+        monkeypatch.setattr(drive, "rename_file", rename_then_pause)
+    if outcome == "paused_after_move":
+        move = drive.move_file_id
+
+        async def move_then_pause(*args):
+            await move(*args)
+            pause()
+
+        monkeypatch.setattr(drive, "move_file_id", move_then_pause)
+    if outcome == "lost_move":
+        drive.timeout = True
+
+    asyncio.run(replacement.step(engine))
+    expected = {
+        "success": ["rename", "move"], "paused_before": [],
+        "paused_after_rename": ["rename"], "paused_after_move": ["rename", "move"],
+        "lost_move": ["rename", "move"],
+    }[outcome]
+    assert drive.calls == expected
+    if outcome == "success":
+        assert strm.parse_signed_redirect_url(path.read_text()) == (drive.paths["2"], "pc2", "d")
+        assert conn.execute("SELECT COUNT(*) FROM upgrade_receipt").fetchone()[0] == 1
+    else:
+        assert path.read_bytes() == before
+        assert not conn.execute("SELECT 1 FROM upgrade_receipt").fetchone()
+        assert conn.execute("SELECT state FROM organize_plan").fetchone()[0] == "uncertain"
+        assert not asyncio.run(replacement.step(engine))
+        assert drive.calls == expected
+
+        if outcome == "lost_move":
+            assert client.post("/organize-plans/" + key + "/confirm", json=cmd(2)).status_code == 202
+            asyncio.run(replacement.step(engine))
+            assert drive.calls == expected
+            assert strm.parse_signed_redirect_url(path.read_text()) == (drive.paths["2"], "pc2", "d")
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_automatic_replacement_only_observes_timed_out_move_once(library, monkeypatch, found):
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from test_v6_verified_media_specs import hdr, media
+
+    conn, engine, drive, path, client = library
+    root = engine.config.inventory["rootId"]
+    before = path.read_bytes()
+    conn.execute("UPDATE asset_root SET health='healthy' WHERE id=?", (root,))
+    conn.commit()
+    for fid, media_info in (("1", media()), ("2", hdr())):
+        record_inspected_tracks(conn, fid, current_fingerprint(conn, fid), media_info)
+    assert client.post("/upgrade-rules", json=cmd(
+        policy={**POLICY, "dynamic": ["HDR"], "autoReplace": True}, enabled=True,
+    )).status_code == 200
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_REPLACE", "1")
+    upgrades.check_due(conn, root, datetime.now(timezone.utc))
+    stage = drive.paths["2"]
+    drive.timeout = True
+    assert asyncio.run(replacement.step(engine))
+    if not found:
+        drive.paths["2"] = stage
+    assert path.read_bytes() == before
+    assert not asyncio.run(replacement.step(engine))
+    conn.execute("UPDATE cloud_operation SET created_at='2020-01-01T00:00:00+00:00'")
+    conn.commit()
+    assert asyncio.run(replacement.step(engine))
+    assert not asyncio.run(replacement.step(engine))
+    assert drive.calls == ["rename", "move"]
+    if found:
+        assert strm.parse_signed_redirect_url(path.read_text()) == (drive.paths["2"], "pc2", "d")
+        assert conn.execute("SELECT COUNT(*) FROM upgrade_receipt").fetchone()[0] == 1
+    else:
+        assert path.read_bytes() == before
+        assert conn.execute("SELECT state FROM organize_plan").fetchone()[0] == "uncertain"

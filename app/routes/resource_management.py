@@ -609,7 +609,7 @@ def create_router(services: Any) -> APIRouter:
                 or not db()
                 .execute(
                     """UPDATE organize_plan SET state='executing',version=version+1
-                  WHERE id=? AND version=? AND state='uncertain' AND intent IN ('manual_upgrade','recovery')""",
+                  WHERE id=? AND version=? AND state='uncertain' AND intent IN ('manual_upgrade','recovery','automatic_upgrade')""",
                     (key, cmd.version),
                 )
                 .rowcount
