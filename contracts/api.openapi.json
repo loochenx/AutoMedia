@@ -2059,6 +2059,17 @@
       "DiscoveryDetailResponse": {
         "additionalProperties": true,
         "properties": {
+          "archivedSubscriptionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archivedsubscriptionid"
+          },
           "firstAirDate": {
             "anyOf": [
               {
@@ -2461,6 +2472,17 @@
       "DiscoverySeasonItem": {
         "additionalProperties": true,
         "properties": {
+          "archivedSubscriptionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archivedsubscriptionid"
+          },
           "episodeCount": {
             "title": "Episodecount",
             "type": "integer"
@@ -7159,6 +7181,13 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "subscriptionScopes": {
+            "items": {
+              "$ref": "#/components/schemas/LibraryGapScope"
+            },
+            "title": "Subscriptionscopes",
+            "type": "array"
           },
           "subscriptionTracked": {
             "title": "Subscriptiontracked",
@@ -25638,6 +25667,44 @@
           }
         },
         "summary": "Add Subscription"
+      }
+    },
+    "/api/v1/subscriptions/create-only": {
+      "post": {
+        "operationId": "add_new_subscription_api_v1_subscriptions_create_only_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionCreateResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add New Subscription"
       }
     },
     "/api/v1/subscriptions/gaps": {

@@ -4,9 +4,9 @@ import { installMobileFixtures } from "./mobileFixtures";
 test("添加订阅选季后只提交一次，并可从进度继续查看", async ({ page }) => {
   const state = await installMobileFixtures(page);
   await page.goto("/subscriptions/add");
-  await expect(page.getByText("搜索想订阅的内容")).toBeVisible();
+  await expect(page.getByRole("searchbox", {name:"搜索片名"})).toBeVisible();
   expect(state.discoveryRequests).toHaveLength(0);
-  await page.getByRole("searchbox", { name: "搜索片名或原名" }).fill("九门");
+  await page.getByRole("searchbox", { name: "搜索片名" }).fill("九门");
   await page.getByRole("button", { name: /九门/ }).click();
   await page.getByLabel("订阅季", { exact: true }).selectOption("2");
   await page.getByRole("combobox", { name: "追更范围", exact: true }).selectOption("custom");

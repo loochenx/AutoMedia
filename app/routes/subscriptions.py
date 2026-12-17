@@ -243,17 +243,18 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(404, "订阅不存在")
         return history
 
-    async def create_subscription(payload: SubscriptionCreate) -> Dict[str, Any]:
+    async def create_subscription(payload: SubscriptionCreate, *, create_only: bool = False) -> Dict[str, Any]:
         application = services.subscription_application()
         try:
-            result = application.create(SubscriptionCommand(
+            command = SubscriptionCommand(
                 title=payload.title, tmdb_id=payload.tmdbId, kind=payload.kind,
                 original_title=payload.originalTitle, season=payload.season,
                 category=payload.category, aliases=payload.aliases,
                 poster_path=payload.posterPath, release_date=payload.releaseDate,
                 first_air_date=payload.firstAirDate, start_episode=payload.startEpisode,
                 resolution=payload.resolution, quality=payload.quality,
-            ))
+            )
+            result = application.create(command, create_only=True) if create_only else application.create(command)
         except SubscriptionValidationError as exc:
             raise redacted_http_error(400, exc) from exc
         except SubscriptionAlreadyExists as exc:
@@ -267,6 +268,11 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/subscriptions", response_model=SubscriptionCreateResult, response_model_exclude_unset=True)
     async def add_subscription(payload: SubscriptionCreate):
         return await create_subscription(payload)
+
+    @router.post("/subscriptions/create-only", response_model=SubscriptionCreateResult, response_model_exclude_unset=True)
+    async def add_new_subscription(payload: SubscriptionCreate):
+        # Separate path: a new client facing an old server cannot silently restore an archive.
+        return await create_subscription(payload, create_only=True)
 
     @router.post("/library/{item_id}/subscribe", response_model=SubscriptionCreateResult, response_model_exclude_unset=True)
     async def subscribe_library(item_id: str, response: Response):

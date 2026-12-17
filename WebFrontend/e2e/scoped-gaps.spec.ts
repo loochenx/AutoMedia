@@ -30,3 +30,30 @@ test("媒体详情只跳到可信订阅范围；旧服务未回传范围时不�
   await expect(page.getByText("无法确认此缺集范围。未展示其他订阅或剧集。")).toBeVisible();
   await expect(page.getByText("其他作品")).toHaveCount(0);
 });
+
+test("媒体追更先选季；归档季只读打开原订阅，不创建或恢复",async({page})=>{
+  await installMobileFixtures(page);
+  const writes: string[]=[];
+  page.on("request", r=>{if(r.method()!=="GET" && r.url().includes("/api/v1/subscriptions")) writes.push(r.method());});
+  await page.route("**/api/v1/library/from-library",r=>r.fulfill({json:{
+    id:"from-library",tmdbId:673,title:"同名剧",kind:"tv",subscriptionTracked:false,episodes:[],
+  }}));
+  await page.route("**/api/v1/discovery/tv/673",r=>r.fulfill({json:{
+    id:673,title:"同名剧",subscribed:false,seasons:[
+      {name:"第 1 季",season:1,episodeCount:5,archivedSubscriptionId:"old-S1"},
+      {name:"第 2 季",season:2,episodeCount:4}],
+  }}));
+  await page.route("**/api/v1/subscriptions/old-S1",r=>r.fulfill({json:{
+    id:"old-S1",title:"同名剧",kind:"tv",season:1,tmdbId:673,archivedAt:"2026-01-01",episodes:[],enabled:false,
+  }}));
+  await page.goto("/library/from-library");
+  await page.getByRole("link",{name:"追更订阅"}).click();
+  await expect(page.getByLabel("订阅季")).toHaveValue("2");
+  await page.getByLabel("订阅季").selectOption("1");
+  await page.getByRole("button",{name:"查看归档订阅"}).click();
+  await expect(page).toHaveURL(/\/subscriptions\/old-S1\?fromLibrary=from-library/);
+  await expect(page.getByRole("button",{name:"恢复订阅"})).toBeVisible();
+  await page.getByRole("link",{name:"返回媒体详情"}).click();
+  await expect(page).toHaveURL(/\/library\/from-library$/);
+  expect(writes).toEqual([]);
+});

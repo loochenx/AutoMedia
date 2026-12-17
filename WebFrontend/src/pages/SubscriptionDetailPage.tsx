@@ -13,7 +13,7 @@ import type { components } from "../generated/api";
 import type { EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode } from "../types";
 import { dateTimeLabel, episodeCode, episodeOutputLabel, episodeStatusLabel } from "../uiLabels";
 import { PackFillDialog } from "./packParts";
-import { listUrl } from "./detailNav";
+import { libraryOriginUrl, listUrl } from "./detailNav";
 import { subscriptionPresentation } from "./subscriptionParts";
 import { EpisodeCard, EpisodeSection, episodeBucket, LIBRARY_STATES } from "./subscription/EpisodeGrid";
 import { SubscriptionInventoryNotice } from "./subscription/SubscriptionInventoryNotice";
@@ -54,13 +54,14 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const [historyOffset, setHistoryOffset] = useState(0);
   const focusEpisode = params.get("episode");
   const visibleInventoryPoll = useVisiblePollInterval(15000);
+  const mediaOrigin = libraryOriginUrl(params);
   const back = typeof returnState?.episodeActionBack === "string" && /^\/jobs\/[^/]+$/.test(returnState.episodeActionBack) ? (
     <Link className="detail-back" to={returnState.episodeActionBack} state={returnState.jobReturnState}>返回任务详情</Link>
   ) : typeof returnState?.gapSearch === "string" ? (
     <DetailBackLink to={listUrl("/subscriptions/gaps", new URLSearchParams(returnState.gapSearch))}>返回缺集管理</DetailBackLink>
   ) : (
-    <DetailBackLink to={listUrl("/subscriptions", params)}>
-      {params.get("discover") === "1" ? "返回搜索结果" : "返回我的订阅"}
+    <DetailBackLink to={mediaOrigin ?? listUrl("/subscriptions", params)}>
+      {mediaOrigin ? "返回媒体详情" : params.get("discover") === "1" ? "返回搜索结果" : "返回我的订阅"}
     </DetailBackLink>
   );
   const detail = useQuery({
@@ -109,6 +110,12 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       ...(updatedTaskId ? [client.invalidateQueries({ queryKey: ["job", `media:${updatedTaskId}`], exact: true })] : []),
     ]);
   };
+
+  const refreshScope = () => Promise.all([
+    refresh(),
+    ...["discover-detail", "discover", "library-item", "library"].map(key =>
+      client.invalidateQueries({ queryKey: [key], refetchType: "none" })),
+  ]);
 
   const closeCandidates = () => setParams((current) => {
     const next = new URLSearchParams(current);
@@ -255,7 +262,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       disabled: action.busy,
       onSelect: () => void action.run(async () => {
         const result = await post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/restore`);
-        await refresh();
+        await refreshScope();
         return result;
       }, "订阅已恢复"),
     }] : [{
@@ -271,7 +278,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         confirmLabel: "归档",
         onConfirm: () => void action.run(async () => {
           const result = await api(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { method: "DELETE" });
-          await refresh();
+          await refreshScope();
           return result;
         }, "已归档"),
       }),

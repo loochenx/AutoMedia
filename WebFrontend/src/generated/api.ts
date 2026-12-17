@@ -1884,6 +1884,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/subscriptions/create-only": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add New Subscription */
+        post: operations["add_new_subscription_api_v1_subscriptions_create_only_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/subscriptions/gaps": {
         parameters: {
             query?: never;
@@ -4311,6 +4328,8 @@ export interface components {
         };
         /** DiscoveryDetailResponse */
         DiscoveryDetailResponse: {
+            /** Archivedsubscriptionid */
+            archivedSubscriptionId?: string | null;
             /** Firstairdate */
             firstAirDate?: string | null;
             /** Genres */
@@ -4397,6 +4416,8 @@ export interface components {
         };
         /** DiscoverySeasonItem */
         DiscoverySeasonItem: {
+            /** Archivedsubscriptionid */
+            archivedSubscriptionId?: string | null;
             /** Episodecount */
             episodeCount: number;
             /** Name */
@@ -5728,6 +5749,8 @@ export interface components {
             source?: "filesystem" | null;
             /** Status */
             status: string;
+            /** Subscriptionscopes */
+            subscriptionScopes?: components["schemas"]["LibraryGapScope"][];
             /** Subscriptiontracked */
             subscriptionTracked: boolean;
             /** Syncedat */
@@ -13036,6 +13059,39 @@ export interface operations {
         };
     };
     add_subscription_api_v1_subscriptions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubscriptionCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionCreateResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_new_subscription_api_v1_subscriptions_create_only_post: {
         parameters: {
             query?: never;
             header?: never;

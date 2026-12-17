@@ -645,6 +645,7 @@ class LibraryDetailResponse(LibraryItem):
     episodes: list[LibraryEpisode]
     prewarm: LibraryPrewarmState
     gapScopes: list[LibraryGapScope] = Field(default_factory=list)
+    subscriptionScopes: list[LibraryGapScope] = Field(default_factory=list)
 
 
 class DiscoverySearchItem(TransportModel):
@@ -672,6 +673,7 @@ class DiscoverySeasonItem(TransportModel):
     episodeCount: int
     name: str | None = None
     subscriptionId: str | None = None
+    archivedSubscriptionId: str | None = None
 
 
 class SubscriptionRangePreview(TransportModel):
@@ -700,6 +702,7 @@ class DiscoveryDetailResponse(TransportModel):
     subscribed: bool
     subscriptionId: str | None = None
     wholeSeriesSubscriptionId: str | None = None
+    archivedSubscriptionId: str | None = None
     inLibrary: bool | None = None
     name: str | None = None
     tmdbId: int | None = None

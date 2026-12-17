@@ -69,11 +69,11 @@ describe("添加订阅流程", () => {
       return response(searchResults);
     });
 
-    expect(screen.getByText("搜索想订阅的内容")).toBeInTheDocument();
+    expect(screen.getByRole("searchbox", {name:"搜索片名"})).toHaveValue("");
     await act(() => new Promise((resolve) => window.setTimeout(resolve, 350)));
     expect(calls).toHaveLength(0);
 
-    fireEvent.change(screen.getByPlaceholderText("搜索片名或原名"), { target: { value: "九门" } });
+    fireEvent.change(screen.getByPlaceholderText("搜索片名"), { target: { value: "九门" } });
     expect(calls).toHaveLength(0);
     expect(await screen.findByText("九门")).toBeInTheDocument();
     expect(calls).toEqual([
@@ -95,7 +95,7 @@ describe("添加订阅流程", () => {
       return response({});
     });
 
-    fireEvent.change(screen.getByPlaceholderText("搜索片名或原名"), { target: { value: "九门" } });
+    fireEvent.change(screen.getByPlaceholderText("搜索片名"), { target: { value: "九门" } });
     fireEvent.click(await screen.findByText("九门"));
 
     expect(await screen.findByRole("heading", { name: "九门" })).toBeInTheDocument();
@@ -134,7 +134,7 @@ describe("添加订阅流程", () => {
         seasons: [{ ...detail.seasons[0], subscriptionId: "sub-1" }, detail.seasons[1]],
       });
     });
-    fireEvent.change(screen.getByPlaceholderText("搜索片名或原名"), { target: { value: "九门" } });
+    fireEvent.change(screen.getByPlaceholderText("搜索片名"), { target: { value: "九门" } });
     fireEvent.click(await screen.findByText("九门"));
 
     expect(await screen.findByRole("button", { name: "订阅本季" })).toBeEnabled();
@@ -165,4 +165,36 @@ describe("添加订阅流程", () => {
     expect(screen.getByLabelText("起始集数")).toHaveValue(4);
     await waitFor(() => expect(screen.getByRole("button", { name: "订阅本季" })).toBeEnabled());
   });
+  it("并发归档后只读重核原季，不切换到下一季或暗中恢复", async () => {
+    let archived = false;
+    const writes: string[] = [];
+    renderFlow(async (input, init) => {
+      const url = String(input);
+      if (init?.method === "POST") {
+        writes.push(url);
+        archived = true;
+        return response({detail:"该范围已有归档订阅，请查看原记录后恢复"}, 409);
+      }
+      if (url === "/api/v1/discovery/tv/271016") return response({
+        ...detail, seasons: [{...detail.seasons[0], archivedSubscriptionId: archived ? "old-S1" : null}, detail.seasons[1]],
+      });
+      return response({});
+    }, "/subscriptions/tmdb/tv/271016");
+    fireEvent.click(await screen.findByRole("button", {name:"订阅本季"}));
+    await screen.findByRole("button", {name:"查看归档订阅"});
+    expect(screen.getByLabelText("订阅季")).toHaveValue("1");
+    expect(writes).toEqual(["/api/v1/subscriptions/create-only"]);
+  });
+
+  it("没有可信季信息时不凭空创建第一季", async () => {
+    const writes: string[] = [];
+    renderFlow(async (input, init) => {
+      if (init?.method === "POST") writes.push(String(input));
+      return response({...detail,seasons:[],subscribed:false});
+    }, "/subscriptions/tmdb/tv/271016");
+    expect(await screen.findByRole("button", {name:"订阅本季"})).toBeDisabled();
+    expect(screen.getByText(/尚未确认可订阅的季/)).toBeVisible();
+    expect(writes).toEqual([]);
+  });
+
 });

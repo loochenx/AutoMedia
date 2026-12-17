@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { JobReceipt, useJobReceipt } from "../components/JobReceipt";
 import { api, post } from "../api";
@@ -7,16 +7,28 @@ import { useRetainPosterPages } from "../components/posterReturn";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { episodeStatusLabel } from "../uiLabels";
-import { listUrl } from "./detailNav";
+import { detailUrl, libraryOrigin, listUrl, tmdbDetailUrl } from "./detailNav";
 import { episodeProgress, mediaStatus } from "./libraryParts";
 import type { AsyncJobResponse, LibraryDetail } from "../types";
+
+type Scope = NonNullable<LibraryDetail["gapScopes"]>[number];
+const seasonName = (season?: number | null) => season == null ? "整剧" : season === 0 ? "特别篇" : `第 ${season} 季`;
+
+function ScopeLink({ scopes, label, url }: { scopes: Scope[]; label: string; url: (scope: Scope) => string }) {
+  if (scopes.length === 0) return null;
+  if (scopes.length === 1) return <Link to={url(scopes[0])}>{label}</Link>;
+  return <details><summary>{label}：选择范围</summary><ul>
+    {scopes.map(scope => <li key={scope.subscriptionId}><Link to={url(scope)}>
+      {scope.title} · {seasonName(scope.season)}{scope.startEpisode > 1 ? ` · 第 ${scope.startEpisode} 集起` : ""}
+    </Link></li>)}
+  </ul></details>;
+}
 
 export function MediaDetailPage() {
   const { mediaId = "" } = useParams();
   const [params] = useSearchParams();
   const returnUrl = listUrl("/library", params);
   useRetainPosterPages(returnUrl);
-  const client = useQueryClient();
   const action = useActionFeedback();
   const receipt = useJobReceipt();
   const back = <DetailBackLink to={returnUrl}>返回媒体库</DetailBackLink>;
@@ -43,7 +55,8 @@ export function MediaDetailPage() {
     if(episode!==undefined) params.set("episode",String(episode));
     return "/subscriptions/gaps?"+params.toString();
   };
-  const gapScopes=media.gapScopes ?? [];
+  const gapScopes = media.gapScopes ?? [];
+  const origin = libraryOrigin(mediaId, params);
   return (
     <>
       {back}
@@ -64,30 +77,28 @@ export function MediaDetailPage() {
             <div className="section-head">
               <h2>每集状态</h2>
               <span className="muted">{media.subscriptionTracked ? "已订阅追更" : "未订阅追更"}</span>
-              {gapScopes.length === 1 && <Link to={gapUrl(gapScopes[0].subscriptionId)}>查看缺集</Link>}
-              {gapScopes.length > 1 && <details><summary>选择订阅查看缺集</summary><ul>
-                {gapScopes.map(scope=><li key={scope.subscriptionId}><Link to={gapUrl(scope.subscriptionId)}>
-                  {scope.title} · {scope.season==null ? "整剧" : scope.season===0 ? "特别篇" : `第 ${scope.season} 季`}
-                </Link></li>)}
-              </ul></details>}
+              <ScopeLink scopes={gapScopes} label="查看缺集" url={scope => gapUrl(scope.subscriptionId, scope.season ?? undefined)} />
             </div>
             {!seasonNumbers.length && <Empty>还没有分集记录</Empty>}
             {seasonNumbers.map((season) => {
               const rows = seasons.get(season)!;
+              const seasonScopes = gapScopes.filter(scope => scope.season == null || scope.season === season);
+              const seasonLink = seasonNumbers.length > 1
+                ? <ScopeLink scopes={seasonScopes} label="查看本季缺集" url={scope => gapUrl(scope.subscriptionId, season)} /> : null;
               const episodes = <div className="episode-grid">{rows.map((episode) => {
-                const eligible = episode.aired && episode.status !== "completed" ? gapScopes.filter(
-                  scope=>(scope.season==null || scope.season===episode.season) && episode.episode>=scope.startEpisode) : [];
+                const eligible = episode.aired && episode.status !== "completed" ? seasonScopes.filter(
+                  scope=>episode.episode>=scope.startEpisode) : [];
                 return <div className="episode" key={`${episode.season}-${episode.episode}`}>
                   <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
                   <span>{episode.title || "未命名"}</span>
                   <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
-                  {eligible.length === 1 && <Link to={gapUrl(eligible[0].subscriptionId,episode.season,episode.episode)}>核对本集</Link>}
+                  <ScopeLink scopes={eligible} label="核对本集" url={scope => gapUrl(scope.subscriptionId, episode.season, episode.episode)} />
                 </div>;
               })}</div>;
               return seasonNumbers.length === 1 ? <div key={season}>{episodes}</div> : (
                 <details className="episode-season" key={season} open={season === seasonNumbers[0]}>
                   <summary><strong>{season === 0 ? "特别篇" : `第 ${season} 季`}</strong><span className="disclosure-meta">{rows.length} 集</span></summary>
-                  {episodes}
+                  {seasonLink}{episodes}
                 </details>
               );
             })}
@@ -95,19 +106,11 @@ export function MediaDetailPage() {
         )}
         <div className="button-row">
           {media.tmdbId && <Link className="button-link" to={`/library/upgrades?work=${media.kind}-${media.tmdbId}`}>洗版</Link>}
+          {media.kind === "tv" && media.subscriptionTracked && (
+            <ScopeLink scopes={media.subscriptionScopes ?? gapScopes} label="查看订阅" url={scope => detailUrl("/subscriptions", scope.subscriptionId, origin)} />
+          )}
           {media.kind === "tv" && !media.subscriptionTracked && media.tmdbId && (
-            <button
-              className="primary"
-              disabled={action.busy}
-              onClick={() => void action.run(async () => {
-                const result = await post(`/api/v1/library/${encodeURIComponent(mediaId)}/subscribe`);
-                await client.invalidateQueries({ queryKey: ["library"] });
-                await detail.refetch();
-                return result;
-              }, "追更已开始")}
-            >
-              追更订阅
-            </button>
+            <Link className="button-link primary" to={tmdbDetailUrl("tv", media.tmdbId, origin)}>追更订阅</Link>
           )}
           {media.tmdbId && (
             <button
