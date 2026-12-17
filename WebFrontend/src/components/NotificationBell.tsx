@@ -23,7 +23,7 @@ function useNotifications(poll = false) {
   });
 }
 
-export function unreadLabel(base: string, unread: number): string {
+function unreadLabel(base: string, unread: number): string {
   return unread ? `${base}，${unread} 条未读` : base;
 }
 

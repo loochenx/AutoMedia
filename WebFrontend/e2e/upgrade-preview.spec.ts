@@ -472,7 +472,7 @@ test("编辑长期规则复用版本，保留高级限制，不启动手动洗�
     id:"episode-4",path:"剧集/已有剧/S02E04.strm",ownership:"system",
     identity:{kind:"tv",tmdb_id:21,season:2},
   }]}));
-  await page.route("**/api/v1/upgrade-rules?*",route=>route.fulfill({json:[{
+  await page.route("**/api/v1/upgrade-rules",route=>route.fulfill({json:[{
     id:"rule-existing",enabled:0,version:7,state:"paused",
     policy:{kind:"tv",tmdbId:21,season:2,resolution:null,dynamic:["HDR","DV"],hours:24,
       codec:"H.265",excludeEpisodes:["S02E05"],maxBytes:100000},
@@ -496,7 +496,7 @@ test("规则检查断线后刷新只查原回执，定位去重后的计划而�
   await installMobileFixtures(page);
   const submissions:string[]=[];
   await page.route("**/api/v1/upgrade-assets",route=>route.fulfill({json:[]}));
-  await page.route("**/api/v1/upgrade-rules?*",route=>route.fulfill({json:[{
+  await page.route("**/api/v1/upgrade-rules",route=>route.fulfill({json:[{
     id:"rule-demo",enabled:1,version:2,policy:{kind:"tv",tmdbId:99,season:1,hours:24},
   }]}));
   await page.route("**/api/v1/upgrade-rules/rule-demo/check",route=>{

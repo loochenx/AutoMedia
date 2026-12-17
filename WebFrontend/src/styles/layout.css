@@ -46,13 +46,9 @@
 
 .sidebar-toggle { justify-content: flex-start; margin-top: var(--s-2); font-size: var(--fs-3); }
 
-/* 铃铛跟「收起侧栏」「退出登录」用同一条按钮规则，收起态那几条 `.sidebar >
-   button` 的现成规则也就一并吃到了——它只多一个红点。 */
-.notify-bell { position: relative; justify-content: flex-start; font-size: var(--fs-3); }
-
 /* 点里不写数字：一个 7px 的圆塞不下两位数还看得清，数目交给 aria-label 念。
    外面那圈同色描边是给图标和点之间留的缝，不然贴着铃铛看像图标的一部分。 */
-.bell-dot { position: absolute; top: 7px; left: 22px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--well); }
+.bell-dot { position: absolute; top: 7px; left: 26px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--well); }
 
 /* The collapsed rail keeps every nav item mounted and only drops its label, so
    the icons stay in place and `title` still names them. */
@@ -80,9 +76,7 @@
 
 .topbar-brand { display: none; color: var(--text); text-decoration: none; font-size: 17px; font-weight: 650; letter-spacing: -.02em; }
 
-.app-topbar .notify-bell { width: auto; gap: 8px; margin: 0; padding: 8px 12px; border: 1px solid var(--line); background: var(--surface); }
-
-.app-topbar .bell-dot { left: 26px; top: 7px; }
+.app-topbar .notify-bell { position: relative; justify-content: flex-start; width: auto; gap: 8px; margin: 0; padding: 8px 12px; border: 1px solid var(--line); background: var(--surface); }
 
 .main-content {
   min-width: 0; min-height: calc(100dvh - var(--topbar-height)); margin-left: var(--sidebar);
@@ -216,11 +210,10 @@
     border-top: 1px solid var(--line); background: var(--well); backdrop-filter: none;
   }
   .mobile-nav a {
-    position: relative; display: flex; min-height: 48px; align-items: center; flex-direction: column;
-    gap: var(--s-2); padding: var(--s-2); color: var(--muted); border: 0; background: transparent;
-    font-size: var(--fs-1); white-space: nowrap; text-decoration: none;
+    position: relative; display: flex; align-items: center; justify-content: center; flex-direction: column;
+    min-height: 56px; gap: 4px; padding: 4px; color: var(--muted); border: 0; background: transparent;
+    font-size: 12px; line-height: 1.4; white-space: nowrap; text-decoration: none;
   }
-  .mobile-nav a { justify-content: center; min-height: 56px; gap: 4px; font-size: 12px; line-height: 1.4; padding: 4px; }
   .mobile-nav a.active { color: var(--text); background: var(--raised); border-radius: 12px; }
   .filter-bar { display: flex; flex-wrap: wrap; }
   .filter-bar > * { min-width: 0; width: 100%; }

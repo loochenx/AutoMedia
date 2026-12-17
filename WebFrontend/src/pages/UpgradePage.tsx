@@ -16,8 +16,7 @@ import "./upgrade.css";
 type Policy = components["schemas"]["Policy"];
 type Capabilities = {automaticAcquisition:boolean;automaticReplacement:boolean};
 type Asset = {id:string;versionId?:string;bindingVersion?:number;hasReceipt?:boolean;path:string;identity:{kind:"movie"|"tv";tmdb_id:number;season:number|null};ownership:string};
-type Row = {id:string;path?:string;state:string;version:number;reason?:string;policy?:Policy;enabled?:number;
-  created_at?:string;due_at?:string;run_id?:string;size?:number;files?:number;tasks?:number;items?:number};
+type RuleRow = {id:string;version:number;policy?:Policy;enabled:number};
 type FileSpecs = {resolution?:number|null; depth?:number|null; dynamic?:string|null; codec?:string|null; audio?:string|null};
 type Option = {fileId:string; path:string; size:number; specs:FileSpecs; reason:string; selectable:boolean; evidence?:string};
 type CurrentVersion = {path:string; specs:FileSpecs; size:number|null; ownership:string; evidence?:string};
@@ -142,8 +141,6 @@ function UpgradeWorkspace(){
   const acquisitionReceipt=useUpgradeAcquisitionReceipt(run);
   const requestedView=params.get("view");
   const tab=run ? "upgrade-runs" : tabs.find(([id])=>id===requestedView)?.[0] || "upgrade-assets";
-  const rawOffset=Number(params.get("offset"));
-  const offset=Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
   const openView=(view:string, runId?:string, itemId?:string)=>setParams(previous=>{
     const next=new URLSearchParams(previous);
     next.set("view",view);
@@ -169,7 +166,7 @@ function UpgradeWorkspace(){
   const [excluded,setExcluded] = useState("");
   const [depth,setDepth] = useState("");
   const [dynamic,setDynamic] = useState<string[]>([]);
-  const [ruleDraft,setRuleDraft] = useState<Row | "new" | null>(null);
+  const [ruleDraft,setRuleDraft] = useState<RuleRow | "new" | null>(null);
   const [selection,setSelection] = useState<Selection[]>([]);
   const client = useQueryClient();
   const editingRule=tab==="upgrade-rules" && ruleDraft!==null;
@@ -187,8 +184,8 @@ function UpgradeWorkspace(){
   const scopeMode=pickEpisodes ? "selected" : season ? "season" : "all";
   const canPreview=!!current && matches.length > 0
     && (!pickEpisodes || (validIds.length > 0 && validIds.length === ids.length));
-  const list = useQuery({queryKey:["upgrade",tab,offset],enabled:tab==="upgrade-rules",
-    queryFn:()=>api<Row[]>(base+tab+"?offset="+offset)});
+  const rules = useQuery({queryKey:["upgrade","upgrade-rules"],enabled:tab==="upgrade-rules",
+    queryFn:()=>api<RuleRow[]>(base+"upgrade-rules")});
   const preview = useQuery({queryKey:["upgrade","detail",run],enabled:!!run,
     queryFn:()=>api<Run>(base+"upgrade-runs/"+run),refetchInterval:q=>q.state.data?.state==="authorized" ||
       q.state.data?.items.some(item=>item.acquisitions?.some(liveAcquisition)) ? 5000:false});
@@ -229,7 +226,7 @@ function UpgradeWorkspace(){
     autoReplace:canReplace && ["replace","both"].includes(automatic),
     excludeEpisodes:current?.identity.kind==="tv" ? [...new Set(exclusions)] : [],
   };
-  const startRule=(row?:Row)=>{
+  const startRule=(row?:RuleRow)=>{
     const previous=row?.policy;
     setWork(previous ? previous.kind+"-"+previous.tmdbId : "");
     setSeason(previous?.season==null ? "" : String(previous.season));
@@ -271,7 +268,7 @@ function UpgradeWorkspace(){
     i.options?.some(option => option.fileId === picked.fileId && option.selectable) &&
     (i.current?.ownership === "system" || (i.current?.ownership === "user" && picked.confirmOwned))
   )));
-  const error=(action.variables?.url.endsWith("/check") ? null : action.error) || (tab!=="upgrade-runs" && assets.error) || (tab==="upgrade-rules" && list.error) || (run && preview.error);
+  const error=(action.variables?.url.endsWith("/check") ? null : action.error) || (tab!=="upgrade-runs" && assets.error) || (tab==="upgrade-rules" && rules.error) || (run && preview.error);
   return <div className="upgrade-center">
     <PageHeader title="洗版中心"/>{confirmation.element}
     <div className="button-row">
@@ -290,7 +287,7 @@ function UpgradeWorkspace(){
     {run && action.error instanceof ApiError && action.error.status===409 && <button disabled={preview.isFetching}
       onClick={()=>{setSelection([]);action.reset();void preview.refetch();}}>核对计划最新状态</button>}
     {action.isSuccess && !action.variables.url.endsWith("/check") && <p role="status">{action.variables.url.endsWith("/bind") ? "文件归属已核验，请重新预览洗版。" : action.data.state?label(action.data.state):"操作已记录"}</p>}
-    {(assets.isLoading || list.isLoading || preview.isLoading) && <p role="status">正在加载…</p>}
+    {(assets.isLoading || rules.isLoading || preview.isLoading) && <p role="status">正在加载…</p>}
     {tab==="upgrade-rules" && !editingRule && <button className="primary" onClick={()=>startRule()}>新建规则</button>}
     {(tab==="upgrade-assets" || editingRule) && assets.data && <section className="panel">
       {!works.size?<Empty>暂无可核验的媒体资产</Empty>:<>
@@ -461,22 +458,19 @@ function UpgradeWorkspace(){
       {params.get("check") && params.get("rule") && <RuleCheckReceipt rule={params.get("rule")!} check={params.get("check")!}
         sending={action.isPending} onRun={id=>openView("upgrade-runs",id)}/>}
       <UpgradeHistory onRun={id=>openView("upgrade-runs",id)}/></>}
-    {tab==="upgrade-rules" && !editingRule && list.data && <section className="panel">
-      {!list.data.length && <Empty>暂无记录</Empty>}
-      {list.data.map(row=>{
-        const url=tab+"/"+row.id;
+    {tab==="upgrade-rules" && !editingRule && rules.data && <section className="panel">
+      {!rules.data.length && <Empty>暂无记录</Empty>}
+      {rules.data.map(row=>{
+        const url="upgrade-rules/"+encodeURIComponent(row.id);
         const p=row.policy;
-        const asset=p && works.get(p.kind+"-"+p.tmdbId);
+        if(!p) return <div className="upgrade-row" key={row.id}>{row.id} · 规则数据不完整</div>;
+        const asset=works.get(p.kind+"-"+p.tmdbId);
         return <div className="upgrade-row" key={row.id}>
-          <div>{row.path || (p?(asset?workName(asset):"TMDB "+p.tmdbId):row.created_at?new Date(row.created_at).toLocaleString():row.id)}
-            <p className="muted">{p && `${p.resolution || ""}p · 每 ${p.hours} 小时`}
-              {row.size!==undefined && (row.size/1024/1024).toFixed(1)+" MB"}
-              {row.files!==undefined && `${row.files} 个文件 · ${row.tasks} 个任务`}
-              {row.items!==undefined && `${row.items} 项`}
-              {row.due_at && "保护至 "+new Date(row.due_at).toLocaleString()}</p></div>
-          <span>{p?(row.enabled?"已启用":"已暂停"):label(row.reason||row.state)}</span>
+          <div>{asset?workName(asset):"TMDB "+p.tmdbId}
+            <p className="muted">{p.resolution ? p.resolution+"p · " : ""}每 {p.hours} 小时</p></div>
+          <span>{row.enabled?"已启用":"已暂停"}</span>
           <div className="button-row">
-            {p && tab==="upgrade-rules" && <><button disabled={busy} onClick={()=>startRule(row)}>编辑规则</button>
+              <button disabled={busy} onClick={()=>startRule(row)}>编辑规则</button>
               <button disabled={busy || (!row.enabled && ((p.autoAcquire && !canAcquire) || (p.autoReplace && !canReplace)))} onClick={()=>{
                 const submit=()=>send(url,{...command(row.version),policy:p,enabled:!row.enabled},"PATCH");
                 if (!row.enabled && (p.autoAcquire || p.autoReplace)) confirmation.ask({
@@ -492,9 +486,7 @@ function UpgradeWorkspace(){
                   confirmLabel:"确认检查",onConfirm:schedule});
                 else schedule();
               }}>立即检查</button>}
-              <button disabled={busy} onClick={()=>{confirmation.ask({title:"停止规则",message:"停止此规则并保留历史？",onConfirm:()=>send(url,command(row.version),"DELETE")});}}>停止</button></>}
-            {row.run_id && <button onClick={()=>{setSelection([]);openView("upgrade-runs",row.run_id||row.id);}}>查看计划</button>}
-
+              <button disabled={busy} onClick={()=>{confirmation.ask({title:"停止规则",message:"停止此规则并保留历史？",onConfirm:()=>send(url,command(row.version),"DELETE")});}}>停止</button>
           </div>
         </div>;
       })}

@@ -69,3 +69,25 @@ it("单项详情不能冒充计划列表提供错误的计划入口",async()=>{
   await screen.findByText("记录返回格式无效");
   expect(screen.queryByRole("button",{name:"查看计划"})).not.toBeInTheDocument();
 });
+
+it("长期规则只取规则清单，不把旧资源记录当成可操作的规则或计划",async()=>{
+  const reads:string[]=[];
+  vi.stubGlobal("fetch",async(url:string,init:RequestInit)=>{
+    expect(init.method || "GET").toBe("GET");
+    const u=new URL(url,"http://local");
+    if(u.pathname==="/api/v1/upgrade-capabilities") return Response.json({});
+    if(u.pathname==="/api/v1/upgrade-assets") return Response.json(assets);
+    if(u.pathname==="/api/v1/upgrade-rules"){
+      reads.push(u.search);
+      return Response.json([rule,{id:"old-batch",run_id:"unrelated",path:"old-file",files:3,tasks:4}]);
+    }
+    throw Error("unexpected "+url);
+  });
+  open("?view=upgrade-rules&offset=100");
+  await screen.findByText("old-batch · 规则数据不完整");
+  expect(reads).toEqual([""]);
+  expect(screen.getAllByRole("button",{name:"编辑规则"})).toHaveLength(1);
+  expect(screen.getByRole("button",{name:"查看规则记录"})).toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"查看计划"})).not.toBeInTheDocument();
+  expect(screen.queryByText("old-file")).not.toBeInTheDocument();
+});
