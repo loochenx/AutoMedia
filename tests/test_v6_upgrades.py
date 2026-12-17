@@ -1210,3 +1210,18 @@ def test_automatic_acquisition_is_single_use_and_separate_from_replacement(acqui
     assert path.read_bytes() == original
     assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()
     assert conn.execute("SELECT COUNT(*) FROM automatic_upgrade_budget").fetchone()[0] == 1
+
+
+def test_automatic_rule_capabilities_are_opt_in_and_pause_independently(library, monkeypatch):
+    *_, client = library
+    for key in ("AUTOMEDIA_ENABLE_AUTO_ACQUISITION", "AUTOMEDIA_ENABLE_AUTO_REPLACE"):
+        monkeypatch.delenv(key, raising=False)
+    endpoint = "/upgrade-capabilities"
+    assert client.get(endpoint).json() == {"automaticAcquisition": False, "automaticReplacement": False}
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_ACQUISITION", "1")
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_REPLACE", "1")
+    assert client.get(endpoint).json() == {"automaticAcquisition": True, "automaticReplacement": True}
+    monkeypatch.setenv("AUTOMEDIA_PAUSE_ACQUISITION", "1")
+    assert client.get(endpoint).json() == {"automaticAcquisition": False, "automaticReplacement": True}
+    monkeypatch.setenv("AUTOMEDIA_PAUSE_UPGRADES", "1")
+    assert client.get(endpoint).json() == {"automaticAcquisition": False, "automaticReplacement": False}
