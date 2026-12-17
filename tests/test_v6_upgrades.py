@@ -591,3 +591,42 @@ def test_api_previews_then_authorizes_once_and_never_accepts_replacement(acquisi
     assert client.post(base + "confirm", json=request).json() == confirmed.json()
     assert client.post(base + "confirm", json={**request, "operationId": str(uuid4())}).status_code == 409
     assert path.read_bytes() == original and not conn.execute("SELECT 1 FROM organize_plan").fetchone()
+
+
+def test_worker_uses_configured_account_and_throttles_unknown_result(acquisition_scope, monkeypatch):
+    from app.application import upgrade_acquisition as upgrade
+
+    (conn, engine, _, _, _), scope = acquisition_scope
+    calls = []
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
+    key = upgrade.authorize(conn, *scope, selected, upgrade.preview(conn, *scope, selected), "/incoming")
+    engine.config.tempDir = "/incoming"
+    engine.config.targetDir = "/movies"
+    engine.drive = lambda drive: (calls.append(drive), object())
+
+    async def interrupted(db, identifier, client):
+        assert identifier == key
+        calls.append("check")
+        raise TimeoutError("private information not logged")
+
+    monkeypatch.setattr(upgrade, "advance", interrupted)
+    assert asyncio.run(upgrade.step(engine))
+    assert not asyncio.run(upgrade.step(engine))
+    assert calls == ["d", "check"]
+    assert conn.execute("SELECT next_check_at FROM upgrade_acquisition").fetchone()[0]
+
+
+def test_replacement_cannot_use_same_plan_while_an_acquisition_is_unresolved(acquisition_scope):
+    from app.application import upgrade_acquisition as upgrade
+
+    (conn, _, drive, path, client), scope = acquisition_scope
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
+    upgrade.authorize(conn, *scope, selected, upgrade.preview(conn, *scope, selected), "/temp")
+    _, run, item, _ = scope
+    before = path.read_bytes()
+    response = client.post(f"/upgrade-runs/{run}/confirm", json=cmd(
+        1, items=[dict(id=item, fileId="2", versionId="v")],
+    ))
+    assert response.status_code == 409
+    assert path.read_bytes() == before and not drive.calls
+    assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()

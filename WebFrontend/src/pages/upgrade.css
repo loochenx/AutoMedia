@@ -7,3 +7,8 @@
 .upgrade-row,.upgrade-choice { display:flex; align-items:center; gap:var(--s-3); flex-wrap:wrap; padding-block:var(--s-3); border-bottom:1px solid var(--line); }
 .upgrade-row > div:first-child { flex:1 1 15rem; min-width:0; }
 .upgrade-row p { margin:0; }
+.upgrade-acquisition,.upgrade-acquisition-status { display:grid; gap:var(--s-2); margin-block:var(--s-3); }
+.upgrade-acquisition .button-row > label { display:grid; gap:var(--s-2); min-width:0; }
+.upgrade-acquisition .button-row > label > select { max-width:100%; }
+.upgrade-ticket { display:grid; gap:var(--s-2); padding:var(--s-3); border:1px solid var(--line); border-radius:.5rem; }
+.upgrade-acquisition-status > button { justify-self:start; }

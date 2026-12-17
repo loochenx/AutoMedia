@@ -3436,6 +3436,16 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AcquisitionAccepted */
+        AcquisitionAccepted: {
+            /** Id */
+            id: string;
+            /**
+             * State
+             * @constant
+             */
+            state: "authorized";
+        };
         /** AcquisitionConsent */
         AcquisitionConsent: {
             /**
@@ -3454,6 +3464,17 @@ export interface components {
         AcquisitionPreview: {
             /** Resourceid */
             resourceId: string;
+        };
+        /** AcquisitionTicket */
+        AcquisitionTicket: {
+            /** Expiresat */
+            expiresAt: string;
+            /** Name */
+            name: string;
+            /** Previewid */
+            previewId: string;
+            /** Size */
+            size: number;
         };
         /** AdoptExistingFile */
         AdoptExistingFile: {
@@ -15254,7 +15275,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AcquisitionAccepted"];
                 };
             };
             /** @description Validation Error */
@@ -15290,7 +15311,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AcquisitionTicket"];
                 };
             };
             /** @description Validation Error */

@@ -328,9 +328,18 @@ def catalog_source_rows(conn, run_id: str, item_id: str, root_id: str) -> tuple[
 
 def catalog_candidates(conn, run_id: str, item_id: str, root_id: str) -> list[dict]:
     """Read-only public projection; never include provider URLs or access codes."""
+    from app.domain import is_115_share, resource_share_hash
     from app.security import redact_sensitive
 
-    _, candidates = catalog_source_rows(conn, run_id, item_id, root_id)
+    work, candidates = catalog_source_rows(conn, run_id, item_id, root_id)
+    identity = work.get("identity", {})
+    confirmed = set()
+    if identity.get("kind") == "movie" and work.get("drive_id") and work.get("state") in {"search", "review"}:
+        confirmed = {row[0] for row in conn.execute(
+            """SELECT b.resource_id FROM resource_media_binding b JOIN catalog_media m ON m.id=b.media_id
+               WHERE m.tmdb_id=? AND m.media_kind='movie' AND b.match_state='confirmed'
+                 AND m.release_date GLOB '[0-9][0-9][0-9][0-9]-*'""", (identity["tmdb_id"],),
+        )}
     return [
         {
             "title": redact_sensitive(source["title"]),
@@ -339,6 +348,13 @@ def catalog_candidates(conn, run_id: str, item_id: str, root_id: str) -> list[di
             "reason": source["reason"],
             "evidence": "catalog_title_only",
             "resourceId": source["resource_id"],
+            "canCheckFile": bool(
+                source["resource_id"] in confirmed
+                and source.get("transfer_type") == "share"
+                and is_115_share(source.get("transfer_url") or "")
+                and resource_share_hash(source.get("transfer_url") or "") == source.get("share_hash")
+                and not source.get("access_code_review_required")
+            ),
         }
         for source in candidates
     ]

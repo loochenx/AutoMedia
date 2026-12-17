@@ -31,6 +31,10 @@ def apply(conn: sqlite3.Connection) -> None:
            WHERE state IN ('authorized','observe_only')"""
     )
     conn.execute(
+        """CREATE UNIQUE INDEX idx_upgrade_acquisition_item_pending
+           ON upgrade_acquisition(item_id) WHERE state IN ('authorized','observe_only')"""
+    )
+    conn.execute(
         """CREATE TABLE upgrade_acquisition_preview (
             id TEXT PRIMARY KEY,
             item_id TEXT NOT NULL REFERENCES upgrade_item(id) ON DELETE CASCADE,

@@ -1,6 +1,25 @@
 {
   "components": {
     "schemas": {
+      "AcquisitionAccepted": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "state": {
+            "const": "authorized",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ],
+        "title": "AcquisitionAccepted",
+        "type": "object"
+      },
       "AcquisitionConsent": {
         "additionalProperties": false,
         "properties": {
@@ -50,6 +69,34 @@
           "resourceId"
         ],
         "title": "AcquisitionPreview",
+        "type": "object"
+      },
+      "AcquisitionTicket": {
+        "properties": {
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "previewId": {
+            "title": "Previewid",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "previewId",
+          "expiresAt",
+          "name",
+          "size"
+        ],
+        "title": "AcquisitionTicket",
         "type": "object"
       },
       "AdoptExistingFile": {
@@ -28104,7 +28151,9 @@
           "202": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionAccepted"
+                }
               }
             },
             "description": "Successful Response"
@@ -28160,7 +28209,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionTicket"
+                }
               }
             },
             "description": "Successful Response"

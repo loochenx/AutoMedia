@@ -29,6 +29,18 @@ class AcquisitionPreview(BaseModel):
     resourceId: str = Field(min_length=1, max_length=100)
 
 
+class AcquisitionTicket(BaseModel):
+    previewId: str
+    expiresAt: str
+    name: str
+    size: int
+
+
+class AcquisitionAccepted(BaseModel):
+    id: str
+    state: Literal["authorized"]
+
+
 class AcquisitionConsent(Command):
     previewId: str = Field(min_length=36, max_length=36)
     confirm: Literal[True]
@@ -349,7 +361,7 @@ def create_router(services: Any) -> APIRouter:
             except ValueError:
                 raise HTTPException(409, "资产或计划已变化，请重新预览") from None
 
-    @router.post("/upgrade-runs/{key}/items/{item_id}/acquisition-preview")
+    @router.post("/upgrade-runs/{key}/items/{item_id}/acquisition-preview", response_model=AcquisitionTicket)
     async def prepare_acquisition(key: str, item_id: str, cmd: AcquisitionPreview):
         engine = services.api_pipeline
         try:
@@ -363,7 +375,10 @@ def create_router(services: Any) -> APIRouter:
         except (ValueError, RuntimeError, OSError, httpx.HTTPError):
             raise HTTPException(409, "无法核实独立电影、账号或分享文件，未提交获取") from None
 
-    @router.post("/upgrade-runs/{key}/items/{item_id}/acquisition-confirm", status_code=202)
+    @router.post(
+        "/upgrade-runs/{key}/items/{item_id}/acquisition-confirm", status_code=202,
+        response_model=AcquisitionAccepted,
+    )
     async def confirm_acquisition(key: str, item_id: str, cmd: AcquisitionConsent):
         def action():
             target = (
