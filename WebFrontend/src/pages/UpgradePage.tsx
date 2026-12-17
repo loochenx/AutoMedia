@@ -297,7 +297,7 @@ function UpgradeWorkspace(){
   return <div className="upgrade-center">
     <PageHeader title="洗版中心"/>{confirmation.element}
     <div className="button-row">
-      <Link to={"/jobs?"+reviewSearch.toString()}>{params.get("from") === "reviews" ? "返回资源待确认" : "查看资源待确认"}</Link>
+      {!state?.decision && <Link to={"/jobs?"+reviewSearch.toString()}>{params.get("from") === "reviews" ? "返回资源待确认" : "查看资源待确认"}</Link>}
       <Link to="/resources?view=transfers">查看获取记录</Link>
       <ReviewNextLink/>
     </div>

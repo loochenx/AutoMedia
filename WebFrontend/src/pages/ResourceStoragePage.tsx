@@ -1,3 +1,4 @@
+import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
@@ -58,6 +59,7 @@ export function ResourceStoragePage({view}: {view:StorageView}) {
   const rawOffset=Number(params.get("offset"));
   const offset=Number.isSafeInteger(rawOffset) && rawOffset>0 && rawOffset<=100000 ? rawOffset : 0;
   const keyword=params.get("query") || "";
+  const entry=view==="recycle" ? params.get("entry") || "" : "";
   const state=params.get("state") || "";
   const query=useDebouncedValue(keyword,220);
   const batch=params.get("batch") || "";
@@ -65,9 +67,9 @@ export function ResourceStoragePage({view}: {view:StorageView}) {
   const confirmation=useConfirm();
   const action=useActionFeedback();
   const loadingList=useQuery({
-    queryKey:["resource-storage",view,query,state,offset],
+    queryKey:["resource-storage",view,query,state,offset,entry],
     queryFn:({signal})=>api<Page>("/api/v1/storage/resources?"+new URLSearchParams({
-      view,query,state,offset:String(offset),limit:String(pageLimit),
+      view,query,state,offset:String(offset),limit:String(pageLimit),...(entry?{entry}:{}),
     }),{signal}),
     enabled:!batch || view!=="transfers",
   });
@@ -98,6 +100,8 @@ export function ResourceStoragePage({view}: {view:StorageView}) {
   };
   return <div className="resource-storage">
     <ResourceStorageNav view={view}/>
+    <ReviewNextLink/>
+    {entry && <Link to="/resources?view=recycle">查看全部回收记录</Link>}
     <PageHeader title={titles[view]}/>
     {confirmation.element}
     <ActionNotice feedback={action.feedback}/>

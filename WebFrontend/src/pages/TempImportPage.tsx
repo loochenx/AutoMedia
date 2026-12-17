@@ -5,6 +5,7 @@ import { fileSizeLabel, stateLabel } from "../uiLabels";
 import { api, post } from "../api";
 import { ActionNotice, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter, useConfirm } from "../components/UI";
 import { useUnsavedChanges } from "../contexts/NavigationContext";
+import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import type {
   TempImportConflict as Conflict,
@@ -199,6 +200,7 @@ export function TempImportPage() {
         onSelect: requestStart,
       }]}
     />
+    <ReviewNextLink/>
     {confirmation.element}
     <ActionNotice feedback={action.feedback} />
     <div className="temp-import-bar">

@@ -1222,6 +1222,7 @@ class NotificationCondition(TransportModel):
 
 
 class NotificationsResponse(TransportModel):
+    decisionInbox: bool | None = None
     unread: int = 0
     items: list[NotificationItem] = Field(default_factory=list)
     conditions: list[NotificationCondition] = Field(default_factory=list)

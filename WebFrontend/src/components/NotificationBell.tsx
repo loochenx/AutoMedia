@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Bell, CheckCheck, ChevronRight, Trash2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
+import { useDecisionInbox } from "../features/jobs/decisionInbox";
 import { api } from "../api";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import { jobDetailUrl } from "../features/jobs/presentation";
@@ -59,6 +60,8 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
   const query = useNotifications();
   const action = useActionFeedback();
+  const inbox=useDecisionInbox("all",query.data?.decisionInbox===true);
+  const pending=query.data?.decisionInbox ? inbox.data?.pages[0]?.total : undefined;
   const unread = query.data?.unread || 0;
   const items = query.data?.items || [];
   const conditions = query.data?.conditions || [];
@@ -113,6 +116,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
           <button type="button" onClick={() => void query.refetch()}>重试</button>
         </div>
       ) : <Loading />)}
+      {pending!=null && pending>0 && <button type="button" onClick={()=>go("/jobs?state=attention")}>待我处理 · {pending} 项</button>}
       {conditions.length > 0 && (
         <section className="notification-alerts" aria-label="实时告警">
           {conditions.map(({ id, tone, message, href }) => (
@@ -146,7 +150,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
           ))}
         </section>
       )}
-      {query.data && !conditions.length && !items.length && <div className="notification-empty" role="status">
+      {query.data && !pending && !conditions.length && !items.length && <div className="notification-empty" role="status">
         <Bell size={25} aria-hidden="true" />
         暂无通知
       </div>}

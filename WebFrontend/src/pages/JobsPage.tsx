@@ -11,6 +11,8 @@ import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../t
 import { dateTimeLabel, jobAttentionLabels, pipelineStageLabel, resourceWaitLabels, sourceLabel } from "../uiLabels";
 import { jobDetailUrl, taskStateLabel } from "../features/jobs/presentation";
 import { LogsPanel } from "./logsParts";
+import { DecisionInbox } from "../components/DecisionInbox";
+import { useDecisionInbox } from "../features/jobs/decisionInbox";
 import { ResourceReviewPanel } from "./ResourceReviewPanel";
 
 function jobMetadata(job: JobSummary, state: string) {
@@ -92,9 +94,13 @@ export function JobsPage() {
     queryKey: ["job-summary"],
     queryFn: () => api<JobSummaryResponse>("/api/v1/jobs/summary"),
     // 日志页签上没有一样东西用得着这两份数据，别让它们在后台每 3 秒打一次。
-    enabled: view === "jobs",
-    refetchInterval: () => document.hidden ? false : 3000,
+    enabled: view !== "logs",
+    refetchInterval: () => document.hidden || view!=="jobs" ? false : 3000,
   });
+  const inboxScope=view==="reviews" ? "resources" : "all";
+  const canReadInbox=summary.data?.decisionInbox===true && view!=="logs";
+  const inbox=useDecisionInbox(inboxScope,canReadInbox);
+  const inboxTotal=inbox.data?.pages[0]?.total;
   const countOf = (functionName: string, keys: readonly (keyof JobCounts)[]) => {
     const values = summary.data?.functions?.[functionName];
     return keys.reduce<number>((total, key) => {
@@ -112,23 +118,24 @@ export function JobsPage() {
   };
   const bucketTotal = (key: typeof buckets[number]["key"]) =>
     functions.reduce((total, [name]) => total + countBucket(name, key), 0);
-  const hasAttention = bucketTotal("attention") > 0;
+  const hasAttention = (canReadInbox ? inboxTotal || 0 : bucketTotal("attention")) > 0;
   const explicitBucket = buckets.find(item => item.key === requestedBucket);
   const fallbackBucket = buckets.find(item => item.key === storedBucket) || buckets[0];
   const implicitBucket = hasAttention ? buckets[0] : fallbackBucket;
   const bucket = explicitBucket || (requestedBucket ? buckets[0] : implicitBucket);
   const chooseDefault = view === "jobs" && !requestedBucket && !legacyJobId;
-  const loadingDefault = chooseDefault && summary.isPending;
+  const loadingDefault = chooseDefault && (summary.isPending || (canReadInbox && inbox.isPending));
   useEffect(() => {
-    if (!chooseDefault || summary.isPending) return;
+    if (!chooseDefault || loadingDefault) return;
     // Pin the initial view so polling can't move the user to another group.
     setParams(current => {
       const next = new URLSearchParams(current);
       next.set("state", implicitBucket.key);
       return next;
     }, { replace: true });
-  }, [chooseDefault, summary.isPending, implicitBucket.key, setParams]);
+  }, [chooseDefault, loadingDefault, implicitBucket.key, setParams]);
   const attention = bucket.key === "attention" && Object.hasOwn(jobAttentionLabels, reason) ? reason : "";
+  const showInbox=canReadInbox && bucket.key==="attention" && !activeFunction && !attention;
   const list = useInfiniteQuery({
     queryKey: ["jobs", bucket.key, activeFunction, attention],
     initialPageParam: "",
@@ -141,7 +148,7 @@ export function JobsPage() {
       { signal },
     ),
     getNextPageParam: last => last.nextCursor || undefined,
-    enabled: view === "jobs" && !loadingDefault,
+    enabled: view === "jobs" && !loadingDefault && !showInbox,
     refetchInterval: query => document.hidden || (query.state.data?.pages.length ?? 0) > 1 ? false : 3000,
   });
   const jobs = [...new Map(list.data?.pages.flatMap(page => page.items).map(job => [job.id, job])).values()];
@@ -245,7 +252,7 @@ export function JobsPage() {
           },
         ]}
       />
-      {view === "logs" ? <LogsPanel /> : view === "reviews" ? <ResourceReviewPanel search={params.toString()} /> : (
+      {view === "logs" ? <LogsPanel /> : view === "reviews" ? (summary.isPending ? <Loading/> : canReadInbox ? <DecisionInbox inbox={inbox} scope={inboxScope} search={params.toString()}/> : <ResourceReviewPanel search={params.toString()} />) : (
         <>
         <div className="module-tabs" role="group" aria-label="按状态查看">
           {buckets.map((item) => (
@@ -256,7 +263,7 @@ export function JobsPage() {
               onClick={() => selectBucket(item.key)}
             >
               <span>{item.label}</span>
-              {summary.data && <b>{bucketTotal(item.key)}</b>}
+              {summary.data && (item.key==="attention" && canReadInbox ? inboxTotal!=null && <b>{inboxTotal}</b> : <b>{bucketTotal(item.key)}</b>)}
             </button>
           ))}
         </div>
@@ -300,7 +307,7 @@ export function JobsPage() {
         ))}
         {confirmation.element}
         <ActionNotice feedback={action.feedback} />
-        {loadingDefault || list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !jobs.length ? (
+        {showInbox ? <DecisionInbox inbox={inbox} scope="all" search={params.toString()}/> : loadingDefault || list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !jobs.length ? (
           <Empty action={activeFunction || attention
             ? <button type="button" onClick={() => selectFilters("", "")}>清除筛选</button>
             : bucket.key !== "attention" && hasAttention
@@ -329,9 +336,9 @@ export function JobsPage() {
             })}
           </section>
         )}
-        <LoadMore loaded={jobs.length}
+        {!showInbox && <LoadMore loaded={jobs.length}
           loading={list.isFetchingNextPage} failed={list.isFetchNextPageError}
-          onMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined} />
+          onMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined} />}
         </>
       )}
     </>

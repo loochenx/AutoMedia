@@ -1676,6 +1676,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reviews/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Decision Inbox */
+        get: operations["decision_inbox_api_v1_reviews_inbox_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/reviews/page": {
         parameters: {
             query?: never;
@@ -4156,6 +4173,45 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** DecisionItem */
+        DecisionItem: {
+            /** Cursor */
+            cursor: string;
+            /** Episode */
+            episode?: number | null;
+            /** Id */
+            id: string;
+            /** Itemid */
+            itemId: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "job" | "media" | "upgrade" | "import" | "recycle";
+            /** Ownerid */
+            ownerId: string;
+            /** Reason */
+            reason: string | null;
+            /** Season */
+            season?: number | null;
+            /** Subscriptionid */
+            subscriptionId?: string | null;
+            /** Title */
+            title: string;
+            /** Updatedat */
+            updatedAt: string;
+        };
+        /** DecisionPage */
+        DecisionPage: {
+            /** Asof */
+            asOf: string;
+            /** Items */
+            items: components["schemas"]["DecisionItem"][];
+            /** Nextcursor */
+            nextCursor: string | null;
+            /** Total */
+            total: number;
+        };
         /** DeliveryEpisodeCoordinate */
         DeliveryEpisodeCoordinate: {
             /** Episode */
@@ -5518,6 +5574,8 @@ export interface components {
             clearableCount: number;
             /** Clearablefailedcount */
             clearableFailedCount: number;
+            /** Decisioninbox */
+            decisionInbox?: boolean | null;
             /** Functions */
             functions: {
                 [key: string]: components["schemas"]["JobCounts"];
@@ -6095,6 +6153,8 @@ export interface components {
         NotificationsResponse: {
             /** Conditions */
             conditions?: components["schemas"]["NotificationCondition"][];
+            /** Decisioninbox */
+            decisionInbox?: boolean | null;
             /** Items */
             items?: components["schemas"]["NotificationItem"][];
             /**
@@ -12391,6 +12451,39 @@ export interface operations {
             };
         };
     };
+    decision_inbox_api_v1_reviews_inbox_get: {
+        parameters: {
+            query?: {
+                scope?: "all" | "resources";
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     paged_reviews_api_v1_reviews_page_get: {
         parameters: {
             query?: {
@@ -12613,6 +12706,7 @@ export interface operations {
             query: {
                 view: "files" | "transfers" | "recycle";
                 query?: string;
+                entry?: string;
                 state?: string;
                 offset?: number;
                 limit?: number;

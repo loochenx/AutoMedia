@@ -1,0 +1,114 @@
+"""One local, read-only decision per queue row. Notifications are never decisions."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import sqlite3
+from typing import Any, Literal
+
+from pydantic import BaseModel
+
+from .constants import JOB_HISTORY_VISIBLE_SQL, PIPELINE_VISIBLE_SQL
+from .read_model import _ATTENTION_SQL, _HUMAN_JOB_SQL, _HUMAN_MEDIA_SQL, _MEDIA_EVENT_FIELDS_SQL, _MEDIA_JOB_STATE_SQL
+
+
+class DecisionItem(BaseModel):
+    id: str
+    kind: Literal["job", "media", "upgrade", "import", "recycle"]
+    title: str
+    reason: str | None
+    ownerId: str
+    itemId: str | None
+    updatedAt: str
+    cursor: str
+    subscriptionId: str | None = None
+    season: int | None = None
+    episode: int | None = None
+
+
+class DecisionPage(BaseModel):
+    items: list[DecisionItem]
+    total: int
+    nextCursor: str | None
+    asOf: str
+
+
+UPGRADE_REVIEWS = """SELECT COALESCE(alert.id,i.id) AS id,r.id AS run_id,a.path, i.id AS item_id,
+       COALESCE(alert.updated_at,r.created_at) AS sort_at,
+       CASE WHEN alert.id IS NOT NULL THEN 'provider_unconfirmed' ELSE i.reason END AS reason,
+       CASE WHEN alert.id IS NOT NULL THEN 'original_request'
+            WHEN i.reason='ownership' THEN 'ownership'
+            WHEN i.reason='probe_required' THEN 'media_spec'
+            ELSE 'version_choice' END AS category
+FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
+JOIN media_asset a ON a.id=i.asset_id AND a.root_id=r.root_id
+LEFT JOIN upgrade_acquisition alert ON alert.id=(
+  SELECT open.id FROM upgrade_acquisition open WHERE open.item_id=i.id AND open.state='observe_only'
+    AND julianday(open.updated_at) <= julianday('now','-1 day')
+  ORDER BY open.updated_at DESC,open.id DESC LIMIT 1
+)
+WHERE r.root_id=? AND (alert.id IS NOT NULL OR (
+    r.state='preview' AND i.state='review' AND a.state='present' AND a.current_version_id=i.version_id
+    AND NOT EXISTS(SELECT 1 FROM upgrade_acquisition held
+      WHERE held.state IN ('authorized','observe_only') AND (
+        held.item_id=i.id OR EXISTS(SELECT 1 FROM upgrade_acquisition_member member
+                                    WHERE member.acquisition_id=held.id AND member.item_id=i.id)
+      ))
+))"""
+
+
+def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int,
+                  anchor: tuple[str, str] | None) -> dict[str, Any]:
+    # Reuse job-center visibility and disposition predicates, not failure totals.
+    # The latest completed manual scan owns import decisions. Never turn every
+    # historical file, unrequested ownership check or automatically recovering job into a todo.
+    query = f"""
+        WITH media_base AS (
+          SELECT task.*, {_MEDIA_EVENT_FIELDS_SQL} FROM pipeline_task task WHERE {PIPELINE_VISIBLE_SQL}
+        ), mapped_task AS (SELECT *, {_MEDIA_JOB_STATE_SQL} AS state_group FROM media_base),
+        upgrades AS ({UPGRADE_REVIEWS}),
+        decisions(id,kind,title,reason,ownerId,itemId,updatedAt) AS (
+          SELECT 'media:'||id,'media',title || CASE WHEN episode>0 THEN printf(' · S%02dE%02d',season,episode) ELSE '' END,
+                 COALESCE(({_ATTENTION_SQL}),failure_code,delivery_hold_reason),
+                 id,NULL,updated_at FROM mapped_task WHERE {_HUMAN_MEDIA_SQL}
+          UNION ALL
+          SELECT 'job:'||id,'job',title,failure_code,id,NULL,updated_at
+            FROM job_run WHERE ?='all' AND {JOB_HISTORY_VISIBLE_SQL} AND {_HUMAN_JOB_SQL}
+          UNION ALL
+          SELECT 'upgrade:'||item_id,'upgrade',COALESCE(path,'待确认的版本'),category,run_id,item_id,sort_at FROM upgrades
+          UNION ALL
+          SELECT 'import:'||g.run_id||':'||g.group_id,'import',g.folder,g.status,g.run_id,g.group_id,j.updated_at
+            FROM temp_import_group g JOIN job_run j ON j.id=g.run_id WHERE ?='all'
+              AND g.status IN ('needs_identification','recycle') AND j.state='succeeded'
+              AND j.id=(SELECT id FROM job_run WHERE kind='temp_import_run' AND state='succeeded'
+                        AND retired_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1)
+          UNION ALL
+          SELECT 'recycle:'||e.id,'recycle',f.path,'recycle_review',e.id,NULL,receipt.committed_at
+            FROM recycle_entry e JOIN cloud_file f ON f.id=e.file_id
+            JOIN upgrade_receipt receipt ON receipt.id=e.receipt_id
+            JOIN upgrade_item i ON i.id=receipt.item_id JOIN upgrade_run r ON r.id=i.run_id
+            JOIN media_asset a ON a.id=i.asset_id AND a.root_id=r.root_id
+            WHERE r.root_id=? AND e.state='review' AND f.state='protected'
+        ) SELECT counted.total,p.* FROM (SELECT COUNT(*) AS total FROM decisions) counted LEFT JOIN (
+            SELECT * FROM decisions {"WHERE (updatedAt,id)<(?,?)" if anchor else ""}
+            ORDER BY updatedAt DESC,id DESC LIMIT ?
+        ) p ON 1=1 ORDER BY p.updatedAt DESC,p.id DESC
+    """
+    records = [dict(row) for row in conn.execute(query, (root_id, scope, scope, root_id, *(anchor or ()), limit+1))]
+    items = [{k: v for k,v in row.items() if k!="total"} for row in records if row["id"] is not None]
+    # Read the page's coordinates in one local query, never per row. The
+    # destination is a read-only decision screen; the action endpoint still
+    # revalidates the evidence and owner.
+    page = items[:limit]
+    media_ids = [row["ownerId"] for row in page if row["kind"] == "media"]
+    if media_ids:
+        marks = ",".join("?" for _ in media_ids)
+        coordinates = {r["id"]: r for r in conn.execute(
+            f"SELECT id,subscription_id,season,episode FROM pipeline_task WHERE id IN ({marks})", media_ids,
+        )}
+        for row in page:
+            if row["kind"] == "media" and row["ownerId"] in coordinates:
+                ref = coordinates[row["ownerId"]]
+                row.update(subscriptionId=ref["subscription_id"], season=ref["season"], episode=ref["episode"])
+    return {"items": page, "total": records[0]["total"],
+            "nextCursor": (items[limit-1]["updatedAt"],items[limit-1]["id"]) if len(items)>limit else None,
+            "asOf": datetime.now(timezone.utc).isoformat()}

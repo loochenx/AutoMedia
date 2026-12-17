@@ -16,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.application import acquisition, historical_assets, upgrades, replacement, upgrade_acquisition, upgrade_track_probe
 from app.application.transfer_recovery import verify_source
+from app.file_work import read_snapshot
+from app.job_center.decision_inbox import UPGRADE_REVIEWS, DecisionPage, decision_page
 from app.repositories import write_transaction
 from app.services.filesystem_catalog.query import CatalogQuery
 
@@ -50,29 +52,6 @@ class ReviewPage(BaseModel):
     asOf: str
 
 
-UPGRADE_REVIEWS = """SELECT COALESCE(alert.id,i.id) AS id,r.id AS run_id,a.path, i.id AS item_id,
-       COALESCE(alert.updated_at,r.created_at) AS sort_at,
-       CASE WHEN alert.id IS NOT NULL THEN 'provider_unconfirmed' ELSE i.reason END AS reason,
-       CASE WHEN alert.id IS NOT NULL THEN 'original_request'
-            WHEN i.reason='ownership' THEN 'ownership'
-            WHEN i.reason='probe_required' THEN 'media_spec'
-            ELSE 'version_choice' END AS category
-FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
-JOIN media_asset a ON a.id=i.asset_id AND a.root_id=r.root_id
-LEFT JOIN upgrade_acquisition alert ON alert.id=(
-  SELECT open.id FROM upgrade_acquisition open WHERE open.item_id=i.id AND open.state='observe_only'
-    AND julianday(open.updated_at) <= julianday('now','-1 day')
-  ORDER BY open.updated_at DESC,open.id DESC LIMIT 1
-)
-WHERE r.root_id=? AND (alert.id IS NOT NULL OR (
-    r.state='preview' AND i.state='review' AND a.state='present' AND a.current_version_id=i.version_id
-    AND NOT EXISTS(SELECT 1 FROM upgrade_acquisition held
-      WHERE held.state IN ('authorized','observe_only') AND (
-        held.item_id=i.id OR EXISTS(SELECT 1 FROM upgrade_acquisition_member member
-                                    WHERE member.acquisition_id=held.id AND member.item_id=i.id)
-      ))
-))"""
-
 
 def review_cursor(root: str, sort_at: str, identifier: str) -> str:
     return urlsafe_b64encode(json.dumps([root, sort_at, identifier]).encode()).decode().rstrip("=")
@@ -83,7 +62,7 @@ def decode_review_cursor(root: str, cursor: str) -> tuple[str, str]:
         bound_root, sort_at, identifier = json.loads(urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
         if bound_root != root or not isinstance(sort_at, str) or not isinstance(identifier, str):
             raise ValueError
-        if not sort_at or not identifier or len(sort_at) > 100 or len(identifier) > 100:
+        if not sort_at or not identifier or len(sort_at) > 100 or len(identifier) > 240:
             raise ValueError
         return sort_at, identifier
     except (ValueError, TypeError):
@@ -251,6 +230,7 @@ def create_router(services: Any) -> APIRouter:
     async def storage_resources(
         view: Literal["files", "transfers", "recycle"],
         query: str = Query(default="", max_length=128),
+        entry: str = Query(default="", max_length=128),
         state: str = Query(default="", max_length=40),
         offset: int = Query(default=0, ge=0, le=100000),
         limit: int = Query(default=50, ge=1, le=100),
@@ -277,12 +257,12 @@ def create_router(services: Any) -> APIRouter:
             params = (root(),)
         page = rows(
             conn, f"""WITH available AS ({base}), filtered AS (
-                SELECT * FROM available WHERE (?='' OR state=?)
+                SELECT * FROM available WHERE (?='' OR id=?) AND (?='' OR state=?)
                   AND (?='' OR instr(lower(COALESCE(path,'')),lower(?))>0)
             ) SELECT counted.total,item.* FROM (SELECT count(*) AS total FROM filtered) counted
               LEFT JOIN (SELECT * FROM filtered ORDER BY sort_at DESC,id DESC LIMIT ? OFFSET ?) item ON 1=1
               ORDER BY item.sort_at DESC,item.id DESC""",
-            *params, state, state, query, query, limit, offset,
+            *params, entry, entry, state, state, query, query, limit, offset,
         )
         items = [item for item in page if item["id"] is not None]
         if view == "recycle":
@@ -733,6 +713,22 @@ def create_router(services: Any) -> APIRouter:
             return {"id": key, "version": cmd.version + 1}
 
         return execute(db(), root() + "/cancel/" + key, cmd, action)
+
+    @router.get("/reviews/inbox", response_model=DecisionPage)
+    async def decision_inbox(
+        scope: Literal["all", "resources"] = "all",
+        cursor: str | None = Query(default=None, max_length=768),
+        limit: int = Query(default=40, ge=1, le=100),
+    ):
+        root_id = root()
+        binding = json.dumps([root_id, scope])
+        anchor = decode_review_cursor(binding, cursor) if cursor else None
+        result = await read_snapshot(db(), lambda conn: decision_page(conn, root_id, scope, limit, anchor))
+        for row in result["items"]:
+            row["cursor"] = review_cursor(binding, row["updatedAt"], row["id"])
+        if result["nextCursor"]:
+            result["nextCursor"] = review_cursor(binding, *result["nextCursor"])
+        return result
 
     @router.get("/reviews/page", response_model=ReviewPage)
     async def paged_reviews(

@@ -80,7 +80,7 @@ export function JobDetailPage() {
   if (job.completedAt) logWindow.set("until", job.completedAt);
   return (
     <>
-      <BackLink />
+      {!returnState?.decision && <BackLink />}
       <ReviewNextLink/>
       <PageHeader title={job.title || "任务详情"} />
       {confirmation.element}

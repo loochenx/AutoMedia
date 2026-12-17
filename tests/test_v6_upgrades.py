@@ -1612,3 +1612,76 @@ def test_storage_views_filter_before_pagination_without_provider_requests(librar
     assert client.get("/storage/resources", params={"view": "transfers"}).json() == {"items": [], "total": 0}
     assert client.get("/storage/resources", params={"view": "recycle"}).json() == {"items": [], "total": 0}
     assert drive.calls == []
+
+
+def test_unified_inbox_counts_page_and_notification_navigation_share_scope(library):
+    conn, engine, drive, _, client = library
+    root = engine.config.inventory["rootId"]
+    stamp = "2026-12-17T10:00:00+00:00"
+    with write_transaction(conn):
+        for i in range(207):
+            identifier = f"pending-{i:03d}"
+            conn.execute("""INSERT INTO job_run(id,module,kind,title,source,dedupe_key,state,created_at,updated_at)
+                         VALUES(?,'system','strm_rebuild',?,'manual',?,'failed',?,?)""",
+                         (identifier, identifier, identifier, stamp, stamp))
+        conn.execute("""INSERT INTO job_run(id,module,kind,title,source,dedupe_key,state,created_at,updated_at)
+                     VALUES('auto','system','strm_rebuild','自动重试','scheduler','auto','waiting_retry',?,?)""",
+                     (stamp, stamp))
+        for run_id, sort_at in [("import-old", "2025"), ("import-new", stamp)]:
+            conn.execute("""INSERT INTO job_run(id,module,kind,title,source,dedupe_key,state,created_at,updated_at)
+                         VALUES(?,'system','temp_import_run','入库测试','manual',?,'succeeded',?,?)""",
+                         (run_id, run_id, sort_at, sort_at))
+            conn.execute("""INSERT INTO temp_import_group(run_id,group_id,folder,status)
+                         VALUES(?,'g1','需识别的分组','needs_identification')""", (run_id,))
+        conn.execute("INSERT INTO upgrade_run VALUES('same-run',?,NULL,NULL,?,'preview',1,?)",
+                     (root, json.dumps(POLICY), stamp))
+        conn.execute("""INSERT INTO media_asset(id,root_id,path,first_seen_scan_id,last_seen_scan_id)
+                     VALUES('b',?,'B.strm','s','s')""",(root,))
+        conn.execute("INSERT INTO asset_version VALUES('v2','b','fp2','{}','s','now')")
+        conn.execute("UPDATE media_asset SET current_version_id='v2' WHERE id='b'")
+        for rid, aid, vid in [("item-1","a","v"), ("item-2","b","v2")]:
+            conn.execute("""INSERT INTO upgrade_item(id,run_id,asset_id,version_id,state,reason)
+                         VALUES(?,'same-run',?,?,'review','ownership')""",(rid,aid,vid))
+    first=client.get("/reviews/inbox",params={"limit":1})
+    assert first.status_code==200, first.text
+    following=first.json()
+    assert following["total"]==210
+    observed = []
+    while True:
+        observed.extend(r["id"] for r in following["items"])
+        if not following["nextCursor"]:
+            break
+        assert following["nextCursor"]==following["items"][-1]["cursor"]
+        following=client.get("/reviews/inbox",params={"cursor":following["nextCursor"],"limit":100}).json()
+    assert len(observed)==len(set(observed))==210
+    assert "import:import-new:g1" in observed
+    assert "import:import-old:g1" not in observed and "job:auto" not in observed
+    resources=client.get("/reviews/inbox",params={"scope":"resources"}).json()
+    assert resources["total"]==2
+    assert {i["itemId"] for i in resources["items"]}=={"item-1","item-2"}
+    assert client.get("/reviews/inbox",params={"scope":"resources","cursor":first.json()["items"][0]["cursor"]}).status_code==400
+    with write_transaction(conn):
+        conn.execute("UPDATE upgrade_item SET state='cancelled' WHERE id='item-1'")
+    assert client.get("/reviews/inbox",params={"scope":"resources"}).json()["total"]==1
+    assert client.get("/reviews/inbox").json()["total"]==209
+    assert drive.calls==[]
+
+
+def test_unified_inbox_keeps_episode_scope_and_hides_resolved_history(library):
+    conn, _, drive, _, client = library
+    stamp = "2026-12-17T10:00:00+00:00"
+    with write_transaction(conn):
+        conn.execute("INSERT INTO subscription(id,title,tmdb_id,season,kind,created_at) VALUES('inbox-sub','测试剧',42,1,'tv',?)",(stamp,))
+        conn.execute("""INSERT INTO pipeline_task(id,subscription_id,tmdb_id,media_kind,title,season,episode,state,
+                     failure_code,created_at,updated_at) VALUES('inbox-task','inbox-sub',42,'tv','测试剧',1,2,
+                     'failed','season_unknown',?,?)""",(stamp,stamp))
+    for scope in ["all","resources"]:
+        page=client.get("/reviews/inbox",params={"scope":scope}).json()
+        assert page["total"]==1
+        row=page["items"][0]
+        assert (row["id"],row["reason"],row["subscriptionId"],row["season"],row["episode"])==(
+            "media:inbox-task","episode_mapping","inbox-sub",1,2)
+    with write_transaction(conn):
+        conn.execute("UPDATE pipeline_task SET history_hidden_at=? WHERE id='inbox-task'",(stamp,))
+    assert client.get("/reviews/inbox").json()["total"]==0
+    assert not drive.calls

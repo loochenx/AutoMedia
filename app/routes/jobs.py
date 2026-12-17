@@ -14,7 +14,7 @@ def create_router(services: Any) -> APIRouter:
 
     @router.get("/summary", response_model=JobSummaryResponse, response_model_exclude_unset=True)
     async def summary():
-        return services.job_read_model.summary()
+        return {**services.job_read_model.summary(), "decisionInbox": True}
 
     @router.get("", response_model=JobPage, response_model_exclude_unset=True)
     async def jobs(
