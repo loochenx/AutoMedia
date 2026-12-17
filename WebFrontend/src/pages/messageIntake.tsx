@@ -32,10 +32,13 @@ const actionLabel: Record<IntakeAction,string> = {
 function intakeAction(row: LinkRow, match: LinkMatch): IntakeAction {
   return row.transferType !== "share" ? "offline_download" : match.kind === "movie" ? "transfer_share" : "scan_share";
 }
-function pickedLinks(preview: Preview | null, checked: Record<string, boolean>) {
+type TargetChoices = Record<string, string[]>;
+function pickedLinks(preview: Preview | null, checked: Record<string, boolean>, targets: TargetChoices = {}) {
   return (preview?.rows || []).flatMap((row, index) => row.matches.flatMap(match => {
     const id=key(index, match.subscriptionId);
-    return checked[id] ? [{ id, row, match, action: intakeAction(row, match) }] : [];
+    const action=intakeAction(row,match);
+    const fills=match.fills.filter(fill=>!targets[id] || targets[id].includes(fill.taskId));
+    return checked[id] ? [{ id, row, match, action, fills }] : [];
   }));
 }
 
@@ -195,7 +198,7 @@ function PreviewScreen({
   setChecked,
   onBack,
   onCommit,
-  busy, completed, unknown, onViewResult,
+  busy, completed, unknown, onViewResult, targetChoices, setTargetChoices,
 }: {
   preview: Preview;
   checked: Record<string, boolean>;
@@ -206,6 +209,8 @@ function PreviewScreen({
   completed: Set<string>;
   unknown: boolean;
   onViewResult: () => void;
+  targetChoices: TargetChoices;
+  setTargetChoices: (value: TargetChoices) => void;
 }) {
   const [group, setGroup] = useState<IntakeAction | null>(null);
   if (!preview.rows.length) {
@@ -221,11 +226,15 @@ function PreviewScreen({
     );
   }
 
-  const chosen = pickedLinks(preview, checked).filter(link=>!completed.has(link.id));
+  const chosen = pickedLinks(preview, checked, targetChoices).filter(link=>!completed.has(link.id));
   const groups = [...new Set(chosen.map(link=>link.action))];
   const mode = groups.length === 1 ? groups[0] : group && groups.includes(group) ? group : null;
   const selected = mode ? chosen.filter(link=>link.action===mode) : [];
-  const targets = new Set(selected.flatMap(link=>link.match.fills.map(fill=>fill.taskId)));
+  const targetIds = selected.flatMap(link=>link.fills.map(fill=>fill.taskId));
+  const targets = new Set(targetIds);
+  const invalidTargets = mode !== "scan_share" && (
+    selected.some(link=>!link.fills.length) || targets.size !== targetIds.length
+  );
   const tally = mode === "scan_share" ? `只扫描 ${selected.length} 个分享，不转存文件`
     : mode ? `将为 ${targets.size} 项缺口登记获取任务`
     : groups.length ? "请选择本次要执行的操作" : "未选中链接";
@@ -256,7 +265,8 @@ function PreviewScreen({
             {row.matches.length ? row.matches.map((match) => {
               const id = key(index, match.subscriptionId);
               return (
-                <label className={`pack-row${checked[id] ? " is-picked" : ""}`} key={id}>
+                <div key={id}>
+                <label className={`pack-row${checked[id] ? " is-picked" : ""}`}>
                   <span className="pack-pick">
                     <input
                       type="checkbox"
@@ -277,6 +287,20 @@ function PreviewScreen({
                       <span className="pack-warn">片名不符，请核对</span>}
                   </span>
                 </label>
+                {checked[id] && !completed.has(id) && intakeAction(row,match)!=="scan_share"
+                  && match.fills.length>1 && <details>
+                  <summary>选择剧集 · 已选 {targetChoices[id]?.length ?? match.fills.length} 集</summary>
+                  {match.fills.map(fill=><label className="upgrade-choice" key={fill.taskId}>
+                    <input type="checkbox" checked={targetChoices[id]?.includes(fill.taskId) ?? true}
+                      disabled={busy || unknown} onChange={event=>{
+                        const current=targetChoices[id] ?? match.fills.map(value=>value.taskId);
+                        const next=event.target.checked ? [...current,fill.taskId] : current.filter(value=>value!==fill.taskId);
+                        setTargetChoices({...targetChoices,[id]:next});
+                      }}/>
+                    {episodeCode(fill.season, fill.episode)}
+                  </label>)}
+                </details>}
+                </div>
               );
             }) : (
               <span className="muted">对不上你选的任何一部的缺口，这一条不会动。</span>
@@ -293,7 +317,8 @@ function PreviewScreen({
         <span className="pack-tally muted">{unknown ? "结果待核对。请到任务中心查看，不要再次提交。" : tally}</span>
         {!completed.size && !unknown && <button disabled={busy} onClick={onBack}>返回修改</button>}
         {completed.size > 0 && <button disabled={busy || unknown} onClick={onViewResult}>查看本批进度</button>}
-        {!unknown && <button className="primary" disabled={busy || !mode || !selected.length}
+        {invalidTargets && <span role="status">请选择剧集；同一集只能选一个来源。</span>}
+        {!unknown && <button className="primary" disabled={busy || !mode || !selected.length || invalidTargets}
           onClick={()=>{ if (mode) onCommit(mode); }}>{buttonLabel}</button>}
       </div>
     </section>
@@ -542,19 +567,31 @@ export function MessageIntakeDialog({
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<Preview | null>(null);
   const [checked, setChecked] = useState<Record<string, boolean>>({});
+  const [targetChoices,setTargetChoices] = useState<TargetChoices>({});
   const [result, setResult] = useState<CommitResult | null>(null);
   const [accepted, setAccepted] = useState<CommitResult>({ scanJobs: [], attachedTaskCount: 0 });
   const [completed, setCompleted] = useState<Set<string>>(new Set());
   const [unknown, setUnknown] = useState(false);
   const action = useActionFeedback();
-  const localOperation = useRef("");
-  const operationId = params.get("intakeOp") || "";
-  const lookup = useQuery({
-    queryKey:["intake-receipt",operationId],
-    queryFn:({signal})=>api<CommitResult>("/api/v1/message/operations/"+encodeURIComponent(operationId),{signal}),
-    enabled:!!operationId && (unknown || operationId !== localOperation.current),
+  const localOperations = useRef(new Set<string>());
+  const operationIds = [...new Set(params.getAll("intakeOp")
+    .filter(value=>/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)))].slice(-3);
+  const operationId = operationIds.at(-1) || "";
+  const restoring=!!operationId && (unknown || !localOperations.current.has(operationId));
+  const lookups=useQueries({queries:operationIds.map(id=>({
+    queryKey:["intake-receipt",id],
+    queryFn:({signal}: {signal:AbortSignal})=>api<CommitResult>("/api/v1/message/operations/"+encodeURIComponent(id),{signal}),
+    enabled:restoring,
     retry:false,
-  });
+  }))});
+  const known=lookups.flatMap(({data})=>Array.isArray(data?.scanJobs)
+    && Number.isSafeInteger(data.attachedTaskCount) ? [data] : []);
+  const recovered: CommitResult | null=known.length ? {
+    scanJobs:[...new Map(known.flatMap(receipt=>receipt.scanJobs).map(job=>[job.jobId,job])).values()],
+    attachedTaskCount:known.reduce((count,receipt)=>count+receipt.attachedTaskCount,0),
+    attachedTasks:[...new Map(known.flatMap(receipt=>receipt.attachedTasks || []).map(task=>[task.taskId,task])).values()],
+  } : null;
+  const missingReceipts = operationIds.length-known.length;
 
   const works = (params.get("works") || "").split(",").filter(Boolean);
   const batch = readBatchScans(params);
@@ -572,6 +609,7 @@ export function MessageIntakeDialog({
       subscriptionIds: [...picked],
     });
     setPreview(data);
+    setTargetChoices({});
     setChecked(Object.fromEntries(
       data.rows.flatMap((row, index) => row.matches.map(
         (match) => [key(index, match.subscriptionId), match.titleAgrees === true],
@@ -587,7 +625,7 @@ export function MessageIntakeDialog({
         for (const name of ["works", "sub", "scan", "batchScan"]) next.delete(name);
         data.scanJobs.forEach(job => next.append("batchScan", encodeBatchScan(job)));
         if (data.scanJobs.length) next.set("scan", data.scanJobs[0].jobId);
-        if (receiptId) next.set("intakeOp",receiptId);
+        if (receiptId && !next.getAll("intakeOp").includes(receiptId)) next.append("intakeOp",receiptId);
         return next;
       }, { replace: true });
     }
@@ -596,18 +634,20 @@ export function MessageIntakeDialog({
 
   const runCommit = (mode: IntakeAction) => void action.run(async () => {
     if (unknown) return;
-    const remaining = pickedLinks(preview, checked).filter(link=>!completed.has(link.id));
+    const remaining = pickedLinks(preview, checked, targetChoices).filter(link=>!completed.has(link.id));
     const chosen = remaining.filter(link=>link.action === mode);
     if (!chosen.length) return;
-    const selections = chosen.map(({row, match}) => ({
+    const targets=chosen.flatMap(link=>link.fills.map(fill=>fill.taskId));
+    if (mode!=="scan_share" && (chosen.some(link=>!link.fills.length) || new Set(targets).size!==targets.length)) return;
+    const selections = chosen.map(({row, match, fills}) => ({
       url: row.url, subscriptionId: match.subscriptionId, action: mode,
-      taskIds: mode === "scan_share" ? [] : match.fills.map(fill=>fill.taskId),
+      taskIds: mode === "scan_share" ? [] : fills.map(fill=>fill.taskId),
     }));
     const operationId = createRequestId();
-    localOperation.current = operationId;
+    localOperations.current.add(operationId);
     setParams(current => {
       const next = new URLSearchParams(current);
-      next.set("intakeOp",operationId);
+      next.append("intakeOp",operationId);
       return next;
     }, {replace:true});
     let data: CommitResult;
@@ -620,7 +660,7 @@ export function MessageIntakeDialog({
       }
       setParams(current=>{
         const next=new URLSearchParams(current);
-        next.delete("intakeOp");
+        next.delete("intakeOp",operationId);
         return next;
       }, {replace:true});
       throw error;
@@ -639,25 +679,26 @@ export function MessageIntakeDialog({
   return (
     <>
       {batch.length ? (
-        <BatchPickScreen batch={batch} attachedTaskCount={result?.attachedTaskCount || 0} onClose={onClose} onDone={onDone} />
+        <BatchPickScreen batch={batch} attachedTaskCount={result?.attachedTaskCount ?? recovered?.attachedTaskCount ?? 0} onClose={onClose} onDone={onDone} />
       ) : result || works.length ? (
         <PickScreen
           works={works}
-          attachedTaskCount={result?.attachedTaskCount || 0}
+          attachedTaskCount={result?.attachedTaskCount ?? recovered?.attachedTaskCount ?? 0}
           onClose={onClose}
           onDone={onDone}
         />
-      ) : operationId && (unknown || operationId !== localOperation.current) ? (
+      ) : restoring ? (
         <section className="pack-panel">
-          {lookup.isFetching ? <Loading>正在核对本次提交…</Loading> : lookup.data ? <>
-            <p role="status">已受理 · {lookup.data.scanJobs.length} 个分享扫描 · {lookup.data.attachedTaskCount} 项获取任务</p>
-            {lookup.data.scanJobs.length > 0 && <button className="primary" onClick={()=>{if(lookup.data) viewResult(lookup.data,operationId);}}>查看本批进度</button>}
-            <Link to="/jobs">查看任务</Link>
-          </> : <>
-            <p role="status">暂未查到本次回执。不代表提交失败，请勿重复提交。</p>
-            <button className="primary" onClick={()=>void lookup.refetch()}>再次核对回执</button>
-            <Link to="/jobs">查看任务</Link>
+          {lookups.some(query=>query.isFetching) && <Loading>正在核对本次提交…</Loading>}
+          {recovered && <>
+            <p role="status">已受理 · {recovered.scanJobs.length} 个分享扫描 · {recovered.attachedTaskCount} 项获取任务</p>
+            {recovered.scanJobs.length > 0 && <button className="primary" onClick={()=>viewResult(recovered)}>查看本批进度</button>}
           </>}
+          {missingReceipts > 0 && !lookups.some(query=>query.isFetching) && <>
+            <p role="status">{missingReceipts} 次提交暂未查到回执。请勿重复提交。</p>
+            <button className="primary" onClick={()=>void Promise.all(lookups.map(query=>query.refetch()))}>再次核对回执</button>
+          </>}
+          <Link to="/jobs">查看任务</Link>
         </section>
       ) : preview ? (
         <PreviewScreen
@@ -670,6 +711,8 @@ export function MessageIntakeDialog({
           completed={completed}
           unknown={unknown}
           onViewResult={()=>viewResult(accepted)}
+          targetChoices={targetChoices}
+          setTargetChoices={setTargetChoices}
         />
       ) : (
         <ComposeScreen
@@ -681,8 +724,8 @@ export function MessageIntakeDialog({
           busy={action.busy}
         />
       )}
-      {(result?.attachedTasks?.length || lookup.data?.attachedTasks?.length) ? (
-        <ul aria-label="本次获取任务">{(result?.attachedTasks || lookup.data?.attachedTasks || []).map((task,index)=>
+      {(result?.attachedTasks?.length || recovered?.attachedTasks?.length) ? (
+        <ul aria-label="本次获取任务">{(result?.attachedTasks || recovered?.attachedTasks || []).map((task,index)=>
           <li key={task.taskId}><Link to={jobDetailUrl("media:"+task.taskId)}>查看获取任务 {index+1}</Link></li>
         )}</ul>
       ) : null}

@@ -382,20 +382,26 @@ describe("批量补集", () => {
     });
   });
 
-  it("从原操作链接只读取回执，不重新提交", async () => {
+  it("恢复多个操作的回执，部分待核对时不重发", async () => {
     const calls: StubCall[] = [];
     const op = "467d2e0b-98a3-4a58-8905-bda03e7e93d2";
+    const unknown = "f9d7487a-ee2c-42c9-a5b5-9fbad134aa86";
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url=String(input);
       calls.push({url,body:init?.body || null});
       if(url.endsWith("/message/operations/"+op)) {
         return response({scanJobs:[],attachedTaskCount:1,attachedTasks:[{taskId:"kept-task",subscriptionId:"sub-tv"}]});
       }
+      if(url.endsWith("/message/operations/"+unknown)) return response({detail:"暂未确认"},404);
       return response({items:[],total:0,nextCursor:null});
     }));
-    renderPage("/resources?action=message&intakeOp="+op);
+    renderPage("/resources?action=message&intakeOp="+op+"&intakeOp="+unknown);
     expect(await screen.findByRole("link",{name:"查看获取任务 1"})).toHaveAttribute("href","/jobs/media%3Akept-task");
-    expect(calls.filter(call=>call.url.includes("/message/"))).toEqual([{url:"/api/v1/message/operations/"+op,body:null}]);
+    expect(await screen.findByText("1 次提交暂未查到回执。请勿重复提交。")).toBeInTheDocument();
+    expect(calls.filter(call=>call.url.includes("/message/"))).toEqual([
+      {url:"/api/v1/message/operations/"+op,body:null},
+      {url:"/api/v1/message/operations/"+unknown,body:null},
+    ]);
   });
 
   it("同一作品的两个扫描独立恢复，切换请求对应作业", async () => {

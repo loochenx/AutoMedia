@@ -308,6 +308,21 @@ class MessageIntake:
             if len(set(targets)) != len(targets):
                 raise ValueError("同一缺口只能选择一个来源")
         with repository_write(self.conn):
+            current_scope: dict[tuple[str, str], set[str]] = {}
+            if actions and actions != {None}:
+                # Re-evaluate the same read-only preview inside the commit transaction.
+                # An open gap alone is not evidence that this link covers that episode.
+                subscriptions = [str(selection.get("subscriptionId") or "") for selection in selections]
+                preview = self.preview_message_links(text, subscriptions)
+                current_scope = {
+                    (normalize_share_url(row["url"]), match["subscriptionId"]):
+                    {fill["taskId"] for fill in match["fills"]}
+                    for row in preview["rows"] for match in row["matches"]
+                }
+                for selection in selections:
+                    target = normalize_share_url(str(selection.get("url") or "")), str(selection.get("subscriptionId") or "")
+                    if target not in current_scope or not set(selection.get("taskIds") or []).issubset(current_scope[target]):
+                        raise ValueError("所选链接已不覆盖指定缺口，请重新预览")
             scan_jobs: List[Dict[str, Any]] = []
             attached: List[Dict[str, Any]] = []
             for selection in selections:
