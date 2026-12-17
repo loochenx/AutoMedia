@@ -396,6 +396,9 @@ def create_router(services: Any) -> APIRouter:
         record["writesEnabled"] = replacement.enabled()
         record["acquisitionEnabled"] = upgrade_acquisition.enabled()
         record["trackInspectionEnabled"] = upgrade_track_probe.enabled()
+        from app.application.upgrade_catalog_search import review as catalog_review
+        if record["rule_id"]:
+            record["catalogReview"] = catalog_review(db(), root(), key)
         record["policy"] = json.loads(record.pop("policy_json"))
         record["items"] = rows(
             db(),

@@ -1328,6 +1328,7 @@ def test_automatic_discovery_is_one_work_query_and_revocation_fences_fetch(acqui
     from app.application import upgrade_catalog_search as discover
     from app.job_center.store import JobStore
     from app.resource_catalog import ResourceCatalog
+    from app.services.pansou import ResourceHit
 
     (conn, engine, drive, path, client), (root,*_) = acquisition_scope
     conn.execute("UPDATE cloud_file SET state='protected' WHERE id='2'")
@@ -1356,15 +1357,24 @@ def test_automatic_discovery_is_one_work_query_and_revocation_fences_fetch(acqui
         fetch=catalog.acquire_fetch()
         discover.authorize_fetch(conn,engine.config,fetch)
         got.append((fetch["query_text"],fetch["season"],fetch["provider"]))
-        catalog.finish_fetch(fetch,"success",0)
+        query = catalog.finish_fetch(fetch,"success",1)
+        catalog.ingest_pansou(query,[ResourceHit(
+            "测试电影待核实变体", "https://115.com/s/synthetic-unmatched", password="abcd",
+        )])
 
     asyncio.run(discover.execute(conn,engine.config,job,lambda:None,execute_fetch))
     assert got==[(scope["title"],0,"pansou")]
+    view=client.get("/upgrade-runs/"+scope["run"]).json()["catalogReview"]
+    assert view["total"] == 1 and view["needsReview"][0]["title"] == "测试电影待核实变体"
+    assert "synthetic-unmatched" not in json.dumps(view) and "abcd" not in json.dumps(view)
+    assert not conn.execute("SELECT 1 FROM resource_media_binding WHERE resource_id=?",
+                            (view["needsReview"][0]["id"],)).fetchone()
     assert not drive.calls and path.read_bytes()==before
     assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
     assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()
     with write_transaction(conn):
         conn.execute("UPDATE upgrade_rule SET enabled=0,version=version+1 WHERE id=?",(rid,))
+    assert discover.review(conn,root,scope["run"]) is None
     with pytest.raises(ValueError,match="规则或媒体库"):
         discover.authorize_fetch(conn,engine.config,dict(
             reason=discover.FETCH_PREFIX+job["id"],provider="pansou",
