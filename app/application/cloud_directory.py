@@ -6,9 +6,16 @@ import sqlite3
 from pathlib import PurePosixPath
 from typing import Any
 
+import httpx
+
 from app.application.acquisition import stamp
 from app.repositories import write_transaction
-from app.services.pan115 import Pan115DirectoryError, Pan115DirectoryAlreadyExistsError
+from app.services.pan115 import (
+    Pan115DirectoryError,
+    Pan115DirectoryAlreadyExistsError,
+    Pan115DirectoryPendingError,
+    Pan115DirectoryResponseError,
+)
 
 
 async def _child(client: Any, parent: str, cid: str, name: str) -> str | None:
@@ -70,6 +77,8 @@ async def ensure_bound_directory(
             found = await client._get_dir_id(child, fresh=True)
         except FileNotFoundError:
             found = None
+        if found == "0":
+            raise Pan115DirectoryError("非根目录返回了根 CID")
         if record is None and found is not None:
             parent, cid = child, found
             continue
@@ -92,9 +101,11 @@ async def ensure_bound_directory(
                     await client.mkdir(cid, name)
                 except Pan115DirectoryAlreadyExistsError:
                     pass  # Fresh parent listing determines its identity.
+                except (TimeoutError, httpx.TransportError, Pan115DirectoryResponseError):
+                    raise Pan115DirectoryPendingError() from None
                 observed = await _child(client, parent, cid, name)
         if not observed:
-            raise Pan115DirectoryError("原目录请求待核对，未再次创建")
+            raise Pan115DirectoryPendingError()
         with write_transaction(conn):
             frozen = conn.execute(
                 "SELECT parent_cid,cid FROM cloud_directory_intent WHERE drive_id=? AND path=?",

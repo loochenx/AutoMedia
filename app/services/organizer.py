@@ -1,4 +1,5 @@
 import os
+from inspect import iscoroutinefunction
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
@@ -376,6 +377,17 @@ class AutoOrganizer:
         return 0
 
     @staticmethod
+    async def _target_listing(drive: Pan115Client, path: str, cid: str) -> list[CloudFile]:
+        bound = getattr(drive, "list_bound_directory", None)
+        if not iscoroutinefunction(bound):
+            return await drive.list(path, strict=True, fresh=True)
+        rows = await bound(path, cid, max_items=20001)
+        if len(rows) >= 20001:
+            from app.services.pan115 import Pan115DirectoryError
+            raise Pan115DirectoryError("目标目录超过核对上限，未继续整理")
+        return rows
+
+    @staticmethod
     async def _resume_intent(
         drive_client: Pan115Client,
         intent: Dict[str, Any],
@@ -458,7 +470,7 @@ class AutoOrganizer:
                         from app.services.pan115 import Pan115DirectoryError
                         raise Pan115DirectoryError("改名结果尚未在原目录确认，未继续移动")
             if ledger:
-                latest_target = await drive_client.list(intent["targetFolder"], strict=True, fresh=True)
+                latest_target = await AutoOrganizer._target_listing(drive_client, intent["targetFolder"], target_cid)
                 if any(i.name.casefold() == target["name"].casefold() for i in latest_target) or (
                     task is not None and AutoOrganizer._same_media(latest_target, task, source["id"])
                 ):
@@ -468,7 +480,7 @@ class AutoOrganizer:
                 ledger.operation("move", target_cid, intent, observed=False)
             await write(drive_client.move_file_id, source["id"], target_cid)
         drive_client.invalidate_directory_cache(target_cid)
-        verified = await drive_client.list(intent["targetFolder"], strict=True, fresh=True)
+        verified = await AutoOrganizer._target_listing(drive_client, intent["targetFolder"], target_cid)
         if not any(exact(item, target) for item in verified):
             raise ValueError("organizer_target_changed")
         if ledger:
@@ -535,7 +547,7 @@ class AutoOrganizer:
             # that silently came back empty would read as "no existing copy"
             # and let a duplicate through, and an empty one after a deletion
             # decision would be worse still.
-            target_items = await drive_client.list(target_folder, strict=True, fresh=True)
+            target_items = await self._target_listing(drive_client, target_folder, target_cid)
         if prepared_intent is not None:
             if self._same_media(target_items,task,cloud_file.id) or prepared_intent.get("deletions") or prepared_intent.get("keptExisting"):
                 raise FileExistsError("已有版本或原计划涉及替换，请先核对")
@@ -589,7 +601,7 @@ class AutoOrganizer:
         # the intended destination.  This is a single target-directory check,
         # never a recursive cloud-drive scan.
         drive_client.invalidate_directory_cache(target_cid)
-        target_items = await drive_client.list(target_folder, strict=True, fresh=True)
+        target_items = await self._target_listing(drive_client, target_folder, target_cid)
         if self._same_media(target_items,task,cloud_file.id):
             raise FileExistsError("整理期间出现其他版本，已停止移动")
         conflict = self._occupant(target_items, new_name, recycled)

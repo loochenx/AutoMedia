@@ -5,7 +5,7 @@ import pytest
 
 from app.application.cloud_directory import ensure_bound_directory
 from app.db import Database
-from app.services.pan115 import CloudFile, Pan115DirectoryError
+from app.services.pan115 import CloudFile, Pan115DirectoryError, Pan115DirectoryPendingError
 
 
 class Drive:
@@ -47,7 +47,7 @@ def test_lost_mkdir_is_observed_not_repeated_even_after_worker_restart(tmp_path)
     conn.row_factory = sqlite3.Row
     Database.run_migrations(conn)
     drive = Drive()
-    with pytest.raises(TimeoutError):
+    with pytest.raises(Pan115DirectoryPendingError):
         asyncio.run(ensure_bound_directory(conn, drive, "drive", "/target/batch"))
     conn.close()
     conn = sqlite3.connect(file)
@@ -65,3 +65,42 @@ def test_lost_mkdir_is_observed_not_repeated_even_after_worker_restart(tmp_path)
         asyncio.run(ensure_bound_directory(conn, drive, "drive", "/target/batch"))
     assert drive.writes == 1
     conn.close()
+
+
+def test_pan115_client_routes_real_consumer_method_through_the_shared_intent(tmp_path, monkeypatch):
+    from app.services.pan115 import Pan115Client
+
+    conn = sqlite3.connect(tmp_path / "shared.sqlite")
+    conn.row_factory = sqlite3.Row
+    Database.run_migrations(conn)
+    drive = Drive()
+    account = Pan115Client("drive", "mock account", {}, conn=conn)
+    monkeypatch.setattr(account, "_get_dir_id", drive._get_dir_id)
+    monkeypatch.setattr(account, "list_bound_directory", drive.list_bound_directory)
+    monkeypatch.setattr(account, "mkdir", drive.mkdir)
+    assert asyncio.run(account.ensure_dir_id("/target")) == "parent"
+    with pytest.raises(Pan115DirectoryPendingError):
+        asyncio.run(account.ensure_dir_id("/target/batch"))
+    with pytest.raises(Pan115DirectoryPendingError):
+        asyncio.run(account.ensure_dir_id("/根目录/target/batch"))
+    drive.ready = True
+    with pytest.raises(Pan115DirectoryError, match="不明确"):
+        asyncio.run(account.ensure_dir_id("/target/根目录/batch"))
+    assert asyncio.run(account.ensure_dir_id("/target/batch")) == "child"
+    assert drive.writes == 1
+    conn.close()
+
+
+def test_organizer_never_falls_back_after_bound_directory_rejects_changed_cid():
+    from app.services.organizer import AutoOrganizer
+
+    class Changed:
+        async def list_bound_directory(self, path, cid, **kwargs):
+            assert path == "/Media/demo" and cid == "original"
+            raise Pan115DirectoryError("原转存目录身份已变化")
+
+        async def list(self, *args, **kwargs):
+            pytest.fail("不能改用未固定 CID 的目录清单继续整理")
+
+    with pytest.raises(Pan115DirectoryError, match="身份已变化"):
+        asyncio.run(AutoOrganizer._target_listing(Changed(), "/Media/demo", "original"))

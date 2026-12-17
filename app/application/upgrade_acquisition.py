@@ -621,7 +621,7 @@ def authorize_group(
 
 async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
     """Process one persisted permission with the existing account's 115 client."""
-    from app.services.pan115 import Pan115DirectoryError
+    from app.services.pan115 import Pan115DirectoryError, Pan115DirectoryPendingError
 
     row = conn.execute(
         """SELECT a.state AS acquisition_state,a.scope_json,t.* FROM upgrade_acquisition a
@@ -654,6 +654,8 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
                 conn, client, dict(row), [(f.name, f.size) for f in selection]
             )
             url, path, cid = consume(conn, key, selection)
+        except Pan115DirectoryPendingError:
+            return "authorized"  # Resume read-only directory checks; no transfer was submitted.
         except (ValueError, Pan115DirectoryError):
             # Only cancel a not-yet-consumed permit; another runner could have
             # committed the claim already, including if its response is delayed.

@@ -131,6 +131,15 @@ class Pan115DirectoryError(RuntimeError):
         super().__init__(detail)
 
 
+class Pan115DirectoryPendingError(Pan115DirectoryError):
+    """An existing mkdir intent is observation-only until fresh membership confirms it."""
+
+    code = "directory_creation_pending"
+
+    def __init__(self):
+        super().__init__("原目录请求待核对，未再次创建")
+
+
 class Pan115DirectoryResponseError(Pan115DirectoryError):
     """115 accepted a directory lookup but did not expose a usable directory ID."""
 
@@ -761,6 +770,7 @@ class Pan115Client:
         self.user_agent = str(config.get("userAgent") or "Mozilla/5.0").strip() or "Mozilla/5.0"
         self.proxy = proxy
         self.direct = direct
+        self._directory_conn = conn
         self.guard = Pan115GuardRegistry.get(instance_id, conn=conn)
         self._recycled: Dict[str, float] = {}
 
@@ -1328,6 +1338,19 @@ class Pan115Client:
             return "0"
         if not clean_p.startswith("/"):
             clean_p = "/" + clean_p
+
+        conn = getattr(self, "_directory_conn", None)
+        if conn is not None and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloud_directory_intent'"
+        ).fetchone():
+            from app.application.cloud_directory import ensure_bound_directory
+
+            raw = (path or "").strip()
+            canonical = raw.removeprefix("/根目录") if raw.startswith("/根目录/") else raw
+            canonical = canonical if canonical.startswith("/") else "/" + canonical
+            if canonical != clean_p:
+                raise Pan115DirectoryError("目录路径包含不明确的根目录别名")
+            return await ensure_bound_directory(conn, self, self.instance_id, canonical)
 
         try:
             return await self.get_dir_id(clean_p)
