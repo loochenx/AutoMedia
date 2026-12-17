@@ -634,9 +634,17 @@ class LibraryPrewarmState(TransportModel):
     resultCount: int
 
 
+class LibraryGapScope(TransportModel):
+    subscriptionId: str
+    title: str
+    season: int | None = None
+    startEpisode: int
+
+
 class LibraryDetailResponse(LibraryItem):
     episodes: list[LibraryEpisode]
     prewarm: LibraryPrewarmState
+    gapScopes: list[LibraryGapScope] = Field(default_factory=list)
 
 
 class DiscoverySearchItem(TransportModel):

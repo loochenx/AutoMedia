@@ -55,6 +55,12 @@ class GapItem(BaseModel):
     decisionLabel: str | None = None
 
 
+class GapScope(BaseModel):
+    subscriptionId: str
+    season: int | None = None
+    episode: int | None = None
+
+
 class GapPage(BaseModel):
     total: int
     counts: dict[str, int]
@@ -62,6 +68,7 @@ class GapPage(BaseModel):
     searchable: int
     items: list[GapItem]
     outcomes: list[SourceOutcome]
+    scope: GapScope | None = None
 
 
 class NumberingReview(BaseModel):
@@ -92,9 +99,20 @@ def create_router(services: Any) -> APIRouter:
     router = APIRouter(prefix="/subscriptions/gaps")
 
     @router.get("", response_model=GapPage)
-    async def list_gaps(limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0), filter: GapFilter = "all"):
-        return gap_page(services.db_conn.connection(), services.library(), limit=limit, offset=offset, group=filter,
-                        pipeline=services.api_pipeline)
+    async def list_gaps(
+        limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0), filter: GapFilter = "all",
+        subscriptionId: str | None = Query(default=None, min_length=1, max_length=128),
+        season: int | None = Query(default=None, ge=0, le=9999),
+        episode: int | None = Query(default=None, ge=1, le=99999),
+    ):
+        if (season is not None and subscriptionId is None) or (episode is not None and season is None):
+            raise HTTPException(422, "请指定缺集所属订阅和季")
+        result = gap_page(services.db_conn.connection(), services.library(), limit=limit, offset=offset, group=filter,
+                          pipeline=services.api_pipeline, subscription_id=subscriptionId,
+                          season_filter=season, episode_filter=episode)
+        if subscriptionId is not None:
+            result["scope"] = GapScope(subscriptionId=subscriptionId, season=season, episode=episode)
+        return result
 
     @router.get("/numbering-audit", response_model=NumberingAudit)
     async def audit_numbering(limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0)):

@@ -37,6 +37,13 @@ export function MediaDetailPage() {
     seasons.get(episode.season)!.push(episode);
   }
   const seasonNumbers = [...seasons.keys()].sort((a, b) => a - b);
+  const gapUrl = (subscriptionId: string, season?: number, episode?: number) => {
+    const params = new URLSearchParams({subscriptionId});
+    if(season!==undefined) params.set("season",String(season));
+    if(episode!==undefined) params.set("episode",String(episode));
+    return "/subscriptions/gaps?"+params.toString();
+  };
+  const gapScopes=media.gapScopes ?? [];
   return (
     <>
       {back}
@@ -57,17 +64,26 @@ export function MediaDetailPage() {
             <div className="section-head">
               <h2>每集状态</h2>
               <span className="muted">{media.subscriptionTracked ? "已订阅追更" : "未订阅追更"}</span>
+              {gapScopes.length === 1 && <Link to={gapUrl(gapScopes[0].subscriptionId)}>查看缺集</Link>}
+              {gapScopes.length > 1 && <details><summary>选择订阅查看缺集</summary><ul>
+                {gapScopes.map(scope=><li key={scope.subscriptionId}><Link to={gapUrl(scope.subscriptionId)}>
+                  {scope.title} · {scope.season==null ? "整剧" : scope.season===0 ? "特别篇" : `第 ${scope.season} 季`}
+                </Link></li>)}
+              </ul></details>}
             </div>
             {!seasonNumbers.length && <Empty>还没有分集记录</Empty>}
             {seasonNumbers.map((season) => {
               const rows = seasons.get(season)!;
-              const episodes = <div className="episode-grid">{rows.map((episode) => (
-                <div className="episode" key={`${episode.season}-${episode.episode}`}>
+              const episodes = <div className="episode-grid">{rows.map((episode) => {
+                const eligible = episode.aired && episode.status !== "completed" ? gapScopes.filter(
+                  scope=>(scope.season==null || scope.season===episode.season) && episode.episode>=scope.startEpisode) : [];
+                return <div className="episode" key={`${episode.season}-${episode.episode}`}>
                   <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
                   <span>{episode.title || "未命名"}</span>
                   <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
-                </div>
-              ))}</div>;
+                  {eligible.length === 1 && <Link to={gapUrl(eligible[0].subscriptionId,episode.season,episode.episode)}>核对本集</Link>}
+                </div>;
+              })}</div>;
               return seasonNumbers.length === 1 ? <div key={season}>{episodes}</div> : (
                 <details className="episode-season" key={season} open={season === seasonNumbers[0]}>
                   <summary><strong>{season === 0 ? "特别篇" : `第 ${season} 季`}</strong><span className="disclosure-meta">{rows.length} 集</span></summary>

@@ -4153,6 +4153,16 @@
             "title": "Outcomes",
             "type": "array"
           },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GapScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "searchable": {
             "title": "Searchable",
             "type": "integer"
@@ -4210,6 +4220,41 @@
           }
         },
         "title": "GapRefresh",
+        "type": "object"
+      },
+      "GapScope": {
+        "properties": {
+          "episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "subscriptionId": {
+            "title": "Subscriptionid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subscriptionId"
+        ],
+        "title": "GapScope",
         "type": "object"
       },
       "GapSearch": {
@@ -6751,6 +6796,13 @@
             "title": "Expectedepisodecountknown",
             "type": "boolean"
           },
+          "gapScopes": {
+            "items": {
+              "$ref": "#/components/schemas/LibraryGapScope"
+            },
+            "title": "Gapscopes",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -7018,6 +7070,41 @@
           "status"
         ],
         "title": "LibraryEpisode",
+        "type": "object"
+      },
+      "LibraryGapScope": {
+        "additionalProperties": true,
+        "properties": {
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "startEpisode": {
+            "title": "Startepisode",
+            "type": "integer"
+          },
+          "subscriptionId": {
+            "title": "Subscriptionid",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subscriptionId",
+          "title",
+          "startEpisode"
+        ],
+        "title": "LibraryGapScope",
         "type": "object"
       },
       "LibraryItem": {
@@ -24914,6 +25001,60 @@
               ],
               "title": "Filter",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subscriptionId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Subscriptionid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "season",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 9999,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Season"
+            }
+          },
+          {
+            "in": "query",
+            "name": "episode",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 99999,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Episode"
             }
           }
         ],

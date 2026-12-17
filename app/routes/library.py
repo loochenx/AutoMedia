@@ -93,6 +93,14 @@ def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
         "missingEpisodeCount": len(missing),
         "activeTaskCount": len(active),
         "subscriptionTracked": bool(subscriptions),
+        # A displayed season uses the canonical work's numbering. Do not
+        # point it at a differently numbered alias or guess by title.
+        "gapScopes": [
+            {"subscriptionId": sub["id"], "title": sub["title"], "season": sub.get("season"),
+             "startEpisode": max(1, int(sub.get("start_episode") or 1))}
+            for sub in subscriptions if int(sub["tmdb_id"]) == tmdb_id and sub.get("enabled")
+            and not sub.get("archived_at") and not sub.get("reconcile_token")
+        ],
         "latestEpisodeSeason": latest["season"] if latest else None,
         "latestEpisodeNumber": latest["episode"] if latest else None,
         "latestEpisodeSource": latest["source"] if latest else None,

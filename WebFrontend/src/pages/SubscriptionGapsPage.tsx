@@ -36,6 +36,19 @@ export function SubscriptionGapsPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const filter = filters.find(key => key === params.get("filter")) ?? "all";
+  const subscriptionId = params.get("subscriptionId");
+  const season = params.get("season");
+  const episode = params.get("episode");
+  const scoped = params.has("subscriptionId") || params.has("season") || params.has("episode");
+  const scopeValid = !scoped || (!!subscriptionId && subscriptionId.length<=128
+    && (season===null || /^\d{1,4}$/.test(season))
+    && (episode===null || (season!==null && /^[1-9]\d{0,4}$/.test(episode))));
+  const requestScope = new URLSearchParams();
+  if (subscriptionId) requestScope.set("subscriptionId",subscriptionId);
+  if (season!==null) requestScope.set("season",season);
+  if (episode!==null) requestScope.set("episode",episode);
+  const setPage = (values: Record<string,string>) =>
+    setParams(new URLSearchParams([...requestScope,...Object.entries(values)]));
   const rawOffset = Number(params.get("offset"));
   const offset = Number.isSafeInteger(rawOffset) && rawOffset > 0 ? rawOffset : 0;
   const action = useActionFeedback();
@@ -45,12 +58,17 @@ export function SubscriptionGapsPage() {
   const confirmation = useConfirm();
   const returnState = { gapSearch: params.toString() };
   const list = useQuery({
-    queryKey: ["subscriptions", "gaps", filter, offset],
-    queryFn: ({ signal }) => api<GapPage>(`${endpoint}?limit=${limit}&offset=${offset}&filter=${filter}`, { signal }),
+    queryKey: ["subscriptions", "gaps", filter, offset, requestScope.toString()],
+    enabled:scopeValid,
+    queryFn: ({ signal }) => api<GapPage>(`${endpoint}?limit=${limit}&offset=${offset}&filter=${filter}${scoped?"&"+requestScope:""}`, { signal }),
     refetchInterval: query => document.hidden ? false
       : (pendingIds.length || query.state.data?.items.some(row => episodeWorkActive(row.episodeWork))) ? 3000 : 15000,
   });
-  const { data } = list;
+  const checkedScope = list.data?.scope;
+  const wrongScope = scoped && !!list.data && (checkedScope?.subscriptionId!==subscriptionId ||
+    (checkedScope?.season ?? null)!==(season===null?null:Number(season)) ||
+    (checkedScope?.episode ?? null)!==(episode===null?null:Number(episode)));
+  const data = wrongScope ? undefined : list.data;
   const batchIds = filter === "waiting" ? (data?.items ?? []).flatMap(
     item => item.taskId && item.canSearch && !episodeWorkActive(item.episodeWork) ? [item.taskId] : [],
   ) : [];
@@ -82,19 +100,22 @@ export function SubscriptionGapsPage() {
       onSelect: () => navigate("/resources?action=message", { state: returnState }),
     }]} />
     {confirmation.element}
+    {(!scopeValid || wrongScope) && <p role="alert">无法确认此缺集范围。未展示其他订阅或剧集。</p>}
     {list.error && <ErrorState error={list.error} />}
     {list.isLoading && <Loading />}
     {data && <div className="panel-stack">
+      {scoped && <p>当前范围：{episode !== null && season !== null ? episodeCoordinateLabel(Number(season),Number(episode))
+        : season !== null ? season==="0"?"特别篇":`第 ${season} 季` : "当前订阅"} · <Link to="/subscriptions/gaps">查看全部缺集</Link></p>}
       {data.inventoryBlocked > 0 && <aside className="list-row" role="status">
         <div>{data.inventoryBlocked} 个订阅等待库存核对，暂未计入缺集。</div>
         <Link className="button-link" to="/library/assets">查看库存</Link>
       </aside>}
       <SegmentedFilter label="按处理进度筛选" showLabel value={filter}
         options={filters.map(key => [key, `${gapGroupLabels[key]} ${data.counts[key]}`])}
-        onChange={value => setParams(value === "all" ? {} : { filter: value })} />
+        onChange={value => setPage(value === "all" ? {} : { filter: value })} />
       <ActionNotice feedback={action.feedback} />
       {submittedId && <Link to={jobDetailUrl(`job:${submittedId}`)} state={returnState}>查看本轮补搜</Link>}
-      {!data.items.length ? <Empty action={!offset && filter !== "all" && <button type="button" onClick={() => setParams({})}>清除筛选</button>}>
+      {!data.items.length ? <Empty action={!offset && filter !== "all" && <button type="button" onClick={() => setPage({})}>清除筛选</button>}>
         {offset ? "本页已无缺集" : filter === "all" ? "暂无已确认的缺集" : "此状态下暂无缺集"}
       </Empty> :
         <div className="list">
@@ -137,7 +158,7 @@ export function SubscriptionGapsPage() {
           })}
         </div>}
       <OffsetPager offset={offset} limit={limit} total={data.total} label="缺集分页" disabled={list.isFetching}
-        onChange={next => setParams({ filter, offset: String(next) })} />
+        onChange={next => setPage({ filter, offset: String(next) })} />
       {!!data.outcomes?.length && <details className="gap-outcomes">
         <summary>渠道补集效果</summary>
         <table>
@@ -149,7 +170,7 @@ export function SubscriptionGapsPage() {
         </table>
         <p>当前覆盖按缺集索引统计。累计补齐仅计有交付回执的补搜或换源剧集，各来源分别去重。</p>
       </details>}
-      <NumberingAudit returnState={returnState} />
+      {!scoped && <NumberingAudit returnState={returnState} />}
     </div>}
   </>;
 }

@@ -4804,6 +4804,7 @@ export interface components {
             items: components["schemas"]["GapItem"][];
             /** Outcomes */
             outcomes: components["schemas"]["SourceOutcome"][];
+            scope?: components["schemas"]["GapScope"] | null;
             /** Searchable */
             searchable: number;
             /** Total */
@@ -4820,6 +4821,15 @@ export interface components {
             requestId?: string | null;
             /** Taskids */
             taskIds?: string[] | null;
+        };
+        /** GapScope */
+        GapScope: {
+            /** Episode */
+            episode?: number | null;
+            /** Season */
+            season?: number | null;
+            /** Subscriptionid */
+            subscriptionId: string;
         };
         /** GapSearch */
         GapSearch: {
@@ -5524,6 +5534,8 @@ export interface components {
             expectedEpisodeCount: number;
             /** Expectedepisodecountknown */
             expectedEpisodeCountKnown: boolean;
+            /** Gapscopes */
+            gapScopes?: components["schemas"]["LibraryGapScope"][];
             /** Id */
             id: string;
             /** Kind */
@@ -5588,6 +5600,19 @@ export interface components {
             taskId?: string | null;
             /** Title */
             title?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** LibraryGapScope */
+        LibraryGapScope: {
+            /** Season */
+            season?: number | null;
+            /** Startepisode */
+            startEpisode: number;
+            /** Subscriptionid */
+            subscriptionId: string;
+            /** Title */
+            title: string;
         } & {
             [key: string]: unknown;
         };
@@ -12722,6 +12747,9 @@ export interface operations {
                 limit?: number;
                 offset?: number;
                 filter?: "all" | "waiting" | "unavailable" | "review" | "processing";
+                subscriptionId?: string | null;
+                season?: number | null;
+                episode?: number | null;
             };
             header?: never;
             path?: never;

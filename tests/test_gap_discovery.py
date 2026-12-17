@@ -145,6 +145,16 @@ def test_gap_routes_reject_stale_selection_and_redact_invalid_source(setup):
         api.include_router(route.create_router(services))
     with TestClient(api) as client:
         assert client.get("/subscriptions/gaps").json()["total"] == 1
+        subscription = task["subscription_id"]
+        query = {"subscriptionId": subscription, "season": 1, "episode": 1}
+        scoped = client.get("/subscriptions/gaps", params=query).json()
+        assert scoped["scope"] == query
+        assert scoped["total"] == 1 and scoped["items"][0]["taskId"] == task["id"]
+        for change in ({"subscriptionId": "unknown"}, {"season": 2}, {"episode": 2}):
+            excluded = client.get("/subscriptions/gaps", params={**query, **change}).json()
+            assert excluded["total"] == 0 and excluded["items"] == []
+        assert client.get("/subscriptions/gaps", params={"season": 1}).status_code == 422
+        assert client.get("/subscriptions/gaps", params={"subscriptionId": subscription, "episode": 1}).status_code == 422
         assert client.post("/subscriptions/gaps/refresh", json={"taskIds": ["gone"]}).status_code == 409
         assert client.post("/subscriptions/gaps/refresh", json={"taskIds": [task["id"]]}).json()["jobId"]
         result = client.post("/api/v1/external-sources", json={"url": "https://example.com/?token=private"})
