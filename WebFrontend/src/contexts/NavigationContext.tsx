@@ -5,13 +5,24 @@ import { posterListPosition } from "../components/posterReturn";
 import { DraftContext, type DraftRegistry } from "./DraftContext";
 export { useUnsavedChanges } from "./DraftContext";
 
+function onlyIntakeReceiptChanged(currentSearch: string, nextSearch: string): boolean {
+  const current=new URLSearchParams(currentSearch), next=new URLSearchParams(nextSearch);
+  if(current.get("action")!=="message" || next.get("action")!=="message") return false;
+  current.delete("intakeOp"); next.delete("intakeOp");
+  return current.toString()===next.toString();
+}
+
 export function NavigationProvider({ children }: { children: ReactNode }) {
   const drafts = useRef(new Set<string>());
   const registry = useRef<DraftRegistry>({
     set: (id, dirty) => { if (dirty) drafts.current.add(id); else drafts.current.delete(id); },
   });
   const blocker = useBlocker(useCallback<BlockerFunction>(({ currentLocation, nextLocation }) =>
-    drafts.current.size > 0 && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search), []));
+    drafts.current.size > 0 && (
+      currentLocation.pathname !== nextLocation.pathname ||
+      (currentLocation.search !== nextLocation.search && !(currentLocation.pathname === "/resources"
+        && onlyIntakeReceiptChanged(currentLocation.search,nextLocation.search)))
+    ), []));
   useBeforeUnload(useCallback((event) => {
     if (!drafts.current.size) return;
     event.preventDefault();

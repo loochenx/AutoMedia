@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading } from "../components/UI";
-import { useActionFeedback, useVisiblePollInterval } from "../hooks";
+import { markFormSaved, useActionFeedback, useVisiblePollInterval } from "../hooks";
 import type {
   MessageCommitResponse as CommitResult,
   MessageLinkMatch as LinkMatch,
@@ -573,6 +573,7 @@ export function MessageIntakeDialog({
   const [completed, setCompleted] = useState<Set<string>>(new Set());
   const [unknown, setUnknown] = useState(false);
   const action = useActionFeedback();
+  const receiptAnchor = useRef<HTMLDivElement>(null);
   const localOperations = useRef(new Set<string>());
   const operationIds = [...new Set(params.getAll("intakeOp")
     .filter(value=>/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)))].slice(-3);
@@ -619,6 +620,9 @@ export function MessageIntakeDialog({
   });
 
   const viewResult = (data: CommitResult, receiptId?: string) => {
+    // Opening the accepted result is explicit. Clear the submitted dialog draft
+    // before changing its result params, not after the router evaluates blockers.
+    markFormSaved(receiptAnchor.current);
     if (data.scanJobs.length || receiptId) {
       setParams(current => {
         const next = new URLSearchParams(current);
@@ -677,7 +681,7 @@ export function MessageIntakeDialog({
   }, undefined, { commitDraft: true });
 
   return (
-    <>
+    <div ref={receiptAnchor}>
       {batch.length ? (
         <BatchPickScreen batch={batch} attachedTaskCount={result?.attachedTaskCount ?? recovered?.attachedTaskCount ?? 0} onClose={onClose} onDone={onDone} />
       ) : result || works.length ? (
@@ -730,6 +734,6 @@ export function MessageIntakeDialog({
         )}</ul>
       ) : null}
       <ActionNotice feedback={action.feedback} />
-    </>
+    </div>
   );
 }
