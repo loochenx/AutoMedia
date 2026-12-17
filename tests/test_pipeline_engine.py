@@ -518,7 +518,7 @@ def test_empty_share_receive_is_reconciled_and_does_not_wait_90_minutes(monkeypa
     failed = engine.store.get_task(task["id"])
     assert failed["state"] == TaskState.FAILED.value
     assert failed["failure_code"] == "provider_unconfirmed"
-    assert "已提示存在原转存" in failed["failure_detail"]
+    assert "原转存尚未确认" in failed["failure_detail"]
     assert failed["retryable"] is False
     assert drive_client.share_receive_status.await_count == 2
     # Old databases may still carry retryable=1 for this outcome.  The service
@@ -2671,7 +2671,7 @@ def test_confirm_transfer_reports_a_transfer_thats_already_failed(
     assert after["failure_code"] == failure_code
     assert after["resume_state"] == TaskState.PENDING_TRANSFER.value
     if expects_reusable_wording:
-        assert "可重新提交" in after["failure_detail"]
+        assert "请核对" in after["failure_detail"]
     else:
         assert "共享转存任务失败" in after["failure_detail"]
     conn.close()

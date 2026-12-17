@@ -39,25 +39,24 @@ function renderResourcesTab(settings: Record<string, unknown>) {
   return fetchMock;
 }
 
-describe("整理去重规则", () => {
+describe("候选优选规则", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   it("两个选项都在，默认停在画质优先", async () => {
     renderResourcesTab(baseSettings);
-    const select = await screen.findByLabelText("整理去重规则");
+    const select = await screen.findByLabelText("候选优选规则");
 
     expect(within(select).getByRole("button", { name: "画质优先", pressed: true })).toBeVisible();
     expect(within(select).getByRole("button", { name: "文件大小优先", pressed: false })).toBeVisible();
   });
 
-  // 这条规则会删掉 115 上的文件，说明必须跟着当前选项走，不能笼统写「按规则保留一个」。
   it("提示文案随选项改变，说清按什么比", async () => {
     const fetchMock = renderResourcesTab(baseSettings);
-    const select = await screen.findByLabelText("整理去重规则");
+    const select = await screen.findByLabelText("候选优选规则");
     expect(screen.getByText(/分辨率、动态范围、位深/)).toBeTruthy();
 
     fireEvent.click(within(select).getByRole("button", { name: "文件大小优先" }));
-    expect(screen.getByText(/同集保留较大文件/)).toBeTruthy();
+    expect(screen.getByText(/同集候选优先选择较大文件/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));
     await waitFor(() => {

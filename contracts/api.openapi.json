@@ -1,6 +1,192 @@
 {
   "components": {
     "schemas": {
+      "AcquisitionAccepted": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "state": {
+            "const": "authorized",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ],
+        "title": "AcquisitionAccepted",
+        "type": "object"
+      },
+      "AcquisitionConsent": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "previewId": {
+            "maxLength": 36,
+            "minLength": 36,
+            "title": "Previewid",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "version",
+          "previewId",
+          "confirm"
+        ],
+        "title": "AcquisitionConsent",
+        "type": "object"
+      },
+      "AcquisitionGroup": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "count"
+        ],
+        "title": "AcquisitionGroup",
+        "type": "object"
+      },
+      "AcquisitionGroupFile": {
+        "properties": {
+          "itemId": {
+            "title": "Itemid",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "itemId",
+          "name",
+          "size"
+        ],
+        "title": "AcquisitionGroupFile",
+        "type": "object"
+      },
+      "AcquisitionGroupRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "groupId": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Groupid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "groupId"
+        ],
+        "title": "AcquisitionGroupRequest",
+        "type": "object"
+      },
+      "AcquisitionGroupTicket": {
+        "properties": {
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AcquisitionGroupFile"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "previewId": {
+            "title": "Previewid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "previewId",
+          "expiresAt",
+          "items"
+        ],
+        "title": "AcquisitionGroupTicket",
+        "type": "object"
+      },
+      "AcquisitionPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "resourceId": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Resourceid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId"
+        ],
+        "title": "AcquisitionPreview",
+        "type": "object"
+      },
+      "AcquisitionTicket": {
+        "properties": {
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "previewId": {
+            "title": "Previewid",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "previewId",
+          "expiresAt",
+          "name",
+          "size"
+        ],
+        "title": "AcquisitionTicket",
+        "type": "object"
+      },
       "AdoptExistingFile": {
         "properties": {
           "assetId": {
@@ -724,6 +910,28 @@
         "title": "ClearFailedResponse",
         "type": "object"
       },
+      "Command": {
+        "additionalProperties": false,
+        "properties": {
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "version"
+        ],
+        "title": "Command",
+        "type": "object"
+      },
       "ComponentStatus": {
         "additionalProperties": true,
         "properties": {
@@ -760,6 +968,28 @@
         "title": "ComponentStatus",
         "type": "object"
       },
+      "ConfirmPriorFile": {
+        "properties": {
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Operationid",
+            "type": "string"
+          },
+          "reuseToken": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Reusetoken",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "reuseToken"
+        ],
+        "title": "ConfirmPriorFile",
+        "type": "object"
+      },
       "ConfirmTransferFile": {
         "properties": {
           "fileId": {
@@ -793,6 +1023,38 @@
           "fileId"
         ],
         "title": "ConfirmTransferFile",
+        "type": "object"
+      },
+      "Confirmation": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Selection"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "version",
+          "items"
+        ],
+        "title": "Confirmation",
         "type": "object"
       },
       "ConfirmedTransferPack": {
@@ -9403,6 +9665,224 @@
         "title": "PlayerSubscriptionSettingsResponse",
         "type": "object"
       },
+      "Policy": {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Audio",
+            "type": "string"
+          },
+          "autoAcquire": {
+            "default": false,
+            "title": "Autoacquire",
+            "type": "boolean"
+          },
+          "autoReplace": {
+            "default": false,
+            "title": "Autoreplace",
+            "type": "boolean"
+          },
+          "codec": {
+            "anyOf": [
+              {
+                "enum": [
+                  "H.264",
+                  "H.265"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codec"
+          },
+          "depth": {
+            "anyOf": [
+              {
+                "enum": [
+                  8,
+                  10,
+                  12
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depth"
+          },
+          "dynamic": {
+            "items": {
+              "enum": [
+                "SDR",
+                "HDR",
+                "DV"
+              ],
+              "type": "string"
+            },
+            "maxItems": 3,
+            "title": "Dynamic",
+            "type": "array"
+          },
+          "exclude": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Exclude",
+            "type": "array"
+          },
+          "excludeEpisodes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Excludeepisodes",
+            "type": "array"
+          },
+          "excludeSeasons": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 100,
+            "title": "Excludeseasons",
+            "type": "array"
+          },
+          "hours": {
+            "default": 24,
+            "enum": [
+              6,
+              12,
+              24,
+              72
+            ],
+            "title": "Hours",
+            "type": "integer"
+          },
+          "include": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Include",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "maxBytes": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maxbytes"
+          },
+          "preferredSource": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pansou",
+                  "rss",
+                  "telegram",
+                  "torznab"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferredsource"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "enum": [
+                  720,
+                  1080,
+                  2160
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "tmdbId": {
+            "exclusiveMinimum": 0.0,
+            "title": "Tmdbid",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "tmdbId"
+        ],
+        "title": "Policy",
+        "type": "object"
+      },
+      "Preview": {
+        "additionalProperties": false,
+        "properties": {
+          "assets": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Assets",
+            "type": "array"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/Policy"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "version",
+          "policy"
+        ],
+        "title": "Preview",
+        "type": "object"
+      },
       "QRCookieExchangePayload": {
         "description": "One-time QR exchange ticket; the Cookie never crosses this boundary.",
         "properties": {
@@ -10914,6 +11394,61 @@
         "title": "ResourceRefresh",
         "type": "object"
       },
+      "ResourceReview": {
+        "properties": {
+          "category": {
+            "enum": [
+              "version_choice",
+              "ownership",
+              "media_spec",
+              "original_request",
+              "file_selection",
+              "identity_conflict"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "reason",
+          "path",
+          "category"
+        ],
+        "title": "ResourceReview",
+        "type": "object"
+      },
       "ResourceStats": {
         "additionalProperties": true,
         "properties": {
@@ -11248,6 +11783,37 @@
         "title": "ResourceWait",
         "type": "object"
       },
+      "RuleCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/Policy"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "version",
+          "policy"
+        ],
+        "title": "RuleCommand",
+        "type": "object"
+      },
       "ScanScheduleRequest": {
         "properties": {
           "enabled": {
@@ -11412,6 +11978,35 @@
           "candidateId"
         ],
         "title": "SelectCandidate",
+        "type": "object"
+      },
+      "Selection": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmOwned": {
+            "default": false,
+            "title": "Confirmowned",
+            "type": "boolean"
+          },
+          "fileId": {
+            "title": "Fileid",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "versionId": {
+            "title": "Versionid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "versionId",
+          "fileId"
+        ],
+        "title": "Selection",
         "type": "object"
       },
       "ServiceTestResult": {
@@ -17417,6 +18012,58 @@
         "title": "TmdbSiblingsResponse",
         "type": "object"
       },
+      "TrackInspection": {
+        "additionalProperties": false,
+        "properties": {
+          "candidateFileId": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidatefileid"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "version"
+        ],
+        "title": "TrackInspection",
+        "type": "object"
+      },
+      "TrackInspectionAccepted": {
+        "properties": {
+          "deduplicated": {
+            "title": "Deduplicated",
+            "type": "boolean"
+          },
+          "jobId": {
+            "title": "Jobid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "deduplicated"
+        ],
+        "title": "TrackInspectionAccepted",
+        "type": "object"
+      },
       "TransferFileCheckOutcome": {
         "additionalProperties": true,
         "properties": {
@@ -17717,6 +18364,17 @@
           "reason": {
             "title": "Reason",
             "type": "string"
+          },
+          "reuseToken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reusetoken"
           },
           "status": {
             "enum": [
@@ -18470,7 +19128,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "5.6.1"
+    "version": "6.0.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -19688,6 +20346,118 @@
           }
         },
         "summary": "Auth Session"
+      }
+    },
+    "/api/v1/cloud-files": {
+      "get": {
+        "operationId": "files_api_v1_cloud_files_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Files"
+      }
+    },
+    "/api/v1/cloud-files/{key}": {
+      "get": {
+        "operationId": "file_api_v1_cloud_files__key__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "File"
+      }
+    },
+    "/api/v1/cloud-files/{key}/verify": {
+      "post": {
+        "operationId": "verify_api_v1_cloud_files__key__verify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify"
       }
     },
     "/api/v1/dashboard": {
@@ -22235,6 +23005,137 @@
         "summary": "Update Operation Schedule"
       }
     },
+    "/api/v1/organize-plans/{key}": {
+      "get": {
+        "operationId": "detail_api_v1_organize_plans__key__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Detail"
+      }
+    },
+    "/api/v1/organize-plans/{key}/cancel": {
+      "post": {
+        "operationId": "cancel_unused_plan_api_v1_organize_plans__key__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Command"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Unused Plan"
+      }
+    },
+    "/api/v1/organize-plans/{key}/confirm": {
+      "post": {
+        "operationId": "resume_api_v1_organize_plans__key__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Command"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resume"
+      }
+    },
     "/api/v1/player-subscriptions": {
       "get": {
         "operationId": "settings_api_v1_player_subscriptions_get",
@@ -22305,6 +23206,163 @@
           }
         },
         "summary": "Revoke"
+      }
+    },
+    "/api/v1/recycle-entries": {
+      "get": {
+        "operationId": "recycling_api_v1_recycle_entries_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Recycling"
+      }
+    },
+    "/api/v1/recycle-entries/{key}/confirm": {
+      "post": {
+        "operationId": "confirm_recycle_api_v1_recycle_entries__key__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Command"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Recycle"
+      }
+    },
+    "/api/v1/recycle-entries/{key}/keep": {
+      "post": {
+        "operationId": "keep_api_v1_recycle_entries__key__keep_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Command"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Keep"
+      }
+    },
+    "/api/v1/recycle-entries/{key}/restore": {
+      "post": {
+        "operationId": "restore_api_v1_recycle_entries__key__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Command"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore"
       }
     },
     "/api/v1/resources": {
@@ -23034,6 +24092,54 @@
           }
         },
         "summary": "Confirm Review"
+      }
+    },
+    "/api/v1/reviews": {
+      "get": {
+        "operationId": "reviews_api_v1_reviews_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "upgrade"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ResourceReview"
+                  },
+                  "title": "Response Reviews Api V1 Reviews Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reviews"
       }
     },
     "/api/v1/settings": {
@@ -25517,6 +26623,55 @@
         "summary": "Confirm Transfer File"
       }
     },
+    "/api/v1/tasks/{task_id}/confirm-prior-file": {
+      "post": {
+        "operationId": "confirm_prior_file_api_v1_tasks__task_id__confirm_prior_file_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmPriorFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskActionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Prior File"
+      }
+    },
     "/api/v1/tasks/{task_id}/recheck-transfer-files": {
       "post": {
         "operationId": "recheck_transfer_files_api_v1_tasks__task_id__recheck_transfer_files_post",
@@ -26738,6 +27893,881 @@
           }
         },
         "summary": "Preview Sources"
+      }
+    },
+    "/api/v1/transfers": {
+      "get": {
+        "operationId": "transfers_api_v1_transfers_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Transfers"
+      }
+    },
+    "/api/v1/transfers/{key}": {
+      "get": {
+        "operationId": "transfer_api_v1_transfers__key__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Transfer"
+      }
+    },
+    "/api/v1/transfers/{key}/recheck": {
+      "post": {
+        "operationId": "recheck_api_v1_transfers__key__recheck_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Recheck"
+      }
+    },
+    "/api/v1/upgrade-assets": {
+      "get": {
+        "operationId": "inventory_api_v1_upgrade_assets_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Inventory"
+      }
+    },
+    "/api/v1/upgrade-capabilities": {
+      "get": {
+        "operationId": "upgrade_capabilities_api_v1_upgrade_capabilities_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Upgrade Capabilities"
+      }
+    },
+    "/api/v1/upgrade-rules": {
+      "get": {
+        "operationId": "rules_api_v1_upgrade_rules_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Rules"
+      },
+      "post": {
+        "operationId": "create_api_v1_upgrade_rules_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create"
+      }
+    },
+    "/api/v1/upgrade-rules/{key}": {
+      "delete": {
+        "operationId": "stop_api_v1_upgrade_rules__key__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Command"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop"
+      },
+      "patch": {
+        "operationId": "edit_api_v1_upgrade_rules__key__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit"
+      }
+    },
+    "/api/v1/upgrade-rules/{key}/check": {
+      "post": {
+        "operationId": "schedule_api_v1_upgrade_rules__key__check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Command"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Schedule"
+      }
+    },
+    "/api/v1/upgrade-runs": {
+      "get": {
+        "operationId": "runs_api_v1_upgrade_runs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Runs"
+      },
+      "post": {
+        "operationId": "preview_api_v1_upgrade_runs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Preview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}": {
+      "get": {
+        "operationId": "run_api_v1_upgrade_runs__key__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/acquisition-group-confirm": {
+      "post": {
+        "operationId": "confirm_acquisition_group_api_v1_upgrade_runs__key__acquisition_group_confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionConsent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Acquisition Group"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/acquisition-group-preview": {
+      "post": {
+        "operationId": "preview_acquisition_group_api_v1_upgrade_runs__key__acquisition_group_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionGroupTicket"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Acquisition Group"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/acquisition-groups": {
+      "get": {
+        "operationId": "acquisition_groups_api_v1_upgrade_runs__key__acquisition_groups_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AcquisitionGroup"
+                  },
+                  "title": "Response Acquisition Groups Api V1 Upgrade Runs  Key  Acquisition Groups Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Acquisition Groups"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/cancel": {
+      "post": {
+        "operationId": "cancel_api_v1_upgrade_runs__key__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Command"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/confirm": {
+      "post": {
+        "operationId": "confirm_api_v1_upgrade_runs__key__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Confirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/acquisition-confirm": {
+      "post": {
+        "operationId": "confirm_acquisition_api_v1_upgrade_runs__key__items__item_id__acquisition_confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionConsent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Acquisition"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/acquisition-preview": {
+      "post": {
+        "operationId": "prepare_acquisition_api_v1_upgrade_runs__key__items__item_id__acquisition_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionPreview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionTicket"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Prepare Acquisition"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/catalog-candidates": {
+      "get": {
+        "operationId": "catalog_candidates_api_v1_upgrade_runs__key__items__item_id__catalog_candidates_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Catalog Candidates"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/inspect-tracks": {
+      "post": {
+        "operationId": "inspect_tracks_api_v1_upgrade_runs__key__items__item_id__inspect_tracks_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackInspection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackInspectionAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Inspect Tracks"
       }
     }
   }

@@ -239,11 +239,11 @@ function ResourcesTab({ form, set }: TabProps) {
       </FormSection>
       <FormSection title="整理入库">
         <div className="field-group">
-          <SegmentedFilter label="整理去重规则" showLabel value={form.organizeDedupeRule || "quality"}
+          <SegmentedFilter label="候选优选规则" showLabel value={form.organizeDedupeRule || "quality"}
             options={[["quality", "画质优先"], ["size", "文件大小优先"]]} onChange={value => set("organizeDedupeRule", value)} />
           <p className="form-hint">
-            {form.organizeDedupeRule === "size" ? "同集保留较大文件。" : "同集按分辨率、动态范围、位深比较，最后比较大小。"}
-            淘汰文件移入 115 回收站，并清理对应 STRM。
+            {form.organizeDedupeRule === "size" ? "同集候选优先选择较大文件。" : "同集按分辨率、动态范围、位深比较，最后比较大小。"}
+            已有版本保持不变。
           </p>
         </div>
       </FormSection>

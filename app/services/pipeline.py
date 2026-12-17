@@ -263,6 +263,11 @@ class PipelineEngine:
     async def _worker_step(self) -> None:
         task = self.store.acquire_next(lease_seconds=180)
         if not task:
+            from app.application.replacement import step
+            from app.application import recycling, upgrade_acquisition
+            if (await step(self) or await recycling.step(self) or await upgrade_acquisition.step(self)
+                    or await upgrade_acquisition.step_automatic(self)):
+                return
             await asyncio.sleep(1)
             return
         try:

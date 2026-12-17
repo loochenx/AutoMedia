@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
+from app.application.acquisition import physical_root
 import sqlite3
 import threading
 
@@ -111,8 +112,20 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
     transfer=original_received_transfer(conn,task)
     listed=_received_manifest(transfer)
     source,submission=received_submission(conn,transfer,task_id)
-    files=capture_original_files(listed,transfer['target_dir'])
+    files=capture_original_files(listed,physical_root(conn,transfer))
     matches=resolve_original_files(conn,source,files,checkpoint=checkpoint)
+    index=EpisodeIdentityStore(conn)
+    for match in matches:
+        if match.state!='resolved' or len(match.episode_ids)!=1:
+            continue
+        coordinate=index.output(match.episode_ids[0])
+        if coordinate:
+            value=json.dumps(dict(kind="tv",tmdb_id=coordinate.tmdb_id,season=coordinate.season,
+                                  episode=coordinate.episode),sort_keys=True)
+            conn.execute("""UPDATE cloud_file SET state=CASE WHEN identity_json IS NULL OR identity_json=?
+                         THEN state ELSE 'conflict' END,identity_json=coalesce(identity_json,?)
+                         WHERE transfer_id=? AND fid=? AND state='candidate'""",
+                         (value,value,transfer["id"],match.file.file_id))
     target=context['episode_identity_id']
     winners=[match for match in matches if match.state=='resolved' and match.episode_ids==(target,)]
     if selected_file_id is not None:
@@ -176,7 +189,7 @@ def _preview_received_files(conn: sqlite3.Connection, task: dict, transfer: dict
             if not _complete_manifest(original, submission.selected_file_ids):
                 return None
             files = _received_manifest(original)
-        observed=capture_original_files(files,original['target_dir'])
+        observed=capture_original_files(files,physical_root(conn,original))
         target=json.loads(task['delivery_context_json'])['episode_identity_id']
         return target, resolve_original_files(conn,source,observed)
     finally:
@@ -255,7 +268,7 @@ def strictly_reusable_pack(
             if not _complete_manifest(row, submission.selected_file_ids):
                 continue
             listed = _received_manifest(row)
-            files = capture_original_files(listed, row["target_dir"])
+            files = capture_original_files(listed, physical_root(conn,row))
             hits = [match for match in resolve_original_files(conn, source, files)
                     if match.state == "resolved" and match.episode_ids == (context.episode_identity_id,)]
         except (ValueError, KeyError, TypeError):
@@ -299,7 +312,7 @@ async def completed_identity_transfer(conn: sqlite3.Connection,task_id: str,url:
                 if len(raw.encode())>MAX_FILE_OBSERVATION_BYTES:continue
                 try:source,_=received_submission(own,row,task_id)
                 except EpisodeIdentityError:continue
-                files=capture_original_files(json.loads(raw),row['target_dir'])
+                files=capture_original_files(json.loads(raw),physical_root(own,row))
                 matches=resolve_original_files(own,source,files,checkpoint=check)
                 if any(match.state=='resolved' and match.episode_ids==(episode,) for match in matches):
                     return True,row['id']

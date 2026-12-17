@@ -1,12 +1,14 @@
 """Organize one task or a bounded batch without retaining the pipeline engine."""
 
 import json
+from app.application.acquisition import physical_root
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict
 
+from app.application.organize_operation_ledger import OrganizeOperationLedger
 from app.application.organizer_evidence import (
     OrganizerEvidenceError,
     encode as encode_organizer_intent,
@@ -20,8 +22,7 @@ from app.file_work import filesystem_work
 from app.application.transfer_recovery import verify_recovered_source
 from app.domain import TaskState
 from app.pipeline_store import PipelineStore, utcnow
-from app.services.local_media import LocalMediaWrites
-from app.services.organizer import AutoOrganizer, decision_lines
+from app.services.organizer import AutoOrganizer
 from app.services.pan115 import CloudFile, Pan115Client
 
 
@@ -77,7 +78,7 @@ class OrganizeStage:
         original=await filesystem_work(self.store.conn,lambda:None,read)
         if task.get('organizer_intent_json'):
             return # The recoverable organizer journal validates the current location.
-        if task['cloud_path']!=str(PurePosixPath(context.transfer_target_dir)/original.original_relative_path):
+        if task['cloud_path']!=str(PurePosixPath(physical_root(self.store.conn,self.store.get_transfer(task["transfer_job_id"])))/original.original_relative_path):
             raise EpisodeIdentityError('original_file_selection_changed')
         listed=await client.list(str(PurePosixPath(task['cloud_path']).parent),strict=True,fresh=True,max_items=10001)
         if len(listed)>10000:
@@ -153,6 +154,8 @@ class OrganizeStage:
         }
         if side_effect_fence is not None:
             organizer_options["side_effect_fence"] = side_effect_fence
+            ledger = OrganizeOperationLedger(self.store.conn, task["id"], assert_active)
+            organizer_options["operation_ledger"] = ledger
             prepared_raw = task.get("organizer_intent_json")
             if prepared_raw is not None:
                 try:
@@ -185,9 +188,7 @@ class OrganizeStage:
                     except (OrganizerEvidenceError, TypeError, KeyError):
                         raise DeliveryContextError("delivery_organizer_intent_invalid") from None
                     self._identity_intent(task,context,validated)
-                    self.store.set_fields(
-                        task["id"], organizer_intent_json=encode_organizer_intent(validated)
-                    )
+                    ledger.prepare(validated)
                     assert_active()
                     return validated
 
@@ -245,18 +246,10 @@ class OrganizeStage:
         elif task.get("organizer_proof_json") is not None:
             raise DeliveryContextError("delivery_organizer_proof_stale")
         payload["organizer_intent_json"] = None
-        if removed:
-            LocalMediaWrites(self.store.conn, self.config).remove_replaced(
-                self.config.localMediaRoot, self.config.targetDir, removed
-            )
-        basis = "画质" if self.config.organizeDedupeRule == "quality" else "体积"
-        if result.get("keptExisting"):
-            headline = f"媒体库已有同集的{basis}不低于本次文件，已保留原文件、删除本次转存件"
-        elif removed:
-            headline = f"本次文件{basis}更好，已替换媒体库中的同集文件（{len(removed)} 个）"
-        else:
-            headline = "115 文件已按标准目录整理"
-        message = "\n".join([headline, *decision_lines(result.get("decision"))])
+        if removed or result.get("keptExisting"):
+            raise DeliveryContextError("delivery_organizer_replacement_forbidden")
+        headline = "115 文件已按标准目录整理"
+        message = headline
         self.store.transition(
             task["id"], TaskState.PENDING_STRM, "organize", message, payload, utcnow()
         )

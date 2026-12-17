@@ -456,7 +456,7 @@ def test_context_rotation_during_preparation_holds_without_consuming_permit(
             rotated = True
         return "incoming"
 
-    async def rotate_during_snapshot(_target):
+    async def rotate_during_snapshot(_target, *, strict, fresh):
         nonlocal rotated
         if rotation_window == "snapshot":
             rotated = True
@@ -519,7 +519,7 @@ def test_cancel_during_pre_submit_snapshot_does_not_consume_authorization(
     conn, engine = _engine(tmp_path)
     task = _ready_task(engine, "cancel-window", "https://115cdn.com/s/cancel-window")
     _enable_new_policy(engine, task["id"])
-    async def cancel_during_snapshot(_target):
+    async def cancel_during_snapshot(_target, *, strict, fresh):
         engine.store.cancel(task["id"])
         return []
 
@@ -549,7 +549,7 @@ def test_last_submit_check_blocks_inactive_claim_after_snapshot(monkeypatch, tmp
     task = _ready_task(engine, "inactive-claim", "https://115cdn.com/s/inactive-claim")
     _enable_new_policy(engine, task["id"])
 
-    async def invalidate_claim_during_snapshot(_target):
+    async def invalidate_claim_during_snapshot(_target, *, strict, fresh):
         with conn:
             conn.execute(
                 """UPDATE delivery_reservation_claim SET state='cancelled'
@@ -582,7 +582,7 @@ def test_last_submit_check_stops_when_task_is_held_during_snapshot(monkeypatch, 
     task = _ready_task(engine, "held-window", "https://115cdn.com/s/held-window")
     _enable_new_policy(engine, task["id"])
 
-    async def hold_during_snapshot(_target):
+    async def hold_during_snapshot(_target, *, strict, fresh):
         engine.store.hold_delivery_task(task["id"], "delivery_maintenance_hold")
         return []
 
@@ -602,4 +602,34 @@ def test_last_submit_check_stops_when_task_is_held_during_snapshot(monkeypatch, 
     assert reservation.phase == "bound"
     assert reservation.submit_attempt_count == 0
     assert conn.execute("SELECT COUNT(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
+    conn.close()
+
+
+def test_batch_binding_and_two_independent_observations(monkeypatch,tmp_path):
+    from app.services.pan115 import CloudFile
+    conn,engine=_engine(tmp_path)
+    client=_client()
+    task=_ready_task(engine,"batch","https://115.com/s/batch")
+    _install_provider(monkeypatch,engine,client,_context())
+    client.walk_share=AsyncMock(return_value={"files":[{"fileId":"file","name":"测试电影.mkv","size":101}]})
+    client.list_bound_directory=AsyncMock(return_value=[])
+    client.share_receive_status=AsyncMock(return_value={"found":True,"state":"pending","providerReceiveId":"receive-a"})
+    client.offload.return_value["share_code"]="batch"
+    asyncio.run(engine._submit_transfer(task))
+    transfer_id=engine.store.get_task(task["id"])["transfer_job_id"]
+    binding=conn.execute("SELECT * FROM transfer_target_binding WHERE transfer_id=?",(transfer_id,)).fetchone()
+    assert binding["path"]==f"/incoming/自动获取/Test {{tmdb-901}}/{transfer_id}"
+    assert client.offload.await_args.args[1]==binding["path"]
+    client.list_bound_directory.return_value=[CloudFile("f","测试电影.mkv",binding["path"]+"/测试电影.mkv",101,False,pickcode="pc",parent_id="incoming")]
+    for state in ("pending","completed","completed"):
+        client.share_receive_status.return_value["state"]=state
+        engine.store.update_transfer(transfer_id,last_checked_at="2020-01-01T00:00:00+00:00")
+        asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+        if state=="pending":
+            assert client.list_bound_directory.await_count==1
+        if client.list_bound_directory.await_count<3:
+            assert engine.store.get_transfer(transfer_id)["state"]=="transferring"
+    assert engine.store.get_transfer(transfer_id)["state"]=="completed"
+    assert conn.execute("SELECT fid FROM cloud_file").fetchone()[0]=="f"
+    assert client.offload.await_count==1
     conn.close()

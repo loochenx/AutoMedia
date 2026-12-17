@@ -11,6 +11,7 @@ import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../t
 import { dateTimeLabel, jobAttentionLabels, pipelineStageLabel, resourceWaitLabels, sourceLabel } from "../uiLabels";
 import { jobDetailUrl, taskStateLabel } from "../features/jobs/presentation";
 import { LogsPanel } from "./logsParts";
+import { ResourceReviewPanel } from "./ResourceReviewPanel";
 
 function jobMetadata(job: JobSummary, state: string) {
   const labels = [job.functionLabel, job.stage && pipelineStageLabel(job.stage),
@@ -76,7 +77,7 @@ function jobReason(job: JobSummary): string {
 export function JobsPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
-  const view = params.get("view") === "logs" ? "logs" : "jobs";
+  const view = params.get("view") === "logs" ? "logs" : params.get("view") === "reviews" ? "reviews" : "jobs";
   const requestedBucket = params.get("state");
   const storedBucket = readStored("automedia.jobs.state");
   // 功能筛选按当前分段重置。旧链接的 module 值无法对应到当前功能，落到默认视图。
@@ -211,11 +212,12 @@ export function JobsPage() {
     <>
       <nav className="module-section-nav" aria-label="任务分区">
         <Link to={view === "jobs" ? { search: params.toString() } : `/jobs?state=${bucket.key}`} aria-current={view === "jobs" ? "page" : undefined}>作业队列</Link>
+        <Link to={view === "reviews" ? { search: params.toString() } : "/jobs?view=reviews"} aria-current={view === "reviews" ? "page" : undefined}>资源待确认</Link>
         <Link to={view === "logs" ? { search: params.toString() } : "/jobs?view=logs"} aria-current={view === "logs" ? "page" : undefined}>运行日志</Link>
       </nav>
       <PageHeader
-        title={view === "logs" ? "运行日志" : "任务中心"}
-        actions={view === "logs" ? [] : [
+        title={view === "logs" ? "运行日志" : view === "reviews" ? "资源待确认" : "任务中心"}
+        actions={view !== "jobs" ? [] : [
           {
             key: "clear-completed",
             label: "清空已完成",
@@ -243,7 +245,7 @@ export function JobsPage() {
           },
         ]}
       />
-      {view === "logs" ? <LogsPanel /> : (
+      {view === "logs" ? <LogsPanel /> : view === "reviews" ? <ResourceReviewPanel search={params.toString()} /> : (
         <>
         <div className="module-tabs" role="group" aria-label="按状态查看">
           {buckets.map((item) => (

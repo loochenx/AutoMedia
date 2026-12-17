@@ -133,12 +133,32 @@ class MediaJobProjection:
                 or provider_result.get("duplicate")
             )
         )
+        phase = transfer.get("receive_phase") or transfer.get("state")
+        # The DB default and the pre-call intent both say "submitted".
+        # Neither is an acknowledgement from 115.
+        if phase == "submitted":
+            if transfer.get("state") == "failed":
+                phase = "failed"
+            elif not submitted_at:
+                phase = (
+                    "duplicate_unresolved"
+                    if task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation"
+                    else "pending"
+                )
+            elif not (
+                submit_has_remote_fact or transfer.get("provider_receive_id")
+                or transfer.get("provider_file_refs")
+                or transfer.get("provider_receive_state") in {"pending", "completed"}
+            ):
+                phase = "submitting" if (
+                    transfer.get("state") == "submitting" and task.get("state") != "failed"
+                ) else "reconciling"
         transfer_type = candidate.get("transfer_type") or transfer_type_for_url(
             candidate.get("url") or ""
         )
         transfer_url = candidate.get("transfer_url") or candidate.get("url")
         return {
-            "transferState": transfer.get("receive_phase") or transfer.get("state"),
+            "transferState": phase,
             "providerState": transfer.get("provider_receive_state"),
             "providerCode": transfer.get("provider_code"),
             "providerReceiveId": transfer.get("provider_receive_id"),

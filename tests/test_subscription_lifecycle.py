@@ -26,7 +26,7 @@ def test_subscription_stop_fences_new_provider_submissions(tmp_path, monkeypatch
     subscription_id = task["subscription_id"]
     commands = SubscriptionCommands(conn)
 
-    async def baseline(_path):
+    async def baseline(_path, *, strict, fresh):
         if change == "during_baseline":
             commands.archive(subscription_id)
         return []

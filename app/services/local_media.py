@@ -3,7 +3,8 @@
 import json
 import logging
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -86,18 +87,27 @@ class LocalMediaWrites:
             self.coordinator._verify_database()
             CatalogStore(self.conn).invalidate(self.root['id'])
 
-    def write_text(self, path: Path, content: str, *, expected: FileRead | None | object = UNSPECIFIED) -> None:
+    def write_text(self, path: Path, content: str, *, expected: FileRead | None | object = UNSPECIFIED,
+                   authorize: Callable[[str], None] | None = None) -> None:
         if path.suffix.lower() not in {'.strm', '.nfo'} or self.coordinator is None:
+            if authorize is not None:
+                raise CatalogReadError('guarded_write_requires_catalog_binding')
             atomic_write_text(path, content)
             return
         assert self.root is not None
         payload = content.encode('utf-8')
         intent = self.coordinator.prepare(path, 'write', payload=payload, expected=expected)
         try:
-            self.coordinator._verify_database()
-            with RootReader(Path(self.root['path'])) as reader:
-                verify_binding(reader, self.root)
-                reader.write_bytes(intent['path'], payload, json.loads(intent['before_json']))
+            # The intent is already durable. Hold the DB lock across the final
+            # policy check and bounded local write so a concurrent pause wins
+            # before the write or waits until after it, never between them.
+            with local_write_transaction(self.conn) if authorize else nullcontext():
+                self.coordinator._verify_database()
+                if authorize:
+                    authorize(intent['id'])
+                with RootReader(Path(self.root['path'])) as reader:
+                    verify_binding(reader, self.root)
+                    reader.write_bytes(intent['path'], payload, json.loads(intent['before_json']))
         finally:
             try:
                 self.coordinator.settle(intent)

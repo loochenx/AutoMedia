@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import timedelta
 from typing import Callable, Awaitable, TYPE_CHECKING
+from app.application.organize_operation_ledger import OrganizeOperationLedger
 from app.config import AppConfig
 from app.db import SubscriptionRepo
 from app.services.pan115 import Pan115Client
@@ -112,7 +113,7 @@ class TempImportJobs:
             raise RuntimeError("请先配置 115 临时目录")
         _, client = self.temp_drive()
         try:
-            entries = await client.list(root, strict=True)
+            entries = await client.list(root, strict=True, fresh=True)
         except FileNotFoundError:
             return {"root": root, "folders": [], "rootFiles": 0}
         return {"root": root,
@@ -182,7 +183,7 @@ class TempImportJobs:
         source_folder = str(options.get("sourceFolder") or "")
         after = str(options.get("after") or "")
         try:
-            root_entries = await client.list(root, strict=True)
+            root_entries = await client.list(root, strict=True, fresh=True)
         except FileNotFoundError:
             self.dependencies.jobs.update_metadata(job["id"], {
                 "revision": 1, "groups": [], "files": [], "sidecars": 0,
@@ -197,7 +198,7 @@ class TempImportJobs:
             if selected is None:
                 raise RuntimeError("所选人工入库子目录已不存在，请重新选择")
             scope_root = selected.path
-            direct = await client.list(scope_root, strict=True)
+            direct = await client.list(scope_root, strict=True, fresh=True)
         else:
             scope_root = root
             direct = root_entries
@@ -418,7 +419,7 @@ class TempImportJobs:
                 continue
             try:
                 parent = str(Path(source.path).parent)
-                current = next((entry for entry in await client.list(parent, strict=True)
+                current = next((entry for entry in await client.list(parent, strict=True, fresh=True)
                                 if entry.id == source.id), None)
                 if not current or fingerprint([cloud_snapshot(current)]) != fingerprint([row["source"]]):
                     row["status"], row["error"] = "stale", "源文件已变化，请重新扫描"
@@ -462,7 +463,7 @@ class TempImportJobs:
                     self.dependencies.config.targetDir, metadata=metadata,
                     rule="quality", dry_run=True,
                 )
-                target_items = await client.list(plan["targetFolder"], strict=True) if (
+                target_items = await client.list(plan["targetFolder"], strict=True, fresh=True) if (
                     await self.temp_dir_exists(client, plan["targetFolder"])) else []
                 rivals = AutoOrganizer._same_media(target_items, task, source.id)
                 row.update({"status": "ready", "plan": plan,
@@ -532,60 +533,83 @@ class TempImportJobs:
                     "episode": row["episode"]}
             metadata = {"title": group["title"], "tmdb_id": group["tmdbId"],
                         "release_date": group.get("releaseDate")}
+            def fence() -> None:
+                self.dependencies.checkpoint(job["id"])
+
+            ledger = OrganizeOperationLedger.for_file(
+                self.dependencies.conn, drive["id"], source.id, "manual_import",
+                {"source": row["source"], "plan": planned, "rivals": row.get("rivalsFingerprint"),
+                 "targetDir": config.targetDir, "tempDir": config.tempDir, "localRoot": str(config.localMediaRoot),
+                 "binding": {key: (writes.root or {}).get(key) for key in ("id", "binding_version")},
+                 "task": task, "metadata": metadata, "category": group["category"]}, fence,
+            )
+
             try:
-                current = next((item for item in await client.list(
-                    str(Path(source.path).parent), strict=True) if item.id == source.id), None)
-                if current is None:
-                    # A restart may happen after 115 accepted a move but before
-                    # the job row was updated. The ID, not the path, proves it.
-                    moved = next((item for item in await client.list(
-                        planned["targetFolder"], strict=True) if item.id == source.id), None)
-                    if moved and moved.path == planned["cloudPath"]:
-                        row.update({"status": "moved", "actualPath": moved.path,
-                                    "actualPickcode": moved.pickcode or source.pickcode,
-                                    "removed": planned.get("removed") or []})
+                prepared = ledger.prepared()
+                if prepared is not None:
+                    # After restart, a fresh observation is mandatory before
+                    # the ledger can continue to a different write step.
+                    result = await self.dependencies.organizer.organize_task_file(
+                        client, source, task, group["category"], config.targetDir,
+                        metadata=metadata, rule="quality", expected_plan=planned,
+                        prepared_intent=prepared, side_effect_fence=fence, operation_ledger=ledger,
+                    )
+                else:
+                    current = next((item for item in await client.list(
+                        str(Path(source.path).parent), strict=True, fresh=True) if item.id == source.id), None)
+                    if current is None:
+                        # A restart may happen after 115 accepted a move but before
+                        # the job row was updated. The ID, not the path, proves it.
+                        moved = next((item for item in await client.list(
+                            planned["targetFolder"], strict=True, fresh=True) if item.id == source.id), None)
+                        if (moved and moved.path == planned["cloudPath"] and not moved.is_directory
+                                and moved.size == source.size and moved.pickcode == source.pickcode):
+                            row.update({"status": "moved", "actualPath": moved.path,
+                                        "actualPickcode": moved.pickcode or source.pickcode,
+                                        "removed": planned.get("removed") or []})
+                            if data.get("runId"):
+                                data["moveCursor"] = index
+                            save()
+                            continue
+                        row.update({"status": "stale", "error": "源文件不在原位置，结果不明；请重新核对"})
+                        failures += 1
                         if data.get("runId"):
                             data["moveCursor"] = index
                         save()
                         continue
-                    row.update({"status": "stale", "error": "源文件不在原位置，结果不明；请重新核对"})
-                    failures += 1
-                    if data.get("runId"):
-                        data["moveCursor"] = index
+                    if row.get("writeAttempted"):
+                        row.update({"status": "stale", "error": "上次 115 写入结果不明；源文件仍在，请重新核对"})
+                        failures += 1
+                        if data.get("runId"):
+                            data["moveCursor"] = index
+                        save()
+                        continue
+                    if fingerprint([cloud_snapshot(current)]) != row["sourceFingerprint"]:
+                        raise ValueError("源文件已变化，请重新核对")
+                    if await self.temp_dir_exists(client, planned["targetFolder"]):
+                        target_items = await client.list(planned["targetFolder"], strict=True, fresh=True)
+                    else:
+                        target_items = []
+                    rivals = AutoOrganizer._same_media(target_items, task, source.id)
+                    if fingerprint([cloud_snapshot(rival) for rival in rivals]) != row["rivalsFingerprint"]:
+                        raise ValueError("库中同集已变化，请重新核对")
+                    fresh = await self.dependencies.organizer.organize_task_file(
+                        client, current, task, group["category"],
+                        config.targetDir, metadata=metadata,
+                        rule="quality", dry_run=True,
+                    )
+                    for key in ("cloudPath", "targetFolder", "removed", "decision", "keptExisting"):
+                        if fresh.get(key) != planned.get(key):
+                            raise ValueError("去重结果已变化，请重新核对")
+                    row["status"] = "writing"
+                    row["writeAttempted"] = True
                     save()
-                    continue
-                if row.get("writeAttempted"):
-                    row.update({"status": "stale", "error": "上次 115 写入结果不明；源文件仍在，请重新核对"})
-                    failures += 1
-                    if data.get("runId"):
-                        data["moveCursor"] = index
-                    save()
-                    continue
-                if fingerprint([cloud_snapshot(current)]) != row["sourceFingerprint"]:
-                    raise ValueError("源文件已变化，请重新核对")
-                if await self.temp_dir_exists(client, planned["targetFolder"]):
-                    target_items = await client.list(planned["targetFolder"], strict=True)
-                else:
-                    target_items = []
-                rivals = AutoOrganizer._same_media(target_items, task, source.id)
-                if fingerprint([cloud_snapshot(rival) for rival in rivals]) != row["rivalsFingerprint"]:
-                    raise ValueError("库中同集已变化，请重新核对")
-                fresh = await self.dependencies.organizer.organize_task_file(
-                    client, current, task, group["category"],
-                    config.targetDir, metadata=metadata,
-                    rule="quality", dry_run=True,
-                )
-                for key in ("cloudPath", "targetFolder", "removed", "decision", "keptExisting"):
-                    if fresh.get(key) != planned.get(key):
-                        raise ValueError("去重结果已变化，请重新核对")
-                row["status"] = "writing"
-                row["writeAttempted"] = True
-                save()
-                result = await self.dependencies.organizer.organize_task_file(
-                    client, current, task, group["category"],
-                    config.targetDir, metadata=metadata,
-                    rule="quality", expected_plan=planned,
-                )
+                    result = await self.dependencies.organizer.organize_task_file(
+                        client, current, task, group["category"],
+                        config.targetDir, metadata=metadata,
+                        rule="quality", expected_plan=planned, prepare_intent=ledger.prepare_return,
+                        side_effect_fence=fence, operation_ledger=ledger,
+                    )
                 removed = [str(path) for path in result.get("removed") or []]
                 row.update({"status": "deduped" if result.get("keptExisting") else "moved",
                             "actualPath": result["cloudPath"],
@@ -598,8 +622,10 @@ class TempImportJobs:
                 if row.get("writeAttempted"):
                     try:
                         moved = next((item for item in await client.list(
-                            planned["targetFolder"], strict=True) if item.id == source.id), None)
-                        if moved and moved.path == planned["cloudPath"]:
+                            planned["targetFolder"], strict=True, fresh=True) if item.id == source.id), None)
+                        if (moved and moved.path == planned["cloudPath"] and not moved.is_directory
+                                and moved.size == source.size and moved.pickcode == source.pickcode
+                                and ledger.prepared() is None):
                             row.update({"status": "moved", "actualPath": moved.path,
                                         "actualPickcode": moved.pickcode or source.pickcode,
                                         "removed": planned.get("removed") or [], "error": None})
@@ -628,20 +654,8 @@ class TempImportJobs:
         local_root = Path(str(config.localMediaRoot))
         for row in successful:
             group = groups[row["groupId"]]
-            removed = row.get("removed") or []
-            def remove_local(conn, stop, removed=tuple(removed)):
-                local_writes = LocalMediaWrites(conn, config, root=writes.root, owner_id=job["id"])
-                if stop.is_set():
-                    raise RuntimeError("local_mutation_cancelled")
-                local_writes.remove_replaced(config.localMediaRoot, config.targetDir, removed)
-
-            await filesystem_work(self.dependencies.conn,
-                                  lambda: self.dependencies.checkpoint(job["id"]), remove_local)
-            self.dependencies.temp_repoint_tasks(
-                int(group["tmdbId"]), removed, row["actualPath"],
-                row["source"]["id"] if row["status"] == "moved" else None,
-                row.get("actualPickcode"), "人工视频入库：同集按画质保留更优文件",
-            )
+            if row.get("removed"):
+                raise ValueError("原入库记录涉及替换，请核对原文件")
             if row["status"] != "moved":
                 continue
             identity = identity_title(

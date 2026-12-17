@@ -210,108 +210,19 @@ def _library_copy(tokens, size, name=None):
 SEASON_DIR = "/Media/动漫/凡人修仙传 (2020) {tmdb-106449}/Season 1"
 
 
-def test_a_bigger_incoming_file_replaces_the_same_episode_already_in_the_library():
-    """The two releases never share a filename, so only S01E187 identifies them.
-
-    Before the season/episode comparison the name check found nothing in
-    common between the two and the episode landed in the library twice.
-    """
-    old = CloudFile(
-        "old", "凡人修仙传.2020.S01E187.第187集.1080p.SDR.H.264.25fps.AAC 2.0.mkv",
-        f"{SEASON_DIR}/凡人修仙传.2020.S01E187.第187集.1080p.SDR.H.264.25fps.AAC 2.0.mkv",
-        1_000, False, pickcode="pc-old",
-    )
-    drive = _dedupe_drive([old])
-    incoming = CloudFile(
-        "new", "凡人修仙传.2020.S01E187 - 慕兰之战11.2160p.HDR10.H265.AAC 2.0.mp4",
-        "/MediaTemp/凡人修仙传.2020.S01E187 - 慕兰之战11.2160p.HDR10.H265.AAC 2.0.mp4",
-        2_000, False, pickcode="pc-new",
-    )
-    result = _dedupe_organize(drive, incoming)
-
-    assert result["removed"] == [old.path]
-    drive.delete_file_id.assert_awaited_once_with(old.id, "target-cid")
-    drive.rename_file.assert_awaited_once()
-    drive.move_file_id.assert_awaited_once()
-    assert result["cloudPath"].endswith("S01E187.第187集.2160p.HDR.H.265.AAC 2.0.mp4")
-
-
-def test_a_smaller_incoming_file_is_deleted_and_the_task_follows_the_library_copy():
-    old = CloudFile(
-        "old", "凡人修仙传.2020.S01E187.第187集.2160p.SDR.H.264.25fps.AAC 2.0.mkv",
-        f"{SEASON_DIR}/凡人修仙传.2020.S01E187.第187集.2160p.SDR.H.264.25fps.AAC 2.0.mkv",
-        3_000, False, pickcode="pc-old",
-    )
-    drive = _dedupe_drive([old])
-    incoming = CloudFile("new", "raw.S01E187.mp4", "/MediaTemp/raw.S01E187.mp4", 2_000, False)
-    result = _dedupe_organize(drive, incoming)
-
-    assert result["keptExisting"] is True
-    # Every later stage has to address the file that won, not the one deleted.
-    assert (result["cloudPath"], result["cloudFileId"], result["pickcode"]) == (
-        old.path, "old", "pc-old",
-    )
-    drive.delete_file_id.assert_awaited_once_with(incoming.id)
+@pytest.mark.parametrize("rule",["quality","size"])
+@pytest.mark.parametrize("preview",[True,False])
+@pytest.mark.parametrize("size",[0,100,200,300])
+def test_fill_never_removes_a_rival_or_an_incoming_file(rule,preview,size):
+    drive=_dedupe_drive([_library_copy("1080p.SDR",200)])
+    incoming=CloudFile("new","raw.S01E187.2160p.HDR.mkv","/incoming/raw.S01E187.2160p.HDR.mkv",size,False)
+    with pytest.raises(FileExistsError,match="洗版"):
+        _dedupe_organize(drive,incoming,rule=rule,dry_run=preview)
+    drive.delete_file_id.assert_not_awaited()
     drive.rename_file.assert_not_awaited()
     drive.move_file_id.assert_not_awaited()
-
-
-def test_an_equal_sized_file_keeps_the_copy_the_library_already_scanned():
-    old = CloudFile(
-        "old", "凡人修仙传.2020.S01E187.第187集.2160p.SDR.H.264.25fps.AAC 2.0.mkv",
-        f"{SEASON_DIR}/凡人修仙传.2020.S01E187.第187集.2160p.SDR.H.264.25fps.AAC 2.0.mkv",
-        2_000, False, pickcode="pc-old",
-    )
-    drive = _dedupe_drive([old])
-    result = _dedupe_organize(
-        drive, CloudFile("new", "raw.S01E187.mp4", "/MediaTemp/raw.S01E187.mp4", 2_000, False)
-    )
-    assert result["keptExisting"] is True
-    drive.delete_file_id.assert_awaited_once_with("new")
-
-
-def test_the_dedupe_decision_records_both_sides_and_the_axis_that_settled_it():
-    """删除只在整理的那一瞬间可见，事后能查的只有这条记录。
-
-    输掉的文件已经进了回收站，再也问不出它多大、标着什么画质。所以名字、
-    画质轴、体积和决定胜负的那一条，必须在删之前就记下来。
-    """
-    old = _library_copy("1080p.SDR.H.264.25fps.AAC 2.0", 1_500_000_000)
-    drive = _dedupe_drive([old])
-    incoming = CloudFile(
-        "new", "凡人修仙传.S01E187.2160p.HDR.10bit.mp4",
-        "/MediaTemp/凡人修仙传.S01E187.2160p.HDR.10bit.mp4", 5_600_000_000, False,
-    )
-    result = _dedupe_organize(drive, incoming)
-
-    assert decision_lines(result["decision"]) == [
-        "留下 凡人修仙传.S01E187.2160p.HDR.10bit.mp4（本次）：2160p · HDR · 10bit · 5.2 GB",
-        "删除 凡人修仙传.2020.S01E187.第187集.1080p.SDR.H.264.25fps.AAC 2.0.mkv"
-        "（媒体库）：1080p · SDR · 1.4 GB",
-        # 两边体积差着 4GB，但赢在分辨率——写「体积」就把判定说反了。
-        "判定依据 分辨率",
-    ]
-
-
-def test_a_file_that_lost_on_a_tie_says_so_instead_of_naming_an_axis():
-    """打平是一种判定，不是「没有判定」。
-
-    输的那份画质一个字没标、体积也一样，赢家赢在「它已经在库里」。这条规则
-    不写出来，人看到的就是一次没有理由的删除。
-    """
-    old = _library_copy("2160p.SDR.H.264.25fps.AAC 2.0", 2_000)
-    drive = _dedupe_drive([old])
-    result = _dedupe_organize(
-        drive, CloudFile("new", "raw.S01E187.mp4", "/MediaTemp/raw.S01E187.mp4", 2_000, False)
-    )
-
-    assert result["keptExisting"] is True
-    assert decision_lines(result["decision"]) == [
-        "留下 凡人修仙传.2020.S01E187.第187集.2160p.SDR.H.264.25fps.AAC 2.0.mkv"
-        "（媒体库）：2160p · SDR · 2.0 KB",
-        "删除 raw.S01E187.mp4（本次）：2.0 KB",
-        "判定依据 两边分不出高下，按规则保留媒体库中已有的那份",
-    ]
+    if preview:
+        drive.ensure_dir_id.assert_not_awaited()
 
 
 def test_a_file_with_no_rival_leaves_no_decision_to_explain():
@@ -323,30 +234,6 @@ def test_a_file_with_no_rival_leaves_no_decision_to_explain():
     assert result["decision"] is None
     assert decision_lines(result["decision"]) == []
 
-
-def test_a_dry_run_answers_the_same_thing_without_touching_a_single_file():
-    """预演和执行必须是同一段判定，否则「先看一眼」就是在看另一件事。
-
-    这里跑两遍同一个局面：一遍预演、一遍真做，比对它们说的删除清单、判定
-    依据和落点。预演那一遍连 ensure_dir_id 都不许调——它会把整条目标路径
-    建出来，那已经是写了。
-    """
-    old = _library_copy("1080p.SDR.H.264.25fps.AAC 2.0", 1_500_000_000)
-    incoming = CloudFile(
-        "new", "凡人修仙传.S01E187.2160p.HDR.10bit.mp4",
-        "/MediaTemp/凡人修仙传.S01E187.2160p.HDR.10bit.mp4", 5_600_000_000, False,
-    )
-
-    rehearsal = _dedupe_drive([old])
-    planned = _dedupe_organize(rehearsal, incoming, dry_run=True)
-    real = _dedupe_organize(_dedupe_drive([old]), incoming)
-
-    assert planned["dryRun"] is True
-    assert planned["removed"] == real["removed"] == [old.path]
-    assert planned["decision"] == real["decision"]
-    assert planned["cloudPath"] == real["cloudPath"]
-    for method in ("ensure_dir_id", "delete_file_id", "rename_file", "move_file_id"):
-        getattr(rehearsal, method).assert_not_awaited()
 
 
 def test_a_dry_run_on_a_library_folder_that_does_not_exist_yet_creates_nothing():
@@ -398,7 +285,7 @@ def test_a_missing_incoming_size_refuses_to_delete_anything():
             drive, CloudFile("new", "raw.S01E187.mp4", "/MediaTemp/raw.S01E187.mp4", 0, False)
         )
     except FileExistsError as exc:
-        assert "无法确定本次文件体积" in str(exc)
+        assert "洗版" in str(exc)
     else:
         raise AssertionError("体积未知时不该继续整理")
     drive.delete_file_id.assert_not_awaited()
@@ -423,121 +310,14 @@ def test_movie_extras_are_not_treated_as_a_second_copy_of_the_feature():
     drive.move_file_id.assert_awaited_once()
 
 
-def test_a_replacement_that_ends_up_with_the_old_name_is_not_blocked_by_it():
-    """两份同集常常带着同样的画质标记，改名之后新旧同名。
-
-    115 的删除是异步的：负方删进回收站之后，目录列表还会带着它一小会儿。整理
-    要是把那一行读成「有人占着这个名字」，就会在改名之后中止——赢的那份留在临
-    时目录，输的那份已经删了。线上第一次跑整理，5 集正是这样没进库。
-    """
-    old = _library_copy("2160p.HDR.H.265.60fps.AAC 2.0", 3_000)
-    # 这个替身每次都返回同一份列表，恰好就是删不掉的幽灵行。
-    drive = _dedupe_drive([old])
-    incoming = CloudFile(
-        "new",
-        "凡人修仙传.2020.S01E187.第187集.2160p.WEB-DL.HDR10.H.265.10-bit.60fps.AAC 2.0.mkv",
-        "/MediaTemp/凡人修仙传.2020.S01E187.第187集.2160p.WEB-DL.HDR10.H.265.10-bit.60fps.AAC 2.0.mkv",
-        9_000, False,
-    )
-    result = _dedupe_organize(drive, incoming)
-
-    assert result["removed"] == [old.path]
-    assert result["fileName"] == old.name
-    drive.rename_file.assert_awaited_once_with("new", old.name)
-    drive.move_file_id.assert_awaited_once_with("new", "target-cid")
-
-
-def test_a_dolby_vision_release_is_recognised_by_the_name_the_packers_use():
-    """DoVi 就是杜比视界。名字里认不出它，库里的文件名会把这条信息丢掉，
-    同集比对也就少了一条判据，只能退回比体积。"""
-    old = _library_copy("2160p.HDR.H.265.60fps.AAC 2.0", 9_000)
-    drive = _dedupe_drive([old])
-    result = _dedupe_organize(drive, CloudFile(
-        "new", "凡人修仙传.2020.S01E187.2160p.WEB-DL.HQ.DoVi.HEVC.60fps.AAC 2.0.mkv",
-        "/MediaTemp/凡人修仙传.2020.S01E187.2160p.WEB-DL.HQ.DoVi.HEVC.60fps.AAC 2.0.mkv",
-        500, False,
-    ))
-
-    assert result["removed"] == [old.path]
-    assert result["fileName"] == "凡人修仙传.2020.S01E187.第187集.2160p.DV.H.265.60fps.AAC 2.0.mkv"
-
-
-def test_quality_first_keeps_the_hdr_encode_over_a_bigger_sdr_one():
-    """This is the whole point of the setting: bigger is not better.
-
-    A 4K H.265 HDR encode is routinely a third the size of the 4K H.264 SDR
-    release of the same episode, and under a plain byte comparison it loses.
-    """
-    old = _library_copy("2160p.SDR.H.264.25fps.AAC 2.0", 8_000)
-    drive = _dedupe_drive([old])
-    incoming = CloudFile(
-        "new", "凡人修仙传.2020.S01E187.2160p.HDR10.WEB-DL.10bit.H265.AAC 2.0.mp4",
-        "/MediaTemp/凡人修仙传.2020.S01E187.2160p.HDR10.WEB-DL.10bit.H265.AAC 2.0.mp4",
-        3_000, False,
-    )
-    result = _dedupe_organize(drive, incoming)
-
-    assert result["removed"] == [old.path]
-    drive.delete_file_id.assert_awaited_once_with(old.id, "target-cid")
-    drive.move_file_id.assert_awaited_once()
-
-
-def test_the_size_rule_keeps_the_bigger_file_even_when_the_smaller_one_looks_better():
-    """Same two files as above, opposite outcome -- the setting has to matter."""
-    old = _library_copy("2160p.SDR.H.264.25fps.AAC 2.0", 8_000)
-    drive = _dedupe_drive([old])
-    incoming = CloudFile(
-        "new", "凡人修仙传.2020.S01E187.2160p.HDR10.WEB-DL.10bit.H265.AAC 2.0.mp4",
-        "/MediaTemp/凡人修仙传.2020.S01E187.2160p.HDR10.WEB-DL.10bit.H265.AAC 2.0.mp4",
-        3_000, False,
-    )
-    result = _dedupe_organize(drive, incoming, rule="size")
-
-    assert result["keptExisting"] is True
-    drive.delete_file_id.assert_awaited_once_with(incoming.id)
-    drive.move_file_id.assert_not_awaited()
-
-
-def test_resolution_outranks_dynamic_range():
-    """The axes are ordered, not summed: more pixels beats a wider gamut."""
-    old = _library_copy("1080p.HDR.H.265.25fps.AAC 2.0", 9_000)
-    drive = _dedupe_drive([old])
-    result = _dedupe_organize(drive, CloudFile(
-        "new", "凡人修仙传.2020.S01E187.2160p.SDR.H.264.AAC 2.0.mp4",
-        "/MediaTemp/凡人修仙传.2020.S01E187.2160p.SDR.H.264.AAC 2.0.mp4", 500, False,
-    ))
-    assert result["removed"] == [old.path]
-
-
-def test_bit_depth_decides_only_between_two_names_that_both_declare_it():
-    old = _library_copy("2160p.HDR.H.265.8bit.AAC 2.0", 5_000)
-    drive = _dedupe_drive([old])
-    result = _dedupe_organize(drive, CloudFile(
-        "new", "凡人修仙传.2020.S01E187.2160p.HDR10.10bit.H265.AAC 2.0.mp4",
-        "/MediaTemp/凡人修仙传.2020.S01E187.2160p.HDR10.10bit.H265.AAC 2.0.mp4", 2_000, False,
-    ))
-    assert result["removed"] == [old.path]
-
-
-def test_an_attribute_only_one_name_declares_never_decides_on_its_own():
-    """A silent axis is not a losing one -- it just cannot break the tie.
-
-    Counting it as last place would let an untagged 4K rip lose to a labelled
-    1080p one, which is the reverse of what quality-first is for.
-    """
-    old = _library_copy("2160p.SDR.H.264.25fps.AAC 2.0", 3_000)
-    drive = _dedupe_drive([old])
-    result = _dedupe_organize(drive, CloudFile(
-        "new", "raw.S01E187.10bit.mp4", "/MediaTemp/raw.S01E187.10bit.mp4", 2_000, False,
-    ))
-    # Nothing on the incoming name lines up with anything on the library one,
-    # so every axis is skipped and the byte count is all that is left.
-    assert result["keptExisting"] is True
-    drive.delete_file_id.assert_awaited_once_with("new")
-
-
-
-
+@pytest.mark.parametrize("old,new,axis",[
+    ("1080p","2160p","分辨率"),("SDR","HDR","动态范围"),
+    ("8bit","10bit","位深"),("2160p","2160p","体积"),("SDR","DoVi","动态范围"),
+])
+def test_candidate_sorting_cannot_authorize_any_file_operation(old,new,axis):
+    from app.services.organizer import _verdict
+    assert _verdict("quality",(new+".mkv",200),(old+".mkv",100))==(True,axis)
+    assert _verdict("size",(new+".mkv",100),(old+".mkv",200))==(False,"体积")
 
 
 def test_one_message_per_work_says_which_episodes_landed():
@@ -661,7 +441,8 @@ def test_moving_a_file_in_does_not_forget_where_the_target_folder_is():
     client.guard.cache["list:target-cid:0"] = (float("inf"), [])
 
     client.ensure_dir_id = AsyncMock(return_value="target-cid")
-    client.list = AsyncMock(return_value=[])
+    client.list = AsyncMock(side_effect=AssertionError('must use freshly bound CID'))
+    client.list_bound_directory = AsyncMock(return_value=[])
     client.rename_file = AsyncMock()
     client.move_file_id = AsyncMock()
 
@@ -675,6 +456,9 @@ def test_moving_a_file_in_does_not_forget_where_the_target_folder_is():
         {"release_date": "2024-01-01", "tmdb_id": 777},
     ))
 
+    assert client.list_bound_directory.await_count == 2
+    assert all(call.args == (target_folder, 'target-cid') and call.kwargs == {'max_items': 20001}
+               for call in client.list_bound_directory.await_args_list)
     client.move_file_id.assert_awaited_once()
     assert f"dir-id:{target_folder}" in client.guard.cache
     assert "list:target-cid:0" not in client.guard.cache

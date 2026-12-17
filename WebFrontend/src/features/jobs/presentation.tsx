@@ -140,6 +140,9 @@ export function episodeReviewAction(job: ReviewJob) {
     return { label: "核对编号", href: subscriptionUrl(job, "mapping"), record: false };
   }
   if (job.state === "failed" && !job.deliveryHeld && job.subscriptionId && job.domainTaskId) {
+    if (code === "identity_prior_acquisition_requires_reconciliation") {
+      return { label: "核对历史下载", href: subscriptionUrl(job, "check-transfer"), record: false };
+    }
     if (code === "transfer_timeout") {
       return { label: "核对原转存", href: subscriptionUrl(job, "check-transfer"), record: false };
     }

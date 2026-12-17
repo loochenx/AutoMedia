@@ -73,7 +73,7 @@ describe("运行设置分组", () => {
     const organize = screen.getByText("整理入库").closest("section");
 
     expect(search?.textContent).toContain("资源预热范围");
-    expect(organize?.textContent).toContain("整理去重规则");
-    expect(search?.textContent).not.toContain("整理去重规则");
+    expect(organize?.textContent).toContain("候选优选规则");
+    expect(search?.textContent).not.toContain("候选优选规则");
   });
 });

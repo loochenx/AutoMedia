@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import sqlite3
+from app.application.acquisition import physical_root
 import threading
 from urllib.parse import parse_qs, urlsplit
 
@@ -156,7 +157,7 @@ class CompletedTransferAdoption:
         if len(matches) != 1:
             raise ValueError("原文件不在唯一转存清单中")
         source = self.source_proof(matches[0])
-        if not source["path"].startswith(context.transfer_target_dir.rstrip("/") + "/"):
+        if not source["path"].startswith(physical_root(self.conn,transfer).rstrip("/") + "/"):
             raise ValueError("原文件不在冻结转存目录中")
         candidate = self.candidate(task, context)
         if candidate is None or (candidate["asset_id"], candidate["asset_version_id"]) != (

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-from collections import deque
-from dataclasses import dataclass, field
+from collections import Counter, deque
+from dataclasses import asdict, dataclass, field
 import json
+from datetime import datetime
 from pathlib import PurePosixPath
 import sqlite3
+from app.application.acquisition import physical_root
 from typing import Any
 
 from app.application.pipeline_delivery_context import (
@@ -19,7 +21,9 @@ from app.application.held_transfer import (
 )
 from app.application.completed_transfer_adoption import CompletedTransferAdoption
 from app.application.completed_transfer_manifest import RecoveryDrive, verify_completed_manifest
-from app.domain import TaskState
+from app.contracts.episode_identity import SourceClaim, digest
+from app.contracts.episode_source import ObservedFileMatch, OriginalFileObservation
+from app.domain import TaskState, resource_share_hash
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.repositories import write_transaction
 from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL, subscription_wants_task
@@ -35,6 +39,7 @@ from app.services.pan115_guard import (
 
 
 Row = dict[str, Any]
+PRIOR_ACQUISITION = "identity_prior_acquisition_requires_reconciliation"
 FILE_REVIEW_FAILURES = ("file_not_matched", "file_identity_unconfirmed", "file_target_conflict")
 NUMBERING_WARNING = "原转存季号与入库编号冲突，请先核对剧集映射"
 _manifest_checks: set[str] = set()
@@ -75,6 +80,68 @@ class RecoveryRemoteCheck:
     matched_file_id: str | None = None
     matched_file_name: str | None = None
     provider_submission_confirmed: bool = False
+    reuse_token: str | None = None
+
+
+@dataclass(frozen=True)
+class PriorFileProof:
+    task_version: str
+    transfer_id: str
+    transfer_version: str
+    request_sha256: str
+    drive_id: str
+    claim: SourceClaim
+    dependency_sha256: str
+    original_file: OriginalFileObservation
+    file: Row = field(repr=False)
+    parent_cid: str | None = None
+
+    def token(self, task_id: str, placeholder: tuple[str, ...]) -> str:
+        return digest(["prior-download-reuse-v1", task_id, placeholder, asdict(self)])
+
+
+def isolated_historical_pack(binding: Row, transfer: Row, listed: list[Row]) -> bool:
+    from app.application.acquisition import batch_path
+    try:
+        expected = json.loads(binding["expected_json"])
+        return bool(
+            binding["transfer_id"]==transfer["id"] and binding["drive_id"]==transfer["drive_id"]
+            and binding["work_root"]==transfer["target_dir"]
+            and binding["path"]==batch_path(transfer["target_dir"],transfer["id"])
+            and bool(binding["cid"]) and binding["cid"]==transfer["provider_target_cid"]
+            and datetime.fromisoformat(binding["created_at"])<=datetime.fromisoformat(transfer["submitted_at"])
+            and expected and Counter(map(tuple,expected))==Counter((row["name"],row["size"]) for row in listed)
+        )
+    except (ValueError,TypeError,KeyError,IndexError):
+        return False
+
+
+def historical_pack_member(
+    original: SourceClaim, current: SourceClaim, findings: Sequence[ObservedFileMatch], episode_id: str,
+) -> OriginalFileObservation | None:
+    """Select one unused file only from an unambiguous frozen received pack."""
+    if (
+        original.excluded or current.excluded or original.series_id != current.series_id
+        or original.season != current.season or len(current.episodes) != 1
+        or current.episodes[0] not in original.episodes
+    ):
+        return None
+    videos = [match for match in findings if match.reason != "not_a_video"]
+    if not videos or any(
+        match.state != "resolved" or len(match.episode_ids) != 1
+        or match.file.size is None or match.file.size <= 0
+        for match in videos
+    ):
+        return None
+    # Duplicate versions or ambiguous naming in the original directory must
+    # never let selecting one new episode silently choose a different file.
+    if (
+        len({match.episode_ids[0] for match in videos}) != len(videos)
+        or len({match.file.file_id for match in videos}) != len(videos)
+    ):
+        return None
+    found = [match.file for match in videos if match.episode_ids == (episode_id,)]
+    return found[0] if len(found) == 1 else None
 
 
 def _proof(item: Row) -> Row:
@@ -94,11 +161,20 @@ def _proof(item: Row) -> Row:
     return {key: item[key] for key in ("id", "name", "path", "size", "pickcode")}
 
 
-async def verify_source(client: RecoveryDrive, source: Row) -> None:
+async def verify_source(client: RecoveryDrive, source: Row, *, parent_cid: str | None = None) -> None:
     # This client belongs to the application's account coordinator. Never
     # construct a second provider loop or use a cached listing as current proof.
     try:
-        files = await client.list(str(PurePosixPath(source["path"]).parent), strict=True, fresh=True, max_items=20001)
+        parent = str(PurePosixPath(source["path"]).parent)
+        if parent_cid is None:
+            files = await client.list(parent, strict=True, fresh=True, max_items=20001)
+        else:
+            reader = getattr(client, "list_bound_directory", None)
+            if reader is None:
+                raise ValueError("无法按原批次目录核对文件")
+            files = await reader(parent, parent_cid, max_items=20001)
+            if any(item.parent_id != parent_cid for item in files):
+                raise ValueError("文件不在原批次目录，请重新核对")
     except FileNotFoundError:
         raise ValueError("原文件目录已不存在，请核对云盘结果") from None
     if len(files) > 20000:
@@ -119,6 +195,7 @@ async def verify_recovered_source(conn: sqlite3.Connection, task: Row, client: R
     if row is None or task.get("organizer_intent_json"):
         return
     source = json.loads(row["source_json"])
+    parent_cid = source.pop("parent_cid", None)
     if (
         task.get("transfer_job_id") != row["transfer_id"]
         or task.get("cloud_drive_id") != row["drive_id"]
@@ -127,7 +204,7 @@ async def verify_recovered_source(conn: sqlite3.Connection, task: Row, client: R
         or task.get("pickcode") != source["pickcode"]
     ):
         raise ValueError("恢复后的任务已变化，请核对原文件")
-    await verify_source(client, source)
+    await verify_source(client, source, parent_cid=parent_cid)
 
 
 class CompletedTransferRecovery:
@@ -242,6 +319,11 @@ class CompletedTransferRecovery:
         common = (task_id, task["updated_at"], task.get("transfer_job_id"), None)
         if task.get("failure_code") == "season_unknown":
             return RecoveryReview(*common, "choose_source", "季号或作品证据不足，请选择正确来源", "season_unknown")
+        if task.get("failure_code") == PRIOR_ACQUISITION:
+            return RecoveryReview(
+                task_id, task["updated_at"], None, None, "reconcile",
+                "同一来源已有历史获取。只核对原请求和文件，不会重新提交。", PRIOR_ACQUISITION,
+            )
         if task.get("failure_code") == "transfer_timeout":
             return RecoveryReview(*common, "reconcile", "先核对原下载与目标目录，不要重复提交转存", "transfer_timeout")
         if held_file_review(task):
@@ -393,7 +475,7 @@ class CompletedTransferRecovery:
             _, client = self.drive(context.drive_id)
             try:
                 async with asyncio.timeout(90):
-                    output, files = await verify_completed_manifest(client, transfer)
+                    output, files = await verify_completed_manifest(client, {**transfer,"target_dir":physical_root(self.conn,transfer)})
             except OfflineTaskReviewError as exc:
                 self._record_file_check_outcome(transfer_id, transfer_version, exc.status, str(exc), exc.provider_status)
                 raise
@@ -597,9 +679,276 @@ class CompletedTransferRecovery:
                 })
             return replacement
 
+    def _prior_file_snapshot(self, task_id: str) -> PriorFileProof | None:
+        """Propose reuse only from immutable, independently confirmed past acquisition."""
+        from app.contracts.episodes import AirState
+        from app.services.episode_identity.candidates import candidate_proof
+        from app.services.episode_identity.execution_files import _received_manifest
+        from app.services.episode_identity.files import (
+            capture_original_files, conflicting_file_identity, resolve_original_files,
+        )
+        from app.services.episode_identity.schedule import episode_air_state
+        from app.services.episode_identity.submission import received_submission
+        from app.services.filesystem_catalog.query import CatalogQuery
+
+        with CatalogQuery(self.conn).snapshot():
+            task = self.store.get_task(task_id)
+            lease = parse_iso(task.get("lease_until"))
+            if (
+                task["state"] != "failed" or task.get("failure_code") != PRIOR_ACQUISITION
+                or task.get("delivery_hold_reason") or task.get("episode_hold_reason")
+                or task.get("history_hidden_at") or (lease and lease > utcnow())
+                or not subscription_wants_task(self.conn, task_id)
+            ):
+                return None
+            context = self.context(task)
+            candidate = self.store.selected_candidate(task_id)
+            if not isinstance(context, FrozenDeliveryContextV2) or not candidate:
+                return None
+            proof = candidate_proof(self.conn, task, candidate)
+            episode_id = context.episode_identity_id
+            if (
+                episode_air_state(
+                    self.conn, episode_id, context.output_tmdb_id, context.output_season,
+                    context.output_episode,
+                ) != AirState.DUE
+                or replacement_target_present(self.conn, task, context)
+            ):
+                return None
+            # One exact old request, not the newly allocated local placeholder.
+            # Multiple results, in-progress owners and uncertain receipts all stop.
+            old_rows = self.conn.execute(
+                """SELECT t.*,s.task_id AS original_task,s.resource_id AS original_resource,
+                          s.request_sha256,owner.state AS original_state
+                   FROM episode_transfer_submission s JOIN transfer_job t ON t.id=s.transfer_job_id
+                   JOIN delivery_transfer_submit_guard g ON g.transfer_job_id=t.id
+                   JOIN pipeline_task owner ON owner.id=s.task_id
+                   WHERE s.drive_id=? AND s.source_sha256=? AND s.no_effect_at IS NULL LIMIT 2""",
+                (context.drive_id, resource_share_hash(candidate["transfer_url"])),
+            ).fetchall()
+            if len(old_rows) != 1:
+                return None
+            old = old_rows[0]
+            if (
+                old["original_task"] == task_id or old["original_resource"] != candidate["resource_id"]
+                or old["drive_id"] != context.drive_id or old["target_dir"] != context.transfer_target_dir
+                or old["state"] != "completed" or old["receive_phase"] != "completed"
+                or not old["submitted_at"] or old["original_state"] not in {"cancelled", "completed", "failed"}
+            ):
+                return None
+            original_source, _ = received_submission(self.conn, old, old["original_task"])
+            current_source = proof.claim
+            # Provider provenance stays frozen. Today's proof may pick one
+            # unique file from this original single episode or finite pack.
+            receipt = json.loads(old["submit_result_json"] or "{}")
+            if not isinstance(receipt, dict) or receipt.get("snapshotTruncated") is not False:
+                return None
+            listed = _received_manifest(old)
+            parent_cid = None
+            if len(original_source.episodes) > 1:
+                # Old shared destination listings were not per-request evidence.
+                # A pack is reusable only in its original isolated batch with
+                # the exact pre-submission names and sizes still represented.
+                binding = self.conn.execute(
+                    "SELECT * FROM transfer_target_binding WHERE transfer_id=?", (old["id"],),
+                ).fetchone()
+                if not binding or not isolated_historical_pack(dict(binding),dict(old),listed):
+                    return None
+                parent_cid = binding["cid"]
+            observations = capture_original_files(listed, physical_root(self.conn, old))
+            selected = historical_pack_member(
+                original_source, current_source,
+                resolve_original_files(self.conn, current_source, observations), episode_id,
+            )
+            if selected is None:
+                return None
+            fid = selected.file_id
+            files = [item for item in listed if item.get("id") == fid]
+            if len(files) != 1 or conflicting_file_identity(self.conn, old["id"], fid, episode_id):
+                return None
+            if self.conn.execute(
+                """SELECT 1 FROM asset_delivery_receipt WHERE drive_id=? AND cloud_file_id=?
+                   UNION ALL SELECT 1 FROM pipeline_task WHERE cloud_drive_id=?
+                    AND COALESCE(transferred_cloud_file_id,cloud_file_id)=?
+                    AND state NOT IN ('completed','cancelled','failed')
+                   UNION ALL SELECT 1 FROM cloud_file f JOIN cloud_file_reference r ON r.file_id=f.id
+                    WHERE f.drive_id=? AND f.fid=? AND r.active=1
+                   UNION ALL SELECT 1 FROM episode_prior_download_reuse
+                    WHERE drive_id=? AND file_id=? LIMIT 1""",
+                (context.drive_id, fid, context.drive_id, fid, context.drive_id, fid, context.drive_id, fid),
+            ).fetchone():
+                return None
+            selected_file = _proof(files[0])
+            if parent_cid and str(PurePosixPath(selected_file["path"]).parent) != physical_root(self.conn, old):
+                return None  # No frozen CID for a nested directory.
+            return PriorFileProof(
+                task["updated_at"], old["id"], old["updated_at"], old["request_sha256"],
+                context.drive_id, current_source, proof.dependency_sha256, selected,
+                selected_file, parent_cid,
+            )
+
+    def _unused_placeholder(self, task_id: str, original: PriorFileProof) -> tuple[str, ...] | None:
+        # This only owns the empty local intent created immediately before the
+        # duplicate guard rejected submission. No other reservation or task can
+        # refer to that intent, and any evidence of provider I/O blocks reuse.
+        row = self.conn.execute(
+            """SELECT r.id,p.id,r.updated_at,p.updated_at
+               FROM pipeline_task task
+               JOIN delivery_reservation r ON r.id=task.delivery_reservation_id
+               JOIN delivery_reservation_claim c ON c.reservation_id=r.id AND c.task_id=task.id
+               JOIN transfer_job p ON p.id=r.transfer_job_id AND task.transfer_job_id=p.id
+               JOIN transfer_job_task link ON link.transfer_job_id=p.id AND link.task_id=task.id
+               JOIN episode_transfer_submission source ON source.transfer_job_id=?
+               JOIN episode_reservation_binding b ON b.reservation_id=r.id
+               WHERE task.id=? AND task.updated_at=? AND task.state='failed' AND task.failure_code=?
+                 AND task.completion_policy='asset_delivery_v1' AND task.cloud_file_id IS NULL
+                 AND task.transferred_cloud_file_id IS NULL AND task.delivery_receipt_id IS NULL
+                 AND task.organizer_intent_json IS NULL AND task.lease_until IS NULL
+                 AND b.episode_id=json_extract(task.delivery_context_json,'$.episode_identity_id')
+                 AND r.owner_task_id=task.id AND r.phase='bound' AND c.state='active'
+                 AND r.chosen_source_sha256=source.source_sha256 AND c.source_sha256=source.source_sha256
+                 AND r.submit_attempt_count=0 AND r.submission_started_at IS NULL
+                 AND r.lease_until IS NULL AND r.lease_owner IS NULL
+                 AND p.id!=? AND p.state='pending' AND p.drive_id=? AND r.drive_id=p.drive_id
+                 AND p.target_dir=json_extract(task.delivery_context_json,'$.transfer_target_dir')
+                 AND r.root_id=json_extract(task.delivery_context_json,'$.root_id')
+                 AND r.binding_version=json_extract(task.delivery_context_json,'$.binding_version')
+                 AND COALESCE(p.share_hash,p.url_hash)=source.source_sha256
+                 AND p.submitted_at IS NULL AND p.provider_receive_id IS NULL
+                 AND p.provider_receive_state IS NULL
+                 AND p.submit_result_json IS NULL AND p.discovered_files_json IS NULL
+                 AND p.provider_file_refs_json IS NULL
+                 AND NOT EXISTS(SELECT 1 FROM delivery_transfer_submit_guard g WHERE g.transfer_job_id=p.id)
+                 AND NOT EXISTS(SELECT 1 FROM episode_cutover_request x WHERE x.transfer_id=p.id)
+                 AND NOT EXISTS(SELECT 1 FROM delivery_reservation_callback x WHERE x.transfer_job_id=p.id)
+                 AND NOT EXISTS(SELECT 1 FROM transfer_job_task x WHERE x.transfer_job_id=p.id AND x.task_id!=task.id)
+                 AND NOT EXISTS(SELECT 1 FROM delivery_reservation x WHERE x.transfer_job_id=p.id AND x.id!=r.id)
+                 AND NOT EXISTS(SELECT 1 FROM delivery_reservation_claim x WHERE x.reservation_id=r.id AND x.task_id!=task.id AND x.state='active')""",
+            (original.transfer_id, task_id, original.task_version, PRIOR_ACQUISITION,
+             original.transfer_id, original.drive_id),
+        ).fetchone()
+        return tuple(row) if row is not None else None
+
+    async def confirm_prior_file(self, task_id: str, operation_id: str, token: str) -> Row:
+        from app.application.acquisition import register_files
+        from app.services.episode_identity.files import attach_task_file_evidence, record_original_observation
+
+        def replay() -> Row | None:
+            seen = self.conn.execute(
+                "SELECT * FROM episode_prior_download_reuse WHERE operation_id=? OR task_id=?",
+                (operation_id, task_id),
+            ).fetchall()
+            if not seen:
+                return None
+            if len(seen) != 1 or (
+                seen[0]["task_id"], seen[0]["operation_id"], seen[0]["preview_sha256"]
+            ) != (task_id, operation_id, token):
+                raise ValueError("该任务或操作已有复用授权，请刷新")
+            return self.store.get_task(task_id)
+
+        if (previous := replay()) is not None:
+            return previous
+        proposal = self._prior_file_snapshot(task_id)
+        placeholder = self._unused_placeholder(task_id, proposal) if proposal is not None else None
+        if proposal is None or placeholder is None or proposal.token(task_id, placeholder) != token:
+            raise ValueError("原文件、编号或任务已变化，请重新核对")
+        _, client = self.drive(proposal.drive_id)
+        await verify_source(client, proposal.file, parent_cid=proposal.parent_cid)
+        with write_transaction(self.conn):
+            if (previous := replay()) is not None:
+                return previous
+            if (
+                self._prior_file_snapshot(task_id) != proposal
+                or self._unused_placeholder(task_id, proposal) != placeholder
+            ):
+                raise ValueError("确认期间原文件、编号或任务已变化，请重新核对")
+            reservation_id, empty_id, _, _ = placeholder
+            old = self.store.get_transfer(proposal.transfer_id)
+            f = proposal.file
+            recovered_source = dict(f, parent_cid=proposal.parent_cid) if proposal.parent_cid else f
+            now = iso()
+            observation = record_original_observation(
+                self.conn, proposal.claim, (proposal.original_file,), stage="received",
+                complete=False, transfer_job_id=proposal.transfer_id,
+            )
+            self.conn.execute(
+                """INSERT INTO episode_prior_download_reuse VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (task_id, operation_id, token, empty_id, proposal.transfer_id,
+                 proposal.transfer_version, proposal.request_sha256, proposal.drive_id, f["id"],
+                 observation, digest(asdict(proposal.claim)), now),
+            )
+            register_files(self.conn, old, [f])
+            current = self.store.get_task(task_id)
+            output = output_task_projection(current, self.context(current))
+            identity = json.dumps(dict(
+                kind="tv", tmdb_id=output["tmdb_id"], season=output["season"], episode=output["episode"],
+            ), sort_keys=True)
+            held = self.conn.execute(
+                """UPDATE cloud_file SET identity_json=?,state='organizing'
+                   WHERE drive_id=? AND fid=? AND transfer_id=?
+                   AND state='candidate' AND ownership='system' AND path=?
+                   AND (identity_json IS NULL OR identity_json=?) RETURNING id""",
+                (identity, proposal.drive_id, f["id"], proposal.transfer_id, f["path"], identity),
+            ).fetchone()
+            if held is None:
+                raise ValueError("历史文件已有其他身份或状态，请先核对")
+            self.conn.execute(
+                "INSERT INTO cloud_file_reference VALUES(?,'task',?,1)", (held["id"], task_id),
+            )
+            self.conn.execute(
+                "UPDATE transfer_job_task SET transfer_job_id=? WHERE transfer_job_id=? AND task_id=?",
+                (proposal.transfer_id, empty_id, task_id),
+            )
+            self.conn.execute(
+                """UPDATE delivery_reservation SET transfer_job_id=?,phase='completed',updated_at=?
+                   WHERE id=? AND transfer_job_id=?""",
+                (proposal.transfer_id, now, reservation_id, empty_id),
+            )
+            self.conn.execute(
+                "UPDATE transfer_job SET state='cancelled',receive_phase='superseded',updated_at=? WHERE id=?",
+                (now, empty_id),
+            )
+            self.conn.execute(
+                """INSERT INTO completed_transfer_recovery
+                   (task_id,task_version,transfer_id,transfer_version,drive_id,file_id,source_json,created_at)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (task_id, proposal.task_version, proposal.transfer_id, proposal.transfer_version,
+                 proposal.drive_id, f["id"], json.dumps(recovered_source, sort_keys=True), now),
+            )
+            result = self.store.transition(
+                task_id, TaskState.PENDING_ORGANIZE, "transfer",
+                "已确认复用原下载，等待整理；未重新请求 115",
+                dict(transfer_job_id=proposal.transfer_id, cloud_drive_id=proposal.drive_id,
+                     cloud_file_id=f["id"], transferred_cloud_file_id=f["id"], cloud_path=f["path"],
+                     pickcode=f["pickcode"], attempt_count=0, resume_state=None),
+                utcnow(), commit=False,
+            )
+            attach_task_file_evidence(self.conn, task_id, observation, f["id"])
+            return result
+
+    async def _inspect_prior_file(self, task_id: str) -> RecoveryRemoteCheck:
+        proposal = self._prior_file_snapshot(task_id)
+        if proposal is None:
+            return RecoveryRemoteCheck(
+                "unmatched", "没有能唯一核验的历史文件；没有重新提交或入库。", 0, 0, False,
+            )
+        placeholder = self._unused_placeholder(task_id, proposal)
+        _, client = self.drive(proposal.drive_id)
+        file = proposal.file
+        await verify_source(client, file, parent_cid=proposal.parent_cid)
+        if self._prior_file_snapshot(task_id) != proposal or self._unused_placeholder(task_id, proposal) != placeholder:
+            raise ValueError("核对期间文件、任务或编号已变化，请重新核对")
+        return RecoveryRemoteCheck(
+            "matched", "历史文件及当前集号已核验。此操作未入库，也未向 115 提交。",
+            1, 1, False, file["id"], file["name"], True,
+            proposal.token(task_id, placeholder) if placeholder is not None else None,
+        )
+
     async def inspect_remote(self, task_id: str) -> RecoveryRemoteCheck:
         """Bounded read only: finding a file cannot settle an uncertain submit."""
         task = self.store.get_task(task_id)
+        if task.get("failure_code") == PRIOR_ACQUISITION:
+            return await self._inspect_prior_file(task_id)
         if task['state'] != 'failed' or task.get('failure_stage') != 'transfer' or not task.get('transfer_job_id'):
             raise ValueError('当前任务没有可核对的失败转存')
         context = self.context(task)
@@ -607,7 +956,7 @@ class CompletedTransferRecovery:
         if transfer['drive_id'] != context.drive_id or transfer['target_dir'] != context.transfer_target_dir:
             raise ValueError('原转存账号或目标目录与冻结配置不一致')
         _, client = self.drive(context.drive_id)
-        root = context.transfer_target_dir
+        root = physical_root(self.conn,transfer)
         queue = deque([root])
         seen: set[str] = set()
         files: list[Row] = []
@@ -680,7 +1029,7 @@ class CompletedTransferRecovery:
         if len(matches) != 1:
             raise ValueError("这个文件不在本次转存的唯一文件清单里")
         source = _proof(matches[0])
-        if not source["path"].startswith(context.transfer_target_dir.rstrip("/") + "/"):
+        if not source["path"].startswith(physical_root(self.conn,transfer).rstrip("/") + "/"):
             raise ValueError("原文件不在冻结的转存目录内")
         _, client = self.drive(context.drive_id)
         await verify_source(client, source)

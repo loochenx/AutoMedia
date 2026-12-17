@@ -228,6 +228,70 @@ def _read_observation(conn: sqlite3.Connection,identifier: str) -> tuple[sqlite3
     return row,source,files
 
 
+def _verified_reuse(conn: sqlite3.Connection, task_id: str, observation_id: str,
+                    file_id: str, source: SourceClaim) -> bool:
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='episode_prior_download_reuse' AND type='table'",
+    ).fetchone():
+        return False
+    row = conn.execute(
+        "SELECT * FROM episode_prior_download_reuse WHERE task_id=?", (task_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    transfer = conn.execute(
+        """SELECT t.*,s.request_sha256,s.task_id AS original_task FROM transfer_job t
+           JOIN episode_transfer_submission s ON s.transfer_job_id=t.id
+           JOIN delivery_transfer_submit_guard g ON g.transfer_job_id=t.id
+           JOIN pipeline_task p ON p.id=? AND p.transfer_job_id=t.id
+           JOIN transfer_job_task l ON l.task_id=p.id AND l.transfer_job_id=t.id
+           JOIN delivery_reservation r ON r.id=p.delivery_reservation_id AND r.transfer_job_id=t.id
+           JOIN delivery_reservation_claim c ON c.reservation_id=r.id AND c.task_id=p.id
+           WHERE t.id=? AND t.drive_id=? AND t.updated_at=? AND t.state='completed'
+             AND t.receive_phase='completed' AND t.submitted_at IS NOT NULL
+             AND r.phase='completed' AND r.submit_attempt_count=0 AND c.state='active'
+             AND s.no_effect_at IS NULL""",
+        (task_id, row["transfer_id"], row["drive_id"], row["transfer_version"]),
+    ).fetchone()
+    if (
+        transfer is None or row["request_sha256"] != transfer["request_sha256"]
+        or row["observation_id"] != observation_id or row["file_id"] != file_id
+        or row["claim_sha256"] != digest(asdict(source))
+    ):
+        raise EpisodeIdentityError("original_file_reuse_changed")
+    from .submission import received_submission
+
+    frozen, _ = received_submission(conn, transfer, transfer["original_task"])
+    if (
+        frozen.series_id != source.series_id or frozen.season != source.season
+        or len(source.episodes) != 1 or source.episodes[0] not in frozen.episodes
+        or source.excluded or frozen.excluded
+    ):
+        raise EpisodeIdentityError("original_file_reuse_changed")
+    if len(frozen.episodes) > 1:
+        from app.application.acquisition import physical_root
+        from app.application.transfer_recovery import historical_pack_member, isolated_historical_pack
+        from .execution_files import _received_manifest
+
+        binding = conn.execute(
+            "SELECT * FROM transfer_target_binding WHERE transfer_id=?", (transfer["id"],),
+        ).fetchone()
+        listed = _received_manifest(transfer)
+        if not binding or not isolated_historical_pack(dict(binding), dict(transfer), listed):
+            raise EpisodeIdentityError("original_file_reuse_changed")
+        task = conn.execute("SELECT delivery_context_json FROM pipeline_task WHERE id=?", (task_id,)).fetchone()
+        context = json.loads(task[0])
+        root = physical_root(conn, transfer)
+        observations = capture_original_files(listed, root)
+        result = historical_pack_member(
+            frozen, source, resolve_original_files(conn, source, observations),
+            context["episode_identity_id"],
+        )
+        if not result or result.file_id != file_id or "/" in result.original_relative_path:
+            raise EpisodeIdentityError("original_file_reuse_changed")
+    return True
+
+
 def attach_task_file_evidence(conn: sqlite3.Connection,task_id: str,observation_id: str,file_id: str) -> None:
     with EpisodeIdentityStore(conn).write():
         observation,source,files=_read_observation(conn,observation_id)
@@ -248,7 +312,8 @@ def attach_task_file_evidence(conn: sqlite3.Connection,task_id: str,observation_
             raise EpisodeIdentityError('original_file_transfer_scope_changed')
         from .submission import received_submission
         actual_source,_=received_submission(conn,transfer,task_id)
-        if actual_source!=source:
+        reused = _verified_reuse(conn, task_id, observation_id, file_id, source)
+        if actual_source!=source and not reused:
             raise EpisodeIdentityError('identity_consumed_source_changed')
         match=next((m for m in resolve_original_files(conn,source,files) if m.file.file_id==file_id),None)
         episode=context['episode_identity_id']
@@ -278,23 +343,42 @@ def assert_task_file_evidence(conn: sqlite3.Connection,task_id: str) -> Original
         raise EpisodeIdentityError('original_file_evidence_corrupt')
     context=json.loads(row['delivery_context_json'])
     raw=dict(value['query']);raw['episodes']=tuple(raw['episodes']);query=CoordinateQuery(**raw)
-    _,source,_=_read_observation(conn,row['observation_id'])
-    if query.mode!='auto':
-        if (source.mode,source.variant_id,source.source_tmdb_id,source.season)!=(query.mode,query.variant_id,query.source_tmdb_id,query.season) or not set(query.episodes)<=EpisodeSourceStore(conn).confirmed_coordinates(source):
-            raise EpisodeIdentityError('original_file_interpretation_withdrawn')
-    current=EpisodeResolver(conn).resolve_coordinates(query,origin_id=source.origin_id)
-    if (current.status!=ResolutionStatus.RESOLVED or len(current.matches)!=1
-            or current.matches[0].episode_ids!=(row['episode_id'],)
-            or context.get('episode_identity_id')!=row['episode_id']
-            or digest([asdict(query),asdict(current.matches[0])])!=value['dependency_sha256']):
-        raise EpisodeIdentityError('original_file_mapping_changed')
-    output=current.matches[0].output
+    _,source,files=_read_observation(conn,row['observation_id'])
+    _verified_reuse(conn, task_id, row["observation_id"], row["file_id"], source)
+    from .numbering_review import PREFIX
+    resolver = EpisodeResolver(conn)
+    if (source.variant_id or "").startswith(PREFIX):
+        # Reviewed releases freeze a proof for the actual file and release
+        # mapping. The generic coordinate resolver does not know that scope.
+        matches = [m for m in resolve_original_files(conn, source, files) if m.file.file_id == row["file_id"]]
+        approved = resolver.resolve(source)
+        if (
+            len(matches) != 1 or matches[0].state != "resolved"
+            or matches[0].episode_ids != (row["episode_id"],)
+            or context.get("episode_identity_id") != row["episode_id"]
+            or digest(asdict(matches[0])) != row["proof_sha256"]
+            or approved.status != ResolutionStatus.RESOLVED or len(approved.matches) != 1
+            or approved.matches[0].episode_ids != (row["episode_id"],)
+        ):
+            raise EpisodeIdentityError('original_file_mapping_changed')
+        output = approved.matches[0].output
+    else:
+        if query.mode!='auto':
+            if (source.mode,source.variant_id,source.source_tmdb_id,source.season)!=(query.mode,query.variant_id,query.source_tmdb_id,query.season) or not set(query.episodes)<=EpisodeSourceStore(conn).confirmed_coordinates(source):
+                raise EpisodeIdentityError('original_file_interpretation_withdrawn')
+        current=resolver.resolve_coordinates(query,origin_id=source.origin_id)
+        if (current.status!=ResolutionStatus.RESOLVED or len(current.matches)!=1
+                or current.matches[0].episode_ids!=(row['episode_id'],)
+                or context.get('episode_identity_id')!=row['episode_id']
+                or digest([asdict(query),asdict(current.matches[0])])!=value['dependency_sha256']):
+            raise EpisodeIdentityError('original_file_mapping_changed')
+        output=current.matches[0].output
+        if (output is not None and query.season is None and source.mode == "auto" and source.season and current.snapshot_id
+                and output.episode == query.episodes[0] in source.episodes
+                and season_collision(conn, current.snapshot_id, source.season, output.tmdb_id, output.season)):
+            raise EpisodeIdentityError('original_file_mapping_changed')
     if output is None or (output.tmdb_id,output.season,output.episode)!=tuple(context.get(k) for k in ('output_tmdb_id','output_season','output_episode')):
         raise EpisodeIdentityError('original_file_output_changed')
-    if (query.season is None and source.mode == "auto" and source.season and current.snapshot_id
-            and output.episode == query.episodes[0] in source.episodes
-            and season_collision(conn, current.snapshot_id, source.season, output.tmdb_id, output.season)):
-        raise EpisodeIdentityError('original_file_mapping_changed')
     file=OriginalFileObservation(**value['file'])
     if file.file_id!=row['file_id']:
         raise EpisodeIdentityError('original_file_evidence_corrupt')
