@@ -11,6 +11,7 @@ import { UpgradeTrackCheck } from "./UpgradeTrackCheck";
 import "./upgrade.css";
 
 type Policy = components["schemas"]["Policy"];
+type Capabilities = {automaticAcquisition:boolean;automaticReplacement:boolean};
 type Asset = {id:string;path:string;identity:{kind:"movie"|"tv";tmdb_id:number;season:number|null};ownership:string};
 type Row = {id:string;path?:string;state:string;version:number;reason?:string;policy?:Policy;enabled?:number;
   created_at?:string;due_at?:string;run_id?:string;size?:number;files?:number;tasks?:number;items?:number};
@@ -156,12 +157,18 @@ export default function UpgradePage(){
   const [ids,setIds] = useState<string[]>([]);
   const [resolution,setResolution] = useState<720|1080|2160>(2160);
   const [hours,setHours] = useState(24);
+  const [automatic,setAutomatic] = useState("review");
+  const [excluded,setExcluded] = useState("");
   const [depth,setDepth] = useState("");
   const [dynamic,setDynamic] = useState("");
   const [run,setRun] = useState(params.get("run") || "");
   const [selection,setSelection] = useState<Selection[]>([]);
   const client = useQueryClient();
   const assets = useQuery({queryKey:["upgrade","assets"],queryFn:()=>api<Asset[]>(base+"upgrade-assets")});
+  const capabilities = useQuery({queryKey:["upgrade","capabilities"],
+    queryFn:()=>api<Capabilities>(base+"upgrade-capabilities"),enabled:tab==="upgrade-assets"});
+  const canAcquire=capabilities.data?.automaticAcquisition===true;
+  const canReplace=capabilities.data?.automaticReplacement===true;
   const works = new Map((assets.data || []).map(a=>[workKey(a),a]));
   const current=works.get(work);
   const members=(assets.data || []).filter(a=>workKey(a)===work);
@@ -183,7 +190,15 @@ export default function UpgradePage(){
   });
   const send=(url:string,body?:object,method?:string)=>action.mutate({url,body,method});
   const policy=current && {kind:current.identity.kind,tmdbId:current.identity.tmdb_id,season:season?Number(season):null,
-    resolution,depth:depth?Number(depth):null,dynamic:dynamic?[dynamic]:[],hours,autoAcquire:false};
+    resolution,depth:depth?Number(depth):null,dynamic:dynamic?[dynamic]:[],hours,autoAcquire:false,autoReplace:false};
+  const exclusions=excluded.toUpperCase().split(/[，,\s]+/).filter(Boolean);
+  const badExclusions=exclusions.some(key=>!/^S(?:0[0-9]|[1-9][0-9]{1,3})E(?:0[1-9]|[1-9][0-9]{1,4})$/.test(key));
+  const automaticPolicy={
+    ...policy,
+    autoAcquire:canAcquire && ["acquire","both"].includes(automatic),
+    autoReplace:canReplace && ["replace","both"].includes(automatic),
+    excludeEpisodes:current?.identity.kind==="tv" ? [...new Set(exclusions)] : [],
+  };
   const result=preview.data;
   const busy=action.isPending;
   const isAcquiring = result?.items.some(item=>item.acquisitions?.some(liveAcquisition));
@@ -205,7 +220,7 @@ export default function UpgradePage(){
       {!works.size?<Empty>暂无可核验的媒体资产</Empty>:<>
         <h2>选择已入库作品</h2>
         <div className="upgrade-fields">
-          <label>作品<select value={work} onChange={e=>{setWork(e.target.value);setIds([]);setSeason("");}}>
+          <label>作品<select value={work} onChange={e=>{setWork(e.target.value);setIds([]);setSeason("");setAutomatic("review");setExcluded("");}}>
             <option value="">请选择</option>{[...works].map(([k,a])=><option key={k} value={k}>{workName(a)} · {a.identity.tmdb_id}</option>)}
           </select></label>
           {current?.identity.kind==="tv" && <label>季<select value={season} onChange={e=>{setSeason(e.target.value);setIds([]);}}>
@@ -222,10 +237,30 @@ export default function UpgradePage(){
         {matches.length>1 && <details><summary>手动指定范围 · {ids.length || matches.length} 项</summary>
           {matches.map(a=><label className="upgrade-choice" key={a.id}><input type="checkbox" checked={ids.includes(a.id)}
             onChange={e=>setIds(e.target.checked?[...ids,a.id]:ids.filter(id=>id!==a.id))}/>{a.path}</label>)}</details>}
-        <p className="muted">预览只比较已获取文件。长期规则按作品或季检查，内部验证期间不自动下载或替换。</p>
+        <details><summary>长期规则设置</summary>
+          <label>执行方式<select value={automatic} onChange={e=>setAutomatic(e.target.value)}>
+            <option value="review">仅检查，留待确认</option>
+            {canAcquire && <option value="acquire">自动获取候选，不替换</option>}
+            {canReplace && <option value="replace">自动替换已核验候选，不获取新文件</option>}
+            {canAcquire && canReplace && <option value="both">自动获取，核验后替换</option>}
+          </select></label>
+          {current?.identity.kind==="tv" && <label>排除分集<input value={excluded} placeholder="S01E05, S01E08"
+            aria-invalid={badExclusions} onChange={e=>setExcluded(e.target.value)}/></label>}
+          {badExclusions && <p role="alert">排除分集须使用 S01E05 格式，多集用逗号分隔。</p>}
+          {(!canAcquire && !canReplace) && <p className="muted">当前环境未开放自动获取和换版。</p>}
+          <p className="muted">只处理已入库且由 AutoMedia 管理的版本。获取只登记为候选；替换要求核验新旧规格和文件身份。</p>
+        </details>
+        <p className="muted">手动预览只比较已获取文件，不会使用长期规则的自动操作。</p>
         <div className="button-row">
           <button className="primary" disabled={busy||!current} onClick={()=>send("upgrade-runs",{...command(),policy,assets:ids})}>预览洗版</button>
-          <button disabled={busy||!current||!!ids.length} onClick={()=>send("upgrade-rules",{...command(),enabled:true,policy})}>启用长期检查</button>
+          <button disabled={busy||!current||!!ids.length||badExclusions} onClick={()=>{
+            const save=()=>send("upgrade-rules",{...command(),enabled:true,policy:automaticPolicy});
+            if (automaticPolicy.autoAcquire || automaticPolicy.autoReplace) confirmation.ask({
+              title:"启用长期自动规则",
+              message:`${automaticPolicy.autoAcquire ? "可能自动获取符合条件的候选。" : ""}${automaticPolicy.autoReplace ? "实际核验后，可能切换由 AutoMedia 管理的 STRM；保留原文件。" : "不会替换现有 STRM。"}`,
+              onConfirm:save,
+            }); else save();
+          }}>启用长期检查</button>
         </div>
       </>}
     </section>}
@@ -253,7 +288,7 @@ export default function UpgradePage(){
               {result.trackInspectionEnabled && result.state==="preview" && !i.stale &&
                 <UpgradeTrackCheck key={result.id+":"+i.id} run={result.id} item={i.id} version={result.version}
                   candidate={selected?.fileId} onRepreview={result.policy && i.asset_id ? ()=>send("upgrade-runs", {
-                    ...command(),policy:{...result.policy,autoAcquire:false},assets:[i.asset_id],
+                    ...command(),policy:{...result.policy,autoAcquire:false,autoReplace:false},assets:[i.asset_id],
                   }) : undefined} />}
             </details>}
             {result.state === "preview" && !result.rule_id && !i.stale && ["search", "review"].includes(i.state) &&
@@ -270,7 +305,7 @@ export default function UpgradePage(){
           <span>{i.stale ? "版本已变化" : label(i.reason)}</span>
           {result.state === "preview" && result.rule_id && result.policy && i.asset_id && !i.stale && i.state === "review" &&
             <button disabled={busy} onClick={()=>send("upgrade-runs", {
-              ...command(),policy:{...result.policy,autoAcquire:false},assets:[i.asset_id],
+              ...command(),policy:{...result.policy,autoAcquire:false,autoReplace:false},assets:[i.asset_id],
             })}>打开手动预览</button>}
           {canChoose && options.some(option => option.selectable) && <div className="upgrade-fields">
             <label>选择候选版本<select value={selected?.fileId || ""} disabled={busy} onChange={e => {

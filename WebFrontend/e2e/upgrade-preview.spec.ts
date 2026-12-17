@@ -245,3 +245,41 @@ test("核验轨道只排一个读取任务，成功后重新预览，不直接�
   expect(requests).toBe(1);
   expect(replacements).toBe(0);
 });
+
+test("长期规则需确认自动操作，排除集随规则提交", async ({ page }) => {
+  await installMobileFixtures(page);
+  const commands: unknown[] = [];
+  await page.route("**/api/v1/upgrade-assets", route => route.fulfill({ json: [{
+    id: "episode-1", path: "剧集/测试剧/S01E01.strm", ownership: "system",
+    identity: { kind: "tv", tmdb_id: 13, season: 1 },
+  }] }));
+  await page.route("**/api/v1/upgrade-capabilities", route => route.fulfill({
+    json: { automaticAcquisition: true, automaticReplacement: true },
+  }));
+  await page.route("**/api/v1/upgrade-rules*", route => {
+    if (route.request().method() !== "POST") return route.fulfill({ json: [] });
+    commands.push(route.request().postDataJSON());
+    return route.fulfill({ json: { id: "rule-a", version: 1 } });
+  });
+  await page.goto("/library/upgrades");
+  await page.getByLabel("作品").selectOption("tv-13");
+  await page.getByText("长期规则设置", { exact: true }).click();
+  await expect(page.getByLabel("执行方式")).toHaveValue("review");
+  await page.getByLabel("执行方式").selectOption("both");
+  await page.getByLabel("排除分集").fill("第一集");
+  await expect(page.getByRole("button", { name: "启用长期检查" })).toBeDisabled();
+  await page.getByLabel("排除分集").fill("s01e01");
+  await page.getByRole("button", { name: "启用长期检查" }).click();
+  const dialog = page.getByRole("dialog", { name: "启用长期自动规则" });
+  await expect(dialog).toBeVisible();
+  expect(commands).toEqual([]);
+  await dialog.getByRole("button", { name: "取消" }).click();
+  expect(commands).toEqual([]);
+  await page.getByRole("button", { name: "启用长期检查" }).click();
+  await dialog.getByRole("button", { name: "确认" }).click();
+  await expect.poll(() => commands).toEqual([expect.objectContaining({
+    enabled: true, policy: expect.objectContaining({
+      autoAcquire: true, autoReplace: true, excludeEpisodes: ["S01E01"],
+    }),
+  })]);
+});

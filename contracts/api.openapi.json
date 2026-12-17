@@ -27976,6 +27976,22 @@
         "summary": "Inventory"
       }
     },
+    "/api/v1/upgrade-capabilities": {
+      "get": {
+        "operationId": "upgrade_capabilities_api_v1_upgrade_capabilities_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Upgrade Capabilities"
+      }
+    },
     "/api/v1/upgrade-rules": {
       "get": {
         "operationId": "rules_api_v1_upgrade_rules_get",

@@ -268,6 +268,25 @@ def create_router(services: Any) -> APIRouter:
                 )
         return result
 
+    @router.get("/upgrade-capabilities")
+    async def upgrade_capabilities():
+        import os
+        from app.application.automatic_upgrade_budget import require_enabled
+
+        can_acquire = True
+        try:
+            require_enabled()
+        except ValueError:
+            can_acquire = False
+        return {
+            "automaticAcquisition": can_acquire,
+            "automaticReplacement": (
+                replacement.enabled()
+                and os.getenv("AUTOMEDIA_ENABLE_AUTO_REPLACE") == "1"
+                and os.getenv("AUTOMEDIA_PAUSE_UPGRADES") != "1"
+            ),
+        }
+
     @router.get("/upgrade-rules")
     async def rules():
         records = rows(
