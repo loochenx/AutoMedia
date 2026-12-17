@@ -275,13 +275,13 @@ def select_frozen_option(conn, run_id: str, item_id: str, file_id: str, version_
     conn.execute("UPDATE upgrade_item SET file_id=?,reason=? WHERE id=?", (file_id, candidate["reason"], item_id))
 
 
-def catalog_candidates(conn, run_id: str, item_id: str, root_id: str) -> list[dict]:
-    """Read exact catalog identities for a preview; never create a fetch or download."""
+def catalog_source_rows(conn, run_id: str, item_id: str, root_id: str) -> tuple[dict, list[dict]]:
+    """Private exact catalog look-up; results contain provider credentials."""
     from app.resource_catalog import ResourceCatalog
-    from app.security import redact_sensitive
 
     row = conn.execute(
-        """SELECT r.policy_json,a.path,v.observation_json, f.original_path,
+        """SELECT r.policy_json,r.version AS run_version,i.version_id,i.state,a.path,
+                  v.observation_json,f.original_path,f.id AS file_id,f.drive_id,
                   e.episode_id,e.output_tmdb_id,e.output_season,e.output_episode
            FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
            JOIN media_asset a ON a.id=i.asset_id AND a.current_version_id=i.version_id
@@ -308,7 +308,7 @@ def catalog_candidates(conn, run_id: str, item_id: str, root_id: str) -> list[di
         not key or (tmdb_id, season, episode)
         != (work["output_tmdb_id"], work["output_season"], work["output_episode"])
     ):
-        return []  # Never fall back to title-only or loose episode matching.
+        return {}, []  # Never fall back to title-only or loose episode matching.
     old = specs(work["original_path"] or work["path"])
     sources = ResourceCatalog(conn).structured_search(
         tmdb_id, kind, season, episode, limit=30, episode_identity_id=key,
@@ -318,16 +318,29 @@ def catalog_candidates(conn, run_id: str, item_id: str, root_id: str) -> list[di
     for source in sources:
         if source.get("auto_excluded") or not source.get("high_confidence"):
             continue
-        title = redact_sensitive(source["title"])
         value = specs(source["title"])
         reason = compare(policy, old, value, source["title"], 0)
         if reason not in {"upgrade", "unknown"}:
             continue
-        result.append({
-            "title": title, "source": redact_sensitive(source.get("source") or ""),
-            "specs": value, "reason": reason, "evidence": "catalog_title_only",
-        })
-    return result[:MAX_PREVIEW_OPTIONS]
+        result.append({**source, "specs": value, "reason": reason})
+    return {**dict(work), "identity": identity}, result[:MAX_PREVIEW_OPTIONS]
+
+
+def catalog_candidates(conn, run_id: str, item_id: str, root_id: str) -> list[dict]:
+    """Read-only public projection; never include provider URLs or access codes."""
+    from app.security import redact_sensitive
+
+    _, candidates = catalog_source_rows(conn, run_id, item_id, root_id)
+    return [
+        {
+            "title": redact_sensitive(source["title"]),
+            "source": redact_sensitive(source.get("source") or ""),
+            "specs": source["specs"],
+            "reason": source["reason"],
+            "evidence": "catalog_title_only",
+        }
+        for source in candidates
+    ]
 
 
 def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
