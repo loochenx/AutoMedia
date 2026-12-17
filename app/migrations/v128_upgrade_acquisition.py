@@ -21,7 +21,8 @@ def apply(conn: sqlite3.Connection) -> None:
                 'authorized','observe_only','candidate','blocked','cancelled'
             )),
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            next_check_at TEXT
         )"""
     )
     conn.execute(

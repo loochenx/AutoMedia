@@ -387,7 +387,7 @@ def test_acquisition_consent_is_separate_and_single_use(acquisition_scope):
     now = acquisition.stamp()
     conn.execute(
         "INSERT INTO transfer_target_binding VALUES(?,?,?,?,?,?,?)",
-        (key, "d", "/temp/洗版候选", acquisition.batch_path("/temp/洗版候选", key),
+        (key, "d", "/洗版候选/temp", acquisition.batch_path("/洗版候选/temp", key),
          "42", json.dumps([[selected.name, selected.size]]), now),
     )
     conn.commit()
@@ -549,3 +549,20 @@ def test_confirm_requires_server_preview_and_consumes_it_in_same_transaction(acq
     assert conn.execute("SELECT state FROM upgrade_acquisition WHERE id=?", (key,)).fetchone()[0] == "authorized"
     with pytest.raises(ValueError, match="预览已失效"):
         upgrade.authorize_prepared(conn, root, run, item, preview["previewId"], 1, "/temp")
+
+
+def test_subscription_and_manual_import_cannot_receive_same_pending_wash_source(acquisition_scope):
+    from app.application import upgrade_acquisition as upgrade
+    from app.pipeline_store import PipelineStore, TransferAlreadySubmittedError
+
+    (conn, _, _, _, _), scope = acquisition_scope
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
+    upgrade.authorize(conn, *scope, selected, upgrade.preview(conn, *scope, selected), "/temp")
+    store = PipelineStore(conn)
+    for url in ("https://115.com/s/mock-share-secret?password=other",
+                "https://115cdn.com/s/mock-share-secret?password=xyz1"):
+        with pytest.raises(TransferAlreadySubmittedError, match="洗版获取记录"):
+            store.find_or_create_transfer("ordinary", url, "d", "/elsewhere")
+        with pytest.raises(TransferAlreadySubmittedError, match="洗版获取记录"):
+            store.create_manual_transfer(url, "d", "/manual", ["ordinary"], ["123"])
+    assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 1

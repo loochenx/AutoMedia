@@ -6,11 +6,14 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+import logging
 import os
 from pathlib import PurePosixPath
 import sqlite3
 from typing import Any
 from uuid import uuid4
+
+import httpx
 
 from app.application import acquisition, upgrades
 from app.domain import is_115_share, normalize_title, resource_share_hash, resource_url_hash
@@ -185,7 +188,7 @@ def authorize(
         work = PurePosixPath(target)
         if not work.is_absolute() or ".." in work.parts or not work.name:
             raise ValueError("获取工作目录无效")
-        target = str(work / "洗版候选")
+        target = str(work.parent / "洗版候选" / work.name)
         acquisition.batch_path(target, key)
         now = acquisition.stamp()
         conn.execute(
@@ -205,7 +208,7 @@ def authorize(
             ),
         )
         conn.execute(
-            """INSERT INTO upgrade_acquisition VALUES(?,?,?,?,?,?,'authorized',?,?)""",
+            """INSERT INTO upgrade_acquisition VALUES(?,?,?,?,?,?,'authorized',?,?,NULL)""",
             (key, item_id, key, scope["drive_id"], scope["share_hash"], _json(scope), now, now),
         )
     return key
@@ -485,3 +488,41 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
                 (acquisition.stamp(), key),
             )
     return "candidate"
+
+
+async def step(engine: Any) -> bool:
+    """Low-priority acquisition polling, using the normal account client and pacing."""
+    conn = engine.conn
+    if not enabled():
+        return False
+    now = datetime.now(timezone.utc)
+    with write_transaction(conn):
+        row = conn.execute(
+            """SELECT id,drive_id FROM upgrade_acquisition
+               WHERE state IN ('authorized','observe_only')
+                 AND (next_check_at IS NULL OR next_check_at<=?)
+               ORDER BY COALESCE(next_check_at,created_at),id LIMIT 1""",
+            (now.isoformat(),),
+        ).fetchone()
+        if not row:
+            return False
+        # Reserve one read slot for this job. A second worker or restart won't
+        # run hot when an account or provider is temporarily unavailable.
+        conn.execute(
+            "UPDATE upgrade_acquisition SET next_check_at=? WHERE id=?",
+            ((now + timedelta(minutes=2)).isoformat(), row["id"]),
+        )
+    try:
+        _, client = engine.drive(row["drive_id"])
+        await advance(conn, row["id"], client)
+    except (ValueError, RuntimeError, OSError, httpx.HTTPError) as exc:
+        # Provider exceptions may contain share URLs or configuration details.
+        logging.getLogger(__name__).warning("获取候选暂未核实：%s", type(exc).__name__)
+        delay = getattr(exc, "retry_after", None)
+        if isinstance(delay, (int, float)) and delay > 120:
+            with write_transaction(conn):
+                conn.execute(
+                    "UPDATE upgrade_acquisition SET next_check_at=? WHERE id=?",
+                    ((now + timedelta(seconds=min(delay, 86400))).isoformat(), row["id"]),
+                )
+    return True
