@@ -66,13 +66,20 @@ class ResourceJobs:
 
     async def pansou_search(self, job: Dict[str, Any]) -> None:
         metadata = _json(job["metadata_json"])
+        if job.get("target_type")=="upgrade_run":
+            from app.application.upgrade_acquisition import valid
+            try:
+                valid(self.dependencies.conn,job["target_id"],self.dependencies.config)
+            except ValueError:
+                self.dependencies.jobs.progress(job["id"],"skipped","规则或库存已变化",1,1)
+                return
         result = self.dependencies.resources.schedule_fetch(
             "pansou",
             str(metadata.get("query") or ""),
             str(metadata.get("mediaKind") or "tv"),
             int(metadata.get("season") or 0),
             priority=int(job.get("priority") or 50),
-            reason="task_missing",
+            reason="upgrade" if job.get("target_type")=="upgrade_run" else "task_missing",
             task_id=metadata.get("taskId"),
         )
         child = result.get("jobId")

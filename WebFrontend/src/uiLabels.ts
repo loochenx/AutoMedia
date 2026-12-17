@@ -212,7 +212,7 @@ export const operationLabels: Record<string, { name: string; hint: string }> = {
   },
   "temp.organize": {
     name: "整理 115 临时目录",
-    hint: "淘汰版本移入 115 回收站；清理对应 STRM/NFO、杂项和空目录。",
+    hint: "仅整理缺失视频，已有版本、杂项和空目录均保留。",
   },
   "strm.rebuild": {
     name: "重建 STRM",
@@ -563,7 +563,7 @@ export function nativeMappingLabel(state: "mapped" | "unmapped" | "conflict" | "
 }
 
 export const upgradeLabels: Record<string,string> = {
-  ...stateLabels, preview: "预览", review: "待确认", satisfied: "已达标", search: "暂无候选",
+  ...stateLabels, acquiring:"获取中", recycled:"已回收", evidence_missing:"缺少规格证据", spec_conflict:"规格不符", preview: "预览", review: "待确认", satisfied: "已达标", search: "暂无候选",
   protected: "保护中", kept: "已保留", restored: "已恢复", candidate: "候选", delivered: "已交付",
   authorized: "已授权", executing: "执行中", uncertain: "待核对", verified: "已核验", transferring: "获取中",
   upgrade: "目标规格提升", unchanged: "未确认提升", unknown: "规格不明", ownership: "需确认文件归属",

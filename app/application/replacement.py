@@ -60,15 +60,25 @@ def snapshot(conn, key):
     return data
 
 
-def authorize(conn, run, version, items, root, *, restore=None):
+def authorize(conn, run, version, items, root, *, restore=None, automatic=False):
     require(enabled() and items)
-    require(
-        conn.execute(
-            """UPDATE upgrade_run SET state='authorized',version=version+1
-        WHERE id=? AND root_id=? AND version=? AND state='preview' AND rule_id IS NULL""",
-            (run, root, version),
-        ).rowcount
-    )
+    if automatic:
+        require(
+            conn.execute(
+                """SELECT 1 FROM upgrade_run r JOIN upgrade_rule u ON r.rule_id=u.id
+            AND u.enabled=1 AND u.version=r.rule_version WHERE r.id=? AND r.root_id=? AND r.version=?
+            AND r.state='preview'""",
+                (run, root, version),
+            ).fetchone()
+        )
+    else:
+        require(
+            conn.execute(
+                """UPDATE upgrade_run SET state='authorized',version=version+1
+            WHERE id=? AND root_id=? AND version=? AND state='preview' AND rule_id IS NULL""",
+                (run, root, version),
+            ).rowcount
+        )
     for selected in items:
         key = selected["id"]
         data = snapshot(conn, key)
@@ -103,12 +113,12 @@ def authorize(conn, run, version, items, root, *, restore=None):
         old, new = map(lambda f: PurePosixPath(data[f]["path"]), ("old", "new"))
         # Distinct name preserves the old signed path throughout the switch.
         dest = str(new if restore else old.with_name(f"{old.stem}.v-{key}{new.suffix}"))
-        data.update(dest=dest, restore=restore)
+        data.update(dest=dest, restore=restore, automatic=automatic)
         conn.execute(
             "INSERT INTO organize_plan VALUES(?,?,?,1,'authorized',?,?,?)",
             (
                 key,
-                "recovery" if restore else "manual_upgrade",
+                "recovery" if restore else "automatic_upgrade" if automatic else "manual_upgrade",
                 run,
                 data["asset_id"],
                 json.dumps(data),
@@ -118,6 +128,8 @@ def authorize(conn, run, version, items, root, *, restore=None):
         conn.execute(
             "INSERT INTO cloud_file_reference VALUES(?,'upgrade',?,1)", (data["file_id"], key)
         )
+    if automatic:
+        return {"id": run, "version": version}
     conn.execute(
         "UPDATE upgrade_item SET state='skipped' WHERE run_id=? AND state NOT IN ('authorized','satisfied')",
         (run,),
@@ -136,6 +148,23 @@ def proof(f, path):
 
 
 def validate(conn, data):
+    if (
+        data.get("automatic")
+        and not conn.execute(
+            "SELECT 1 FROM cloud_operation WHERE plan_id=?", (data["id"],)
+        ).fetchone()
+    ):
+        from app.application.upgrade_probe import enabled as auto_enabled
+
+        require(
+            auto_enabled()
+            and conn.execute(
+                """SELECT 1 FROM upgrade_run r JOIN upgrade_rule u ON r.rule_id=u.id
+            AND u.enabled=1 AND u.version=r.rule_version WHERE r.id=? AND r.state='preview'""",
+                (data["run_id"],),
+            ).fetchone()
+        )
+
     require(all(data[k] == v for k, v in snapshot(conn, data["id"]).items()))
     require(
         conn.execute(
@@ -306,8 +335,8 @@ def commit(conn, data, actual, now):
     conn.execute("UPDATE organize_plan SET state='completed',version=version+1 WHERE id=?", (key,))
     conn.execute(
         """UPDATE upgrade_run SET state='completed',version=version+1 WHERE id=?
-        AND NOT EXISTS(SELECT 1 FROM upgrade_item WHERE run_id=? AND state IN ('authorized','executing','uncertain'))""",
-        (data["run_id"], data["run_id"]),
+        AND NOT EXISTS(SELECT 1 FROM upgrade_item WHERE run_id=? AND state IN ('authorized','executing','uncertain','acquiring') OR (run_id=? AND reason='probe_required' AND state='review'))""",
+        (data["run_id"], data["run_id"], data["run_id"]),
     )
     if data["restore"]:
         conn.execute(
@@ -328,7 +357,7 @@ async def step(engine):
     conn = engine.conn
     with write_transaction(conn):
         row = conn.execute("""SELECT * FROM organize_plan WHERE state IN ('authorized','executing')
-            AND intent IN ('manual_upgrade','recovery') ORDER BY state='executing' DESC,created_at LIMIT 1""").fetchone()
+            AND intent IN ('manual_upgrade','automatic_upgrade','recovery') ORDER BY state='executing' DESC,created_at LIMIT 1""").fetchone()
         if not row:
             return False
         data = json.loads(row["plan_json"])

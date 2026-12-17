@@ -727,6 +727,7 @@ class CloudFile:
         # listing that produced this row already knows it, so carry it rather
         # than making every caller resolve the path back into an id.
         self.parent_id = parent_id
+        self.media_specs: dict[str,Any] | None = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -1012,6 +1013,8 @@ class Pan115Client:
                     pickcode=pickcode or "",
                     parent_id=cid,
                 ))
+                if strict and fresh and not is_dir and isinstance(row.get("media_specs"),dict):
+                    files[-1].media_specs = row["media_specs"]
                 if max_items is not None and len(files) >= max_items:
                     return files
 

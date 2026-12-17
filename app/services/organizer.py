@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 from typing import Any, Dict
 
 from app.application.organizer_evidence import file_evidence, final_result
+from app.application.organize_plan import OrganizeGuard
 from app.config import DEFAULT_ORGANIZE_DEDUPE_RULE
 from app.domain import VIDEO_EXTENSIONS
 from app.services.pan115 import CloudFile, Pan115Client
@@ -381,12 +382,17 @@ class AutoOrganizer:
         target_items: list[CloudFile],
         target_cid: str,
         side_effect_fence: Callable[[], None] | None,
+        guard: OrganizeGuard | None = None,
     ) -> Dict[str, Any]:
         """Finish one journaled decision without recomputing or resubmitting it."""
 
         async def write(call: Callable[..., Awaitable[Any]], *args: Any) -> Any:
             if side_effect_fence is not None:
                 side_effect_fence()
+            if guard and len(args)>1 and call==drive_client.rename_file:
+                guard.before("rename")
+            if guard and len(args)>1 and call==drive_client.move_file_id:
+                guard.before("move")
             value = await call(*args)
             if side_effect_fence is not None:
                 side_effect_fence()
@@ -449,6 +455,8 @@ class AutoOrganizer:
         verified = await drive_client.list(intent["targetFolder"], strict=True, fresh=True)
         if not any(exact(item, target) for item in verified):
             raise ValueError("organizer_target_changed")
+        if guard:
+            await guard.finish(drive_client)
         return final_result(intent)
 
     async def organize_task_file(
@@ -464,6 +472,7 @@ class AutoOrganizer:
         dry_run: bool = False,
         defer_move: bool = False,
         expected_plan: Dict[str, Any] | None = None,
+        guard: OrganizeGuard | None = None,
         side_effect_fence: Callable[[], None] | None = None,
         prepared_intent: Dict[str, Any] | None = None,
         prepare_intent: Callable[[Dict[str, Any]], Dict[str, Any]] | None = None,
@@ -483,6 +492,10 @@ class AutoOrganizer:
             """Fence the task on both sides of one provider mutation."""
             if side_effect_fence is not None:
                 side_effect_fence()
+            if guard and len(args)>1 and call==drive_client.rename_file:
+                guard.before("rename")
+            if guard and len(args)>1 and call==drive_client.move_file_id:
+                guard.before("move")
             value = await call(*args)
             if side_effect_fence is not None:
                 side_effect_fence()
@@ -513,8 +526,10 @@ class AutoOrganizer:
                 raise FileExistsError("已有版本或原计划涉及替换，请先核对")
             if prepared_intent.get("targetFolder") != target_folder:
                 raise ValueError("organizer_target_changed")
+            if guard:
+                guard.prepare(cloud_file,task,naming,target_cid,rule)
             return await self._resume_intent(
-                drive_client, prepared_intent, target_items, target_cid, side_effect_fence,
+                drive_client, prepared_intent, target_items, target_cid, side_effect_fence,guard,
             )
         conflict = next((item for item in target_items if item.name == new_name), None)
         if conflict and conflict.id == cloud_file.id:
@@ -540,6 +555,8 @@ class AutoOrganizer:
             raise ValueError("整理计划已变化，请重新核对")
         if dry_run:
             return {**plan,"dryRun":True}
+        if guard:
+            guard.prepare(cloud_file,task,naming,target_cid,rule)
         if prepare_intent is not None:
             incoming_size = await self._incoming_size(drive_client, cloud_file, target_items)
             if incoming_size <= 0:
@@ -550,7 +567,7 @@ class AutoOrganizer:
                 "targetFolder":target_folder,"rule":rule,"keptExisting":False,
                 "decision":None,"deletions":[],"removed":[],
             })
-            return await self._resume_intent(drive_client,intent,target_items,target_cid,side_effect_fence)
+            return await self._resume_intent(drive_client,intent,target_items,target_cid,side_effect_fence,guard)
 
         if cloud_file.name != new_name:
             await write(drive_client.rename_file, cloud_file.id, new_name)
@@ -603,4 +620,6 @@ class AutoOrganizer:
         # 往一个目录里搬文件改不了这个目录自己的 cid，丢了它下一集开头的
         # ensure_dir_id 必然落空，一整季就是每集多一次 115 读（1 秒）。
         drive_client.invalidate_directory_cache(target_cid)
+        if guard:
+            await guard.finish(drive_client)
         return moved

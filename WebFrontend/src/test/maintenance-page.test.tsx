@@ -154,16 +154,14 @@ describe("计划与维护", () => {
     await waitFor(() => expect(calls).toContain("POST /api/v1/operations/strm.generate.apply/run"));
   });
 
-  // 确认框念的是这条作业自己那句说明。整理临时目录会把文件删进回收站，
-  // 说明里没有这件事的话，弹出来的框等于什么都没问。
-  it("整理临时目录的确认框把「删进回收站」念出来", async () => {
+  it("整理临时目录的确认框明确保留已有版本", async () => {
     const calls = renderPage();
     await screen.findByText("整理 115 临时目录");
 
     fireEvent.click(within(row("整理 115 临时目录")).getByRole("button", { name: "立即运行" }));
     expect(calls).not.toContain("POST /api/v1/operations/temp.organize/run");
     const dialog = within(await screen.findByRole("dialog"));
-    expect(dialog.getByText(/移入 115 回收站/)).toHaveTextContent("清理对应 STRM/NFO");
+    expect(dialog.getByText(/仅整理缺失视频/)).toHaveTextContent("已有版本、杂项和空目录均保留");
     fireEvent.click(dialog.getByRole("button", { name: "确认执行" }));
     await waitFor(() => expect(calls).toContain("POST /api/v1/operations/temp.organize/run"));
   });

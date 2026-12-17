@@ -255,3 +255,123 @@ def test_recycling_guards(library, monkeypatch, outcome):
         client.get("/recycle-entries").json()[0]["state"]
         == dict(success="recycled", referenced="review", timeout="uncertain")[outcome]
     )
+
+
+@pytest.mark.parametrize("pause", ["before", "after", "manual"])
+def test_acquisition_separate_from_replacement(library, monkeypatch, pause):
+    from unittest.mock import AsyncMock
+    from app.application import upgrade_acquisition
+    from app.domain import resource_share_hash
+
+    conn, engine, drive, path, client = library
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_UPGRADE_ACQUISITION", "1")
+    engine.config.tempDir = "/temp"
+    url = "https://115.com/s/example"
+    with conn:
+        conn.execute("DELETE FROM cloud_file WHERE id='2'")
+        conn.execute("UPDATE asset_root SET health='healthy'")
+        conn.execute(
+            """INSERT INTO resource_item(id,share_hash,share_url,title,normalized_title,first_seen_at,last_seen_at,updated_at)
+           VALUES('rs',?,?,'Forrest Gump.2160p','forrest','now','now','now')""",
+            (resource_share_hash(url), url),
+        )
+        conn.execute("""INSERT INTO catalog_media(id,tmdb_id,media_kind,title,normalized_title,created_at,updated_at)
+           VALUES('media',13,'movie','Forrest Gump','forrest','now','now')""")
+        conn.execute("""INSERT INTO resource_media_binding(id,resource_id,media_id,match_state,match_source,created_at,updated_at)
+           VALUES('bind','rs','media','confirmed','manual','now','now')""")
+        conn.execute("INSERT INTO resource_episode_coverage VALUES('bind',0,0,'movie','now')")
+    if pause == "manual":
+        run = client.post("/upgrade-runs", json=cmd(policy=POLICY)).json()["id"]
+        route = "/upgrade-runs/" + run
+        item = client.get(route).json()["items"][0]
+        assert item["signature"]
+        assert conn.execute("SELECT count(*) FROM transfer_job").fetchone()[0] == 0
+        body = cmd(1, items={item["id"]: item["signature"]})
+        result = client.post(route + "/acquire", json=body)
+        assert result.status_code == 202, result.text
+        assert client.post(route + "/acquire", json=body).json() == result.json()
+    else:
+        rule = client.post("/upgrade-rules", json=cmd(policy=POLICY, enabled=True)).json()["id"]
+        upgrades.check_due(
+            conn, engine.config.inventory["rootId"], datetime.now(timezone.utc), engine.config
+        )
+    assert conn.execute("SELECT count(*) FROM transfer_job").fetchone()[0] == 1
+    name = "Forrest Gump.2160p.mkv"
+    drive.walk_share = AsyncMock(
+        return_value=dict(truncated=None, files=[dict(name=name, size=10)])
+    )
+    drive.share_root_file_ids = AsyncMock(return_value=["77"])
+    drive.ensure_dir_id = AsyncMock(return_value="42")
+
+    async def lost(url, path, **kw):
+        drive.paths["3"] = path + "/" + name
+        raise TimeoutError
+
+    drive.offload = AsyncMock(side_effect=lost)
+    drive.share_receive_status = AsyncMock(return_value=dict(state="not_found"))
+
+    def stop():
+        assert (
+            client.patch(
+                "/upgrade-rules/" + rule, json=cmd(1, policy=POLICY, enabled=False)
+            ).status_code
+            == 200
+        )
+
+    if pause == "before":
+        stop()
+    now = datetime.now(timezone.utc)
+    assert asyncio.run(upgrade_acquisition.step(engine, now))
+    if pause == "before":
+        drive.offload.assert_not_awaited()
+        return
+    drive.offload.assert_awaited_once()
+    if pause == "after":
+        stop()
+    for n in (31, 62):
+        assert asyncio.run(upgrade_acquisition.step(engine, now + timedelta(seconds=n)))
+    drive.offload.assert_awaited_once()
+    assert conn.execute("SELECT state FROM transfer_job").fetchone()[0] == "completed"
+    assert conn.execute("SELECT state FROM cloud_file WHERE fid='3'").fetchone()[0] == "candidate"
+    assert not conn.execute("SELECT 1 FROM upgrade_receipt").fetchone()
+    assert not conn.execute("SELECT 1 FROM pipeline_task").fetchone()
+
+
+@pytest.mark.parametrize("outcome", ["verified", "missing", "downgrade", "cancelled"])
+def test_auto_switch_requires_fresh_track_evidence(library, monkeypatch, outcome):
+    from app.application import upgrade_probe
+
+    conn, engine, drive, path, client = library
+    with conn:
+        conn.execute("UPDATE asset_root SET health='healthy'")
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_UPGRADE", "1")
+    rule = client.post("/upgrade-rules", json=cmd(policy=POLICY, enabled=True)).json()["id"]
+    upgrades.check_due(
+        conn, engine.config.inventory["rootId"], datetime.now(timezone.utc), engine.config
+    )
+    original = drive.list
+
+    async def measured(*args, **kwargs):
+        rows = await original(*args, **kwargs)
+        for f in rows:
+            if outcome != "missing":
+                f.media_specs = dict(
+                    resolution=1080 if f.id == "1" else 2160,
+                    depth=10,
+                    dynamic="SDR" if f.id == "2" and outcome == "downgrade" else "HDR",
+                )
+        return rows
+
+    drive.list = measured
+    assert asyncio.run(upgrade_probe.step(engine))
+    if outcome == "cancelled":
+        assert (
+            client.patch(
+                "/upgrade-rules/" + rule, json=cmd(1, policy=POLICY, enabled=False)
+            ).status_code
+            == 200
+        )
+    asyncio.run(replacement.step(engine))
+    assert bool(drive.calls) == (outcome == "verified")
+    assert ("pc2" in path.read_text()) == (outcome == "verified")
+    assert bool(client.get("/recycle-entries").json()) == (outcome == "verified")

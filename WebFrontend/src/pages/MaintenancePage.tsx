@@ -99,9 +99,6 @@ export function MaintenancePage() {
       return result;
     }, "已开始");
     // 会动真文件的那几个先问一句，问的内容就是它自己那句说明——真要动手时
-    // 再念一遍后果，比在按钮旁边常年挂个警告有用。所以那句说明必须自己就把
-    // 后果说全了：整理临时目录那条要说出「删进回收站」，光说「清掉杂项」，
-    // 弹出来的确认框等于什么都没问。
     if (!operation.danger) return start();
     confirmation.ask({
       title: operationName(operation.id),

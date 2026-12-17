@@ -1,3 +1,4 @@
+import { createRequestId } from "../requestId";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
@@ -8,18 +9,20 @@ import type { components } from "../generated/api";
 import "./upgrade.css";
 
 type Policy = components["schemas"]["Policy"];
-type Asset = {id:string;path:string;identity:{kind:"movie"|"tv";tmdb_id:number;season:number|null};ownership:string};
+type Asset = {linked?:boolean;versionId:string;id:string;path:string;identity:{kind:"movie"|"tv";tmdb_id:number;season:number|null};ownership:string};
 type Row = {id:string;path?:string;state:string;version:number;reason?:string;policy?:Policy;enabled?:number;
   created_at?:string;due_at?:string;run_id?:string;size?:number;files?:number;tasks?:number;items?:number};
-type Item = {id:string;path:string;candidate:string|null;file_id:string;version_id:string;reason:string;state:string;stale:number};
-type Run = {id:string;version:number;writesEnabled:boolean;rule_id:string|null;items:Item[];state:string};
+type Item = {before?:Spec;after?:Spec;ownership?:string;source?:string;signature?:string;resource_id?:string;id:string;path:string;candidate:string|null;file_id:string;version_id:string;reason:string;state:string;stale:number};
+type Spec = {resolution?:number;depth?:number;dynamic?:string;codec?:string;audio?:string};
+const summary=(s?:Spec)=>[s?.resolution && s.resolution+"p",s?.dynamic,s?.depth && s.depth+" bit",s?.codec,s?.audio].filter(Boolean).join(" · ") || "规格待核验";
+type Run = {acquisitionEnabled:boolean;id:string;version:number;writesEnabled:boolean;rule_id:string|null;items:Item[];state:string};
 const tabs = [["upgrade-assets","新建"],["upgrade-rules","长期规则"],["upgrade-runs","执行记录"],["transfers","获取批次"],
   ["cloud-files","云端文件"],["reviews","待确认"],["recycle-entries","待回收"]];
 const base = "/api/v1/";
 const label = (value:string) => upgradeLabels[value] || "需关注";
 const workKey = (a:Asset) => a.identity.kind+"-"+a.identity.tmdb_id;
 const workName = (a:Asset) => a.path.split("/").filter(Boolean).slice(-3, -2)[0] || a.path;
-const command = (version=0) => ({version,operationId:crypto.randomUUID()});
+const command = (version=0) => ({version,operationId:createRequestId()});
 
 export default function UpgradePage(){
   const confirmation=useConfirm();
@@ -30,6 +33,7 @@ export default function UpgradePage(){
   const [season,setSeason] = useState("");
   const [ids,setIds] = useState<string[]>([]);
   const [resolution,setResolution] = useState<720|1080|2160>(2160);
+  const [acquire,setAcquire] = useState(false);
   const [hours,setHours] = useState(24);
   const [depth,setDepth] = useState("");
   const [dynamic,setDynamic] = useState("");
@@ -44,7 +48,7 @@ export default function UpgradePage(){
   const list = useQuery({queryKey:["upgrade",tab,offset],enabled:tab!=="upgrade-assets",
     queryFn:()=>api<Row[]>(base+tab+"?offset="+offset)});
   const preview = useQuery({queryKey:["upgrade","detail",run],enabled:!!run,
-    queryFn:()=>api<Run>(base+"upgrade-runs/"+run),refetchInterval:q=>q.state.data?.state==="authorized"?5000:false});
+    queryFn:()=>api<Run>(base+"upgrade-runs/"+run),refetchInterval:q=>q.state.data?.state==="authorized" || q.state.data?.items.some(i=>i.state==="acquiring")?5000:false});
   const action=useMutation({
     mutationFn:({url,body,method="POST"}:{url:string;body?:object;method?:string})=>
       api<{id:string;state?:string}>(base+url,{method,body:body?JSON.stringify(body):undefined}),
@@ -57,7 +61,7 @@ export default function UpgradePage(){
   });
   const send=(url:string,body?:object,method?:string)=>action.mutate({url,body,method});
   const policy=current && {kind:current.identity.kind,tmdbId:current.identity.tmdb_id,season:season?Number(season):null,
-    resolution,depth:depth?Number(depth):null,dynamic:dynamic?[dynamic]:[],hours,autoAcquire:false};
+    resolution,depth:depth?Number(depth):null,dynamic:dynamic?[dynamic]:[],hours,autoAcquire:acquire};
   const result=preview.data;
   const busy=action.isPending;
   const error=action.error || assets.error || list.error || preview.error;
@@ -86,10 +90,13 @@ export default function UpgradePage(){
           <label>检查间隔<select value={hours} onChange={e=>setHours(Number(e.target.value))}>
             {[6,12,24,72].map(n=><option key={n} value={n}>{n} 小时</option>)}</select></label>
         </div>
+        {matches.filter(a=>a.linked===false).map(a=><div className="upgrade-row" key={a.id}><div>{a.path}</div>
+          <button disabled={busy} onClick={()=>send("upgrade-assets/"+a.id+"/verify?versionId="+encodeURIComponent(a.versionId))}>核验原文件</button></div>)}
         {matches.length>1 && <details><summary>手动指定范围 · {ids.length || matches.length} 项</summary>
           {matches.map(a=><label className="upgrade-choice" key={a.id}><input type="checkbox" checked={ids.includes(a.id)}
             onChange={e=>setIds(e.target.checked?[...ids,a.id]:ids.filter(id=>id!==a.id))}/>{a.path}</label>)}</details>}
-        <p className="muted">预览只比较已获取文件。长期规则按作品或季检查，内部验证期间不自动下载或替换。</p>
+        <label className="upgrade-choice"><input type="checkbox" checked={acquire} onChange={e=>setAcquire(e.target.checked)}/>允许长期规则自动获取更优资源</label>
+        <p className="muted">预览不会下载。长期检查仅在服务启用相应权限后获取文件或替换系统版本。</p>
         <div className="button-row">
           <button className="primary" disabled={busy||!current} onClick={()=>send("upgrade-runs",{...command(),policy,assets:ids})}>预览洗版</button>
           <button disabled={busy||!current||!!ids.length} onClick={()=>send("upgrade-rules",{...command(),enabled:true,policy})}>启用长期检查</button>
@@ -100,15 +107,21 @@ export default function UpgradePage(){
       <h2>{label(result.state)} · {result.items.length} 项</h2>
       {!result.writesEnabled && <p className="muted">当前仅可核对候选，替换已暂停。</p>}
       {result.items.map(i=><div className="upgrade-row" key={i.id}>
-        <div>{i.path}<p className="muted">{i.candidate || label(i.reason)}</p></div>
-        <span>{i.stale?"版本已变化":label(i.reason)}</span>
+        <div>{i.path}<p>{summary(i.before)} → {summary(i.after)}</p><p className="muted">{i.candidate || i.source || label(i.reason)}</p></div>
+        <span>{i.stale?"版本已变化":label(i.state==="review"?i.reason:i.state)}</span>
+        {result.acquisitionEnabled && result.state==="preview" && !result.rule_id && i.signature && i.state==="search" && !i.stale &&
+          <button disabled={busy} onClick={()=>{
+            const group=result.items.filter(v=>v.resource_id===i.resource_id && !v.stale && v.state==="search");
+            confirmation.ask({title:"获取资源",message:`获取完整资源包「${i.source}」，供 ${group.length} 项核验。替换需要单独确认。`,confirmLabel:"获取资源",
+              onConfirm:()=>send("upgrade-runs/"+run+"/acquire",{...command(result.version),items:Object.fromEntries(group.map(v=>[v.id,v.signature]))})});
+          }}>获取资源</button>}
         {result.writesEnabled && result.state==="preview" && !result.rule_id && i.candidate && !i.stale && i.state==="review" &&
           <label><input type="checkbox" checked={selection.includes(i)} onChange={e=>setSelection(e.target.checked?[...selection,i]:selection.filter(v=>v.id!==i.id))}/>选择</label>}
       </div>)}
       <div className="button-row">
         {!!selection.length && <button disabled={busy} onClick={()=>{
-          confirmation.ask({title:"确认洗版",message:`替换所选 ${selection.length} 个版本？系统旧文件保护 7 天，用户文件保留。`,onConfirm:()=>
-            send("upgrade-runs/"+run+"/confirm",{...command(result.version),items:selection.map(i=>({id:i.id,fileId:i.file_id,versionId:i.version_id}))})});
+          confirmation.ask({title:"确认洗版",message:`替换所选 ${selection.length} 个版本？其中 ${selection.filter(i=>i.ownership!=="system").length} 项属于用户或来源未知，确认后仅替换播放入口并保留原文件。系统旧文件保护 7 天。`,onConfirm:()=>
+            send("upgrade-runs/"+run+"/confirm",{...command(result.version),items:selection.map(i=>({id:i.id,fileId:i.file_id,versionId:i.version_id,confirmOwned:i.ownership!=="system"}))})});
         }}>确认洗版</button>}
         {result.state==="preview" && <button disabled={busy} onClick={()=>send("upgrade-runs/"+run+"/cancel",command(result.version))}>取消计划</button>}
       </div>

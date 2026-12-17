@@ -198,6 +198,9 @@ def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
             now,
         ),
     )
+    from app.application.upgrade_acquisition import catalogue, propose
+
+    sources = None
     count = 0
     for asset in assets(conn, root_id):
         identity = json.loads(asset["observation_json"]).get("identity")
@@ -221,11 +224,12 @@ def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
             # File names are preselection evidence only. A trusted probe must
             # independently confirm the actual tracks before automatic writes.
             status, reason = "review", "probe_required"
+        item_id = str(uuid4())
         conn.execute(
             """INSERT INTO upgrade_item(id,run_id,asset_id,version_id,file_id,state,reason)
             VALUES(?,?,?,?,?,?,?)""",
             (
-                str(uuid4()),
+                item_id,
                 identifier,
                 asset["id"],
                 asset["current_version_id"],
@@ -234,6 +238,10 @@ def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
                 reason,
             ),
         )
+        if status == "search":
+            if sources is None:
+                sources = catalogue(conn, policy)
+            propose(conn, sources, asset, identity, policy, item_id, bool(rule))
     if selected and count != len(set(selected)):
         raise ValueError("所选资产已变化")
     if not count and not rule:
@@ -241,7 +249,9 @@ def plan(conn, root_id, policy: Policy, selected: list[str], rule=None) -> str:
     return identifier
 
 
-def check_due(conn: sqlite3.Connection, root_id: str, now: datetime) -> None:
+def check_due(
+    conn: sqlite3.Connection, root_id: str, now: datetime, config=None, jobs=None
+) -> None:
     if not root_id or os.getenv("AUTOMEDIA_PAUSE_UPGRADES") == "1":
         return
     with conn:
@@ -253,6 +263,16 @@ def check_due(conn: sqlite3.Connection, root_id: str, now: datetime) -> None:
         ).fetchall():
             policy = Policy.model_validate_json(rule["policy_json"])
             run = plan(conn, root_id, policy, [], rule)
+            if config:
+                from app.application.upgrade_acquisition import auto_queue
+
+                auto_queue(conn, run, config)
+                if (
+                    jobs
+                    and os.getenv("AUTOMEDIA_ENABLE_UPGRADE_SEARCH") == "1"
+                    and config.pansouAPIAddress
+                ):
+                    search_missing(conn, run, policy, jobs)
             actionable = conn.execute(
                 "SELECT 1 FROM upgrade_item WHERE run_id=? AND state!='satisfied'", (run,)
             ).fetchone()
@@ -264,3 +284,35 @@ def check_due(conn: sqlite3.Connection, root_id: str, now: datetime) -> None:
                 "UPDATE upgrade_rule SET next_at=?,misses=? WHERE id=?",
                 ((now + timedelta(hours=interval)).isoformat(), misses, rule["id"]),
             )
+
+
+def search_missing(conn, run, policy, jobs):
+    """Only enqueue a work-level search. Search results still need confirmed identity."""
+    media = conn.execute(
+        """SELECT title FROM catalog_media WHERE tmdb_id=? AND media_kind=?""",
+        (policy.tmdbId, policy.kind),
+    ).fetchone()
+    if (
+        not media
+        or not conn.execute(
+            """SELECT 1 FROM upgrade_item i LEFT JOIN upgrade_source s ON i.id=s.item_id
+        WHERE i.run_id=? AND i.state='search' AND s.item_id IS NULL""",
+            (run,),
+        ).fetchone()
+    ):
+        return
+    jobs.enqueue(
+        module="resources",
+        kind="pansou_search",
+        title=f"洗版检索 · {media[0]}",
+        source="scheduled",
+        target_type="upgrade_run",
+        target_id=run,
+        mode=f"{policy.kind}:{policy.tmdbId}",
+        priority=90,
+        metadata=dict(
+            query=media[0], mediaKind=policy.kind, season=policy.season or 0, upgradeRun=run
+        ),
+        progress_total=1,
+        progress_unit="查询",
+    )

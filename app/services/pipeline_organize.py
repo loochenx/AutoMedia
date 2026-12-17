@@ -1,6 +1,7 @@
 """Organize one task or a bounded batch without retaining the pipeline engine."""
 
 import json
+from app.application.organize_plan import OrganizeGuard
 from app.application.acquisition import physical_root
 import logging
 from collections.abc import Callable
@@ -192,6 +193,7 @@ class OrganizeStage:
                     return validated
 
                 organizer_options["prepare_intent"] = prepare_intent
+        organizer_options["guard"]=OrganizeGuard(self.store.conn,task["cloud_drive_id"],"subscription_fill",task["id"])
         result = await self.organizer.organize_task_file(
             client, source, output_task_projection(task,context), category, context.cloud_root, **organizer_options
         )

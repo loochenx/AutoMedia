@@ -1,6 +1,38 @@
 {
   "components": {
     "schemas": {
+      "Acquire": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 1000,
+            "minProperties": 1,
+            "title": "Items",
+            "type": "object"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "version",
+          "items"
+        ],
+        "title": "Acquire",
+        "type": "object"
+      },
       "AdoptExistingFile": {
         "properties": {
           "assetId": {
@@ -27564,6 +27596,52 @@
         "summary": "Inventory"
       }
     },
+    "/api/v1/upgrade-assets/{key}/verify": {
+      "post": {
+        "operationId": "verify_asset_api_v1_upgrade_assets__key__verify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "versionId",
+            "required": true,
+            "schema": {
+              "title": "Versionid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify Asset"
+      }
+    },
     "/api/v1/upgrade-rules": {
       "get": {
         "operationId": "rules_api_v1_upgrade_rules_get",
@@ -27838,6 +27916,53 @@
           }
         },
         "summary": "Run"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/acquire": {
+      "post": {
+        "operationId": "acquire_api_v1_upgrade_runs__key__acquire_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Acquire"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Acquire"
       }
     },
     "/api/v1/upgrade-runs/{key}/cancel": {

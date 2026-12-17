@@ -39,6 +39,10 @@ class Confirmation(Command):
     items: list[Selection] = Field(min_length=1, max_length=1000)
 
 
+class Acquire(Command):
+    items: dict[str, str] = Field(min_length=1, max_length=1000)
+
+
 class Preview(Command):
     policy: upgrades.Policy
     assets: list[str] = Field(default_factory=list, max_length=1000)
@@ -199,10 +203,21 @@ def create_router(services: Any) -> APIRouter:
                         path=record["path"],
                         identity=identity,
                         ownership=record["ownership"] or "unknown",
+                        linked=bool(record["old_id"]),
+                        versionId=record["current_version_id"],
                         specs=upgrades.specs(record["original_path"] or record["path"]),
                     )
                 )
         return result
+
+    @router.post("/upgrade-assets/{key}/verify")
+    async def verify_asset(key: str, versionId: str):
+        from app.application.asset_index import index
+
+        try:
+            return await index(services.api_pipeline, key, versionId)
+        except (ValueError, RuntimeError, OSError):
+            raise HTTPException(409, "媒体版本、签名或云端文件无法核对") from None
 
     @router.get("/upgrade-rules")
     async def rules():
@@ -310,15 +325,24 @@ def create_router(services: Any) -> APIRouter:
     @router.get("/upgrade-runs/{key}")
     async def run(key: str):
         record = one(db(), "SELECT * FROM upgrade_run WHERE id=? AND root_id=?", key, root())
+        from app.application import upgrade_acquisition
+
+        record["acquisitionEnabled"] = upgrade_acquisition.enabled()
         record["writesEnabled"] = replacement.enabled()
         record["policy"] = json.loads(record.pop("policy_json"))
         record["items"] = rows(
             db(),
             """SELECT i.*,a.path,a.current_version_id!=i.version_id AS stale,
-            f.path AS candidate,f.size FROM upgrade_item i JOIN media_asset a ON a.id=i.asset_id
+            f.path AS candidate,f.size,old.ownership,old.original_path AS original,f.original_path AS incoming,s.label AS source,s.digest AS signature,s.resource_id FROM upgrade_item i JOIN media_asset a ON a.id=i.asset_id
+            LEFT JOIN cloud_file_reference ref ON ref.kind='asset' AND ref.owner=i.version_id AND ref.active=1
+            LEFT JOIN cloud_file old ON old.id=ref.file_id
+            LEFT JOIN upgrade_source s ON s.item_id=i.id
             LEFT JOIN cloud_file f ON f.id=i.file_id WHERE i.run_id=? ORDER BY a.path""",
             key,
         )
+        for item in record["items"]:
+            item["before"] = upgrades.specs(item.pop("original") or item["path"])
+            item["after"] = upgrades.specs(item.pop("incoming") or item["source"] or "")
         return record
 
     @router.post("/upgrade-runs/{key}/cancel")
@@ -443,5 +467,16 @@ def create_router(services: Any) -> APIRouter:
             return {"id": key, "version": cmd.version + 1}
 
         return execute(db(), "recycle/" + key, cmd, action)
+
+    @router.post("/upgrade-runs/{key}/acquire", status_code=202)
+    async def acquire(key: str, cmd: Acquire):
+        from app.application.upgrade_acquisition import authorize
+
+        return execute(
+            db(),
+            "acquire/" + key,
+            cmd,
+            lambda: authorize(db(), key, cmd.version, cmd.items, services.api_pipeline.config),
+        )
 
     return router

@@ -2432,7 +2432,7 @@ def test_unmanaged_directories_are_never_swept(tmp_path):
     detail = center.store.events(job_id)[-1]["detail"]
     # 没有订阅认领得了它们，两个视频原样留下。
     assert "保留 2 个认不出的视频" in detail
-    assert "删除 0 个空文件夹" in detail
+    assert "空文件夹保留" in detail
     connection.close()
 
 

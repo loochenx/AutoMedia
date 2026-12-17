@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import timedelta
 from typing import Callable, Awaitable, TYPE_CHECKING
+from app.application.organize_plan import OrganizeGuard
 from app.config import AppConfig
 from app.db import SubscriptionRepo
 from app.services.pan115 import Pan115Client
@@ -44,7 +45,7 @@ from app.services.scraper import (
     tmdb_id_from_folder,
 )
 from app.services.strm_plan import (
-    APPLY_SAFE,
+    ACTION_CREATE,
     build_plan,
     walk_cloud_entries,
 )
@@ -87,7 +88,6 @@ class TempImportJobsDependencies:
     temp_import_batch_folders: int
     temp_import_batch_max_directories: int
     temp_import_run: TempImportRun
-    temp_repoint_tasks: Callable[..., int]
     tmdb: TMDBClient | None
 
 
@@ -585,6 +585,7 @@ class TempImportJobs:
                     client, current, task, group["category"],
                     config.targetDir, metadata=metadata,
                     rule="quality", expected_plan=planned,
+                    guard=OrganizeGuard(self.dependencies.conn,drive["id"],"manual_import",job["id"]),
                 )
                 removed = [str(path) for path in result.get("removed") or []]
                 row.update({"status": "deduped" if result.get("keptExisting") else "moved",
@@ -660,11 +661,11 @@ class TempImportJobs:
                     if plan.skipped_episode_mismatch:
                         raise ValueError("视频与单集目录编号不符或集号不明，请核对原文件")
                     entry = next((item for item in plan.entries if item.local_path == local), None)
-                    if not entry or entry.action not in APPLY_SAFE | {"identical"}:
+                    if not entry or entry.action not in {ACTION_CREATE,"identical"}:
                         raise ValueError("STRM 位置由其他程序管理，请人工核对")
                     if stop.is_set():
                         raise RuntimeError("local_mutation_cancelled")
-                    if entry.action in APPLY_SAFE:
+                    if entry.action == ACTION_CREATE:
                         local_writes = LocalMediaWrites(conn, config, root=writes.root, owner_id=job["id"])
                         local_writes.write_text(local, entry.content, expected=entry.expected)
                     return entry

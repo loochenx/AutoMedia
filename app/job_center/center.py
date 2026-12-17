@@ -171,7 +171,6 @@ class JobCenter:
                 temp_import_batch_folders=self.TEMP_IMPORT_BATCH_FOLDERS,
                 temp_import_batch_max_directories=self.TEMP_IMPORT_BATCH_MAX_DIRECTORIES,
                 temp_import_run=self.temp_import_run,
-                temp_repoint_tasks=self._temp_repoint_tasks,
                 tmdb=self.pipeline.tmdb,
             )
         )
@@ -415,7 +414,7 @@ class JobCenter:
         self.pipeline._prune_task_events_if_due()
         self.asset_catalog.prune_scan_evidence()
         from app.application.upgrades import check_due
-        check_due(self.conn,self.pipeline.config.inventory.get("rootId") or "",utcnow())
+        check_due(self.conn,self.pipeline.config.inventory.get("rootId") or "",utcnow(),self.pipeline.config,self.store)
         self._checkpoint(job["id"])
         await self.pipeline._flush_ingest_notices()
 
@@ -1425,21 +1424,6 @@ class JobCenter:
         self, name: str, subscriptions: Sequence[Dict[str, Any]]
     ) -> Optional[Dict[str, Any]]:
         return self.temp_organize_jobs.temp_claim(name, subscriptions)
-
-    def _temp_repoint_tasks(
-        self,
-        tmdb_id: int,
-        removed: Sequence[str],
-        winner_path: str,
-        winner_file_id: Optional[str],
-        winner_pickcode: Optional[str],
-        detail: str,
-        *,
-        dry_run: bool = False,
-    ) -> int:
-        return self.temp_organize_jobs.temp_repoint_tasks(
-            tmdb_id, removed, winner_path, winner_file_id, winner_pickcode, detail, dry_run=dry_run
-        )
 
     async def _temp_organize(self, job: Dict[str, Any]) -> None:
         return await self.temp_organize_jobs.temp_organize(job)
