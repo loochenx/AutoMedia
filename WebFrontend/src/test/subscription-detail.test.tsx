@@ -464,6 +464,39 @@ describe("订阅详情的分集定位", () => {
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/confirm-file"))).toBe(false);
   });
 
+  it("历史下载只核对不入库，确认后复用且断网重试使用同一操作号", async () => {
+    const reuseToken = "a".repeat(64);
+    let attempts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/transfer-files?verify=true")) return response({
+        files: [], recovery: { status: "reconcile", reason: "历史下载",
+          reasonCode: "identity_prior_acquisition_requires_reconciliation" },
+        remoteCheck: { status: "matched", reason: "历史文件已核对", directoryCount: 1, fileCount: 1,
+          matchedFileName: "确认过的旧文件.mkv", reuseToken },
+      });
+      if (String(input).includes("/confirm-prior-file")) {
+        expect(init?.method).toBe("POST");
+        if (++attempts === 1) return response({ detail: "暂时无法连接" }, 503);
+        return response({ id: "task-9", state: "pending_organize" }, 202);
+      }
+      return response(detail);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPage("/subscriptions/sub-1?episode=2x9&task=task-9&action=check-transfer");
+    expect(await screen.findByText("候选文件：确认过的旧文件.mkv")).toBeInTheDocument();
+    expect(attempts).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "确认复用这个文件" }));
+    await screen.findByText("暂时无法连接");
+    fireEvent.click(screen.getByRole("button", { name: "确认复用这个文件" }));
+    await screen.findByText("已排队复用原下载，等待整理入库");
+    const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(writes).toHaveLength(2);
+    expect(writes[0][1]?.body).toBe(writes[1][1]?.body);
+    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({
+      operationId: expect.stringMatching(/^[0-9a-f-]{36}$/), reuseToken,
+    });
+  });
+
   it("订阅设置和映射入口读取同一作品身份", async () => {
     const work = { seriesId: "show", requestedTmdbId: 79008, primaryTmdbId: 79008, revision: 1,
       commandsEnabled: true, members: [], associations: [] };

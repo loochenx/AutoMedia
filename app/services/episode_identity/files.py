@@ -228,6 +228,48 @@ def _read_observation(conn: sqlite3.Connection,identifier: str) -> tuple[sqlite3
     return row,source,files
 
 
+def _verified_reuse(conn: sqlite3.Connection, task_id: str, observation_id: str,
+                    file_id: str, source: SourceClaim) -> bool:
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='episode_prior_download_reuse' AND type='table'",
+    ).fetchone():
+        return False
+    row = conn.execute(
+        "SELECT * FROM episode_prior_download_reuse WHERE task_id=?", (task_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    transfer = conn.execute(
+        """SELECT t.*,s.request_sha256,s.task_id AS original_task FROM transfer_job t
+           JOIN episode_transfer_submission s ON s.transfer_job_id=t.id
+           JOIN delivery_transfer_submit_guard g ON g.transfer_job_id=t.id
+           JOIN pipeline_task p ON p.id=? AND p.transfer_job_id=t.id
+           JOIN transfer_job_task l ON l.task_id=p.id AND l.transfer_job_id=t.id
+           JOIN delivery_reservation r ON r.id=p.delivery_reservation_id AND r.transfer_job_id=t.id
+           JOIN delivery_reservation_claim c ON c.reservation_id=r.id AND c.task_id=p.id
+           WHERE t.id=? AND t.drive_id=? AND t.updated_at=? AND t.state='completed'
+             AND t.receive_phase='completed' AND t.submitted_at IS NOT NULL
+             AND r.phase='completed' AND r.submit_attempt_count=0 AND c.state='active'
+             AND s.no_effect_at IS NULL""",
+        (task_id, row["transfer_id"], row["drive_id"], row["transfer_version"]),
+    ).fetchone()
+    if (
+        transfer is None or row["request_sha256"] != transfer["request_sha256"]
+        or row["observation_id"] != observation_id or row["file_id"] != file_id
+        or row["claim_sha256"] != digest(asdict(source))
+    ):
+        raise EpisodeIdentityError("original_file_reuse_changed")
+    from .submission import received_submission
+
+    frozen, _ = received_submission(conn, transfer, transfer["original_task"])
+    if (
+        frozen.series_id != source.series_id or frozen.season != source.season
+        or frozen.episodes != source.episodes or source.excluded or frozen.excluded
+    ):
+        raise EpisodeIdentityError("original_file_reuse_changed")
+    return True
+
+
 def attach_task_file_evidence(conn: sqlite3.Connection,task_id: str,observation_id: str,file_id: str) -> None:
     with EpisodeIdentityStore(conn).write():
         observation,source,files=_read_observation(conn,observation_id)
@@ -248,7 +290,8 @@ def attach_task_file_evidence(conn: sqlite3.Connection,task_id: str,observation_
             raise EpisodeIdentityError('original_file_transfer_scope_changed')
         from .submission import received_submission
         actual_source,_=received_submission(conn,transfer,task_id)
-        if actual_source!=source:
+        reused = _verified_reuse(conn, task_id, observation_id, file_id, source)
+        if actual_source!=source and not reused:
             raise EpisodeIdentityError('identity_consumed_source_changed')
         match=next((m for m in resolve_original_files(conn,source,files) if m.file.file_id==file_id),None)
         episode=context['episode_identity_id']
@@ -279,6 +322,7 @@ def assert_task_file_evidence(conn: sqlite3.Connection,task_id: str) -> Original
     context=json.loads(row['delivery_context_json'])
     raw=dict(value['query']);raw['episodes']=tuple(raw['episodes']);query=CoordinateQuery(**raw)
     _,source,files=_read_observation(conn,row['observation_id'])
+    _verified_reuse(conn, task_id, row["observation_id"], row["file_id"], source)
     from .numbering_review import PREFIX
     resolver = EpisodeResolver(conn)
     if (source.variant_id or "").startswith(PREFIX):

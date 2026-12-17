@@ -133,6 +133,7 @@ class TransferRemoteCheck(TransportModel):
     matchedFileId: str | None = None
     matchedFileName: str | None = None
     providerSubmissionConfirmed: bool = False
+    reuseToken: str | None = None
 
 
 class TransferFileReviewTask(TransportModel):

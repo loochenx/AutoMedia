@@ -638,7 +638,7 @@ def test_v6_cold_upgrade_preserves_v561_delivery_and_unconfirmed_request(tmp_pat
     revision = "a" * 40
     proof = preflight(tmp_path, revision, "v6.0.0")
     assert proof.state == "ready", proof.model_dump()
-    assert proof.pendingMigrations == ["v125_resource_management"]
+    assert proof.pendingMigrations == ["v125_resource_management", "v126_prior_download_reuse"]
     Database.close_connection()
     applied = migrate(tmp_path, revision, "v6.0.0")
     assert applied.state == "succeeded", applied.model_dump()
