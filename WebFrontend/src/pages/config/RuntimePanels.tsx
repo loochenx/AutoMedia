@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { FolderOpen, RefreshCw, Save } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, patch, post } from "../../api";
 import { CloudFolderPicker } from "../../components/CloudFolderPicker";
 import { ActionNotice, ErrorState, FormSection, Loading, SwitchField, useConfirm, SegmentedFilter } from "../../components/UI";
@@ -30,6 +30,7 @@ const retentionLabel = (days: number) => (
 export type RuntimeTab = "paths" | "network" | "resources" | "retention";
 
 export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
+  const [params] = useSearchParams();
   const settings = useQuery({
     queryKey: ["settings"],
     queryFn: ({ signal }) => api<Settings>("/api/v1/settings", { signal }),
@@ -140,6 +141,8 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
         <div className="form-footer">
           <ActionNotice feedback={action.feedback} />
           <button className="primary" disabled={action.busy || !Object.keys(payload).length}><Save size={16} />保存设置</button>
+          {tab === "paths" && params.get("return") === "manual-import" && settings.data?.tempDir &&
+            <Link to="/library/import">返回人工入库</Link>}
         </div>
       </form>
       {confirmation.element}
