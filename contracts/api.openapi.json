@@ -10391,6 +10391,49 @@
         "title": "RecheckTransferFiles",
         "type": "object"
       },
+      "RecycleAccepted": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "RecycleAccepted",
+        "type": "object"
+      },
+      "RecycleOperationReceipt": {
+        "properties": {
+          "entry": {
+            "additionalProperties": true,
+            "title": "Entry",
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecycleAccepted"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "entry",
+          "result"
+        ],
+        "title": "RecycleOperationReceipt",
+        "type": "object"
+      },
       "RegisterRequest": {
         "properties": {
           "configuredPath": {
@@ -24046,6 +24089,79 @@
           }
         },
         "summary": "Keep"
+      }
+    },
+    "/api/v1/recycle-entries/{key}/operations/{operation_id}": {
+      "get": {
+        "operationId": "recycle_receipt_api_v1_recycle_entries__key__operations__operation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 8,
+              "title": "Operation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "decision",
+            "required": true,
+            "schema": {
+              "enum": [
+                "keep",
+                "restore"
+              ],
+              "title": "Decision",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecycleOperationReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Recycle Receipt"
       }
     },
     "/api/v1/recycle-entries/{key}/restore": {

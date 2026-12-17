@@ -1768,3 +1768,117 @@ def test_run_history_stable_across_100_and_equal_dates_and_concurrent_insert(lib
     assert client.get(api, params={"edge":"bogus"}).status_code == 400
     engine.config.inventory["rootId"] = "unrelated"
     assert client.get(api).json()["total"] == 0 and not drive.calls
+
+
+def test_recycle_decision_receipt_binds_entry_version_and_root(library, monkeypatch):
+    conn, engine, drive, _, client = library
+    authorize(client)
+    asyncio.run(replacement.step(engine))
+    before = list(drive.calls)
+    config = engine.config.inventory
+    root_id = config["rootId"]
+    def items():
+        return client.get("/storage/resources", params={"view":"recycle"}).json()["items"]
+    entry = items()[0]
+    prefix = "/recycle-entries/" + entry["id"]
+    assert entry["canRestore"] and entry["canKeep"] and entry["asset_path"] == "A.strm"
+    assert entry["mediaId"] == f"asset:{root_id}:movie:13"
+    with monkeypatch.context() as flags:
+        flags.setenv("AUTOMEDIA_PAUSE_REPLACEMENTS","1")
+        assert items()[0]["canRestore"] is False
+        assert items()[0]["canKeep"] is True
+
+    keep = cmd(entry["version"])
+    verify = prefix + "/operations/" + keep["operationId"]
+    params = {"decision":"keep","version":entry["version"]}
+    assert client.get(verify, params=params).json()["result"] is None
+    response = client.post(prefix + "/keep",json=keep)
+    assert response.status_code == 200
+    assert client.post(prefix + "/keep",json=keep).json() == response.json()
+    receipt = client.get(verify,params=params).json()
+    assert receipt["result"] == response.json() and receipt["entry"]["state"] == "kept"
+    assert client.get(verify,params={**params,"version":entry["version"]+1}).status_code == 409
+    assert client.get(verify,params={**params,"decision":"restore"}).status_code == 409
+
+    config["rootId"] = "other-library"
+    assert items() == [] and client.get("/recycle-entries").json() == []
+    assert client.get(verify,params=params).status_code == 404
+    config["rootId"] = root_id
+    assert drive.calls == before
+
+
+@pytest.mark.parametrize("condition", ["referenced","metadata_changed","ownership_changed"])
+def test_restore_capability_follows_frozen_file_and_current_references(library, condition):
+    conn, engine, drive, _, client = library
+    authorize(client)
+    asyncio.run(replacement.step(engine))
+    before = list(drive.calls)
+    (key,) = conn.execute("SELECT id FROM recycle_entry").fetchone()
+    with conn:
+        if condition=="referenced":
+            conn.execute("INSERT INTO cloud_file_reference VALUES('1','task','synthetic-other',1)")
+        elif condition=="metadata_changed":
+            conn.execute("UPDATE cloud_file SET size=size+1 WHERE id='1'")
+        else:
+            conn.execute("UPDATE cloud_file SET ownership='user' WHERE id='1'")
+    entry = client.get("/storage/resources?view=recycle").json()["items"][0]
+    assert entry["canKeep"] and not entry["canRestore"]
+    assert client.post(f"/recycle-entries/{key}/restore",json=cmd(entry["version"])).status_code==409
+    assert conn.execute("SELECT count(*) FROM organize_plan WHERE intent='recovery'").fetchone()[0]==0
+    assert drive.calls==before
+
+
+def test_restore_lookup_only_tracks_exact_recovery_and_completed_state(library):
+    conn, engine, drive, path, client = library
+    original=path.read_bytes()
+    authorize(client)
+    asyncio.run(replacement.step(engine))
+    entry=client.get("/storage/resources?view=recycle").json()["items"][0]
+    prefix="/recycle-entries/"+entry["id"]
+    command=cmd(entry["version"])
+    accepted=client.post(prefix+"/restore",json=command)
+    assert accepted.status_code==202
+    assert client.post(prefix+"/restore",json=command).json()==accepted.json()
+    lookup=prefix+"/operations/"+command["operationId"]
+    params={"decision":"restore","version":entry["version"]}
+    receipt=client.get(lookup,params=params).json()
+    assert receipt["entry"]["state"]=="restoring" and receipt["result"]==accepted.json()
+    assert not receipt["entry"]["canRestore"] and path.read_bytes()!=original
+    asyncio.run(replacement.step(engine))
+    before=list(drive.calls)
+    assert path.read_bytes()==original
+    receipt=client.get(lookup,params=params).json()
+    assert receipt["entry"]["state"]=="restored" and receipt["result"]==accepted.json()
+    assert client.post(prefix+"/restore",json=command).json()==accepted.json()
+    assert conn.execute("SELECT count(*) FROM organize_plan WHERE intent='recovery'").fetchone()[0]==1
+    assert drive.calls==before
+
+
+def test_personal_file_review_only_explicit_same_version_unreferenced(library,monkeypatch):
+    conn, engine, drive, _, client = library
+    with conn:
+        conn.execute("UPDATE cloud_file SET ownership='user' WHERE id='1'")
+    run=client.post("/upgrade-runs",json=cmd(policy=POLICY)).json()["id"]
+    item=client.get("/upgrade-runs/"+run).json()["items"][0]
+    choice=dict(id=item["id"],fileId="2",versionId="v",confirmOwned=True)
+    assert client.post("/upgrade-runs/"+run+"/confirm",json=cmd(1,items=[choice])).status_code==202
+    asyncio.run(replacement.step(engine))
+    before=list(drive.calls)
+    entry=client.get("/storage/resources?view=recycle").json()["items"][0]
+    assert entry["state"]=="review" and not entry["canRestore"] and entry["canKeep"]
+    path="/recycle-entries/"+entry["id"]+"/confirm"
+    command=cmd(entry["version"])
+    assert client.post(path,json=command).status_code==409  # flag off
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_RECYCLE","1")
+    with conn:
+        conn.execute("INSERT INTO cloud_file_reference VALUES('1','task','synthetic-other',1)")
+    assert client.post(path,json=command).status_code==409
+    assert conn.execute("SELECT state FROM recycle_entry").fetchone()[0]=="review"
+    with conn:
+        conn.execute("UPDATE cloud_file_reference SET active=0 WHERE owner='synthetic-other'")
+    assert client.post(path,json=cmd(entry["version"]+1)).status_code==409
+    accepted=client.post(path,json=command)
+    assert accepted.status_code==202, accepted.text
+    assert client.post(path,json=command).json()==accepted.json()
+    assert conn.execute("SELECT state FROM recycle_entry").fetchone()[0]=="authorized"
+    assert drive.calls==before  # not a provider call; no recycle worker run

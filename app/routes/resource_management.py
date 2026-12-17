@@ -11,10 +11,10 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Path
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.application import acquisition, historical_assets, upgrades, replacement, upgrade_acquisition, upgrade_track_probe
+from app.application import acquisition, recycle_review, historical_assets, upgrades, replacement, upgrade_acquisition, upgrade_track_probe
 from app.application.upgrade_history import CheckReceipt, RunPage, history as upgrade_history
 from app.application.transfer_recovery import verify_source
 from app.file_work import read_snapshot
@@ -44,6 +44,16 @@ class UpgradeReview(ResourceReview):
 class StoragePage(BaseModel):
     items: list[dict[str, Any]]
     total: int
+
+
+class RecycleAccepted(BaseModel):
+    id: str
+    version: int
+
+
+class RecycleOperationReceipt(BaseModel):
+    entry: dict[str, Any]
+    result: RecycleAccepted | None
 
 
 class ReviewPage(BaseModel):
@@ -177,10 +187,14 @@ def previous_result(conn, cmd, digest):
     return None
 
 
-def execute(conn, scope, cmd, action):
+def command_digest(scope, cmd):
     # Preserve the exact v6.0.1 digest for commands already accepted from old clients.
     exclude = {"scopeMode"} if isinstance(cmd, Preview) and cmd.scopeMode is None else None
-    digest = sha256((scope + cmd.model_dump_json(exclude=exclude)).encode()).hexdigest()
+    return sha256((scope + cmd.model_dump_json(exclude=exclude)).encode()).hexdigest()
+
+
+def execute(conn, scope, cmd, action):
+    digest = command_digest(scope, cmd)
     try:
         with write_transaction(conn):
             previous = previous_result(conn, cmd, digest)
@@ -247,14 +261,7 @@ def create_router(services: Any) -> APIRouter:
         elif view == "transfers":
             base = f"SELECT source.*,source.updated_at AS sort_at FROM ({TRANSFERS}) source"
         else:
-            base = """SELECT e.id,e.version,e.state,e.due_at,f.path,f.ownership,e.due_at AS sort_at,
-                        e.state IN ('protected','review') AND f.state='protected' AS can_keep,
-                        e.state IN ('protected','kept') AND a.state='present'
-                          AND a.current_version_id=u.new_version AND f.state='protected' AS can_restore
-                      FROM recycle_entry e JOIN cloud_file f ON f.id=e.file_id
-                      JOIN upgrade_receipt u ON u.id=e.receipt_id JOIN upgrade_item i ON i.id=u.item_id
-                      JOIN upgrade_run r ON r.id=i.run_id JOIN media_asset a ON a.id=i.asset_id AND a.root_id=r.root_id
-                      WHERE r.root_id=?"""
+            base = recycle_review.ROWS
             params = (root(),)
         page = rows(
             conn, f"""WITH available AS ({base}), filtered AS (
@@ -267,10 +274,7 @@ def create_router(services: Any) -> APIRouter:
         )
         items = [item for item in page if item["id"] is not None]
         if view == "recycle":
-            for item in items:
-                can_restore = bool(item.pop("can_restore"))
-                item["canRestore"] = replacement.enabled() and can_restore
-                item["canKeep"] = bool(item.pop("can_keep"))
+            items = [recycle_review.public(item) for item in items]
         return {"items": items, "total": page[0]["total"]}
 
     @router.get("/transfers")
@@ -820,15 +824,32 @@ def create_router(services: Any) -> APIRouter:
 
     @router.get("/recycle-entries")
     async def recycling():
-        return rows(
-            db(),
-            """SELECT e.id,e.version,e.state,e.due_at,f.path,f.ownership FROM recycle_entry e
-            JOIN cloud_file f ON f.id=e.file_id ORDER BY e.due_at LIMIT 200""",
-        )
+        return rows(db(), f"""SELECT id,version,state,due_at,path,ownership FROM ({recycle_review.ROWS})
+                       ORDER BY due_at,id LIMIT 200""", root())
+
+    def recycle_entry(key):
+        return recycle_review.public(one(db(), recycle_review.ROWS + " AND e.id=?", root(), key))
+
+    # Before looking up a v6.0.1 receipt (keep/confirm used an unscoped digest),
+    # check the root using the original receipt. Never grant new authority on replay.
+    def recycle_scope(key, decision):
+        return (root() + "/restore/" if decision == "restore" else "keep/" if decision == "keep" else "recycle/") + key
+
+    @router.get("/recycle-entries/{key}/operations/{operation_id}", response_model=RecycleOperationReceipt)
+    async def recycle_receipt(key: str, decision: Literal["keep","restore"],
+                              operation_id: str = Path(min_length=8, max_length=100), version: int = Query(ge=0)):
+        item = recycle_entry(key)
+        cmd = Command(operationId=operation_id,version=version)
+        result = previous_result(db(), cmd, command_digest(recycle_scope(key, decision), cmd))
+        return {"entry": item, "result": result}
 
     @router.post("/recycle-entries/{key}/keep")
     async def keep(key: str, cmd: Command):
+        recycle_entry(key)
+
         def action():
+            if not recycle_entry(key)["canKeep"]:
+                raise HTTPException(409, "文件已变化，请重新核对")
             if (
                 not db()
                 .execute(
@@ -843,7 +864,7 @@ def create_router(services: Any) -> APIRouter:
                 raise HTTPException(409, "回收记录已变化")
             return {"id": key, "version": cmd.version + 1}
 
-        return execute(db(), "keep/" + key, cmd, action)
+        return execute(db(), recycle_scope(key, "keep"), cmd, action)
 
     @router.post("/upgrade-runs/{key}/confirm", status_code=202)
     async def confirm(key: str, cmd: Confirmation):
@@ -858,12 +879,14 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/recycle-entries/{key}/restore", status_code=202)
     async def restore(key: str, cmd: Command):
-        return execute(
-            db(),
-            root() + "/restore/" + key,
-            cmd,
-            lambda: replacement.restore(db(), key, cmd.version, root()),
-        )
+        recycle_entry(key)
+
+        def action():
+            if not recycle_entry(key)["canRestore"]:
+                raise HTTPException(409, "旧版不可恢复，请重新核对文件和引用")
+            return replacement.restore(db(), key, cmd.version, root())
+
+        return execute(db(), recycle_scope(key, "restore"), cmd, action)
 
     @router.get("/organize-plans/{key}")
     async def detail(key: str):
@@ -900,7 +923,10 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/recycle-entries/{key}/confirm", status_code=202)
     async def confirm_recycle(key: str, cmd: Command):
+        recycle_entry(key)
+
         def action():
+            recycle_entry(key)
             from app.application import recycling
 
             if (
@@ -915,8 +941,14 @@ def create_router(services: Any) -> APIRouter:
                 .rowcount
             ):
                 raise HTTPException(409, "回收授权或文件版本已变化")
+            # Check the unchanged receipt and every active reference inside the
+            # transaction. The worker still verifies everything again before I/O.
+            try:
+                recycling.eligible(db(), {"id": key, "version": cmd.version + 1}, datetime.now(timezone.utc))
+            except (KeyError, TypeError, ValueError):
+                raise HTTPException(409, "回收凭据、文件或引用已变化") from None
             return {"id": key, "version": cmd.version + 1}
 
-        return execute(db(), "recycle/" + key, cmd, action)
+        return execute(db(), recycle_scope(key, "confirm"), cmd, action)
 
     return router

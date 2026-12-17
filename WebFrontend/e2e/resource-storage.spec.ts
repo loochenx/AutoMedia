@@ -26,3 +26,39 @@ test("旧云端文件链接保留分页并跳到资源模块，浏览只读",asy
   await expect(page.getByRole("button",{name:"恢复旧版"})).toHaveCount(0);
   expect(requests.every(method=>method==="GET")).toBe(true);
 });
+
+test("恢复旧版：取消不发送，断线与刷新只核对原授权",async({page})=>{
+  await installMobileFixtures(page);
+  const entry={id:"restore-1",path:"/synthetic/原文件.mkv",asset_path:"某作品/A.strm",version:1,
+    state:"protected",ownership:"system",canRestore:true,canKeep:true};
+  let token="";
+  let posted=0;
+  await page.route("**/api/v1/storage/resources?*",route=>route.fulfill({json:{total:1,items:[posted?{
+    ...entry,state:"restoring",version:2,canKeep:false,canRestore:false,
+  }:entry]}}));
+  await page.route("**/api/v1/recycle-entries/restore-1/restore",route=>{
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON().version).toBe(1);
+    token=route.request().postDataJSON().operationId;
+    posted+=1;
+    return route.abort("connectionreset");
+  });
+  await page.route("**/api/v1/recycle-entries/restore-1/operations/*?*",route=>{
+    expect(route.request().method()).toBe("GET");
+    expect(route.request().url()).toContain("/operations/"+token+"?decision=restore&version=1");
+    return route.fulfill({json:{entry:{...entry,state:"restoring"},result:{id:"restore-run-1",version:2}}});
+  });
+  await page.goto("/resources?view=recycle");
+  await page.getByRole("button",{name:"恢复旧版"}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"取消"}).click();
+  expect(posted).toBe(0);
+  await page.getByRole("button",{name:"恢复旧版"}).click();
+  const dialog=page.getByRole("dialog");
+  await expect(dialog.getByText(/某作品\/A.strm.*暂停.*不删除/)).toBeVisible();
+  await dialog.getByRole("button",{name:"恢复旧版"}).click();
+  const result=page.getByRole("link",{name:"查看这次恢复记录"});
+  await expect(result).toHaveAttribute("href","/library/upgrades?view=upgrade-runs&run=restore-run-1");
+  await page.reload();
+  await expect(result).toBeVisible();
+  expect(posted).toBe(1);
+});
