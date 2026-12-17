@@ -768,3 +768,126 @@ def test_tv_upgrade_ticket_uses_current_confirmed_numbering_and_never_submits_af
         revoke(conn, 229192, token)
     assert asyncio.run(upgrade.advance(conn, key, provider)) == "blocked"
     assert calls == ["read"] and path.read_bytes() == before
+
+
+@pytest.mark.parametrize("invalidate_after_receive", [False, True])
+def test_forty_episode_group_receives_once_and_maps_each_file_without_playing(library, invalidate_after_receive):
+    from app.application import upgrade_acquisition as upgrade
+    from app.resource_catalog import ResourceCatalog
+    from app.services.episode_identity import EpisodeResolver
+    from app.services.episode_identity.metadata_store import EpisodeMetadataStore
+    from app.services.episode_identity.publication import publish_observations
+    from app.services.episode_identity.source_store import EpisodeSourceStore
+    from app.services.episode_identity.store import EpisodeIdentityStore
+    from test_episode_provider_publication import observation
+
+    conn, engine, _, path, client = library
+    root = engine.config.inventory["rootId"]
+    catalog = ResourceCatalog(conn)
+    resource, origin = catalog.ingest("rss", "沧元图 S01E01-E40 2160p", "https://115.com/s/forty-packet")
+    catalog.bind_resource_to_media(
+        resource, tmdb_id=229192, media_kind="tv", title="沧元图",
+        season=1, episodes=list(range(1,41)), coverage_kind="episode",
+    )
+    with write_transaction(conn):
+        EpisodeMetadataStore(conn).save(observation(), expected_revision=0)
+        publish_observations(conn,229192)
+        series = conn.execute("SELECT id FROM episode_series").fetchone()[0]
+        source = EpisodeSourceStore(conn)
+        statement, = source.prepare(origin,series)
+        resolver = EpisodeResolver(conn)
+        resolved = resolver.resolve(source.claim(statement))
+        assert len(resolved.targets)==40
+        EpisodeIdentityStore(conn).record_resolution(resolved,confirmed_by="resolver")
+        conn.execute("INSERT INTO cloud_drive_instance VALUES('d','模拟','pan115',1,'now')")
+        for match in resolved.matches:
+            n = match.output.episode
+            asset, version, file = f"asset-{n}", f"version-{n}", f"original-{n}"
+            name = f"沧元图.S01E{n:02}.720p.mkv"
+            identity = dict(kind="tv",tmdb_id=229192,season=1,episode=n)
+            conn.execute(
+                """INSERT INTO media_asset(id,root_id,path,first_seen_scan_id,last_seen_scan_id)
+                   VALUES(?,?,?,'s','s')""", (asset,root,name+".strm"),
+            )
+            conn.execute("INSERT INTO asset_version VALUES(?,?,?,?,'s','now')",
+                         (version,asset,"fingerprint",json.dumps(dict(identity=identity,status="verified"))))
+            conn.execute("UPDATE media_asset SET current_version_id=? WHERE id=?", (version,asset))
+            conn.execute("""INSERT INTO cloud_file VALUES(?,'d',?,NULL,?,?,10,'pick','system','delivered',?,'now')""",
+                         (file,file,"/library/"+name,"/library/"+name,json.dumps(identity,sort_keys=True)))
+            conn.execute("INSERT INTO cloud_file_reference VALUES(?,'asset',?,1)",(file,version))
+            conn.execute("INSERT INTO episode_asset_identity VALUES(?,?,229192,1,?,'now')",
+                         (version,match.episode_ids[0],n))
+    run = client.post("/upgrade-runs", json=cmd(policy=dict(kind="tv",tmdbId=229192,resolution=2160))).json()
+    items = client.get("/upgrade-runs/"+run["id"]).json()["items"]
+    assert len(items)==40
+    ready = [{"fileId":f"s-{n}", "name":f"沧元图.S01E{n:02}.2160p.mkv", "size":100+n,"parents":[]} for n in range(1,41)]
+
+    class Provider:
+        did_submit = False
+        reads = 0
+        writes = 0
+
+        async def walk_share(self, url, **kwargs):
+            self.reads += 1
+            return {"files":ready}
+
+        async def ensure_dir_id(self, path):
+            return "42"
+
+        async def list_bound_directory(self, path, cid, **kwargs):
+            assert cid=="42"
+            if not self.did_submit:
+                return []
+            return [CloudFile(file["fileId"],file["name"],path+"/"+file["name"],file["size"],False,
+                              pickcode="receipt-"+file["fileId"],parent_id=cid) for file in ready]
+
+        async def offload(self, url, path, target_cid, file_ids):
+            self.writes += 1
+            assert target_cid=="42" and set(file_ids)=={f["fileId"] for f in ready}
+            self.did_submit = True
+            raise TimeoutError("response lost")
+
+        async def share_receive_status(self, *args, **kwargs):
+            assert kwargs["exact_request"] is True
+            return {"state":"not_found"}
+
+    provider = Provider()
+    current = path.read_bytes()
+    engine.config.tempDir="/incoming"
+    engine.config.targetDir="/media"
+    engine.drive=lambda drive: ({},provider)
+    uri="/upgrade-runs/"+run["id"]
+    (group,) = client.get(uri+"/acquisition-groups").json()
+    assert group["count"]==40 and provider.reads==0
+    lookup=client.post(uri+"/acquisition-group-preview",json={"groupId":group["id"]})
+    assert lookup.status_code==200, lookup.text
+    ticket=lookup.json()
+    assert len(ticket["items"])==40 and provider.reads==1
+    assert "s-1" not in json.dumps(ticket) and not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    body=cmd(1,previewId=ticket["previewId"],confirm=True)
+    approved=client.post(uri+"/acquisition-group-confirm",json=body)
+    assert approved.status_code==202,approved.text
+    assert client.post(uri+"/acquisition-group-confirm",json=body).json()==approved.json()
+    key=approved.json()["id"]
+    assert client.post(uri+"/acquisition-group-confirm",json={**body,"operationId":str(uuid4())}).status_code==409
+    assert all(i["acquisitions"][0]["state"]=="authorized" for i in client.get(uri).json()["items"])
+    with pytest.raises(TimeoutError):
+        asyncio.run(upgrade.advance(conn,key,provider))
+    if invalidate_after_receive:
+        with write_transaction(conn):
+            conn.execute("UPDATE media_asset SET path='用户另选了第40集.strm' WHERE id='asset-40'")
+    assert asyncio.run(upgrade.advance(conn,key,provider))=="candidate"
+    assert asyncio.run(upgrade.advance(conn,key,provider))=="candidate"
+    assert provider.reads==2 and provider.writes==1
+    assert conn.execute("SELECT count(*) FROM transfer_job").fetchone()[0]==1
+    assert not conn.execute("SELECT 1 FROM transfer_job_task").fetchone()
+    assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()
+    receipts = conn.execute(
+        """SELECT f.identity_json AS identity,m.share_fid AS fid FROM upgrade_acquisition_member m
+           JOIN cloud_file f ON f.id=m.cloud_file_id WHERE m.outcome='candidate' AND m.acquisition_id=?""",(key,),
+    ).fetchall()
+    count = 39 if invalidate_after_receive else 40
+    assert {json.loads(r["identity"])["episode"]:r["fid"] for r in receipts}=={n:f"s-{n}" for n in range(1,count+1)}
+    members={i["asset_id"]:i["acquisitions"][0]["state"] for i in client.get(uri).json()["items"]}
+    assert members["asset-40"]==("review" if invalidate_after_receive else "candidate")
+    assert path.read_bytes()==current

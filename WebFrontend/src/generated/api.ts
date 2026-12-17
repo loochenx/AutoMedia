@@ -3347,6 +3347,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/upgrade-runs/{key}/acquisition-group-confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Acquisition Group */
+        post: operations["confirm_acquisition_group_api_v1_upgrade_runs__key__acquisition_group_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-runs/{key}/acquisition-group-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Acquisition Group */
+        post: operations["preview_acquisition_group_api_v1_upgrade_runs__key__acquisition_group_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-runs/{key}/acquisition-groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Acquisition Groups */
+        get: operations["acquisition_groups_api_v1_upgrade_runs__key__acquisition_groups_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/upgrade-runs/{key}/cancel": {
         parameters: {
             query?: never;
@@ -3459,6 +3510,38 @@ export interface components {
             previewId: string;
             /** Version */
             version: number;
+        };
+        /** AcquisitionGroup */
+        AcquisitionGroup: {
+            /** Count */
+            count: number;
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+        };
+        /** AcquisitionGroupFile */
+        AcquisitionGroupFile: {
+            /** Itemid */
+            itemId: string;
+            /** Name */
+            name: string;
+            /** Size */
+            size: number;
+        };
+        /** AcquisitionGroupRequest */
+        AcquisitionGroupRequest: {
+            /** Groupid */
+            groupId: string;
+        };
+        /** AcquisitionGroupTicket */
+        AcquisitionGroupTicket: {
+            /** Expiresat */
+            expiresAt: string;
+            /** Items */
+            items: components["schemas"]["AcquisitionGroupFile"][];
+            /** Previewid */
+            previewId: string;
         };
         /** AcquisitionPreview */
         AcquisitionPreview: {
@@ -15197,6 +15280,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_acquisition_group_api_v1_upgrade_runs__key__acquisition_group_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcquisitionConsent"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcquisitionAccepted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_acquisition_group_api_v1_upgrade_runs__key__acquisition_group_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcquisitionGroupRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcquisitionGroupTicket"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    acquisition_groups_api_v1_upgrade_runs__key__acquisition_groups_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcquisitionGroup"][];
                 };
             };
             /** @description Validation Error */
