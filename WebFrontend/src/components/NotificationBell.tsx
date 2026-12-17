@@ -27,11 +27,6 @@ function unreadLabel(base: string, unread: number): string {
   return unread ? `${base}，${unread} 条未读` : base;
 }
 
-/**
- * 按钮和面板是分开的两个导出：桌面侧栏和手机抽屉各挂一个按钮，面板由
- * AppShell 挂一次。合成一个组件的话，手机上点开面板就得让抽屉一直开着——
- * 抽屉一关，渲染面板的那个组件跟着卸载，面板当场消失。
- */
 export function NotificationBell({ onOpen }: { onOpen: () => void }) {
   const unread = useNotifications(true).data?.unread || 0;
   // 数字要念得出来。只画一个红点，读屏用户知道「有通知」，却不知道是一条
