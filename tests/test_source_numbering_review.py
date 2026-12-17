@@ -174,7 +174,7 @@ def test_explicit_selection_authorizes_only_the_current_reviewed_source(tmp_path
             candidate_proof(conn, unpinned, raw_candidate)
 
 
-@pytest.mark.parametrize("scenario", ["matched", "partial", "different_file", "changed_numbering"])
+@pytest.mark.parametrize("scenario", ["matched", "partial", "different_file", "changed_numbering", "stale_on_confirm"])
 def test_original_acquisition_preview_uses_current_numbering_without_writes(
     tmp_path, monkeypatch, scenario,
 ):
@@ -185,7 +185,10 @@ def test_original_acquisition_preview_uses_current_numbering_without_writes(
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
+    from app.application.delivery_reservation import DeliveryReservationError, DeliveryReservationService
     from app.application.transfer_recovery import PRIOR_ACQUISITION
+    from app.contracts.delivery_reservation import ReservationRequest
+    from app.services.episode_identity.candidates import candidate_proof
     from app.contracts.episode_identity import digest
     from app.domain import resource_share_hash
     from app.services.episode_identity.metadata_store import EpisodeMetadataStore
@@ -253,7 +256,26 @@ def test_original_acquisition_preview_uses_current_numbering_without_writes(
         token = preview(conn, resource, statement)["proposals"][0]["token"]
         assert approve(conn, resource, statement, token)["rematched"] == 1
     candidate, = engine.store.candidates(task_id)
-    engine.store.select_candidate(task_id, candidate["id"], confirm_reviewed_numbering=True)
+    selected = engine.store.select_candidate(task_id, candidate["id"], confirm_reviewed_numbering=True)
+    with conn:
+        conn.execute("BEGIN")
+        needed = candidate_proof(conn, selected, engine.store.selected_candidate(task_id))
+    service = DeliveryReservationService(conn)
+    reservation = service.reserve(
+        ReservationRequest(task_id, context.root_id, context.binding_version, context.drive_id,
+                           "tv", 229192, 1, 54, source_hash),
+        identity_proof=needed,
+    ).reservation
+    placeholder = engine.store.find_or_create_transfer(
+        task_id, url, context.drive_id, context.transfer_target_dir, reuse_completed=False,
+    )
+    service.bind_transfer(reservation.id, task_id, placeholder["id"])
+    from datetime import datetime, timezone
+    with pytest.raises(DeliveryReservationError, match=PRIOR_ACQUISITION):
+        service.authorize_submit(
+            reservation.id, task_id, "fixture-no-submit",
+            lease_until=datetime.now(timezone.utc) + timedelta(minutes=2),
+        )
     engine.store.set_fields(task_id, state="failed", failure_stage="transfer", failure_code=PRIOR_ACQUISITION)
 
     async def listing(path, **kwargs):
@@ -279,9 +301,11 @@ def test_original_acquisition_preview_uses_current_numbering_without_writes(
             asyncio.run(recovery.inspect_remote(task_id))
     else:
         result = asyncio.run(recovery.inspect_remote(task_id))
-        assert result.status == ("matched" if scenario == "matched" else "unmatched")
-        assert result.matched_file_name == (filename if scenario == "matched" else None)
-    if scenario == "matched":
+        should_match = scenario in {"matched", "stale_on_confirm"}
+        assert result.status == ("matched" if should_match else "unmatched")
+        assert result.matched_file_name == (filename if should_match else None)
+        assert bool(result.reuse_token) is should_match
+    if scenario in {"matched", "stale_on_confirm"}:
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         from app.routes.tasks import create_router
@@ -290,15 +314,96 @@ def test_original_acquisition_preview_uses_current_numbering_without_writes(
         api.include_router(create_router(SimpleNamespace(api_pipeline=engine)))
         with TestClient(api) as client:
             response = client.get(f"/tasks/{task_id}/transfer-files?verify=true")
-        assert response.status_code == 200, response.text
-        assert response.json()["remoteCheck"]["matchedFileName"] == filename
-        assert not response.json()["files"]
-        assert "mock-pc" not in response.text
-    assert fake_drive.list.await_count == int(scenario != "partial") + int(scenario == "matched")
+            assert response.status_code == 200, response.text
+            assert response.json()["remoteCheck"]["matchedFileName"] == filename
+            assert response.json()["remoteCheck"]["reuseToken"] == result.reuse_token
+            assert not response.json()["files"]
+            assert "mock-pc" not in response.text
+            endpoint = f"/tasks/{task_id}/confirm-prior-file"
+            body = dict(operationId="fixture-reuse-a", reuseToken=result.reuse_token)
+            if scenario == "stale_on_confirm":
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    revoke(conn, 229192, token)
+                assert client.post(endpoint, json=body).status_code == 409
+            else:
+                assert client.post(endpoint, json={**body, "reuseToken": "e" * 64}).status_code == 409
+                accepted = client.post(endpoint, json=body)
+                assert accepted.status_code == 202, accepted.text
+                assert accepted.json()["state"] == "pending_organize"
+                assert client.post(endpoint, json=body).json() == accepted.json()
+                assert client.post(endpoint, json={**body, "operationId": "different-id"}).status_code == 409
+        if scenario == "matched":
+            assert engine.store.get_transfer(placeholder["id"])["state"] == "cancelled"
+            assert engine.store.get_task(task_id)["transfer_job_id"] == transfer["id"]
+            after = service.get(reservation.id)
+            assert after.phase == "completed" and after.submit_attempt_count == 0
+            with conn:
+                conn.execute("BEGIN")
+                from app.services.episode_identity.execution_files import validated_output_task
+                queued = engine.store.get_task(task_id)
+                assert validated_output_task(conn, queued)["episode"] == 54
+    assert fake_drive.list.await_count == int(scenario != "partial") + int(scenario in {"matched", "stale_on_confirm"}) + int(scenario == "matched")
     fake_drive.offload.assert_not_awaited()
     assert engine.store.get_task(original["id"]) == history
     assert engine.store.get_transfer(transfer["id"]) == old_evidence
+    assert (conn.execute("SELECT count(*) FROM episode_prior_download_reuse").fetchone()[0]
+            == int(scenario == "matched"))
     assert not conn.execute("SELECT 1 FROM asset_delivery_receipt").fetchone()
+
+    if scenario == "matched":
+        from pathlib import Path
+        from app.application.pipeline_asset_delivery import deliver_pipeline_asset
+        from app.config import AppPaths
+
+        # Resume through a fresh application stage using the persisted reuse
+        # proof, not the preview object or the HTTP request's connection state.
+        item = CloudFile(file["id"], filename, file["path"], 10, False, pickcode="mock-pc")
+
+        async def browse(directory, **_):
+            assert not conn.in_transaction
+            return [item] if str(PurePosixPath(item.path).parent) == directory else []
+
+        async def move(fid, directory):
+            assert fid == item.id and not conn.in_transaction
+            item.path = str(PurePosixPath(directory) / item.name)
+
+        async def rename(fid, name):
+            assert fid == item.id and not conn.in_transaction
+            item.name = name
+            item.path = str(PurePosixPath(item.path).with_name(name))
+
+        organizer_drive = SimpleNamespace(
+            list=AsyncMock(side_effect=browse),
+            ensure_dir_id=AsyncMock(side_effect=lambda path: path),
+            get_dir_id=AsyncMock(side_effect=lambda path: path),
+            invalidate_directory_cache=lambda _cid: None,
+            rename_file=AsyncMock(side_effect=rename),
+            move_file_id=AsyncMock(side_effect=move),
+            delete_file_id=AsyncMock(),
+            offload=AsyncMock(),
+        )
+        old_stage = engine.organize
+        resumed = type(old_stage)(replace(
+            old_stage.dependencies, drive=lambda _: ({"id": context.drive_id}, organizer_drive),
+        ))
+        asyncio.run(resumed.run(engine.store.get_task(task_id)))
+        assert engine.store.get_task(task_id)["state"] == "pending_strm"
+        local = deliver_pipeline_asset(
+            conn, task_id, config_getter=lambda: engine.config,
+            drives_getter=engine.drive_repo.fetch_all, signing_key_path=AppPaths.STRM_KEY,
+        )
+        assert Path(local).is_file()
+        receipt = conn.execute(
+            "SELECT * FROM asset_delivery_receipt WHERE task_id=?", (task_id,),
+        ).fetchone()
+        assert receipt["cloud_file_id"] == file["id"]
+        assert engine.store.get_task(task_id)["state"] == "completed"
+        assert "S01E54" in item.name and "S02E01" not in item.name
+        assert engine.store.get_task(original["id"]) == history
+        assert engine.store.get_transfer(transfer["id"]) == old_evidence
+        organizer_drive.offload.assert_not_awaited()
+        organizer_drive.delete_file_id.assert_not_awaited()
 
 
 def test_reviewed_numbering_is_revalidated_through_organize_boundary(tmp_path):

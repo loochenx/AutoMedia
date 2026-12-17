@@ -35,6 +35,11 @@ class ConfirmTransferFile(BaseModel):
     transferVersion: str | None = None
 
 
+class ConfirmPriorFile(BaseModel):
+    operationId: str = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+    reuseToken: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class AdoptExistingFile(BaseModel):
     fileId: str
     taskVersion: str
@@ -181,6 +186,15 @@ def create_router(services: Any) -> APIRouter:
             if verify:
                 result['remoteCheck'] = to_camel(asdict(await recovery.inspect_remote(task_id)))
             return result
+
+    @router.post("/tasks/{task_id}/confirm-prior-file", response_model=TaskActionResult,
+                 response_model_exclude_unset=True, status_code=202)
+    async def confirm_prior_file(task_id: str, payload: ConfirmPriorFile):
+        with _transfer_file_errors():
+            task = to_camel(await services.api_pipeline.transfer_recovery.confirm_prior_file(
+                task_id, payload.operationId, payload.reuseToken,
+            ))
+            return {**task, "jobId": f"media:{task_id}"}
 
     @router.post("/tasks/{task_id}/recheck-transfer-files", status_code=204)
     async def recheck_transfer_files(task_id: str, payload: RecheckTransferFiles):

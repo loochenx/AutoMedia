@@ -870,6 +870,10 @@ class AssetDelivery:
                     self.conn.execute("UPDATE cloud_file SET state='delivered',path=?,identity_json=?,observed_at=? WHERE id=?",
                         (intent.cloud_path,json.dumps(identity,sort_keys=True),stamp,cloud["id"]))
                     self.conn.execute("INSERT OR IGNORE INTO cloud_file_reference VALUES(?,'asset',?,1)",(cloud["id"],version_id))
+                    self.conn.execute(
+                        "UPDATE cloud_file_reference SET active=0 WHERE file_id=? AND kind='task' AND owner=?",
+                        (cloud["id"], task["id"]),
+                    )
                     self.conn.execute("INSERT INTO cloud_file_observation(file_id,path,evidence_json,observed_at) VALUES(?,?,?,?)",
                         (cloud["id"],intent.cloud_path,json.dumps({"receipt":receipt_id}),stamp))
                 receipt_rows.append(receipt_id)

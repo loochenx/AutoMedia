@@ -2588,6 +2588,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{task_id}/confirm-prior-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Prior File */
+        post: operations["confirm_prior_file_api_v1_tasks__task_id__confirm_prior_file_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{task_id}/recheck-transfer-files": {
         parameters: {
             query?: never;
@@ -3630,6 +3647,13 @@ export interface components {
             ready: boolean;
         } & {
             [key: string]: unknown;
+        };
+        /** ConfirmPriorFile */
+        ConfirmPriorFile: {
+            /** Operationid */
+            operationId: string;
+            /** Reusetoken */
+            reuseToken: string;
         };
         /** ConfirmTransferFile */
         ConfirmTransferFile: {
@@ -8481,6 +8505,8 @@ export interface components {
             providerSubmissionConfirmed?: boolean;
             /** Reason */
             reason: string;
+            /** Reusetoken */
+            reuseToken?: string | null;
             /**
              * Status
              * @enum {string}
@@ -13672,6 +13698,41 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskActionResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_prior_file_api_v1_tasks__task_id__confirm_prior_file_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmPriorFile"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };

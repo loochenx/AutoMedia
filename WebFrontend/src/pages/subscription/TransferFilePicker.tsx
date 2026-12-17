@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api, post } from "../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading } from "../../components/UI";
 import { useActionFeedback } from "../../hooks";
+import { createRequestId } from "../../requestId";
 import type { components } from "../../generated/api";
 import type { TaskCandidate } from "../../types";
 import { dateTimeLabel, episodeCode, episodeOutputLabel, fileSizeLabel } from "../../uiLabels";
@@ -23,12 +24,13 @@ function filesDialogTitle(episode: string | null) {
 
 type ReviewTask = components["schemas"]["TransferFileReviewTask"];
 type ReviewTarget = { task: ReviewTask; transferId: string };
-type ReviewResult = "adopted" | "replaced" | "pack_replaced" | "pack_reused";
+type ReviewResult = "adopted" | "replaced" | "pack_replaced" | "pack_reused" | "prior_reused";
 const manifestSavedMessage = "已保存原下载清单";
 
 export function fileReviewSuccessMessage(result?: ReviewResult) {
   if (result === "adopted") return "已核验并收编";
   if (result === "replaced") return "已排队重新找源";
+  if (result === "prior_reused") return "已排队复用原下载，等待整理入库";
   if (result === "pack_reused") return "已排队复用已有转存";
   if (result === "pack_replaced") return "已排队用所选合集补本集";
   return "文件已确认，整理中";
@@ -102,6 +104,7 @@ function TransferFilePicker({
     retry: false,
   });
   const action = useActionFeedback();
+  const reuseOperation = useRef<{ token: string; id: string } | null>(null);
   type RecheckResult = { manifestSaved: true } | { manifestSaved: false; error: unknown };
   const [pendingRecheckRead, setPendingRecheckRead] = useState<RecheckResult | null>(null);
   const [selectedPack, setSelectedPack] = useState("");
@@ -183,6 +186,26 @@ function TransferFilePicker({
       {remote && <p>已核对 {remote.directoryCount} 个目录、{remote.fileCount} 个文件。</p>}
       {remote?.matchedFileName && <p>候选文件：{remote.matchedFileName}</p>}
       <p>本次仅核对原目录，不会重新提交转存。</p>
+      {remote?.reuseToken && remote.status === "matched" && recovery?.reasonCode === "identity_prior_acquisition_requires_reconciliation" && <>
+        <p>确认后用这个旧文件补齐本集。不会重新下载，也不会替换已有媒体。</p>
+        <button className="primary" disabled={busy} onClick={() => void (async () => {
+          const token = remote.reuseToken;
+          if (!token) return;
+          if (reuseOperation.current?.token !== token) {
+            reuseOperation.current = { token, id: createRequestId() };
+          }
+          const operationId = reuseOperation.current.id;
+          const accepted = await action.run(async () => {
+            await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/confirm-prior-file`, { operationId, reuseToken: token });
+            // An accepted command must never appear to have failed just
+            // because a follow-up UI query couldn't refresh.
+            await onDone().catch(() => undefined);
+            return true;
+          }, "已排队复用原下载，等待整理入库");
+          if (accepted) onConfirmed("prior_reused");
+        })()}>{action.busy ? "正在确认…" : "确认复用这个文件"}</button>
+        <ActionNotice feedback={action.feedback} />
+      </>}
     </section>;
   }
   if (recovery?.status === "adopt_existing") {
