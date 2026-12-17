@@ -494,7 +494,7 @@ def isolated_temp_root(temp_dir: str | None, library_dir: str | None) -> str:
     if not temp_dir or not library_dir:
         raise ValueError("未配置独立获取目录")
     paths = [PurePosixPath(temp_dir), PurePosixPath(library_dir)]
-    for raw, value in zip((temp_dir, library_dir), paths):
+    for raw, value in zip((temp_dir, library_dir), paths, strict=True):
         if not value.is_absolute() or not value.name or ".." in value.parts or str(value) != raw:
             raise ValueError("获取或媒体库目录无效")
     temp, library = paths
