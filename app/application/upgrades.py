@@ -306,13 +306,13 @@ def select_frozen_option(conn, run_id: str, item_id: str, file_id: str, version_
     conn.execute("UPDATE upgrade_item SET file_id=?,reason=? WHERE id=?", (file_id, candidate["reason"], item_id))
 
 
-def catalog_source_rows(conn, run_id: str, item_id: str, root_id: str) -> tuple[dict, list[dict]]:
+def catalog_source_rows(conn, run_id: str, item_id: str, root_id: str, *, automatic=False) -> tuple[dict, list[dict]]:
     """Private exact catalog look-up; results contain provider credentials."""
     from app.resource_catalog import ResourceCatalog
     from app.domain import has_auto_exclusion
 
     row = conn.execute(
-        """SELECT r.policy_json,r.version AS run_version,i.version_id,i.state,a.path,
+        """SELECT r.policy_json,r.version AS run_version,r.rule_id,r.rule_version,i.version_id,i.state,a.path,
                   v.observation_json,f.original_path,f.id AS file_id,f.drive_id,
                   e.episode_id,e.output_tmdb_id,e.output_season,e.output_episode
            FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id
@@ -322,9 +322,9 @@ def catalog_source_rows(conn, run_id: str, item_id: str, root_id: str) -> tuple[
            LEFT JOIN cloud_file f ON f.id=ref.file_id
            LEFT JOIN episode_asset_identity e ON e.asset_version_id=v.id
            WHERE r.id=? AND i.id=? AND r.root_id=? AND r.state='preview'
-             AND r.rule_id IS NULL AND a.root_id=r.root_id AND a.state='present'
+             AND (r.rule_id IS NOT NULL)=? AND a.root_id=r.root_id AND a.state='present'
              AND json_extract(v.observation_json,'$.status')='verified'""",
-        (run_id, item_id, root_id),
+        (run_id, item_id, root_id, automatic),
     ).fetchall()
     if len(row) != 1:
         raise ValueError("资产或计划已变化，请重新预览")
@@ -354,7 +354,7 @@ def catalog_source_rows(conn, run_id: str, item_id: str, root_id: str) -> tuple[
         )
         if not explicit_numbering and (source.get("auto_excluded") or not source.get("high_confidence")):
             continue
-        if kind == "tv" and not conn.execute(
+        if (automatic or kind == "tv") and not conn.execute(
             """SELECT 1 FROM resource_origin o JOIN resource_item i ON i.id=o.resource_id
                WHERE o.id=? AND i.id=? AND o.enabled=1 AND i.permanent_state IS NULL
                  AND (o.stale_at IS NULL OR julianday(o.stale_at)>julianday('now'))""",
@@ -366,7 +366,11 @@ def catalog_source_rows(conn, run_id: str, item_id: str, root_id: str) -> tuple[
         if reason not in {"upgrade", "unknown"}:
             continue
         result.append({**source, "specs": value, "reason": reason})
-    return {**dict(work), "identity": identity}, result[:MAX_PREVIEW_OPTIONS]
+    # An automatic caller must see every candidate from the bounded search, and
+    # refuse a saturated page instead of assuming it contains the only source.
+    return {**dict(work), "identity": identity}, (
+        result if automatic and len(sources) < 30 else ([] if automatic else result[:MAX_PREVIEW_OPTIONS])
+    )
 
 
 def catalog_candidates(conn, run_id: str, item_id: str, root_id: str) -> list[dict]:

@@ -47,13 +47,15 @@ def physical_root(conn: sqlite3.Connection, transfer: Any) -> str:
 
 
 async def bind_empty(
-    conn: sqlite3.Connection, client: Any, transfer: dict, expected: list
+    conn: sqlite3.Connection, client: Any, transfer: dict, expected: list, *, authorize=None
 ) -> tuple[str, str]:
     path = batch_path(transfer["target_dir"], transfer["id"])
     prior = conn.execute(
         "SELECT * FROM transfer_target_binding WHERE transfer_id=?", (transfer["id"],)
     ).fetchone()
     def still_pending() -> None:
+        if authorize is not None:
+            authorize()
         row = conn.execute("SELECT state,drive_id,target_dir FROM transfer_job WHERE id=?", (transfer["id"],)).fetchone()
         if (not row or row["state"] != "pending" or row["drive_id"] != transfer["drive_id"]
                 or row["target_dir"] != transfer["target_dir"]):
@@ -64,6 +66,7 @@ async def bind_empty(
     elif isinstance(client, Pan115Client):
         cid = await client.ensure_dir_id(path, before_create=still_pending)
     else:
+        still_pending()
         cid = await client.ensure_dir_id(path)
     if not cid or cid == "0" or await client.list_bound_directory(path, cid, max_items=1):
         raise Pan115DirectoryError("获取目录已有内容，未提交请求")

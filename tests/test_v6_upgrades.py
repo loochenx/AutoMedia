@@ -1081,3 +1081,92 @@ def test_automatic_replacement_only_observes_timed_out_move_once(library, monkey
     else:
         assert path.read_bytes() == before
         assert conn.execute("SELECT state FROM organize_plan").fetchone()[0] == "uncertain"
+
+
+@pytest.mark.parametrize("mode", ["verified", "revoked", "ambiguous"])
+def test_automatic_acquisition_is_single_use_and_separate_from_replacement(acquisition_scope, monkeypatch, mode):
+    from app.application import upgrade_acquisition as upgrade
+    from app.application.verified_media_specs import current_fingerprint, record_inspected_tracks
+    from app.resource_catalog import ResourceCatalog
+    from test_v6_verified_media_specs import media
+
+    (conn, engine, _, path, client), (root, _, _, resource) = acquisition_scope
+    original = path.read_bytes()
+    conn.execute("UPDATE cloud_file SET state='protected' WHERE id='2'")
+    conn.execute("UPDATE asset_root SET health='healthy' WHERE id=?", (root,))
+    conn.commit()
+    record_inspected_tracks(conn, "1", current_fingerprint(conn, "1"), media())
+    if mode == "ambiguous":
+        catalog = ResourceCatalog(conn)
+        other, _ = catalog.ingest("telegram", "测试电影 (2020) 2160p SDR 第二版",
+                                 "https://115.com/s/mock-second-share?password=xyz1")
+        catalog.bind_resource_to_media(
+            other, tmdb_id=13, media_kind="movie", title="测试电影", release_date="2020-01-01",
+        )
+    created = client.post("/upgrade-rules", json=cmd(policy={**POLICY, "autoAcquire": True}, enabled=True))
+    assert created.status_code == 200, created.text
+    upgrades.check_due(conn, root, datetime.now(timezone.utc))
+    run, item = conn.execute("SELECT i.run_id,i.id FROM upgrade_item i JOIN upgrade_run r ON r.id=i.run_id "
+                             "WHERE r.rule_id IS NOT NULL").fetchone()
+    monkeypatch.setenv("AUTOMEDIA_ENABLE_AUTO_ACQUISITION", "1")
+
+    class Provider:
+        reads = 0
+        writes = 0
+        path = ""
+        present = False
+
+        async def walk_share(self, url, **kwargs):
+            self.reads += 1
+            return {"files": [{"fileId": "123", "name": "测试电影.2020.2160p.mkv",
+                               "size": 200, "parents": []}], "truncated": None}
+
+        async def ensure_dir_id(self, dest):
+            self.path = dest
+            return "42"
+
+        async def list_bound_directory(self, dest, cid, **kwargs):
+            assert dest == self.path and cid == "42"
+            return [CloudFile("completed", "测试电影.2020.2160p.mkv", dest + "/测试电影.2020.2160p.mkv",
+                              200, False, pickcode="pc", parent_id=cid)] if self.present else []
+
+        async def offload(self, url, dest, target_cid, file_ids):
+            self.writes += 1
+            assert self.writes == 1 and file_ids == ["123"]
+            return {"type": "share", "target_cid": target_cid, "provider_receive_id": "receipt"}
+
+        async def share_receive_status(self, code, cid, **kwargs):
+            return {"state": "completed", "found": True, "providerReceiveId": "receipt"}
+
+    provider = Provider()
+    def call():
+        return upgrade.authorize_single_automatic(conn, root, run, item, "d", provider, "/temp")
+    if mode == "ambiguous":
+        with pytest.raises(ValueError):
+            asyncio.run(call())
+        assert provider.reads == provider.writes == 0
+        assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+        return
+    engine.drive = lambda drive_id: ({}, provider)
+    engine.config.tempDir = "/temp"
+    engine.config.targetDir = "/library"
+    assert asyncio.run(upgrade.step_automatic(engine))
+    key = conn.execute("SELECT id FROM upgrade_acquisition WHERE item_id=?", (item,)).fetchone()[0]
+    assert not asyncio.run(upgrade.step_automatic(engine))
+    assert provider.reads == 1 and not provider.writes
+    with pytest.raises(ValueError):
+        asyncio.run(call())
+    if mode == "revoked":
+        conn.execute("UPDATE upgrade_rule SET enabled=0,version=version+1")
+        conn.commit()
+        assert asyncio.run(upgrade.advance(conn, key, provider)) == "blocked"
+        assert provider.reads == 1 and not provider.writes and not provider.path
+    else:
+        assert asyncio.run(upgrade.advance(conn, key, provider)) == "observe_only"
+        provider.present = True
+        assert asyncio.run(upgrade.advance(conn, key, provider)) == "candidate"
+        assert asyncio.run(upgrade.advance(conn, key, provider)) == "candidate"
+        assert provider.writes == 1
+    assert path.read_bytes() == original
+    assert not conn.execute("SELECT 1 FROM organize_plan").fetchone()
+    assert conn.execute("SELECT COUNT(*) FROM automatic_upgrade_budget").fetchone()[0] == 1
