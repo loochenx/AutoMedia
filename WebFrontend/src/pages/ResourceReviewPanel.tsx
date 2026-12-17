@@ -90,13 +90,12 @@ export function ResourceReviewPanel({search}: {search:string}) {
     {error && <ErrorState error={error} />}
     {(upgrades.isLoading || media.isLoading) && <Loading />}
     {!error && upgrades.data && media.data && !unique.length && !media.hasNextPage && !upgrades.hasNextPage &&
-      <Empty hint="等待资源、自动重试和进行中的工作不计在这里。">暂无需要你确认的资源</Empty>}
+      <Empty>暂无待处理事项</Empty>}
     {(Object.keys(labels) as Entry["category"][]).map(category=>{
       const group = unique.filter(entry=>entry.category === category);
       if (!group.length) return null;
       return <section className="panel" key={category} aria-label={labels[category][0]}>
         <h2>{labels[category][0]}</h2>
-        <p className="muted">{labels[category][1]}</p>
         <ul className="resource-review-list">{group.map(entry=>
           <li key={entry.id}><span>{entry.title}</span>
             <Link className="button-link" to={entry.href} state={{jobSearch:search}}>{entry.action}</Link>

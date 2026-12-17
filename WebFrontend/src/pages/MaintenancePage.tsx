@@ -30,7 +30,7 @@ function LastRun({ operation }: { operation: Operation }) {
   if (operation.active) {
     return <>{stateLabel(operation.active.state)} · {sourceLabel(operation.active.source)}触发</>;
   }
-  if (!operation.lastRun) return <>30 天内没跑过</>;
+  if (!operation.lastRun) return <>近 30 天无记录</>;
   const { state, source, completedAt } = operation.lastRun;
   return (
     <>
@@ -141,7 +141,7 @@ export function MaintenancePage() {
                         <p className="op-meta">
                           {scheduleSummary(operation) && `${scheduleSummary(operation)} · `}
                           <LastRun operation={operation} />
-                          {operation.detail?.queueDepth ? ` · 队列 ${operation.detail.queueDepth}` : ""}
+                          {operation.detail?.queueDepth ? ` · 排队 ${operation.detail.queueDepth} 项` : ""}
                         </p>
                       </div>
                       <div className="row-actions">

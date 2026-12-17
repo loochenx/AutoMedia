@@ -25,7 +25,7 @@ const states: Record<StorageView,Array<[string,string]>> = {
 const pageLimit = 50;
 
 export function ResourceStorageNav({view}: {view?:StorageView}) {
-  return <nav className="button-row work-tabs" aria-label="资源视图">
+  return <nav className="button-row work-tabs resource-storage-nav" aria-label="资源视图">
     <Link className="button-link" aria-current={!view ? "page" : undefined} to="/resources">资源检索</Link>
     {(Object.keys(titles) as StorageView[]).map(id=>
       <Link className="button-link" key={id} to={"/resources?view="+id} aria-current={id===view ? "page" : undefined}>{titles[id]}</Link>)}
@@ -96,7 +96,7 @@ export function ResourceStoragePage({view}: {view:StorageView}) {
         {operationId:createRequestId(),version:item.version}),
     });
   };
-  return <>
+  return <div className="resource-storage">
     <ResourceStorageNav view={view}/>
     <PageHeader title={titles[view]}/>
     {confirmation.element}
@@ -130,5 +130,5 @@ export function ResourceStoragePage({view}: {view:StorageView}) {
           disabled={loadingList.isFetching} onChange={next=>setFilter("offset",next?String(next):"")}/>
         </section>}
     </>}
-  </>;
+  </div>;
 }

@@ -94,7 +94,7 @@ describe("计划与维护", () => {
     renderPage();
     await screen.findByText("整理 115 临时目录");
     expect(row("订阅缺集核对").textContent).toMatch(/上次.*成功.*定时触发/);
-    expect(within(row("重建元数据")).getByText(/30 天内没跑过/)).toBeTruthy();
+    expect(within(row("重建元数据")).getByText(/近 30 天无记录/)).toBeTruthy();
   });
 
   // 这行字存在的理由就是「失败了要看得出来」。和「成功」长得一模一样的话，

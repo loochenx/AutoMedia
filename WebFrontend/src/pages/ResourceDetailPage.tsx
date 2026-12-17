@@ -103,16 +103,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   return (
     <>
       {back}
-      <PageHeader
-        title={resource.displayName || "资源详情"}
-        actions={[{
-          key: "copy",
-          label: "复制链接",
-          icon: <Copy size={16} />,
-          disabled: action.busy,
-          onSelect: copyCurrent,
-        }]}
-      />
+      <PageHeader title={resource.displayName || "资源详情"} />
       <div className="resource-detail">
         <section className="resource-detail-summary">
           <div><Status value={resource.linkState} label={linkStateLabel(resource.linkState)} /><span>{resourceKind(resource.structuredKind)} · {resource.sourceCount} 个来源 · {resourceDate(resource.latestPublishedAt)}</span></div>
@@ -121,7 +112,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
         <section className="share-panel">
           <div><span>{addressLabel}</span><strong>{link || "—"}</strong></div>
           {transferType === "share" && <div className="share-code"><span>访问码</span><strong>{resource.accessCode || "无"}</strong></div>}
-          <div className="share-actions"><button disabled={action.busy} onClick={copyCurrent}><Copy size={16} />复制完整链接</button>{external && <a className="button-link" href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a>}</div>
+          <div className="share-actions"><button disabled={action.busy} onClick={copyCurrent}><Copy size={16} />复制链接</button>{external && <a className="button-link" href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a>}</div>
         </section>
         <ActionNotice feedback={action.feedback} />
         <JobReceipt jobId={receipt.jobId} />
