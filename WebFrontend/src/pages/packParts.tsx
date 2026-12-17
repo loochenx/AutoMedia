@@ -12,6 +12,8 @@ import type {
 } from "../types";
 import { episodeCode, fileSizeLabel, packRowStatusLabel } from "../uiLabels";
 
+import { packOperation, setPackOperation } from "./packReceipts";
+
 export type { Resumable };
 
 type Choice = { fileId: string; checked: boolean };
@@ -54,7 +56,7 @@ export function PackFillDialog({
 }: {
   subscriptionId: string;
   scanId?: string;
-  onClose: () => void;
+  onClose: (transferId?: string) => void;
   onDone: () => Promise<void>;
   onRestart?: { label: string; run: () => void };
 }) {
@@ -67,7 +69,8 @@ export function PackFillDialog({
   const ownOp=useRef("");
   const [unknown,setUnknown]=useState("");
   const [posted,setPosted]=useState("");
-  const operationId=params.get("packOp") || "";
+  const scope = { subscriptionId, jobId };
+  const operationId = packOperation(params, scope);
   const verify=!!operationId && (operationId!==ownOp.current || operationId===unknown);
   const receipt=useQuery({
     queryKey:["pack-receipt",subscriptionId,operationId],enabled:verify,retry:false,
@@ -88,7 +91,7 @@ export function PackFillDialog({
     queryFn: () => api<PackScanResult>(
       `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/scan/${encodeURIComponent(jobId || "")}`,
     ),
-    enabled: Boolean(jobId),
+    enabled: Boolean(jobId) && !verify,
     // 一次 115 目录读取要一秒，一个分享扫完通常在分钟级；两秒一问既跟得上进度，
     // 也不会把速率预算浪费在轮询上。
     refetchInterval: (query) => {
@@ -113,7 +116,7 @@ export function PackFillDialog({
     queryFn: () => api<{ scan: Resumable | null }>(
       `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/scan`,
     ),
-    enabled: !jobId,
+    enabled: !jobId && !verify,
   });
   const previous = resumable.data?.scan;
 
@@ -134,6 +137,19 @@ export function PackFillDialog({
       checked: checked && row.options.length > 0,
     },
   ])));
+
+  if (verify) return <section className="pack-panel">
+    {receipt.isFetching ? <Loading>正在核对原授权…</Loading> : receipt.data?.transferId ? <>
+      <p role="status">{receipt.data.episodeCount} 集已排队转存，尚未确认入库。</p>
+      <div className="button-row">
+        <Link to={"/resources?view=transfers&batch="+encodeURIComponent(receipt.data.transferId)}>查看获取批次</Link>
+        <button onClick={() => onClose(receipt.data.transferId)}>{onRestart ? "完成这条" : "完成"}</button>
+      </div>
+    </> : <>
+      <p role="status">暂未查到原授权，不代表提交失败。请勿再次转存。</p>
+      <button className="primary" onClick={()=>void receipt.refetch()}>核对原授权</button>
+    </>}
+  </section>;
 
   if (!jobId) {
     return (
@@ -191,16 +207,6 @@ export function PackFillDialog({
       </section>
     );
   }
-
-  if (verify) return <section className="pack-panel">
-    {receipt.isFetching ? <Loading>正在核对原授权…</Loading> : receipt.data?.transferId ? <>
-      <p role="status">{receipt.data.episodeCount} 集已排队转存，尚未确认入库。</p>
-      <Link to={"/resources?view=transfers&batch="+encodeURIComponent(receipt.data.transferId)}>查看获取批次</Link>
-    </> : <>
-      <p role="status">暂未查到原授权，不代表提交失败。请勿再次转存。</p>
-      <button className="primary" onClick={()=>void receipt.refetch()}>核对原授权</button>
-    </>}
-  </section>;
 
   if (scan.isLoading) return <Loading>正在读取这次扫描的进度</Loading>;
   // 地址中的扫描号可能已过期，提供重新扫描的入口。
@@ -343,7 +349,7 @@ export function PackFillDialog({
               ownOp.current=id;
               setParams(previous=>{
                 const next=new URLSearchParams(previous);
-                next.set("packOp",id);
+                setPackOperation(next, scope, id);
                 return next;
               },{replace:true});
               let result:{episodeCount:number;transferId:string};
@@ -357,10 +363,11 @@ export function PackFillDialog({
                 });
               } catch(error) {
                 if (!(error instanceof ApiError) || ![400,403,404,422].includes(error.status)){
+                  if (button.isConnected) markFormSaved(button);
                   setUnknown(id);
-                } else {
+                } else if (button.isConnected) {
                   setParams(previous=>{
-                    const next=new URLSearchParams(previous);next.delete("packOp");return next;
+                    const next=new URLSearchParams(previous);setPackOperation(next, scope, null);return next;
                   },{replace:true});
                 }
                 throw error;
@@ -370,10 +377,10 @@ export function PackFillDialog({
               void client.invalidateQueries({ queryKey: ["pack-scan", subscriptionId], refetchType: "none" });
               await onDone();
               if (button.isConnected) {
-                if (!scanId) onClose();
+                if (!scanId) onClose(result.transferId);
                 else {
                   const updated = await scan.refetch();
-                  if (button.isConnected && updated.isSuccess && !updated.data?.preview?.rows.some(row => row.options.length)) onClose();
+                  if (button.isConnected && updated.isSuccess && !updated.data?.preview?.rows.some(row => row.options.length)) onClose(result.transferId);
                   else if (updated.isSuccess) setPosted("");
                 }
               }

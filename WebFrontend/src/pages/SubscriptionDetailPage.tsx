@@ -113,7 +113,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     const next = new URLSearchParams(current);
     next.delete("task");
     next.delete("scan");
-    next.delete("packOp");
+    // Closing an uncertain submission must not discard the only read-only recovery handle.
     next.delete("action");
     return next;
   }, { replace: true });
@@ -124,11 +124,13 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     return next;
   });
 
-  const finishPack = () => setParams((current) => {
+  const finishPack = (transferId?: string) => setParams((current) => {
     const next = new URLSearchParams(current);
     next.delete("action");
     next.delete("scan");
     next.delete("packOp");
+    if (transferId) next.set("packBatch", transferId);
+    else next.delete("packBatch");
     return next;
   }, { replace: true });
 
@@ -202,7 +204,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       disabled: action.busy,
       onSelect: refreshResources,
     }] : []),
-    ...(active && waitingResource > 0 ? [{
+    ...(active && waitingResource > 0 && !params.get("packOp") ? [{
       key: "pack-fill",
       label: "手动补集",
       icon: <PackagePlus size={16} />,
@@ -318,6 +320,9 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       <PageHeader title={detail.data.title || "订阅详情"} actions={actions} />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
+      {!params.get("action") && (params.get("packOp")
+        ? <button onClick={openPack}>核对上次补集</button>
+        : params.get("packBatch") && <Link to={"/resources?view=transfers&batch="+encodeURIComponent(params.get("packBatch")!)}>查看本次获取批次</Link>)}
       <div className="detail-stack">
         {!inventoryAvailable && <SubscriptionInventoryNotice block={detail.data.inventoryBlock} />}
         {isSeries && initial && !detail.data.archivedAt && <section className="subscription-confirmation" aria-label="首次核对">
@@ -443,8 +448,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         >
           <PackFillDialog
             subscriptionId={subscriptionId}
-            onClose={() => {
-              finishPack();
+            onClose={transferId => {
+              finishPack(transferId);
               action.report({ tone: "success", message: "已排队转存" });
             }}
             onDone={refresh}

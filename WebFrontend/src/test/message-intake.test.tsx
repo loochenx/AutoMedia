@@ -404,6 +404,53 @@ describe("批量补集", () => {
     ]);
   });
 
+  it("同一作品的两个扫描各自恢复授权，切换、刷新均不会转存或串用回执", async () => {
+    const calls: { url: string; method: string }[] = [];
+    const a = "f1f9b884-ecbb-47b8-b9df-b639356a505a";
+    const b = "cfec1369-545a-47bd-9c5f-bd137a6506f4";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({url, method:init?.method || "GET"});
+      if (url.endsWith("/pack/operations/"+a)) return response({transferId:"batch-a",episodeCount:1});
+      if (url.endsWith("/pack/operations/"+b)) return response({detail:"未查到"},404);
+      if (url.endsWith("/subscriptions")) return response(subscriptions);
+      return response({items:[],total:0,nextCursor:null});
+    }));
+    const params = new URLSearchParams("action=message&batchScan=sub-tv%2Cjob-1&batchScan=sub-tv%2Cjob-2&scan=job-1");
+    params.append("packOp", a); // migrated old link for the active tab
+    params.append("packOp", JSON.stringify(["sub-tv","job-2",b]));
+    renderPage("/resources?"+params);
+    expect(await screen.findByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=batch-a");
+    fireEvent.click(screen.getByRole("button",{name:"凡人修仙传 · 扫描 2"}));
+    expect(await screen.findByRole("button",{name:"核对原授权"})).toBeInTheDocument();
+    expect(screen.queryByRole("link",{name:"查看获取批次"})).not.toBeInTheDocument();
+    const refreshed = screen.getByTestId("address").textContent!;
+    cleanup();
+    renderPage(refreshed);
+    expect(await screen.findByRole("button",{name:"核对原授权"})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"凡人修仙传 · 扫描 1"}));
+    expect(await screen.findByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=batch-a");
+    expect(calls.filter(call=>call.url.includes("/pack/")).map(call=>call.url.split("/").pop())).toEqual([a,b,b,a]);
+    expect(calls.every(call=>call.method==="GET")).toBe(true);
+  });
+
+  it("老 works 地址即使原扫描已无法续选，也保留原授权结果", async () => {
+    const id = "03ce0437-8ec7-40d7-b774-74fc94854214";
+    const writes: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if ((init?.method || "GET") !== "GET") writes.push(url);
+      if (url.endsWith("/pack/operations/"+id)) return response({transferId:"old",episodeCount:4});
+      if (url.endsWith("/pack/scan")) return response({scan:null});
+      if (url.endsWith("/subscriptions")) return response(subscriptions);
+      return response({items:[],total:0,nextCursor:null});
+    }));
+    renderPage("/resources?action=message&works=sub-tv,sub-movie&sub=sub-tv&scan=old-job&packOp="+id);
+    expect(await screen.findByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=old");
+    expect(screen.getByTestId("address")).toHaveTextContent("scan=old-job");
+    expect(writes).toEqual([]);
+  });
+
   it("同一作品的两个扫描独立恢复，切换请求对应作业", async () => {
     const calls = stubFetch();
     renderPage("/resources?action=message&batchScan=sub-tv%2Cjob-1&batchScan=sub-tv%2Cjob-2&scan=job-1");

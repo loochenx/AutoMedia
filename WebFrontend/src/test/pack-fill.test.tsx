@@ -143,6 +143,31 @@ describe("手动补集", () => {
     vi.unstubAllGlobals();
   });
 
+  it("只有原授权号而没有扫描号时也只读核对，不出现新扫描入口", async () => {
+    const id = "03ce0437-8ec7-40d7-b774-74fc94854214";
+    const requests: { url: string; method: string }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/pack/")) {
+        requests.push({ url, method: init?.method || "GET" });
+        if (url.endsWith("/operations/"+id)) return response({ transferId: "pack-1", episodeCount: 2 });
+      }
+      return response(waitingDetail);
+    }));
+    renderPage("/subscriptions/sub-1?action=pack&packOp="+id);
+    expect(await screen.findByRole("link", { name: "查看获取批次" })).toHaveAttribute("href", "/resources?view=transfers&batch=pack-1");
+    expect(screen.queryByRole("button", { name: "开始扫描" })).not.toBeInTheDocument();
+    expect(requests).toEqual([{ url: "/api/v1/subscriptions/sub-1/pack/operations/"+id, method: "GET" }]);
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    fireEvent.click(await screen.findByRole("button", { name: "核对上次补集" }));
+    await screen.findByRole("link", { name: "查看获取批次" });
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(await screen.findByRole("link", { name: "查看本次获取批次" })).toHaveAttribute("href", "/resources?view=transfers&batch=pack-1");
+    expect(screen.getByTestId("address")).toHaveTextContent("packBatch=pack-1");
+    expect(screen.getByTestId("address")).not.toHaveTextContent("packOp=");
+    expect(requests.every(call=>call.method==="GET" && call.url.endsWith("/operations/"+id))).toBe(true);
+  });
+
   it("没有等待资源的集时不提供补集入口", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => response({
       ...waitingDetail,

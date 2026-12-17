@@ -14,6 +14,7 @@ import { jobDetailUrl } from "../features/jobs/presentation";
 import { createRequestId } from "../requestId";
 import { episodeCode, linkKindLabel } from "../uiLabels";
 import { PackFillDialog, type Resumable } from "./packParts";
+import { bindLegacyPackOperation, packOperation, recordedScan, setPackOperation } from "./packReceipts";
 
 type PickableSubscription = {
   id: string;
@@ -400,6 +401,7 @@ function BatchPickScreen({ batch, attachedTaskCount, onClose, onDone }: {
 
   const select = (jobId: string) => setParams(value => {
     const next = new URLSearchParams(value);
+    bindLegacyPackOperation(next, current);
     next.set("scan", jobId);
     return next;
   }, { replace: true });
@@ -412,6 +414,7 @@ function BatchPickScreen({ batch, attachedTaskCount, onClose, onDone }: {
     }
     setParams(value => {
       const next = new URLSearchParams(value);
+      setPackOperation(next, current, null);
       next.delete("batchScan");
       remaining.forEach(item => next.append("batchScan", encodeBatchScan(item)));
       next.set("scan", remaining[0].jobId);
@@ -481,33 +484,41 @@ function PickScreen({
     })),
   });
 
-  const open = works
-    .map((id, index) => ({ id, scan: scans[index]?.data?.scan || null }))
-    .filter((work): work is { id: string; scan: Resumable } => Boolean(work.scan));
-  const current = open.find((work) => work.id === sub) || open[0] || null;
+  // Old bookmarks may outlive the scan preview. An unresolved command stays
+  // pinned to its original scan, even if the latest resumable scan changed.
+  const marked = { subscriptionId: sub, jobId: params.get("scan") || "" };
+  const legacyActive = marked.jobId && packOperation(params, marked) ? marked.jobId : "";
+  const entries = works.map((id, index) => {
+    const recent = scans[index]?.data?.scan;
+    const receiptJob = (id === sub && legacyActive) || recordedScan(params, id);
+    return { id, jobId: receiptJob || recent?.jobId, label: receiptJob ? "核对原授权" : workStatus(recent || null) };
+  });
+  const open = entries.filter((work): work is typeof work & { jobId: string } => !!work.jobId);
+  const current = open.find(work => work.id === sub) || open[0] || null;
   const loading = scans.some((item) => item.isLoading);
 
-  const go = (next: { id: string; scan: Resumable } | null) => setParams((value) => {
+  const go = (next: { id: string; jobId: string } | null) => setParams((value) => {
     const query = new URLSearchParams(value);
+    bindLegacyPackOperation(query, marked);
     if (!next) {
       query.delete("sub");
       query.delete("scan");
       return query;
     }
     query.set("sub", next.id);
-    query.set("scan", next.scan.jobId);
+    query.set("scan", next.jobId);
     return query;
   }, { replace: true });
 
   useEffect(() => {
     if (loading) return;
     if (current) {
-      if (current.id !== sub || params.get("scan") !== current.scan.jobId) go(current);
+      if (current.id !== sub || params.get("scan") !== current.jobId) go(current);
     } else if (sub || params.get("scan")) {
       go(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, current?.id, current?.scan.jobId, sub, params]);
+  }, [loading, current?.id, current?.jobId, sub, params]);
 
   const advance = () => {
     const next = open.find((work) => work.id !== current?.id);
@@ -515,22 +526,19 @@ function PickScreen({
     else onClose();
   };
 
-  const tabs: WorkTabItem[] = works.map((id, index) => {
-    const scan = scans[index]?.data?.scan || null;
-    return {
-      id,
-      active: current?.id === id,
-      disabled: !scan,
-      label: <>{titleOf(id)}<span className="muted"> · {workStatus(scan)}</span></>,
-      onSelect: () => { if (scan) go({ id, scan }); },
-    };
-  });
+  const tabs: WorkTabItem[] = entries.map(({ id, jobId, label }) => ({
+    id,
+    active: current?.id === id,
+    disabled: !jobId,
+    label: <>{titleOf(id)}<span className="muted"> · {label}</span></>,
+    onSelect: () => { if (jobId) go({ id, jobId }); },
+  }));
 
   return (
     <PickPanelShell attachedTaskCount={attachedTaskCount} tabs={tabs}>
       {current ? (
         <PackFillDialog
-          key={current.id}
+          key={current.id + ":" + current.jobId}
           subscriptionId={current.id}
           onClose={advance}
           onDone={async () => {
@@ -626,7 +634,7 @@ export function MessageIntakeDialog({
     if (data.scanJobs.length || receiptId) {
       setParams(current => {
         const next = new URLSearchParams(current);
-        for (const name of ["works", "sub", "scan", "batchScan"]) next.delete(name);
+        for (const name of ["works", "sub", "scan", "batchScan", "packOp"]) next.delete(name);
         data.scanJobs.forEach(job => next.append("batchScan", encodeBatchScan(job)));
         if (data.scanJobs.length) next.set("scan", data.scanJobs[0].jobId);
         if (receiptId && !next.getAll("intakeOp").includes(receiptId)) next.append("intakeOp",receiptId);
