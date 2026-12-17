@@ -441,7 +441,8 @@ def test_moving_a_file_in_does_not_forget_where_the_target_folder_is():
     client.guard.cache["list:target-cid:0"] = (float("inf"), [])
 
     client.ensure_dir_id = AsyncMock(return_value="target-cid")
-    client.list = AsyncMock(return_value=[])
+    client.list = AsyncMock(side_effect=AssertionError('must use freshly bound CID'))
+    client.list_bound_directory = AsyncMock(return_value=[])
     client.rename_file = AsyncMock()
     client.move_file_id = AsyncMock()
 
@@ -455,6 +456,9 @@ def test_moving_a_file_in_does_not_forget_where_the_target_folder_is():
         {"release_date": "2024-01-01", "tmdb_id": 777},
     ))
 
+    assert client.list_bound_directory.await_count == 2
+    assert all(call.args == (target_folder, 'target-cid') and call.kwargs == {'max_items': 20001}
+               for call in client.list_bound_directory.await_args_list)
     client.move_file_id.assert_awaited_once()
     assert f"dir-id:{target_folder}" in client.guard.cache
     assert "list:target-cid:0" not in client.guard.cache
