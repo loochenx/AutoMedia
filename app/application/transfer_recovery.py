@@ -21,7 +21,7 @@ from app.application.held_transfer import (
 from app.application.completed_transfer_adoption import CompletedTransferAdoption
 from app.application.completed_transfer_manifest import RecoveryDrive, verify_completed_manifest
 from app.contracts.episode_identity import SourceClaim, digest
-from app.contracts.episode_source import OriginalFileObservation
+from app.contracts.episode_source import ObservedFileMatch, OriginalFileObservation
 from app.domain import TaskState, resource_share_hash
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
 from app.repositories import write_transaction
@@ -96,6 +96,34 @@ class PriorFileProof:
 
     def token(self, task_id: str, placeholder: tuple[str, ...]) -> str:
         return digest(["prior-download-reuse-v1", task_id, placeholder, asdict(self)])
+
+
+def historical_pack_member(
+    original: SourceClaim, current: SourceClaim, findings: Sequence[ObservedFileMatch], episode_id: str,
+) -> OriginalFileObservation | None:
+    """Select one unused file only from an unambiguous frozen received pack."""
+    if (
+        original.excluded or current.excluded or original.series_id != current.series_id
+        or original.season != current.season or len(current.episodes) != 1
+        or current.episodes[0] not in original.episodes
+    ):
+        return None
+    videos = [match for match in findings if match.reason != "not_a_video"]
+    if not videos or any(
+        match.state != "resolved" or len(match.episode_ids) != 1
+        or match.file.size is None or match.file.size <= 0
+        for match in videos
+    ):
+        return None
+    # Duplicate versions or ambiguous naming in the original directory must
+    # never let selecting one new episode silently choose a different file.
+    if (
+        len({match.episode_ids[0] for match in videos}) != len(videos)
+        or len({match.file.file_id for match in videos}) != len(videos)
+    ):
+        return None
+    found = [match.file for match in videos if match.episode_ids == (episode_id,)]
+    return found[0] if len(found) == 1 else None
 
 
 def _proof(item: Row) -> Row:
@@ -682,31 +710,20 @@ class CompletedTransferRecovery:
                 return None
             original_source, _ = received_submission(self.conn, old, old["original_task"])
             current_source = proof.claim
-            # The provider provenance stays frozen. Only the interpretation
-            # of an identical, single-episode source may use today's proof.
-            if (
-                original_source.excluded or current_source.excluded
-                or original_source.series_id != current_source.series_id
-                or original_source.season != current_source.season
-                or original_source.episodes != current_source.episodes
-                or len(current_source.episodes) != 1
-            ):
-                return None
+            # Provider provenance stays frozen. Today's proof may pick one
+            # unique file from this original single episode or finite pack.
             receipt = json.loads(old["submit_result_json"] or "{}")
             if not isinstance(receipt, dict) or receipt.get("snapshotTruncated") is not False:
                 return None
             listed = _received_manifest(old)
             observations = capture_original_files(listed, physical_root(self.conn, old))
-            videos = [
-                m for m in resolve_original_files(self.conn, current_source, observations)
-                if m.reason != "not_a_video"
-            ]
-            if (
-                len(videos) != 1 or videos[0].state != "resolved"
-                or videos[0].episode_ids != (episode_id,)
-            ):
+            selected = historical_pack_member(
+                original_source, current_source,
+                resolve_original_files(self.conn, current_source, observations), episode_id,
+            )
+            if selected is None:
                 return None
-            fid = videos[0].file.file_id
+            fid = selected.file_id
             files = [item for item in listed if item.get("id") == fid]
             if len(files) != 1 or conflicting_file_identity(self.conn, old["id"], fid, episode_id):
                 return None
@@ -724,7 +741,7 @@ class CompletedTransferRecovery:
                 return None
             return PriorFileProof(
                 task["updated_at"], old["id"], old["updated_at"], old["request_sha256"],
-                context.drive_id, current_source, proof.dependency_sha256, videos[0].file,
+                context.drive_id, current_source, proof.dependency_sha256, selected,
                 _proof(files[0]),
             )
 
