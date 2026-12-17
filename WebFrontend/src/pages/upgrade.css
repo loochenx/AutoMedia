@@ -7,6 +7,8 @@
 .upgrade-row,.upgrade-choice { display:flex; align-items:center; gap:var(--s-3); flex-wrap:wrap; padding-block:var(--s-3); border-bottom:1px solid var(--line); }
 .upgrade-row > div:first-child { flex:1 1 15rem; min-width:0; }
 .upgrade-row p { margin:0; }
+.upgrade-version-comparison { margin-block:var(--s-2); }
+.upgrade-version-comparison > button { min-height:44px; white-space:normal; text-align:start; }
 .upgrade-acquisition,.upgrade-acquisition-status { display:grid; gap:var(--s-2); margin-block:var(--s-3); }
 .upgrade-acquisition .button-row > label { display:grid; gap:var(--s-2); min-width:0; }
 .upgrade-acquisition .button-row > label > select { max-width:100%; }

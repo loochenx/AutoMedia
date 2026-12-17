@@ -1,5 +1,5 @@
 import { ReviewNextLink } from "../components/ReviewNextLink";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
@@ -56,6 +56,16 @@ const describeSpecs = (file: {specs:FileSpecs;size:number|null}) => {
   const size = describeSize(file.size);
   return [values.length ? values.join(" · ") : "文件名未提供规格", size].join(" · ");
 };
+
+function VersionComparison({ count, children }: { count: number; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  return <div className="upgrade-version-comparison">
+    <button type="button" className="button" aria-expanded={open} aria-controls={panelId}
+      onClick={() => setOpen(value => !value)}>对比当前版本和 {count} 个候选</button>
+    <div id={panelId} hidden={!open}>{children}</div>
+  </div>;
+}
 
 function CatalogCandidates({ runId, itemId, enabled, acquisition, onAuthorize }: {
   runId:string; itemId:string; enabled:boolean; acquisition?:Acquisition; onAuthorize:(previewId:string)=>void;
@@ -381,8 +391,7 @@ function UpgradeWorkspace(){
         const canChoose = !isAcquiring && !acquisitionReceipt.blocked && result.writesEnabled && result.state === "preview" && !result.rule_id && !i.stale && i.state === "review";
         return <div className="upgrade-row" key={i.id} id={"upgrade-item-"+i.id} tabIndex={-1}>
           <div>{i.path}<p className="muted">{i.candidate || label(i.reason)}</p>
-            {i.current && options.length > 0 && <details>
-              <summary>对比当前版本和 {options.length} 个候选</summary>
+            {i.current && options.length > 0 && <VersionComparison key={result.id+":"+i.id} count={options.length}>
               <p className="muted">规格来自文件名，尚未核验视频轨道的，仅供对比。已核验轨道会单独标注。</p>
               <p>当前版本：{describeSpecs(i.current)} · {describeEvidence(i.current.evidence)}</p>
               <ul>{options.map(option => <li key={option.fileId}>
@@ -394,7 +403,7 @@ function UpgradeWorkspace(){
                   candidate={selected?.fileId} onRepreview={result.policy && i.asset_id ? ()=>send("upgrade-runs", {
                     ...command(),policy:{...result.policy,autoAcquire:false,autoReplace:false},scopeMode:"selected",assets:[i.asset_id],
                   }) : undefined} />}
-            </details>}
+            </VersionComparison>}
             {result.state === "preview" && !result.rule_id && !i.stale && ["search", "review"].includes(i.state) &&
               <CatalogCandidates key={i.id} runId={result.id} itemId={i.id}
                 enabled={!!result.acquisitionEnabled && !busy && !isAcquiring && !acquisitionReceipt.blocked}
