@@ -539,7 +539,11 @@ class AutoOrganizer:
                 await drive_client.list(target_folder, strict=True, fresh=True) if target_cid else []
             )
         else:
-            target_cid = await write(drive_client.ensure_dir_id, target_folder)
+            async def ensure(path: str) -> str:
+                if isinstance(drive_client, Pan115Client) and side_effect_fence is not None:
+                    return await drive_client.ensure_dir_id(path, before_create=side_effect_fence)
+                return await drive_client.ensure_dir_id(path)
+            target_cid = await write(ensure, target_folder)
             # The directory client only creates a path after an explicit
             # not-found response.  A malformed or unconfirmed lookup propagates
             # here and can never be mistaken for a missing directory.  `strict`

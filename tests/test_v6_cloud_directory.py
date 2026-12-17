@@ -104,3 +104,19 @@ def test_organizer_never_falls_back_after_bound_directory_rejects_changed_cid():
 
     with pytest.raises(Pan115DirectoryError, match="身份已变化"):
         asyncio.run(AutoOrganizer._target_listing(Changed(), "/Media/demo", "original"))
+
+
+def test_before_create_fence_blocks_stale_job_without_consuming_a_directory_permit(tmp_path):
+    conn = sqlite3.connect(tmp_path / "fence.sqlite")
+    conn.row_factory = sqlite3.Row
+    Database.run_migrations(conn)
+    drive = Drive()
+
+    def stale():
+        raise ValueError("任务已变化")
+
+    with pytest.raises(ValueError, match="任务已变化"):
+        asyncio.run(ensure_bound_directory(conn, drive, "drive", "/target/batch", stale))
+    assert drive.writes == 0
+    assert not conn.execute("SELECT 1 FROM cloud_directory_intent").fetchone()
+    conn.close()

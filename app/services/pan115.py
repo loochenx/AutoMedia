@@ -1332,7 +1332,7 @@ class Pan115Client:
             raise Pan115DirectoryAlreadyExistsError()
         raise Pan115DirectoryError("115 未明确确认目录创建状态")
 
-    async def ensure_dir_id(self, path: str) -> str:
+    async def ensure_dir_id(self, path: str, *, before_create: Callable[[], None] = lambda: None) -> str:
         clean_p = (path or "").replace("/根目录", "").strip()
         if not clean_p or clean_p == "/":
             return "0"
@@ -1350,7 +1350,7 @@ class Pan115Client:
             canonical = canonical if canonical.startswith("/") else "/" + canonical
             if canonical != clean_p:
                 raise Pan115DirectoryError("目录路径包含不明确的根目录别名")
-            return await ensure_bound_directory(conn, self, self.instance_id, canonical)
+            return await ensure_bound_directory(conn, self, self.instance_id, canonical, before_create)
 
         try:
             return await self.get_dir_id(clean_p)
@@ -1364,6 +1364,7 @@ class Pan115Client:
                     current_id = await self.get_dir_id(curr_path)
                 except FileNotFoundError:
                     try:
+                        before_create()
                         current_id = await self.mkdir(current_id, part)
                     except Pan115DirectoryAlreadyExistsError:
                         self.invalidate_directory_path_cache(curr_path)

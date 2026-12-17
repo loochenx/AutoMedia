@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -46,6 +47,7 @@ async def ensure_bound_directory(
     client: Any,
     drive: str,
     path: str,
+    before_create: Callable[[], None] = lambda: None,
 ) -> str:
     """No mutation is repeated after an ambiguous mkdir, even across callers."""
     target = PurePosixPath(path)
@@ -91,6 +93,7 @@ async def ensure_bound_directory(
         persisted = None
         if record is None and not observed:
             with write_transaction(conn):
+                before_create()
                 persisted = conn.execute(
                     """INSERT INTO cloud_directory_intent VALUES(?,?,?,NULL,?,NULL)
                        ON CONFLICT(drive_id,path) DO NOTHING""",
@@ -98,6 +101,7 @@ async def ensure_bound_directory(
                 ).rowcount
             if persisted:
                 try:
+                    before_create()
                     await client.mkdir(cid, name)
                 except Pan115DirectoryAlreadyExistsError:
                     pass  # Fresh parent listing determines its identity.
