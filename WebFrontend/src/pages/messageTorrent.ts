@@ -44,15 +44,18 @@ export function scopeMatches(url: string, scope: Scope) {
     && (!sizes.length || (sizes.length === 1 && sizes[0][1] === String(scope.totalBytes)));
 }
 
+function isPastedMagnet(url: string, text: string) {
+  const urls = text.match(/magnet:\?[^\s<>'"]+/gi) || [];
+  return urls.length === 1 && urls[0].replace(/[。，；、,.!?！？:：;)\]}>]+$/u, "") === url;
+}
+
 // Never authorize from a display name or a cached UI receipt. The backend must
 // independently resolve the same manifest and fingerprint on commit.
 export function autoScope(row: Row, text: string, picked: ReadonlySet<string>) {
   const scope = row.torrentScope;
   if (row.transferType !== "magnet" || !scope || typeof scope !== "object" || !("evidenceSource" in scope)
     || (scope.evidenceSource !== "registered_history" && scope.evidenceSource !== "source_payload")
-    || !scopeMatches(row.url, scope)) return false;
-  const urls = text.match(/magnet:\?[^\s<>'"]+/gi) || [];
-  if (urls.length !== 1 || urls[0].replace(/[。，；、,.!?！？:：;)\]}>]+$/u, "") !== row.url) return false;
+    || !scopeMatches(row.url, scope) || !isPastedMagnet(row.url, text)) return false;
   if (!Array.isArray(row.matches)) return false;
   if (!row.matches.length) return row.issue === "torrent_no_matching_gap";
   const [match] = row.matches;
@@ -67,7 +70,11 @@ export function autoScope(row: Row, text: string, picked: ReadonlySet<string>) {
 export function filterMagnetPreview(data: Preview, text: string, picked: ReadonlySet<string>): Preview {
   return {...data, rows: data.rows.map(row => {
     if (row.transferType !== "magnet") return row;
-    if (data.linkCount === 1 && data.rows.length === 1 && autoScope(row, text, picked)) return row;
+    if (data.linkCount === 1 && data.rows.length === 1) {
+      if (row.torrentScope == null && row.issue === "torrent_no_matching_gap"
+        && Array.isArray(row.matches) && row.matches.length === 0 && isPastedMagnet(row.url, text)) return row;
+      if (autoScope(row, text, picked)) return row.issue === "torrent_no_matching_gap" ? {...row, torrentScope: null} : row;
+    }
     const matches = Array.isArray(row.matches) ? row.matches : [];
     if (row.torrentScope || row.issue === "torrent_no_matching_gap" || !Array.isArray(row.matches)) {
       return {...row, matches: [], torrentScope: null, issue: "torrent_metadata_required", issueText: null};

@@ -35,11 +35,17 @@ describe("磁力清单自动复用的客户端边界", () => {
     expect(autoScope({...row,matches:[{...match,fills:[...match.fills,...match.fills]}]},url,picked)).toBe(false);
     expect(autoScope({...row,matches:[match,match]},url,picked)).toBe(false);
   });
-  it("查得到清单但不是所选缺集时保留不匹配结果；旧或无效清单不能冒充不匹配", () => {
+  it("已核对不匹配时不显示文件路径；异常范围或候选仍然不能确认", () => {
     const missing = {...row,issue:"torrent_no_matching_gap",matches:[]};
     const filtered = (value: Row) => filterMagnetPreview({linkCount:1,subscriptionCount:1,rows:[value]},url,picked).rows[0];
-    expect(filtered(missing).issue).toBe("torrent_no_matching_gap");
-    expect(filtered({...missing,torrentScope:null}).issue).toBe("torrent_metadata_required");
+    expect(filtered(missing)).toMatchObject({issue:"torrent_no_matching_gap",torrentScope:null,matches:[]});
+    expect(filtered({...missing,torrentScope:null})).toMatchObject({issue:"torrent_no_matching_gap",torrentScope:null,matches:[]});
+    expect(filtered({...missing,torrentScope:undefined}).issue).toBe("torrent_no_matching_gap");
+    expect(filtered({...missing,torrentScope:null,url:url+"&dn=other"}).issue).toBe("torrent_metadata_required");
+    for (const candidate of [match, {...match,kind:"movie"}]) {
+      expect(filtered({...missing,torrentScope:null,matches:[candidate]}))
+        .toMatchObject({issue:"torrent_metadata_required",torrentScope:null,matches:[]});
+    }
     expect(filtered({...missing,torrentScope:{} as Row["torrentScope"]}).issue).toBe("torrent_metadata_required");
   });
 });

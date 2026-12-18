@@ -271,6 +271,19 @@ describe("批量补集", () => {
     expect(screen.queryByText(/缺集不匹配/)).toBeNull();
   });
 
+  it("清单已核对但没有所选缺集时，不显示候选、其他作品文件名或上传", async () => {
+    const calls = stubFetch({preview: {...unresolved, rows: [{...manifestRow, issue: "torrent_no_matching_gap",
+      issueText: "不得展示别的作品文件.mp4", torrentScope: null}]}});
+    renderPage();
+    await toPreview(magnet);
+    expect(await screen.findByText("已核对文件清单，正片与所选订阅的当前缺集不匹配。")).toBeVisible();
+    expect(screen.queryByText(/别的作品文件/)).toBeNull();
+    expect(screen.queryByText(/已核对正片/)).toBeNull();
+    expect(screen.queryByRole("checkbox", {name: /用 磁力/})).toBeNull();
+    expect(screen.queryByText("补充种子文件（可选）")).toBeNull();
+    expect(calls.filter(call => call.url.endsWith("/message/commit"))).toHaveLength(0);
+  });
+
   it("初次预览时旧服务仅凭 .avi 显示名匹配剧集，不可直接授权", async () => {
     const oldRow = {...manifestRow, url: magnet+".avi", issue: undefined, matches: [match]};
     stubFetch({preview: {...unresolved, rows: [oldRow]}});

@@ -336,6 +336,7 @@ function PreviewScreen({
             })}
             {(!row.matches.length || needsTorrent(row)) && <div>
                 <span className="muted">{needsTorrent(row) ? "暂无可核实的文件清单。可返回换个来源，或补充种子文件。"
+                  : row.issue === "torrent_no_matching_gap" ? "已核对文件清单，正片与所选订阅的当前缺集不匹配。"
                   : row.issueText || "对不上你选的任何一部的缺口，这一条不会动。"}</span>
                 {needsTorrent(row) && (preview.linkCount === 1 && preview.rows.length === 1
                   ? <details><summary>补充种子文件（可选）</summary><label className="field">选择配套的 .torrent 文件
