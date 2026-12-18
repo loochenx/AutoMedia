@@ -10,23 +10,11 @@ common=(--platform linux/amd64 --provenance=false --sbom=false --target final
 full=(--build-arg PROBE_RUNTIME_STAGE=ffprobe-reference)
 docker buildx build "${common[@]}" "${full[@]}" --load -t automedia:ffprobe-reference .
 for mode in reference candidate; do
-    image=automedia:ffprobe-reference
-    args=("${full[@]}")
-    access=rw
-    if [[ $mode == candidate ]]; then
-        image=automedia:ci
-        access=ro
-        args=()
-    fi
-    docker run --rm --network none --read-only --tmpfs /tmp --group-add 1001 --user "$(id -u):$(id -g)" \
-       -e PYTHONPATH=/app -e PYTHONDONTWRITEBYTECODE=1 \
-       -v "$PWD/tools/probe_compat.py:/harness/probe_compat.py:ro" \
-       -v "$fixture_dir:/fixtures:$access" --entrypoint python "$image" \
-       /harness/probe_compat.py "$mode" /fixtures | tee "$out/$mode.log"
+    args=()
+    if [[ $mode == reference ]]; then args=("${full[@]}"); fi
     docker buildx build "${common[@]}" "${args[@]}" \
        --output "type=oci,dest=$RUNNER_TEMP/ffprobe-$mode.tar,compression=gzip,force-compression=true" .
 done
-cp "$fixture_dir/compat.json" "$out/compat.json"
 ref_size=$(docker image inspect --format '{{.Size}}' automedia:ffprobe-reference)
 slim_size=$(docker image inspect --format '{{.Size}}' automedia:ci)
 python3 tools/ffprobe_image_sizes.py "$RUNNER_TEMP/ffprobe-reference.tar" \
@@ -45,3 +33,15 @@ cmp "$out/BUILD-ID" "$out/corresponding-source/BUILD-ID"
 (cd "$out/corresponding-source" && sha256sum -c SOURCE.SHA256)
 
 { echo '### ffprobe image trial (linux/amd64; gzip, bytes)'; echo '```json'; cat "$out/sizes.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+for mode in reference candidate; do
+    image=automedia:ffprobe-reference
+    access=rw
+    if [[ $mode == candidate ]]; then image=automedia:ci; access=ro; fi
+    docker run --rm --network none --read-only --tmpfs /tmp --group-add 1001 --user "$(id -u):$(id -g)" \
+       -e PYTHONPATH=/app -e PYTHONDONTWRITEBYTECODE=1 \
+       -v "$PWD/tools/probe_compat.py:/harness/probe_compat.py:ro" \
+       -v "$fixture_dir:/fixtures:$access" --entrypoint python "$image" \
+       /harness/probe_compat.py "$mode" /fixtures 2>&1 | tee "$out/$mode.log"
+done
+cp "$fixture_dir/compat.json" "$out/compat.json"

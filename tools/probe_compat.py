@@ -65,7 +65,7 @@ def boxes(data, start, end):
 def add_dv_record(data):
     # Append an ISO-BMFF Dolby Vision configuration record to the existing HEVC
     # sample entry. This models container signalling ONLY, not Dolby RPU payloads.
-    # A trailing moov means sample offsets into mdat remain valid after insertion.
+    # Update faststart chunk offsets after growing the leading moov.
     pos, end = 0, len(data)
     parents = []
     layout = [
@@ -81,9 +81,22 @@ def add_dv_record(data):
         offset, size, _ = next(row for row in boxes(data, pos, end) if row[2] == name)
         parents.append((offset, size))
         pos, end = offset + skip, offset + size
-    require(parents[0][0] + parents[0][1] == len(data), "expected a trailing moov")
+    moov, moov_size = parents[0]
+    mdat, _, _ = next(row for row in boxes(data, 0, len(data)) if row[2] == b"mdat")
+    require(moov + moov_size <= mdat, "expected faststart DV fixture")
+    stbl, stbl_size = parents[5]
+    chunks, chunks_size, _ = next(
+        row for row in boxes(data, stbl + 8, stbl + stbl_size) if row[2] == b"stco"
+    )
     record = struct.pack(">I4s", 32, b"dvvC") + bytes([1, 0, 16, 53, 16]) + bytes(19)
     out = bytearray(data)
+    count = struct.unpack_from(">I", out, chunks + 12)[0]
+    require(16 + 4 * count == chunks_size, "unexpected chunk table")
+    for index in range(count):
+        entry = chunks + 16 + 4 * index
+        old = struct.unpack_from(">I", out, entry)[0]
+        require(old >= mdat + 8, "chunk does not reference fixture media data")
+        struct.pack_into(">I", out, entry, old + len(record))
     out[end:end] = record
     for offset, size in parents:
         struct.pack_into(">I", out, offset, size + len(record))
@@ -136,6 +149,7 @@ def generate(root, tmp):
             "-colorspace",
             "bt2020nc" if hdr else "bt709",
             *settings,
+            *(["-movflags", "+faststart+write_colr"] if name.endswith(".mp4") else []),
             root / name,
         )
     audio_args = []
@@ -190,9 +204,22 @@ def generate(root, tmp):
         "+faststart",
         root / "cover.mp4",
     )
-    ff("-i", root / "pq.mkv", "-map", "0:v", "-c", "copy", "-tag:v", "hvc1", tmp / "base.mp4")
+    ff(
+        "-i",
+        root / "pq.mkv",
+        "-map",
+        "0:v",
+        "-c",
+        "copy",
+        "-tag:v",
+        "hvc1",
+        "-movflags",
+        "+faststart+write_colr",
+        tmp / "base.mp4",
+    )
     (root / "dv.mp4").write_bytes(add_dv_record((tmp / "base.mp4").read_bytes()))
-    sdr = (root / "sdr.mp4").read_bytes()
+    ff("-i", root / "sdr.mp4", "-map", "0:v", "-c", "copy", tmp / "tail-source.mp4")
+    sdr = (tmp / "tail-source.mp4").read_bytes()
     offset, n, _ = next(row for row in boxes(sdr, 0, len(sdr)) if row[2] == b"moov")
     require(offset + n == len(sdr), "sdr.mp4 must have trailing moov")
     (root / "tail.mp4").write_bytes(
@@ -244,13 +271,13 @@ def inspect(path, spec):
     require(flag != "reject", f"{path.name}: partial file must not yield evidence: {tracks}")
     require(
         (tracks.codec, tracks.dynamic, tracks.depth) == (codec, dynamic, depth),
-        f"{path.name}: {tracks}",
+        f"{path.name}: {tracks}; streams={raw.get('streams')}",
     )
     require(tracks.resolution == (None if flag == "conflict" else 720), f"{path.name}: resolution")
     require(tracks.audio == (AUDIO if flag == "audio" else ()), f"{path.name}: {tracks.audio}")
     require(
         tracks.conflicts == (("video_tracks",) if flag == "conflict" else ()),
-        f"{path.name}: {tracks}",
+        f"{path.name}: {tracks}; streams={raw.get('streams')}",
     )
     streams = raw["streams"]
     video = [
