@@ -13,6 +13,7 @@ import type {
 import { jobDetailUrl } from "../features/jobs/presentation";
 import { createRequestId } from "../requestId";
 import { episodeCode, fileSizeLabel, linkKindLabel } from "../uiLabels";
+import { autoScope, filterMagnetPreview, scopeMatches } from "./messageTorrent";
 import { PackFillDialog, type Resumable } from "./packParts";
 import { bindLegacyPackOperation, packOperation, recordedScan, setPackOperation } from "./packReceipts";
 
@@ -334,10 +335,10 @@ function PreviewScreen({
               );
             })}
             {(!row.matches.length || needsTorrent(row)) && <div>
-                <span className="muted">{row.issueText || (needsTorrent(row)
-                  ? "仅凭磁力名称无法确认正片和下载范围。" : "对不上你选的任何一部的缺口，这一条不会动。")}</span>
+                <span className="muted">{needsTorrent(row) ? "暂无可核实的文件清单。可返回换个来源，或补充种子文件。"
+                  : row.issueText || "对不上你选的任何一部的缺口，这一条不会动。"}</span>
                 {needsTorrent(row) && (preview.linkCount === 1 && preview.rows.length === 1
-                  ? <label className="field">选择配套的 .torrent 文件
+                  ? <details><summary>补充种子文件（可选）</summary><label className="field">选择配套的 .torrent 文件
                       <input type="file" accept=".torrent,application/x-bittorrent" disabled={busy || unknown}
                         onChange={event=>{
                           const file = event.currentTarget.files?.[0];
@@ -345,7 +346,7 @@ function PreviewScreen({
                           if (file) onAttachTorrent(row, file);
                         }} />
                       <small>只核对文件清单，不启动下载。</small>
-                    </label>
+                    </label></details>
                   : <p>请单独粘贴这条磁力链接，再选择配套的 .torrent 文件。</p>)}
             </div>}
           </div>
@@ -670,13 +671,7 @@ export function MessageIntakeDialog({
     setAttachment(null);
     const data = await post<Preview>("/api/v1/message/preview", {text, subscriptionIds: [...picked]});
     if (!alive.current) return;
-    // Older API versions treated a magnet display name as proof of a TV file.
-    // Without our explicitly attached manifest, never expose such a TV match.
-    applyPreview({...data, rows: data.rows.map(row => {
-      if (row.transferType !== "magnet" || !row.matches.some(match => match.kind !== "movie")) return row;
-      return {...row, torrentScope: null, matches: row.matches.filter(match => match.kind === "movie"),
-        issueText: row.issueText || "服务未核实剧集文件清单，不能登记下载。"};
-    })});
+    applyPreview(filterMagnetPreview(data, text, picked));
   });
   const attachTorrent = (row: LinkRow, file: File) => void action.run(async () => {
     if (!needsTorrent(row) || preview?.linkCount !== 1 || preview.rows.length !== 1) return;
@@ -689,11 +684,7 @@ export function MessageIntakeDialog({
     const newRow = updated.rows[0];
     const scope = newRow?.torrentScope;
     if (updated.linkCount !== 1 || updated.rows.length !== 1 || newRow?.url !== row.url
-        || newRow.transferType !== "magnet" || !scope || !/^[0-9a-f]{64}$/i.test(scope.fingerprint)
-        || !/^[0-9a-f]{40}$/i.test(scope.infoHash) || !scope.mainPath?.trim()
-        || !Number.isSafeInteger(scope.fileCount) || scope.fileCount < 1
-        || !Number.isSafeInteger(scope.mainSize) || scope.mainSize < 1
-        || !Number.isSafeInteger(scope.totalBytes) || scope.totalBytes < scope.mainSize) {
+        || newRow.transferType !== "magnet" || !scope || !scopeMatches(row.url, scope)) {
       throw new Error(newRow?.issueText || "未能核实这个种子的文件清单，不会启动下载。");
     }
     setAttachment({data: encoded, url: row.url, fingerprint: scope.fingerprint});
@@ -725,8 +716,10 @@ export function MessageIntakeDialog({
     const targets=chosen.flatMap(link=>link.fills.map(fill=>fill.taskId));
     if (mode!=="scan_share" && (chosen.some(link=>!link.fills.length) || new Set(targets).size!==targets.length)) return;
     const scoped = chosen.find(link=>link.row.torrentScope);
-    if (scoped && (!attachment || chosen.length !== 1 || targets.length !== 1 || mode !== "offline_download"
-        || attachment.url !== scoped.row.url || attachment.fingerprint !== scoped.row.torrentScope?.fingerprint)) {
+    const manual = scoped && attachment && attachment.url === scoped.row.url
+      && attachment.fingerprint === scoped.row.torrentScope?.fingerprint ? attachment : null;
+    if (scoped && (chosen.length !== 1 || targets.length !== 1 || mode !== "offline_download"
+        || (!manual && !autoScope(scoped.row, text, picked)))) {
       throw new Error("下载范围尚未核实，请返回重新预览。");
     }
     const selections = chosen.map(({row, match, fills}) => ({
@@ -744,7 +737,7 @@ export function MessageIntakeDialog({
     let data: CommitResult;
     try {
       data = await post<CommitResult>("/api/v1/message/commit", {
-        text, selections, operationId, ...(scoped && attachment ? { torrentMetadata: attachment.data } : {}),
+        text, selections, operationId, ...(manual ? { torrentMetadata: manual.data } : {}),
       });
     } catch (error) {
       if (!(error instanceof ApiError) || ![400, 403, 404, 422].includes(error.status)) {

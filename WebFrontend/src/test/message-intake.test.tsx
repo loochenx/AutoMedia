@@ -213,6 +213,8 @@ describe("批量补集", () => {
     fills: [{taskId: "task-6", season: 1, episode: 6}]};
   const verified = { ...unresolved, rows: [{...manifestRow, issue: null, matches: [match], torrentScope: scope}]};
   async function upload(file = new File(["fixture"], "episode.torrent")) {
+    const summary = await screen.findByText("补充种子文件（可选）");
+    if (!summary.closest("details")?.open) fireEvent.click(summary);
     fireEvent.change(await screen.findByLabelText(/选择配套的 .torrent 文件/), {target: {files: [file]}});
   }
 
@@ -237,6 +239,36 @@ describe("批量补集", () => {
       selections: [{url: magnet, subscriptionId: "sub-tv", action: "offline_download", taskIds: ["task-6"],
         torrentFingerprint: scope.fingerprint}],
     }]));
+  });
+
+  it.each(["registered_history", "source_payload"])("已有可信清单 %s：不需上传、不预选，点击确认只发范围指纹", async evidenceSource => {
+    const calls = stubFetch({preview: {...unresolved, rows: [{...verified.rows[0],
+      torrentScope: {...scope, evidenceSource}}]}});
+    renderPage();
+    await toPreview(magnet);
+    const box = await screen.findByRole("checkbox", {name: /用 磁力/});
+    expect(box).not.toBeChecked();
+    expect(screen.getByText(/115 将下载整个种子：4 个文件/)).toBeVisible();
+    expect(screen.queryByLabelText(/选择配套的 .torrent 文件/)).toBeNull();
+    fireEvent.click(box);
+    expect(calls.filter(call => call.url.endsWith("/message/commit"))).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", {name: "离线下载 · 1 项"}));
+    await waitFor(() => expect(calls.filter(call => call.url.endsWith("/message/commit")).map(call=>call.body)).toEqual([{
+      operationId: expect.any(String), text: magnet,
+      selections: [{url: magnet, subscriptionId: "sub-tv", action: "offline_download",
+        taskIds: ["task-6"], torrentFingerprint: scope.fingerprint}],
+    }]));
+  });
+
+  it("无法证实清单时不是缺集不匹配；补充种子不再是必做项", async () => {
+    stubFetch({preview: {...verified, rows: [{...verified.rows[0], torrentScope: {...scope,
+      infoHash: "c".repeat(40), evidenceSource: "registered_history"}}]}});
+    renderPage();
+    await toPreview(magnet);
+    expect(await screen.findByText(/暂无可核实的文件清单/)).toBeVisible();
+    expect(screen.getByText("补充种子文件（可选）")).toBeVisible();
+    expect(screen.queryByRole("checkbox", {name: /用 磁力/})).toBeNull();
+    expect(screen.queryByText(/缺集不匹配/)).toBeNull();
   });
 
   it("初次预览时旧服务仅凭 .avi 显示名匹配剧集，不可直接授权", async () => {
