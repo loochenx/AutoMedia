@@ -278,3 +278,72 @@ def test_unknown_receive_selection_scope_cannot_become_a_whole_resource_observat
     with pytest.raises(EpisodeIdentityError,match='selection_invalid'):
         asyncio.run(settle_received_files_async(conn,task['id'],lambda:None))
     assert conn.execute('SELECT count(*) FROM episode_original_file_observation').fetchone()[0]==0
+
+
+@pytest.mark.parametrize('case', ['success', 'hold', 'changed_evidence'])
+def test_organizer_directory_fence_uses_callers_sqlite_snapshot(bound, monkeypatch, case):
+    """Use the real V2 organize fence and directory write intent on one SQLite connection."""
+    from app.application.cloud_directory import ensure_bound_directory
+    from app.application.pipeline_delivery_context import DeliveryContextError
+    from app.services.pan115 import CloudFile
+    from test_v6_cloud_directory import Drive
+
+    conn, task, transfer, files = received(bound)
+    assert asyncio.run(settle_received_files_async(conn, task['id'], lambda: None))
+    engine = bound[1]
+    stage = engine.organize
+    current = engine.store.get_task(task['id'])
+    drive = Drive()
+    source = files[0]
+    drive.list = AsyncMock(return_value=[CloudFile(
+        source['id'], source['name'], source['path'], source['size'], False,
+        pickcode=source['pickcode'],
+    )])
+
+    async def mkdir(cid, name):
+        assert not conn.in_transaction
+        assert cid == drive.parent and name == 'batch'
+        drive.writes += 1
+        drive.ready = True
+
+    drive.mkdir = mkdir
+    fences = []
+
+    async def organize(client, _source, *_args, **options):
+        fence = options['side_effect_fence']
+
+        def check():
+            owner = conn.in_transaction
+            fences.append(owner)
+            if owner and case == 'hold':
+                conn.execute("UPDATE pipeline_task SET delivery_hold_reason='paused' WHERE id=?",
+                             (task['id'],))
+            if owner and case == 'changed_evidence':
+                conn.execute("UPDATE episode_task_file_evidence SET proof_sha256='stale' WHERE task_id=?",
+                             (task['id'],))
+            fence()
+            assert conn.in_transaction == owner
+
+        assert await ensure_bound_directory(conn, client, 'drive', '/target/batch', check) == 'child'
+        assert await ensure_bound_directory(conn, client, 'drive', '/target/batch', check) == 'child'
+        return {'cloudPath': source['path']}
+
+    monkeypatch.setattr(stage.organizer, 'organize_task_file', organize)
+    operation = stage.organize_one(current, drive, defer_move=False)
+    if case == 'success':
+        assert asyncio.run(operation)['cloudPath'] == source['path']
+        assert fences == [True, False] and drive.writes == 1
+        assert conn.execute('SELECT cid FROM cloud_directory_intent').fetchone()[0] == 'child'
+    else:
+        error, reason = ((DeliveryContextError, 'delivery_task_inactive') if case == 'hold'
+                         else (EpisodeIdentityError, 'original_file_evidence_corrupt'))
+        with pytest.raises(error, match=reason):
+            asyncio.run(operation)
+        assert fences == [True] and drive.writes == 0
+        assert conn.execute('SELECT count(*) FROM cloud_directory_intent').fetchone()[0] == 0
+        assert not engine.store.get_task(task['id'])['delivery_hold_reason']
+        assert conn.execute('SELECT proof_sha256 FROM episode_task_file_evidence WHERE task_id=?',
+                            (task['id'],)).fetchone()[0] != 'stale'
+    assert not conn.in_transaction
+    assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard WHERE transfer_job_id=?',
+                        (transfer,)).fetchone()[0] == 1
