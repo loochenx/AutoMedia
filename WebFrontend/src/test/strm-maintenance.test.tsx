@@ -50,10 +50,10 @@ describe("STRM 维护入口", () => {
   // 挂在任务中心的页头里。队列页只该有属于队列的动作。
   it("任务中心页头只剩队列自己的动作", async () => {
     stubFetch({ "/api/v1/jobs/summary": {}, "/api/v1/jobs": { items: [] } });
-    wrap(<JobsPage />, "/jobs");
+    wrap(<JobsPage />, "/jobs?state=done");
 
     fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
-    expect(screen.getByRole("menuitem", { name: "清空已完成" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "清理已完成记录" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "维护" })).toBeNull();
     expect(screen.queryByText("重建 STRM")).toBeNull();
     expect(screen.queryByText("STRM 孤儿清单")).toBeNull();

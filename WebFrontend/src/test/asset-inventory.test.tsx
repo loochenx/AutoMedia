@@ -52,7 +52,7 @@ describe("本地资产索引", () => {
     expect(await screen.findByText("库存待核对")).toBeTruthy();
     expect(screen.getByText(/不参与补集/)).toBeTruthy();
     expect(screen.getByText("疑似缺失", { selector: "span" })).toHaveTextContent("2");
-    expect(screen.getByText("已确认缺失", { selector: "span" })).toHaveTextContent("3");
+    expect(screen.getByText("累计已确认缺失", { selector: "span" })).toHaveTextContent("3");
     expect(await screen.findByText("媒体身份冲突")).toBeTruthy();
     expect(screen.getByRole("link", { name: "管理定时扫描" })).toHaveAttribute("href", "/maintenance#inventory-schedule");
   });

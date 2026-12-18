@@ -5,6 +5,7 @@ import { fileSizeLabel, stateLabel } from "../uiLabels";
 import { api, post } from "../api";
 import { ActionNotice, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter, useConfirm } from "../components/UI";
 import { useUnsavedChanges } from "../contexts/NavigationContext";
+import { decisionHref,useDecisionLinks } from "../features/jobs/decisionInbox";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import type {
@@ -79,6 +80,7 @@ function previousPreviewId(): string {
 }
 
 export function TempImportPage() {
+  const canonical=useDecisionLinks();
   const client = useQueryClient();
   const visiblePoll = useVisiblePollInterval(3000);
   const settings = useQuery({
@@ -114,6 +116,11 @@ export function TempImportPage() {
   const hasUnsaved = drafts.size > 0 || conflicts.size > 0;
   const { markSaved } = useUnsavedChanges(hasUnsaved);
   const [previousId] = useState(previousPreviewId);
+  // The old local bookmark can outlive the database after a migration or restore.
+  const previous = useQuery({
+    queryKey:["temp-import-previous",previousId], enabled:!!previousId, retry:false, staleTime:60000,
+    queryFn:({signal})=>api<HistoricalPreview>(`/api/v1/temp-import/previews/${encodeURIComponent(previousId)}?offset=0&limit=1`,{signal}),
+  });
   const summary = useQuery({
     queryKey: ["temp-import-latest"],
     queryFn: ({ signal }) => api<Summary>("/api/v1/temp-import/runs/latest", { signal }),
@@ -139,7 +146,7 @@ export function TempImportPage() {
   });
   const needsAttention = (current?.counts?.needs_identification ?? 0) + (current?.counts?.recycle ?? 0);
   const openGroup = selectedGroup === "-" ? null : selectedGroup ||
-    (filter === "attention" ? groups.data?.items[0]?.groupId : null);
+    (!canonical && filter === "attention" ? groups.data?.items[0]?.groupId : null);
   const pollingRun = useRef<string | null>(null);
   useEffect(() => {
     if (runId && !live && pollingRun.current === runId) {
@@ -178,12 +185,13 @@ export function TempImportPage() {
   }, "扫描已排队");
   const requestStart = () => confirmation.ask({
     title: "扫描并入库",
-    message: `扫描 ${manualPath}。能确认作品和季集、且没有文件冲突的分组将自动入库；其他分组留待处理，不会覆盖或回收文件。${hasUnsaved ? " 开始新扫描会放弃当前未保存的修改。" : ""}`,
+    message: `扫描 ${manualPath}。作品、季集明确且无冲突的文件会自动入库；其余请在待办确认。不会覆盖或回收文件。${hasUnsaved ? " 开始新扫描会放弃当前未保存的修改。" : ""}`,
     confirmLabel: hasUnsaved ? "放弃修改，扫描并入库" : "开始扫描并入库",
     onConfirm: start,
   });
 
   const groupEditor = (groupId: string) => <GroupEditor key={`${runId}:${groupId}`} runId={runId!} groupId={groupId}
+    requireDecision={!!canonical && params.get("pending")!==`import:${runId}:${groupId}`}
     savedDraft={drafts.get(`${runId}:${groupId}`)}
     onDraftChange={(next, saved) => updateDraft(`${runId}:${groupId}`, next, saved)}
     conflict={conflicts.get(`${runId}:${groupId}`) ?? null}
@@ -241,11 +249,14 @@ export function TempImportPage() {
           {groups.data?.items.map(group => <article className="temp-import-row" key={group.groupId}>
             <div className="temp-import-row-head">
               <div><strong>{group.folder}</strong><p className="muted">{statuses[group.status] || group.status} · {group.fileCount} 个视频{group.reason ? ` · ${group.reason}` : ""}</p></div>
+              {canonical && ["needs_identification","recycle"].includes(group.status) && params.get("pending")!==`import:${runId}:${group.groupId}` ?
+                <Link className="button-link" to={decisionHref(`import:${runId}:${group.groupId}`)}
+                  state={{decisionReturn:"/library/import?"+params}}>处理待办</Link> :
               <button type="button" aria-expanded={openGroup === group.groupId} onClick={() => updateLocation({ run: runId!, group: openGroup === group.groupId ? "-" : group.groupId })}>
                 {openGroup === group.groupId ? "收起" : groupAction(group.status)}
-              </button>
+              </button>}
             </div>
-            {openGroup === group.groupId && groupEditor(group.groupId)}
+            {openGroup === group.groupId && (!canonical || !["needs_identification","recycle"].includes(group.status) || params.get("pending")===`import:${runId}:${group.groupId}`) && groupEditor(group.groupId)}
           </article>)}
           {selectedGroup && selectedGroup !== "-" && groups.data && !groups.data.items.some(group => group.groupId === selectedGroup) &&
             <article className="temp-import-row"><div className="temp-import-row-head"><strong>已打开的分组</strong>
@@ -259,7 +270,7 @@ export function TempImportPage() {
           />
         </section>}
     </>}
-    {previousId && <p className="muted"><Link to={`/library/import/history/${encodeURIComponent(previousId)}`}>查看旧预演记录</Link></p>}
+    {previousId && previous.data?.jobId === previousId && <p className="muted"><Link to={`/library/import/history/${encodeURIComponent(previousId)}`}>查看旧预演记录</Link></p>}
   </>;
 }
 
@@ -302,9 +313,10 @@ function TempImportHistoryPageContent({ previewId }: { previewId: string }) {
   </>;
 }
 
-function GroupEditor({ runId, groupId, savedDraft, onDraftChange, conflict, onConflictChange, onChanged }: {
+function GroupEditor({ runId, groupId, requireDecision, savedDraft, onDraftChange, conflict, onConflictChange, onChanged }: {
   runId: string;
   groupId: string;
+  requireDecision?: boolean;
   savedDraft?: GroupDraft;
   onDraftChange: (draft?: GroupDraft, saved?: GroupDraft) => void;
   conflict: GroupConflict | null;
@@ -320,6 +332,8 @@ function GroupEditor({ runId, groupId, savedDraft, onDraftChange, conflict, onCo
   if (detail.error) return <ErrorState error={detail.error} />;
   const group = detail.data;
   if (!group) return null;
+  if(requireDecision && ["needs_identification","recycle"].includes(group.status))
+    return <Link className="button-link" to={decisionHref(`import:${runId}:${groupId}`,undefined,undefined,"/library/import?"+new URLSearchParams({run:runId,group:groupId}))}>处理待办</Link>;
 
   const initial = initialDraft(group);
   const draft = savedDraft ?? initial;

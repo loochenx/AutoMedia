@@ -1083,6 +1083,15 @@ def test_log_time_window_compares_moments_not_strings(monkeypatch):
         ).json()["items"]
         assert [item["message"] for item in items] == ["窗口之后", "窗口之内"]
 
+        # Filter before pagination: info traffic must not displace recent failures.
+        for level in ("WARNING", "ERROR", "CRITICAL"):
+            buffer.append({"timestamp": "2026-08-31T21:06:00+08:00", "level": level,
+                           "category": "job_center", "message": level})
+        errors = client.get("/api/v1/logs", params={"level": "problems", "limit": 3}).json()["items"]
+        assert [item["level"] for item in errors] == ["CRITICAL", "ERROR", "WARNING"]
+        for _ in range(3):
+            buffer.pop()
+
         # 解析不了的端点当没给，而不是把整页筛空。
         items = client.get("/api/v1/logs", params={"since": "上周"}).json()["items"]
         assert len(items) == 3

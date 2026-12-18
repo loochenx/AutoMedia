@@ -36,3 +36,26 @@ it("previews a finite range, sends only its token, and reports the matched task 
   expect(await screen.findByText("已确认 3 集编号，更新 1 个缺集任务。未提交转存。")).toBeInTheDocument();
   expect(writes).toEqual([[ "/api/v1/resources/origin-resource/source-numbering-review", {statementId:"statement",token:"opaque"}]]);
 });
+
+it("只展示当前集所属的提案；确认显式带任务快照且不提交转存", async () => {
+  const writes:unknown[]=[];
+  const fetcher=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    if(init?.method==="PUT"){
+      writes.push([String(input),JSON.parse(String(init.body))]);
+      return Response.json({confirmed:1,rematched:1,transferAuthorized:false});
+    }
+    return Response.json({reviews:[],proposals:[7,20].map(n=>({token:"r"+n,resourceId:"id"+n,statementId:"s"+n,
+      releaseLabel:"提案"+n,sourceSeason:2,pairs:[{sourceEpisode:n,targetSeason:1,targetEpisode:n,airDate:"2026-12-14",releaseDate:"2026-12-15"}]}))});
+  });
+  vi.stubGlobal("fetch",fetcher);
+  render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><MemoryRouter>
+    <SourceNumberingReview tmdbId={21} readOnly={false} focus={{season:1,episode:7,taskId:"t",updatedAt:"revision"}}/>
+  </MemoryRouter></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button",{name:"确认这 1 集的编号"}));
+  expect(screen.queryByText(/提案20/)).not.toBeInTheDocument();
+  expect(writes).toEqual([]);
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button",{name:"确认编号"}));
+  await screen.findByText("已确认 1 集编号，更新 1 个缺集任务。未提交转存。");
+  expect(writes).toEqual([["/api/v1/resources/id7/source-numbering-review",
+    {statementId:"s7",token:"r7",decision:{taskId:"t",updatedAt:"revision"}}]]);
+});

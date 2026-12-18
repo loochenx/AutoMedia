@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, patch, post } from "../../api";
-import { ActionNotice, Dialog, Empty, ErrorState, Loading, SwitchField, useConfirm } from "../../components/UI";
+import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, SwitchField, useConfirm } from "../../components/UI";
 import type { components } from "../../generated/api";
 import { useActionFeedback, useVisiblePollInterval } from "../../hooks";
 import { dateTimeLabel, externalSourceErrors, sourceLabel } from "../../uiLabels";
@@ -58,20 +58,19 @@ export function ExternalSources() {
               {source.errorCode && <p><span className="text-warning">{externalSourceErrors[source.errorCode] ?? "来源异常"}</span></p>}
             </div>
             <div className="row-actions">
-              <button disabled={action.busy} onClick={() => void action.run(
-                () => post<{ message: string }>(`${endpoint(source)}/test`), result => `${source.name} · ${result.message}`,
-              )}>测试</button>
               <button disabled={action.busy} onClick={() => setEditor(source)}>编辑</button>
-              <button disabled={action.busy} onClick={() => change(
-                () => patch(endpoint(source), { enabled: !source.enabled }),
-                `${source.name} 已${source.enabled ? "停用" : "启用"}`,
-              )}>{source.enabled ? "停用" : "启用"}</button>
-              <button className="danger" disabled={action.busy} onClick={() => confirmation.ask({
-                title: "删除来源",
-                message: `删除「${source.name}」的配置并停止采集？`,
-                confirmLabel: "删除来源",
-                onConfirm: () => change(() => api(endpoint(source), { method: "DELETE" }), "已删除来源"),
-              })}>删除</button>
+              <MoreMenu label={`更多操作：${source.name}`} items={[
+                { key: "test", label: "测试连接", disabled: action.busy, onSelect: () => void action.run(
+                  () => post<{ message: string }>(`${endpoint(source)}/test`), result => `${source.name} · ${result.message}`,
+                ) },
+                { key: "enable", label: source.enabled ? "停用" : "启用", disabled: action.busy, onSelect: () => change(
+                  () => patch(endpoint(source), { enabled: !source.enabled }), `${source.name} 已${source.enabled ? "停用" : "启用"}`,
+                ) },
+                { key: "delete", label: "删除", danger: true, disabled: action.busy, onSelect: () => confirmation.ask({
+                  title: "删除来源", message: `删除「${source.name}」的配置并停止采集？`, confirmLabel: "删除来源",
+                  onConfirm: () => change(() => api(endpoint(source), { method: "DELETE" }), "已删除来源"),
+                }) },
+              ]} />
             </div>
             <details>
               <summary>{source.enabled ? "已启用" : "已停用"} · 已收录 {source.resourceCount} 条</summary>

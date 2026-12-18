@@ -360,7 +360,10 @@ test("批次详情把 STRM 交付和待选候选分开显示", async ({ page }) 
   await expect(page.getByText("第 1 季第 1 集 · 已交付，有 STRM 回执")).toBeVisible();
   await expect(page.getByText("· 候选待选，未换版",{exact:false})).toBeVisible();
   await expect(page.getByRole("link",{name:"第2集.strm"})).toHaveAttribute("href","/library/upgrades?run=run-demo&item=item-b");
-  await expect(page.getByText("识别到 2 个云端文件。文件已获取不等于已入库。")).toBeVisible();
+  await expect(page.getByText("云端文件 2 个 · 入库回执 1 项")).toBeVisible();
+  await expect(page.getByText("batch-demo",{exact:true})).toBeHidden();
+  await page.getByText("批次标识",{exact:true}).click();
+  await expect(page.getByText("batch-demo",{exact:true})).toBeVisible();
 });
 
 test("只有尚未执行的换版可取消，按钮确认后才发请求", async ({ page }) => {

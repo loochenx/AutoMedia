@@ -72,6 +72,7 @@ def create_router(services: IdentityRequestServices) -> APIRouter:
     async def confirm_review(resource_id: str,payload: SourceNumberingConfirmation):
         if env_setting("ASSET_DELIVERY_HOLD").lower() in {"true","1"}:
             raise HTTPException(409,"兼容暂停环境仅可查看编号")
-        return await work(lambda own:numbering_review.approve(own,resource_id,payload.statementId,payload.token),write=True)
+        return await work(lambda own:numbering_review.approve(own,resource_id,payload.statementId,payload.token,
+                          decision=(payload.decision.taskId,payload.decision.updatedAt) if payload.decision else None),write=True)
 
     return router

@@ -196,7 +196,7 @@ export function SystemUpdatesPage() {
       }
     }
   }, [receipt.data, intent, client, report]);
-  const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; planToken?: string; checkFirst?: boolean; automatic?: boolean; target?: "suite" }) => void action.run(async () => {
+  const submit = (operation: "check" | "run" | "policy", body?: { services?: Component["id"][]; planToken?: string; automatic?: boolean; target?: "suite" }) => void action.run(async () => {
     const kind = operation === "run" ? "update" : operation;
     const submitted: UpdateIntent = { id: createRequestId(), operation: kind, createdAt: Date.now() };
     setSubmitting(kind);
@@ -209,7 +209,7 @@ export function SystemUpdatesPage() {
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       const queued: UpdateRun = { id: accepted.requestId, phase: "queued", services: operation === "run" ? body?.services || [] : [],
-        startedAt: new Date().toISOString(), targetVersion: operation === "run" && !body?.checkFirst ? value?.targetVersion : undefined };
+        startedAt: new Date().toISOString(), targetVersion: operation === "run" ? value?.targetVersion : undefined };
       saveUpdateIntent(null);
       setIntent({ ...submitted, id: accepted.requestId });
       setUnconfirmedAt(null);
@@ -253,8 +253,6 @@ export function SystemUpdatesPage() {
   const applicationUpdate = (method === "web" || method === "backend") && eligible.length === 1 && eligible[0] === "automedia";
   const showInstallAction = !!method && previewReady && eligible.length > 0;
   const reconnecting = disconnected || !!unconfirmedAt;
-  const checkAndInstall = !!method && !reconnecting && !showInstallAction;
-  const checking = checkAndInstall ? "update" : "check";
   const installed = run?.phase === "succeeded" && operation === "update" && run.services.length > 0;
   const finishedCheck = run?.phase === "succeeded" && (operation === "check" || operation === "update" && !installed);
   const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
@@ -265,22 +263,21 @@ export function SystemUpdatesPage() {
     aria-describedby={preview ? "install-preview" : undefined}
     onClick={() => submit("run", { services: eligible, planToken: value?.planToken ?? undefined })}>
     {(submitting === "update" || (running && operation === "update")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
-    {applicationUpdate ? "安装应用更新" : "一键更新"}
+    {applicationUpdate ? method === "web" ? "安装网页更新" : "安装并重启应用" : "安装组件更新"}
   </button>;
 
   return <>
     <PageHeader title="系统更新" extra={<div className="update-actions">
       {showInstallAction && !reconnecting ? installButton : <button key={reconnecting ? "reconnect" : "check"} type="button"
-        className={checkAndInstall && !nasRequired ? "primary" : undefined}
+        className={!reconnecting && !nasRequired ? "primary" : undefined}
         disabled={action.busy || (!reconnecting && (!value?.available || running))}
-        aria-busy={submitting === checking || (running && operation === checking)}
-        aria-describedby={checkAndInstall && !running ? "check-and-install-impact" : undefined}
+        aria-busy={submitting === "check" || (running && operation === "check")}
         onClick={reconnecting ? () => { if (intent) void receipt.refetch(); reconnect(); }
-          : checkAndInstall ? () => submit("run", { services: ["automedia"], checkFirst: true }) : () => submit("check")}>
-        {(submitting === checking || (running && operation === checking)) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
-        {reconnecting ? "重新连接" : checkAndInstall ? "检查并更新" : run?.phase === "failed" ? "重新检查" : "检查更新"}
+          : () => submit("check")}>
+        {(submitting === "check" || (running && operation === "check")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
+        {reconnecting ? "重新连接" : run?.phase === "failed" ? "重新检查" : "检查更新"}
       </button>}
-      {!method && installButton}
+      {!!value && !method && installButton}
     </div>} />
     <ActionNotice feedback={action.feedback} />
     {status.isPending && !value ? <Loading /> : status.isError && !value ? <ErrorState error={status.error} /> : value && <div className="detail-stack">
@@ -320,7 +317,6 @@ export function SystemUpdatesPage() {
           {[...new Set(suite.map(component => component.reason).filter(reason => reason && !(method === "nas" && reason === "此版本需到飞牛更新镜像")))].map(reason => <p className="muted" key={reason}>{reason}</p>)}
         </div>}
         {officials.length > 0 && <div className="list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>}
-        {checkAndInstall && !running && <p className="muted" id="check-and-install-impact">兼容更新会直接安装，可能短暂重启。</p>}
         {nasRequired && <section className="update-path" aria-label="飞牛镜像升级">
           <a className="button-link primary" href={`${updateGuide}#飞牛镜像升级`} target="_blank" rel="noreferrer">查看飞牛升级步骤</a>
           <p>新镜像启动时会自动核对数据库并执行所需迁移。</p>
@@ -341,6 +337,8 @@ export function SystemUpdatesPage() {
         </section>}
       </section>
       <details className="panel update-settings"><summary>更新设置</summary>
+        {showInstallAction && !reconnecting && <button type="button" disabled={!fresh || !value.available || running || action.busy}
+          onClick={() => submit("check")}>重新检查版本</button>}
         {!method && <h3>自动更新</h3>}
         <div className="form-grid">
           <SwitchField label={method ? "自动更新应用代码" : "自建套件"} checked={value.suiteAutomatic ?? false} disabled={value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}

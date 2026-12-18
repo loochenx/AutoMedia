@@ -4,8 +4,9 @@ import { episodeWorkActive } from "../features/episodes/episodeWork";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, Layers, PackagePlus, RefreshCw, RotateCcw, Search } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
+import { decisionHref,useDecisionLinks } from "../features/jobs/decisionInbox";
 import { EpisodeIdentityMapping } from "../components/EpisodeIdentityPanel";
 import { MediaOverview } from "../components/MediaOverview";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, OffsetPager, PageHeader, Status, useConfirm } from "../components/UI";
@@ -14,9 +15,9 @@ import type { components } from "../generated/api";
 import type { EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode } from "../types";
 import { dateTimeLabel, episodeCode, episodeOutputLabel, episodeStatusLabel } from "../uiLabels";
 import { PackFillDialog } from "./packParts";
-import { libraryOriginUrl, listUrl } from "./detailNav";
+import { gapOriginUrl, libraryOriginUrl, listUrl } from "./detailNav";
 import { subscriptionPresentation } from "./subscriptionParts";
-import { EpisodeCard, EpisodeSection, episodeBucket, LIBRARY_STATES } from "./subscription/EpisodeGrid";
+import { EpisodeCard, EpisodeSection, episodeBucket } from "./subscription/EpisodeGrid";
 import { SubscriptionInventoryNotice } from "./subscription/SubscriptionInventoryNotice";
 import { SubscriptionPreferences, type PreferenceChanges } from "./subscription/SubscriptionPreferences";
 import { candidateDialogTitle, fileReviewSuccessMessage, SubscriptionCandidates, TransferFileDialog } from "./subscription/TransferFilePicker";
@@ -45,7 +46,15 @@ export function SubscriptionDetailPage() {
 function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: string }) {
   const [params, setSearchParams] = useSearchParams();
   useRetainPosterPages(listUrl("/subscriptions", params));
-  const { state: returnState } = useLocation();
+  const location=useLocation();
+  const { state: returnState }=location;
+  const navigate=useNavigate();
+  const urlAction=params.get("action") || "";
+  const episodeAction=["candidates","files","check-transfer"].includes(urlAction) || (urlAction==="mapping" && params.has("episode"));
+  const canonical=useDecisionLinks(episodeAction);
+  const decide=(episode:SubscriptionEpisode)=>navigate(decisionHref("media:"+episode.taskId,undefined,undefined,location.pathname+location.search),{state:{
+    decisionReturn:location.pathname+location.search,decisionReturnState:returnState,
+  }});
   const setParams: typeof setSearchParams = (next, options) => setSearchParams(next, { ...options, state: returnState });
   const client = useQueryClient();
   const action = useActionFeedback();
@@ -57,10 +66,11 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const focusEpisode = params.get("episode");
   const visibleInventoryPoll = useVisiblePollInterval(15000);
   const mediaOrigin = libraryOriginUrl(params);
+  const gapOrigin = gapOriginUrl(params, returnState?.gapSearch);
   const back = typeof returnState?.episodeActionBack === "string" && /^\/jobs\/[^/]+$/.test(returnState.episodeActionBack) ? (
     <Link className="detail-back" to={returnState.episodeActionBack} state={returnState.jobReturnState}>返回任务详情</Link>
-  ) : typeof returnState?.gapSearch === "string" ? (
-    <DetailBackLink to={listUrl("/subscriptions/gaps", new URLSearchParams(returnState.gapSearch))}>返回缺集管理</DetailBackLink>
+  ) : gapOrigin ? (
+    <DetailBackLink to={gapOrigin}>返回缺集管理</DetailBackLink>
   ) : (
     <DetailBackLink to={mediaOrigin ?? listUrl("/subscriptions", params)}>
       {mediaOrigin ? "返回媒体详情" : params.get("discover") === "1" ? "返回搜索结果" : "返回我的订阅"}
@@ -148,6 +158,20 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   if (detail.error) return <>{back}<ErrorState error={detail.error} /></>;
   if (!detail.data) return <>{back}<Empty>订阅不存在或已被清理</Empty></>;
 
+  if(episodeAction && canonical===undefined) return <>{back}<Loading /></>;
+  if(episodeAction && canonical){
+    const candidates=[...(detail.data.episodes || []),...(detail.data.movieTask?[detail.data.movieTask]:[])].filter(row=>
+      row.taskId && (!candidateTaskId || row.taskId===candidateTaskId) &&
+      (!focusEpisode || row.season+"x"+row.episode===focusEpisode));
+    const origin=new URLSearchParams(params);
+    origin.delete("action");origin.delete("task");
+    const to=location.pathname+(origin.size?"?"+origin:"");
+    if(candidates.length!==1 || (!candidateTaskId && !focusEpisode))
+      return <>{back}<Empty>这项待办已结束或无法对应到本集</Empty><Link to={to}>查看订阅</Link></>;
+    return <Navigate replace to={decisionHref("media:"+candidates[0].taskId,undefined,undefined,to)} state={{
+      ...returnState,decisionReturn:to,decisionReturnState:returnState,
+    }}/>;
+  }
   const archived = Boolean(detail.data.archivedAt);
   const active = !archived && detail.data.enabled !== false && detail.data.enabled !== 0;
   const canEdit = !archived;
@@ -165,11 +189,11 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const airedEpisodes = (detail.data.episodes || []).filter(
     (episode) => (season == null || episode.season === season)
       && episode.episode >= (startEpisode || 1)
-      && episode.aired !== false && episode.status !== "not_aired",
+      && (episode.airState === "due" || (episode.airState == null && episode.aired)),
   );
-  const importedEpisodes = detail.data.presentCount ?? airedEpisodes.filter((episode) => LIBRARY_STATES.has(episode.status)).length;
+  const importedEpisodes = detail.data.presentCount ?? airedEpisodes.filter((episode) => episode.inventoryState === "present").length;
   const expectedEpisodes = detail.data.expectedCount ?? airedEpisodes.length;
-  const missingEpisodes = detail.data.missingCount ?? Math.max(0, expectedEpisodes - importedEpisodes);
+  const missingEpisodes = detail.data.missingCount ?? airedEpisodes.filter((episode) => episode.inventoryState === "missing").length;
   const subscriptionRange = isSeries
     ? [season == null ? "整剧" : `第 ${season} 季`, `从第 ${detail.data.startEpisode || 1} 集开始`].join(" · ")
     : (upcomingRelease || detail.data.releaseDate || "电影");
@@ -288,7 +312,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   ];
 
   const taskActions = {
-    onReviewNumbering: openMapping,
+    onReviewNumbering: (episode:SubscriptionEpisode)=>canonical && episode.taskId ? decide(episode) : openMapping(episode),
     onRefreshResources: active ? refreshResources : undefined,
     onRetry: (taskId: string) => void action.run(async () => {
       const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/retry`);
@@ -307,14 +331,14 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     }, (result) => result?.candidateCount
       ? `已匹配到 ${result.candidateCount} 条候选，可以选源了`
       : "资源库里仍没有覆盖这一集的资源"),
-    onSelectSource: (episode: SubscriptionEpisode) => setParams((current) => {
+    onSelectSource: (episode: SubscriptionEpisode) => canonical && episode.taskId ? decide(episode) : setParams((current) => {
       const next = new URLSearchParams(current);
       if (isSeries) next.set("episode", `${episode.season}x${episode.episode}`);
       next.set("task", episode.taskId!);
       next.set("action", "candidates");
       return next;
     }),
-    onConfirmFile: (episode: SubscriptionEpisode) => setParams((current) => {
+    onConfirmFile: (episode: SubscriptionEpisode) => canonical && episode.taskId ? decide(episode) : setParams((current) => {
       const next = new URLSearchParams(current);
       if (isSeries) next.set("episode", `${episode.season}x${episode.episode}`);
       next.set("task", episode.taskId!);
@@ -342,7 +366,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
               : initial === "waiting_retry" ? "首次核对暂未完成，系统会重试。"
               : initial === "failed" || initial === "cancelled" ? "首次核对未完成，可在任务中查看原因。"
               : initial === "succeeded" && inventoryAvailable && expectedCount != null && presentCount != null && missingCount != null
-                ? `首次核对已完成。当前范围：已播 ${expectedCount} 集，NAS 已有 ${presentCount} 集，缺 ${missingCount} 集。`
+                ? `订阅范围：已播 ${expectedCount} 集，已入库 ${presentCount} 集，缺 ${missingCount} 集。`
                 : initial === "succeeded" ? "首次核对已完成，当前 NAS 库存暂未核实。"
                 : "首次核对尚未完成。"}
           </p>
@@ -364,7 +388,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         {isSeries ? <section className="subscription-episodes">
           <h2>分集状态</h2>
           {inventoryAvailable && detail.data.episodes.some((episode) => episode.deliveryReceipt) && (
-            <section className="subscription-confirmation" aria-label="NAS 入库回执">
+            <details className="subscription-confirmation" aria-label="NAS 入库回执"><summary>入库回执</summary>
               <p>回执只确认 STRM 已写入 NAS，不代表播放器已收录。</p>
               {detail.data.deliveryBatches?.map(({ episodes }) => (
                 <details key={episodes.map(({ season, episode }) => `${season}x${episode}`).join(";")}>
@@ -372,7 +396,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
                   <p>{episodes.map(({ season, episode }) => episodeCode(season, episode)).join("、")}</p>
                 </details>
               ))}
-            </section>
+            </details>
           )}
           <EpisodeSection
             episodes={detail.data.episodes || []}

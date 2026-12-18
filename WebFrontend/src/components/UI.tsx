@@ -63,6 +63,7 @@ export type HeaderAction = {
   label: string;
   icon?: ReactNode;
   disabled?: boolean;
+  busy?: boolean;
   danger?: boolean;
   /** 页头上唯一保留下来的那个。不指定就取最后一个可见的。 */
   primary?: boolean;
@@ -120,6 +121,7 @@ export function PageActions({ actions, extra }: { actions: HeaderAction[]; extra
           type="button"
           className={action.danger ? "danger" : action.primary ? "primary" : undefined}
           disabled={action.disabled}
+          aria-busy={action.busy || undefined}
           onClick={action.onSelect}
         >
           {action.icon}{action.label}

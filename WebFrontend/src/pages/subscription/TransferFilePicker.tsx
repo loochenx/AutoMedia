@@ -37,9 +37,9 @@ export function fileReviewSuccessMessage(result?: ReviewResult) {
 }
 
 export function TransferFileDialog({
-  taskId, episode, verify, onClose, onDone, onConfirmed,
+  taskId, episode, verify, onClose, onDone, onConfirmed,single=false,
 }: {
-  taskId: string;
+  taskId: string;single?:boolean;
   episode: string | null;
   verify: boolean;
   onClose: () => void;
@@ -57,7 +57,7 @@ export function TransferFileDialog({
       {notice && <p role="status">{notice}</p>}
       <TransferFilePicker
         key={activeTaskId}
-        taskId={activeTaskId}
+        taskId={activeTaskId} single={single}
         expectedTransferId={target?.transferId}
         verify={verify}
         onDone={() => onDone(activeTask)}
@@ -84,11 +84,11 @@ function TransferFilePicker({
   onSelectTask,
   onConfirmed,
   verify = false,
-  expectedTransferId,
+  expectedTransferId,single=false,
 }: {
   taskId: string;
   verify?: boolean;
-  expectedTransferId?: string;
+  expectedTransferId?: string;single?:boolean;
   onDone: () => Promise<void>;
   onSelectTask: (next: ReviewTarget) => void;
   onConfirmed: (result?: ReviewResult, next?: ReviewTarget) => void;
@@ -132,7 +132,7 @@ function TransferFilePicker({
     return <Empty hint="请从任务中心重新打开本集。">本集的原转存已变化</Empty>;
   }
   const relatedTasks = files.data?.relatedFileTasks || [];
-  const otherTask = relatedTasks.find(task => task.taskId !== taskId);
+  const otherTask = !single && relatedTasks.find(task => task.taskId !== taskId);
   const transferId = recovery?.transferId;
   const group = !verify && otherTask && transferId ? (
     <label className="field-group">
@@ -336,11 +336,11 @@ function TransferFilePicker({
 export function SubscriptionCandidates({
   taskId,
   onDone,
-  onSelected,
+  onSelected,expectedDecisionAt,
 }: {
   taskId: string;
   onDone: () => Promise<void>;
-  onSelected: () => void;
+  onSelected: () => void;expectedDecisionAt?:string;
 }) {
   const candidates = useQuery({
     queryKey: ["candidates", taskId],
@@ -353,7 +353,7 @@ export function SubscriptionCandidates({
       await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/select-candidate`, {
         candidateId: item.id,
         force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState || ""),
-        confirmReviewedNumbering,
+        confirmReviewedNumbering,expectedDecisionAt,
       });
       await onDone();
       return true;
@@ -374,21 +374,21 @@ export function SubscriptionCandidates({
           key={item.id}
           item={item}
           busy={action.busy}
-          onSelect={() => item.requiresNumberingConfirmation
+          onSelect={() => item.requiresNumberingConfirmation || expectedDecisionAt
             ? setConfirming(item)
             : select(item)}
         />
       ))}
-      {confirming && <Dialog title="确认转存本集" onClose={() => setConfirming(null)}>
-        <p>将使用这条已核对编号的资源提交 115 转存。转存后仍会核验文件，未确认的文件不会入库。</p>
+      {confirming && <Dialog title={confirming.requiresNumberingConfirmation ? "确认转存本集" : "确认获取所选资源"} onClose={() => setConfirming(null)}>
+        <p>{confirming.requiresNumberingConfirmation ? "将使用这条已核对编号的资源提交 115 转存。转存后仍会核验文件，未确认的文件不会入库。" : "将使用所选资源继续获取。其他候选不会提交。"}</p>
         {(confirming.coverageKind === "season_pack" || (confirming.coveredEpisodeCount || 0) > 1) &&
           <p>115 可能转入整包；此次选择只针对当前集。</p>}
         <button onClick={() => setConfirming(null)}>取消</button>
         <button className="primary" onClick={() => {
           const item = confirming;
           setConfirming(null);
-          select(item, true);
-        }}>确认提交 115</button>
+          select(item, Boolean(item.requiresNumberingConfirmation));
+        }}>{confirming.requiresNumberingConfirmation ? "确认提交 115" : "确认获取"}</button>
       </Dialog>}
       <ActionNotice feedback={action.feedback} />
     </section>

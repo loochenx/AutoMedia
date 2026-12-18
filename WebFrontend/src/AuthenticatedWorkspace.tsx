@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, lazy, type ReactNode, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
+import { NativeDecisionBoundary } from "./components/NativeDecisionBoundary";
 import { AppShell } from "./components/AppShell";
 import { ModuleSections } from "./components/ModuleSections";
 import { JobTrackerProvider } from "./contexts/JobTrackerContext";
@@ -8,6 +9,7 @@ import { legacyConfigTab } from "./pages/configPaths";
 import { PageFailure } from "./App";
 
 const ConfigurationPage = lazy(() => import("./pages/ConfigurationPage").then(module => ({ default: module.ConfigurationPage })));
+const DecisionPage = lazy(() => import("./pages/DecisionPage").then(module => ({ default: module.DecisionPage })));
 const JobDetailPage = lazy(() => import("./pages/JobDetailPage").then(module => ({ default: module.JobDetailPage })));
 const JobsPage = lazy(() => import("./pages/JobsPage").then(module => ({ default: module.JobsPage })));
 const LibraryPage = lazy(() => import("./pages/LibraryPage").then(module => ({ default: module.LibraryPage })));
@@ -48,7 +50,7 @@ export function AuthenticatedWorkspace() {
         <AppShell>
           <PageBoundary location={location.pathname + location.search}>
             <Suspense fallback={<div className="empty" role="status">正在加载页面…</div>}>
-              <Routes>
+              <NativeDecisionBoundary><Routes>
                 <Route path="/" element={<Navigate to="/library" replace />} />
                 <Route element={<ModuleSections module="library" />}>
                   <Route path="/library" element={<LibraryPage />} />
@@ -66,6 +68,7 @@ export function AuthenticatedWorkspace() {
                 <Route path="/resources" element={<ResourcesPage />} />
                 <Route path="/resources/:resourceId" element={<ResourceDetailPage />} />
                 <Route path="/jobs" element={<JobsPage />} />
+                <Route path="/jobs/decisions/:decisionId" element={<DecisionPage />} />
                 <Route path="/jobs/:jobId" element={<JobDetailPage />} />
                 <Route element={<ModuleSections module="system" />}>
                   <Route path="/manage" element={<ManagePage />} />
@@ -77,14 +80,14 @@ export function AuthenticatedWorkspace() {
                 <Route path="/dashboard" element={<LegacyRedirect to="/manage" />} />
                 <Route path="/automations" element={<LegacyRedirect to="/maintenance" />} />
                 <Route path="/discover" element={<LegacyRedirect to="/subscriptions/add" remove="discover" />} />
-                <Route path="/logs" element={<LegacyRedirect to="/jobs" query={{ view: "logs" }} />} />
+                <Route path="/logs" element={<LegacyRedirect to="/manage" query={{ view: "logs" }} />} />
                 <Route path="/integrations" element={<LegacyConfigurationRedirect fallback="115" />} />
                 <Route path="/settings" element={<LegacyConfigurationRedirect fallback="paths" />} />
                 <Route path="/maintenance/assets" element={<LegacyRedirect to="/library/assets" />} />
                 <Route path="/maintenance/temp-import" element={<LegacyRedirect to="/library/import" />} />
                 <Route path="/maintenance/temp-import/history/:previewId" element={<LegacyImportHistoryRedirect />} />
                 <Route path="*" element={<Navigate to="/library" replace />} />
-              </Routes>
+              </Routes></NativeDecisionBoundary>
             </Suspense>
           </PageBoundary>
         </AppShell>

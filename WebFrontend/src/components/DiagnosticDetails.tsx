@@ -9,7 +9,7 @@ type Report = components["schemas"]["DiagnosticReport"];
 const sources = { job: "作业", task: "任务", transfer: "转存", delivery: "交付", update: "更新" };
 
 export function DiagnosticDetails({ url, showOriginalTransfer = false }: { url: string; showOriginalTransfer?: boolean }) {
-  const [open, setOpen] = useState(showOriginalTransfer);
+  const [open, setOpen] = useState(false);
   const report = useQuery({
     queryKey: ["diagnostics", url], enabled: open,
     queryFn: ({ signal }) => api<Report>(url, { signal }),

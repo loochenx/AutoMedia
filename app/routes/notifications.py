@@ -112,6 +112,7 @@ def create_router(services: Any) -> APIRouter:
             **services.job_read_model.notifications(limit=limit),
             "conditions": _conditions(services),
             "decisionInbox": True,
+            "decisionDeepLinks": True,
         }
 
     @router.post("/read", response_model=NotificationAckResult, response_model_exclude_unset=True)

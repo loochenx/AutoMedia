@@ -32,7 +32,7 @@ function mount(items: unknown[], summary: Record<string, unknown> = {}, hiddenMe
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/jobs"]}>
+      <MemoryRouter initialEntries={["/jobs?state=done"]}>
         <JobsPage />
       </MemoryRouter>
     </QueryClientProvider>,

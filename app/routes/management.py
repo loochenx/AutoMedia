@@ -69,7 +69,9 @@ def create_router(security: SecurityManager, process_status: Callable[[], dict])
     ):
         bounded = max(1, min(int(limit), 500))
         records = list(reversed(log_buffer_handler.buffer))
-        if level:
+        if level and level.lower() == "problems":
+            records = [item for item in records if item["level"] in {"WARNING", "ERROR", "CRITICAL"}]
+        elif level:
             records = [item for item in records if item["level"] == level.upper()]
         if category:
             records = [

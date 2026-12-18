@@ -182,9 +182,8 @@ export function PipelineSteps({ current, completionPolicy, assetDeliveryStatus }
     if (finished || position < index) return "done";
     return position === index ? "current" : "";
   };
-  const finalLabel = completionPolicy === "asset_delivery_v1" ? completed && !assetDelivered ? "交付待核对" : "交付"
-    : unknownPolicy && completed ? "策略待核对"
-      : unknownPolicy ? "交付" : "历史入库";
+  // This labels the stage, never the page's one user-facing conclusion.
+  const finalLabel = completionPolicy === "asset_delivery_v1" || unknownPolicy ? "交付" : "历史入库";
   return <ol className="stepper">{phases.map((phase, position) => <li className={stepClass(position)} key={phase.stage}>{phase.stage === "delivery" ? finalLabel : pipelineStageLabel(phase.stage)}</li>)}</ol>;
 }
 

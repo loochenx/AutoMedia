@@ -1,4 +1,4 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery,useQuery } from "@tanstack/react-query";
 import { subscriptionUrl } from "./presentation";
 import { api } from "../../api";
 import type { components } from "../../generated/api";
@@ -6,7 +6,7 @@ import { useVisiblePollInterval } from "../../hooks";
 
 export type Decision = components["schemas"]["DecisionItem"];
 export type DecisionScope = "all" | "resources";
-export type DecisionContext = {scope:DecisionScope;cursor:string;hasMore:boolean;originId?:string;previousCursor?:string};
+export type DecisionContext = {scope:DecisionScope;cursor:string;hasMore:boolean;originId?:string;previousCursor?:string;canonical?:boolean};
 type Page = components["schemas"]["DecisionPage"];
 
 export function decisionPage(scope:DecisionScope,cursor:string,limit:number,signal?:AbortSignal) {
@@ -22,15 +22,62 @@ export function useDecisionInbox(scope:DecisionScope,enabled:boolean,after=""){
     queryFn:({pageParam,signal})=>decisionPage(scope,pageParam,40,signal),
     getNextPageParam:last=>last.nextCursor || undefined,
     staleTime:3_000, refetchOnMount:"always",
-    refetchInterval:query=>query.state.data?.pages.length===1 ? poll : false,
+    // Infinite Query refreshes cursors in sequence. Scale cadence with the
+    // number of loaded pages so traffic doesn't grow every time one opens.
+    refetchInterval: query => poll && poll * Math.max(1, query.state.data?.pages.length ?? 1),
   });
 }
 
+// Subscribe to the app shell's already loaded capabilities; never probe an external source.
+export function useDecisionLinks(needCapabilities=false){
+  const result=useQuery({queryKey:["notifications"],enabled:needCapabilities,staleTime:10_000,
+    queryFn:({signal})=>api<{decisionDeepLinks?:boolean|null}>("/api/v1/notifications",{signal}),
+  });
+  return result.data ? result.data.decisionDeepLinks===true : result.isError && needCapabilities ? true : undefined;
+}
+
+// Return locations carry filters only, never commands, arbitrary URLs or a remote target.
+export function decisionOrigin(raw:unknown):string|null{
+  if(typeof raw!=="string" || raw.length>1600 || !raw.startsWith("/") || raw.startsWith("//") || /[\\#]/.test(raw))return null;
+  const u=new URL(raw,"https://return.invalid");
+  if(u.origin!=="https://return.invalid" || !/^\/(?:subscriptions(?:\/(?:gaps|[\w-]+))?|library\/(?:import|upgrades)|resources(?:\/[\w-]+)?|jobs(?:\/[\w%:-]+)?)$/.test(u.pathname))return null;
+  const params=new URLSearchParams();
+  for(const key of ["subscriptionId","season","episode","filter","offset","receipt","ep","query","kind","state","scope","after","view","status","run","group","item","entry","function","attention"]){
+    const value=u.searchParams.get(key);if(value!==null && value.length<=768)params.set(key,value);
+  }
+  if(u.pathname==="/resources"){
+    const filters={cloudType:["115"],transferType:["share","ed2k","magnet"],provider:["pansou","telegram","torznab","rss"],
+      linkState:["ok","unchecked","suspected_invalid","permanent_invalid"]};
+    for(const [key,choices] of Object.entries(filters)){
+      const value=u.searchParams.get(key);if(value && choices.includes(value))params.set(key,value);
+    }
+  }
+  if(u.pathname==="/subscriptions"){
+    const keyword=u.searchParams.get("q");if(keyword!==null && keyword.length<=768)params.set("q",keyword);
+  }
+  return u.pathname+(params.size?"?"+params:"");
+}
+
+export function decisionHref(id:string, stamp?:string, proposal?:string, origin?:string){
+  const base="/jobs/decisions/"+encodeURIComponent(id);
+  const params=new URLSearchParams();
+  if(stamp) params.set("at",stamp);
+  if(proposal) params.set("proposal",proposal);
+  const back=decisionOrigin(origin);if(back)params.set("returnTo",back);
+  return params.size ? base+"?"+params : base;
+}
+
+export function readDecision(id:string,signal:AbortSignal){
+  return api<Page>("/api/v1/reviews/inbox?"+new URLSearchParams({scope:"all",limit:"1",decisionId:id}),{signal});
+}
+
+// Domain-specific workbenches share the authoritative command handlers and versions.
+// Resolving a decision is metadata-only; never auto-submit or verify a remote file here.
 export function decisionTarget(item:Decision,scope:DecisionScope){
   const p=new URLSearchParams();
   if(item.kind==="upgrade" && item.itemId){
     p.set("run",item.ownerId);p.set("item",item.itemId);p.set("from",scope==="all"?"inbox":"reviews");
-    return {href:"/library/upgrades?"+p,action:item.reason==="original_request"?"核对原请求":"查看洗版项"};
+    return {href:"/library/upgrades?"+p,action:item.reason==="original_request"?"核对原请求":item.reason==="ownership"?"确认文件归属":item.reason==="media_spec"?"核对实际规格":"比较版本"};
   }
   if(item.kind==="import" && item.itemId){
     p.set("run",item.ownerId);p.set("group",item.itemId);p.set("status",item.reason||"attention");
@@ -43,8 +90,9 @@ export function decisionTarget(item:Decision,scope:DecisionScope){
   if(item.kind==="media" && item.subscriptionId && item.episode && item.itemId==null){
     const ref={subscriptionId:item.subscriptionId,domainTaskId:item.ownerId,episode:item.episode,season:item.season};
     if(item.reason==="episode_mapping") return {href:subscriptionUrl(ref,"mapping"),action:"核对编号"};
+    if(item.reason==="source_choice") return {href:subscriptionUrl(ref,"candidates"),action:"选择资源"};
     if(item.reason==="original_file") return {href:subscriptionUrl(ref,"files"),action:"指认文件"};
   }
-  const action:Record<string,string>={episode_mapping:"核对编号",original_transfer:"核对原请求",original_file:"指认文件",file_target_conflict:"核对文件身份"};
+  const action:Record<string,string>={source_choice:"选择资源",episode_mapping:"核对编号",original_transfer:"核对原请求",original_file:"指认文件",file_target_conflict:"核对文件身份"};
   return {href:"/jobs/"+encodeURIComponent(item.id),action:action[item.reason||""]||"查看任务"};
 }

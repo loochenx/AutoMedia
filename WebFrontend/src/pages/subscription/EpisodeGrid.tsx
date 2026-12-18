@@ -8,7 +8,7 @@ import { dateTimeLabel, episodeAliasLabel, episodeCode, episodeOutputLabel, epis
 
 const EPISODE_BUCKETS: Array<[value: string, label: string]> = [
   ["all", "全部"], ["attention", "需要处理"], ["waiting", "等待中"], ["running", "进行中"],
-  ["library", "已入库"], ["pending", "未入库"],
+  ["library", "已入库"], ["pending", "缺集"], ["upcoming", "待播出"],
 ];
 
 const BUCKET_EMPTY: Record<string, string> = {
@@ -16,21 +16,40 @@ const BUCKET_EMPTY: Record<string, string> = {
   waiting: "暂无等待中的分集",
   running: "没有正在跑的分集",
   library: "还没有入库的分集",
-  pending: "没有还没安排的分集",
+  pending: "暂无已确认的缺集",
+  upcoming: "没有已排期的待播分集",
 };
 
-export const LIBRARY_STATES = new Set(["completed", "adopted"]);
+const LIBRARY_STATES = new Set(["completed", "adopted"]);
 const ATTENTION_STATES = new Set(["failed", "awaiting_selection", "waiting_user"]);
 const IDLE_STATES = new Set(["not_aired", "air_date_unknown", "not_in_library", "cancelled"]);
 
 export function episodeBucket(episode: SubscriptionEpisode): string {
-  if (LIBRARY_STATES.has(episode.status)) return "library";
   if (episodeWorkActive(episode.episodeWork)) return "running";
   if (episode.deliveryHeld || ATTENTION_STATES.has(episode.status)
     || episode.canRetry || episode.canSelectCandidate || episode.resourceWait?.reason === "source_numbering") return "attention";
   if (episode.status === "waiting_resource" || episode.resourceWait?.reason === "link_backoff") return "waiting";
-  if (IDLE_STATES.has(episode.status) || !episode.taskId) return "pending";
+  if (LIBRARY_STATES.has(episode.status) || IDLE_STATES.has(episode.status) || !episode.taskId) return "pending";
   return "running";
+}
+
+// Inventory, air schedule, and the current operation are separate axes. In
+// particular, a previous completed task is not proof the NAS still has the file.
+function episodeInventoryBucket(episode: SubscriptionEpisode) {
+  if (episode.inventoryState === "present") return "library";
+  if (episode.airState === "scheduled") return "upcoming";
+  if (episode.inventoryState !== "missing") return "unknown";
+  if (episode.airState === "due" || (episode.airState == null && episode.aired)) return "pending";
+  return null;
+}
+
+const inventoryLabels = { library: "已入库", upcoming: "待播出", pending: "缺集", unknown: "库存待核对" };
+
+function inEpisodeFilter(episode: SubscriptionEpisode, bucket: string) {
+  if (bucket === "library" || bucket === "pending" || bucket === "upcoming") {
+    return episodeInventoryBucket(episode) === bucket;
+  }
+  return episodeBucket(episode) === bucket;
 }
 
 type EpisodeTaskActions = {
@@ -56,7 +75,7 @@ export function EpisodeSection({
 } & EpisodeTaskActions) {
   const visible = bucket === "all"
     ? episodes
-    : episodes.filter((episode) => episodeBucket(episode) === bucket);
+    : episodes.filter((episode) => inEpisodeFilter(episode, bucket));
   const seasons = [...new Set(visible.map((episode) => Number(episode.season)))].sort((a, b) => a - b);
   const focusSeason = Number((focusEpisode || "").split("x")[0]);
   const opened = new Set(seasons.filter((season) => visible.some(
@@ -128,6 +147,13 @@ export function EpisodeCard({
   const canAct = episode.deliveryHeld || episode.canRetry || episode.canCancel || episode.canSelectCandidate
     || episode.canResearch || episode.canConfirmFile || canCheckTransfer || reviewNumbering || refreshResources;
   const aliasLabel = episodeAliasLabel(episode.aliases);
+  const inventoryBucket = episodeInventoryBucket(episode);
+  const inventoryLabel = inventoryBucket === "upcoming" && movie ? "未上映"
+    : inventoryBucket === "pending" && movie ? "待入库" : inventoryBucket && inventoryLabels[inventoryBucket];
+  const showWorkStatus = statusLabel !== inventoryLabel && (
+    episode.deliveryHeld || (episode.status === "air_date_unknown" && !inventoryLabel)
+    || (!LIBRARY_STATES.has(episode.status) && !IDLE_STATES.has(episode.status))
+  );
   return (
     <div
       className={`episode${focused ? " is-focused" : ""}`}
@@ -135,8 +161,8 @@ export function EpisodeCard({
     >
       <div className="episode-head">
         {!movie && <strong>{episodeCode(episode.season, episode.episode)}</strong>}
-        {(episode.inventoryState !== "unknown" || episode.taskId || episode.airState !== "due")
-          && <Status value={episode.deliveryHeld ? "warning" : episode.status} label={statusLabel} />}
+        {inventoryLabel && <Status value={episode.inventoryState === "present" ? "succeeded" : "muted"} label={inventoryLabel} />}
+        {showWorkStatus && <Status value={episode.deliveryHeld ? "warning" : episode.status} label={statusLabel} />}
       </div>
       {!movie && episode.inventoryState === "present" && episode.deliveryReceipt && (
         <p className="episode-alias">NAS 回执 · {dateTimeLabel(episode.deliveryReceipt.verifiedAt)}</p>
@@ -149,7 +175,7 @@ export function EpisodeCard({
       {resourceWait && <p className="muted">{resourceWaitLabels[resourceWait.reason]}
         {resourceWait.retryAt && ` · 重试时间 ${dateTimeLabel(resourceWait.retryAt)}`}</p>}
       {!movie && episode.episodeWork && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
-      {!movie && taskId && !LIBRARY_STATES.has(episode.status) &&
+      {!movie && taskId && episode.inventoryState !== "present" &&
         <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search }}>查看任务</Link>}
       {movie && taskId && canAct && (
         <div className="episode-actions">

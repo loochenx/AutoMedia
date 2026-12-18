@@ -106,7 +106,22 @@ def test_approval_parks_the_actual_bound_task_without_dispatch(tmp_path):
     conn.execute("BEGIN IMMEDIATE")
     resource,statement=resources[0]
     token=preview(conn,resource,statement)["proposals"][0]["token"]
-    result=approve(conn,resource,statement,token)
+    for t in (wanted,unrelated):
+        engine.store._add_event_locked(t["id"],sub["id"],"resource_numbering","searching","waiting_resource","需核对编号")
+    # The native work token is not authority for a different/changed task.
+    # Force the test event to be newest, even if task creation shares a timestamp.
+    conn.execute("UPDATE pipeline_event SET created_at='2099-12-31' WHERE stage='resource_numbering'")
+    from app.services.episode_identity.resource_view import resource_resolution_page
+    context=resource_resolution_page(conn,resource).items[0].pendingDecision
+    assert context is not None and context.id=="media:"+wanted["id"] and context.proposalToken==token
+    # Same release, but no pending task bound to that declared episode.
+    assert resource_resolution_page(conn,resources[1][0]).items[0].pendingDecision is None
+    revision=engine.store.get_task(wanted["id"])["updated_at"]
+    for scope in ((wanted["id"],"old"),(unrelated["id"],engine.store.get_task(unrelated["id"])["updated_at"])):
+        with pytest.raises(EpisodeIdentityError,match="numbering_review_changed"):
+            approve(conn,resource,statement,token,decision=scope)
+    assert conn.execute("SELECT count(*) FROM episode_numbering_review").fetchone()[0]==0
+    result=approve(conn,resource,statement,token,decision=(wanted["id"],revision))
     assert result["rematched"]==1 and not result["transferAuthorized"]
     candidate,=engine.store.candidates(wanted["id"])
     assert candidate["auto_excluded"]
@@ -161,7 +176,13 @@ def test_explicit_selection_authorizes_only_the_current_reviewed_source(tmp_path
     assert engine.store.selected_candidate(task_id) is None
     with conn:
         conn.execute("UPDATE resource_candidate SET origin_evidence_sha256=? WHERE id=?", (digest, candidate_id))
-    result = engine.store.select_candidate(task_id, candidate_id, confirm_reviewed_numbering=True)
+    revision = engine.store.get_task(task_id)["updated_at"]
+    with pytest.raises(ValueError, match="这项待办已变化"):
+        engine.store.select_candidate(task_id, candidate_id, confirm_reviewed_numbering=True, expected_decision_at="old")
+    assert engine.store.selected_candidate(task_id) is None
+    result = engine.store.select_candidate(task_id, candidate_id, confirm_reviewed_numbering=True, expected_decision_at=revision)
+    with pytest.raises(ValueError, match="这项待办已变化"):
+        engine.store.select_candidate(task_id, candidate_id, confirm_reviewed_numbering=True, expected_decision_at=revision)
     assert result["state"] == "pending_transfer"
     assert result["selected_candidate_id"] == result["forced_candidate_id"] == candidate_id
     assert conn.execute("SELECT count(*) FROM transfer_job").fetchone()[0] == 0

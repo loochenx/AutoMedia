@@ -37,11 +37,8 @@ export function episodeProgress(item: LibraryItem) {
  */
 export function episodeSummary(item: LibraryItem) {
   const present = Number(item.presentEpisodeCount || 0);
-  const expected = Number(item.expectedEpisodeCount || 0);
-  if (item.expectedEpisodeCountKnown && expected > 0) {
-    return `${present}/${expected} 集`;
-  }
-  return `${present} 集`;
+  // API expectedEpisodeCount is subscription scope, not the season's total.
+  return `库中 ${present} 集`;
 }
 
 /**
@@ -65,7 +62,7 @@ export function mediaBadges(item: LibraryItem): Array<{ value: string; label: st
   if (item.subscriptionTracked) {
     badges.push(subscriptionDone(item)
       ? { value: "subscribed_done", label: "订阅完成" }
-      : { value: "subscribed", label: "订阅中" });
+      : { value: "subscribed", label: "已订阅" });
   }
   if (item.kind === "tv" && Number(item.missingEpisodeCount || 0) > 0) {
     badges.push({ value: "missing", label: "缺集" });

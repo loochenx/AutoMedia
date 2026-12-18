@@ -119,23 +119,14 @@ describe("Telegram 频道面板", () => {
     expect(row?.querySelector(".row-actions")).toBeTruthy();
   });
 
-  it("白名单和索引进度各挂一个标题，解析诊断默认收起", async () => {
+  it("频道页只显示影响使用的状态，解析器数字留给日志页", async () => {
     renderPanel(<TelegramChannels />, indexed);
     await screen.findByText("资源频道");
     expect(screen.getByRole("heading", { name: "频道白名单" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "索引进度" })).toBeInTheDocument();
-    expect(await screen.findByText(/92,748 条/)).toBeInTheDocument();
-
-    // 四个数字是解析器自检，不驱动操作；摊开摆着会被当成可以相加的一排。
-    const details = document.querySelector("details.index-diagnostics") as HTMLDetailsElement;
-    expect(details.open).toBe(false);
-    expect(screen.getByText("解析诊断")).toBeInTheDocument();
-
-    // 标签和数字是 dt/dd，不再是两个挤在一起的内联兄弟。
-    const first = details.querySelector("dl > div");
-    expect(first?.querySelector("dt")?.textContent).toBe("正文命中");
-    expect(first?.querySelector("dd")?.textContent).toBe("263");
-    expect(details).toHaveTextContent("来源可重复计数");
+    expect(screen.getByText("查看索引统计").closest("details")?.open).toBe(false);
+    expect(screen.queryByText("正文命中")).toBeNull();
+    expect(screen.getByRole("link", {name:"查看索引诊断"})).toHaveAttribute("href","/manage?view=logs&diagnostic=telegram-index");
   });
 
   it("没登录、零频道的时候，不说频道正常", async () => {

@@ -71,6 +71,19 @@ describe("115 网盘面板", () => {
     expect(submit).toBeEnabled();
   });
 
+  it("部分待检标清能力项目；凭证失效时直接重新扫码且不再测试账号", async () => {
+    renderPanel([{ ...drive, capabilities: { ...drive.capabilities, shareReceive: "unknown" } }]);
+    expect(await screen.findByText("部分能力待检查")).toBeVisible();
+    expect(screen.getByText(/分享接收/)).not.toBeVisible();
+    fireEvent.click(screen.getByText("连接详情"));
+    expect(screen.getByText(/分享接收/)).toBeVisible();
+    cleanup();
+    renderPanel([{ ...drive, credentialValid: false }]);
+    expect(await screen.findByText("凭证失效")).toBeVisible();
+    expect(screen.getByRole("button", {name:"重新扫码"})).toBeVisible();
+    expect(screen.getByRole("button", {name:"检查能力"})).toBeDisabled();
+  });
+
   it("没有网盘时依然能找到添加入口", async () => {
     renderPanel([]);
     expect(await screen.findByText("暂无网盘")).toBeInTheDocument();
@@ -81,7 +94,7 @@ describe("115 网盘面板", () => {
     renderPanel([drive]);
     expect(await screen.findByText("我的115网盘")).toBeInTheDocument();
 
-    ["重新扫码", "检查能力", "测试账号"].forEach((label) => {
+    ["检查能力"].forEach((label) => {
       expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
     });
     expect(screen.queryByRole("button", { name: "删除" })).not.toBeInTheDocument();
@@ -90,6 +103,7 @@ describe("115 网盘面板", () => {
     fireEvent.click(screen.getByRole("button", { name: "更多操作：我的115网盘" }));
     expect(screen.getByRole("menuitem", { name: "转存/离线测试" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "删除" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "测试账号" })).toBeInTheDocument();
   });
 
   it("凭证未配置时转存测试不可用", async () => {
@@ -109,6 +123,7 @@ describe("115 网盘面板", () => {
     expect(row?.querySelector(".drive-actions")).toContainElement(
       screen.getByRole("button", { name: "检查能力" }),
     );
+    fireEvent.click(screen.getByText("更换登录"));
     expect(row?.querySelector(".drive-credential")).toContainElement(
       screen.getByRole("button", { name: "重新扫码" }),
     );

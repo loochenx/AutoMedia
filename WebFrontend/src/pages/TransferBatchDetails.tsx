@@ -36,7 +36,7 @@ export function TransferBatchDetails({id,onRun,initiallyOpen=false}:{id:string;o
     {batch.isLoading && <p role="status">正在读取批次…</p>}
     {batch.error && <p role="alert">{batch.error.message}</p>}
     {info && <>
-      <p>识别到 {info.summary.files} 个云端文件。文件已获取不等于已入库。</p>
+      <p>云端文件 {info.summary.files} 个 · 入库回执 {info.summary.subscriptionDelivered} 项</p>
       <ActionNotice feedback={action.feedback}/>
       {(info.failure_code === "provider_unconfirmed" || info.state === "unconfirmed" || info.state === "unknown") &&
         <button disabled={action.busy} onClick={()=>void action.run(async()=>{
@@ -45,7 +45,7 @@ export function TransferBatchDetails({id,onRun,initiallyOpen=false}:{id:string;o
           return result;
         },"已核对原请求，没有重新提交")}>核对原请求</button>}
       {info.summary.subscriptionRequests>0 && <section aria-label="订阅交付">
-        <p>订阅任务 {info.summary.subscriptionRequests} 项 · 有 STRM 回执 {info.summary.subscriptionDelivered} 项</p>
+        <p>订阅任务 {info.summary.subscriptionRequests} 项</p>
         <ul>{info.linked.map(item=><li key={item.id}>
           {item.episode>0 ? `第 ${item.season} 季第 ${item.episode} 集`:"电影"} · {subscriptionState(item)}
         </li>)}</ul>
@@ -65,6 +65,9 @@ export function TransferBatchDetails({id,onRun,initiallyOpen=false}:{id:string;o
       {info.items.length>0 && <details><summary>云端文件</summary>
         <ul>{info.items.map(file=><li key={file.id}>{title(file.path)} · {upgradeLabels[file.state] || "已记录"}</li>)}</ul>
       </details>}
+      <details className="secondary-details">
+        <summary>批次标识</summary><code className="break-all">{id}</code>
+      </details>
       {info.summary.truncated && <p className="muted">详情每类最多显示 200 项；洗版状态计数为所显示的范围。</p>}
     </>}
   </details>;

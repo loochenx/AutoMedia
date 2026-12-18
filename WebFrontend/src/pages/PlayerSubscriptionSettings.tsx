@@ -67,6 +67,8 @@ export function PlayerSubscriptionSettings() {
           >
             <Copy size={16} />复制地址
           </button>
+        </div>
+        <details className="secondary-details"><summary>播放器会话管理</summary>
           <button
             type="button"
             disabled={action.busy}
@@ -79,7 +81,7 @@ export function PlayerSubscriptionSettings() {
           >
             断开所有播放器登录
           </button>
-        </div>
+        </details>
       </div>
       {confirmation.element}
     </section>

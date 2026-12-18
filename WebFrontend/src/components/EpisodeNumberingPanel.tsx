@@ -1,4 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link,useLocation } from "react-router-dom";
+import { decisionHref } from "../features/jobs/decisionInbox";
 import { useState } from "react";
 import { api } from "../api";
 import { useActionFeedback } from "../hooks";
@@ -12,6 +14,7 @@ function choiceKey(choice: NumberingChoice): string {
 
 export function EpisodeNumberingPanel({ resourceId, origins }: { resourceId: string; origins: Record<string, string> }) {
   const client = useQueryClient();
+  const location=useLocation();
   const action = useActionFeedback();
   const [editing, setEditing] = useState<EpisodeSourceResolution | null>(null);
   const queryKey = ["resource-episode-resolution", resourceId];
@@ -54,7 +57,9 @@ export function EpisodeNumberingPanel({ resourceId, origins }: { resourceId: str
           <div className="episode-numbering-heading"><strong>{row.workTitle}</strong><Status value={row.status} label={numberingStatusLabel(row.status, row.reason, row.declaredSeason == null)} /></div>
           <p>{origins[row.originId] || "资源来源"} · {row.declaredSeason == null ? `原始未标季号 · E${row.declaredEpisode}` : `原始编号：${episodeCoordinateLabel(row.declaredSeason, row.declaredEpisode)}`}</p>
           <NumberingTargets row={row} />
-          <button className="quiet" disabled={action.busy || row.status === "excluded"} onClick={() => setEditing(row)}>核对该集编号</button>
+          {row.pendingDecision ? <Link className="button-link" to={decisionHref(row.pendingDecision.id,
+            row.pendingDecision.updatedAt,row.pendingDecision.proposalToken,location.pathname+location.search)}>处理编号待办</Link> :
+            <button className="quiet" disabled={action.busy || row.status === "excluded"} onClick={() => setEditing(row)}>核对该集编号</button>}
         </article>)}
       </div>}
       {data.hasNextPage && <button disabled={data.isFetchingNextPage} onClick={() => void data.fetchNextPage()}>查看更多编号</button>}
@@ -68,11 +73,14 @@ export function EpisodeNumberingPanel({ resourceId, origins }: { resourceId: str
 function NumberingTargets({ row }: { row: EpisodeSourceResolution }) {
   const targets = row.targets || [];
   if (!targets.length) return <p>尚无有效输出坐标。</p>;
-  return <ul className="episode-numbering-targets">{targets.map(target => <li key={target.episodeId}>
+  return <ul className="episode-numbering-targets">{targets.map(target => {
+    const sameOutput = (coordinates: typeof target.continuous) => target.output && coordinates?.length === 1 &&
+      target.output.season === coordinates[0].season && target.output.episode === coordinates[0].episode;
+    return <li key={target.episodeId}>
     <strong>{target.output ? `整理输出：TMDB ${target.output.tmdbId} · ${episodeCoordinateLabel(target.output.season, target.output.episode)}` : "主 TMDB／输出坐标待确认"}</strong>
-    <span>连续：{(target.continuous || []).map(value => episodeCoordinateLabel(value.season, value.episode)).join("、") || "待补齐"}</span>
-    <span>分季：{(target.seasonal || []).map(value => episodeCoordinateLabel(value.season, value.episode)).join("、") || "待补齐"}</span>
-  </li>)}</ul>;
+    {!sameOutput(target.continuous) && <span>连续：{(target.continuous || []).map(value => episodeCoordinateLabel(value.season, value.episode)).join("、") || "待补齐"}</span>}
+    {!sameOutput(target.seasonal) && <span>分季：{(target.seasonal || []).map(value => episodeCoordinateLabel(value.season, value.episode)).join("、") || "待补齐"}</span>}
+  </li>;})}</ul>;
 }
 
 function NumberingDialog({ row, resourceId, options, truncated, busy, onClose, onApply }: {

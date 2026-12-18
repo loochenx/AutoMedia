@@ -264,17 +264,28 @@ def create_router(services: Any) -> APIRouter:
             """
         elif view == "transfers":
             base = f"SELECT source.*,source.updated_at AS sort_at FROM ({TRANSFERS}) source"
+            # Look up names and delivery receipts only for the visible page. A completed
+            # acquisition is not evidence of a completed episode delivery.
+            related = " FROM transfer_job_task l JOIN pipeline_task t ON t.id=l.task_id WHERE l.transfer_job_id=item.id"
+            extra = (", (SELECT CASE WHEN count(DISTINCT t.tmdb_id)=1 AND count(DISTINCT t.media_kind)=1"
+                     " THEN min(t.title) END" + related + ") AS work_title"
+                     ", (SELECT CASE WHEN count(*)=1 THEN min(t.season) END" + related + ") AS single_season"
+                     ", (SELECT CASE WHEN count(*)=1 THEN min(t.episode) END" + related + ") AS single_episode"
+                     ", (SELECT count(*) FROM asset_delivery_receipt r WHERE r.transfer_job_id=item.id) AS delivered")
         else:
             base = recycle_review.ROWS
             params = (root(),)
+        groups = {"needs_decision": ("review","uncertain"), "finished": ("kept","restored","recycled")}
+        accepted_states = groups.get(state,(state,)) if view == "recycle" else (state,)
+        state_slots = ",".join("?" for _ in accepted_states)
         page = rows(
             conn, f"""WITH available AS ({base}), filtered AS (
-                SELECT * FROM available WHERE (?='' OR id=?) AND (?='' OR state=?)
+                SELECT * FROM available WHERE (?='' OR id=?) AND (?='' OR state IN ({state_slots}))
                   AND (?='' OR instr(lower(COALESCE(path,'')),lower(?))>0)
             ) SELECT counted.total,item.*{extra} FROM (SELECT count(*) AS total FROM filtered) counted
               LEFT JOIN (SELECT * FROM filtered ORDER BY sort_at DESC,id DESC LIMIT ? OFFSET ?) item ON 1=1
               ORDER BY item.sort_at DESC,item.id DESC""",
-            *params, entry, entry, state, state, query, query, limit, offset,
+            *params, entry, entry, state, *accepted_states, query, query, limit, offset,
         )
         items = [item for item in page if item["id"] is not None]
         if view == "recycle":
@@ -781,13 +792,17 @@ def create_router(services: Any) -> APIRouter:
     @router.get("/reviews/inbox", response_model=DecisionPage)
     async def decision_inbox(
         scope: Literal["all", "resources"] = "all",
+        decisionId: str | None = Query(default=None, min_length=1, max_length=512),
         cursor: str | None = Query(default=None, max_length=768),
         limit: int = Query(default=40, ge=1, le=100),
     ):
         root_id = root()
         binding = json.dumps([root_id, scope])
         anchor = decode_review_cursor(binding, cursor) if cursor else None
-        result = await read_snapshot(db(), lambda conn: decision_page(conn, root_id, scope, limit, anchor))
+        if decisionId is not None and cursor:
+            raise HTTPException(400, "不能同时指定待办和分页位置")
+        result = await read_snapshot(db(), lambda conn: decision_page(conn, root_id, scope, limit, anchor,
+                                                                     decision_id=decisionId))
         for row in result["items"]:
             row["cursor"] = review_cursor(binding, row["updatedAt"], row["id"])
         if result["nextCursor"]:

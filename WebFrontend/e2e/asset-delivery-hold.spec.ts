@@ -51,6 +51,8 @@ test("处理原因筛选直达原任务、编号和文件核对", async ({ page 
   await filter.selectOption("original_transfer");
   await page.getByRole("button", { name: /第二集/ }).click();
   await expect(page).toHaveURL(/\/jobs\/media%3Alate$/);
+  await expect(page.getByText("已取得提交许可")).toBeHidden();
+  await page.getByText("原转存核对记录").click();
   await expect(page.getByText("已取得提交许可")).toBeVisible();
   receipt = true;
   await page.locator("summary").filter({ hasText: "更多操作" }).click();
