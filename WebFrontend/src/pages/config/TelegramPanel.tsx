@@ -29,13 +29,13 @@ function indexStateLabel(value?: string) {
     queued: "排队继续",
     running: "读取中",
     waiting_retry: "待重试",
-    completed: "已完成",
+    completed: "已完成", succeeded: "已完成", failed: "失败", idle: "未开始",
     cancelled: "已替代",
-  } as Record<string, string>)[value || ""] || "索引中";
+  } as Record<string, string>)[value || ""] || "状态未知";
 }
 
 function countLabel(value: unknown) {
-  return typeof value === "number" ? value.toLocaleString("zh-CN") : Number(value || 0).toLocaleString("zh-CN");
+  return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("zh-CN") : "—";
 }
 
 function previewStatusLabel(value?: string | null, canSave?: boolean | null) {
@@ -179,16 +179,17 @@ export function TelegramChannels() {
     enabled: authorized,
     refetchInterval: (query) => query.state.status === "error" || document.hidden ? false : jobStatusInterval(query.state.data?.state),
   });
+  const [showIndex, setShowIndex] = useState(false);
   const accessCodeBackfill = useQuery({
     queryKey: ["telegram-access-codes"],
     queryFn: ({ signal }) => api<TelegramTaskMetrics>("/api/v1/telegram/access-codes/status", { signal }),
-    enabled: authorized,
+    enabled: authorized && showIndex,
     refetchInterval: (query) => query.state.status === "error" || document.hidden ? false : jobStatusInterval(query.state.data?.state),
   });
   const accessCodeReconcile = useQuery({
     queryKey: ["telegram-access-code-reconcile"],
     queryFn: ({ signal }) => api<TelegramTaskMetrics>("/api/v1/telegram/access-codes/reconcile/status", { signal }),
-    enabled: authorized,
+    enabled: authorized && showIndex,
     refetchInterval: (query) => query.state.status === "error" || document.hidden ? false : jobStatusInterval(query.state.data?.state),
   });
   const [addingChannel, setAddingChannel] = useState(false);
@@ -199,7 +200,6 @@ export function TelegramChannels() {
   const indexByChannel = new Map<string, TelegramRecentIndexChannelRow>(
     ((recentIndex.data?.channels || []) as TelegramRecentIndexChannelRow[]).map((row) => [String(row.id), row]),
   );
-  const diagnostics = recentIndex.data;
   return (
     <div className="panel-stack">
       {confirmation.element}
@@ -251,10 +251,12 @@ export function TelegramChannels() {
                       await client.invalidateQueries({ queryKey: ["telegram-channels"] });
                       return result;
                     }, isEnabled ? "已停用" : "已启用")}>{isEnabled ? "停用" : "启用"}</button>
-                    <button disabled={action.busy || !isEnabled} onClick={() => void action.run(() => post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" }), "同步已开始")}>同步</button>
                     <MoreMenu
                       label={`更多操作：${name}`}
                       items={[{
+                        key: "sync", label: "同步此频道", disabled: action.busy || !isEnabled,
+                        onSelect: () => void action.run(() => post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" }), "同步已开始"),
+                      }, {
                         key: "remove",
                         label: "移除",
                         danger: true,
@@ -288,6 +290,7 @@ export function TelegramChannels() {
         <section className="panel">
           <div className="panel-head"><h2>索引进度</h2></div>
           <div className="detail-stack">
+            <details onToggle={event => setShowIndex(event.currentTarget.open)}><summary>查看索引统计</summary>
             <div className="action-tiles">
               <div>
                 <strong>{operationName("telegram.index.recent")}</strong>
@@ -302,19 +305,9 @@ export function TelegramChannels() {
                 <span className="muted">复核 {countLabel(accessCodeReconcile.data?.processed)}/{countLabel(accessCodeReconcile.data?.messageCount)} · 修正 {countLabel(accessCodeReconcile.data?.corrected)} · 待确认 {countLabel(accessCodeReconcile.data?.review)}</span>
               </div>
             </div>
+            </details>
             <Link className="button-link" to="/maintenance">计划与维护</Link>
-            {diagnostics?.jobId && (
-              <details className="index-diagnostics">
-                <summary>解析诊断</summary>
-                <dl>
-                  <div><dt>正文命中</dt><dd>{countLabel(diagnostics.bodyLinkCount)}</dd></div>
-                  <div><dt>实体命中</dt><dd>{countLabel(diagnostics.entityLinkCount)}</dd></div>
-                  <div><dt>按钮命中</dt><dd>{countLabel(diagnostics.buttonLinkCount)}</dd></div>
-                  <div><dt>未解析 115 引用</dt><dd>{countLabel(diagnostics.unresolved115Count)}</dd></div>
-                </dl>
-                <p className="form-hint">来源可重复计数；未解析项为未提取到分享的 115 地址。</p>
-              </details>
-            )}
+            {recentIndex.data?.jobId && <Link to="/manage?view=logs&diagnostic=telegram-index">查看索引诊断</Link>}
           </div>
         </section>
       )}
@@ -453,20 +446,20 @@ export function TelegramBot() {
         />
         <div className="button-row">
           <button className="primary" disabled={action.busy}>保存设置</button>
-          {settings.data?.tgBotTokenConfigured && (
-            <button type="button" className="danger" disabled={action.busy} onClick={() => confirmation.ask({
-              title: "清除 Bot Token",
-              message: "停止 Telegram 通知，其他功能保留。",
-              confirmLabel: "清除 Token",
-              onConfirm: () => void action.run(async () => {
-                const result = await patch("/api/v1/settings", { clearTgBotToken: true });
-                await settings.refetch();
-                return result;
-              }, "已清除"),
-            })}>清除 Token</button>
-          )}
         </div>
       </form>
+      {settings.data?.tgBotTokenConfigured && <details className="secondary-details"><summary>凭据管理</summary>
+        <button type="button" className="danger" disabled={action.busy} onClick={() => confirmation.ask({
+          title: "清除 Bot Token",
+          message: "停止 Telegram 通知，其他功能保留。",
+          confirmLabel: "清除 Token",
+          onConfirm: () => void action.run(async () => {
+            const result = await patch("/api/v1/settings", { clearTgBotToken: true });
+            await settings.refetch();
+            return result;
+          }, "已清除"),
+        })}>清除 Token</button>
+      </details>}
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
     </section>

@@ -123,8 +123,8 @@ describe("媒体库", () => {
         (node) => node.textContent,
       );
 
-    expect(badges("凡人修仙传")).toEqual(["订阅中", "缺集"]);
-    expect(badges("将夜")).toEqual(["订阅中"]);
+    expect(badges("凡人修仙传")).toEqual(["已订阅", "缺集"]);
+    expect(badges("将夜")).toEqual(["已订阅"]);
     expect(badges("遮天")).toEqual(["缺集"]);
     expect(badges("沙丘")).toEqual([]);
     // 完结又收齐的订阅不会再有下文，「订阅中」在这张卡上是句空话。
@@ -142,7 +142,7 @@ describe("媒体库", () => {
     renderPage();
     expect(await screen.findByText("凡人修仙传")).toBeInTheDocument();
 
-    expect(screen.getByText("2020 · 94/120 集")).toBeInTheDocument();
+    expect(screen.getByText("2020 · 库中 94 集")).toBeInTheDocument();
     expect(screen.getByText("2021")).toBeInTheDocument();
   });
 

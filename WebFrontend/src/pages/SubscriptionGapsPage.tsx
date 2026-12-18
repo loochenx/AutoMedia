@@ -2,19 +2,25 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
+import { JobReceipt, useJobReceipt } from "../components/JobReceipt";
 import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter, Status, useConfirm } from "../components/UI";
+import { decisionHref,useDecisionLinks } from "../features/jobs/decisionInbox";
 import { jobDetailUrl, subscriptionUrl } from "../features/jobs/presentation";
 import { episodeWorkActive, episodeWorkLabel, queueEpisodeSearch, refreshEpisodeViews } from "../features/episodes/episodeWork";
 import type { components } from "../generated/api";
 import { useActionFeedback } from "../hooks";
 import { dateTimeLabel, episodeCoordinateLabel, gapGroupLabels, linkKindLabel, sourceLabel } from "../uiLabels";
 import { SubscriptionSections } from "./subscription/SubscriptionSections";
+import { withGapOrigin } from "./detailNav";
 
 type Gap = components["schemas"]["GapItem"];
 type GapPage = components["schemas"]["GapPage"];
 const filters = Object.keys(gapGroupLabels) as Array<keyof typeof gapGroupLabels>;
 const endpoint = "/api/v1/subscriptions/gaps";
 const limit = 30;
+// Gap row labels also include read-only history. Canonical decision routes are
+// only for known inbox reasons; unclassifiable holds stay on exact job details.
+const inboxDecisions = new Set(["核对剧集编号", "选择资源"]);
 
 function groupRepeatedReasons(rows: Gap[]): Gap[][] {
   const groups = new Map<string, Gap[]>();
@@ -34,6 +40,7 @@ function gapId(gap: Gap) {
 
 export function SubscriptionGapsPage() {
   const navigate = useNavigate();
+  const canonical=useDecisionLinks();
   const [params, setParams] = useSearchParams();
   const filter = filters.find(key => key === params.get("filter")) ?? "all";
   const subscriptionId = params.get("subscriptionId");
@@ -54,7 +61,9 @@ export function SubscriptionGapsPage() {
   const action = useActionFeedback();
   const client = useQueryClient();
   const [pendingIds, setPendingIds] = useState<string[]>([]);
-  const [submittedId, setSubmittedId] = useState<string | null>(null);
+  const [submittedScope, setSubmittedScope] = useState("");
+  const scopeKey = JSON.stringify([requestScope.toString(), filter, offset]);
+  const receipt = useJobReceipt("subscriptionId", "season", "episode", "filter", "offset");
   const confirmation = useConfirm();
   const returnState = { gapSearch: params.toString() };
   const list = useQuery({
@@ -75,11 +84,11 @@ export function SubscriptionGapsPage() {
   function refresh(ids: string[]) {
     if (!ids.length || action.busy) return;
     setPendingIds(ids);
-    setSubmittedId(null);
+    setSubmittedScope(scopeKey);
     void action.run(async () => {
       try {
         const result = await queueEpisodeSearch(ids);
-        setSubmittedId(result.jobId);
+        receipt.record(result);
         return result;
       } finally {
         void refreshEpisodeViews(client);
@@ -110,11 +119,11 @@ export function SubscriptionGapsPage() {
         <div>{data.inventoryBlocked} 个订阅等待库存核对，暂未计入缺集。</div>
         <Link className="button-link" to="/library/assets">查看库存</Link>
       </aside>}
-      <SegmentedFilter label="按处理进度筛选" showLabel value={filter}
+      <SegmentedFilter label="按处理进度筛选" showLabel value={filter} disabled={action.busy}
         options={filters.map(key => [key, `${gapGroupLabels[key]} ${data.counts[key]}`])}
         onChange={value => setPage(value === "all" ? {} : { filter: value })} />
-      <ActionNotice feedback={action.feedback} />
-      {submittedId && <Link to={jobDetailUrl(`job:${submittedId}`)} state={returnState}>查看本轮补搜</Link>}
+      <ActionNotice feedback={submittedScope === scopeKey ? action.feedback : null} />
+      <JobReceipt jobId={receipt.jobId} href={withGapOrigin(jobDetailUrl(receipt.jobId), params)} label="查看本轮补搜" />
       {!data.items.length ? <Empty action={!offset && filter !== "all" && <button type="button" onClick={() => setPage({})}>清除筛选</button>}>
         {offset ? "本页已无缺集" : filter === "all" ? "暂无已确认的缺集" : "此状态下暂无缺集"}
       </Empty> :
@@ -123,11 +132,12 @@ export function SubscriptionGapsPage() {
             const renderGap = (gap: Gap, grouped = false) => {
               const submitting = !!gap.taskId && pendingIds.includes(gap.taskId);
               const workActive = episodeWorkActive(gap.episodeWork);
+              const openDecision = canonical && inboxDecisions.has(gap.decisionLabel || "");
               return <article className="list-row gap-row"
                 aria-label={`${gap.title} ${episodeCoordinateLabel(gap.season, gap.episode)}`} key={gapId(gap)}>
                 <div>
                   <div className="row-actions">
-                    <strong><Link to={subscriptionUrl(gap)} state={returnState}>
+                    <strong><Link to={withGapOrigin(subscriptionUrl(gap), params)} state={returnState}>
                       {!grouped && `${gap.title} · `}{episodeCoordinateLabel(gap.season, gap.episode)}
                     </Link></strong>
                     {!grouped && <Status value={gap.group === "review" ? "warning" : gap.group === "processing" ? "running" : "muted"}
@@ -137,15 +147,16 @@ export function SubscriptionGapsPage() {
                     : workActive && gap.episodeWork
                       ? <p role="status">{episodeWorkLabel(gap.episodeWork)}</p>
                       : !grouped && <p>{gap.reason}</p>}
-                  {!submitting && !workActive && gap.alternatives && (gap.alternatives.length
-                    ? <p>推荐来源 · {gap.alternatives.map(item =>
-                        [sourceLabel(item.source), item.resolution, linkKindLabel(item.kind)].filter(Boolean).join(" ")
-                      ).join("、")}</p>
-                    : <p>资源库暂未找到可替代的来源</p>)}
+                  {!submitting && !workActive && !!gap.alternatives?.length && <p>推荐来源 · {gap.alternatives.map(item =>
+                    [sourceLabel(item.source), item.resolution, linkKindLabel(item.kind)].filter(Boolean).join(" ")
+                  ).join("、")}</p>}
                   {!workActive && gap.nextSearchAt && <p>下次补搜 {dateTimeLabel(gap.nextSearchAt)}</p>}
                 </div>
                 {gap.taskId && gap.requiresDecision && !workActive && !submitting && <Link className="button-link"
-                  to={jobDetailUrl(`media:${gap.taskId}`)} state={returnState}>{gap.decisionLabel || "处理缺集"}</Link>}
+                  to={openDecision ? decisionHref(`media:${gap.taskId}`, undefined, undefined, "/subscriptions/gaps?" + params.toString())
+                    : withGapOrigin(jobDetailUrl(`media:${gap.taskId}`), params)}
+                  state={openDecision ? {decisionReturn: "/subscriptions/gaps?" + params.toString(), decisionReturnState: returnState} : returnState}>
+                  {gap.decisionLabel || "处理缺集"}</Link>}
                 <SearchHistory gap={gap} />
               </article>;
             };
@@ -157,7 +168,7 @@ export function SubscriptionGapsPage() {
             </details>;
           })}
         </div>}
-      <OffsetPager offset={offset} limit={limit} total={data.total} label="缺集分页" disabled={list.isFetching}
+      <OffsetPager offset={offset} limit={limit} total={data.total} label="缺集分页" disabled={action.busy || list.isFetching}
         onChange={next => setPage({ filter, offset: String(next) })} />
       {!!data.outcomes?.length && <details className="gap-outcomes">
         <summary>渠道补集效果</summary>
@@ -176,6 +187,7 @@ export function SubscriptionGapsPage() {
 }
 
 function SearchHistory({ gap }: { gap: Gap }) {
+  if (!gap.searches.length) return null;
   return <details>
     <summary>检索记录 · {gap.searches.length}</summary>
     {gap.firstSeenAt && <p>首次发现 {dateTimeLabel(gap.firstSeenAt)}</p>}

@@ -69,7 +69,7 @@ describe("资源检索读模型", () => {
     expect(screen.getByText("500")).toBeInTheDocument();
     expect(screen.getByText("274")).toBeInTheDocument();
     expect(screen.getByText("3")).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("Telegram 同步异常");
+    expect(screen.getByRole("alert")).toHaveTextContent("Telegram 来源可能缺少最新资源");
     expect(screen.getByRole("button", { name: "检查资源频道" })).toBeInTheDocument();
     // 列头只剩一份 DOM，而且对读屏隐藏，所以按文字断言而不是表格角色。
     expect(screen.getByText("传输方式")).toBeInTheDocument();

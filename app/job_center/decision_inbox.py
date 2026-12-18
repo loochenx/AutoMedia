@@ -25,6 +25,8 @@ class DecisionItem(BaseModel):
     subscriptionId: str | None = None
     season: int | None = None
     episode: int | None = None
+    numberingEpisodeId: str | None = None
+    numberingTmdbId: int | None = None
 
 
 class DecisionPage(BaseModel):
@@ -59,7 +61,7 @@ WHERE r.root_id=? AND (alert.id IS NOT NULL OR (
 
 
 def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int,
-                  anchor: tuple[str, str] | None) -> dict[str, Any]:
+                  anchor: tuple[str, str] | None, *, decision_id: str | None = None) -> dict[str, Any]:
     # Reuse job-center visibility and disposition predicates, not failure totals.
     # The latest completed manual scan owns import decisions. Never turn every
     # historical file, unrequested ownership check or automatically recovering job into a todo.
@@ -70,7 +72,7 @@ def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int
         upgrades AS ({UPGRADE_REVIEWS}),
         decisions(id,kind,title,reason,ownerId,itemId,updatedAt) AS (
           SELECT 'media:'||id,'media',title || CASE WHEN episode>0 THEN printf(' · S%02dE%02d',season,episode) ELSE '' END,
-                 COALESCE(({_ATTENTION_SQL}),failure_code,delivery_hold_reason),
+                 COALESCE(({_ATTENTION_SQL}), CASE WHEN state='awaiting_selection' THEN 'source_choice' END, failure_code,delivery_hold_reason),
                  id,NULL,updated_at FROM mapped_task WHERE {_HUMAN_MEDIA_SQL}
                  AND (?='all' OR ({_ATTENTION_SQL}) IS NOT NULL OR state='awaiting_selection' OR failure_code='provider_unconfirmed')
           UNION ALL
@@ -91,12 +93,13 @@ def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int
             JOIN upgrade_item i ON i.id=receipt.item_id JOIN upgrade_run r ON r.id=i.run_id
             JOIN media_asset a ON a.id=i.asset_id AND a.root_id=r.root_id
             WHERE r.root_id=? AND e.state='review' AND {CAN_KEEP_SQL}
-        ) SELECT counted.total,p.* FROM (SELECT COUNT(*) AS total FROM decisions) counted LEFT JOIN (
-            SELECT * FROM decisions {"WHERE (updatedAt,id)<(?,?)" if anchor else ""}
+        ), selected AS (SELECT * FROM decisions {"WHERE id=?" if decision_id is not None else ""})
+        SELECT counted.total,p.* FROM (SELECT COUNT(*) AS total FROM selected) counted LEFT JOIN (
+            SELECT * FROM selected {"WHERE (updatedAt,id)<(?,?)" if anchor else ""}
             ORDER BY updatedAt DESC,id DESC LIMIT ?
         ) p ON 1=1 ORDER BY p.updatedAt DESC,p.id DESC
     """
-    records = [dict(row) for row in conn.execute(query, (root_id, scope, scope, scope, root_id, *(anchor or ()), limit+1))]
+    records = [dict(row) for row in conn.execute(query, (root_id, scope, scope, scope, root_id, *((decision_id,) if decision_id is not None else ()), *(anchor or ()), limit+1))]
     items = [{k: v for k,v in row.items() if k!="total"} for row in records if row["id"] is not None]
     # Read the page's coordinates in one local query, never per row. The
     # destination is a read-only decision screen; the action endpoint still
@@ -106,12 +109,17 @@ def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int
     if media_ids:
         marks = ",".join("?" for _ in media_ids)
         coordinates = {r["id"]: r for r in conn.execute(
-            f"SELECT id,subscription_id,season,episode FROM pipeline_task WHERE id IN ({marks})", media_ids,
+            f"""SELECT t.id,t.subscription_id,t.season,t.episode,b.episode_id,b.output_tmdb_id
+                FROM pipeline_task t LEFT JOIN episode_task_binding b ON b.task_id=t.id
+                  AND b.output_season=t.season AND b.output_episode=t.episode
+                WHERE t.id IN ({marks})""", media_ids,
         )}
         for row in page:
             if row["kind"] == "media" and row["ownerId"] in coordinates:
                 ref = coordinates[row["ownerId"]]
                 row.update(subscriptionId=ref["subscription_id"], season=ref["season"], episode=ref["episode"])
+                if row["reason"]=="episode_mapping" and ref["episode_id"]:
+                    row.update(numberingEpisodeId=ref["episode_id"], numberingTmdbId=ref["output_tmdb_id"])
     return {"items": page, "total": records[0]["total"],
             "nextCursor": (items[limit-1]["updatedAt"],items[limit-1]["id"]) if len(items)>limit else None,
             "asOf": datetime.now(timezone.utc).isoformat()}

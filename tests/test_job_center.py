@@ -1,5 +1,7 @@
 from job_fixtures import pipeline_double
 from app.job_center.commands import JobCommands
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from current_pipeline import configured_store
 from app.episode_store import EpisodeCache
 import sqlite3
@@ -288,6 +290,7 @@ def test_clear_completed_removes_jobs_and_hides_media_history(tmp_path):
 
     read_model = JobReadModel(connection, store, tasks=pipeline_store)
     assert not read_model.list(module="media")["items"]
+    assert store.clear_completed()["hiddenMediaTasks"] == 0
 
     fresh_task, _ = pipeline_store.create_task(subscription, 1, 2)
     pipeline_store.set_fields(fresh_task["id"], state="completed")
@@ -299,7 +302,77 @@ def test_clear_completed_removes_jobs_and_hides_media_history(tmp_path):
     assert [item["id"] for item in read_model.list(module="media")["items"]] == [
         f"media:{fresh_task['id']}"
     ]
-    assert store.clear_completed()["deletedJobs"] == 0
+    fresh_result = store.clear_completed()
+    assert fresh_result["deletedJobs"] == 0
+    assert fresh_result["hiddenMediaTasks"] == 1
+    assert store.clear_completed()["hiddenMediaTasks"] == 0
+    assert pipeline_store.get_task(fresh_task["id"])["state"] == "completed"
+
+
+def test_completed_history_cleanup_ignores_tasks_hidden_by_subscription_reset(tmp_path):
+    connection = database(tmp_path)
+    subscription = {
+        "id": "reset-media-history", "title": "清理订阅历史后核对计数", "tmdb_id": 91047,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1, "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    pipeline_store = configured_store(connection)
+    hidden, _ = pipeline_store.create_task(subscription, 1, 1)
+    pipeline_store.cancel(hidden["id"])
+    pipeline_store.clear_subscription_history(subscription["id"])
+    before = pipeline_store.get_task(hidden["id"])
+    assert before["history_hidden_at"]
+
+    store = JobStore(connection)
+    read_model = JobReadModel(connection, store, tasks=pipeline_store)
+    assert read_model.summary()["clearableCount"] == 0
+    assert read_model.list(module="media")["items"] == []
+
+    visible, _ = pipeline_store.create_task(subscription, 1, 2)
+    pipeline_store.set_fields(visible["id"], state="completed")
+    job = enqueue(store, "clear-after-sub-reset")["job"]
+    store.finish(job["id"], "succeeded", "完成")
+    assert read_model.summary()["clearableCount"] == 2
+    first = store.clear_completed()
+    assert (first["deletedJobs"], first["hiddenMediaTasks"]) == (1, 1)
+    second = store.clear_completed()
+    assert (second["deletedJobs"], second["hiddenMediaTasks"]) == (0, 0)
+    assert read_model.summary()["clearableCount"] == 0
+    assert pipeline_store.get_task(hidden["id"]) == before
+    assert pipeline_store.get_task(visible["id"])["state"] == "completed"
+    connection.close()
+
+
+def test_concurrent_history_clears_only_count_each_job_and_episode_once(tmp_path):
+    connection = database(tmp_path)
+    subscription = {
+        "id": "concurrent-media", "title": "同时清理测试", "tmdb_id": 91041,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1, "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    pipeline_store = configured_store(connection)
+    task, _ = pipeline_store.create_task(subscription, 1, 1)
+    pipeline_store.set_fields(task["id"], state="completed")
+    store = JobStore(connection)
+    job = enqueue(store, "concurrent-clear")["job"]
+    store.finish(job["id"], "succeeded", "完成")
+    barrier = Barrier(2)
+
+    def clear_once(_):
+        conn = sqlite3.connect(tmp_path / "jobs.sqlite", timeout=2)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            barrier.wait(timeout=2)
+            result = JobStore(conn).clear_completed()
+            return result["deletedJobs"], result["hiddenMediaTasks"]
+        finally:
+            conn.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(clear_once, range(2))) == [(0, 0), (1, 1)]
+    assert pipeline_store.get_task(task["id"])["state"] == "completed"
+    connection.close()
 
 
 def test_clear_failed_removes_only_failed_jobs_and_spares_media(tmp_path):

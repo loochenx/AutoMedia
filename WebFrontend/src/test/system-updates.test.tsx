@@ -113,7 +113,7 @@ describe("系统更新", () => {
       fireEvent.click(screen.getByText("更新设置", { exact: true }));
       fireEvent.click(screen.getByRole("switch", { name: "PanSou" }));
     } else {
-      fireEvent.click(operation === "run" ? screen.getByRole("button", { name: "一键更新" }) : check);
+      fireEvent.click(operation === "run" ? screen.getByRole("button", { name: "安装组件更新" }) : check);
     }
     await screen.findByRole("heading", { name: "已排队" });
     const requests = fetchMock.mock.calls.filter(([url]) => String(url).endsWith(`/${operation}`));
@@ -144,7 +144,7 @@ describe("系统更新", () => {
 
   it("一次点击只更新有可用来源的组件，并显示持久化排队进度", async () => {
     const fetchMock = mount();
-    const update = await screen.findByRole("button", { name: "一键更新" });
+    const update = await screen.findByRole("button", { name: "安装组件更新" });
     await waitFor(() => expect(update).toBeEnabled());
     fireEvent.click(update);
     await screen.findByRole("heading", { name: "已排队" });
@@ -158,7 +158,7 @@ describe("系统更新", () => {
   it("执行器离线时说明原因，不能假装更新已启用", async () => {
     const fetchMock = mount({ ...base, available: false, reason: "更新执行器已离线" });
     expect(await screen.findByText("更新执行器已离线")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "检查更新" })).toBeDisabled();
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method)).toHaveLength(0);
   });
@@ -167,7 +167,7 @@ describe("系统更新", () => {
     mount({ ...base, run: { id: "10000000-0000-0000-0000-000000000001", phase: "restarting", services: ["pansou"], startedAt: base.checkedAt, message: "服务正在重启" } });
     expect(await screen.findByRole("heading", { name: "启动服务" })).toBeInTheDocument();
     expect(screen.getByText("服务正在重启")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
   });
 });
 
@@ -179,14 +179,14 @@ it("旧执行器仍返回 Agent 时保留套件交接和分项结果，隐藏 Ag
   expect(await screen.findByRole("heading", { name: "交接控制器" })).toBeInTheDocument();
   expect(screen.getByText("update-controller").closest("li")).toHaveTextContent("执行中");
   expect(screen.getByText("AutoMedia").closest("li")).toHaveTextContent("已完成");
-  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
   expect(screen.queryByText("drivemby-agent")).toBeNull();
 });
 
 it("没有新版本时不提交无效更新", async () => {
   mount({ ...base, components: base.components.map(component => ({ ...component, updateAvailable: false })) });
   await screen.findByText("组件版本");
-  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
 });
 
 it("优先显示镜像迁移阻塞和恢复动作，保留完整任务链接", async () => {
@@ -206,7 +206,7 @@ it("优先显示镜像迁移阻塞和恢复动作，保留完整任务链接", a
   expect(screen.getByText("仍有在途任务或排队作业。")).toBeVisible();
   expect(screen.getByRole("link", { name: "任务 7f5d7965…13b0" })).toHaveAttribute("href", `/jobs/media:${task}`);
   expect(screen.getByText("排除阻塞后，在飞牛重试目标镜像。")).toBeVisible();
-  expect(screen.queryByRole("button", { name: /一键更新|安装应用更新/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /安装组件更新|安装网页更新|安装并重启应用/ })).toBeNull();
   expect(requests.mock.calls.every(([_, init]) => !init?.method)).toBe(true);
 });
 
@@ -278,17 +278,17 @@ it("未知版本或不可更新时不显示最新", async () => {
   expect(await screen.findByText("待检查")).toHaveClass("status-warning");
   expect(screen.getByText("不可更新")).toHaveClass("status-warning");
   expect(screen.queryByText("最新")).toBeNull();
-  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
 });
 
-it("一键更新排除已退役的组件，默认策略修改仍作用于 PanSou", async () => {
+it("安装组件更新排除已退役的组件，默认策略修改仍作用于 PanSou", async () => {
   const fetchMock = mount({ ...base, components: [
     ...base.components,
     ...["automedia", "drivemby-size-relay", "update-controller", "drivemby-agent"].map(id => ({
       ...base.components[0], id, name: id,
     })),
   ] });
-  const update = await screen.findByRole("button", { name: "一键更新" });
+  const update = await screen.findByRole("button", { name: "安装组件更新" });
   await waitFor(() => expect(update).toBeEnabled());
   fireEvent.click(screen.getByText("更新设置", { exact: true }));
   expect(screen.getByRole("switch", { name: "PanSou" })).toBeChecked();
@@ -299,10 +299,10 @@ it("一键更新排除已退役的组件，默认策略修改仍作用于 PanSou
   expect(JSON.parse(String(body)).services).toEqual(["pansou", "automedia"]);
 });
 
-it("只有 Agent 可更新时不开放一键更新", async () => {
+it("只有 Agent 可更新时不开放安装组件更新", async () => {
   const fetchMock = mount({ ...base, components: [{ ...base.components[0], id: "drivemby-agent", name: "Drivemby Agent" }] });
   await screen.findByText("组件版本");
-  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
   expect(screen.queryByText("Drivemby Agent")).toBeNull();
   expect(fetchMock.mock.calls.filter(([, init]) => init?.method)).toHaveLength(0);
 });
@@ -323,7 +323,7 @@ it("刷新时离线仍保留批次，重连只读状态而不重复提交", asyn
   renderPage(fetchMock);
   expect(await screen.findByRole("heading", { name: "准备更新" })).toBeInTheDocument();
   expect(await screen.findByText("正在重连，已保留最后进度。")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
   online = true;
   fireEvent.click(screen.getByRole("button", { name: "重新连接" }));
   expect(await screen.findByRole("heading", { name: "更新完成" })).toBeInTheDocument();
@@ -345,21 +345,21 @@ it("验证失败保留原阶段及原因，恢复未完成时禁止再次更新"
   expect(await screen.findByText("AutoMedia：更新验证失败")).toBeInTheDocument();
   expect(screen.getByText("失败阶段：验证恢复镜像")).toBeInTheDocument();
   expect(screen.getByText("恢复未完成")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "重新检查" })).toBeDisabled();
 });
 
 it("控制器心跳离线不会被误认为网页请求成功即可更新", async () => {
   mount({ ...base, connected: false, available: false, reason: "更新执行器已离线" });
   expect(await screen.findByText("更新执行器已离线")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "重新连接" })).toBeEnabled();
 });
 
 it("存储被禁用时仍可提交一次更新", async () => {
   vi.stubGlobal("localStorage", { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } });
   const fetchMock = mount();
-  const button = await screen.findByRole("button", { name: "一键更新" });
+  const button = await screen.findByRole("button", { name: "安装组件更新" });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   await screen.findByRole("heading", { name: "已排队" });
@@ -387,7 +387,7 @@ it("控制器状态文件暂不可用时保留已确认进度，不因空响应�
   await act(async () => { await client.refetchQueries({ queryKey: updateQueryKey }); });
   expect(await screen.findByText("更新状态暂不可用")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "准备更新" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
   expect(localStorage.getItem(updateCacheKey)).toContain(id);
 });
 
@@ -400,7 +400,7 @@ it("提交后立即读取状态，旧响应不会解除排队或允许重复提�
     { status: init?.method ? 202 : 200, headers: { "Content-Type": "application/json" } },
   ));
   const client = renderPage(fetchMock);
-  const button = await screen.findByRole("button", { name: "一键更新" });
+  const button = await screen.findByRole("button", { name: "安装组件更新" });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   await screen.findByRole("heading", { name: "已排队" });
@@ -421,7 +421,7 @@ it("提交断线后旧批次不能被当作确认，不自动重复发送请求"
     return new Response(JSON.stringify(current), { headers: { "Content-Type": "application/json" } });
   });
   const client = renderPage(fetchMock);
-  const button = await screen.findByRole("button", { name: "一键更新" });
+  const button = await screen.findByRole("button", { name: "安装组件更新" });
   await waitFor(() => expect(button).toBeEnabled());
   fireEvent.click(button);
   await screen.findByText("提交结果待确认，正在重连。");
@@ -442,7 +442,7 @@ it("服务器确认请求未送达后可重试，发送请求带唯一身份且�
     return new Response(JSON.stringify(base), { headers: { 'Content-Type': 'application/json' } });
   });
   renderPage(fetchMock);
-  const button = await screen.findByRole('button', { name: '一键更新' });
+  const button = await screen.findByRole('button', { name: '安装组件更新' });
   await waitFor(() => expect(button).toBeEnabled()); fireEvent.click(button);
   await screen.findByText('请求未送达，请重试。');
   expect(identifier).toMatch(/^[a-f0-9-]{36}$/);
@@ -464,7 +464,7 @@ it("未观察到原批次时通过回执恢复完成状态，不永久停在排�
     return new Response(JSON.stringify(body), { status: init?.method && !String(input).endsWith('/resolve') ? 202 : 200, headers: { 'Content-Type': 'application/json' } });
   });
   renderPage(fetchMock);
-  const button = await screen.findByRole('button', { name: '一键更新' });
+  const button = await screen.findByRole('button', { name: '安装组件更新' });
   await waitFor(() => expect(button).toBeEnabled()); fireEvent.click(button);
   await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/resolve'))).toBe(true));
   await screen.findByText('检查完成');
@@ -485,7 +485,7 @@ it("自动确认期间的重连点击不会变成检查提交", async () => {
     return new Response(JSON.stringify(base), { headers: { 'Content-Type': 'application/json' } });
   });
   renderPage(fetchMock);
-  const update = await screen.findByRole('button', { name: '一键更新' });
+  const update = await screen.findByRole('button', { name: '安装组件更新' });
   await waitFor(() => expect(update).toBeEnabled()); fireEvent.click(update);
   const reconnect = await screen.findByRole('button', { name: '重新连接' });
   await waitFor(() => expect(resolveReceipt).toBeDefined());
@@ -529,7 +529,7 @@ it.each([
     name: "AutoMedia", method, currentVersion: "v4.0.44", latestVersion: "v4.0.45" }] });
   await screen.findByText(description);
   expect(screen.queryByRole("button", { name: "检查更新" })).not.toBeInTheDocument();
-  const install = screen.getByRole("button", { name: "安装应用更新" });
+  const install = screen.getByRole("button", { name: method === "web" ? "安装网页更新" : "安装并重启应用" });
   expect(install).toHaveAccessibleDescription(description);
   fireEvent.click(install);
   await waitFor(() => expect(fetchMock.mock.calls.find(([url]) => String(url).endsWith("/run"))?.[1]?.body)
@@ -563,4 +563,27 @@ it("恢复结果保留版本，并支持在无剪贴板权限时手动复制", a
   fireEvent.click(screen.getByRole("button", { name: "复制诊断信息" }));
   const manual = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "请手动复制诊断信息" });
   expect(manual.value).toContain(message);
+});
+
+
+it.each(["web", "backend", "nas"])("已最新的 %s 检查只请求发布信息，不提交安装", async method => {
+  const fetchMock = mount({ ...base, planToken: null, components: [{ ...base.components[0], id: "automedia", name: "AutoMedia",
+    method, currentVersion: "v6.1.4", latestVersion: "v6.1.4", canUpdate: false, updateAvailable: false }] });
+  const check = await screen.findByRole("button", { name: "检查更新" });
+  await waitFor(() => expect(check).toBeEnabled());
+  expect(screen.queryByRole("button", { name: /安装.*(更新|应用)/ })).toBeNull();
+  fireEvent.click(check);
+  await waitFor(() => expect(fetchMock.mock.calls.filter(([,init]) => init?.method === "POST").map(([url]) => String(url)))
+    .toEqual(["/api/v1/system/updates/check"]));
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/run") || String(url).endsWith("/policy"))).toBe(false);
+});
+
+it("已有安装预览时仍可只刷新版本，不同意安装也不改策略", async () => {
+  const req = mount({ ...base, planToken: "c".repeat(64), components: [{ ...base.components[0], id:"automedia",
+    name:"AutoMedia", method:"backend", currentVersion:"v6.1.4", latestVersion:"v6.2.0" }] });
+  expect(await screen.findByRole("button",{name:"安装并重启应用"})).toBeEnabled();
+  fireEvent.click(screen.getByText("更新设置",{exact:true}));
+  fireEvent.click(screen.getByRole("button",{name:"重新检查版本"}));
+  await waitFor(() => expect(req.mock.calls.filter(([,init]) => init?.method === "POST").map(([url])=>String(url)))
+    .toEqual(["/api/v1/system/updates/check"]));
 });

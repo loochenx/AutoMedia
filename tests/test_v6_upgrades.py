@@ -1642,6 +1642,38 @@ def test_storage_views_filter_before_pagination_without_provider_requests(librar
     assert drive.calls == []
 
 
+def test_storage_batches_separate_received_files_from_nas_delivery(library):
+    conn, _, drive, _, client = library
+    stamp = "2026-12-18"
+    with write_transaction(conn):
+        conn.execute(
+            """INSERT INTO transfer_job(id,url,url_hash,drive_id,target_dir,transfer_type,state,created_at,updated_at)
+               VALUES('one','https://example.invalid/test','hash','d','/opaque','share','completed',?,?)""",
+            (stamp, stamp),
+        )
+        conn.execute("UPDATE cloud_file SET transfer_id='one'")
+        for suffix in ["A", "B"]:
+            conn.execute("INSERT INTO subscription(id,title,tmdb_id,season,kind,created_at) VALUES(?,?,?,1,'tv',?)",
+                         ("sub"+suffix, "合成剧"+suffix, ord(suffix), stamp))
+            conn.execute("""INSERT INTO pipeline_task(id,subscription_id,tmdb_id,media_kind,title,season,episode,state,
+                            created_at,updated_at) VALUES(?,?,?,'tv',?,1,6,'completed',?,?)""",
+                         ("task"+suffix, "sub"+suffix, ord(suffix), "合成剧"+suffix, stamp, stamp))
+        conn.execute("INSERT INTO transfer_job_task VALUES('one','taskA')")
+    def first():
+        response = client.get("/storage/resources", params={"view":"transfers"})
+        assert response.status_code == 200, response.text
+        return response.json()["items"][0]
+    row = first()
+    assert (row["work_title"], row["single_season"], row["single_episode"]) == ("合成剧A", 1, 6)
+    assert (row["state"],row["files"],row["delivered"]) == ("completed", 2, 0)
+    with write_transaction(conn):
+        conn.execute("INSERT INTO transfer_job_task VALUES('one','taskB')")
+    row = first()
+    assert row["work_title"] is None and row["single_episode"] is None
+    assert row["files"] == 2 and row["delivered"] == 0
+    assert drive.calls == []
+
+
 def test_unified_inbox_counts_page_and_notification_navigation_share_scope(library):
     conn, engine, drive, _, client = library
     root = engine.config.inventory["rootId"]
@@ -1684,12 +1716,22 @@ def test_unified_inbox_counts_page_and_notification_navigation_share_scope(libra
     assert len(observed)==len(set(observed))==210
     assert "import:import-new:g1" in observed
     assert "import:import-old:g1" not in observed and "job:auto" not in observed
+    def exact(identifier, scope="all"):
+        return client.get("/reviews/inbox",params={"decisionId":identifier,"scope":scope,"limit":1}).json()
+    for identifier in ("upgrade:item-1","import:import-new:g1","job:pending-000"):
+        hit=exact(identifier)
+        assert hit["total"]==1 and hit["nextCursor"] is None
+        assert [r["id"] for r in hit["items"]]==[identifier]
+    assert exact("job:pending-000","resources")["total"]==0
+    assert exact("media:no-such-task")["items"]==[]
+    assert client.get("/reviews/inbox",params={"decisionId":"upgrade:item-1","cursor":first.json()["items"][0]["cursor"]}).status_code==400
     resources=client.get("/reviews/inbox",params={"scope":"resources"}).json()
     assert resources["total"]==2
     assert {i["itemId"] for i in resources["items"]}=={"item-1","item-2"}
     assert client.get("/reviews/inbox",params={"scope":"resources","cursor":first.json()["items"][0]["cursor"]}).status_code==400
     with write_transaction(conn):
         conn.execute("UPDATE upgrade_item SET state='cancelled' WHERE id='item-1'")
+    assert exact("upgrade:item-1")["total"]==0
     assert client.get("/reviews/inbox",params={"scope":"resources"}).json()["total"]==1
     assert client.get("/reviews/inbox").json()["total"]==209
     with write_transaction(conn):
@@ -1810,6 +1852,10 @@ def test_recycle_decision_receipt_binds_entry_version_and_root(library, monkeypa
     def items():
         return client.get("/storage/resources", params={"view":"recycle"}).json()["items"]
     entry = items()[0]
+    for state in ("protected", "needs_decision", "finished"):
+        filtered = client.get("/storage/resources", params={"view":"recycle", "state":state}).json()
+        assert filtered["total"] == (1 if state == "protected" else 0)
+    assert drive.calls == before
     prefix = "/recycle-entries/" + entry["id"]
     assert entry["canRestore"] and entry["canKeep"] and entry["asset_path"] == "A.strm"
     assert entry["mediaId"] == f"asset:{root_id}:movie:13"

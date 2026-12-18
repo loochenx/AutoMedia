@@ -50,6 +50,7 @@ it("保存失败保留当前开关并显示错误", async () => {
 
 it("撤销登录需确认且不发送订阅删除请求", async () => {
   const fetcher = setup(true);
+  fireEvent.click(await screen.findByText("播放器会话管理"));
   fireEvent.click(await screen.findByRole("button", { name: "断开所有播放器登录" }));
   expect(screen.getByRole("dialog")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "断开登录" }));

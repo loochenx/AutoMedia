@@ -1,18 +1,17 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Trash2 } from "lucide-react";
 import { useEffect } from "react";
-import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, LoadMore, PageHeader, Status, useConfirm } from "../components/UI";
-import { useActionFeedback } from "../hooks";
+import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import type { components } from "../generated/api";
 import { readStored, writeStored } from "../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../types";
 import { dateTimeLabel, jobAttentionLabels, pipelineStageLabel, resourceWaitLabels, sourceLabel } from "../uiLabels";
 import { jobDetailUrl, taskStateLabel } from "../features/jobs/presentation";
-import { LogsPanel } from "./logsParts";
 import { DecisionInbox } from "../components/DecisionInbox";
-import { useDecisionInbox } from "../features/jobs/decisionInbox";
+import { decisionHref,useDecisionInbox } from "../features/jobs/decisionInbox";
 import { ResourceReviewPanel } from "./ResourceReviewPanel";
 
 function jobMetadata(job: JobSummary, state: string) {
@@ -77,9 +76,16 @@ function jobReason(job: JobSummary): string {
 }
 
 export function JobsPage() {
+  const { search, hash, state } = useLocation();
+  if (new URLSearchParams(search).get("view") === "logs")
+    return <Navigate replace to={{ pathname: "/manage", search, hash }} state={state} />;
+  return <JobsQueuePage />;
+}
+
+function JobsQueuePage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
-  const view = params.get("view") === "logs" ? "logs" : params.get("view") === "reviews" ? "reviews" : "jobs";
+  const view = params.get("view") === "reviews" ? "reviews" : "jobs";
   const requestedBucket = params.get("state");
   const storedBucket = readStored("automedia.jobs.state");
   // 功能筛选按当前分段重置。旧链接的 module 值无法对应到当前功能，落到默认视图。
@@ -93,14 +99,14 @@ export function JobsPage() {
   const summary = useQuery({
     queryKey: ["job-summary"],
     queryFn: () => api<JobSummaryResponse>("/api/v1/jobs/summary"),
-    // 日志页签上没有一样东西用得着这两份数据，别让它们在后台每 3 秒打一次。
-    enabled: view !== "logs",
     refetchInterval: () => document.hidden || view!=="jobs" ? false : 3000,
   });
-  const inboxScope=view==="reviews" ? "resources" : "all";
-  const canReadInbox=summary.data?.decisionInbox===true && view!=="logs";
+  const canonical=summary.data?.decisionDeepLinks===true;
+  const inboxScope=view==="reviews" || canonical && requestedBucket==="attention" && params.get("scope")==="resources" ? "resources" : "all";
+  const canReadInbox=summary.data?.decisionInbox===true;
   const inbox=useDecisionInbox(inboxScope,canReadInbox,params.get("after") || "");
-  const inboxTotal=inbox.data?.pages[0]?.total;
+  const allInbox=useDecisionInbox("all",canReadInbox && canonical && inboxScope==="resources");
+  const inboxTotal=canonical && inboxScope==="resources" ? allInbox.data?.pages[0]?.total : inbox.data?.pages[0]?.total;
   const countOf = (functionName: string, keys: readonly (keyof JobCounts)[]) => {
     const values = summary.data?.functions?.[functionName];
     return keys.reduce<number>((total, key) => {
@@ -136,6 +142,7 @@ export function JobsPage() {
   }, [chooseDefault, loadingDefault, implicitBucket.key, setParams]);
   const attention = bucket.key === "attention" && Object.hasOwn(jobAttentionLabels, reason) ? reason : "";
   const showInbox=canReadInbox && bucket.key==="attention" && !activeFunction && !attention;
+  const poll = useVisiblePollInterval(3000);
   const list = useInfiniteQuery({
     queryKey: ["jobs", bucket.key, activeFunction, attention],
     initialPageParam: "",
@@ -149,7 +156,9 @@ export function JobsPage() {
     ),
     getNextPageParam: last => last.nextCursor || undefined,
     enabled: view === "jobs" && !loadingDefault && !showInbox,
-    refetchInterval: query => document.hidden || (query.state.data?.pages.length ?? 0) > 1 ? false : 3000,
+    // Preserve loaded rows and refresh cursors together, not every page every
+    // three seconds. React keeps their stable keys while the data catches up.
+    refetchInterval: query => poll && poll * Math.max(1, query.state.data?.pages.length ?? 1),
   });
   const jobs = [...new Map(list.data?.pages.flatMap(page => page.items).map(job => [job.id, job])).values()];
   // 只列这一段里真有任务的功能。空的功能给不出任何信息，却要占一个可点的位置。
@@ -215,27 +224,36 @@ export function JobsPage() {
         : `已删除 ${result.deletedJobs} 条失败记录`;
     });
   };
+  if(canonical && view==="reviews"){
+    const canonicalParams=new URLSearchParams(params);
+    canonicalParams.delete("view");canonicalParams.set("state","attention");canonicalParams.set("scope","resources");
+    return <Navigate replace to={"/jobs?"+canonicalParams} />;
+  }
   if (legacyJobId) return <Navigate replace to={jobDetailUrl(legacyJobId)} />;
 
   return (
     <>
       <nav className="module-section-nav" aria-label="任务分区">
         <Link to={view === "jobs" ? { search: params.toString() } : `/jobs?state=${bucket.key}`} aria-current={view === "jobs" ? "page" : undefined}>作业队列</Link>
-        <Link to={view === "reviews" ? { search: params.toString() } : "/jobs?view=reviews"} aria-current={view === "reviews" ? "page" : undefined}>资源待确认</Link>
-        <Link to={view === "logs" ? { search: params.toString() } : "/jobs?view=logs"} aria-current={view === "logs" ? "page" : undefined}>运行日志</Link>
+        {!canonical && <Link to={view === "reviews" ? { search: params.toString() } : "/jobs?view=reviews"} aria-current={view === "reviews" ? "page" : undefined}>资源待确认</Link>}
       </nav>
       <PageHeader
-        title={view === "logs" ? "运行日志" : view === "reviews" ? "资源待确认" : "任务中心"}
-        actions={view !== "jobs" ? [] : [
+        title={view === "reviews" ? "资源待确认" : "任务中心"}
+        actions={view !== "jobs" || bucket.key !== "done" ? [] : [
           {
             key: "clear-completed",
-            label: "清空已完成",
+            label: "清理已完成记录",
             icon: <Trash2 size={16} />,
             overflow: true,
             danger: true,
             hint: "删除已结束的作业列表记录，媒体历史保留。",
-            disabled: action.busy,
-            onSelect: clearCompleted,
+            disabled: action.busy || !!summary.error || !summary.data?.clearableCount,
+            onSelect: () => confirmation.ask({
+              title: "清理已完成记录",
+              message: `清理约 ${summary.data?.clearableCount || 0} 条已完成记录？不限当前筛选。系统作业记录会删除，媒体与媒体历史保留。`,
+              confirmLabel: "确认清理",
+              onConfirm: clearCompleted,
+            }),
           },
           {
             key: "clear-failed",
@@ -254,7 +272,7 @@ export function JobsPage() {
           },
         ]}
       />
-      {view === "logs" ? <LogsPanel /> : view === "reviews" ? (summary.isPending ? <Loading/> : canReadInbox ? <DecisionInbox inbox={inbox} scope={inboxScope} search={params.toString()}/> : <ResourceReviewPanel search={params.toString()} />) : (
+      {view === "reviews" ? (summary.isPending ? <Loading/> : canReadInbox ? <DecisionInbox inbox={inbox} scope={inboxScope} search={params.toString()}/> : <ResourceReviewPanel search={params.toString()} />) : (
         <>
         <div className="module-tabs" role="group" aria-label="按状态查看">
           {buckets.map((item) => (
@@ -269,7 +287,7 @@ export function JobsPage() {
             </button>
           ))}
         </div>
-        {(chips.length > 1 || activeFunction) && (
+        {(!canonical || bucket.key!=="attention") && (chips.length > 1 || activeFunction) && (
           <div className="job-chips" aria-label="按功能筛选">
             <button
               aria-pressed={!activeFunction}
@@ -290,7 +308,7 @@ export function JobsPage() {
             ))}
           </div>
         )}
-        {bucket.key === "attention" && (
+        {!canonical && bucket.key === "attention" && (
           <div className="job-chips">
             <select aria-label="按处理原因筛选" value={attention}
               onChange={event => selectFilters(activeFunction, event.target.value)}>
@@ -301,6 +319,11 @@ export function JobsPage() {
             </select>
           </div>
         )}
+        {canonical && bucket.key==="attention" && (attention || activeFunction) && <button className="quiet" onClick={()=>selectFilters("","")}>清除筛选 · 查看所有待办</button>}
+        {canonical && bucket.key==="attention" && !attention && !activeFunction && <label className="field-group">待办范围
+          <select value={inboxScope} onChange={event=>setParams({state:"attention",...(event.target.value==="resources"?{scope:"resources"}:{})})}>
+            <option value="all">所有待办</option><option value="resources">资源相关</option>
+          </select></label>}
         {backlog.map((queue) => (
           <p className="queue-alert" role="status" key={queue.label}>
             <AlertTriangle size={15} />
@@ -309,7 +332,7 @@ export function JobsPage() {
         ))}
         {confirmation.element}
         <ActionNotice feedback={action.feedback} />
-        {showInbox ? <DecisionInbox inbox={inbox} scope="all" search={params.toString()}/> : loadingDefault || list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !jobs.length ? (
+        {showInbox ? <DecisionInbox inbox={inbox} scope={inboxScope} canonical={canonical} search={params.toString()}/> : loadingDefault || list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !jobs.length ? (
           <Empty action={activeFunction || attention
             ? <button type="button" onClick={() => selectFilters("", "")}>清除筛选</button>
             : bucket.key !== "attention" && hasAttention
@@ -325,7 +348,7 @@ export function JobsPage() {
               return (
                 <article className="job-card" key={job.id}>
                   <div className="job-card-body">
-                    <button type="button" className="job-card-main job-title" onClick={() => navigate(jobDetailUrl(job.id), { state: { jobSearch: params.toString() } })}>
+                    <button type="button" className="job-card-main job-title" onClick={() => navigate(canonical && bucket.key==="attention" ? decisionHref(job.id) : jobDetailUrl(job.id), { state: { jobSearch: params.toString(),decisionReturn:"/jobs?"+params } })}>
                       <strong>{job.title}</strong><Status value={job.state} label={state} />
                     </button>
                     {metadata && <p className="job-metadata">{metadata}</p>}

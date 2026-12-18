@@ -40,7 +40,7 @@ it("先明确扫描和自动入库影响，确认后从原地址查这次作业"
   fireEvent.click(screen.getByRole("button", { name: /^扫描并入库$/ }));
   const dialog = within(await screen.findByRole("dialog"));
   expect(dialog.getByText(/扫描 \/TempTest\/人工入库/)).toBeTruthy();
-  expect(dialog.getByText(/没有文件冲突的分组将自动入库/)).toBeTruthy();
+  expect(dialog.getByText(/无冲突的文件会自动入库/)).toBeTruthy();
   expect(calls.filter(({method}) => method === "POST")).toEqual([]);
   fireEvent.click(dialog.getByRole("button", { name: "开始扫描并入库" }));
   await waitFor(() => expect(screen.getByTestId("search").textContent).toContain("run=new-run"));
@@ -71,4 +71,17 @@ it("深链接恢复原分组，遇到文件冲突不给确认替换的入口", a
     expect.objectContaining({ url: "/api/v1/temp-import/runs/old-run/groups/g-1/import",
       body: expect.not.objectContaining({confirmToken: expect.anything()}) }),
   ]);
+});
+
+it.each([true,false])("仅在上次旧预演仍存在时显示历史入口：%s",async(exists)=>{
+  window.localStorage.setItem("automedia.manual-temp-preview","prior-test");
+  try {
+    const calls=setup("/library/import",url=>url.includes("/previews/prior-test")
+      ? exists ? {jobId:"prior-test",state:"succeeded",total:0,items:[]} : null
+      : url.endsWith("/settings") ? {tempDir:"/test"} : null);
+    await waitFor(()=>expect(calls.some(call=>call.url.includes("/previews/prior-test"))).toBe(true));
+    if(exists) expect(await screen.findByRole("link",{name:"查看旧预演记录"})).toHaveAttribute("href","/library/import/history/prior-test");
+    else expect(screen.queryByRole("link",{name:"查看旧预演记录"})).not.toBeInTheDocument();
+    expect(calls.every(call=>call.method==="GET")).toBe(true);
+  } finally { window.localStorage.removeItem("automedia.manual-temp-preview"); }
 });

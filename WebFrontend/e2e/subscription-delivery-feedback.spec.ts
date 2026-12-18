@@ -20,7 +20,9 @@ test("入库回执按原转存汇总，缺集没有回执", async ({ page }) => 
     deliveryBatches: [{ episodes: [{ season: 1, episode: 1 }, { season: 1, episode: 2 }] }],
   } }));
   await page.goto("/subscriptions/sub-1?ep=all");
-  const evidence = page.getByRole("region", { name: "NAS 入库回执" });
+  const evidence = page.locator('details[aria-label="NAS 入库回执"]');
+  await expect(evidence.locator(":scope > summary")).toHaveText("入库回执");
+  await evidence.locator(":scope > summary").click();
   await expect(evidence).toContainText("不代表播放器已收录");
   await evidence.getByText("同一次转存 · 2 集", { exact: true }).click();
   await expect(evidence.getByText("S01E01、S01E02", { exact: true })).toBeVisible();

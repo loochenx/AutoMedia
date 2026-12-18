@@ -174,7 +174,7 @@ test("失败任务在列表和详情页都显示原因", async ({ page }) => {
   const record = page.locator("summary").filter({ hasText: "执行记录与任务信息" });
   await record.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByText("错误标识 pansousearcherror")).toBeVisible();
+  await expect(page.getByText(/pansousearcherror/)).toHaveCount(0);
 });
 
 test("只有错误码没有描述的失败任务仍然显示原因", async ({ page }) => {
@@ -182,5 +182,6 @@ test("只有错误码没有描述的失败任务仍然显示原因", async ({ pa
   await expect(page.locator(".job-failure").filter({ hasText: "connecttimeout" })).toBeVisible();
 
   await page.goto("/jobs/job-3");
-  await expect(page.getByRole("alert")).toContainText("connecttimeout");
+  await expect(page.getByRole("alert")).toContainText("连接超时，任务未完成。");
+  await expect(page.getByText(/connecttimeout/)).toHaveCount(0);
 });

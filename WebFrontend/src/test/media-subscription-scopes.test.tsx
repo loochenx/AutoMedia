@@ -9,7 +9,7 @@ const scope = (subscriptionId: string, season: number | null, startEpisode = 1) 
   ({subscriptionId, title:"同名剧", season, startEpisode});
 const whole = scope("all-seasons", null), second = scope("only-S2", 2, 4), paused = scope("paused-S3", 3);
 const episode = (season: number, ep: number, status = "not_in_library") =>
-  ({season, episode:ep, title:`标题 ${season}-${ep}`, aired:status !== "not_aired", status});
+  ({season, episode:ep, title:`标题 ${season}-${ep}`, airDate:status === "not_aired" ? "2099-01-01" : "2000-01-01", aired:status !== "not_aired", status});
 function show(media: object, entry = "/library/l123") {
   const fetch = vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(String(input).includes("/library/") ?
     {id:"l123",tmdbId:901,title:"同名剧",kind:"tv",...media} : {id:901,mediaType:"tv",title:"同名剧",seasons:[{season:2,name:"第 2 季",episodeCount:4}]}),
@@ -55,4 +55,38 @@ it("只有同名关联提示而没有可信 ID 时，不猜订阅也不再创建
   expect(screen.queryByRole("link",{name:"查看订阅"})).toBeNull();
   expect(screen.queryByRole("link",{name:"追更订阅"})).toBeNull();
   expect(within(screen.getByText("标题 1-1").closest(".episode") as HTMLElement).queryByRole("link")).toBeNull();
+});
+
+it("单集订阅不会把库中分母收窄，范围外未入库不计订阅缺集", async () => {
+  show({subscriptionTracked:true, presentEpisodeCount:1, expectedEpisodeCount:1, expectedEpisodeCountKnown:true,
+    subscriptionScopes:[scope("single",1,6)], gapScopes:[scope("single",1,6)],
+    episodes:[episode(1,1,"running"),episode(1,2),episode(1,3),episode(1,4),episode(1,5),episode(1,6,"completed")]});
+  expect(await screen.findByText("库中 1/6 集")).toBeInTheDocument();
+  expect(screen.getByText(/订阅范围：第 1 季第 6 集起/)).toHaveTextContent("已播范围已入库 1/1 集");
+  expect(screen.getByText("标题 1-1").closest(".episode")).toHaveTextContent("未入库");
+  expect(screen.getByText("标题 1-6").closest(".episode")).toHaveTextContent("已入库");
+});
+
+it("目标内已播且正在处理，缺少 NAS 条目时仍是缺集",async()=>{
+  show({subscriptionScopes:[scope("target",1,1)],gapScopes:[scope("target",1,1)],episodes:[episode(1,1,"running")]});
+  const row=(await screen.findByText("标题 1-1")).closest(".episode");
+  expect(row).toHaveTextContent("缺集");
+});
+
+it("旧接口仅有任务的 aired=true 和无日期缓存的 aired=false 都不推断播期", async()=>{
+  show({subscriptionScopes:[scope("target",1,1)],gapScopes:[scope("target",1,1)],episodes:[
+    {...episode(1,1,"running"),airDate:null, aired:true},
+    {...episode(1,2,"not_aired"),airDate:null, aired:false},
+    {...episode(1,3),airDate:"2026-02-31", aired:true},
+    {...episode(1,4),airDate:"2099-01-01",aired:false},
+    {...episode(1,5,"completed"),airDate:null,airState:"unknown",aired:false},
+  ]});
+  for (const i of [1,2,3]) {
+    const row=(await screen.findByText("标题 1-"+i)).closest(".episode") as HTMLElement;
+    expect(row).toHaveTextContent("未入库 · 播期未知");
+    expect(within(row).queryByRole("link")).toBeNull();
+  }
+  expect(screen.getByText("标题 1-4").closest(".episode")).toHaveTextContent("待播出");
+  expect(screen.getByText("标题 1-5").closest(".episode")).toHaveTextContent("已入库");
+  expect(screen.queryByText(/已播范围已入库/)).toBeNull();
 });

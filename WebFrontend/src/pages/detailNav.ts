@@ -5,12 +5,36 @@
 
 // Parameters that only mean something on a detail view. They must not follow
 // the user back to the list, or the next detail link would inherit them.
-const DETAIL_ONLY = ["id", "job", "task", "action", "episode", "ep", "scan", "intakeOp", "receipt", "packOp", "packBatch"];
+const DETAIL_ONLY = ["id", "job", "task", "action", "episode", "ep", "scan", "intakeOp", "receipt", "packOp", "packBatch", "gapOrigin"];
 
 function listSearch(search: URLSearchParams) {
   const next = new URLSearchParams(search);
   for (const key of DETAIL_ONLY) next.delete(key);
   return next.toString();
+}
+
+// A gap episode is a *list filter*, not a detail-only parameter. Carry only
+// this route's own filters; the nested string can never supply a return path.
+function gapFilters(search: URLSearchParams) {
+  const filters = new URLSearchParams();
+  for (const key of ["subscriptionId", "season", "episode", "filter", "offset", "receipt"]) {
+    const value = search.get(key);
+    if (value !== null) filters.set(key, value);
+  }
+  return filters;
+}
+
+export function withGapOrigin(path: string, search: URLSearchParams) {
+  const origin = gapFilters(search).toString();
+  // The empty string is an intentional origin (unfiltered gap list).
+  return `${path}${path.includes("?") ? "&" : "?"}gapOrigin=${encodeURIComponent(origin)}`;
+}
+
+export function gapOriginUrl(search: URLSearchParams, legacy?: unknown) {
+  const origin = search.get("gapOrigin") ?? (typeof legacy === "string" ? legacy : null);
+  if (origin === null) return null;
+  const filters = gapFilters(new URLSearchParams(origin)).toString();
+  return `/subscriptions/gaps${filters ? `?${filters}` : ""}`;
 }
 
 export function detailUrl(listPath: string, id: string, search: URLSearchParams) {

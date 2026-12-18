@@ -1,3 +1,4 @@
+import { decisionHref,useDecisionLinks } from "../features/jobs/decisionInbox";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -14,7 +15,7 @@ import "./upgrade.css";
 export type StorageView = "files" | "recycle" | "transfers";
 type Item = {
   id:string;path:string|null;original_path?:string;ownership?:string;state:string;version?:number;
-  transfer_id?:string;references_count?:number;size?:number;due_at?:string;files?:number;tasks?:number;
+  transfer_id?:string;work_title?:string;single_season?:number;single_episode?:number;delivered?:number;references_count?:number;size?:number;due_at?:string;files?:number;tasks?:number;
   asset_path?:string;canKeep?:boolean;canRestore?:boolean;failure_code?:string|null;
 };
 type Page = {items:Item[];total:number};
@@ -22,8 +23,15 @@ const titles = { files:"云端文件", recycle:"回收", transfers:"获取记录
 const states: Record<StorageView,Array<[string,string]>> = {
   files:[["candidate","候选"],["delivered","已入库"],["protected","保护中"],["recycled","已回收"]],
   recycle:[["protected","保护中"],["review","待确认"],["kept","已保留"],["restoring","恢复中"],["restored","已恢复"],["uncertain","待核对结果"],["recycled","已回收"]],
-  transfers:[["submitted","已提交"],["completed","已完成"],["failed","失败"]],
+  transfers:[["pending","等待处理"],["unconfirmed","待核对结果"],["submitted","已提交"],["completed","已完成"],["failed","失败"]],
 };
+const recycleGroups: Array<[string,string]> = [["needs_decision","需我处理"],["protected","受保护"],["finished","历史"]];
+function sidecar(path: string) {
+  const name = path.split("/").at(-1) || "";
+  return /\.(?:nfo|url|srt|vtt|ass|ssa|jpg|jpeg|png|txt|torrent)$/i.test(name) ||
+    /^(?:sample|trailer|预告片|样片)(?:\s*[-_.]?\s*\d+)?\.(?:mkv|avi|mp4|mov|m4v|ts|webm)$/i.test(name) ||
+    /(?:^|[/\\])(?:sample|samples|trailers)(?:[/\\])/i.test(path);
+}
 const pageLimit = 50;
 const canDecide=(item:Item,verb:RecycleDecision)=>Number.isSafeInteger(item.version) && Number(item.version)>0 &&
   (verb==="keep"?item.canKeep:item.canRestore)===true;
@@ -47,6 +55,7 @@ function FileDetails({item}: {item:Item}) {
     <dl className="detail-grid">
       <dt>当前位置</dt><dd>{item.path || "未知"}</dd>
       {item.original_path && item.original_path!==item.path && <><dt>原路径</dt><dd>{item.original_path}</dd></>}
+      {item.ownership && <><dt>文件归属</dt><dd>{{system:"系统管理",user:"个人文件",external:"外部管理"}[item.ownership] || "归属待核对"}</dd></>}
       <dt>有效引用</dt><dd>{Number.isSafeInteger(item.references_count) && Number(item.references_count)>=0 ? item.references_count+" 项" : "未知"}</dd>
     </dl>
     {item.transfer_id && <Link to={"/resources?view=transfers&batch="+encodeURIComponent(item.transfer_id)}>查看原获取批次</Link>}
@@ -60,6 +69,7 @@ function FileDetails({item}: {item:Item}) {
 export function ResourceStoragePage({view}: {view:StorageView}) {
   const [params,setParams] = useSearchParams();
   const location = useLocation();
+  const canonical=useDecisionLinks();
   const rawOffset=Number(params.get("offset"));
   const offset=Number.isSafeInteger(rawOffset) && rawOffset>0 && rawOffset<=100000 ? rawOffset : 0;
   const keyword=params.get("query") || "";
@@ -82,6 +92,9 @@ export function ResourceStoragePage({view}: {view:StorageView}) {
     }),{signal}),
     enabled:!batch || view!=="transfers",
   });
+  const items = loadingList.data?.items ?? [];
+  const isAttachment = (item: Item) => view === "files" && item.state === "candidate" && sidecar(item.path || "");
+  const attachments = items.filter(isAttachment);
   const setFilter=(name:string,value:string)=>setParams(previous=>{
     const next=new URLSearchParams(previous);
     if(name!=="offset") next.delete("offset");
@@ -137,24 +150,36 @@ export function ResourceStoragePage({view}: {view:StorageView}) {
       <div className="upgrade-fields">
         <label>文件或目录<input value={keyword} maxLength={128} onChange={event=>setFilter("query",event.target.value)}/></label>
         <label>状态<select value={state} onChange={event=>setFilter("state",event.target.value)}>
-          <option value="">全部状态</option>{states[view].map(([key,label])=><option key={key} value={key}>{label}</option>)}
+          <option value="">全部状态</option>{(view==="recycle" ? [...recycleGroups,...states.recycle.filter(([s])=>s===state && !recycleGroups.some(([v])=>v===s))] : states[view]).map(([key,label])=><option key={key} value={key}>{label}</option>)}
         </select></label>
       </div>
       {loadingList.isLoading ? <Loading/> : loadingList.error ? <ErrorState error={loadingList.error}/> :
         !loadingList.data?.items?.length ? <Empty>暂无符合条件的记录</Empty> :
-        <section className="panel"><ul>{loadingList.data.items.map(item=>{
+        <section className="panel"><ul>{items.filter(item=>!isAttachment(item)).map(item=>{
           const display=item.path?.split("/").filter(Boolean).at(-1) || "批次未记录目录";
+          const batchTitle = item.work_title ? item.work_title + (item.single_episode ? " · S" + String(item.single_season ?? 0).padStart(2,"0") + "E" + String(item.single_episode).padStart(2,"0") : "") :
+            (/^[a-f0-9-]{32,36}$/i.test(display) || !item.path ? "获取批次" : display);
           const title=states[view].find(([key])=>key===item.state)?.[1] ?? upgradeLabels[item.state] ?? item.state;
+          const needsReview=canonical && view==="recycle" && item.state==="review" && canDecide(item,"keep") && params.get("pending")!=="recycle:"+item.id;
           return <li className="upgrade-row" key={item.id}>
-            <div><strong>{display}</strong><p>{title}
-              {item.ownership ? " · "+({system:"系统管理",user:"个人文件",external:"外部管理"}[item.ownership] || "归属待核对") : ""}
+            <div><strong>{view==="transfers" ? batchTitle : display}</strong><p>{title}
+              {view==="transfers" && item.files != null ? " · " + item.files + " 个云端文件" : ""}
+              {view==="transfers" && item.delivered != null ? " · " + item.delivered + " 个入库回执" : ""}
+              {view!=="files" && item.ownership ? " · "+({system:"系统管理",user:"个人文件",external:"外部管理"}[item.ownership] || "归属待核对") : ""}
               {item.due_at && item.state==="protected" ? " · 保护至 "+dateTimeLabel(item.due_at) : ""}</p></div>
             {view==="files" && <FileDetails item={item}/>}
             {view==="transfers" && <Link to={"/resources?view=transfers&batch="+encodeURIComponent(item.id)}>查看批次详情</Link>}
-            {view==="recycle" && canDecide(item,"keep") && !(hasReceipt && entry===item.id) && <button disabled={action.busy} onClick={()=>recycleAction(item,"keep")}>保留文件</button>}
-            {view==="recycle" && canDecide(item,"restore") && !(hasReceipt && entry===item.id) && <button disabled={action.busy} onClick={()=>recycleAction(item,"restore")}>恢复旧版</button>}
+            {needsReview && <Link to={decisionHref("recycle:"+item.id)} state={{decisionReturn:location.pathname+location.search}}>处理待办</Link>}
+            {!needsReview && view==="recycle" && canDecide(item,"keep") && !(hasReceipt && entry===item.id) && <button disabled={action.busy} onClick={()=>recycleAction(item,"keep")}>保留文件</button>}
+            {!needsReview && view==="recycle" && canDecide(item,"restore") && !(hasReceipt && entry===item.id) && <button disabled={action.busy} onClick={()=>recycleAction(item,"restore")}>恢复旧版</button>}
           </li>;
         })}</ul>
+        {attachments.length>0 && <details>
+          <summary>其他文件（{attachments.length}）</summary>
+          <ul>{attachments.map(item=><li className="upgrade-row" key={item.id}>
+            <div><strong>{item.path?.split("/").at(-1)}</strong><p>随附文件</p></div><FileDetails item={item}/>
+          </li>)}</ul>
+        </details>}
         <OffsetPager label={titles[view]+"分页"} offset={entry ? 0 : offset} limit={pageLimit} total={loadingList.data.total}
           disabled={loadingList.isFetching} onChange={next=>setFilter("offset",next?String(next):"")}/>
         </section>}

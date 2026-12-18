@@ -60,6 +60,56 @@ def _options(conn: sqlite3.Connection,series_id: str,snapshot_id: str | None) ->
     return EpisodeSeriesOptions(seriesId=series_id,options=result[:512],truncated=len(result)>512)
 
 
+def pending_numbering_links(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> dict:
+    """Only deep-link source rows belonging to ONE proved segment and ONE live bound task.
+
+    Avoid scanning the source catalogue on ordinary browsing: first check the
+    visible page's exact series for live numbering decisions using local metadata.
+    A generic unmapped resource is not an instruction to create a task.
+    """
+    from app.job_center.constants import PIPELINE_VISIBLE_SQL
+    from app.job_center.read_model import _ATTENTION_SQL, _MEDIA_EVENT_FIELDS_SQL, _MEDIA_JOB_STATE_SQL
+    from .numbering_review import work_preview
+
+    if not rows:
+        return {}
+    series=list({r["series_id"] for r in rows})
+    active=conn.execute(f"""WITH media_base AS (
+        SELECT task.*, b.episode_id AS bound_episode, b.output_tmdb_id AS bound_tmdb,
+               {_MEDIA_EVENT_FIELDS_SQL}
+          FROM pipeline_task task JOIN episode_task_binding b ON b.task_id=task.id
+          JOIN episode_identity identity ON identity.id=b.episode_id
+         WHERE identity.series_id IN (SELECT value FROM json_each(?))
+           AND b.output_season=task.season AND b.output_episode=task.episode AND {PIPELINE_VISIBLE_SQL}
+    ), mapped AS (SELECT *, {_MEDIA_JOB_STATE_SQL} AS state_group FROM media_base)
+    SELECT id,updated_at,bound_episode,bound_tmdb,season,episode FROM mapped
+     WHERE ({_ATTENTION_SQL})='episode_mapping' ORDER BY id LIMIT 201""",(json.dumps(series),)).fetchall()
+    if not active or len(active)>200:
+        return {}
+    tasks=defaultdict(list)
+    for r in active:
+        tasks[r["bound_tmdb"],r["bound_episode"],r["season"],r["episode"]].append(r)
+    scopes={r["primary_tmdb_id"] for r in rows} & {r["bound_tmdb"] for r in active}
+    if len(scopes)>3:
+        return {}
+    visible={(r["id"],r["number"]) for r in rows}
+    links=defaultdict(list)
+    evidence=defaultdict(set)
+    for tmdb in sorted(scopes):
+        for proposal in work_preview(conn,tmdb)["proposals"]:
+            for pair in proposal["pairs"]:
+                if pair["alreadyConfirmed"]:
+                    continue
+                bound=tasks[tmdb,pair["episodeId"],pair["targetSeason"],pair["targetEpisode"]]
+                for statement in pair["statementIds"]:
+                    key=(statement,pair["sourceEpisode"])
+                    if key in visible:
+                        evidence[key].add((proposal["token"],pair["episodeId"]))
+                        links[key].extend({"id":"media:"+t["id"],"updatedAt":t["updated_at"],
+                                           "proposalToken":proposal["token"]} for t in bound)
+    return {key:matches[0] for key,matches in links.items() if len(matches)==1 and len(evidence[key])==1}
+
+
 def resource_resolution_page(conn: sqlite3.Connection,resource_id: str, *, cursor: str | None=None,limit: int=20,
                              origin_id: str | None=None,statement_id: str | None=None,declared_episode: int | None=None,
                              preview: NumberingChoice | None=None) -> EpisodeResolutionPage:
@@ -104,6 +154,7 @@ def resource_resolution_page(conn: sqlite3.Connection,resource_id: str, *, curso
     targets={target for value in resolutions.values() for match in value.matches for target in match.episode_ids}
     projected_targets=project_targets(conn,targets)
     items=[];options={}
+    links=pending_numbering_links(conn,rows) if preview is None else {}
     for row in rows:
         value=resolutions.get((row['id'],row['number']))
         projected=[]
@@ -114,6 +165,7 @@ def resource_resolution_page(conn: sqlite3.Connection,resource_id: str, *, curso
             workTitle=row['title'],primaryTmdbId=row['primary_tmdb_id'],declaredSeason=row['claim_season'] if row['claim_season']>=0 else None,
             declaredEpisode=row['number'],revision=row['revision'],status=value.status if value else ResolutionStatus.CONFLICT,
             reason=value.reason if value else failures.get(row['id'],'source_changed'),
+            **({"pendingDecision":links[row["id"],row["number"]]} if (row["id"],row["number"]) in links else {}),
             selected=NumberingChoice(mode=value.claim.mode,variantId=value.claim.variant_id,sourceTmdbId=value.claim.source_tmdb_id) if value else NumberingChoice(),targets=projected))
         if row['series_id'] not in options:options[row['series_id']]=_options(conn,row['series_id'],row['active_snapshot_id'])
     pending=bool(conn.execute('''SELECT 1 FROM resource_media_binding b JOIN catalog_media m ON m.id=b.media_id

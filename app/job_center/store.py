@@ -627,13 +627,20 @@ class JobStore:
         subscriptions and media details.  The read model uses the watermark
         to hide terminal rows from the task center without deleting them.
         """
-        cleared_at = iso()
-        with self.conn:
+        # Serialize concurrent clears before reading either the existing
+        # watermark or job history. Each receipt counts only its own changes.
+        with write_transaction(self.conn):
+            previous = self.conn.execute(
+                "SELECT media_cleared_before FROM job_center_clear_state WHERE id = 1"
+            ).fetchone()
+            lower = (previous[0] if previous else None) or ""
+            cleared_at = max(lower, iso())
             job_count = self._clear_history(("succeeded", "cancelled"))
             media_count = int(self.conn.execute(
-                """SELECT COUNT(*) FROM pipeline_task
-                   WHERE state IN ('adopted', 'cancelled', 'completed')
-                     AND COALESCE(completed_at, updated_at) <= ?""",
+                f"""SELECT COUNT(*) FROM pipeline_task task
+                   WHERE task.state IN ('adopted', 'cancelled', 'completed')
+                     AND {PIPELINE_VISIBLE_SQL}
+                     AND COALESCE(task.completed_at, task.updated_at) <= ?""",
                 (cleared_at,),
             ).fetchone()[0])
             self.conn.execute(

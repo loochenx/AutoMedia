@@ -70,9 +70,9 @@ export function MediaSearch({
               />
               <div className="poster-badges">
                 {(item.subscribed || item.subscriptionTracked) && (
-                  <Status value="subscribed" label="已订阅" />
+                  <Status value="subscribed" label={kind === "tv" ? "有订阅" : "已订阅"} />
                 )}
-                {item.inLibrary && <Status value="ok" label="已入库" />}
+                {item.inLibrary && <Status value="ok" label={kind === "tv" ? "库中有剧集" : "已入库"} />}
               </div>
             </div>
             <strong>{item.title || item.name}</strong>

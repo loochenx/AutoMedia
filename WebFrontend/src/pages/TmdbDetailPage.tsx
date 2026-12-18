@@ -166,7 +166,7 @@ export function TmdbDetailPage() {
       <div className="detail-stack tmdb-subscription-detail">
         <MediaOverview label="作品概况" title={media.title} poster={media.posterURL}>
           <div className="media-overview-meta"><span>{mediaTypeLabel(kind)}</span><span>{media.firstAirDate || media.releaseDate}</span></div>
-          <p>{media.overview || "暂无简介"}</p>
+          {media.overview && <p>{media.overview}</p>}
         </MediaOverview>
         {kind === "tv" && (
           <section className="subscription-confirmation" aria-labelledby="subscription-confirmation-title">
@@ -243,7 +243,7 @@ export function TmdbDetailPage() {
             <dt>TMDB ID</dt><dd>{media.tmdbId || tmdbId}</dd>
             <dt>首播</dt><dd>{media.firstAirDate || media.releaseDate || "—"}</dd>
             {media.genres?.length ? <><dt>类型标签</dt><dd>{media.genres.join("、")}</dd></> : null}
-            {media.inLibrary != null && <><dt>媒体库</dt><dd>{media.inLibrary ? "已入库" : "未入库"}</dd></>}
+            {media.inLibrary != null && <><dt>媒体库</dt><dd>{media.inLibrary ? (kind === "tv" ? "库中有剧集" : "已入库") : "未入库"}</dd></>}
             <dt>订阅</dt><dd>{subscribed ? "已订阅" : archivedId ? "已归档" : "未订阅"}</dd>
           </dl>
         </details>

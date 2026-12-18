@@ -5,7 +5,7 @@ test("媒体详情只跳到可信订阅范围；旧服务未回传范围时不�
   await installMobileFixtures(page);
   await page.route("**/api/v1/library/work-42",route=>route.fulfill({json:{
     id:"work-42",tmdbId:42,title:"跨季走查",kind:"tv",subscriptionTracked:true,
-    episodes:[{season:2,episode:3,title:"本集",aired:true,status:"not_in_library"}],
+    episodes:[{season:2,episode:3,title:"本集",airDate:"2000-01-01",aired:true,status:"not_in_library"}],
     gapScopes:[{subscriptionId:"sub-42",title:"跨季走查",season:2,startEpisode:3}],
   }}));
   let sendScope = true;
@@ -55,5 +55,28 @@ test("媒体追更先选季；归档季只读打开原订阅，不创建或恢�
   await expect(page.getByRole("button",{name:"恢复订阅"})).toBeVisible();
   await page.getByRole("link",{name:"返回媒体详情"}).click();
   await expect(page).toHaveURL(/\/library\/from-library$/);
+  expect(writes).toEqual([]);
+});
+
+
+test("没有播期的任务和缓存不显示缺集或待播出，也不能作为缺集发起操作",async({page})=>{
+  await installMobileFixtures(page);
+  const writes:string[]=[];
+  page.on("request",r=>{ if(r.url().includes("/api/v1/") && r.method()!=="GET") writes.push(r.method()); });
+  await page.route("**/api/v1/library/unknown-air",r=>r.fulfill({json:{
+    id:"unknown-air",title:"综测",kind:"tv",gapScopes:[{subscriptionId:"sub",title:"综测",season:1,startEpisode:1}],
+    episodes:[{season:1,episode:1,title:"仅任务",aired:true,status:"transferring"},
+      {season:1,episode:2,title:"未定档",aired:false,airState:"unknown",status:"air_date_unknown"},
+      {season:1,episode:3,title:"有日期",aired:false,airState:"scheduled",status:"not_aired"},
+      {season:1,episode:4,title:"已在库",aired:false,airState:"unknown",status:"completed"}],
+  }}));
+  await page.goto("/library/unknown-air");
+  for(const title of ["仅任务","未定档"]){
+    const row=page.locator(".episode").filter({has:page.getByText(title,{exact:true})});
+    await expect(row).toContainText("未入库 · 播期未知");
+    await expect(row.getByRole("link")).toHaveCount(0);
+  }
+  await expect(page.locator(".episode").filter({hasText:"有日期"})).toContainText("待播出");
+  await expect(page.locator(".episode").filter({hasText:"已在库"})).toContainText("已入库");
   expect(writes).toEqual([]);
 });

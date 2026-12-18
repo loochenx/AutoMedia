@@ -619,6 +619,7 @@ class LibraryOptionItem(TransportModel):
 
 
 class LibraryEpisode(TransportModel):
+    airState: Literal["unknown", "scheduled", "due"] = "unknown"
     season: int
     episode: int
     title: str | None = None
@@ -1244,6 +1245,7 @@ class NotificationCondition(TransportModel):
 
 class NotificationsResponse(TransportModel):
     decisionInbox: bool | None = None
+    decisionDeepLinks: bool | None = None
     unread: int = 0
     items: list[NotificationItem] = Field(default_factory=list)
     conditions: list[NotificationCondition] = Field(default_factory=list)

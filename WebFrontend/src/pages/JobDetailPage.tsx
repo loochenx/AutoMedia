@@ -1,15 +1,16 @@
+import { decisionHref,useDecisionLinks } from "../features/jobs/decisionInbox";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DiagnosticDetails } from "../components/DiagnosticDetails";
 import { useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { api, post, safeExternalUrl } from "../api";
+import { ApiError, api, post, safeExternalUrl } from "../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../components/UI";
 import { stateLabel } from "../contexts/JobTrackerContext";
-import { useActionFeedback } from "../hooks";
+import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import { checkEpisodeSearch, episodeWorkActive, episodeWorkLabel, queueEpisodeSearch, refreshEpisodeViews } from "../features/episodes/episodeWork";
 import { PipelineSteps, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobDetailUrl, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../features/jobs/presentation";
-import { listUrl } from "./detailNav";
+import { gapOriginUrl, listUrl } from "./detailNav";
 import type { JobDetail } from "../types";
 import { dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, resourceWaitLabels, transferStateLabel } from "../uiLabels";
 
@@ -18,10 +19,48 @@ function searchIsCurrent(job: JobDetail) {
     && ["pending_search", "searching", "waiting_resource"].includes(job.pipelineState || job.state);
 }
 
+function transientReadError(error: Error) {
+  return !(error instanceof ApiError) || error.status === 408 || error.status === 429 || error.status >= 500;
+}
+
+const publicFailureReasons: Record<string, string> = {
+  connecttimeout: "连接超时，任务未完成。",
+  readtimeout: "等待响应超时，任务未完成。",
+  transfer_timeout: "下载超时，请先核对原转存，勿重复提交。",
+  offline_unconfirmed: "下载结果未确认，请先核对原转存，勿重复提交。",
+  share_receive_rejected: "115 未接受这次转存，请检查云盘目录和登录状态。",
+  file_not_matched: "未匹配到本集视频，请核对文件或换源。",
+  season_unknown: "季号未确认，请核对编号或换源。",
+};
+
+const providerOutcomes: Record<string, string> = {
+  failed: "115 未能完成这次处理。",
+  not_found: "115 尚未返回本次处理记录。",
+  duplicate: "115 提示已有记录，尚未核对文件。",
+  already_received: "115 提示已有记录，尚未核对文件。",
+  unknown: "115 暂未确认本次处理结果。",
+};
+
+function publicJobReason(job: JobDetail) {
+  const message = job.error?.message;
+  const businessError = message !== job.providerMessage && message !== job.error?.code ? message : "";
+  const known = job.episodeReviewResult || job.deliveryHoldReason || businessError
+    || (job.resourceWait ? resourceWaitLabels[job.resourceWait.reason] : "")
+    || job.assetDeliveryReason;
+  if (known) return known;
+  const code = job.error?.code;
+  if (code && Object.hasOwn(publicFailureReasons, code)) return publicFailureReasons[code];
+  const outcome = job.providerState;
+  if (outcome && Object.hasOwn(providerOutcomes, outcome)) return providerOutcomes[outcome];
+  return job.state === "failed" ? "任务未完成，暂无可核实的失败原因。" : "";
+}
+
 export function JobDetailPage() {
   const { jobId = "" } = useParams();
   const navigate = useNavigate();
-  const { state: returnState } = useLocation();
+  const location = useLocation();
+  const { state: returnState, search: returnQuery } = location;
+  const canonical = useDecisionLinks();
   const queryClient = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
@@ -29,22 +68,26 @@ export function JobDetailPage() {
   const [accepted, setAccepted] = useState<{ owner: string; id: string } | null>(null);
   const checkOnly = uncertainJob === jobId;
   const acceptedSearch = accepted?.owner === jobId ? accepted.id : null;
+  const poll = useVisiblePollInterval(3000);
   const detail = useQuery({
     queryKey: ["job", jobId],
     queryFn: ({ signal }) => api<JobDetail>(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { signal }),
     enabled: Boolean(jobId),
+    retry: (attempt, error) => attempt < 1 && transientReadError(error),
     refetchInterval: query => {
       const job = query.state.data;
-      if (query.state.status === "error" || document.hidden) return false;
-      if (job?.episodeWork?.kind === "review" && episodeWorkActive(job.episodeWork)) return 3000;
+      if (!poll) return false;
+      if (query.state.error) return job && transientReadError(query.state.error) ? 10000 : false;
+      if (job?.episodeWork?.kind === "review" && episodeWorkActive(job.episodeWork)) return poll;
       if (job && searchIsCurrent(job) && (episodeWorkActive(job.episodeWork)
-        || (acceptedSearch && job.episodeWork?.jobId !== acceptedSearch) || checkOnly)) return 3000;
+        || (acceptedSearch && job.episodeWork?.jobId !== acceptedSearch) || checkOnly)) return poll;
       if (job && tracksOriginalTransfer(job) && job.transferState !== "completed") return 10000;
-      return isFinishedJob(job?.state) ? false : 3000;
+      return isFinishedJob(job?.state) ? false : poll;
     },
     refetchOnWindowFocus: true,
   });
   const act = async (path: string) => {
+    if (queryClient.getQueryState(["job", jobId])?.error) return;
     return action.run(async () => {
       const result = await post<Partial<Pick<JobDetail, "id">>>(path);
       await Promise.all([
@@ -55,17 +98,26 @@ export function JobDetailPage() {
         queryClient.invalidateQueries({ queryKey: ["subscriptions", "gaps"] }),
       ]);
       if (path.endsWith("/retry") && result.id && result.id !== job.id) {
-        navigate(`/jobs/${encodeURIComponent(result.id)}`, { replace: true, state: returnState });
+        navigate(`${jobDetailUrl(result.id)}${returnQuery}`, { replace: true, state: returnState });
       }
       return result;
     }, path.endsWith("/cancel") ? "已请求取消" : "已重新排队");
   };
 
+  const refresh = <button type="button" disabled={detail.isFetching} onClick={() => void detail.refetch()}>
+    {detail.isFetching ? "正在读取…" : "重新读取"}
+  </button>;
   if (detail.isLoading) return <><BackLink /><Loading /></>;
-  if (detail.error) return <><BackLink /><ErrorState error={detail.error} /></>;
+  if (detail.error instanceof ApiError && detail.error.status === 404) {
+    return <><BackLink /><Empty>任务不存在或已被清理</Empty></>;
+  }
+  if (detail.error && (!detail.data || !transientReadError(detail.error))) {
+    return <><BackLink /><ErrorState error={detail.error} />{refresh}</>;
+  }
   if (!detail.data) return <><BackLink /><Empty>任务不存在或已被清理</Empty></>;
 
   const job = detail.data;
+  const stale = Boolean(detail.error);
   const originalTransfer = job.relatedTasks?.find((item) => item.relation === "original_transfer");
   const semantics = taskSemantics(job);
   const review = episodeReviewAction(job);
@@ -81,11 +133,20 @@ export function JobDetailPage() {
   const providerIsProcessing = job.pipelineState === "transferring" && job.state === "running"
     && (job.providerState === "pending" || job.providerState === "processing" || job.providerState === "queued");
   const waitsAutomatically = job.resourceWait?.reason === "link_backoff";
-  const currentReason = job.episodeReviewResult || job.error?.message || job.deliveryHoldReason
-    || (job.resourceWait ? resourceWaitLabels[job.resourceWait.reason] : "")
-    || job.providerMessage || job.assetDeliveryReason || (job.error?.code ? `执行失败（${job.error.code}）` : "");
-  const openEpisodeAction = (href: string) => navigate(href, {
-    state: { ...returnState, episodeActionBack: jobDetailUrl(job.id), jobReturnState: returnState },
+  const currentReason = publicJobReason(job);
+  const stateLabelText = taskStateLabel(job);
+  const deliveryNote = semantics?.deliveryReason !== currentReason && semantics?.deliveryReason !== stateLabelText
+    ? semantics?.deliveryReason : undefined;
+  const decisionReturn = gapOriginUrl(new URLSearchParams(returnQuery), returnState?.gapSearch)
+    ?? (location.pathname + returnQuery);
+  const openEpisodeAction = (href: string) => canonical && job.kind === "media_pipeline" && job.domainTaskId &&
+      (review?.code === "numbering" || review?.code === "file_selection" || review?.code === "original_request" ||
+        waitAction?.code === "numbering" || job.canSelectCandidate) &&
+      new URLSearchParams(returnQuery).get("pending") !== job.id ?
+    navigate(decisionHref("media:" + job.domainTaskId, undefined, undefined, decisionReturn), {
+      state: { decisionReturn, decisionReturnState: returnState },
+    }) : navigate(href, {
+    state: { ...returnState, episodeActionBack: `${jobDetailUrl(job.id)}${returnQuery}`, jobReturnState: returnState },
   });
   // 用任务起止时间定位日志；运行中的任务仅限定起点。
   const logWindow = new URLSearchParams({ view: "logs" });
@@ -97,16 +158,19 @@ export function JobDetailPage() {
       {!returnState?.decision && <BackLink />}
       <ReviewNextLink/>
       <PageHeader title={job.title || "任务详情"} />
-      {confirmation.element}
+      {!stale && confirmation.element}
       <ActionNotice feedback={action.feedback} />
+      {stale && <div className="row-actions">
+        <p role="status">暂时无法刷新，显示上次读取的结果 · {dateTimeLabel(new Date(detail.dataUpdatedAt).toISOString())}</p>{refresh}
+      </div>}
       <div className="detail-stack">
         <div className="detail-hero">
-          <Status value={job.state} label={taskStateLabel(job)} />
+          <Status value={job.state} label={stateLabelText} />
           {/* 媒体任务由步骤条展示阶段，避免重复。 */}
           {job.kind !== "media_pipeline" && <strong>{pipelineStageLabel(job.stage)}</strong>}
         </div>
         {job.episodeOutput && <p className="muted">任务整理编号 {episodeOutputLabel(job.episodeOutput)}</p>}
-        {currentReason && !workPending && (job.error && !job.episodeReviewResult && !workPending
+        {currentReason && currentReason !== stateLabelText && !workPending && ((job.state === "failed" || job.error) && !job.episodeReviewResult
           ? <section className="failure-panel" role="alert"><p className="failure-message">{currentReason}</p></section>
           : <p className="job-current-reason">{currentReason}</p>)}
         {providerIsProcessing && <p role="status">
@@ -116,7 +180,7 @@ export function JobDetailPage() {
           {episodeWorkLabel(work)}{work.nextRunAt ? ` · ${dateTimeLabel(work.nextRunAt)}` : ""}
         </p> : workPending && <p role="status">补搜已排队</p>}
         {job.resourceWait?.retryAt && <p className="job-next-step">重试时间 {dateTimeLabel(job.resourceWait.retryAt)}</p>}
-        <div className="job-next-actions" aria-label="下一步操作">
+        {!stale && <div className="job-next-actions" aria-label="下一步操作">
           {inSearch && checkOnly ? <button disabled={action.busy} onClick={() => void action.run(async () => {
             if (!job.domainTaskId) return null;
             const current = await checkEpisodeSearch([job.domainTaskId]);
@@ -161,7 +225,7 @@ export function JobDetailPage() {
               </button>}
             </div>
           </details>}
-        </div>
+        </div>}
         {job.transferState && <details className="transfer-status panel secondary-details">
           <summary>{job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")}详情<span className="disclosure-meta">{transferStateLabel(job.transferState)}</span></summary>
           <div className="detail-grid">
@@ -169,7 +233,6 @@ export function JobDetailPage() {
             {job.providerCode && <><span>115 返回码</span><strong>{job.providerCode}</strong></>}
             {job.providerReceiveId && <><span>接收任务</span><strong>{job.providerReceiveId}</strong></>}
             {job.providerProgress != null && <><span>处理进度</span><strong>{job.providerProgress}%</strong></>}
-            {job.providerMessage && <><span>最近结果</span><strong>{job.providerMessage}</strong></>}
             {(job.transferUrl || job.shareUrl) && <><span>{job.transferType === "ed2k" ? "电驴地址" : job.transferType === "magnet" ? "磁力地址" : "转存地址"}</span><strong className="break-all">{job.transferUrl || job.shareUrl}</strong></>}
             {job.transferType === "share" && job.accessCode && <><span>访问码</span><strong>{job.accessCode}</strong></>}
             {/* 这几项都可能没有值，写成「未选择 / — / 单集转存」只是把空行占满，
@@ -181,23 +244,21 @@ export function JobDetailPage() {
             {job.sharedTransfer && <><span>共享季包</span><strong>{`${job.relatedEpisodeCount || 0} 集共用一次转存`}</strong></>}
           </div>
         </details>}
-        {semantics && <section className="panel">
-          <div className="panel-head"><h3>交付状态</h3></div>
+        {(semantics?.deliveryAt || deliveryNote) && <section className="panel">
+          <div className="panel-head"><h3>交付依据</h3></div>
           <div className="detail-grid">
-            <span>资产交付</span><strong>{semantics.delivery}</strong>
-            {semantics.deliveryAt && <><span>交付时间</span><strong>{dateTimeLabel(semantics.deliveryAt)}</strong></>}
-            {semantics.deliveryReason && semantics.deliveryReason !== currentReason && <><span>交付说明</span><strong>{semantics.deliveryReason}</strong></>}
+            {semantics?.deliveryAt && <><span>交付时间</span><strong>{dateTimeLabel(semantics.deliveryAt)}</strong></>}
+            {deliveryNote && <><span>交付说明</span><strong>{deliveryNote}</strong></>}
           </div>
         </section>}
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
         {originalTransfer && <Link className="button-link" to={`/jobs/${encodeURIComponent(originalTransfer.id)}`}>{originalTransfer.title}</Link>}
-        {windowStart && <Link className="button-link job-log-link" to={`/jobs?${logWindow}`}>查看同期运行日志</Link>}
+        {windowStart && <Link className="button-link job-log-link" to={`/manage?${logWindow}`}>查看同期运行日志</Link>}
         <DiagnosticDetails key={`${job.id}:${originalTransferReview}`} url={diagnosticUrl} showOriginalTransfer={originalTransferReview} />
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>
           <p className="muted">功能：{job.functionLabel || "系统作业"}</p>
           {lastSearch && <p className="muted">上次补搜：{episodeWorkLabel(lastSearch)}</p>}
-          {job.error?.code && <p className="failure-code">错误标识 {job.error.code}</p>}
           <div className="timeline-head">
             <h3>执行时间线</h3>
           </div>
@@ -225,9 +286,10 @@ export function JobDetailPage() {
 }
 
 function BackLink() {
-  const { state } = useLocation();
-  if (typeof state?.gapSearch === "string") {
-    return <DetailBackLink to={listUrl("/subscriptions/gaps", new URLSearchParams(state.gapSearch))}>返回缺集管理</DetailBackLink>;
+  const { state, search: locationSearch } = useLocation();
+  const gaps = gapOriginUrl(new URLSearchParams(locationSearch), state?.gapSearch);
+  if (gaps) {
+    return <DetailBackLink to={gaps}>返回缺集管理</DetailBackLink>;
   }
   if (typeof state?.subscriptionBack === "string" && /^\/subscriptions\/[^/]/.test(state.subscriptionBack)) {
     return <DetailBackLink to={state.subscriptionBack}>返回订阅</DetailBackLink>;

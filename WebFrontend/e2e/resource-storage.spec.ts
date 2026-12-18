@@ -62,3 +62,28 @@ test("恢复旧版：取消不发送，断线与刷新只核对原授权",async(
   await expect(result).toBeVisible();
   expect(posted).toBe(1);
 });
+
+test("附带文件单独折叠，已入库和未识别的视频不会被隐藏",async({page})=>{
+  await installMobileFixtures(page);
+  const files=[
+    ["video","/batch/合成剧.S01E06.mkv","candidate"],
+    ["notes","/batch/README.nfo","candidate"],
+    ["sample","/batch/Samples/preview.mkv","candidate"],
+    ["kept","/batch/sample.mkv","delivered"],
+    ["movie","/batch/A Sample of Life.mkv","candidate"],
+  ];
+  const requests:string[]=[];
+  await page.route("**/api/v1/storage/resources?*",route=>{
+    requests.push(route.request().method());
+    return route.fulfill({json:{total:files.length,items:files.map(([id,path,state])=>({id,path,state,ownership:"system"}))}});
+  });
+  await page.goto("/resources?view=files");
+  await expect(page.getByText("合成剧.S01E06.mkv",{exact:true})).toBeVisible();
+  await expect(page.getByText("A Sample of Life.mkv",{exact:true})).toBeVisible();
+  await expect(page.getByText("sample.mkv",{exact:true})).toBeVisible();
+  await expect(page.getByText("README.nfo",{exact:true})).toBeHidden();
+  await page.getByText("其他文件（2）").click();
+  await expect(page.getByText("README.nfo",{exact:true})).toBeVisible();
+  await expect(page.getByText("随附文件")).toHaveCount(2);
+  expect(requests).toEqual(["GET"]);
+});

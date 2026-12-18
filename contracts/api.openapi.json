@@ -1840,6 +1840,28 @@
             "title": "Kind",
             "type": "string"
           },
+          "numberingEpisodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numberingepisodeid"
+          },
+          "numberingTmdbId": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numberingtmdbid"
+          },
           "ownerId": {
             "title": "Ownerid",
             "type": "string"
@@ -3614,6 +3636,16 @@
           "originId": {
             "title": "Originid",
             "type": "string"
+          },
+          "pendingDecision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourcePendingDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "primaryTmdbId": {
             "anyOf": [
@@ -6827,6 +6859,17 @@
             "title": "Clearablefailedcount",
             "type": "integer"
           },
+          "decisionDeepLinks": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decisiondeeplinks"
+          },
           "decisionInbox": {
             "anyOf": [
               {
@@ -7276,6 +7319,16 @@
               }
             ],
             "title": "Airdate"
+          },
+          "airState": {
+            "default": "unknown",
+            "enum": [
+              "unknown",
+              "scheduled",
+              "due"
+            ],
+            "title": "Airstate",
+            "type": "string"
           },
           "aired": {
             "title": "Aired",
@@ -8887,6 +8940,17 @@
             "title": "Conditions",
             "type": "array"
           },
+          "decisionDeepLinks": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decisiondeeplinks"
+          },
           "decisionInbox": {
             "anyOf": [
               {
@@ -8975,6 +9039,29 @@
           }
         },
         "title": "NumberingChoice",
+        "type": "object"
+      },
+      "NumberingDecisionRef": {
+        "additionalProperties": false,
+        "properties": {
+          "taskId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Taskid",
+            "type": "string"
+          },
+          "updatedAt": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Updatedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "updatedAt"
+        ],
+        "title": "NumberingDecisionRef",
         "type": "object"
       },
       "NumberingOption": {
@@ -12832,6 +12919,19 @@
             "title": "Confirmreviewednumbering",
             "type": "boolean"
           },
+          "expectedDecisionAt": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expecteddecisionat"
+          },
           "force": {
             "default": false,
             "title": "Force",
@@ -13539,6 +13639,16 @@
       "SourceNumberingConfirmation": {
         "additionalProperties": false,
         "properties": {
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NumberingDecisionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "statementId": {
             "maxLength": 36,
             "minLength": 36,
@@ -13786,6 +13896,30 @@
           "delivered"
         ],
         "title": "SourceOutcome",
+        "type": "object"
+      },
+      "SourcePendingDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "proposalToken": {
+            "title": "Proposaltoken",
+            "type": "string"
+          },
+          "updatedAt": {
+            "title": "Updatedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "updatedAt",
+          "proposalToken"
+        ],
+        "title": "SourcePendingDecision",
         "type": "object"
       },
       "StartPreview": {
@@ -20074,7 +20208,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.1.4"
+    "version": "6.2.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -25217,6 +25351,24 @@
               ],
               "title": "Scope",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "decisionId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Decisionid"
             }
           },
           {

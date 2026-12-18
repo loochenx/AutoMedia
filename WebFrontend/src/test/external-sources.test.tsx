@@ -39,7 +39,8 @@ describe("外部来源", () => {
     expect(row.getByText("认证失败")).toBeInTheDocument();
     fireEvent.click(row.getByText(/已收录 4 条/));
     expect(row.getByText(/不支持的条目 2 条/)).toBeVisible();
-    fireEvent.click(row.getByRole("button", { name: "测试" }));
+    fireEvent.click(row.getByRole("button", { name: "更多操作：追更" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "测试连接" }));
     expect(await screen.findByText("追更 · 测试成功")).toBeInTheDocument();
     expect(calls.at(-1)).toEqual({ path: "/api/v1/external-sources/feed/test", method: "POST", body: undefined });
     fireEvent.click(row.getByRole("button", { name: "编辑" }));

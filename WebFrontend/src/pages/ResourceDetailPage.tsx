@@ -111,7 +111,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
         </section>
         <section className="share-panel">
           <div><span>{addressLabel}</span><strong>{link || "—"}</strong></div>
-          {transferType === "share" && <div className="share-code"><span>访问码</span><strong>{resource.accessCode || "无"}</strong></div>}
+          {transferType === "share" && resource.accessCode && <div className="share-code"><span>访问码</span><strong>{resource.accessCode || "无"}</strong></div>}
           <div className="share-actions"><button disabled={action.busy} onClick={copyCurrent}><Copy size={16} />复制链接</button>{external && <a className="button-link" href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a>}</div>
         </section>
         <ActionNotice feedback={action.feedback} />
@@ -189,7 +189,7 @@ function ResourceInfo({ resource, busy, onCheck, onPermanentCheck }: { resource:
       <dl className="detail-grid">
         <dt>资源名称</dt><dd>{resource.displayTitle || resource.title}</dd>
         <dt>媒体类型</dt><dd>{resourceKind(resource.structuredKind)}</dd>
-        <dt>季集覆盖</dt><dd>{resource.coverageLabel || "待识别"}</dd>
+        {resource.structuredKind !== "movie" && <><dt>资源包覆盖</dt><dd>{resource.coverageLabel || "尚未确认"}</dd></>}
       </dl>
       <div className="button-row resource-state-actions">
         {resource.linkCheckApplicable !== false && <button disabled={busy || !resource.canCheck} onClick={onCheck}><CheckCircle2 size={16} />{resource.linkState === "unchecked" ? "检测链接" : "重新检测"}</button>}

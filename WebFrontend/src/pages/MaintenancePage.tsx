@@ -14,6 +14,15 @@ import {
   sourceLabel, stateLabel,
 } from "../uiLabels";
 
+const previewFor: Record<string, string> = {
+  "temp.organize": "temp.organize.preview", "strm.generate.apply": "strm.generate.preview",
+};
+const runLabels: Record<string, string> = {
+  "temp.organize.preview": "预览清理", "temp.organize": "整理并移入回收站",
+  "strm.generate.preview": "预览 STRM", "strm.generate.apply": "写入 STRM",
+  "metadata.force": "覆盖元数据", "strm.rebuild": "更新 STRM 地址",
+};
+const runLabel = (id: string) => runLabels[id] || "立即运行";
 const GROUP_ORDER = ["media", "resources", "maintenance"] as const;
 
 // 不能定时的作业没有排期可说，「只能手动触发」写满八行只是噪声——没有启用
@@ -75,7 +84,7 @@ function InventoryScanSchedule() {
 export function MaintenancePage() {
   const client = useQueryClient();
   const action = useActionFeedback();
-  const receipt = useJobReceipt();
+  const receipt = useJobReceipt("operation");
   const [params] = useSearchParams();
   const scope = params.get("operation");
   const confirmation = useConfirm();
@@ -86,6 +95,13 @@ export function MaintenancePage() {
   });
   const refresh = () => client.invalidateQueries({ queryKey: ["operations"] });
   const items = (operations.data?.items || []).filter(item => scope === null || item.id === scope);
+
+  // Pair controls, not operational records: preview and apply have separate IDs and receipts.
+  const paired = new Map(items.flatMap(item => {
+    const preview = items.find(candidate => candidate.id === previewFor[item.id] && !candidate.schedulable && !candidate.danger);
+    return preview ? [[item.id, preview] as const] : [];
+  }));
+  const previews = new Set([...paired.values()].map(item => item.id));
 
   const toggle = (operation: Operation) => {
     const change = () => void action.run(async () => {
@@ -121,7 +137,7 @@ export function MaintenancePage() {
     confirmation.ask({
       title: operationName(operation.id),
       message: operationHint(operation.id),
-      confirmLabel: "确认执行",
+      confirmLabel: runLabels[operation.id] ? `确认${runLabel(operation.id)}` : "确认执行",
       onConfirm: start,
     });
   };
@@ -138,7 +154,7 @@ export function MaintenancePage() {
         {scope !== null && operations.isSuccess && !items.length && <p role="status">原维护事项已不可用。</p>}
         {operations.isLoading ? <Loading /> : operations.error ? <ErrorState error={operations.error} /> :
           GROUP_ORDER.map((group) => {
-            const rows = items.filter((item) => item.group === group);
+            const rows = items.filter(item => item.group === group && !previews.has(item.id));
             if (!rows.length) return null;
             return (
               <section className="panel op-panel" key={group}>
@@ -146,47 +162,55 @@ export function MaintenancePage() {
                   <h2>{operationGroupLabels[group]}</h2>
                 </div>
                 <div className="list">
-                  {rows.map((operation) => (
-                    <article className="list-row op-row" key={operation.id} aria-labelledby={`op-title-${operation.id}`}>
-                      <div className="op-main">
-                        <strong id={`op-title-${operation.id}`}>{operationName(operation.id)}</strong>
-                        {operationHint(operation.id) && <p>{operationHint(operation.id)}</p>}
-                        <p className="op-meta">
-                          {scheduleSummary(operation) && `${scheduleSummary(operation)} · `}
-                          <LastRun operation={operation} />
-                          {operation.detail?.queueDepth ? ` · 排队 ${operation.detail.queueDepth} 项` : ""}
-                        </p>
-                      </div>
-                      <div className="row-actions">
-                        {operation.danger && <Status value="warning" label="会改动文件" />}
-                        {!operation.available && (
-                          <>
-                            <Status value="failed" label={operation.unavailableReason || "暂不可用"} />
-                            {operation.requires === "telegram" && (
-                              <Link className="button-link" to={configTabUrl("telegram", operation.id)}>去登录</Link>
-                            )}
-                          </>
-                        )}
-                        {operation.schedulable && (
-                          <div className="op-schedule-control">
-                            <button aria-describedby={`op-title-${operation.id}`} disabled={action.busy} onClick={() => toggle(operation)}>
-                              {operation.enabled ? "停用定时" : "启用定时"}
+                  {rows.map((operation) => {
+                    const preview = paired.get(operation.id);
+                    return (
+                      <article className="list-row op-row" key={operation.id} aria-labelledby={`op-title-${operation.id}`}>
+                        <div className="op-main">
+                          <strong id={`op-title-${operation.id}`}>{operationName(operation.id)}</strong>
+                          {operationHint(operation.id) && <p>{operationHint(operation.id)}</p>}
+                          {scheduleSummary(operation) && <p className="op-meta">{scheduleSummary(operation)}</p>}
+                          {(operation.active || operation.lastRun?.state === "failed") && <p className="op-meta"><LastRun operation={operation} /></p>}
+                          {!operation.active && operation.lastRun && operation.lastRun.state !== "failed" &&
+                            <details><summary>最近执行</summary><LastRun operation={operation} /></details>}
+                          {preview && (preview.active || preview.lastRun?.state === "failed") && <p className="op-meta">预览：<LastRun operation={preview} /></p>}
+                          {preview && !preview.available && <p className="op-meta">暂不能预览{preview.unavailableReason ? `：${preview.unavailableReason}` : ""}</p>}
+                          {preview && !preview.active && preview.lastRun && preview.lastRun.state !== "failed" && <details><summary>上次预览</summary><LastRun operation={preview} /></details>}
+                        </div>
+                        <div className="row-actions">
+                          {operation.danger && <Status value="warning" label="会改动文件" />}
+                          {!operation.available && (
+                            <>
+                              <Status value="failed" label={operation.unavailableReason || "暂不可用"} />
+                              {operation.requires === "telegram" && (
+                                <Link className="button-link" to={configTabUrl("telegram", operation.id)}>去登录</Link>
+                              )}
+                            </>
+                          )}
+                          {operation.schedulable && (
+                            <div className="op-schedule-control">
+                              <button aria-describedby={`op-title-${operation.id}`} disabled={action.busy} onClick={() => toggle(operation)}>
+                                {operation.enabled ? "停用定时" : "启用定时"}
+                              </button>
+                            </div>
+                          )}
+                          <div className="op-run-control">
+                            {preview && <button
+                              disabled={action.busy || !!operation.active || !!preview.active || !preview.available}
+                              onClick={() => run(preview)}>{runLabel(preview.id)}</button>}
+                            <button
+                              className={scope !== null ? "primary" : undefined}
+                              aria-describedby={`op-title-${operation.id}`}
+                              disabled={action.busy || !!operation.active || !!preview?.active || !operation.available}
+                              onClick={() => run(operation)}
+                            >
+                              <Play size={15} />{runLabel(operation.id)}
                             </button>
                           </div>
-                        )}
-                        <div className="op-run-control">
-                          <button
-                            className={scope !== null ? "primary" : undefined}
-                            aria-describedby={`op-title-${operation.id}`}
-                            disabled={action.busy || !!operation.active || !operation.available}
-                            onClick={() => run(operation)}
-                          >
-                            <Play size={15} />立即运行
-                          </button>
                         </div>
-                      </div>
-                    </article>
-                  ))}
+                      </article>
+                    );
+                  })}
                 </div>
               </section>
             );

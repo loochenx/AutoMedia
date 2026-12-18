@@ -1,3 +1,4 @@
+import { decisionHref,useDecisionLinks } from "../features/jobs/decisionInbox";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -45,7 +46,14 @@ const legacyStorage:Record<string,string>={"cloud-files":"files","recycle-entrie
 const base = "/api/v1/";
 const label = (value:string) => upgradeLabels[value] || "需关注";
 const workKey = (a:Asset) => a.identity.kind+"-"+a.identity.tmdb_id;
-const workName = (a:Asset) => a.path.split("/").filter(Boolean).slice(-3, -2)[0] || a.path;
+function workName(a:Asset) {
+  const parts = a.path.split("/").filter(Boolean);
+  const folders = parts.slice(0, -1).reverse();
+  const workFolder = folders.find(s => /\{tmdb[-=]\d+\}/i.test(s))
+    || folders.find(s => !/^(?:season[ ._-]*\d+|s\d+|特别篇|电视剧|剧集|电影|动漫|movies|tv)$/i.test(s));
+  const name = (workFolder || parts.at(-1) || "").replace(/\s*\{tmdb[-=]\d+\}/ig,"").replace(/\.strm$/i,"").trim();
+  return name || (a.identity.kind === "movie" ? "电影" : "剧集") + " · TMDB " + a.identity.tmdb_id;
+}
 const command = (version=0) => ({version,operationId:createRequestId()});
 const describeEvidence = (source?:string) => source === "inspected_tracks" ? "已核验视频轨道"
   : source === "conflicting_tracks" ? "轨道证据冲突，需重新核对" : "来自文件名，未核验视频轨道";
@@ -140,6 +148,7 @@ export default function UpgradePage(){
 }
 
 function UpgradeWorkspace(){
+  const canonical=useDecisionLinks();
   const confirmation=useConfirm();
   const [params,setParams] = useSearchParams();
   const {state} = useLocation();
@@ -187,6 +196,11 @@ function UpgradeWorkspace(){
   const canAcquire=capabilities.data?.automaticAcquisition===true;
   const canReplace=capabilities.data?.automaticReplacement===true;
   const works = new Map((assets.data || []).map(a=>[workKey(a),a]));
+  const titleCounts = new Map<string, number>();
+  for (const asset of works.values()) {
+    const title = workName(asset);
+    titleCounts.set(title,(titleCounts.get(title) ?? 0)+1);
+  }
   const current=works.get(work);
   const members=(assets.data || []).filter(a=>workKey(a)===work);
   const matches=members.filter(a=>!season || a.identity.season===Number(season));
@@ -282,8 +296,8 @@ function UpgradeWorkspace(){
   return <div className="upgrade-center">
     <PageHeader title="洗版中心"/>{confirmation.element}
     <div className="button-row">
-      {!state?.decision && <Link to={"/jobs?"+reviewSearch.toString()}>{params.get("from") === "reviews" ? "返回资源待确认" : "查看资源待确认"}</Link>}
-      <Link to="/resources?view=transfers">查看获取记录</Link>
+      {!canonical && params.get("from") === "reviews" && !state?.decision && <Link to={"/jobs?"+reviewSearch.toString()}>返回资源待确认</Link>}
+      {tab === "upgrade-runs" && <Link to="/resources?view=transfers">查看获取记录</Link>}
       <ReviewNextLink/>
     </div>
     <div className="button-row work-tabs">{tabs.map(([id,name])=><button key={id} aria-pressed={id===tab}
@@ -304,7 +318,7 @@ function UpgradeWorkspace(){
         <h2>选择已入库作品</h2>
         <div className="upgrade-fields">
           <label>作品<select value={work} disabled={!!originalRule} onChange={e=>{setWork(e.target.value);setIds([]);setPickEpisodes(false);setSeason("");setAutomatic("review");setExcluded("");}}>
-            <option value="">请选择</option>{[...works].map(([k,a])=><option key={k} value={k}>{workName(a)} · {a.identity.tmdb_id}</option>)}
+            <option value="">请选择</option>{[...works].map(([k,a])=><option key={k} value={k}>{workName(a)}{(titleCounts.get(workName(a)) ?? 0) > 1 ? " · TMDB " + a.identity.tmdb_id : ""}</option>)}
           </select></label>
           {current?.identity.kind==="tv" && <label>季<select value={season} disabled={!!originalRule} onChange={e=>{setSeason(e.target.value);setIds([]);}}>
             <option value="">全剧</option>{[...new Set(members.map(a=>a.identity.season))].map(n=><option key={n} value={String(n)}>第 {n} 季</option>)}</select></label>}
@@ -389,6 +403,11 @@ function UpgradeWorkspace(){
         const selected = selection.find(v => v.id === i.id);
         const acquisition = i.acquisitions?.[0];
         const canChoose = !isAcquiring && !acquisitionReceipt.blocked && result.writesEnabled && result.state === "preview" && !result.rule_id && !i.stale && i.state === "review";
+        const decisionId="upgrade:"+i.id;
+        if(canonical && result.state==="preview" && !i.stale && i.state==="review" && !isAcquiring && params.get("pending")!==decisionId)
+          return <div className="upgrade-row" key={i.id} id={"upgrade-item-"+i.id} tabIndex={-1}>
+            <span>{i.path} · {label(i.reason)}</span><Link to={decisionHref(decisionId)}
+              state={{decisionReturn:"/library/upgrades?"+params}}>处理待办</Link></div>;
         return <div className="upgrade-row" key={i.id} id={"upgrade-item-"+i.id} tabIndex={-1}>
           <div>{i.path}<p className="muted">{i.candidate || label(i.reason)}</p>
             {i.current && options.length > 0 && <VersionComparison key={result.id+":"+i.id} count={options.length}>

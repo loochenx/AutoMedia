@@ -114,6 +114,27 @@ describe("任务详情", () => {
     expect(steps.every((step) => step.className === "done")).toBe(true);
   });
 
+  it("用可核实的 115 结果代替原始返回和内部错误码", async () => {
+    mountDetail({
+      id: "job-provider-failure", kind: "media_pipeline", title: "本次转存",
+      state: "failed", pipelineState: "failed", transferState: "reconciling",
+      providerState: "not_found", providerMessage: "raw-provider-payload",
+      error: { code: "provider_internal_7254" }, events: [],
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("115 尚未返回本次处理记录。");
+    expect(screen.queryByText("raw-provider-payload")).not.toBeInTheDocument();
+    expect(screen.queryByText(/provider_internal_7254/)).not.toBeInTheDocument();
+  });
+
+  it("没有已核实的失败原因时不把内部错误码当文案", async () => {
+    mountDetail({
+      id: "job-unexplained", kind: "list_refresh", title: "同步中断",
+      state: "failed", error: { code: "opaque_exception_code" }, events: [],
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("任务未完成，暂无可核实的失败原因。");
+    expect(screen.queryByText(/opaque_exception_code/)).not.toBeInTheDocument();
+  });
+
   it("显示本地交付时间，历史任务保留原有入库语义", async () => {
     const { container } = mountDetail({
       id: "job-delivery", kind: "media_pipeline", module: "media", title: "交付测试",
@@ -137,9 +158,9 @@ describe("任务详情", () => {
       id: "job-unknown", kind: "media_pipeline", module: "media", title: "未知策略",
       state: "completed", completionPolicy: "future_policy", pipelineState: "completed", events: [],
     });
-    expect((await screen.findAllByText("策略待核对")).length).toBeGreaterThan(0);
+    expect(await screen.findAllByText("策略待核对")).toHaveLength(1);
     expect(screen.queryByText("已入库")).toBeNull();
-    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("策略待核对");
+    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("交付");
   });
 
   it("等待资源的剧集不显示交付待核对", async () => {
@@ -210,6 +231,7 @@ describe("任务详情", () => {
       id: job.id, entries: [{ id: "original-115", source: "transfer",
         stage: receiptArrived ? "provider_receipt" : "submit_authorized" }],
     } : job), { headers: { "Content-Type": "application/json" } }));
+    fireEvent.click(await screen.findByText("原转存核对记录"));
     expect(await screen.findByText("已取得提交许可")).toBeInTheDocument();
     receiptArrived = true;
     fireEvent.click(screen.getByRole("button", { name: "读取最新记录", hidden: true }));
@@ -241,9 +263,9 @@ describe("任务详情", () => {
       state: "completed", completionPolicy: "asset_delivery_v1", pipelineState: "completed",
       assetDeliveryStatus: "pending", events: [],
     });
-    expect((await screen.findAllByText("交付待核对")).length).toBeGreaterThan(0);
+    expect(await screen.findAllByText("交付待核对")).toHaveLength(1);
     expect(screen.queryByText("已交付")).toBeNull();
-    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("交付待核对");
+    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("交付");
     expect([...container.querySelectorAll(".stepper li")].at(-1)?.className).toBe("current");
   });
 
@@ -315,7 +337,7 @@ describe("任务详情", () => {
     const link = await screen.findByRole("link", { name: "查看同期运行日志" });
     expect(link).toHaveAttribute(
       "href",
-      "/jobs?view=logs&since=2026-08-31T13%3A00%3A00%2B00%3A00&until=2026-08-31T13%3A07%3A00%2B00%3A00",
+      "/manage?view=logs&since=2026-08-31T13%3A00%3A00%2B00%3A00&until=2026-08-31T13%3A07%3A00%2B00%3A00",
     );
   });
 
@@ -345,6 +367,20 @@ describe("任务详情", () => {
     expect(screen.getByRole("link", { name: "导出脱敏诊断" })).toHaveAttribute(
       "href", "/api/v1/jobs/media%3Atask-a/diagnostics?download=true",
     );
+  });
+
+  it("原转存核对的证据默认收起，展开才读取诊断", async () => {
+    mountDetail({ id:"media:original", kind:"media_pipeline", title:"核对原转存",
+      state:"failed", error:{code:"transfer_timeout",message:"暂未确认转存结果"}, events:[] });
+    const summary = await screen.findByText("原转存核对记录");
+    const fetcher = vi.mocked(fetch);
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    expect(fetcher.mock.calls.some(([input])=>String(input).includes("/diagnostics"))).toBe(false);
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify({entries:[
+      {source:"transfer", id:"trace-test", state:"unconfirmed"},
+    ]}), {status:200, headers:{"Content-Type":"application/json"}}));
+    fireEvent.click(summary);
+    expect(await screen.findByText("trace-test")).toBeVisible();
   });
 
   it("系统作业没有进度条，阶段名留在标题下面", async () => {

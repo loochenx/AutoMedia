@@ -29,6 +29,7 @@ async function panel(existing: boolean, status: string, exchangeFails = false) {
     <MemoryRouter><Drives /></MemoryRouter>
   </QueryClientProvider>);
   if (!existing) fireEvent.click(await screen.findByRole("button", { name: "添加网盘" }));
+  if (existing) fireEvent.click(await screen.findByText("更换登录"));
   const button = await screen.findByRole("button", { name: existing ? "重新扫码" : "扫码登录" });
   fireEvent.click(button);
   return { button, tokens: () => tokens, exchanges: () => exchanges };

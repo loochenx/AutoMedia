@@ -6,9 +6,9 @@ import { MediaOverview } from "../components/MediaOverview";
 import { useRetainPosterPages } from "../components/posterReturn";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import { episodeCode, episodeStatusLabel } from "../uiLabels";
+import { episodeCode } from "../uiLabels";
 import { detailUrl, libraryOrigin, listUrl, tmdbDetailUrl } from "./detailNav";
-import { episodeProgress, mediaStatus } from "./libraryParts";
+import { mediaStatus } from "./libraryParts";
 import type { AsyncJobResponse, LibraryDetail } from "../types";
 
 type Scope = NonNullable<LibraryDetail["gapScopes"]>[number];
@@ -22,6 +22,19 @@ function ScopeLink({ scopes, label, url }: { scopes: Scope[]; label: string; url
       {scope.title} · {seasonName(scope.season)}{scope.startEpisode > 1 ? ` · 第 ${scope.startEpisode} 集起` : ""}
     </Link></li>)}
   </ul></details>;
+}
+
+type Episode = NonNullable<LibraryDetail["episodes"]>[number];
+
+function airStateOf(episode: Episode) {
+  if (episode.airState) return episode.airState;
+  // Legacy APIs defaulted task-only rows to aired=true, and undated cache rows to false.
+  // Neither value is scheduling evidence on its own.
+  const raw=episode.airDate;
+  if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return "unknown";
+  const date=new Date(raw+"T00:00:00Z");
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0,10)!==raw) return "unknown";
+  return episode.aired ? "due" : "scheduled";
 }
 
 export function MediaDetailPage() {
@@ -56,6 +69,13 @@ export function MediaDetailPage() {
     return "/subscriptions/gaps?"+params.toString();
   };
   const gapScopes = media.gapScopes ?? [];
+  const subscriptionScopes = media.subscriptionScopes ?? gapScopes;
+  const libraryEpisodes = media.episodes ?? [];
+  const present = libraryEpisodes.filter(e => e.status === "completed").length;
+  const inSubscription = (season: number, episode: number) => subscriptionScopes.some(s =>
+    (s.season == null || season === s.season) && episode >= s.startEpisode);
+  const scopedEpisodes = libraryEpisodes.filter(e => airStateOf(e) === "due" && inSubscription(e.season,e.episode));
+  const inScope = scopedEpisodes.filter(e => e.status === "completed").length;
   const origin = libraryOrigin(mediaId, params);
   return (
     <>
@@ -66,18 +86,21 @@ export function MediaDetailPage() {
       <div className="detail-stack">
         <MediaOverview label="媒体概况" title={media.title} poster={media.posterURL}>
           <div className="media-overview-meta">
-            <Status value={media.status || "in_library"} label={mediaStatus(media)} />
-            {media.kind === "tv" && <strong>{episodeProgress(media)}</strong>}
+            {media.kind === "tv"
+              ? <strong>{libraryEpisodes.length ? `库中 ${present}/${libraryEpisodes.length} 集` : `库中 ${media.presentEpisodeCount ?? 0} 集`}</strong>
+              : <Status value={media.status || "in_library"} label={mediaStatus(media)} />}
             {media.productionYear && <span>{media.productionYear}</span>}
           </div>
-          <p>{media.overview || "暂无简介"}</p>
+          {media.overview && <p>{media.overview}</p>}
         </MediaOverview>
         {media.kind === "tv" && (
           <section className="media-episodes">
             <div className="section-head">
               <h2>每集状态</h2>
-              <span className="muted">{media.subscriptionTracked ? "已订阅追更" : "未订阅追更"}</span>
-              <ScopeLink scopes={gapScopes} label="查看缺集" url={scope => gapUrl(scope.subscriptionId, scope.season ?? undefined)} />
+              {subscriptionScopes.length > 0 && <span className="muted">订阅范围：{subscriptionScopes.map(s =>
+                seasonName(s.season) + (s.startEpisode > 1 ? "第 " + s.startEpisode + " 集起" : "")).join("、")}
+                {scopedEpisodes.length > 0 && ` · 已播范围已入库 ${inScope}/${scopedEpisodes.length} 集`}</span>}
+              <ScopeLink scopes={gapScopes} label="查看订阅缺集" url={scope => gapUrl(scope.subscriptionId, scope.season ?? undefined)} />
             </div>
             {!seasonNumbers.length && <Empty>还没有分集记录</Empty>}
             {seasonNumbers.map((season) => {
@@ -86,12 +109,14 @@ export function MediaDetailPage() {
               const seasonLink = seasonNumbers.length > 1
                 ? <ScopeLink scopes={seasonScopes} label="查看本季缺集" url={scope => gapUrl(scope.subscriptionId, season)} /> : null;
               const episodes = <div className="episode-grid">{rows.map((episode) => {
-                const eligible = episode.aired && episode.status !== "completed" ? seasonScopes.filter(
+                const air=airStateOf(episode);
+                const eligible = air === "due" && episode.status !== "completed" ? seasonScopes.filter(
                   scope=>episode.episode>=scope.startEpisode) : [];
                 return <div className="episode" key={`${episode.season}-${episode.episode}`}>
                   <strong>{episodeCode(episode.season, episode.episode)}</strong>
                   <span>{episode.title || "未命名"}</span>
-                  <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
+                  <Status value={episode.status === "completed" ? "completed" : air === "due" ? "missing" : air === "scheduled" ? "not_aired" : "unknown"}
+                    label={episode.status === "completed" ? "已入库" : air === "unknown" ? "未入库 · 播期未知" : air === "scheduled" ? "待播出" : inSubscription(season,episode.episode) ? "缺集" : "未入库"} />
                   <ScopeLink scopes={eligible} label="核对本集" url={scope => gapUrl(scope.subscriptionId, episode.season, episode.episode)} />
                 </div>;
               })}</div>;

@@ -65,7 +65,7 @@ describe("订阅详情的分集定位", () => {
     vi.stubGlobal("fetch", vi.fn(async () => response({ ...detail, inventoryState: "current",
       initialReconcileState: "succeeded", expectedCount: 12, presentCount: 9, missingCount: 3 })));
     renderPage("/subscriptions/sub-1");
-    expect(await screen.findByText(/首次核对已完成。当前范围：已播 12 集，NAS 已有 9 集，缺 3 集/)).toBeVisible();
+    expect(await screen.findByText(/订阅范围：已播 12 集，已入库 9 集，缺 3 集/)).toBeVisible();
   });
 
   it("交付暂停的分集显示当前原因和任务入口，归入需要处理", async () => {
@@ -556,7 +556,7 @@ it("排期、处理状态和库存分别显示，未知排期不显示为等待�
   try {
     renderPage("/subscriptions/sub-1?ep=all");
     expect(await screen.findByText("S01E100")).toBeInTheDocument();
-    expect(screen.getByText("待播出")).toBeInTheDocument();
+    expect(within(document.querySelector('[data-episode="1x100"]') as HTMLElement).getByText("待播出")).toBeInTheDocument();
     expect(screen.getByText("排期待确认")).toBeInTheDocument();
     expect(screen.getByText("计划播出：2099-01-01")).toBeInTheDocument();
     expect(screen.queryByText("S02E100")).not.toBeInTheDocument();

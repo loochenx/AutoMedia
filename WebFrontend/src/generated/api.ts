@@ -4288,6 +4288,10 @@ export interface components {
              * @enum {string}
              */
             kind: "job" | "media" | "upgrade" | "import" | "recycle";
+            /** Numberingepisodeid */
+            numberingEpisodeId?: string | null;
+            /** Numberingtmdbid */
+            numberingTmdbId?: number | null;
             /** Ownerid */
             ownerId: string;
             /** Reason */
@@ -4763,6 +4767,7 @@ export interface components {
             declaredSeason: number | null;
             /** Originid */
             originId: string;
+            pendingDecision?: components["schemas"]["SourcePendingDecision"] | null;
             /** Primarytmdbid */
             primaryTmdbId: number | null;
             /** Reason */
@@ -5687,6 +5692,8 @@ export interface components {
             clearableCount: number;
             /** Clearablefailedcount */
             clearableFailedCount: number;
+            /** Decisiondeeplinks */
+            decisionDeepLinks?: boolean | null;
             /** Decisioninbox */
             decisionInbox?: boolean | null;
             /** Functions */
@@ -5795,6 +5802,12 @@ export interface components {
         LibraryEpisode: {
             /** Airdate */
             airDate?: string | null;
+            /**
+             * Airstate
+             * @default unknown
+             * @enum {string}
+             */
+            airState?: "unknown" | "scheduled" | "due";
             /** Aired */
             aired: boolean;
             /** Episode */
@@ -6311,6 +6324,8 @@ export interface components {
         NotificationsResponse: {
             /** Conditions */
             conditions?: components["schemas"]["NotificationCondition"][];
+            /** Decisiondeeplinks */
+            decisionDeepLinks?: boolean | null;
             /** Decisioninbox */
             decisionInbox?: boolean | null;
             /** Items */
@@ -6342,6 +6357,13 @@ export interface components {
             sourceTmdbId?: number | null;
             /** Variantid */
             variantId?: string | null;
+        };
+        /** NumberingDecisionRef */
+        NumberingDecisionRef: {
+            /** Taskid */
+            taskId: string;
+            /** Updatedat */
+            updatedAt: string;
         };
         /** NumberingOption */
         NumberingOption: {
@@ -7443,6 +7465,8 @@ export interface components {
              * @default false
              */
             confirmReviewedNumbering?: boolean;
+            /** Expecteddecisionat */
+            expectedDecisionAt?: string | null;
             /**
              * Force
              * @default false
@@ -7664,6 +7688,7 @@ export interface components {
         };
         /** SourceNumberingConfirmation */
         SourceNumberingConfirmation: {
+            decision?: components["schemas"]["NumberingDecisionRef"] | null;
             /** Statementid */
             statementId: string;
             /** Token */
@@ -7744,6 +7769,15 @@ export interface components {
             name: string | null;
             /** Source */
             source: string;
+        };
+        /** SourcePendingDecision */
+        SourcePendingDecision: {
+            /** Id */
+            id: string;
+            /** Proposaltoken */
+            proposalToken: string;
+            /** Updatedat */
+            updatedAt: string;
         };
         /** StartPreview */
         StartPreview: {
@@ -12703,6 +12737,7 @@ export interface operations {
         parameters: {
             query?: {
                 scope?: "all" | "resources";
+                decisionId?: string | null;
                 cursor?: string | null;
                 limit?: number;
             };

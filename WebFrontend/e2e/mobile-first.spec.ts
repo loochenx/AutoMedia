@@ -220,5 +220,5 @@ test("订阅预览不写入，确认后跟踪首次核对", async ({ page }) => 
   expect(state.subscriptionBodies).toMatchObject([{ season: 2, startEpisode: 3 }]);
   receipt = "succeeded";
   await page.reload();
-  await expect(page.getByText(/首次核对已完成。当前范围/)).toBeVisible();
+  await expect(page.getByText(/订阅范围：已播/)).toBeVisible();
 });

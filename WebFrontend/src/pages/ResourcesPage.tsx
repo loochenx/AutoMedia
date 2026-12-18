@@ -128,8 +128,8 @@ function ResourceSearchPage() {
         <aside className="global-alert warning" role="alert">
           <AlertTriangle size={18} aria-hidden="true" />
           <div>
-            Telegram 同步异常
-            {stats.data?.latestResourceAt ? `，资源更新停留在 ${shortDateTime(stats.data.latestResourceAt)}` : ""}
+            Telegram 来源可能缺少最新资源
+            {telegramLastSync ? `，上次同步 ${shortDateTime(telegramLastSync)}` : ""}
           </div>
           <button type="button" onClick={() => navigate("/config?tab=channels")}>检查资源频道</button>
         </aside>
@@ -194,6 +194,16 @@ function ResourceSearchPage() {
 }
 
 function ResourceResults({ items, onOpen }: { items: ResourceListItem[]; onOpen: (id: string) => void }) {
+  const sameName = new Map<string, number>();
+  for (const item of items) sameName.set(resourceName(item), (sameName.get(resourceName(item)) || 0) + 1);
+  const ordinal = new Map<string, number>();
+  const names = items.map(item => {
+    const name = resourceName(item);
+    if ((sameName.get(name) || 0) < 2) return name;
+    const n = (ordinal.get(name) || 0) + 1; ordinal.set(name, n);
+    const raw = item.displayName;
+    return (raw && raw !== name ? raw : name) + " · 来源条目 " + n;
+  });
   return (
     <div className="resource-list">
       {/* 列头只对看得见的人有意义。每一行的内容自己会说话——转存、剧集、可用、
@@ -206,18 +216,18 @@ function ResourceResults({ items, onOpen }: { items: ResourceListItem[]; onOpen:
         <span>状态</span>
         <span>发布时间</span>
       </div>
-      {items.map((item) => (
+      {items.map((item, index) => (
         <button
           className="resource-row"
           key={item.id}
           title={item.displayName || item.title}
           onClick={() => onOpen(item.id)}
         >
-          <strong>{resourceName(item)}</strong>
+          <strong>{names[index]}</strong>
           <span className="resource-transfer">{item.transferLabel || transferLabel(item.transferType)}</span>
           <span className="resource-kind">{resourceKind(item.structuredKind)}</span>
           <span className="resource-source">{sourceSummary(item)}</span>
-          <Status value={item.linkState} label={linkStateLabel(item.linkState)} />
+          {item.linkState !== "unchecked" ? <Status value={item.linkState} label={linkStateLabel(item.linkState)} /> : <span aria-label="链接尚未检测">—</span>}
           <time>{resourceDate(item.latestPublishedAt)}</time>
         </button>
       ))}
@@ -231,7 +241,7 @@ function resourceName(item: ResourceListItem) {
 
 function sourceSummary(item: ResourceListItem) {
   const sources = (item.providers || []).map((provider) => sourceLabel(provider)).join(" · ") || "未知来源";
-  return `${sources} · ${item.sourceCount} 个`;
+  return item.sourceCount > 1 ? `${sources} · ${item.sourceCount} 个来源` : sources;
 }
 
 function shortDateTime(value: string) {
