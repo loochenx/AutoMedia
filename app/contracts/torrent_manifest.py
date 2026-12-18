@@ -22,6 +22,7 @@ _MAX_FILES = 128
 _MAX_LENGTH = 1 << 50
 _MAX_SAMPLE_BYTES = 64 * 1024 * 1024
 _MAX_OTHER_BYTES = 4 * 1024 * 1024
+_RELEASE_SEPARATORS = re.compile(r"[. _-]+")
 
 type BValue = bytes | int | list[BValue] | dict[bytes, BValue]
 
@@ -178,18 +179,24 @@ def _file_entries(info: dict[bytes, BValue], name: str) -> list[tuple[tuple[str,
     return entries
 
 
+def _release_tokens(stem: str) -> tuple[str, ...]:
+    return tuple(token for token in _RELEASE_SEPARATORS.split(unicodedata.normalize("NFC", stem).casefold())
+                 if token)
+
+
 def _feature(entries: list[tuple[tuple[str, ...], int]]) -> tuple[str, int]:
     mains = []
+    sample_names = []
     sample_bytes = other_bytes = 0
     for parts, size in entries:
         file = PurePosixPath(parts[-1])
         suffix = file.suffix.lower()
         if suffix in VIDEO_EXTENSIONS:
             # A folder or an explicit token, never a substring in the work title.
-            sample = any(p.casefold() in {"sample", "samples"} for p in parts[:-1]) or bool(
-                re.search(r"(?:^|[. _-])sample(?:$|[. _-])", file.stem, re.I)
-            )
+            tokens = _release_tokens(file.stem)
+            sample = any(p.casefold() in {"sample", "samples"} for p in parts[:-1]) or "sample" in tokens
             if sample:
+                sample_names.append(tuple(token for token in tokens if token != "sample"))
                 sample_bytes += size
             else:
                 mains.append(("/".join(parts), size))
@@ -199,7 +206,13 @@ def _feature(entries: list[tuple[tuple[str, ...], int]]) -> tuple[str, int]:
             raise ValueError(_UNSUPPORTED)
     if len(mains) != 1 or mains[0][1] == 0:
         raise ValueError(_UNSUPPORTED)
-    if sample_bytes > min(_MAX_SAMPLE_BYTES, mains[0][1] // 4) or other_bytes > _MAX_OTHER_BYTES:
+    # File size and a "Sample" directory do not prove that a second video is
+    # an excerpt of this release. In particular they cannot override a
+    # different work/episode declared in its own basename.
+    main_name = _release_tokens(PurePosixPath(mains[0][0]).stem)
+    if (any(sample_name != main_name for sample_name in sample_names)
+            or sample_bytes > min(_MAX_SAMPLE_BYTES, mains[0][1] // 4)
+            or other_bytes > _MAX_OTHER_BYTES):
         raise ValueError(_UNSUPPORTED)
     return mains[0]
 

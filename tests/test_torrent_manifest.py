@@ -43,14 +43,14 @@ def _args(info):
 
 def test_offline_exact_info_binding_and_disclosed_scope():
     info = _info([
-        ("Example.Show.S01E06.avi", 346630728),
+        ("Example.Show.S01E06.Xvid-VODO.avi", 346630728),
         ("Sample/Example.Show.S01E06.Xvid.Sample-VODO.avi", 8097330),
         ("Support.Example!.URL", 65), ("distributor.nfo", 5842),
     ])
     url, encoded = _args(info)
     evidence = verify_torrent_manifest(url + "&dn=arbitrary-display", encoded)
     assert evidence.name == "Example.Show.S01E06"
-    assert evidence.main_path == "Example.Show.S01E06/Example.Show.S01E06.avi"
+    assert evidence.main_path == "Example.Show.S01E06/Example.Show.S01E06.Xvid-VODO.avi"
     assert evidence.main_size == 346630728
     assert evidence.total_bytes == 354733965 and evidence.file_count == 4
     assert evidence.fingerprint == sha256(_encode(info)).hexdigest()
@@ -91,6 +91,22 @@ def test_refuses_ambiguous_or_selective_magnets(suffix):
 def test_scope_requires_exactly_one_main_and_bounded_explicit_extras(files):
     with pytest.raises(ValueError, match="一部正片"):
         verify_torrent_manifest(*_args(_info(files)))
+
+
+@pytest.mark.parametrize("file", [
+    "Sample/Example.Show.S01E07.avi",
+    "Other.Show.S01E06.Sample.avi",
+    "Sample/clip.avi",
+])
+def test_sample_must_name_the_same_release_even_when_small(file):
+    url, encoded = _args(_info([("Example.Show.S01E06.avi", 5000), (file, 80)]))
+    with pytest.raises(ValueError, match="一部正片"):
+        verify_torrent_manifest(url, encoded)
+
+
+def test_sample_directory_can_identify_the_same_release_without_a_filename_token():
+    url, encoded = _args(_info([("Example.Show.S01E06.avi", 5000), ("Samples/example-show S01E06.avi", 80)]))
+    assert verify_torrent_manifest(url, encoded).main_size == 5000
 
 
 @pytest.mark.parametrize("files", [

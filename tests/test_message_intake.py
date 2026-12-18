@@ -430,8 +430,10 @@ def test_grouped_authorization_revalidates_link_coverage_for_exact_gap(engine):
 
 def _pioneer_torrent(leaf="Pioneer.One.S01E06.Xvid-VODO.avi", *, single=False, root="Pioneer.One.S01E06.Xvid-VODO"):
     from test_torrent_manifest import _args, _info
+    stem, ext = leaf.rsplit(".", 1)
+    sample = stem.replace("Xvid-VODO", "Xvid.Sample-VODO") if "Xvid-VODO" in stem else stem + ".Sample"
     info = _info(None if single else [
-        (leaf, 346630728), ("Sample/Pioneer.One.S01E06.Xvid.Sample-VODO.avi", 8097330),
+        (leaf, 346630728), (f"Sample/{sample}.{ext}", 8097330),
         ("Support.Pioneer.One!.URL", 65), ("vodo.nfo", 5842),
     ])
     info[b"name"] = (leaf if single else root).encode()
