@@ -957,9 +957,9 @@ class PipelineEngine:
         return await message_work_async(self.conn,text,subscription_ids=subscription_ids,torrent_metadata=torrent_metadata)
 
     async def commit_message_links_async(self,text: str,selections: Sequence[dict], *, operation_id: str | None=None,
-                                         torrent_metadata: str | None=None) -> dict:
+                                         torrent_metadata: str | None=None, registered_archive: bool=False) -> dict:
         from app.application.message_commands import message_work_async
-        return await message_work_async(self.conn,text,selections=selections,operation_id=operation_id,torrent_metadata=torrent_metadata)
+        return await message_work_async(self.conn,text,selections=selections,operation_id=operation_id,torrent_metadata=torrent_metadata,registered_archive=registered_archive)
 
     def _known_resources(self, urls: Iterable[str]) -> Dict[str, Dict[str, Any]]:
         return self.message_intake._known_resources(urls)

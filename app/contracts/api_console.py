@@ -1027,10 +1027,15 @@ class MessageLinkRow(TransportModel):
     state: str
 
 
+class MessageArchiveProof(TransportModel):
+    sourceHost: str
+
+
 class MessagePreviewResponse(TransportModel):
     linkCount: int
     subscriptionCount: int
     rows: list[MessageLinkRow]
+    archiveProof: MessageArchiveProof | None = None
 
 
 class MessageCommitScanJob(TransportModel):

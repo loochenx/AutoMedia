@@ -5980,10 +5980,22 @@ export interface components {
              */
             authenticated: false;
         };
+        /** MessageArchiveProof */
+        MessageArchiveProof: {
+            /** Sourcehost */
+            sourceHost: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** MessageCommit */
         MessageCommit: {
             /** Operationid */
             operationId?: string | null;
+            /**
+             * Registeredarchive
+             * @default false
+             */
+            registeredArchive?: boolean;
             /** Selections */
             selections: components["schemas"]["MessageSelection"][];
             /** Text */
@@ -6105,6 +6117,7 @@ export interface components {
         };
         /** MessagePreviewResponse */
         MessagePreviewResponse: {
+            archiveProof?: components["schemas"]["MessageArchiveProof"] | null;
             /** Linkcount */
             linkCount: number;
             /** Rows */
