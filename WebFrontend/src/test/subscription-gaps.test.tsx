@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SubscriptionGapsPage } from "../pages/SubscriptionGapsPage";
 
@@ -14,7 +14,7 @@ const first = {
 const review = { ...first, episode: 2, group: "review", taskId: "held", reason: "原转存待核对", canSearch: false, requiresDecision: true };
 const unknown = { ...review, episode: 3, taskId: null, requiresDecision: false, reason: "缺少原任务" };
 
-function mount(items = [first, review, unknown], entry = "/subscriptions/gaps") {
+function mount(items: ((typeof first | typeof review | typeof unknown) & { decisionLabel?: string; alternatives?: unknown[] })[] = [first, review, unknown], entry = "/subscriptions/gaps", canonical = false) {
   const calls: URL[] = [];
   const posts: unknown[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit) => {
@@ -29,11 +29,20 @@ function mount(items = [first, review, unknown], entry = "/subscriptions/gaps") 
     const count = (group: string) => items.filter(item => item.group === group).length;
     return Response.json({
       total: visible.length, items: visible, inventoryBlocked: 2, searchable: items.filter(item => item.canSearch).length,
+      scope: url.searchParams.has("subscriptionId") ? {
+        subscriptionId: url.searchParams.get("subscriptionId"),
+        season: url.searchParams.has("season") ? Number(url.searchParams.get("season")) : null,
+        episode: url.searchParams.has("episode") ? Number(url.searchParams.get("episode")) : null,
+      } : null,
       counts: { all: items.length, waiting: count("waiting"), processing: count("processing"), unavailable: count("unavailable"), review: count("review") },
     });
   }));
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <MemoryRouter initialEntries={[entry]}><SubscriptionGapsPage /></MemoryRouter>
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (canonical) client.setQueryData(["notifications"], { decisionDeepLinks: true });
+  render(<QueryClientProvider client={client}>
+    <MemoryRouter initialEntries={[entry]}><Routes>
+      <Route path="/subscriptions/gaps" element={<SubscriptionGapsPage />} />
+    </Routes></MemoryRouter>
   </QueryClientProvider>);
   return { posts, calls };
 }
@@ -49,9 +58,34 @@ describe("缺集管理", () => {
     fireEvent.click(row.getByText("检索记录 · 1"));
     expect(row.getByText("Torznab · 无匹配")).toBeVisible();
     expect(row.getByText(/测试剧 总第54集/)).toBeVisible();
-    expect(row.getByRole("link", { name: "测试剧 · S02E01" })).toHaveAttribute("href", "/subscriptions/sub?episode=2x1");
+    expect(row.getByRole("link", { name: "测试剧 · S02E01" })).toHaveAttribute("href", "/subscriptions/sub?episode=2x1&gapOrigin=");
     expect(row.queryByRole("button")).not.toBeInTheDocument();
     expect(posts).toEqual([]);
+  });
+
+  it("没有检索记录或替代来源时，不展示空的诊断卡或说明", async () => {
+    mount([{ ...first, searches: [], alternatives: [] }]);
+    const row = within(await screen.findByRole("article", { name: "测试剧 S02E01" }));
+    expect(row.getByText(first.reason)).toBeVisible();
+    expect(row.queryByText(/检索记录|替代的来源/)).not.toBeInTheDocument();
+  });
+
+  it("只让已知人工决定进工作台，交付凭据与失败原因保留精确任务链接", async () => {
+    const path = "/subscriptions/gaps?subscriptionId=sub&season=2&filter=review";
+    mount([
+      { ...review, decisionLabel: "查看交付记录" },
+      { ...review, episode: 3, taskId: "failed", decisionLabel: "查看失败原因" },
+      { ...review, episode: 4, taskId: "select", decisionLabel: "选择资源" },
+    ], path, true);
+    for (const [label, id] of [["查看交付记录", "held"], ["查看失败原因", "failed"]]) {
+      const href = (await screen.findByRole("link", {name: label})).getAttribute("href")!;
+      const target = new URL(href, "https://local.invalid");
+      expect(target.pathname).toBe("/jobs/media%3A" + id);
+      expect(target.searchParams.get("gapOrigin")).toBe("subscriptionId=sub&season=2&filter=review");
+    }
+    const selectUrl = new URL(screen.getByRole("link", {name: "选择资源"}).getAttribute("href")!, "https://local.invalid");
+    expect(selectUrl.pathname).toBe("/jobs/decisions/media%3Aselect");
+    expect(selectUrl.searchParams.get("returnTo")).toBe(path);
   });
 
   it("批量补搜只提交当前页明确的分集", async () => {
@@ -62,13 +96,14 @@ describe("缺集管理", () => {
     fireEvent.click(screen.getByRole("button", { name: "开始补搜" }));
     await waitFor(() => expect(posts).toEqual([{ deep: false, taskIds: ["task"], requestId: expect.any(String) }]));
     await screen.findByText("已为 1 集登记补搜");
-
+    expect((await screen.findByRole("link", { name: "查看本轮补搜" })).getAttribute("href"))
+      .toContain("/jobs/job%3Asearch-job?gapOrigin=");
   });
 
   it("待核对与无任务的缺集不允许补搜，筛选后从第一页开始", async () => {
     const { calls } = mount([review, unknown], "/subscriptions/gaps?offset=30");
     const row = within(await screen.findByRole("article", { name: "测试剧 S02E02" }));
-    expect(row.getByRole("link", { name: "处理缺集" })).toHaveAttribute("href", "/jobs/media%3Aheld");
+    expect(row.getByRole("link", { name: "处理缺集" })).toHaveAttribute("href", "/jobs/media%3Aheld?gapOrigin=offset%3D30");
     expect(row.queryByRole("button")).toBeNull();
     expect(within(screen.getByRole("article", { name: "测试剧 S02E03" })).queryByRole("link", { name: "处理缺集" })).toBeNull();
     expect(screen.queryByRole("button", { name: "补搜本页" })).not.toBeInTheDocument();

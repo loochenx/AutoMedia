@@ -9,6 +9,7 @@ from app.domain import resource_access_code, resource_share_hash, transfer_type_
 from app.pipeline_store import PipelineStore
 from .files import MAX_FILE_OBSERVATION_BYTES, MAX_ORIGINAL_FILES
 from .source_store import EpisodeSourceStore
+from .torrent_scope import from_origin, from_statement
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,14 +44,24 @@ def freeze_submission(conn: sqlite3.Connection, transfer: sqlite3.Row, task_id: 
     task = conn.execute('SELECT delivery_context_json,selected_candidate_id FROM pipeline_task WHERE id=?', (task_id,)).fetchone()
     context = json.loads(task['delivery_context_json'])
     candidate = PipelineStore(conn).selected_candidate(task_id)
-    resource = conn.execute('SELECT share_hash FROM resource_item WHERE id=?',
+    resource = conn.execute('SELECT share_hash,share_url FROM resource_item WHERE id=?',
                             (candidate['resource_id'],)).fetchone() if candidate else None
+    scope = None
+    if candidate and resource:
+        origin = conn.execute("SELECT * FROM resource_origin WHERE id=?", (candidate["origin_id"],)).fetchone()
+        if origin:
+            scope = from_origin({**dict(origin), "share_url": resource["share_url"]})
+    if scope is not None and candidate is not None:
+        scope.verify_url(request.url, exact=True)
+        scope.verify_url(candidate["transfer_url"], exact=True)
+        if request.selected_file_ids or request.transfer_type != "magnet":
+            raise EpisodeIdentityError('identity_torrent_scope_changed')
     if (candidate is None or resource is None or candidate['id'] != task['selected_candidate_id']
             or request.drive_id != context['drive_id'] or request.target_dir != context['transfer_target_dir']
             or request.transfer_type != transfer_type_for_url(request.url)
             or resource_share_hash(request.url) != expected_source
             or resource_share_hash(candidate['transfer_url']) != expected_source
-            or resource['share_hash'] != expected_source
+            or (resource['share_hash'] != expected_source and scope is None)
             or resource_access_code(request.url) != resource_access_code(candidate['transfer_url'])):
         raise EpisodeIdentityError('identity_submit_request_changed')
     manual = conn.execute('''SELECT m.original_file_id,s.drive_id,s.share_hash FROM episode_manual_source_scope m
@@ -64,11 +75,11 @@ def freeze_submission(conn: sqlite3.Connection, transfer: sqlite3.Row, task_id: 
     # A new destination or transfer ID must not recreate the same provider
     # operation. A whole-pack request also covers a later explicit selection.
     whole_pack = not request.selected_file_ids
-    if conn.execute('''SELECT 1 FROM episode_transfer_submission s WHERE s.drive_id=? AND s.source_sha256=?
+    if conn.execute('''SELECT 1 FROM episode_transfer_submission s WHERE s.drive_id=? AND (s.source_sha256=? OR s.resource_id=?)
         AND s.no_effect_at IS NULL AND (? OR s.whole_pack=1 OR EXISTS(
             SELECT 1 FROM json_each(?) selected JOIN episode_transfer_selection f
             ON f.transfer_job_id=s.transfer_job_id AND f.file_id=selected.value)) LIMIT 1''',
-        (request.drive_id, expected_source, whole_pack, canonical_json(request.selected_file_ids))).fetchone():
+        (request.drive_id, expected_source, candidate['resource_id'] if scope else None, whole_pack, canonical_json(request.selected_file_ids))).fetchone():
         raise EpisodeIdentityError('identity_prior_acquisition_requires_reconciliation')
     conn.execute('''INSERT INTO episode_transfer_submission
         (transfer_job_id,task_id,resource_id,drive_id,source_sha256,whole_pack,request_sha256,proof_json,proof_sha256)
@@ -99,6 +110,27 @@ def _read_submission(conn: sqlite3.Connection, transfer: sqlite3.Row) -> tuple[s
     return row, request
 
 
+def _checked_receipt_source(conn: sqlite3.Connection, task_id: str, source: SourceClaim,
+                            request: ProviderSubmission) -> tuple[SourceClaim, ProviderSubmission]:
+    scope = from_statement(EpisodeSourceStore(conn).frozen_statement(source))
+    if scope:
+        scope.verify_url(request.url, exact=True)
+        if request.transfer_type != "magnet" or request.selected_file_ids:
+            raise EpisodeIdentityError("identity_torrent_scope_changed")
+    # An old permit may authenticate a prior acquisition with different file
+    # evidence. Never use its general episode proof in place of this task's
+    # explicit manifest approval, even when the two URLs have the same BTIH.
+    selected = conn.execute("""SELECT o.*,r.share_url FROM pipeline_task t
+        JOIN resource_candidate c ON c.id=t.selected_candidate_id
+        JOIN resource_origin o ON o.id=c.origin_id JOIN resource_item r ON r.id=o.resource_id
+        WHERE t.id=?""", (task_id,)).fetchone()
+    if selected:
+        approved = from_origin(dict(selected))
+        if approved and approved != scope:
+            raise EpisodeIdentityError("identity_torrent_scope_changed")
+    return source, request
+
+
 def received_submission(conn: sqlite3.Connection, transfer: sqlite3.Row, task_id: str) -> tuple[SourceClaim, ProviderSubmission]:
     """Use the submitting task's evidence, even when another demand is consuming the result."""
     inherited = conn.execute("""SELECT r.request_sha256,o.source_json FROM episode_cutover_request r
@@ -111,8 +143,7 @@ def received_submission(conn: sqlite3.Connection, transfer: sqlite3.Row, task_id
         old = json.loads(inherited['source_json'])
         old['episodes'] = tuple(old['episodes'])
         inherited_claim = SourceClaim(**old)
-        EpisodeSourceStore(conn).frozen_statement(inherited_claim)
-        return inherited_claim, request
+        return _checked_receipt_source(conn,task_id,inherited_claim,request)
     row, request = _read_submission(conn, transfer)
     value = json.loads(row['proof_json'])
     if digest(value) != row['proof_sha256']:
@@ -123,5 +154,4 @@ def received_submission(conn: sqlite3.Connection, transfer: sqlite3.Row, task_id
     origin = conn.execute('SELECT resource_id FROM resource_origin WHERE id=?', (source.origin_id,)).fetchone()
     if source.declaration_id is None or origin is None or origin['resource_id'] != row['resource_id']:
         raise EpisodeIdentityError('identity_consumed_source_changed')
-    EpisodeSourceStore(conn).frozen_statement(source)
-    return source, request
+    return _checked_receipt_source(conn,task_id,source,request)

@@ -31,6 +31,60 @@ function mountDetail(job: Record<string, unknown>) {
 }
 
 describe("任务详情", () => {
+  const partialSearch = {
+    jobId: "search-job", kind: "search", state: "succeeded",
+    updatedAt: "2026-12-15T10:00:00Z", result: "部分渠道未完成检索",
+  };
+
+  it("已接收的转存显示 115 处理状态和下次检查，补搜结果仅作历史", async () => {
+    mountDetail({
+      id: "media:transfer", kind: "media_pipeline", title: "示例剧集 S01E06",
+      state: "running", pipelineState: "transferring", transferState: "submitted",
+      providerState: "pending", nextCheckAt: "2026-12-15T10:02:00Z",
+      episodeWork: partialSearch, events: [],
+    });
+    expect(await screen.findByText("执行中")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent(/115 处理中 · 下次检查 .+/);
+    expect(screen.queryByText("待重试")).not.toBeInTheDocument();
+    expect(screen.queryByText("部分渠道未完成检索")).not.toBeInTheDocument();
+    expect(screen.getByText("上次补搜：部分渠道未完成检索")).not.toBeVisible();
+    fireEvent.click(screen.getByText("执行记录与任务信息"));
+    expect(screen.getByText("上次补搜：部分渠道未完成检索")).toBeVisible();
+  });
+
+  it("仍在等待资源时，最近补搜结果会给出即时反馈", async () => {
+    mountDetail({
+      id: "media:search", kind: "media_pipeline", title: "示例剧集 S01E06",
+      state: "waiting_resource", pipelineState: "waiting_resource", episodeWork: partialSearch, events: [],
+    });
+    expect(await screen.findByText("部分渠道未完成检索")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("部分渠道未完成检索");
+    expect(screen.queryByText(/上次补搜/)).not.toBeInTheDocument();
+  });
+
+  it("真正的转存退避仍显示待重试与当前原因，不被上次补搜盖住", async () => {
+    mountDetail({
+      id: "media:retry", kind: "media_pipeline", title: "示例剧集 S01E06",
+      state: "waiting_retry", pipelineState: "pending_transfer", episodeWork: partialSearch, events: [],
+      error: { message: "链接检测暂不可用，稍后重试" },
+    });
+    expect(await screen.findByText("待重试")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("链接检测暂不可用，稍后重试");
+    expect(screen.queryByText("部分渠道未完成检索")).not.toBeInTheDocument();
+  });
+
+  it("失败任务不被仍在排队的旧补搜盖住，可继续处理真实原因", async () => {
+    mountDetail({
+      id: "media:failed", kind: "media_pipeline", title: "示例剧集 S01E06",
+      state: "failed", pipelineState: "failed", subscriptionId: "sub-1", season: 1, episode: 6,
+      domainTaskId: "failed", episodeWork: { ...partialSearch, state: "queued", result: null }, events: [],
+      error: { code: "file_target_conflict", message: "原转存文件与本集不匹配" },
+    });
+    expect(await screen.findByRole("button", { name: "前往指认文件" })).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("原转存文件与本集不匹配");
+    expect(screen.queryByText("补搜已排队")).not.toBeInTheDocument();
+  });
+
   it("展示任务记录的整理编号并按订阅编号返回", async () => {
     mountDetail({
       id: "media:task-1", kind: "media_pipeline", module: "media", title: "沧元图 S02E01",
@@ -38,7 +92,9 @@ describe("任务详情", () => {
       subscriptionId: "sub-1", season: 2, episode: 1, events: [],
       episodeOutput: { tmdbId: 229192, season: 1, episode: 54 },
     });
-    expect(await screen.findByText("任务整理编号 S01E54 · TMDB 229192")).toBeInTheDocument();
+    expect(await screen.findByText("整理编号：S01E54 · TMDB 229192")).not.toBeVisible();
+    fireEvent.click(screen.getByText("执行记录与任务信息"));
+    expect(screen.getByText("整理编号：S01E54 · TMDB 229192")).toBeVisible();
     fireEvent.click(screen.getByRole("link", { name: "查看订阅", hidden: true }));
     expect(await screen.findByText(/episode=2x1/)).toBeInTheDocument();
   });
@@ -58,6 +114,27 @@ describe("任务详情", () => {
     const { container } = render(<PipelineSteps current="completed" />);
     const steps = [...container.querySelectorAll(".stepper li")];
     expect(steps.every((step) => step.className === "done")).toBe(true);
+  });
+
+  it("用可核实的 115 结果代替原始返回和内部错误码", async () => {
+    mountDetail({
+      id: "job-provider-failure", kind: "media_pipeline", title: "本次转存",
+      state: "failed", pipelineState: "failed", transferState: "reconciling",
+      providerState: "not_found", providerMessage: "raw-provider-payload",
+      error: { code: "provider_internal_7254" }, events: [],
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("115 尚未返回本次处理记录。");
+    expect(screen.queryByText("raw-provider-payload")).not.toBeInTheDocument();
+    expect(screen.queryByText(/provider_internal_7254/)).not.toBeInTheDocument();
+  });
+
+  it("没有已核实的失败原因时不把内部错误码当文案", async () => {
+    mountDetail({
+      id: "job-unexplained", kind: "list_refresh", title: "同步中断",
+      state: "failed", error: { code: "opaque_exception_code" }, events: [],
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("任务未完成，暂无可核实的失败原因。");
+    expect(screen.queryByText(/opaque_exception_code/)).not.toBeInTheDocument();
   });
 
   it("显示本地交付时间，历史任务保留原有入库语义", async () => {
@@ -83,9 +160,9 @@ describe("任务详情", () => {
       id: "job-unknown", kind: "media_pipeline", module: "media", title: "未知策略",
       state: "completed", completionPolicy: "future_policy", pipelineState: "completed", events: [],
     });
-    expect((await screen.findAllByText("策略待核对")).length).toBeGreaterThan(0);
+    expect(await screen.findAllByText("策略待核对")).toHaveLength(1);
     expect(screen.queryByText("已入库")).toBeNull();
-    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("策略待核对");
+    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("交付");
   });
 
   it("等待资源的剧集不显示交付待核对", async () => {
@@ -156,6 +233,7 @@ describe("任务详情", () => {
       id: job.id, entries: [{ id: "original-115", source: "transfer",
         stage: receiptArrived ? "provider_receipt" : "submit_authorized" }],
     } : job), { headers: { "Content-Type": "application/json" } }));
+    fireEvent.click(await screen.findByText("原转存核对记录"));
     expect(await screen.findByText("已取得提交许可")).toBeInTheDocument();
     receiptArrived = true;
     fireEvent.click(screen.getByRole("button", { name: "读取最新记录", hidden: true }));
@@ -167,15 +245,29 @@ describe("任务详情", () => {
     expect(await screen.findByText("?episode=2x1&task=task-late&action=check-transfer")).toBeInTheDocument();
   });
 
+  it("重复获取拦截只提供历史核对入口，不重新提交", async () => {
+    mountDetail({
+      id: "media:task-old-download", kind: "media_pipeline", module: "media", title: "已有历史下载",
+      state: "failed", season: 1, episode: 42, subscriptionId: "sub-1",
+      domainTaskId: "task-old-download", canRetry: true,
+      error: { code: "identity_prior_acquisition_requires_reconciliation" }, events: [],
+    });
+    await screen.findByRole("button", { name: "核对历史下载" });
+    expect(screen.queryByRole("button", { name: "重试" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "核对历史下载" }));
+    expect(await screen.findByText("?episode=1x42&task=task-old-download&action=check-transfer")).toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+  });
+
   it("资产策略缺少交付回执时保持待核对，不把完成状态当成交付成功", async () => {
     const { container } = mountDetail({
       id: "job-delivery-pending", kind: "media_pipeline", module: "media", title: "待核对交付",
       state: "completed", completionPolicy: "asset_delivery_v1", pipelineState: "completed",
       assetDeliveryStatus: "pending", events: [],
     });
-    expect((await screen.findAllByText("交付待核对")).length).toBeGreaterThan(0);
+    expect(await screen.findAllByText("交付待核对")).toHaveLength(1);
     expect(screen.queryByText("已交付")).toBeNull();
-    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("交付待核对");
+    expect([...container.querySelectorAll(".stepper li")].at(-1)?.textContent).toBe("交付");
     expect([...container.querySelectorAll(".stepper li")].at(-1)?.className).toBe("current");
   });
 
@@ -206,7 +298,8 @@ describe("任务详情", () => {
       state: "running", stage: "transfer", pipelineState: "transferring",
       functionLabel: "媒体入库", events: [],
     });
-    await waitFor(() => expect(screen.getByText("功能：媒体入库")).toBeInTheDocument());
+    await screen.findByRole("heading",{name:"测试剧集 S01E03"});
+    expect(screen.queryByText("功能：媒体入库")).not.toBeInTheDocument();
     expect(container.querySelector(".detail-hero strong")).toBeNull();
     expect(container.querySelectorAll(".stepper li")).toHaveLength(5);
   });
@@ -247,7 +340,7 @@ describe("任务详情", () => {
     const link = await screen.findByRole("link", { name: "查看同期运行日志" });
     expect(link).toHaveAttribute(
       "href",
-      "/jobs?view=logs&since=2026-08-31T13%3A00%3A00%2B00%3A00&until=2026-08-31T13%3A07%3A00%2B00%3A00",
+      "/manage?view=logs&since=2026-08-31T13%3A00%3A00%2B00%3A00&until=2026-08-31T13%3A07%3A00%2B00%3A00",
     );
   });
 
@@ -277,6 +370,20 @@ describe("任务详情", () => {
     expect(screen.getByRole("link", { name: "导出脱敏诊断" })).toHaveAttribute(
       "href", "/api/v1/jobs/media%3Atask-a/diagnostics?download=true",
     );
+  });
+
+  it("原转存核对的证据默认收起，展开才读取诊断", async () => {
+    mountDetail({ id:"media:original", kind:"media_pipeline", title:"核对原转存",
+      state:"failed", error:{code:"transfer_timeout",message:"暂未确认转存结果"}, events:[] });
+    const summary = await screen.findByText("原转存核对记录");
+    const fetcher = vi.mocked(fetch);
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    expect(fetcher.mock.calls.some(([input])=>String(input).includes("/diagnostics"))).toBe(false);
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify({entries:[
+      {source:"transfer", id:"trace-test", state:"unconfirmed"},
+    ]}), {status:200, headers:{"Content-Type":"application/json"}}));
+    fireEvent.click(summary);
+    expect(await screen.findByText("trace-test")).toBeVisible();
   });
 
   it("系统作业没有进度条，阶段名留在标题下面", async () => {

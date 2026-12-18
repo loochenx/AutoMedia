@@ -170,7 +170,6 @@ export async function installMobileFixtures(page: Page): Promise<MobileFixtureSt
 
   await page.addInitScript(({ job }) => {
     localStorage.setItem("automedia.activeJobs.v1", JSON.stringify([{ id: job.id, addedAt: Date.now() }]));
-    localStorage.removeItem("automedia.jobTracker.collapsed");
   }, { job: trackedJob });
 
   await page.route("**/api/v1/**", async (route) => {
@@ -210,8 +209,8 @@ export async function installMobileFixtures(page: Page): Promise<MobileFixtureSt
     });
     if (path === "/api/v1/notifications/read") return json(route, { unread: 0, readBefore: "2026-10-24T08:00:00+08:00" });
 
-    if (path === "/api/v1/subscriptions" && method === "GET") return json(route, state.manySubscriptions ? Array.from({ length: 40 }, (_, index) => ({ ...existingSubscription, id: `sub-${index + 1}`, title: `将夜 ${index + 1}` })) : [existingSubscription]);
-    if (path === "/api/v1/subscriptions" && method === "POST") {
+    if (path === "/api/v1/subscriptions" && method === "GET") return json(route, state.manySubscriptions ? Array.from({ length: 120 }, (_, index) => ({ ...existingSubscription, id: `sub-${index + 1}`, title: `将夜 ${index + 1}` })) : [existingSubscription]);
+    if (path === "/api/v1/subscriptions/create-only" && method === "POST") {
       state.subscriptionBodies.push(request.postDataJSON() as Record<string, unknown>);
       if (state.failNextSubscription) {
         state.failNextSubscription = false;

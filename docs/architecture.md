@@ -64,7 +64,7 @@ flowchart TD
 
 TMDB 外部坐标由媒体类型和 TMDB ID 确定，剧集坐标再加季号、集号。标题、别名、年份帮助检索和命名，不能替代稳定身份。
 
-v117 迁移后，新建剧集任务统一使用 V2。剧集身份关联不同来源的逐集坐标，整理使用任务冻结时的主 TMDB 原生坐标。旧任务的冻结上下文和历史凭据按原记录保留。已提交或可能已提交的转存继续核对原请求。 [实施记录](episode-identity-implementation.md)
+v117 迁移后，新建剧集任务统一使用 V2。剧集身份关联不同来源的逐集坐标，整理使用任务冻结时的主 TMDB 原生坐标。旧任务的冻结上下文和历史凭据按原记录保留。已提交或可能已提交的转存继续核对原请求。 [升级与只读核对](episode-identity-implementation.md)
 
 订阅分集用订阅所选 TMDB 条目的编号定位，有有效的跨编号对应时同时显示当前整理编号。任务详情和任务历史显示该任务记录的整理编号。本地资产索引保留文件识别出的编号，只有当前可信库存有明确映射时才显示当前整理编号。映射撤回后，当前投影随之更新，任务和文件版本的历史编号保留。
 
@@ -361,6 +361,8 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 
 ## 14. 数据与文件归属
 
+历史资产按版本登记。管理接口 `POST /api/v1/upgrade-assets/{key}/bind` 要求明确文件归属、资产版本、目录绑定版本和操作 ID。只读核验期间不持有数据库写事务。核验完整的 115 目录、当前文件和两次本地签名后，在同一事务内复核资产和凭据，保存文件、观测、引用和命令结果。重复命令复用结果，身份冲突拒绝登记。登记不会生成换版、下载或回收任务。
+
 | 数据域 | 主要持久化对象 |
 | --- | --- |
 | 订阅与播放器 | `subscription`、`subscription_source`、`player_subscription_id`、`player_session`、`player_subscription_settings` |
@@ -368,6 +370,7 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 | 资源中心 | `resource_item`、`resource_origin`、查询/结果/采集作业表、健康和覆盖关联 |
 | 库存 | `asset_root`、`asset_scan`、`asset_scan_observation`、`asset_scan_issue`、`media_asset`、`asset_version`、`asset_refresh_retry` |
 | 副作用与交付 | `delivery_reservation*`、`delivery_transfer_submit_guard`、`artifact_write_intent`、`artifact_write_claim`、`local_mutation_intent`、`asset_delivery_receipt`、`local_adoption_receipt` |
+| 文件归属与洗版 | `cloud_file`、`cloud_file_observation`、`cloud_file_reference`、`resource_command`、`upgrade_rule`、`upgrade_run`、`upgrade_item`、`upgrade_receipt`、`recycle_entry` |
 | 视频大小 | `video_size_collection_intent`、`video_size_schedule`、`video_size_publication` |
 | 作业与运行 | `job_run`、`job_relation`、`job_event`、`automation_schedule`、扫描计划、提供方运行状态 |
 | 人工导入 | `temp_import_directory`、`temp_import_group`、`temp_import_file` 与作业元数据 |
@@ -419,7 +422,7 @@ API 使用请求级 SQLite 连接，包含入队、人工导入、展示重试�
 
 本地资产根详情增加 `localChanges`，包含待恢复数量和最多 20 条最近冲突。人工核对继续使用原扫描动作，不新增轮询。本地修改数量与最近冲突由同一条索引查询读取，不扫描已完成修改历史。资产及版本的来源投影按页批量读取真实交付凭据、带实际文件摘要和绑定的人工导入记录、已发布扫描证据；交付登记不标成完整扫描，不为人工导入补造订阅完成历史。
 
-本轮收敛保留 SQLite WAL、单实例、一个 Pipeline worker、一个 RuntimeScheduler、三条作业 lane、账号协调器和五个常驻容器。拆分不改变冻结上下文、来源保护、稳定播放器 ID 或交付事务。进一步增加进程或服务需另行设计所有权和配置一致性，不属于本轮默认方向。
+本轮收敛保留 SQLite WAL、单实例、一个 Pipeline worker、一个 RuntimeScheduler、三条作业 lane 和账号协调器；[Compose](../compose.yaml) 只定义 AutoMedia、Drivemby Agent 和 PanSou 三个服务。拆分不改变冻结上下文、来源保护、稳定播放器 ID 或交付事务。进一步增加进程或服务需另行设计所有权和配置一致性，不属于本轮默认方向。
 
 ## 17. 对照代码阅读
 
@@ -451,3 +454,12 @@ v93只增量建立解析版本、审计及排期暂停字段，旧自动编号�
 媒体库默认分页复用按不可变内容缓存的库存投影，先从轻量作品索引筛选和截取游标页，再只为当前页及下一页标记构建媒体卡片并补算业务状态；状态筛选仍先计算候选状态，以保持筛选和总数语义。库存完整性、当前代次、目录绑定和请求结束时的新鲜度校验继续启用。概览及分类计数不再构建完整媒体卡片。媒体库和资源列表慢读使用独占连接的可取消只读快照，不借用作业或流水线连接。
 
 资源与媒体库输入即时保留在地址中，远端搜索防抖 300ms，并传递查询取消信号。作业进入终态时按模块使相关业务查询失效，只立即重取活动页面；相同终态不重复刷新。配置后台刷新合并未编辑字段，保留本地草稿及保存期间的新编辑。
+
+
+### 已登记 Atom 来源中的磁力清单
+
+注册的 RSS 来源在原有轮询中收到 Atom 时，若**同一条目**有唯一的磁力链接和 [RFC 4287 §4.1.3.3](https://www.rfc-editor.org/rfc/rfc4287.html#section-4.1.3.3) 定义的内嵌二进制正文（`application/x-bittorrent`、Base64、没有 `src`），可当场校验原始 BTIH 并暂存。只保留通过文件布局校验的原始 info 字典，不保存外层 tracker、URL 或注释，也不访问附件链接。RSS/Torznab 的普通 enclosure 链接、文件数量和标题都不是清单。
+
+清单仅供本实例内已选订阅、对应作品与唯一有效来源复核；不会跨作品按磁力散列直接归属。每份上限 256 KiB，每来源最多 16 份，全库最多 64 份；来源成功返回新内容会替换上轮清单，条件 304 只复核同一来源版本。超过 24 小时未确认、禁用/改配、作品归属不唯一、文件清单变化时不能复用。缓存命中不是下载授权，也不是 NAS 交付证明。
+
+历史清单只接受本版本起明确标为用户上传的原始证据，且必须仍在 30 天有效期内并通过现行的订阅、作品、声明和文件指纹核对。v6.1.2/v6.1.3 旧记录不能区分手动上传与短时归档，不做推断或回填；旧转存、交付和操作回执照常保留、可查。短时归档和从已登记来源或历史复核得出的资料均不会产生新的上传凭据或续期；登记附件功能须单独选择（见运维文档）。

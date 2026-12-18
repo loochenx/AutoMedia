@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ page, baseURL }) => {
+test("HTTP NAS 页面可检查更新、保存策略和安装组件更新", async ({ page, baseURL }) => {
   const origin = "http://automedia.test";
   // Serve the built app on a real non-secure origin instead of trusted localhost.
   await page.route(`${origin}/**`, async route => {
@@ -66,7 +66,7 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
   await expect(suite).toBeChecked();
   await expect(page.getByRole("combobox", { name: "自建套件更新通道" })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.getByRole("button", { name: "一键更新" }).click();
+  await page.getByRole("button", { name: "安装组件更新" }).click();
   await expect(page.getByRole("heading", { name: "更新完成" })).toBeVisible();
   expect(operations).toEqual(["check", "policy", "policy", "run"]);
   expect(policyTargets).toEqual(['suite', 'pansou']);
@@ -74,7 +74,7 @@ test("HTTP NAS 页面可检查更新、保存策略和一键更新", async ({ pa
   await expect(page.locator(".action-notice.error")).toHaveCount(0);
 });
 
-test("一键更新排除已退役的组件并只提交一次，刷新后继续显示交接进度", async ({ page }, testInfo) => {
+test("安装组件更新排除已退役的组件并只提交一次，刷新后继续显示交接进度", async ({ page }, testInfo) => {
   let posts = 0;
   let phase: string | null = null;
   const startedAt = new Date().toISOString();
@@ -119,15 +119,15 @@ test("一键更新排除已退役的组件并只提交一次，刷新后继续�
   await page.clock.install();
   await page.clock.pauseAt(new Date(Date.now() + 10_000));
   const progress = page.waitForResponse(response => response.url().endsWith("/api/v1/system/updates"));
-  await page.getByRole("button", { name: "一键更新" }).click();
+  await page.getByRole("button", { name: "安装组件更新" }).click();
   await progress;
   await page.clock.runFor(100);
   await expect(page.getByRole("heading", { name: "交接控制器" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
   await page.clock.resume();
   await page.reload();
   await expect(page.getByRole("heading", { name: "交接控制器" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
   expect(posts).toBe(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("system-updates.png"), fullPage: true });
@@ -167,18 +167,18 @@ test("刷新期间会话接口断线，仅显示本地进度并在恢复后重�
     await route.fulfill({ json: {} });
   });
   await page.goto("/manage/updates");
-  await page.getByRole("button", { name: "一键更新" }).click();
+  await page.getByRole("button", { name: "安装组件更新" }).click();
   await expect(page.getByRole("heading", { name: "准备更新" })).toBeVisible();
   offline = true;
   await page.reload();
   await expect(page.getByRole("heading", { name: "正在重新连接" })).toBeVisible();
   await expect(page.getByText("最后进度：准备更新")).toBeVisible();
-  await expect(page.getByRole("button", { name: "一键更新" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "安装组件更新" })).toHaveCount(0);
   await expect(page.getByLabel("密码", { exact: true })).toHaveCount(0);
   offline = false;
   completed = true;
   await expect(page.getByRole("heading", { name: "更新完成" })).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "安装组件更新" })).toHaveCount(0);
   expect(posts).toBe(1);
 });
 
@@ -222,7 +222,7 @@ test("320px 下失败原因、当前版本及历史恢复结果可读", async ({
   await expect(page.getByText("失败阶段：验证恢复镜像")).toBeVisible();
   await expect(page.getByText("版本未统一")).toHaveCount(0);
   await expect(page.getByText("已恢复组件沿用当前数据。")).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "一键更新" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
   await page.getByText("更新设置", { exact: true }).click();
   await expect(page.getByRole("heading", { name: "自动更新" })).toBeVisible();
   await expect(page.getByRole("switch", { name: "PanSou" })).toBeDisabled();
@@ -283,34 +283,35 @@ test("提交断线后刷新仍能确认原请求，未送达时允许手动重�
     } : {} });
   });
   await page.goto('/manage/updates');
-  await page.getByRole('button', { name: '一键更新' }).click();
+  await page.getByRole('button', { name: '安装组件更新' }).click();
   await expect(page.getByText('提交结果待确认，正在重连。')).toBeVisible();
   const firstIntent = intent;
   await page.reload();
-  await expect(page.getByRole('button', { name: '一键更新' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '安装组件更新' })).toBeDisabled();
   await page.getByRole('button', { name: '重新连接' }).hover();
   await page.mouse.down();
   resolveUnknown = true;
   await expect(page.getByText('请求未送达，请重试。')).toBeVisible();
   await page.mouse.up();
-  await expect(page.getByRole('button', { name: '一键更新' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '安装组件更新' })).toBeEnabled();
   expect(submitted).toBe(1);
-  await page.getByRole('button', { name: '一键更新' }).click();
+  await page.getByRole('button', { name: '安装组件更新' }).click();
   await expect.poll(() => submitted).toBe(2);
   expect(intent).not.toBe(firstIntent);
   await expect(page.getByText('未能确认请求结果，请核对当前更新记录。')).toBeVisible();
-  await expect(page.getByRole('button', { name: '一键更新' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '安装组件更新' })).toBeEnabled();
 });
 
 
-test("检查并更新发现镜像新版时，提供飞牛步骤和对应的正式镜像", async ({ page }) => {
+test("检查更新发现镜像新版时，提供飞牛步骤和对应的正式镜像", async ({ page }) => {
   const checkedAt = new Date().toISOString();
   const revision = "a".repeat(40);
   let checkId: string | undefined;
   await page.route("**/api/v1/**", async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith("/updates/run")) {
-      expect(route.request().postDataJSON()).toEqual({ services: ["automedia"], checkFirst: true });
+    if (path.endsWith("/updates/run")) throw new Error("检查更新不得触发安装");
+    if (path.endsWith("/updates/check")) {
+      expect(route.request().method()).toBe("POST");
       checkId = route.request().headers()["x-update-request-id"];
       await route.fulfill({ status: 202, json: { requestId: checkId } });
       return;
@@ -325,7 +326,7 @@ test("检查并更新发现镜像新版时，提供飞牛步骤和对应的正�
           updatedAt: checkedAt, holdImage: `docker.io/loochenx/automedia:hold-${revision}`,
           pendingMigrations: ["v118_retire_size_relay_jobs"], tasks: 0, jobs: 0, blockers: {} },
         run: checkId ? { id: checkId, phase: "succeeded", services: [], startedAt: checkedAt } : null,
-        runDetails: checkId ? { runId: checkId, operation: "update", phase: "succeeded", updatedAt: checkedAt } : null }
+        runDetails: checkId ? { runId: checkId, operation: "check", phase: "succeeded", updatedAt: checkedAt } : null }
       : { items: [] } });
   });
   await page.goto("/manage/updates");
@@ -336,11 +337,11 @@ test("检查并更新发现镜像新版时，提供飞牛步骤和对应的正�
   await settings.click();
   await expect(receipt).toBeVisible();
   await settings.click();
-  await page.getByRole("button", { name: "检查并更新" }).click();
+  await page.getByRole("button", { name: "检查更新" }).click();
   await expect(page.getByText("需在飞牛更新")).toBeVisible();
   await expect(page.getByRole("link", { name: "查看飞牛升级步骤" })).toHaveAttribute("href", /#飞牛镜像升级$/);
-  await expect(page.getByRole("button", { name: "检查并更新" })).toBeEnabled();
-  await expect(page.getByRole("button", { name: /一键更新|安装应用更新/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "检查更新" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /安装组件更新|安装网页更新|安装并重启应用/ })).toHaveCount(0);
   await expect(page.getByText("新镜像启动时会自动核对数据库并执行所需迁移。")).toBeVisible();
   await page.getByText("目标镜像", { exact: true }).click();
   await expect(page.getByText("docker.io/loochenx/automedia:v4.0.54", { exact: true })).toBeVisible();
@@ -370,7 +371,7 @@ test("预览从网页更新变为后台重启时，须再次手动提交", async
       : { items: [] } });
   });
   await page.goto("/manage/updates");
-  const install = page.getByRole("button", { name: "安装应用更新" });
+  const install = page.getByRole("button", { name: /安装网页更新|安装并重启应用/ });
   const preview = page.getByRole("region", { name: "安装预览" });
   await expect(page.getByRole("button", { name: "检查更新", exact: true })).toHaveCount(0);
   await expect(preview).toContainText("后台任务继续运行");

@@ -13,7 +13,7 @@ export const qrApps = [
   ["linux", "Linux"],
 ] as const;
 
-export function qrStatusLabel(value?: string) {
+function qrStatusLabel(value?: string) {
   return ({
     pending: "等待扫码",
     scanning: "正在扫码",

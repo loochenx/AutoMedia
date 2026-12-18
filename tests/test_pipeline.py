@@ -3,17 +3,17 @@ from current_pipeline import configured_store
 import asyncio
 import json
 import sqlite3
-from datetime import timedelta
+from datetime import date, timedelta
 
 import httpx
 import pytest
 
+from app.application.subscription_progress import subscription_progress
 from app.db import CloudDriveRepo, Database, SubscriptionRepo
 from app.domain import (
     CandidateMatcher,
     CandidateQuality,
     EpisodeFileMatcher,
-    MissingEpisodeCalculator,
     TaskState,
     has_auto_exclusion,
     library_status,
@@ -58,13 +58,12 @@ def subscription(identifier="sub-1"):
 
 
 def test_missing_episode_filter_and_candidate_confidence():
-    missing = MissingEpisodeCalculator.calculate(
-        aired={(1, 1), (1, 2), (1, 3), (2, 1)},
-        present={(1, 2)},
-        subscribed_seasons=[1],
-        start_episode=2,
-    )
-    assert [(item.season, item.episode) for item in missing] == [(1, 3)]
+    episodes = [
+        {"season": season, "episode": episode, "air_date": "2025-01-01"}
+        for season, episode in ((1, 1), (1, 2), (1, 3), (2, 1))
+    ]
+    progress = subscription_progress(subscription(), episodes, {(1, 2)}, today=date(2025, 1, 2))
+    assert progress.missing == {(1, 3)}
     confident = CandidateMatcher.evaluate("测试剧集.S01E03.2160p.mkv", ["测试剧集"], 1, 3, "tv")
     ambiguous = CandidateMatcher.evaluate("测试剧集 第三季合集", ["测试剧集"], 1, 3, "tv")
     assert confident["high_confidence"] is True
@@ -581,23 +580,6 @@ def test_paused_subscription_blocks_search_but_not_later_stages(tmp_path):
             (iso(), task["id"]),
         )
     assert store.acquire_next()["id"] == task["id"]
-
-
-def test_search_retry_uses_bounded_backoff(tmp_path):
-    conn = database(tmp_path)
-    sub = subscription()
-    SubscriptionRepo(conn).add(sub)
-    store = configured_store(conn)
-    task, _ = store.create_task(sub, 1, 3)
-    store.transition(task["id"], TaskState.SEARCHING, "search", "搜索")
-    engine = PipelineEngine.__new__(PipelineEngine)
-    engine.store = store
-    engine._schedule_search_retry(task, "暂无结果")
-    retried = store.get_task(task["id"])
-    assert retried["state"] == TaskState.PENDING_SEARCH.value
-    assert retried["attempt_count"] == 1
-    assert retried["next_run_at"] is not None
-    assert "30 分钟后自动重试" in store.events(task["id"])[-1]["detail"]
 
 
 def test_post_search_business_retry_is_bounded_and_resumes_stage(tmp_path):

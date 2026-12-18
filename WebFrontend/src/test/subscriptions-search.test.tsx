@@ -97,11 +97,13 @@ describe("订阅列表", () => {
     await screen.findByText("剑来");
     expect(titles()).toEqual(["剑来", "九重紫", "繁花", "没有已播集的那部", "暂停的那部"]);
     const filters = within(screen.getByRole("group", { name: "订阅状态" }));
-    expect(filters.getAllByRole("button").map(button => button.textContent)).toEqual(["全部", "追更中", "缺集", "已完成"]);
-    segment("缺集");
-    expect(titles()).toEqual(["剑来"]);
+    expect(filters.getAllByRole("button").map(button => button.textContent)).toEqual(["全部", "追更中", "已暂停", "已完成"]);
+    segment("只看缺集");
+    expect(titles()).toEqual(["剑来", "暂停的那部"]);
     segment("追更中");
-    expect(titles()).toEqual(["九重紫", "没有已播集的那部"]);
+    expect(titles()).toEqual(["剑来"]);
+    segment("只看缺集");
+    expect(titles()).toEqual(["剑来", "九重紫", "没有已播集的那部"]);
     segment("已完成");
     expect(titles()).toEqual(["繁花"]);
     expect(calls.filter((url) => url.includes("archivedOnly"))).toHaveLength(0);
@@ -130,7 +132,7 @@ describe("订阅列表", () => {
     expect(badges("暂停的那部")).toEqual(["已暂停"]);
     openArchive();
     await screen.findByText("旧的那部");
-    expect(badges("旧的那部")).toEqual(["已归档"]);
+    expect(badges("旧的那部")).toEqual([]);
   });
 
   it("点击订阅卡片进入现有订阅详情", async () => {
@@ -154,10 +156,12 @@ describe("订阅列表", () => {
     expect(upcoming.queryByText("待入库")).toBeNull();
     expect(upcoming.queryByText("1 个任务")).toBeNull();
     expect(within(card("已上映电影") as HTMLElement).getByText("待入库")).toBeInTheDocument();
-    segment("缺集");
-    expect(titles()).toEqual(["剑来"]);
+    segment("只看缺集");
+    expect(titles()).toEqual(["剑来", "暂停的那部"]);
     segment("追更中");
-    expect(titles()).toEqual(["九重紫", "没有已播集的那部"]);
+    expect(titles()).toEqual(["剑来"]);
+    segment("只看缺集");
+    expect(titles()).toEqual(["剑来", "九重紫", "没有已播集的那部"]);
     segment("已完成");
     expect(titles()).toEqual(["繁花", "已入库电影"]);
   });
@@ -182,4 +186,22 @@ describe("新增订阅", () => {
     expect(await screen.findByText("暂无结果")).toBeInTheDocument();
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+});
+
+
+it("订阅墙分段渲染，不漏掉后页搜索，加载更多不重复请求",async()=>{
+  const many=Array.from({length:120},(_,i)=>({id:"row-"+i,title:"样本-"+i,kind:"tv" as const,season:1,status:"missing"}));
+  const calls=renderPage("/subscriptions", many);
+  await screen.findByText("样本-0");
+  expect(document.querySelectorAll("[data-poster-id]")).toHaveLength(48);
+  fireEvent.click(screen.getByRole("button",{name:"加载更多"}));
+  await screen.findByText("样本-95");
+  expect(screen.getByText("/subscriptions?cursor=wall-2")).toBeTruthy();
+  expect(document.querySelectorAll("[data-poster-id]")).toHaveLength(96);
+  expect(screen.queryByText("样本-119")).toBeNull();
+  fireEvent.change(screen.getByPlaceholderText("筛选我的订阅"),{target:{value:"样本-119"}});
+  await screen.findByText("样本-119");
+  expect(document.querySelectorAll("[data-poster-id]")).toHaveLength(1);
+  expect(document.querySelector("output")!.textContent).not.toContain("cursor");
+  expect(calls.filter(path=>path==="/api/v1/subscriptions")).toHaveLength(1);
 });

@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 const cases = [
   { name: "等待资源不提示人工核对", policy: "asset_delivery_v1", delivery: "pending", label: "等待资源", step: "交付", waiting: true },
   { name: "STRM 核验完成即已交付", policy: "asset_delivery_v1", delivery: "delivered", label: "已交付", step: "交付" },
-  { name: "交付回执待核对", policy: "asset_delivery_v1", delivery: "pending", label: "交付待核对", step: "交付待核对" },
+  { name: "交付回执待核对", policy: "asset_delivery_v1", delivery: "pending", label: "交付待核对", step: "交付" },
   { name: "旧任务保留入库语义", policy: "legacy_emby", delivery: undefined, label: "已入库", step: "历史入库" },
 ];
 
@@ -25,7 +25,8 @@ for (const sample of cases) {
     });
     await page.goto("/jobs/delivery-test");
     await expect(page.getByRole("heading", { name: "沧元图 S01E100 · 交付状态验收" })).toBeVisible();
-    await expect(page.getByText(sample.label, { exact: true }).first()).toBeVisible();
+    await expect(page.getByText(sample.label, { exact: true })).toHaveCount(1);
+    await expect(page.getByText(sample.label, { exact: true })).toBeVisible();
     await expect(page.locator(".stepper li").last()).toHaveText(sample.step);
     if (sample.waiting) {
       await expect(page.getByText("交付待核对", { exact: true })).toHaveCount(0);

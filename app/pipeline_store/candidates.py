@@ -467,12 +467,19 @@ class PipelineStoreCandidates:
         return {row["share_hash"] for row in rows}
 
     def select_candidate(
-        self, task_id: str, candidate_id: str, force: bool = False, *, confirm_reviewed_numbering: bool = False
+        self, task_id: str, candidate_id: str, force: bool = False, *, confirm_reviewed_numbering: bool = False,
+        expected_decision_at: str | None = None,
     ) -> Dict[str, Any]:
         with self.conn:
             if not self.conn.in_transaction:
                 self.conn.execute("BEGIN IMMEDIATE")
             task = self.dependencies.get_task(task_id)
+            # An inbox decision belongs to this pending snapshot. A second browser
+            # must not select a different candidate after the first has queued transfer.
+            if expected_decision_at is not None and (
+                task["state"] != "awaiting_selection" or task["updated_at"] != expected_decision_at
+            ):
+                raise ValueError("这项待办已变化，请查看最新结果")
             if task.get("lease_until") and task["lease_until"] > iso():
                 raise ValueError("任务正在处理，请稍后选源")
             if task["state"] == "failed" and not can_select_task_candidate(task):

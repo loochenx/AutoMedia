@@ -6,7 +6,7 @@ import { fetchUpdateStatus, updateQueryKey, updateStatusFreshMs } from "../featu
 const sections = {
   library: [
     { to: "/library", label: "媒体" },
-    { to: "/library/assets", label: "本地资产" },
+    { to: "/library/assets", label: "媒体目录" },
     { to: "/library/import", label: "人工入库" },
     { to: "/library/upgrades", label: "洗版中心" },
   ],

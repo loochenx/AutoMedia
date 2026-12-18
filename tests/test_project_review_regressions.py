@@ -241,3 +241,60 @@ def test_discovery_distinguishes_movie_and_tv_ids(project):
         assert "private" not in failed.text
         assert not client.get('/discovery/movie/901').json()['subscribed']
         assert client.get('/discovery/tv/901').json()['subscriptionId'] == 'tv'
+
+
+def test_season_archive_discovery_and_create_only_preserve_original_scope(project):
+    """Same title/ID in a different kind, season or unrelated work must never restore the wrong row."""
+    conn, engine = project
+    cmd = SubscriptionCommands(conn)
+    def add(kind, season=None, tmdb=901, **kw):
+        return cmd.create(SubscriptionCommand(title='同名作品', tmdb_id=tmdb, kind=kind, season=season, **kw)).subscription['id']
+
+    first = add('tv', 1)
+    archived = add('tv', 2, start_episode=4, quality='HDR')
+    cmd.archive(archived)
+    movie = add('movie')
+    cmd.archive(movie)
+    other = add('tv', 2, tmdb=902)
+    cmd.archive(other)
+    tmdb = SimpleNamespace(media_details=AsyncMock(side_effect=lambda kind, id: {
+        'id': id, 'title': '同名作品',
+        # Catalog no longer reports S2: the archived local scope must still be reachable.
+        'seasons': [{'season': 1, 'episodeCount': 6}, {'season': 3, 'episodeCount': 8}],
+    }))
+    services = SimpleNamespace(tmdb_client=tmdb, db_subscription_repo=SubscriptionRepo(conn),
+                               subscription_application=lambda: cmd, library=lambda: engine.snapshots)
+    app = FastAPI()
+    app.include_router(discovery_router(services))
+    app.include_router(subscriptions_router(services))
+    with TestClient(app) as client:
+        d = client.get('/discovery/tv/901').json()
+        scopes = {s['season']: s for s in d['seasons']}
+        assert scopes[1]['subscriptionId'] == first and scopes[2]['archivedSubscriptionId'] == archived
+        assert not scopes[2]['subscriptionId'] and not scopes[3]['archivedSubscriptionId'] and not d['archivedSubscriptionId']
+        assert client.get('/discovery/movie/901').json()['archivedSubscriptionId'] == movie
+        before = conn.execute('SELECT COUNT(*) FROM job_run').fetchone()[0]
+        new = {'kind': 'tv', 'tmdbId': 901, 'season': 2, 'title': '另一份草稿', 'startEpisode': 1}
+        assert client.post('/subscriptions/create-only', json=new).status_code == 409
+        assert conn.execute('SELECT COUNT(*) FROM job_run').fetchone()[0] == before
+        old = services.db_subscription_repo.get(archived)
+        assert old['archived_at'] and old['start_episode'] == 4 and old['quality'] == 'HDR'
+        assert client.post('/subscriptions/'+archived+'/restore').status_code == 200
+        kept = services.db_subscription_repo.get(archived)
+        assert not kept['archived_at'] and kept['start_episode'] == 4 and kept['quality'] == 'HDR'
+        assert services.db_subscription_repo.get(movie)['archived_at'] and services.db_subscription_repo.get(other)['archived_at']
+        result = client.post('/subscriptions/create-only', json={**new, 'season': 3})
+        assert result.status_code == 200 and result.json()['id'] not in (first, archived) and not result.json()['restored']
+        assert client.post('/subscriptions/create-only', json={**new, 'season': 3}).status_code == 409
+
+
+def test_new_season_form_cannot_overlap_concurrently_created_whole_series(project):
+    conn, _ = project
+    commands = SubscriptionCommands(conn)
+    whole = commands.create(SubscriptionCommand(title='Series', tmdb_id=333, kind='tv')).subscription['id']
+    with pytest.raises(SubscriptionAlreadyExists, match='整剧'):
+        commands.create(SubscriptionCommand(title='Series', tmdb_id=333, kind='tv', season=2), create_only=True)
+    assert [s['id'] for s in SubscriptionRepo(conn).fetch_all(True)] == [whole]
+    commands.create(SubscriptionCommand(title='Second', tmdb_id=444, kind='tv', season=2), create_only=True)
+    with pytest.raises(SubscriptionAlreadyExists, match='范围重叠'):
+        commands.create(SubscriptionCommand(title='Second', tmdb_id=444, kind='tv'), create_only=True)

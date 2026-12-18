@@ -341,3 +341,28 @@ def test_file_observation_qualifies_raw_claim_for_numbering_probe(conn, subscrip
     assert tuple(origin) == ('tv', 3)
     assert catalog.declared_seasons(subscription) == {3: 1}
     assert conn.execute('SELECT COUNT(*) FROM resource_episode_coverage').fetchone()[0] == 0
+
+
+def test_media_detail_does_not_infer_an_air_date_from_a_task_or_a_file():
+    from types import SimpleNamespace
+    from app.contracts.api_console import LibraryEpisode
+    from app.routes.library import _episode_rows
+
+    # Deliberately stale legacy flags demonstrate that current dated evidence wins.
+    cached = [
+        {"season":1,"episode":1,"air_date":None,"aired":True},
+        {"season":1,"episode":2,"air_date":"2099-01-01","aired":True},
+        {"season":1,"episode":3,"air_date":"2000-01-01","aired":False},
+    ]
+    inventory = SimpleNamespace(episodes_for_item=lambda item:[{"season":1,"episode":5}])
+    services = SimpleNamespace(library=lambda:inventory)
+    result = _episode_rows(services, {"kind":"tv","tmdb_id":42}, {
+        "cached":cached,
+        "tasks":[{"id":"t4","season":1,"episode":4,"state":"transferring"}],
+    })
+    rows = {r["episode"]:LibraryEpisode.model_validate(r) for r in result}
+    assert [(rows[i].airState,rows[i].aired) for i in range(1,6)] == [
+        ("unknown",False), ("scheduled",False), ("due",True), ("unknown",False), ("unknown",False)]
+    assert rows[1].status == "air_date_unknown"
+    assert rows[4].status == "transferring" and rows[4].taskId == "t4"
+    assert rows[5].status == "completed"

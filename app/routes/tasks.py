@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.api_utils import redacted_http_error, to_camel
 from app.application.pipeline_delivery_context import frozen_episode_output
+from app.application.transfer_recovery import PRIOR_ACQUISITION
 from app.contracts.api_console import (
     AsyncJobAccepted,
     CandidateCheckResult,
@@ -26,12 +27,18 @@ class SelectCandidate(BaseModel):
     candidateId: str
     force: bool = False
     confirmReviewedNumbering: bool = False
+    expectedDecisionAt: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class ConfirmTransferFile(BaseModel):
     fileId: str
     taskVersion: str | None = None
     transferVersion: str | None = None
+
+
+class ConfirmPriorFile(BaseModel):
+    operationId: str = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+    reuseToken: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class AdoptExistingFile(BaseModel):
@@ -166,7 +173,7 @@ def create_router(services: Any) -> APIRouter:
             try:
                 review = recovery.review(task_id)
                 result = {
-                    "files": [] if review.reason_code == "manifest_truncated"
+                    "files": [] if review.reason_code in {"manifest_truncated", PRIOR_ACQUISITION}
                     else services.api_pipeline.unmatched_transfer_files(task_id),
                     "recovery": to_camel(asdict(review)),
                 }
@@ -180,6 +187,15 @@ def create_router(services: Any) -> APIRouter:
             if verify:
                 result['remoteCheck'] = to_camel(asdict(await recovery.inspect_remote(task_id)))
             return result
+
+    @router.post("/tasks/{task_id}/confirm-prior-file", response_model=TaskActionResult,
+                 response_model_exclude_unset=True, status_code=202)
+    async def confirm_prior_file(task_id: str, payload: ConfirmPriorFile):
+        with _transfer_file_errors():
+            task = to_camel(await services.api_pipeline.transfer_recovery.confirm_prior_file(
+                task_id, payload.operationId, payload.reuseToken,
+            ))
+            return {**task, "jobId": f"media:{task_id}"}
 
     @router.post("/tasks/{task_id}/recheck-transfer-files", status_code=204)
     async def recheck_transfer_files(task_id: str, payload: RecheckTransferFiles):
@@ -250,6 +266,7 @@ def create_router(services: Any) -> APIRouter:
             task = to_camel(services.api_pipeline.store.select_candidate(
                 task_id, payload.candidateId, payload.force,
                 confirm_reviewed_numbering=payload.confirmReviewedNumbering,
+                **({"expected_decision_at": payload.expectedDecisionAt} if payload.expectedDecisionAt is not None else {}),
             ))
             return {**task, "jobId": f"media:{task_id}"}
         except KeyError: raise HTTPException(404, "任务或候选资源不存在") from None

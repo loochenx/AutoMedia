@@ -7,6 +7,7 @@ import logging
 import json
 import os
 from app.application import acquisition
+from app.pipeline_store.common import TransferAlreadySubmittedError
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
@@ -538,16 +539,20 @@ class TransferStage:
                 assert reuse_transfer_id is not None  # Verified above. No creation path for reuse-only.
                 transfer = self._link_reserved_transfer(task, reuse_transfer_id)
             else:
-                transfer = self.store.find_or_create_transfer(
-                    task["id"],
-                    candidate["transfer_url"],
-                    drive["id"],
-                    target_dir,
-                    reuse_unconfirmed_failure=False,
-                    reuse_completed=reuse_completed,
-                    reuse_transfer_id=reuse_transfer_id,
-                    exclude_transfer_id=task.get("retry_transfer_id"),
-                )
+                try:
+                    transfer = self.store.find_or_create_transfer(
+                        task["id"],
+                        candidate["transfer_url"],
+                        drive["id"],
+                        target_dir,
+                        reuse_unconfirmed_failure=False,
+                        reuse_completed=reuse_completed,
+                        reuse_transfer_id=reuse_transfer_id,
+                        exclude_transfer_id=task.get("retry_transfer_id"),
+                    )
+                except TransferAlreadySubmittedError as exc:
+                    self._fail_reserved_task(task, "reservation_reconciliation_required", str(exc))
+                    return
             if reservation_decision is not None:
                 if self._has_legacy_transfer_claim(transfer["id"], task["id"]):
                     self._fail_reserved_task(

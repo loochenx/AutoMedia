@@ -1,7 +1,6 @@
 """Organize one task or a bounded batch without retaining the pipeline engine."""
 
 import json
-from app.application.organize_plan import OrganizeGuard
 from app.application.acquisition import physical_root
 import logging
 from collections.abc import Callable
@@ -9,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict
 
+from app.application.organize_operation_ledger import OrganizeOperationLedger
 from app.application.organizer_evidence import (
     OrganizerEvidenceError,
     encode as encode_organizer_intent,
@@ -53,14 +53,18 @@ class OrganizeStage:
             return None
         from app.services.episode_identity.execution_files import validated_output_task
         from app.services.episode_identity.files import assert_task_file_evidence
-        if self.store.conn.in_transaction:
-            raise RuntimeError('organize_identity_requires_idle_connection')
-        self.store.conn.execute('BEGIN')
+        # The directory-intent fence runs inside its owner's write transaction.
+        # Read that same snapshot; never finish or roll back the owner's work.
+        conn = self.store.conn
+        owns_snapshot = not conn.in_transaction
+        if owns_snapshot:
+            conn.execute("BEGIN")
         try:
-            validated_output_task(self.store.conn,task)
-            return assert_task_file_evidence(self.store.conn,task['id'])
+            validated_output_task(conn, task)
+            return assert_task_file_evidence(conn, task["id"])
         finally:
-            self.store.conn.rollback()
+            if owns_snapshot:
+                conn.rollback()
 
     async def _verify_identity_source(self,task: Task,context: FrozenDeliveryContext,client: Any) -> None:
         if not isinstance(context,FrozenDeliveryContextV2):
@@ -154,6 +158,8 @@ class OrganizeStage:
         }
         if side_effect_fence is not None:
             organizer_options["side_effect_fence"] = side_effect_fence
+            ledger = OrganizeOperationLedger(self.store.conn, task["id"], assert_active)
+            organizer_options["operation_ledger"] = ledger
             prepared_raw = task.get("organizer_intent_json")
             if prepared_raw is not None:
                 try:
@@ -186,14 +192,11 @@ class OrganizeStage:
                     except (OrganizerEvidenceError, TypeError, KeyError):
                         raise DeliveryContextError("delivery_organizer_intent_invalid") from None
                     self._identity_intent(task,context,validated)
-                    self.store.set_fields(
-                        task["id"], organizer_intent_json=encode_organizer_intent(validated)
-                    )
+                    ledger.prepare(validated)
                     assert_active()
                     return validated
 
                 organizer_options["prepare_intent"] = prepare_intent
-        organizer_options["guard"]=OrganizeGuard(self.store.conn,task["cloud_drive_id"],"subscription_fill",task["id"])
         result = await self.organizer.organize_task_file(
             client, source, output_task_projection(task,context), category, context.cloud_root, **organizer_options
         )

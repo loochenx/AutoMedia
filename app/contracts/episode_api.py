@@ -70,7 +70,14 @@ class EpisodeNumberingTarget(EpisodeAPIModel):
     seasonal: list[EpisodeCoordinate]=Field(default_factory=list)
 
 
+class SourcePendingDecision(EpisodeAPIModel):
+    id: str
+    updatedAt: str
+    proposalToken: str
+
+
 class EpisodeSourceResolution(EpisodeAPIModel):
+    pendingDecision: SourcePendingDecision | None = None
     statementId: str
     originId: str
     seriesId: str
@@ -139,7 +146,13 @@ class SourceNumberingPreview(EpisodeAPIModel):
     reviews: list[SourceNumberingReviewRecord] = Field(default_factory=list)
 
 
+class NumberingDecisionRef(EpisodeAPIModel):
+    taskId: str = Field(min_length=1, max_length=128)
+    updatedAt: str = Field(min_length=1, max_length=128)
+
+
 class SourceNumberingConfirmation(EpisodeAPIModel):
+    decision: NumberingDecisionRef | None = None
     statementId: str = Field(min_length=36, max_length=36)
     token: str = Field(pattern=r"^[0-9a-f]{64}$")
 

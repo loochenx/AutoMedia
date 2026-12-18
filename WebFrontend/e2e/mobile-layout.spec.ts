@@ -4,14 +4,23 @@ import { installMobileFixtures } from "./mobileFixtures";
 for (const width of [320, 390, 430, 768, 1024, 1440]) {
   test(`${width}px 的核心页面与触控区域`, async ({ page }, testInfo) => {
     // Each viewport covers dozens of navigations and several full-page screenshots.
-    test.setTimeout(60_000);
+    test.setTimeout(90_000);
     const state = await installMobileFixtures(page);
     state.showcase = true;
+    await page.route("**/api/v1/storage/resources?*",route=>route.fulfill({json:{items:[{
+      id:"file-layout",path:"/library/共享目录/需要多看一眼的剧集名称.S02E39.2160p.mkv",
+      state:"delivered",ownership:"system",references_count:1,
+    }],total:1}}));
+    await page.route("**/api/v1/upgrade-assets",route=>route.fulfill({json:[{
+      id:"asset-layout",path:"剧集/布局测试剧/S01E04.strm",ownership:"system",
+      identity:{kind:"tv",tmdb_id:42,season:1},
+    }]}));
     await page.setViewportSize({ width, height: width >= 768 ? 900 : 844 });
     for (const [name, path] of [
       ["subscriptions", "/subscriptions"], ["archive", "/subscriptions?status=archived"], ["add", "/subscriptions/add"],
       ["confirm", "/subscriptions/tmdb/tv/271016?discover=1&q=九门"], ["manage", "/manage"], ["config", "/config?tab=network"],
       ["subscription", "/subscriptions/sub-1"], ["library", "/library"], ["resources", "/resources"],
+      ["resource-storage", "/resources?view=files"], ["upgrade", "/library/upgrades?work=tv-42"],
       ["media-detail", "/library/media-1"], ["resource-detail", "/resources/res-1"], ["jobs", "/jobs"], ["job-detail", "/jobs/job:mobile-1"],
       ["logs", "/jobs?view=logs"], ["maintenance", "/maintenance"], ["updates", "/manage/updates"],
       ["assets", "/library/assets"], ["import", "/library/import"], ["import-history", "/library/import/history/history-1"],
@@ -19,12 +28,29 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
     ]) {
       await page.goto(path);
       await expect(page.locator(".page-header h1")).toBeVisible();
+      if(name==="resource-storage") await expect(page.getByText("需要多看一眼的剧集名称.S02E39.2160p.mkv",{exact:true})).toBeVisible();
+      if(name==="upgrade") await expect(page.getByRole("button",{name:"预览洗版"})).toBeVisible();
       const overflow = await page.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth }));
       expect(overflow.scroll, `${name} ${width}px 页面横向溢出`).toBeLessThanOrEqual(overflow.width);
       if (width < 768) {
-        await expect(page.getByRole("navigation", { name: "底部导航" })).toBeVisible();
-        expect(await page.locator(".mobile-nav a").allTextContents()).toEqual(["媒体库", "订阅", "资源", "任务", "系统"]);
-        const navBottom = await page.locator(".mobile-nav").evaluate(nav => nav.getBoundingClientRect().bottom);
+        const nav = page.getByRole("navigation", { name: "底部导航" });
+        await expect(nav).toBeVisible();
+        const links = nav.getByRole("link");
+        const names = ["媒体库", "订阅", "资源", "任务", "系统"];
+        await expect(links).toHaveCount(names.length);
+        for (const [index, label] of names.entries()) {
+          await expect(links.nth(index)).toHaveAccessibleName(label);
+        }
+        const tasks = nav.getByRole("link", { name: "任务", exact: true });
+        await expect(tasks).toHaveAttribute("href", "/jobs");
+        const badge = tasks.locator(".task-follow-count");
+        await expect(badge).toHaveText("1");
+        await expect(badge).toHaveAttribute("aria-hidden", "true");
+        const announcement = page.locator("#job-follow-status");
+        await expect(announcement).toHaveAttribute("aria-live", "polite");
+        await expect(announcement).toHaveText(/1 项跟进/);
+        await expect(tasks).toHaveAccessibleDescription(/1 项跟进/);
+        const navBottom = await nav.evaluate(node => node.getBoundingClientRect().bottom);
         expect(navBottom).toBeLessThanOrEqual(await page.evaluate(() => window.innerHeight));
       }
       const controls = await page.locator("button:visible, .module-section-nav a:visible, .mobile-nav a:visible").evaluateAll(nodes => nodes.map(node => {
@@ -37,7 +63,7 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
       }
       const undersized = await page.locator('input:not([type="checkbox"]):not([type="radio"]), select, textarea').evaluateAll(fields => fields.filter(field => field.getClientRects().length && parseFloat(getComputedStyle(field).fontSize) < 16).length);
       expect(undersized, `${name} 输入框字号`).toBe(0);
-      if (["library", "media-detail", "jobs", "job-detail", "subscriptions", "manage", "config", "subscription"].includes(name)) {
+      if (["library", "media-detail", "jobs", "job-detail", "subscriptions", "manage", "config", "subscription", "resource-storage", "upgrade"].includes(name)) {
         await page.screenshot({ path: testInfo.outputPath(`${width}-${name}.png`), fullPage: true });
       }
     }

@@ -34,7 +34,7 @@ test("人工入库后处理失败可见且重试沿用原作业", async ({ page 
   });
   await page.goto("/maintenance/temp-import");
   await expect(page.getByText(/失败 · 1 个视频 · 元数据整理失败/)).toBeVisible();
-  await page.getByRole("button", { name: "查看", exact: true }).click();
+  await expect(page.getByRole("button", { name: "收起", exact: true })).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("link", { name: "查看关联入库作业" })).toHaveAttribute("href", "/jobs/apply-1");
   await expect(page.getByText(/已入库：.*STRM 已生成/)).toBeVisible();
   await expect(page.getByRole("button", { name: "本组入库" })).toHaveCount(0);
@@ -44,4 +44,43 @@ test("人工入库后处理失败可见且重试沿用原作业", async ({ page 
   await page.getByRole("button", { name: "重试失败项" }).click();
   await expect(page.getByText("暂无项目。", { exact: true })).toBeVisible();
   expect(writes).toEqual(["/api/v1/temp-import/runs/run-1/groups/group-1/retry"]);
+});
+
+test("扫描前解释会自动入库的范围，成功后刷新仍打开原扫描", async ({ page }) => {
+  let starts = 0;
+  const scanReads: string[] = [];
+  await page.route("**/api/v1/**", async route => {
+    const request = route.request();
+    const { pathname } = new URL(request.url());
+    let body: unknown = {};
+    if (pathname === "/api/v1/auth/session") body = { authenticated: true, csrfToken: "test" };
+    else if (pathname === "/api/v1/system/status") body = { components: { database: { ready: true } } };
+    else if (pathname === "/api/v1/settings") body = { tempDir: "/TempFixture" };
+    else if (pathname === "/api/v1/jobs/track") body = { items: [], missingIds: [] };
+    else if (pathname.endsWith("/runs/latest")) body = { runId: "previous" };
+    else if (pathname === "/api/v1/temp-import/runs" && request.method() === "POST") {
+      starts++;
+      body = { jobId: "original" };
+    } else if (pathname.endsWith("/runs/original") || pathname.endsWith("/runs/previous")) {
+      scanReads.push(pathname);
+      body = { runId: pathname.split("/").pop(), state: "succeeded", directories: { done: 4, total: 4 },
+        counts: { imported: 1, queued: 2 } };
+    } else if (pathname.endsWith("/groups")) body = { total: 0, items: [] };
+    await route.fulfill({ json: body });
+  });
+  await page.goto("/library/import");
+  await page.getByRole("button", { name: "扫描并入库", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("/TempFixture/人工入库");
+  await expect(dialog).toContainText("无冲突的文件会自动入库");
+  expect(starts).toBe(0);
+  await dialog.getByRole("button", { name: "开始扫描并入库" }).click();
+  await expect(page).toHaveURL(/run=original/);
+  await expect(page.getByText("扫描完成", { exact: true })).toBeVisible();
+  scanReads.length = 0;
+  await page.reload();
+  await expect(page.getByText(/已入库 1 组.*2 组入库中/)).toBeVisible();
+  expect(scanReads).toContain("/api/v1/temp-import/runs/original");
+  expect(scanReads).not.toContain("/api/v1/temp-import/runs/previous");
+  expect(starts).toBe(1);
 });

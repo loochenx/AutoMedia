@@ -24,15 +24,7 @@ export const stateLabels: Record<string, string> = {
   cancelled: "已取消",
 };
 
-export const pipelineStageLabels: Record<string, string> = {
-  asset_register: "目录登记",
-  asset_scan: "资产扫描",
-  asset_publish: "索引更新",
-  search: "检索",
-  transfer: "转存",
-  organize: "整理",
-  strm: "生成 STRM",
-  delivery: "交付",
+const episodePipelineLabels = {
   pending_search: "待检索",
   searching: "检索中",
   waiting_resource: "等待资源",
@@ -45,6 +37,18 @@ export const pipelineStageLabels: Record<string, string> = {
   generating_strm: "生成 STRM",
   pending_delivery: "待交付",
   awaiting_delivery: "待确认",
+};
+
+export const pipelineStageLabels: Record<string, string> = {
+  asset_register: "目录登记",
+  asset_scan: "资产扫描",
+  asset_publish: "索引更新",
+  search: "检索",
+  transfer: "转存",
+  organize: "整理",
+  strm: "生成 STRM",
+  delivery: "交付",
+  ...episodePipelineLabels,
   completed: "已入库",
   adopted: "已入库",
   queued: "排队中",
@@ -63,18 +67,7 @@ export const episodeStatusLabels: Record<string, string> = {
   not_aired: "待播出",
   air_date_unknown: "排期待确认",
   not_in_library: "未入库",
-  pending_search: "待检索",
-  searching: "检索中",
-  waiting_resource: "等待资源",
-  awaiting_selection: "待选源",
-  pending_transfer: "待转存",
-  transferring: "转存中",
-  pending_organize: "待整理",
-  organizing: "整理中",
-  pending_strm: "待生成 STRM",
-  generating_strm: "生成 STRM",
-  pending_delivery: "待交付",
-  awaiting_delivery: "待确认",
+  ...episodePipelineLabels,
   delivery_held: "交付暂停",
   completed: "已入库",
   adopted: "已入库",
@@ -91,9 +84,7 @@ export function numberingStatusLabel(status: string, reason: string, unseasoned 
   return ({ ambiguous: "编号多解", metadata_incomplete: "元数据待补齐", conflict: "编号待核对", excluded: "已排除" } as Record<string, string>)[status] || "待核对";
 }
 
-export function episodeCoordinateLabel(season: number, episode: number): string {
-  return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
-}
+export { episodeCode as episodeCoordinateLabel };
 
 export const externalSourceErrors: Record<string, string> = {
   unauthorized: "认证失败",
@@ -126,7 +117,7 @@ export const resourceWaitLabels: Record<components["schemas"]["ResourceWait"]["r
 };
 
 // 手动补集的预览表：每一行说的是「这一集在这个包里是什么处境」。
-export const packRowStatusLabels: Record<string, string> = {
+const packRowStatusLabels: Record<string, string> = {
   identity_review: "剧集身份待核对",
   matched: "已匹配",
   season_unknown: "季号不明",
@@ -134,7 +125,7 @@ export const packRowStatusLabels: Record<string, string> = {
   missing: "未找到",
 };
 
-export const linkStateLabels: Record<string, string> = {
+const linkStateLabels: Record<string, string> = {
   ok: "可用",
   unchecked: "待检测",
   bad: "临时失效",
@@ -147,7 +138,7 @@ export const linkStateLabels: Record<string, string> = {
   not_applicable: "无需检测",
 };
 
-export const transferStateLabels: Record<string, string> = {
+const transferStateLabels: Record<string, string> = {
   submitted: "提交成功",
   waiting_confirmation: "待 115 确认",
   discovered: "已发现文件",
@@ -164,7 +155,7 @@ export const transferStateLabels: Record<string, string> = {
   transferring: "转存中",
 };
 
-export const providerStateLabels: Record<string, string> = {
+const providerStateLabels: Record<string, string> = {
   pending: "处理中",
   completed: "已完成",
   failed: "失败",
@@ -182,7 +173,7 @@ export const transferDiagnosticStageLabels: Record<string, string> = {
   provider_terminal: "115 处理结束", provider_receipt: "115 回执",
 };
 
-export const sourceLabels: Record<string, string> = {
+const sourceLabels: Record<string, string> = {
   manual: "手动",
   scheduled: "定时",
   subscription: "订阅",
@@ -197,7 +188,7 @@ export const operationGroupLabels = {
   maintenance: "文件与元数据",
 };
 
-export const operationLabels: Record<string, { name: string; hint: string }> = {
+const operationLabels: Record<string, { name: string; hint: string }> = {
   "subscription.reconcile": {
     name: "订阅缺集核对",
     hint: "核对库存，检索缺集。",
@@ -212,7 +203,7 @@ export const operationLabels: Record<string, { name: string; hint: string }> = {
   },
   "temp.organize": {
     name: "整理 115 临时目录",
-    hint: "仅整理缺失视频，已有版本、杂项和空目录均保留。",
+    hint: "淘汰版本移入 115 回收站；清理对应 STRM/NFO、杂项和空目录。",
   },
   "strm.rebuild": {
     name: "重建 STRM",
@@ -563,11 +554,11 @@ export function nativeMappingLabel(state: "mapped" | "unmapped" | "conflict" | "
 }
 
 export const upgradeLabels: Record<string,string> = {
-  ...stateLabels, acquiring:"获取中", recycled:"已回收", evidence_missing:"缺少规格证据", spec_conflict:"规格不符", preview: "预览", review: "待确认", satisfied: "已达标", search: "暂无候选",
-  protected: "保护中", kept: "已保留", restored: "已恢复", candidate: "候选", delivered: "已交付",
+  ...stateLabels, preview: "预览", review: "待确认", satisfied: "已达标", search: "暂无候选",
+  superseded: "已被新结果替代", protected: "保护中", kept: "已保留", restored: "已恢复", candidate: "候选", delivered: "已交付",
   authorized: "已授权", executing: "执行中", uncertain: "待核对", verified: "已核验", transferring: "获取中",
   upgrade: "目标规格提升", unchanged: "未确认提升", unknown: "规格不明", ownership: "需确认文件归属",
-  probe_required: "需核验实际规格", verify_operation: "需核对原操作", conflict: "身份冲突",
+  probe_required: "需核验实际规格", verified_candidate: "候选规格已核验", verify_operation: "需核对原操作", conflict: "身份冲突",
   no_candidate: "暂无候选", file_not_matched: "未找到文件", provider_unconfirmed: "原请求待核对",
   file_identity_unconfirmed: "文件待确认", file_target_conflict: "编号冲突", skipped: "已跳过",
   pending: "等待处理", incomplete: "清单不完整", not_found: "未找到记录", restoring: "恢复中",

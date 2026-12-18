@@ -590,3 +590,213 @@ def test_delete_rechecks_after_another_connection_binds_the_drive(delivery):
         with pytest.raises(DriveInUseError):
             result.result(timeout=5)
     assert engine.drive_repo.fetch_all()[0]['id'] == 'drive-a'
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_v6_cold_upgrade_preserves_v561_delivery_and_unconfirmed_request(tmp_path, monkeypatch, request, interrupt):
+    """Rehearse the production migration on synthetic historical facts only."""
+    from contextlib import closing
+    import sqlite3
+
+    from app import migrations
+    from app.db import Database
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "tools"))
+    from nas_migration import CHECKPOINT, migrate, preflight
+
+    with monkeypatch.context() as baseline:
+        previous = [migration for migration in migrations.discover() if migration[0] <= 124]
+        baseline.setattr(migrations, "discover", lambda: previous)
+        baseline_delivery = request.getfixturevalue("delivery")
+    conn, engine, _, _ = baseline_delivery
+    archived = ready_task(baseline_delivery)
+    waiting = movie_subscription("unconfirmed-movie")
+    waiting.update(tmdb_id=911, release_date="2026-01-01")
+    engine.subscription_repo.add(waiting)
+    task, created = engine.store.create_task(waiting)
+    assert created
+    context = engine._asset_delivery_context(task)
+    transfer = engine.store.find_or_create_transfer(
+        task["id"], "https://115.com/s/synthetic-original", "drive-a", context.transfer_target_dir,
+    )
+    engine.store.update_transfer(
+        transfer["id"], state="failed", receive_phase="failed",
+        failure_code="provider_unconfirmed", submitted_at="2026-12-16T23:00:00+00:00",
+    )
+    engine.store.set_fields(task["id"], state="failed", failure_code="provider_unconfirmed")
+
+    asyncio.run(engine._generate_strm(archived))
+    assert engine.store.get_task(archived["id"])["state"] == "completed"
+    receipt = dict(conn.execute("SELECT * FROM asset_delivery_receipt").fetchone())
+    local = Path(engine.config.localMediaRoot) / receipt["path"]
+    payload = local.read_bytes()
+
+    signing_bytes = AppPaths.STRM_KEY.read_bytes()
+    tables = (
+        "pipeline_task", "transfer_job", "transfer_job_task", "asset_delivery_receipt",
+        "asset_version", "asset_root", "media_asset", "delivery_reservation",
+        "delivery_reservation_claim", "delivery_transfer_submit_guard", "artifact_write_intent",
+    )
+    historical = {table: tuple(map(tuple, conn.execute(f"SELECT * FROM {table}"))) for table in tables}
+    assert not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='cloud_file'",
+    ).fetchone()
+    revision = "a" * 40
+    proof = preflight(tmp_path, revision, "v6.0.0")
+    assert proof.state == "ready", proof.model_dump()
+    assert proof.pendingMigrations == ["v125_resource_management", "v126_prior_download_reuse", "v127_upgrade_preview_options", "v128_upgrade_acquisition", "v129_media_specs_evidence", "v130_automatic_upgrade_budget", "v131_upgrade_acquisition_members", "v132_cloud_directory_intent", "v133_upgrade_rule_checks", "v134_external_atom_manifest", "v135_external_enclosure_manifest"]
+    rollback = tmp_path / "rollback-rehearsal.sqlite"
+    with closing(sqlite3.connect(rollback)) as copy:
+        conn.backup(copy)
+    Database.close_connection()
+    if interrupt:
+        # Emulate a process stop after the checkpoint has been persisted. The
+        # untouched base copy is not overwritten by the target's resume.
+        with monkeypatch.context() as crashed:
+            def stop_before_apply(*_args, **_kwargs):
+                raise KeyboardInterrupt("synthetic restart")
+            crashed.setattr(Database, "initialize", stop_before_apply)
+            with pytest.raises(KeyboardInterrupt):
+                migrate(tmp_path, revision, "v6.0.0")
+        before = tmp_path / CHECKPOINT / "before.sqlite"
+        assert before.is_file()
+        assert migrate(tmp_path, "b"*40, "v6.0.0").code == "migration_checkpoint_mismatch"
+        with closing(sqlite3.connect(before)) as retained:
+            for table, records in historical.items():
+                assert tuple(map(tuple,retained.execute(f"SELECT * FROM {table}"))) == records
+    applied = migrate(tmp_path, revision, "v6.0.0")
+    assert applied.state == "succeeded", applied.model_dump()
+    assert bool(applied.resumed) is interrupt
+    assert not (tmp_path / CHECKPOINT).exists()
+    with closing(sqlite3.connect(tmp_path / "automedia.sqlite")) as migrated:
+        assert migrated.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        assert not migrated.execute("PRAGMA foreign_key_check").fetchall()
+        for table, records in historical.items():
+            assert tuple(map(tuple, migrated.execute(f"SELECT * FROM {table}"))) == records
+        for table in ("upgrade_rule", "cloud_file", "recycle_entry", "cloud_operation"):
+            assert migrated.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
+    assert local.read_bytes() == payload
+    assert AppPaths.STRM_KEY.read_bytes() == signing_bytes
+    with closing(sqlite3.connect(rollback)) as restored:
+        assert restored.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        assert not restored.execute("PRAGMA foreign_key_check").fetchall()
+        assert restored.execute(
+            "SELECT 1 FROM schema_migration WHERE version='v124_source_numbering_review'",
+        ).fetchone()
+        assert not restored.execute("SELECT 1 FROM sqlite_master WHERE name='cloud_file'").fetchone()
+        for table, records in historical.items():
+            assert tuple(map(tuple,restored.execute(f"SELECT * FROM {table}"))) == records
+
+
+@pytest.mark.parametrize("lost", ["rename", "move"])
+def test_organizer_ambiguous_write_waits_for_visibility_without_replay(delivery, monkeypatch, lost):
+    from app.services.pan115 import Pan115DirectoryError
+
+    conn, engine, _, _ = delivery
+    task = ready_task(delivery)
+    task = engine.store.set_fields(
+        task["id"], state="pending_organize", cloud_path="/incoming/raw.mkv",
+        transferred_cloud_file_id=None,
+    )
+    task_id = task["id"]
+    dest = "/Media/电影/测试电影 (2026) {tmdb-901}"
+    final_name = "测试电影.2026.mkv"
+    hidden = True
+    renamed = moved = False
+
+    async def list_remote(folder, **_):
+        shown_moved = moved and (lost != "move" or not hidden)
+        shown_renamed = renamed and (lost != "rename" or not hidden)
+        if folder == dest and shown_moved:
+            return [CloudFile("file-a", final_name, dest + "/" + final_name, 100, False, pickcode="pickcode-a")]
+        if folder == "/incoming" and not shown_moved:
+            name = final_name if shown_renamed else "raw.mkv"
+            return [CloudFile("file-a", name, "/incoming/" + name, 100, False, pickcode="pickcode-a")]
+        return []
+
+    async def rename(*_):
+        nonlocal renamed
+        renamed = True
+        if lost == "rename":
+            raise TimeoutError("response lost")
+
+    async def move(*_):
+        nonlocal moved
+        moved = True
+        if lost == "move":
+            raise TimeoutError("response lost")
+
+    drive = Mock(
+        ensure_dir_id=AsyncMock(return_value="destination-cid"),
+        list=AsyncMock(side_effect=list_remote), rename_file=AsyncMock(side_effect=rename),
+        move_file_id=AsyncMock(side_effect=move),
+    )
+    monkeypatch.setattr(engine, "_drive", lambda _: ({"id": "drive-a"}, drive))
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(engine.process(task))
+    for _ in range(2):
+        retry = engine.store.set_fields(task_id, state="pending_organize")
+        with pytest.raises(Pan115DirectoryError, match="未重复"):
+            asyncio.run(engine.process(retry))
+        op = conn.execute("SELECT state FROM cloud_operation WHERE id=?", (f"subscription/{task_id}/{lost}",)).fetchone()
+        assert op["state"] == "submitting"
+        assert drive.rename_file.await_count == 1
+        assert drive.move_file_id.await_count == (1 if lost == "move" else 0)
+        assert not conn.execute("SELECT 1 FROM asset_delivery_receipt").fetchone()
+    hidden = False
+    retry = engine.store.set_fields(task_id, state="pending_organize")
+    asyncio.run(engine.process(retry))
+    assert engine.store.get_task(task_id)["state"] == "pending_strm"
+    assert [(row["action"], row["state"]) for row in conn.execute(
+        "SELECT action,state FROM cloud_operation ORDER BY action",
+    )] == [("move", "verified"), ("rename", "verified")]
+    assert drive.rename_file.await_count == drive.move_file_id.await_count == 1
+
+
+@pytest.mark.parametrize("fault", [None, "different_fid", "changed_size", "kept_existing", "other_pickcode"])
+def test_history_managed_requires_original_transfer_and_live_proof(delivery, monkeypatch, fault):
+    from types import SimpleNamespace
+    from app.application import historical_assets
+    from app.application.asset_inventory import scan_root
+    from app.services import strm
+
+    conn, engine, root, _ = delivery
+    key = AppPaths.STRM_KEY.read_bytes()
+    monkeypatch.setattr(strm, "_signing_key", key)
+    asyncio.run(engine._generate_strm(ready_task(delivery)))
+    receipt = dict(conn.execute("SELECT * FROM asset_delivery_receipt").fetchone())
+    local = Path(engine.config.localMediaRoot) / receipt["path"]
+    (local.parent / "movie.nfo").write_text("<movie><tmdbid>901</tmdbid><title>Example</title></movie>")
+    assert scan_root(conn, root["id"], signing_key=key)["status"] == "published"
+    original = dict(id="file-a", path="/Temp/show.1080p.mkv", size=123, pickcode="pickcode-a")
+    if fault == "other_pickcode":
+        original["pickcode"] = "other"
+    with conn:
+        conn.execute("UPDATE transfer_job SET submitted_at=created_at,discovered_files_json=?",
+                     (json.dumps([original]),))
+        if fault == "kept_existing":
+            conn.execute("UPDATE pipeline_task SET transferred_cloud_file_id='other'")
+    remote = CloudFile("other" if fault == "different_fid" else "file-a", "Movie.mkv",
+                       receipt["cloud_path"], 124 if fault == "changed_size" else 123, False,
+                       pickcode="pickcode-a", parent_id="42")
+    drive = SimpleNamespace(_get_dir_id=AsyncMock(return_value="42"),
+                            list_bound_directory=AsyncMock(return_value=[remote]))
+    engine.drive = lambda _: ({}, drive)
+    cmd = SimpleNamespace(versionId=receipt["asset_version_id"], version=root["binding_version"],
+                          ownership="system", operationId="test-history")
+    args = (engine, receipt["asset_id"], cmd)
+    if fault:
+        with pytest.raises(ValueError):
+            asyncio.run(historical_assets.inspect(*args))
+        assert not conn.execute("SELECT 1 FROM cloud_file").fetchone()
+        return
+    inspected = asyncio.run(historical_assets.inspect(*args))
+    with conn:
+        historical_assets.bind(*args, inspected)
+    f = conn.execute("SELECT * FROM cloud_file").fetchone()
+    assert (f["ownership"], f["state"], f["transfer_id"]) == ("system", "delivered", receipt["transfer_job_id"])
+    assert f["path"] == receipt["cloud_path"] and f["original_path"] == original["path"]
+    assert conn.execute("SELECT owner FROM cloud_file_reference WHERE active=1").fetchone()[0] == cmd.versionId
+    assert dict(conn.execute("SELECT * FROM asset_delivery_receipt").fetchone()) == receipt
+    assert not conn.execute("SELECT 1 FROM recycle_entry").fetchone()

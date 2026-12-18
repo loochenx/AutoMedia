@@ -1,7 +1,7 @@
 {
   "name": "automedia-web",
   "private": true,
-  "version": "5.6.1",
+  "version": "6.2.1",
   "type": "module",
   "scripts": {
     "dev": "vite",

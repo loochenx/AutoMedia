@@ -21,7 +21,7 @@ export function Pansou() {
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
-    <section className="panel narrow">
+    <section className="panel">
       <div className="panel-head">
         <h2>PanSou</h2>
         <button
@@ -40,7 +40,7 @@ export function Pansou() {
         </button>
       </div>
       <form
-        className="stack-form"
+        className="settings-form stack-form"
         onChange={() => { setTest(null); action.clearFeedback(); }}
         onSubmit={(event) => {
           event.preventDefault();
@@ -58,34 +58,34 @@ export function Pansou() {
         <label>Bearer Token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.pansouTokenConfigured ? "留空保留" : "可留空"} /></label>
         <div className="button-row">
           <button className="primary" disabled={action.busy}>保存设置</button>
-          {settings.data?.pansouTokenConfigured && (
-            <button
-              type="button"
-              className="danger"
-              disabled={action.busy}
-              onClick={() => confirmation.ask({
-                title: "清除 PanSou Token",
-                message: "清除后改为匿名访问，需鉴权的 PanSou 将不可用。",
-                confirmLabel: "清除 Token",
-                onConfirm: () => void action.run(async () => {
-                  const result = await patch("/api/v1/settings", { clearPansouToken: true });
-                  setTest(null);
-                  await settings.refetch();
-                  return result;
-                }, "PanSou Token 已清除"),
-              })}
-            >
-              清除 Token
-            </button>
-          )}
         </div>
       </form>
+      {settings.data?.pansouTokenConfigured && <details className="secondary-details"><summary>凭据管理</summary>
+        <button
+          type="button"
+          className="danger"
+          disabled={action.busy}
+          onClick={() => confirmation.ask({
+            title: "清除 PanSou Token",
+            message: "清除后改为匿名访问，需鉴权的 PanSou 将不可用。",
+            confirmLabel: "清除 Token",
+            onConfirm: () => void action.run(async () => {
+              const result = await patch("/api/v1/settings", { clearPansouToken: true });
+              setTest(null);
+              await settings.refetch();
+              return result;
+            }, "PanSou Token 已清除"),
+          })}
+        >
+          清除 Token
+        </button>
+      </details>}
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       {test && <details className="secondary-details">
         <summary>插件 {test.pluginCount} 个 · 频道 {test.channelCount} 个</summary>
-        <p>插件 · {test.plugins?.join("、") || "未返回名称"}</p>
-        <p>频道 · {test.channels?.join("、") || "未返回名称"}</p>
+        {!!test.plugins?.length && <p>插件 · {test.plugins.join("、")}</p>}
+        {!!test.channels?.length && <p>频道 · {test.channels.join("、")}</p>}
       </details>}
     </section>
   );

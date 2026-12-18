@@ -7,3 +7,31 @@
 .upgrade-row,.upgrade-choice { display:flex; align-items:center; gap:var(--s-3); flex-wrap:wrap; padding-block:var(--s-3); border-bottom:1px solid var(--line); }
 .upgrade-row > div:first-child { flex:1 1 15rem; min-width:0; }
 .upgrade-row p { margin:0; }
+.upgrade-version-comparison { margin-block:var(--s-2); }
+.upgrade-version-comparison > button { min-height:44px; white-space:normal; text-align:start; }
+.upgrade-acquisition,.upgrade-acquisition-status { display:grid; gap:var(--s-2); margin-block:var(--s-3); }
+.upgrade-acquisition .button-row > label { display:grid; gap:var(--s-2); min-width:0; }
+.upgrade-acquisition .button-row > label > select { max-width:100%; }
+.upgrade-ticket { display:grid; gap:var(--s-2); padding:var(--s-3); border:1px solid var(--line); border-radius:.5rem; }
+.upgrade-acquisition-status > button { justify-self:start; }
+.upgrade-track-observation { display:grid; gap:var(--s-2); justify-items:start; margin-block:var(--s-3); }
+
+.resource-storage,.resource-storage-nav { min-width:0; }
+.resource-storage { display:grid; gap:var(--s-4); }
+.resource-storage-nav { flex-wrap:wrap; }
+.resource-storage-nav [aria-current="page"] { font-weight:600; text-decoration:underline; text-underline-offset:.25em; }
+.resource-storage .upgrade-row,.resource-storage dd { overflow-wrap:anywhere; }
+.upgrade-center fieldset { min-inline-size:0; }
+.upgrade-center :is(button,select,summary):focus-visible,.resource-storage :is(a,button,select,summary):focus-visible {
+  outline:2px solid currentColor; outline-offset:2px;
+}
+@media (max-width: 520px) {
+  .resource-storage-nav .button-link,.resource-storage .upgrade-row :is(a,button,summary),
+  .upgrade-center .work-tabs > button,.upgrade-center .upgrade-fields select {
+    min-height:44px;
+  }
+  .resource-storage-nav .button-link,.resource-storage .upgrade-row :is(a,summary) {
+    display:inline-flex; align-items:center;
+  }
+  .resource-storage input,.resource-storage select { font-size:16px; }
+}

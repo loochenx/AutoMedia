@@ -1,5 +1,7 @@
 from job_fixtures import pipeline_double
 from app.job_center.commands import JobCommands
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from current_pipeline import configured_store
 from app.episode_store import EpisodeCache
 import sqlite3
@@ -288,6 +290,7 @@ def test_clear_completed_removes_jobs_and_hides_media_history(tmp_path):
 
     read_model = JobReadModel(connection, store, tasks=pipeline_store)
     assert not read_model.list(module="media")["items"]
+    assert store.clear_completed()["hiddenMediaTasks"] == 0
 
     fresh_task, _ = pipeline_store.create_task(subscription, 1, 2)
     pipeline_store.set_fields(fresh_task["id"], state="completed")
@@ -299,7 +302,77 @@ def test_clear_completed_removes_jobs_and_hides_media_history(tmp_path):
     assert [item["id"] for item in read_model.list(module="media")["items"]] == [
         f"media:{fresh_task['id']}"
     ]
-    assert store.clear_completed()["deletedJobs"] == 0
+    fresh_result = store.clear_completed()
+    assert fresh_result["deletedJobs"] == 0
+    assert fresh_result["hiddenMediaTasks"] == 1
+    assert store.clear_completed()["hiddenMediaTasks"] == 0
+    assert pipeline_store.get_task(fresh_task["id"])["state"] == "completed"
+
+
+def test_completed_history_cleanup_ignores_tasks_hidden_by_subscription_reset(tmp_path):
+    connection = database(tmp_path)
+    subscription = {
+        "id": "reset-media-history", "title": "清理订阅历史后核对计数", "tmdb_id": 91047,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1, "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    pipeline_store = configured_store(connection)
+    hidden, _ = pipeline_store.create_task(subscription, 1, 1)
+    pipeline_store.cancel(hidden["id"])
+    pipeline_store.clear_subscription_history(subscription["id"])
+    before = pipeline_store.get_task(hidden["id"])
+    assert before["history_hidden_at"]
+
+    store = JobStore(connection)
+    read_model = JobReadModel(connection, store, tasks=pipeline_store)
+    assert read_model.summary()["clearableCount"] == 0
+    assert read_model.list(module="media")["items"] == []
+
+    visible, _ = pipeline_store.create_task(subscription, 1, 2)
+    pipeline_store.set_fields(visible["id"], state="completed")
+    job = enqueue(store, "clear-after-sub-reset")["job"]
+    store.finish(job["id"], "succeeded", "完成")
+    assert read_model.summary()["clearableCount"] == 2
+    first = store.clear_completed()
+    assert (first["deletedJobs"], first["hiddenMediaTasks"]) == (1, 1)
+    second = store.clear_completed()
+    assert (second["deletedJobs"], second["hiddenMediaTasks"]) == (0, 0)
+    assert read_model.summary()["clearableCount"] == 0
+    assert pipeline_store.get_task(hidden["id"]) == before
+    assert pipeline_store.get_task(visible["id"])["state"] == "completed"
+    connection.close()
+
+
+def test_concurrent_history_clears_only_count_each_job_and_episode_once(tmp_path):
+    connection = database(tmp_path)
+    subscription = {
+        "id": "concurrent-media", "title": "同时清理测试", "tmdb_id": 91041,
+        "season": 1, "kind": "tv", "enabled": True, "start_episode": 1, "category": "剧集",
+    }
+    SubscriptionRepo(connection).add(subscription)
+    pipeline_store = configured_store(connection)
+    task, _ = pipeline_store.create_task(subscription, 1, 1)
+    pipeline_store.set_fields(task["id"], state="completed")
+    store = JobStore(connection)
+    job = enqueue(store, "concurrent-clear")["job"]
+    store.finish(job["id"], "succeeded", "完成")
+    barrier = Barrier(2)
+
+    def clear_once(_):
+        conn = sqlite3.connect(tmp_path / "jobs.sqlite", timeout=2)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            barrier.wait(timeout=2)
+            result = JobStore(conn).clear_completed()
+            return result["deletedJobs"], result["hiddenMediaTasks"]
+        finally:
+            conn.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(clear_once, range(2))) == [(0, 0), (1, 1)]
+    assert pipeline_store.get_task(task["id"])["state"] == "completed"
+    connection.close()
 
 
 def test_clear_failed_removes_only_failed_jobs_and_spares_media(tmp_path):
@@ -1425,7 +1498,7 @@ def test_a_sync_that_crashed_in_our_own_code_does_not_blame_the_proxy(tmp_path):
     }
 
     with pytest.raises(_JobExecutionError) as raised:
-        center._guard_telegram_attempts("child-crash", row)
+        center.telegram_jobs.guard_telegram_attempts("child-crash", row)
     assert raised.value.code == "telegram_sync_failed"
     assert "代理" not in str(raised.value)
     assert "telegram_valueerror" in str(raised.value)
@@ -1434,7 +1507,7 @@ def test_a_sync_that_crashed_in_our_own_code_does_not_blame_the_proxy(tmp_path):
 
     row["failure_code"] = "telegram_connection_error"
     with pytest.raises(_JobExecutionError) as raised:
-        center._guard_telegram_attempts("child-offline", row)
+        center.telegram_jobs.guard_telegram_attempts("child-offline", row)
     assert raised.value.code == "telegram_unreachable"
     assert "代理" in str(raised.value)
     connection.close()
@@ -2298,11 +2371,12 @@ def test_manual_preview_blocks_any_same_episode(tmp_path, incoming_quality, expe
     assert len(drive.tree[NINE_GATES_SEASON]) == 1
 
 
-def test_manual_movie_apply_moves_once_and_writes_playable_strm(tmp_path):
+@pytest.mark.parametrize("lost", [None, "rename", "move"])
+def test_manual_movie_apply_moves_once_and_writes_strm(tmp_path, lost):
     connection = database(tmp_path)
     root = "/MediaTemp/人工入库"
     folder = root + "/电影/流浪地球 (2019)"
-    video = folder + "/流浪地球.2019.2160p.mkv"
+    video = folder + "/流浪地球 2019 2160p.mkv"
     drive = _TempDrive({
         root: [_cloud(root + "/电影", directory=True)],
         root + "/电影": [_cloud(folder, directory=True)],
@@ -2329,10 +2403,26 @@ def test_manual_movie_apply_moves_once_and_writes_playable_strm(tmp_path):
         preview_id=preview_id, revision=first["revision"], choices=choices,
     ))
     apply_id = center.enqueue_temp_import_apply(preview_id, reviewed["revision"], choices)["jobId"]
+    if lost:
+        rpc_name = f"{lost}_file" if lost == "rename" else "move_file_id"
+        rpc = getattr(drive, rpc_name)
+
+        async def reply_lost(*args):
+            await rpc(*args)
+            raise TimeoutError("response lost")
+
+        setattr(drive, rpc_name, reply_lost)
+        with pytest.raises(RuntimeError, match="已保留逐项结果"):
+            asyncio.run(center._temp_import_apply(center.store.get(apply_id)))
+        assert not list(local_root.rglob("*.strm"))
+        op = connection.execute("SELECT state FROM cloud_operation WHERE action=?", (lost,)).fetchone()
+        assert op["state"] == "submitting"
+        setattr(drive, rpc_name, rpc)
     asyncio.run(center._temp_import_apply(center.store.get(apply_id)))
     actual = center.temp_import_view(preview_id)["items"][0]["result"]
     assert actual["status"] == "moved"
-    assert len(drive.moved) == 1
+    assert len(drive.renamed) == len(drive.moved) == 1
+    assert {record["state"] for record in connection.execute("SELECT state FROM cloud_operation")} == {"verified"}
     local = (local_root / actual["actualPath"].removeprefix("/Media/")).with_suffix(".strm")
     assert local.exists()
     assert parse_redirect_url(local.read_text()) is not None
@@ -2432,7 +2522,7 @@ def test_unmanaged_directories_are_never_swept(tmp_path):
     detail = center.store.events(job_id)[-1]["detail"]
     # 没有订阅认领得了它们，两个视频原样留下。
     assert "保留 2 个认不出的视频" in detail
-    assert "空文件夹保留" in detail
+    assert "删除 0 个空文件夹" in detail
     connection.close()
 
 
@@ -2593,6 +2683,63 @@ def test_a_preview_says_what_it_would_do_and_then_does_none_of_it(tmp_path):
     assert not drive.deleted and not drive.moved
     assert store.get_task(task_id)["cloud_path"] == library
     connection.close()
+
+
+def test_scheduled_organize_recovers_the_same_move_across_jobs_without_replay(tmp_path, monkeypatch):
+    connection = database(tmp_path)
+    parent = "/MediaTemp/九门 (2026)"
+    file = _cloud(parent + "/九门.2026.S01E02.第2集.1080p.mp4", size=100)
+    from copy import copy
+    stale = copy(file)
+    media_root, tree, _ = _nine_gates_library(
+        tmp_path, connection,
+        {"/MediaTemp": [_cloud(parent, directory=True)], parent: [file]},
+    )
+    drive = _TempDrive(tree)
+    original_move = drive.move_file_id
+    original_list = drive.list
+    delayed = True
+
+    async def move(fid, cid):
+        await original_move(fid, cid)
+        raise TimeoutError("response lost")
+
+    async def browse(path, **kwargs):
+        if delayed and drive.moved:
+            if path == parent:
+                return [stale]
+            if path == NINE_GATES_SEASON:
+                return []
+        return await original_list(path, **kwargs)
+
+    drive.move_file_id = move
+    drive.list = browse
+    center = _cleanup_center(connection, drive, media_root=media_root)
+    first_jobs = []
+    for _ in range(2):
+        job_id = center.enqueue_temp_organize()["jobId"]
+        with pytest.raises(RuntimeError, match="处理失败"):
+            asyncio.run(center._temp_organize(center.store.get(job_id)))
+        center.store.finish(job_id, "failed", "原整理请求待核对")
+        first_jobs.append(job_id)
+    assert first_jobs[0] != first_jobs[1]
+    assert len(drive.moved) == 1
+    assert connection.execute("SELECT state FROM cloud_operation WHERE action='move'").fetchone()[0] == "submitting"
+    assert not connection.execute("SELECT 1 FROM job_run WHERE kind='strm_generate'").fetchone()
+    delayed = False
+    next_job = center.enqueue_temp_organize()["jobId"]
+    with monkeypatch.context() as boundary:
+        boundary.setattr(center, "enqueue_strm_generate", Mock(side_effect=RuntimeError("enqueue interrupted")))
+        with pytest.raises(RuntimeError, match="enqueue interrupted"):
+            asyncio.run(center._temp_organize(center.store.get(next_job)))
+    center.store.finish(next_job, "failed", "尚未安排本地交付")
+    assert connection.execute("SELECT state FROM organize_plan WHERE intent='temp_organize'").fetchone()[0] == "ready_delivery"
+    assert not connection.execute("SELECT 1 FROM job_run WHERE kind='strm_generate'").fetchone()
+    _run_temp_organize(center)
+    assert len(drive.moved) == 1 and not drive.deleted
+    assert connection.execute("SELECT state FROM cloud_operation WHERE action='move'").fetchone()[0] == "verified"
+    assert connection.execute("SELECT state FROM organize_plan WHERE intent='temp_organize'").fetchone()[0] == "complete"
+    assert connection.execute("SELECT count(*) FROM job_run WHERE kind='strm_generate'").fetchone()[0] == 1
 
 
 def test_an_episode_the_library_lacks_is_organized_and_queued_for_strm(tmp_path):
@@ -3507,17 +3654,8 @@ def test_the_newest_usable_scan_wins_over_an_older_one(tmp_path):
     connection.close()
 
 
-def test_a_running_task_is_not_reported_as_waiting_for_a_retry(tmp_path):
-    """「转存中」的卡片上却挂着「等待重试」，而这条任务一次失败都没有。
-
-    对 pipeline_task 来说 next_run_at 是**排期**不是退避——store.release() 每轮
-    结束都会写它，转存阶段就是 30 或 120 秒后再来一次。它原来排在运行中那条
-    分支前面，于是所有正在跑的任务一律被投影成 waiting_retry。同一段 SQL 上面
-    的注释里已经为终态记过这个坑，运行中的状态当时漏了。
-    """
-
-    from app.job_center.constants import PIPELINE_STATE_SQL
-
+def test_running_poll_and_actual_backoff_stay_consistent_in_list_and_detail(tmp_path):
+    """A normal next poll is not a backoff, even when the worker releases the lease."""
     connection = database(tmp_path)
     subscription = {
         "id": "retry-label-sub", "title": "标签测试剧", "tmdb_id": 91002,
@@ -3526,30 +3664,32 @@ def test_a_running_task_is_not_reported_as_waiting_for_a_retry(tmp_path):
     }
     SubscriptionRepo(connection).add(subscription)
     store = configured_store(connection)
+    read = JobReadModel(connection, JobStore(connection), tasks=store)
     later = iso(utcnow() + timedelta(seconds=120))
+    lease_until = iso(utcnow() + timedelta(seconds=60))
 
-    def projected(episode, **fields):
+    def assert_projection(episode, expected, **fields):
         task, _ = store.create_task(subscription, 1, episode)
         store.set_fields(task["id"], **fields)
-        return connection.execute(
-            f"SELECT {PIPELINE_STATE_SQL} FROM pipeline_task WHERE id = ?",
-            (task["id"],),
-        ).fetchone()[0]
+        identifier = f"media:{task['id']}"
+        assert read.detail(identifier)["state"] == expected
+        items = read.list(module="media", state=expected)["items"]
+        assert next(item for item in items if item["id"] == identifier)["state"] == expected
+        if expected != "waiting_retry":
+            retries = read.list(module="media", state="waiting_retry")["items"]
+            assert identifier not in {item["id"] for item in retries}
 
-    # 正在跑的每一个阶段都带着下一轮的排期，一个都不该报成等待重试。
     for index, state in enumerate((
         "searching", "transferring", "organizing", "generating_strm", "awaiting_delivery",
     )):
-        assert projected(10 + index, state=state, next_run_at=later) == "running"
+        assert_projection(10 + index, "running", state=state, next_run_at=later)
 
-    # 真正的退避仍旧是等待重试：pending_transfer 上那条「PanSou 链接检测暂时
-    # 不可用，将在缓存过期后重试」就是这一档。
-    assert projected(20, state="pending_transfer", next_run_at=later) == "waiting_retry"
-    # 租约在手同样算在跑。
-    assert projected(21, state="pending_organize",
-                     lease_until=iso(utcnow() + timedelta(seconds=60))) == "running"
-    # 终态原来就修好了，别改回去。
-    assert projected(22, state="completed", next_run_at=later) == "completed"
+    # Pending with a backoff but no active lease still needs a later retry.
+    assert_projection(20, "waiting_retry", state="pending_transfer", next_run_at=later)
+    assert_projection(21, "running", state="pending_organize", next_run_at=later, lease_until=lease_until)
+    assert_projection(22, "succeeded", state="completed", next_run_at=later)
+    assert_projection(23, "failed", state="failed", next_run_at=later)
+    connection.close()
 
 
 def _alias_pipeline(connection, **fields):

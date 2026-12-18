@@ -23,11 +23,34 @@ test("局域网 HTTP 按集补搜并管理新增的来源", async ({ page, baseU
   await page.reload();
   await expect(page.getByText("正在查找资源")).toBeVisible();
   await expect(page.getByRole("button", { name: "补搜本集" })).toHaveCount(0);
-  await page.route("**/api/v1/external-sources", route => route.fulfill({ json: [] }));
+  let saved: object | undefined;
+  await page.route("**/api/v1/external-sources", route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: saved ? [saved] : [] });
+    expect(route.request().postDataJSON()).toEqual({
+      name: "公开订阅", url: "https://example.org/feed", kind: "rss", enabled: true, enclosurePath: "/download",
+    });
+    saved = { id: "enclosure-feed", name: "公开订阅", kind: "rss", enabled: true, address: "https://example.org",
+      tokenConfigured: false, enclosureEnabled: true, resourceCount: 0, unsupportedCount: 0 };
+    return route.fulfill({ json: saved });
+  });
   await gotoLan("/config?tab=sources");
   await page.getByRole("button", { name: "添加来源" }).click();
-  await expect(page.getByRole("dialog")).toBeVisible();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("名称").fill("公开订阅");
+  await dialog.getByLabel("类型").selectOption("rss");
+  await dialog.getByLabel("完整地址").fill("https://example.org/feed");
+  await dialog.getByText("种子附件（可选）").click();
+  await expect(dialog.getByRole("switch", { name: "读取种子附件的文件清单" })).not.toBeChecked();
+  await dialog.getByRole("switch", { name: "读取种子附件的文件清单" }).check();
+  await expect(dialog.getByRole("button", { name: "保存来源" })).toBeDisabled();
+  await dialog.getByLabel("允许的附件路径").fill("/download");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await dialog.getByRole("button", { name: "保存来源" }).click();
+  await expect(page.getByText("已保存来源")).toBeVisible();
+  await page.getByRole("article", { name: "公开订阅" }).getByRole("button", { name: "编辑" }).click();
+  await dialog.getByText("种子附件 · 已启用").click();
+  await expect(dialog.getByLabel("允许的附件路径")).toHaveValue("");
+  await expect(dialog.getByRole("switch", { name: "读取种子附件的文件清单" })).toBeChecked();
 });
 
 test("核对缺集时显示独立渠道回执与换源建议", async ({ page }) => {

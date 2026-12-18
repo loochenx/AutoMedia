@@ -12,12 +12,12 @@ function response(payload: unknown) {
 }
 
 const episodes = [
-  { season: 1, episode: 1, status: "completed", taskId: "task-1" },
-  { season: 1, episode: 2, status: "completed", taskId: "task-2" },
-  { season: 1, episode: 3, status: "transferring", taskId: "task-3" },
-  { season: 1, episode: 4, status: "not_aired" },
-  { season: 2, episode: 1, status: "awaiting_selection", taskId: "task-21", canSelectCandidate: true },
-  { season: 2, episode: 2, status: "not_in_library" },
+  { season: 1, episode: 1, status: "completed", inventoryState: "present", airState: "due", taskId: "task-1" },
+  { season: 1, episode: 2, status: "completed", inventoryState: "present", airState: "due", taskId: "task-2" },
+  { season: 1, episode: 3, status: "transferring", inventoryState: "missing", airState: "due", taskId: "task-3" },
+  { season: 1, episode: 4, status: "not_aired", inventoryState: "missing", airState: "scheduled" },
+  { season: 2, episode: 1, status: "awaiting_selection", inventoryState: "missing", airState: "due", taskId: "task-21", canSelectCandidate: true },
+  { season: 2, episode: 2, status: "not_in_library", inventoryState: "missing", airState: "due" },
 ];
 
 const detail = { id: "sub-1", title: "将夜", enabled: true, episodes };
@@ -54,7 +54,7 @@ const filter = (label: string) => fireEvent.click(
 describe("分集网格", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-  it("首屏先按真实分集状态汇总已入库与缺少数量", async () => {
+  it("首屏以实际库存汇总已入库和缺集，不把转存中移出缺集", async () => {
     renderPage("/subscriptions/sub-1");
     const overview = await screen.findByRole("region", { name: "订阅概况" });
     expect(within(overview).getByText("整剧 · 从第 1 集开始")).toBeInTheDocument();
@@ -123,7 +123,7 @@ describe("分集网格", () => {
     expect(shown()).toEqual(["1x1", "1x2", "1x3", "1x4", "2x1", "2x2"]);
   });
 
-  it("四档各归各的，选中的那一档写进地址", async () => {
+  it("筛选库存独立于处理状态，缺集和待播分别列出", async () => {
     renderPage("/subscriptions/sub-1?ep=all");
     expect(await screen.findByText("S01E01")).toBeInTheDocument();
 
@@ -134,11 +134,28 @@ describe("分集网格", () => {
     filter("进行中");
     expect(shown()).toEqual(["1x3"]);
 
-    filter("未入库");
-    expect(shown()).toEqual(["1x4", "2x2"]);
+    filter("缺集");
+    expect(shown()).toEqual(["1x3", "2x1", "2x2"]);
+
+    filter("待播出");
+    expect(shown()).toEqual(["1x4"]);
 
     filter("需要处理");
     expect(shown()).toEqual(["2x1"]);
+  });
+
+  it("历史任务完成不能冒充当前 STRM，没有库存证据也不算缺集", async () => {
+    renderPage("/subscriptions/sub-1?ep=pending", { ...detail, episodes: [
+      { season: 1, episode: 1, status: "completed", taskId: "old", airState: "due", inventoryState: "missing" },
+      { season: 1, episode: 2, status: "completed", taskId: "older", airState: "due", inventoryState: "unknown" },
+    ] });
+    const missing = await screen.findByText("S01E01");
+    expect(within(missing.closest(".episode") as HTMLElement).queryByText("已入库")).not.toBeInTheDocument();
+    expect(shown()).toEqual(["1x1"]);
+    filter("已入库");
+    expect(shown()).toEqual([]);
+    filter("全部");
+    expect(await screen.findByText("库存待核对")).toBeInTheDocument();
   });
 
   it("多季时按季折叠，需要动手的那一季默认摊开", async () => {

@@ -85,3 +85,10 @@ def test_active_job_audit_does_not_attach_evidence_from_a_newer_scan():
         assert audit_published_history(db, "r", expected_scan_id="old") == {
             "status": "fallback", "reason": "scan_generation_changed",
         }
+
+
+def test_journal_scope_requires_bounded_relative_strm_paths():
+    for path in ("Show/tvshow.nfo", "../other.strm", "/outside.strm", "Show//S01E01.strm",
+                 "bad\0.strm", "nested/" * 64 + "S01E01.strm"):
+        result = delivery_window(10, 12, [DeliveryChange(path, 11, 12, SHA)], maintenance_changed=False)
+        assert result == ({}, "unbounded_shadow_scope")

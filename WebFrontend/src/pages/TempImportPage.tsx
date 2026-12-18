@@ -1,10 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { fileSizeLabel, stateLabel } from "../uiLabels";
 import { api, post } from "../api";
 import { ActionNotice, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter, useConfirm } from "../components/UI";
 import { useUnsavedChanges } from "../contexts/NavigationContext";
+import { decisionHref,useDecisionLinks } from "../features/jobs/decisionInbox";
+import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import type {
   TempImportConflict as Conflict,
@@ -15,7 +17,7 @@ import type {
 
 const statuses: Record<string, string> = {
   attention: "待处理", imported: "已入库", needs_identification: "待识别",
-  recycle: "涉及回收站", unsupported: "暂不支持", failed: "失败", queued: "处理中",
+  recycle: "有冲突", unsupported: "暂不支持", failed: "失败", queued: "处理中",
   discovered: "待扫描", auto_ready: "待自动入库", all: "全部",
 };
 const filterOptions: Array<[string, string]> = [
@@ -26,12 +28,21 @@ function hasLiveWork(summary?: Summary) {
   return ["queued", "running", "waiting_retry"].includes(summary?.state || "") || (summary?.counts?.queued ?? 0) > 0;
 }
 
+function groupAction(status: string) {
+  if (status === "needs_identification") return "选择作品";
+  if (status === "recycle") return "核对冲突";
+  if (status === "failed") return "查看失败原因";
+  return status === "queued" ? "查看进度" : "查看结果";
+}
+
 function optionalInteger(value: string, label: string, min: number, max: number) {
   if (!value.trim()) return undefined;
   const number = Number(value);
   if (!Number.isSafeInteger(number) || number < min || number > max) throw new Error(`${label}须填写 ${min} 到 ${max} 之间的整数`);
   return number;
 }
+
+type GroupConflict = { token?: string; detail: Conflict };
 
 type GroupDraft = {
   candidate: string;
@@ -69,6 +80,7 @@ function previousPreviewId(): string {
 }
 
 export function TempImportPage() {
+  const canonical=useDecisionLinks();
   const client = useQueryClient();
   const visiblePoll = useVisiblePollInterval(3000);
   const settings = useQuery({
@@ -79,19 +91,42 @@ export function TempImportPage() {
   const manualPath = tempDir ? `${tempDir.replace(/\/+$/, "")}/人工入库` : "";
   const action = useActionFeedback();
   const confirmation = useConfirm();
-  const [startedRunId, setStartedRunId] = useState<string | null>(null);
-  const [filter, setFilter] = useState("attention");
-  const [offset, setOffset] = useState(0);
-  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const [params, setParams] = useSearchParams();
+  const selectedRun = params.get("run");
+  const requestedFilter = params.get("status") || "";
+  const filter = filterOptions.some(([key]) => key === requestedFilter) ? requestedFilter : "attention";
+  const requestedOffset = Number(params.get("offset"));
+  const offset = Number.isSafeInteger(requestedOffset) && requestedOffset >= 0 ? requestedOffset : 0;
+  const selectedGroup = params.get("group");
+  const updateLocation = (changes: Record<string, string | null>) => setParams(previous => {
+    const next = new URLSearchParams(previous);
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value); else next.delete(key);
+    }
+    return next;
+  }, { replace: true });
+  const [conflicts, setConflicts] = useState(new Map<string, GroupConflict>());
+  const conflictChanged = (key: string, value: GroupConflict | null) => setConflicts(previous => {
+    if (!value && !previous.has(key)) return previous;
+    const next = new Map(previous);
+    if (value) next.set(key, value); else next.delete(key);
+    return next;
+  });
   const [drafts, setDrafts] = useState(new Map<string, GroupDraft>());
-  useUnsavedChanges(drafts.size > 0);
+  const hasUnsaved = drafts.size > 0 || conflicts.size > 0;
+  const { markSaved } = useUnsavedChanges(hasUnsaved);
   const [previousId] = useState(previousPreviewId);
+  // The old local bookmark can outlive the database after a migration or restore.
+  const previous = useQuery({
+    queryKey:["temp-import-previous",previousId], enabled:!!previousId, retry:false, staleTime:60000,
+    queryFn:({signal})=>api<HistoricalPreview>(`/api/v1/temp-import/previews/${encodeURIComponent(previousId)}?offset=0&limit=1`,{signal}),
+  });
   const summary = useQuery({
     queryKey: ["temp-import-latest"],
     queryFn: ({ signal }) => api<Summary>("/api/v1/temp-import/runs/latest", { signal }),
-    refetchOnWindowFocus: !drafts.size && !startedRunId,
+    refetchOnWindowFocus: !hasUnsaved && !selectedRun,
   });
-  const runId = startedRunId ?? summary.data?.runId;
+  const runId = selectedRun ?? summary.data?.runId;
   const active = useQuery({
     queryKey: ["temp-import-run", runId],
     queryFn: ({ signal }) => api<Summary>(`/api/v1/temp-import/runs/${encodeURIComponent(runId ?? "")}`, { signal }),
@@ -109,6 +144,9 @@ export function TempImportPage() {
     staleTime: 0,
     refetchInterval: live ? visiblePoll : false,
   });
+  const needsAttention = (current?.counts?.needs_identification ?? 0) + (current?.counts?.recycle ?? 0);
+  const openGroup = selectedGroup === "-" ? null : selectedGroup ||
+    (!canonical && filter === "attention" ? groups.data?.items[0]?.groupId : null);
   const pollingRun = useRef<string | null>(null);
   useEffect(() => {
     if (runId && !live && pollingRun.current === runId) {
@@ -127,6 +165,7 @@ export function TempImportPage() {
   const refresh = async (groupId: string) => {
     await Promise.all([
       client.invalidateQueries({ queryKey: ["temp-import-run", runId], exact: true }),
+      client.invalidateQueries({ queryKey: ["decision-inbox"] }),
       client.invalidateQueries({ queryKey: ["temp-import-groups", runId] }),
       client.invalidateQueries({ queryKey: ["temp-import-group", runId, groupId], exact: true }),
     ]);
@@ -134,38 +173,43 @@ export function TempImportPage() {
   const start = () => void action.run(async () => {
     const result = await post<{ jobId: string }>("/api/v1/temp-import/runs");
     client.setQueryData<Summary>(["temp-import-run", result.jobId], previous => previous ?? { runId: result.jobId, state: "queued" });
-    setStartedRunId(result.jobId);
-    setOpenGroup(null);
+    markSaved();
+    updateLocation({ run: result.jobId, group: null, status: null, offset: null });
     setDrafts(new Map());
-    setOffset(0);
-    setFilter("attention");
+    setConflicts(new Map());
     await Promise.all([
       client.invalidateQueries({ queryKey: ["temp-import-run", result.jobId], exact: true }),
       client.invalidateQueries({ queryKey: ["temp-import-latest"] }),
     ]);
     return result;
-  }, "已开始整理");
-  const requestStart = () => {
-    if (!drafts.size) return start();
-    confirmation.ask({
-      title: "开始新扫描",
-      message: "开始新扫描后将丢弃当前分组的未保存修改。",
-      confirmLabel: "放弃修改并扫描",
-      onConfirm: start,
-    });
-  };
+  }, "扫描已排队");
+  const requestStart = () => confirmation.ask({
+    title: "扫描并入库",
+    message: `扫描 ${manualPath}。作品、季集明确且无冲突的文件会自动入库；其余请在待办确认。不会覆盖或回收文件。${hasUnsaved ? " 开始新扫描会放弃当前未保存的修改。" : ""}`,
+    confirmLabel: hasUnsaved ? "放弃修改，扫描并入库" : "开始扫描并入库",
+    onConfirm: start,
+  });
+
+  const groupEditor = (groupId: string) => <GroupEditor key={`${runId}:${groupId}`} runId={runId!} groupId={groupId}
+    requireDecision={!!canonical && params.get("pending")!==`import:${runId}:${groupId}`}
+    savedDraft={drafts.get(`${runId}:${groupId}`)}
+    onDraftChange={(next, saved) => updateDraft(`${runId}:${groupId}`, next, saved)}
+    conflict={conflicts.get(`${runId}:${groupId}`) ?? null}
+    onConflictChange={value => conflictChanged(`${runId}:${groupId}`, value)}
+    onChanged={() => refresh(groupId)} />;
 
   return <>
     <PageHeader
       title="人工入库"
       actions={[{
         key: "start",
-        label: "开始整理",
+        label: "扫描并入库",
         primary: true,
         disabled: action.busy || !manualPath || !!settings.error || live,
         onSelect: requestStart,
       }]}
     />
+    <ReviewNextLink/>
     {confirmation.element}
     <ActionNotice feedback={action.feedback} />
     <div className="temp-import-bar">
@@ -173,50 +217,62 @@ export function TempImportPage() {
       <span className="break-all">
         {settings.isPending ? "读取配置中…" : settings.error ? "无法读取目录配置" : manualPath || "尚未配置临时目录"}
       </span>
-      {!manualPath && !settings.isPending && <Link to="/config?tab=paths">配置临时目录</Link>}
+      {!manualPath && !settings.isPending && <Link to="/config?tab=paths&return=manual-import">设置目录</Link>}
     </div>
     {(active.error || summary.error) && <ErrorState error={active.error || summary.error} />}
     {current?.runId && <>
       <section className="panel">
-        <strong>{current.state === "succeeded" ? "扫描完成" : current.state === "failed" ? "扫描失败" : "扫描处理中"}</strong>
-        <p className="muted">目录 {current.directories?.done || 0}/{current.directories?.total || 0} · 视频 {current.videos || 0} · 其他文件 {current.sidecars || 0}</p>
+        <strong>{current.state === "succeeded" ? "扫描完成" : current.state === "failed" ? "扫描失败" : current.state === "cancelled" ? "扫描已取消" : "扫描处理中"}</strong>
+        {["queued", "running", "waiting_retry"].includes(current.state || "") && !!current.directories?.total && (
+          <p className="muted">目录 {current.directories.done || 0}/{current.directories.total}</p>
+        )}
         {current.error && <p className="op-failed">{current.error}</p>}
-        <div className="temp-import-counts">
-          {(["discovered", "auto_ready", "queued", "imported", "needs_identification", "recycle", "unsupported", "failed"] as const).map(key =>
-            <span key={key}>{statuses[key]} {current.counts?.[key] || 0}</span>)}
-        </div>
+        <p role="status">已入库 {current.counts?.imported ?? 0} 组 · 待处理 {needsAttention} 组 · 失败 {current.counts?.failed ?? 0} 组
+          {!!current.counts?.queued && ` · ${current.counts.queued} 组入库中`}</p>
+        {(["discovered","auto_ready","recycle","unsupported"] as const).some(key => (current.counts?.[key] ?? 0) > 0) && <details>
+          <summary>其他分组</summary>
+          <div className="temp-import-counts">
+            {(["discovered", "auto_ready", "recycle", "unsupported"] as const)
+              .filter(key => (current.counts?.[key] ?? 0) > 0).map(key => <span key={key}>{statuses[key]} {current.counts?.[key]}</span>)}
+          </div>
+        </details>}
       </section>
       <div className="temp-import-filters">
         <SegmentedFilter
           label="分组状态筛选"
           value={filter}
           options={filterOptions}
-          onChange={(key) => { setFilter(key); setOffset(0); setOpenGroup(null); }}
+          onChange={key => updateLocation({ status: key, offset: null, group: null })}
         />
       </div>
       {groups.isLoading ? <Loading /> : groups.error ? <ErrorState error={groups.error} /> :
-        <section className="panel temp-import-list">
+        <section className="temp-import-list">
           {!groups.data?.items.length && <p className="muted">{["running", "queued", "waiting_retry"].includes(current.state || "") ? "扫描完成后显示待处理项目。" : "暂无项目。"}</p>}
           {groups.data?.items.map(group => <article className="temp-import-row" key={group.groupId}>
             <div className="temp-import-row-head">
               <div><strong>{group.folder}</strong><p className="muted">{statuses[group.status] || group.status} · {group.fileCount} 个视频{group.reason ? ` · ${group.reason}` : ""}</p></div>
-              <button type="button" onClick={() => setOpenGroup(openGroup === group.groupId ? null : group.groupId)}>{openGroup === group.groupId ? "收起" : "查看"}</button>
+              {canonical && ["needs_identification","recycle"].includes(group.status) && params.get("pending")!==`import:${runId}:${group.groupId}` ?
+                <Link className="button-link" to={decisionHref(`import:${runId}:${group.groupId}`)}
+                  state={{decisionReturn:"/library/import?"+params}}>处理待办</Link> :
+              <button type="button" aria-expanded={openGroup === group.groupId} onClick={() => updateLocation({ run: runId!, group: openGroup === group.groupId ? "-" : group.groupId })}>
+                {openGroup === group.groupId ? "收起" : groupAction(group.status)}
+              </button>}
             </div>
-            {openGroup === group.groupId && <GroupEditor key={`${runId}:${group.groupId}`} runId={runId!} groupId={group.groupId}
-              savedDraft={drafts.get(`${runId}:${group.groupId}`)}
-              onDraftChange={(next, saved) => updateDraft(`${runId}:${group.groupId}`, next, saved)}
-              onChanged={() => refresh(group.groupId)} />}
+            {openGroup === group.groupId && (!canonical || !["needs_identification","recycle"].includes(group.status) || params.get("pending")===`import:${runId}:${group.groupId}`) && groupEditor(group.groupId)}
           </article>)}
+          {selectedGroup && selectedGroup !== "-" && groups.data && !groups.data.items.some(group => group.groupId === selectedGroup) &&
+            <article className="temp-import-row"><div className="temp-import-row-head"><strong>已打开的分组</strong>
+              <button type="button" onClick={() => updateLocation({group: "-"})}>收起</button></div>{groupEditor(selectedGroup)}</article>}
           <OffsetPager
             label="入库分组分页"
             limit={30}
             offset={offset}
             total={groups.data?.total}
-            onChange={setOffset}
+            onChange={next => updateLocation({ offset: next ? String(next) : null, group: null })}
           />
         </section>}
     </>}
-    {previousId && <p className="muted"><Link to={`/library/import/history/${encodeURIComponent(previousId)}`}>查看旧预演记录</Link></p>}
+    {previousId && previous.data?.jobId === previousId && <p className="muted"><Link to={`/library/import/history/${encodeURIComponent(previousId)}`}>查看旧预演记录</Link></p>}
   </>;
 }
 
@@ -239,9 +295,8 @@ function TempImportHistoryPageContent({ previewId }: { previewId: string }) {
   });
   return <>
     <PageHeader title="旧预演记录" />
-    <p className="muted">历史记录只供查看。</p>
     {history.isLoading ? <Loading /> : history.error ? <ErrorState error={history.error} /> :
-      <section className="panel temp-import-list">
+      <section className="temp-import-list">
         <p className="muted">{stateLabel(history.data?.state)} · 共 {history.data?.total || 0} 个视频</p>
         {history.data?.items.map(item => <article className="temp-import-row" key={item.fileId}>
           <strong>{item.source.path}</strong><p className="muted">{stateLabel(item.result?.status || item.status)}</p>
@@ -259,16 +314,17 @@ function TempImportHistoryPageContent({ previewId }: { previewId: string }) {
   </>;
 }
 
-function GroupEditor({ runId, groupId, savedDraft, onDraftChange, onChanged }: {
+function GroupEditor({ runId, groupId, requireDecision, savedDraft, onDraftChange, conflict, onConflictChange, onChanged }: {
   runId: string;
   groupId: string;
+  requireDecision?: boolean;
   savedDraft?: GroupDraft;
   onDraftChange: (draft?: GroupDraft, saved?: GroupDraft) => void;
+  conflict: GroupConflict | null;
+  onConflictChange: (value: GroupConflict | null) => void;
   onChanged: () => Promise<void>;
 }) {
   const action = useActionFeedback();
-  const [conflict, setConflict] = useState<{ token: string; detail: Conflict } | null>(null);
-  useUnsavedChanges(conflict !== null);
   const detail = useQuery({
     queryKey: ["temp-import-group", runId, groupId],
     queryFn: ({ signal }) => api<Detail>(`/api/v1/temp-import/runs/${encodeURIComponent(runId)}/groups/${encodeURIComponent(groupId)}`, { signal }),
@@ -277,6 +333,8 @@ function GroupEditor({ runId, groupId, savedDraft, onDraftChange, onChanged }: {
   if (detail.error) return <ErrorState error={detail.error} />;
   const group = detail.data;
   if (!group) return null;
+  if(requireDecision && ["needs_identification","recycle"].includes(group.status))
+    return <Link className="button-link" to={decisionHref(`import:${runId}:${groupId}`,undefined,undefined,"/library/import?"+new URLSearchParams({run:runId,group:groupId}))}>处理待办</Link>;
 
   const initial = initialDraft(group);
   const draft = savedDraft ?? initial;
@@ -284,7 +342,7 @@ function GroupEditor({ runId, groupId, savedDraft, onDraftChange, onChanged }: {
   const edit = (changes: Partial<GroupDraft>) => {
     const next = { ...draft, ...changes };
     onDraftChange(JSON.stringify(next) === JSON.stringify(initial) ? undefined : next);
-    setConflict(null);
+    onConflictChange(null);
   };
   const choose = (value: string) => {
     const [nextKind, id] = value.split(":");
@@ -310,11 +368,11 @@ function GroupEditor({ runId, groupId, savedDraft, onDraftChange, onChanged }: {
     };
     const result = await post<{ requiresConfirmation?: boolean; token?: string; conflict?: Conflict }>(
       `/api/v1/temp-import/runs/${encodeURIComponent(runId)}/groups/${encodeURIComponent(groupId)}/import`, payload);
-    if (result.requiresConfirmation && result.token && result.conflict) {
-      setConflict({ token: result.token, detail: result.conflict });
+    if (result.requiresConfirmation && result.conflict) {
+      onConflictChange({ token: result.token, detail: result.conflict });
     } else {
       if (savedDraft) onDraftChange(undefined, savedDraft);
-      setConflict(null);
+      onConflictChange(null);
       await onChanged();
     }
     return result;
@@ -327,6 +385,7 @@ function GroupEditor({ runId, groupId, savedDraft, onDraftChange, onChanged }: {
   const retryExisting = group.status === "failed" && !!group.jobId;
   const editable = !["unsupported", "imported", "queued"].includes(group.status) && !retryExisting;
   return <div className="temp-import-detail">
+    {group.selection && <p>识别结果：{group.selection.title} · {group.selection.category}</p>}
     <ActionNotice feedback={action.feedback} />
     {group.reason && <p className="op-failed">{group.reason}</p>}
     {group.jobId && <p><Link to={`/jobs/${encodeURIComponent(group.jobId)}`}>查看关联入库作业</Link></p>}
@@ -360,14 +419,17 @@ function GroupEditor({ runId, groupId, savedDraft, onDraftChange, onChanged }: {
       </div>}
     </div>)}</div>
     {conflict && <div className="temp-import-conflict" role="alert">
-      <strong>发现冲突，确认后才会入库</strong>
+      <strong>{conflict.detail.recycle ? "库中已有文件，不会覆盖或回收" : "核对作品后再入库"}</strong>
+      <p>识别结果：{conflict.detail.selection.title} · {conflict.detail.selection.category}</p>
       {conflict.detail.mismatch && <p className="op-failed">所选作品名称或年份与目录不一致。</p>}
       {conflict.detail.files.map(file => <div key={file.fileId}>
-        <p>保留或入库：{file.target || file.source.path}</p>
-        {file.toRecycle.map(path => <p className="op-failed" key={path}>进入 115 回收站：{path}</p>)}
+        <p>原文件：{file.source.path}</p>
+        {file.target && <p>目标：{file.target}</p>}
+        {file.toRecycle.map(path => <p className="op-failed" key={path}>会影响：{path}</p>)}
         {file.sameEpisode.map(row => <p key={row.path}>库中同集：{row.path} · {fileSizeLabel(row.size)}</p>)}
       </div>)}
-      <button className="primary" type="button" disabled={action.busy} onClick={() => submit(conflict.token)}>确认本组并入库</button>
+      {conflict.detail.recycle ? <p>跳过冲突项或修正季集后，再提交其余文件。</p> :
+        conflict.token && <button className="primary" type="button" disabled={action.busy} onClick={() => submit(conflict.token)}>确认作品并入库</button>}
     </div>}
     {!conflict && editable &&
       <button className="primary" type="button" disabled={action.busy} onClick={() => submit()}>本组入库</button>}

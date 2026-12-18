@@ -15,7 +15,7 @@ def scope(paths: list[str]) -> dict[str, str]:
     for path in paths:
         if path == "AGENTS.md":
             continue
-        # Docker includes the release archive, even documentation and test files.
+        # Retain the image compatibility check even for docs-only changes.
         jobs["docker"] = "run"
         if path in {"README.md", "CLAUDE.md", "WebFrontend/AGENTS.md"} or (
             path.startswith("docs/") and path.endswith(".md")

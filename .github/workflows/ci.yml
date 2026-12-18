@@ -78,7 +78,12 @@ jobs:
           path: .mypy_cache
           key: mypy-${{ runner.os }}-${{ hashFiles('app/**/*.py') }}
           restore-keys: mypy-${{ runner.os }}-
+      - name: Fetch immutable v6.0.1 source for offline compatibility fixture
+        if: needs.changes.outputs.backend != 'web'
+        run: git fetch --no-tags --depth=1 origin edc0cea39fb46b435b7f1388ba6669ec89c7d233
       - if: needs.changes.outputs.backend != 'web'
+        env:
+          AUTOMEDIA_REQUIRE_V601_BASELINE: "1"
         run: make check-backend
       - if: needs.changes.outputs.backend == 'web'
         run: .venv/bin/python -m pytest -q tests/test_frontend_security.py tests/test_api_contracts.py tests/test_release_version.py
@@ -148,22 +153,43 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - name: Select Docker validation identity
+        id: docker_identity
+        run: |
+          version=v0.0.0
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            version=v$(python3 -c 'import runpy; print(runpy.run_path("app/version.py")["VERSION"])')
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
+      - name: Resolve immutable Debian build base
+        run: |
+          base=$(tools/ffprobe_python_base.sh)
+          echo "FFPROBE_PYTHON_BASE=$base" >> "$GITHUB_ENV"
       - uses: docker/build-push-action@v7
         with:
           context: .
           tags: automedia:ci
           load: true
           build-args: |
+            AUTOMEDIA_PYTHON_BASE=${{ env.FFPROBE_PYTHON_BASE }}
             AUTOMEDIA_REVISION=${{ github.sha }}
-            AUTOMEDIA_VERSION=v0.0.0
+            AUTOMEDIA_VERSION=${{ steps.docker_identity.outputs.version }}
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Verify application hot update and rollback
+        env:
+          IMAGE_VERSION: ${{ steps.docker_identity.outputs.version }}
         run: |
           docker build --build-arg AUTOMEDIA_RUNTIME_IMAGE=automedia:ci \
             -f deploy/automedia-hold.Dockerfile -t automedia-hold:ci .
+          for role in normal hold; do
+            image=automedia:ci
+            if [ "$role" = hold ]; then image=automedia-hold:ci; fi
+            identity=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "org.opencontainers.image.version"}} {{index .Config.Labels "io.automedia.role"}}' "$image")
+            test "$identity" = "$GITHUB_SHA $IMAGE_VERSION $role"
+          done
           sudo python3 - <<'PYTHON'
           from pathlib import Path
           from tempfile import TemporaryDirectory
@@ -171,6 +197,38 @@ jobs:
           with TemporaryDirectory() as root:
               print(exercise(Path(root), "automedia:ci", "automedia-hold:ci", None, None, offline=True))
           PYTHON
+      - name: Compare full and slim ffprobe on offline media fixtures and real image layers
+        env:
+          IMAGE_VERSION: ${{ steps.docker_identity.outputs.version }}
+        run: bash tools/ffprobe_image_trial.sh
+      - name: Rehearse immutable runtime push gate without registry writes
+        env:
+          IMAGE: docker.io/loochenx/automedia
+          REVISION: ${{ github.sha }}
+          VERSION: ${{ steps.docker_identity.outputs.version }}
+        run: |
+          tools/build_ffprobe_release.sh check-only
+          docker run --rm --network none --entrypoint cat automedia:release-normal \
+            /usr/share/doc/automedia-ffprobe/BUILD-ID > "$RUNNER_TEMP/ffprobe-trial/rebuild-id.txt"
+          cmp "$RUNNER_TEMP/ffprobe-trial/BUILD-ID" "$RUNNER_TEMP/ffprobe-trial/rebuild-id.txt"
+      - name: Keep ffprobe fixture results, image sizes and corresponding source
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ffprobe-trial-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ffprobe-trial
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Verify both image migration CLIs on the same v6.0.1 UX fixture
+        shell: bash
+        env:
+          UX_BASELINE: edc0cea39fb46b435b7f1388ba6669ec89c7d233
+        run: |
+          legacy=$(mktemp -d "$RUNNER_TEMP/ux-v601.XXXXXX")
+          git fetch --no-tags --depth=1 origin "$UX_BASELINE"
+          git archive "$UX_BASELINE" app tests/current_pipeline.py | tar -x -C "$legacy"
+          chmod 0755 "$legacy"
+          sudo python3 tools/ux_image_rehearsal.py "$legacy" "$GITHUB_SHA"
       - uses: actions/setup-python@v7
         if: needs.changes.result == 'skipped' || needs.changes.outputs.backend == 'full'
         with:

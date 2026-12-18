@@ -76,3 +76,14 @@ describe("逐来源编号确认", () => {
     expect(within(dialog).getByRole("button", { name: "确认该集方案" })).toBeDisabled();
   });
 });
+
+it("有唯一获证任务时只给同一待办入口，不重复显示场内确认按钮", async()=>{
+  vi.stubGlobal("fetch",vi.fn(async()=>response(page({...row,
+    pendingDecision:{id:"media:t",updatedAt:"current",proposalToken:"proof"}}))));
+  try{
+    renderPanel();
+    const link=await screen.findByRole("link",{name:"处理编号待办"});
+    expect(link.getAttribute("href")).toContain("/jobs/decisions/media%3At?at=current&proposal=proof");
+    expect(screen.queryByRole("button",{name:"核对该集编号"})).toBeNull();
+  }finally{cleanup();vi.unstubAllGlobals();}
+});

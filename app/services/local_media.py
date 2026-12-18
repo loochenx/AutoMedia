@@ -1,10 +1,10 @@
 """Bound local STRM/NFO maintenance with durable crash recovery."""
 
 import json
-import logging
 import sqlite3
-from collections.abc import Sequence
-from pathlib import Path, PurePosixPath
+from collections.abc import Callable
+from contextlib import nullcontext
+from pathlib import Path
 from typing import Any
 
 from app.services.strm import atomic_write_bytes, atomic_write_text
@@ -12,35 +12,6 @@ from app.services.filesystem_catalog.binding import verify_binding
 from app.services.filesystem_catalog.reader import CatalogReadError, FileRead, RootReader
 from app.services.filesystem_catalog.store import CatalogStore
 from app.services.local_mutations import LocalMutationCoordinator, UNSPECIFIED, local_write_transaction
-
-logger = logging.getLogger("pipeline")
-
-
-def replacement_sidecars(local_root: str, cloud_target: str, cloud_paths: Sequence[str]) -> list[Path]:
-    cloud_root = PurePosixPath('/' + cloud_target.strip('/'))
-    result: list[Path] = []
-    for value in cloud_paths:
-        source = PurePosixPath(value)
-        if ('..' in source.parts or not source.is_absolute() or '\\' in value
-                or '\x00' in value or not source.is_relative_to(cloud_root) or source == cloud_root):
-            continue
-        local = Path(local_root) / str(source.relative_to(cloud_root))
-        result.extend((local.with_suffix('.strm'), local.with_suffix('.nfo')))
-    return list(dict.fromkeys(result))
-
-
-def remove_replaced_strm(local_media_root: str, cloud_target: str, cloud_paths: Sequence[str]) -> None:
-    """Standalone helper; registered production writers use LocalMediaWrites."""
-    with RootReader(Path(local_media_root).absolute()) as reader:
-        for path in replacement_sidecars(local_media_root, cloud_target, cloud_paths):
-            ref = path.absolute().relative_to(reader.root).as_posix()
-            try:
-                if reader.exists(ref):
-                    reader.unlink_unchanged(ref, reader.read(ref, 4 * 1024 * 1024))
-            except CatalogReadError as exc:
-                if exc.reason not in {'symlink_not_followed', 'not_regular_file', 'file_path_unsafe'}:
-                    raise
-                logger.warning('整理去重：跳过不安全的元数据路径 %s', path)
 
 
 def unlink_bound_file(path: Path, *, root: Path, binding: dict | None = None) -> bool:
@@ -86,18 +57,27 @@ class LocalMediaWrites:
             self.coordinator._verify_database()
             CatalogStore(self.conn).invalidate(self.root['id'])
 
-    def write_text(self, path: Path, content: str, *, expected: FileRead | None | object = UNSPECIFIED) -> None:
+    def write_text(self, path: Path, content: str, *, expected: FileRead | None | object = UNSPECIFIED,
+                   authorize: Callable[[str], None] | None = None) -> None:
         if path.suffix.lower() not in {'.strm', '.nfo'} or self.coordinator is None:
+            if authorize is not None:
+                raise CatalogReadError('guarded_write_requires_catalog_binding')
             atomic_write_text(path, content)
             return
         assert self.root is not None
         payload = content.encode('utf-8')
         intent = self.coordinator.prepare(path, 'write', payload=payload, expected=expected)
         try:
-            self.coordinator._verify_database()
-            with RootReader(Path(self.root['path'])) as reader:
-                verify_binding(reader, self.root)
-                reader.write_bytes(intent['path'], payload, json.loads(intent['before_json']))
+            # The intent is already durable. Hold the DB lock across the final
+            # policy check and bounded local write so a concurrent pause wins
+            # before the write or waits until after it, never between them.
+            with local_write_transaction(self.conn) if authorize else nullcontext():
+                self.coordinator._verify_database()
+                if authorize:
+                    authorize(intent['id'])
+                with RootReader(Path(self.root['path'])) as reader:
+                    verify_binding(reader, self.root)
+                    reader.write_bytes(intent['path'], payload, json.loads(intent['before_json']))
         finally:
             try:
                 self.coordinator.settle(intent)
@@ -148,22 +128,3 @@ class LocalMediaWrites:
                 self.coordinator.settle(intent)
             finally:
                 self.coordinator.release(intent['id'])
-
-    def remove_replaced(self, local_root: str, cloud_root: str, paths: Sequence[str]) -> None:
-        if self.root is not None and Path(local_root).absolute() != Path(self.root['path']):
-            raise ValueError('媒体目录绑定已变化')
-        # Missing pointers are a no-op, including the mutation sequence.
-        with RootReader(Path(local_root).absolute()) as reader:
-            for path in replacement_sidecars(local_root, cloud_root, paths):
-                ref = path.absolute().relative_to(reader.root).as_posix()
-                try:
-                    if not reader.exists(ref):
-                        continue
-                    expected = reader.read(ref, 4 * 1024 * 1024)
-                except CatalogReadError as exc:
-                    if exc.reason not in {'symlink_not_followed', 'not_regular_file', 'file_path_unsafe'}:
-                        raise
-                    logger.warning('整理去重：跳过不安全的元数据路径 %s', path)
-                    continue
-                logger.info('整理去重：删除失效元数据 %s', path)
-                self.remove(path, expected=expected)

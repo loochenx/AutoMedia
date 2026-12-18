@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Bell, CheckCheck, ChevronRight, Trash2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
+import { useDecisionInbox } from "../features/jobs/decisionInbox";
 import { api } from "../api";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import { jobDetailUrl } from "../features/jobs/presentation";
@@ -22,15 +23,10 @@ function useNotifications(poll = false) {
   });
 }
 
-export function unreadLabel(base: string, unread: number): string {
+function unreadLabel(base: string, unread: number): string {
   return unread ? `${base}，${unread} 条未读` : base;
 }
 
-/**
- * 按钮和面板是分开的两个导出：桌面侧栏和手机抽屉各挂一个按钮，面板由
- * AppShell 挂一次。合成一个组件的话，手机上点开面板就得让抽屉一直开着——
- * 抽屉一关，渲染面板的那个组件跟着卸载，面板当场消失。
- */
 export function NotificationBell({ onOpen }: { onOpen: () => void }) {
   const unread = useNotifications(true).data?.unread || 0;
   // 数字要念得出来。只画一个红点，读屏用户知道「有通知」，却不知道是一条
@@ -59,6 +55,8 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
   const query = useNotifications();
   const action = useActionFeedback();
+  const inbox=useDecisionInbox("all",query.data?.decisionInbox===true);
+  const pending=query.data?.decisionInbox ? inbox.data?.pages[0]?.total : undefined;
   const unread = query.data?.unread || 0;
   const items = query.data?.items || [];
   const conditions = query.data?.conditions || [];
@@ -113,6 +111,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
           <button type="button" onClick={() => void query.refetch()}>重试</button>
         </div>
       ) : <Loading />)}
+      {pending!=null && pending>0 && <button type="button" onClick={()=>go("/jobs?state=attention")}>待我处理 · {pending} 项</button>}
       {conditions.length > 0 && (
         <section className="notification-alerts" aria-label="实时告警">
           {conditions.map(({ id, tone, message, href }) => (
@@ -146,7 +145,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
           ))}
         </section>
       )}
-      {query.data && !conditions.length && !items.length && <div className="notification-empty" role="status">
+      {query.data && !pending && !conditions.length && !items.length && <div className="notification-empty" role="status">
         <Bell size={25} aria-hidden="true" />
         暂无通知
       </div>}

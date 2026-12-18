@@ -1,20 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { FolderOpen, RefreshCw, Save } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, patch, post } from "../../api";
 import { CloudFolderPicker } from "../../components/CloudFolderPicker";
-import { ActionNotice, ErrorState, FormSection, Loading, SwitchField, useConfirm, SegmentedFilter } from "../../components/UI";
+import { ActionNotice, ErrorState, Loading, SwitchField, useConfirm, SegmentedFilter } from "../../components/UI";
 import { useActionFeedback } from "../../hooks";
 import { useUnsavedChanges } from "../../contexts/DraftContext";
 import type { Drive, Settings, SettingsSaveResult } from "../../types";
 import { tmdbHostLabel, tmdbHostOptions } from "../../uiLabels";
-
-const prewarmHints: Record<string, string> = {
-  subscriptions: "新建订阅或发现缺集时检索。",
-  missing: "仅发现新缺集时检索。",
-  disabled: "仅手动检索。",
-};
 
 const settingsByTab: Record<RuntimeTab, Array<keyof Settings>> = {
   paths: ["tempDir", "targetDir", "localMediaRoot", "redirectBaseURL"],
@@ -30,6 +24,7 @@ const retentionLabel = (days: number) => (
 export type RuntimeTab = "paths" | "network" | "resources" | "retention";
 
 export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
+  const [params] = useSearchParams();
   const settings = useQuery({
     queryKey: ["settings"],
     queryFn: ({ signal }) => api<Settings>("/api/v1/settings", { signal }),
@@ -124,7 +119,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
     <>
-      <form className="settings-form" onSubmit={save}>
+      <section className="panel"><form className="settings-form field-group" onSubmit={save}>
         {tab === "paths" && (
           <PathsTab form={form} set={set} canChoose115Folder={canChoose115Folder} drivesLoading={drives.isLoading} onPick={setPicking} />
         )}
@@ -140,8 +135,10 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
         <div className="form-footer">
           <ActionNotice feedback={action.feedback} />
           <button className="primary" disabled={action.busy || !Object.keys(payload).length}><Save size={16} />保存设置</button>
+          {tab === "paths" && params.get("return") === "manual-import" && settings.data?.tempDir &&
+            <Link to="/library/import">返回人工入库</Link>}
         </div>
-      </form>
+      </form></section>
       {confirmation.element}
       {picking && (
         <CloudFolderPicker
@@ -159,6 +156,11 @@ type TabProps = {
   set: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
 };
 
+// The route has one outer panel; sections are groups of fields, not nested cards.
+function SettingsGroup({ title, children }: {title: string; children: ReactNode}) {
+  return <section><h3>{title}</h3><div className="form-grid">{children}</div></section>;
+}
+
 function PathsTab({ form, set, canChoose115Folder, drivesLoading, onPick }: TabProps & {
   canChoose115Folder: boolean;
   drivesLoading: boolean;
@@ -166,17 +168,21 @@ function PathsTab({ form, set, canChoose115Folder, drivesLoading, onPick }: TabP
 }) {
   return (
     <>
-      <FormSection title="115 网盘目录" hint="先转存，再整理到媒体目录。">
+      <SettingsGroup title="115 网盘目录">
         <CloudPathField label="115 临时目录" value={form.tempDir} disabled={!canChoose115Folder} onChoose={() => onPick("tempDir")} onClear={() => set("tempDir", "")} />
         <CloudPathField label="115 媒体目录" value={form.targetDir} disabled={!canChoose115Folder} onChoose={() => onPick("targetDir")} onClear={() => set("targetDir", "")} />
         {!canChoose115Folder && !drivesLoading && (
           <p className="form-hint">先在 <Link to="/config?tab=115">115 网盘</Link> 添加默认云盘。</p>
         )}
-      </FormSection>
-      <FormSection title="本地与外部地址" hint="本地存 STRM，播放使用重定向地址。">
+      </SettingsGroup>
+      <SettingsGroup title="本地与外部地址">
         <Field label="NAS 本地根目录" value={form.localMediaRoot} onChange={(value) => set("localMediaRoot", value)} />
-        <Field label="公开重定向地址" value={form.redirectBaseURL} onChange={(value) => set("redirectBaseURL", value)} />
-      </FormSection>
+        <div className="field-group">
+          <Field label="重定向地址" value={form.redirectBaseURL} onChange={(value) => set("redirectBaseURL", value)}
+            describedBy={!form.redirectBaseURL?.trim() ? "redirect-address-help" : undefined} />
+          {!form.redirectBaseURL?.trim() && <p className="form-hint" id="redirect-address-help">填写播放器能访问的地址，局域网即可。</p>}
+        </div>
+      </SettingsGroup>
     </>
   );
 }
@@ -188,10 +194,10 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
 }) {
   return (
     <>
-      <FormSection title="出站代理" hint="用于 TMDB、Telegram 等服务。">
+      <div className="form-grid">
         <Field label="HTTP 代理" value={form.httpProxy} onChange={(value) => set("httpProxy", value)} placeholder="留空不使用" />
-      </FormSection>
-      <FormSection title="TMDB 元数据">
+      </div>
+      <SettingsGroup title="TMDB 元数据">
         <div className="field-group">
           <label>TMDB API Key
             <input
@@ -202,11 +208,6 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
               placeholder={form.tmdbAPIKeyConfigured ? "留空保留现有 Key" : "在 themoviedb.org 账号设置里申请"}
             />
           </label>
-          <p className="form-hint">
-            {form.tmdbAPIKeyConfigured
-              ? "已配置，不回显。"
-              : "从 TMDB 账号申请，用于刮削元数据。"}
-          </p>
           {form.tmdbAPIKeyConfigured && (
             <div className="button-row">
               <button type="button" className="danger" onClick={onClearTmdbKey}>清除 Key</button>
@@ -218,11 +219,11 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
             options={tmdbHostOptions(form.tmdbAPIBaseURLChoices, form.tmdbAPIBaseURL)}
             onChange={(value) => set("tmdbAPIBaseURL", value)}
           />
-          <p className="form-hint">连接失败可切换接口或代理。</p>
+
           <SwitchField label="TMDB 请求走 HTTP 代理" checked={Boolean(form.tmdbUseProxy)} disabled={!form.httpProxy} onChange={(value) => set("tmdbUseProxy", value)} />
-          <p className="form-hint">{form.httpProxy ? "关闭后直连。" : "未配置代理，使用直连。"}</p>
+          {!form.httpProxy && form.tmdbUseProxy && <p className="form-hint">未设代理，直连。</p>}
         </div>
-      </FormSection>
+      </SettingsGroup>
     </>
   );
 }
@@ -230,23 +231,23 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
 function ResourcesTab({ form, set }: TabProps) {
   return (
     <>
-      <FormSection title="PanSou 检索">
+      <SettingsGroup title="PanSou 检索">
         <div className="field-group">
           <SegmentedFilter label="资源预热范围" showLabel value={form.resourcePrewarmScope || "subscriptions"}
             options={[["subscriptions", "订阅媒体"], ["missing", "仅新缺集"], ["disabled", "停用"]]} onChange={value => set("resourcePrewarmScope", value)} />
-          <p className="form-hint">{prewarmHints[form.resourcePrewarmScope || "subscriptions"]}</p>
+          {(!form.resourcePrewarmScope || form.resourcePrewarmScope === "subscriptions") && <p className="form-hint">新建订阅或发现缺集时检索。</p>}
         </div>
-      </FormSection>
-      <FormSection title="整理入库">
+      </SettingsGroup>
+      <SettingsGroup title="整理入库">
         <div className="field-group">
           <SegmentedFilter label="候选优选规则" showLabel value={form.organizeDedupeRule || "quality"}
             options={[["quality", "画质优先"], ["size", "文件大小优先"]]} onChange={value => set("organizeDedupeRule", value)} />
           <p className="form-hint">
-            {form.organizeDedupeRule === "size" ? "同集候选优先选择较大文件。" : "同集按分辨率、动态范围、位深比较，最后比较大小。"}
+            {form.organizeDedupeRule !== "size" && "同集按分辨率、动态范围、位深比较，最后比较大小。"}
             已有版本保持不变。
           </p>
         </div>
-      </FormSection>
+      </SettingsGroup>
     </>
   );
 }
@@ -254,7 +255,7 @@ function ResourcesTab({ form, set }: TabProps) {
 function RetentionTab({ form, set }: TabProps) {
   return (
     <>
-      <FormSection title="作业记录">
+      <div className="form-grid">
         <div className="field-group">
           <NumberChoices
             label="作业记录保留期"
@@ -265,8 +266,8 @@ function RetentionTab({ form, set }: TabProps) {
           />
           <p className="form-hint">成功与取消记录自动清理；失败记录手动清理。</p>
         </div>
-      </FormSection>
-      <FormSection title="媒体任务">
+      </div>
+      <div className="form-grid">
         <div className="field-group">
           <NumberChoices
             label="任务时间线保留期"
@@ -277,8 +278,8 @@ function RetentionTab({ form, set }: TabProps) {
           />
           <p className="form-hint">仅清理完成或取消的事件，保留任务与交付信息。</p>
         </div>
-      </FormSection>
-      <FormSection title="运行日志">
+      </div>
+      <div className="form-grid">
         <div className="field-group">
           <NumberChoices
             label="日志缓冲条数"
@@ -289,7 +290,7 @@ function RetentionTab({ form, set }: TabProps) {
           />
           <p className="form-hint">仅保存在内存，重启清空。</p>
         </div>
-      </FormSection>
+      </div>
     </>
   );
 }
@@ -312,8 +313,8 @@ function NumberChoices({ label, value, options, format, onChange }: {
   );
 }
 
-function Field({ label, value, onChange, placeholder }: { label: string; value?: string | null; onChange: (value: string) => void; placeholder?: string }) {
-  return <label>{label}<input value={value || ""} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} /></label>;
+function Field({ label, value, onChange, placeholder, describedBy }: { label: string; value?: string | null; onChange: (value: string) => void; placeholder?: string; describedBy?: string }) {
+  return <label>{label}<input value={value || ""} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} aria-describedby={describedBy} /></label>;
 }
 
 function TmdbHostField({ label, value, options, onChange }: { label: string; value?: string | null; options: string[]; onChange: (value: string) => void }) {

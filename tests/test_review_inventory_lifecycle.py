@@ -23,6 +23,7 @@ from app.services.filesystem_catalog.store import CatalogStore
 from app.services.local_media import LocalMediaWrites
 from app.services.pan115 import CloudFile
 from app.services.strm import build_strm_url
+from app.services.strm_orphans import delete_orphans
 from app.services.strm_plan import build_plan
 from current_pipeline import engine_for
 
@@ -84,14 +85,38 @@ def library(tmp_path):
     conn.close()
 
 
-@pytest.mark.parametrize("paths", [[], ["/incoming/unused.mkv"], ["/Media/nonexistent.mkv"]])
-def test_cleanup_without_a_local_mutation_keeps_inventory_current(library, paths):
+def _preview_orphans(conn, engine):
+    plan = build_plan([], target_root="/Media", local_root=Path(engine.config.localMediaRoot),
+                      base_url=engine.config.redirectBaseURL, drive_id="drive")
+    StrmOrphanRepo(conn).replace_all("preview", plan.orphans)
+
+
+@pytest.mark.parametrize("request_file", [False, True])
+def test_cleanup_without_authorized_files_keeps_inventory_current(library, request_file):
     conn, engine, _, root, files = library
+    paths = [str(files[0]), str(files[0].with_name("missing.strm"))] if request_file else []
     before = CatalogStore(conn).root(root["id"])
-    LocalMediaWrites(conn, engine.config).remove_replaced(engine.config.localMediaRoot, "/Media", paths)
+    assert delete_orphans(conn, engine.config, paths) == {"deleted": 0, "rejected": paths}
     assert CatalogStore(conn).root(root["id"]) == before
     assert all(path.exists() for path in files)
     assert engine.snapshots.media_by_tmdb(901, "movie")
+
+
+def test_orphan_cleanup_removes_only_the_previewed_selected_pointer(library, tmp_path):
+    conn, engine, _, _, (selected, sibling) = library
+    sidecar = selected.with_suffix(".nfo")
+    sidecar.write_text("keep metadata")
+    outside = tmp_path / "outside.strm"
+    outside.write_text("outside pointer")
+    _preview_orphans(conn, engine)
+    media = Path(engine.config.localMediaRoot)
+    (media / "escape").symlink_to(tmp_path, target_is_directory=True)
+    rejected = [str(sidecar), str(media / ".." / outside.name), str(media / "escape" / outside.name)]
+
+    assert delete_orphans(conn, engine.config, [str(selected), *rejected]) == {"deleted": 1, "rejected": rejected}
+    assert not selected.exists()
+    assert sidecar.read_text() == "keep metadata"
+    assert sibling.is_file() and outside.read_text() == "outside pointer"
 
 
 @pytest.mark.parametrize("controlled", [True, False])
@@ -101,8 +126,8 @@ def test_only_confirmed_local_removal_bypasses_disappearance_protection(library,
     replacement = old.with_name("new.strm")
     replacement.write_bytes(old.read_bytes())
     if controlled:
-        cloud = "/Media/" + old.relative_to(engine.config.localMediaRoot).with_suffix(".mkv").as_posix()
-        LocalMediaWrites(conn, engine.config).remove_replaced(engine.config.localMediaRoot, "/Media", [cloud])
+        _preview_orphans(conn, engine)
+        assert delete_orphans(conn, engine.config, [str(old)])["deleted"] == 1
     else:
         old.unlink()
     result = scan_root(conn, root["id"], signing_key=AppPaths.STRM_KEY.read_bytes())
@@ -149,9 +174,7 @@ def test_strm_maintenance_refreshes_inventory_even_after_partial_failure(library
 
 def test_orphan_cleanup_api_queues_inventory_recovery(library):
     conn, engine, center, root, files = library
-    preview = build_plan([], target_root="/Media", local_root=Path(engine.config.localMediaRoot),
-                         base_url=engine.config.redirectBaseURL, drive_id="drive")
-    StrmOrphanRepo(conn).replace_all("preview", preview.orphans)
+    _preview_orphans(conn, engine)
     app = FastAPI()
     app.include_router(create_router(SimpleNamespace(
         db_conn=SimpleNamespace(connection=lambda: conn), config=engine.config, api_jobs=center,

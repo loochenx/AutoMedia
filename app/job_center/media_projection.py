@@ -18,6 +18,7 @@ from app.services.gap_activity import ACTIVE, episode_activity
 from .constants import (
     FUNCTION_LABELS,
     PIPELINE_FUNCTIONS,
+    PIPELINE_RUNNING_STATES,
     PIPELINE_STAGE_INDEX,
     STAGE_FUNCTIONS,
     _safe,
@@ -133,12 +134,32 @@ class MediaJobProjection:
                 or provider_result.get("duplicate")
             )
         )
+        phase = transfer.get("receive_phase") or transfer.get("state")
+        # The DB default and the pre-call intent both say "submitted".
+        # Neither is an acknowledgement from 115.
+        if phase == "submitted":
+            if transfer.get("state") == "failed":
+                phase = "failed"
+            elif not submitted_at:
+                phase = (
+                    "duplicate_unresolved"
+                    if task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation"
+                    else "pending"
+                )
+            elif not (
+                submit_has_remote_fact or transfer.get("provider_receive_id")
+                or transfer.get("provider_file_refs")
+                or transfer.get("provider_receive_state") in {"pending", "completed"}
+            ):
+                phase = "submitting" if (
+                    transfer.get("state") == "submitting" and task.get("state") != "failed"
+                ) else "reconciling"
         transfer_type = candidate.get("transfer_type") or transfer_type_for_url(
             candidate.get("url") or ""
         )
         transfer_url = candidate.get("transfer_url") or candidate.get("url")
         return {
-            "transferState": transfer.get("receive_phase") or transfer.get("state"),
+            "transferState": phase,
             "providerState": transfer.get("provider_receive_state"),
             "providerCode": transfer.get("provider_code"),
             "providerReceiveId": transfer.get("provider_receive_id"),
@@ -215,16 +236,12 @@ class MediaJobProjection:
         elif pipeline_state == "waiting_resource":
             numbering_review = isinstance(resource_wait, dict) and resource_wait.get("reason") == "source_numbering"
             state = "waiting_user" if numbering_review else "waiting_resource"
+        # Active stages schedule their next poll without entering retry backoff.
+        # Keep this precedence aligned with PIPELINE_STATE_SQL.
+        elif task.get("lease_until") or pipeline_state in PIPELINE_RUNNING_STATES:
+            state = "running"
         elif task.get("next_run_at"):
             state = "waiting_retry"
-        elif task.get("lease_until") or pipeline_state in {
-            "searching",
-            "transferring",
-            "organizing",
-            "generating_strm",
-            "awaiting_delivery",
-        }:
-            state = "running"
         else:
             state = "queued"
         current = PIPELINE_STAGE_INDEX.get(pipeline_state, 0)

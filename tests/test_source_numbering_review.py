@@ -106,7 +106,22 @@ def test_approval_parks_the_actual_bound_task_without_dispatch(tmp_path):
     conn.execute("BEGIN IMMEDIATE")
     resource,statement=resources[0]
     token=preview(conn,resource,statement)["proposals"][0]["token"]
-    result=approve(conn,resource,statement,token)
+    for t in (wanted,unrelated):
+        engine.store._add_event_locked(t["id"],sub["id"],"resource_numbering","searching","waiting_resource","需核对编号")
+    # The native work token is not authority for a different/changed task.
+    # Force the test event to be newest, even if task creation shares a timestamp.
+    conn.execute("UPDATE pipeline_event SET created_at='2099-12-31' WHERE stage='resource_numbering'")
+    from app.services.episode_identity.resource_view import resource_resolution_page
+    context=resource_resolution_page(conn,resource).items[0].pendingDecision
+    assert context is not None and context.id=="media:"+wanted["id"] and context.proposalToken==token
+    # Same release, but no pending task bound to that declared episode.
+    assert resource_resolution_page(conn,resources[1][0]).items[0].pendingDecision is None
+    revision=engine.store.get_task(wanted["id"])["updated_at"]
+    for scope in ((wanted["id"],"old"),(unrelated["id"],engine.store.get_task(unrelated["id"])["updated_at"])):
+        with pytest.raises(EpisodeIdentityError,match="numbering_review_changed"):
+            approve(conn,resource,statement,token,decision=scope)
+    assert conn.execute("SELECT count(*) FROM episode_numbering_review").fetchone()[0]==0
+    result=approve(conn,resource,statement,token,decision=(wanted["id"],revision))
     assert result["rematched"]==1 and not result["transferAuthorized"]
     candidate,=engine.store.candidates(wanted["id"])
     assert candidate["auto_excluded"]
@@ -161,7 +176,13 @@ def test_explicit_selection_authorizes_only_the_current_reviewed_source(tmp_path
     assert engine.store.selected_candidate(task_id) is None
     with conn:
         conn.execute("UPDATE resource_candidate SET origin_evidence_sha256=? WHERE id=?", (digest, candidate_id))
-    result = engine.store.select_candidate(task_id, candidate_id, confirm_reviewed_numbering=True)
+    revision = engine.store.get_task(task_id)["updated_at"]
+    with pytest.raises(ValueError, match="这项待办已变化"):
+        engine.store.select_candidate(task_id, candidate_id, confirm_reviewed_numbering=True, expected_decision_at="old")
+    assert engine.store.selected_candidate(task_id) is None
+    result = engine.store.select_candidate(task_id, candidate_id, confirm_reviewed_numbering=True, expected_decision_at=revision)
+    with pytest.raises(ValueError, match="这项待办已变化"):
+        engine.store.select_candidate(task_id, candidate_id, confirm_reviewed_numbering=True, expected_decision_at=revision)
     assert result["state"] == "pending_transfer"
     assert result["selected_candidate_id"] == result["forced_candidate_id"] == candidate_id
     assert conn.execute("SELECT count(*) FROM transfer_job").fetchone()[0] == 0
@@ -172,3 +193,424 @@ def test_explicit_selection_authorizes_only_the_current_reviewed_source(tmp_path
         unpinned = {**result, "forced_candidate_id": None}
         with pytest.raises(EpisodeIdentityError, match="requires_explicit_source"):
             candidate_proof(conn, unpinned, raw_candidate)
+
+
+@pytest.mark.parametrize("scenario", ["matched", "partial", "different_file", "changed_numbering", "stale_on_confirm"])
+def test_original_acquisition_preview_uses_current_numbering_without_writes(
+    tmp_path, monkeypatch, scenario,
+):
+    import asyncio
+    from dataclasses import asdict
+    import json
+    from pathlib import PurePosixPath
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.application.delivery_reservation import DeliveryReservationError, DeliveryReservationService
+    from app.application.transfer_recovery import PRIOR_ACQUISITION
+    from app.contracts.delivery_reservation import ReservationRequest
+    from app.services.episode_identity.candidates import candidate_proof
+    from app.contracts.episode_identity import digest
+    from app.domain import resource_share_hash
+    from app.services.episode_identity.metadata_store import EpisodeMetadataStore
+    from app.services.episode_identity.publication import publish_observations
+    from app.services.episode_identity.submission import ProviderSubmission
+    from app.services.pan115 import CloudFile
+    from current_pipeline import engine_for, movie_subscription
+
+    conn, engine = engine_for(tmp_path)
+    sub = {
+        **movie_subscription("old-download"), "title": "沧元图", "original_title": None,
+        "kind": "tv", "tmdb_id": 229192, "category": "动漫", "season": 1,
+    }
+    engine.subscription_repo.add(sub)
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        EpisodeMetadataStore(conn).save(observation(), expected_revision=0)
+        publish_observations(conn, 229192)
+    series = conn.execute("SELECT id FROM episode_series").fetchone()[0]
+    resources = seed((conn, series, None, None), offset=53)
+    task, _ = engine.store.create_task(sub, 1, 54)
+    original, _ = engine.store.create_task(sub, 1, 1)
+    task_id = task["id"]
+    engine.store.set_fields(task_id, state="waiting_resource")
+    resource, statement = resources[0]
+    timing = "2026-12-15T09:00:00+00:00"
+    context = engine._asset_delivery_context(original)
+    url = "https://115.com/s/Example-Group-1"
+    source_hash = resource_share_hash(url)
+    transfer = engine.store.find_or_create_transfer(
+        original["id"], url, context.drive_id, context.transfer_target_dir,
+    )
+    filename = "[Example-Group][国漫][沧元图 第2季][2026][01][GB][1080P].mkv"
+    folder = str(PurePosixPath(context.transfer_target_dir) / "attempt-a")
+    file = dict(id="synthetic-file", name=filename, path=folder + "/" + filename, size=10, pickcode="mock-pc")
+    engine.store.update_transfer(
+        transfer["id"], state="completed", receive_phase="completed", submitted_at=timing,
+        discovered_files=[file], submit_result={"snapshotTruncated": scenario == "partial"},
+    )
+    engine.store.set_fields(original["id"], state="cancelled")
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        claim = EpisodeSourceStore(conn).claim(statement)
+        original_proof = {"claim": asdict(claim)}
+        frozen = ProviderSubmission(url, context.drive_id, context.transfer_target_dir, "share", ())
+        conn.execute(
+            """INSERT INTO delivery_reservation
+                (id,root_id,binding_version,drive_id,identity_key,media_kind,tmdb_id,season,episode,
+                 version_intent,chosen_source_sha256,owner_task_id,phase,transfer_job_id,
+                 submit_attempt_count,created_at,updated_at)
+               VALUES ('old-reservation',?,?,?,'historical-fixture','tv',229192,1,1,'default',?,?,
+                       'completed',?,1,?,?)""",
+            (context.root_id, context.binding_version, context.drive_id, source_hash,
+             original["id"], transfer["id"], timing, timing),
+        )
+        conn.execute(
+            "INSERT INTO delivery_transfer_submit_guard VALUES (?,'old-reservation',?)",
+            (transfer["id"], timing),
+        )
+        conn.execute(
+            """INSERT INTO episode_transfer_submission VALUES (?,?,?,?,?,1,?,?,?,NULL)""",
+            (transfer["id"], original["id"], resource, context.drive_id, source_hash,
+             digest(asdict(frozen)), json.dumps(original_proof), digest(original_proof)),
+        )
+        token = preview(conn, resource, statement)["proposals"][0]["token"]
+        assert approve(conn, resource, statement, token)["rematched"] == 1
+    candidate, = engine.store.candidates(task_id)
+    selected = engine.store.select_candidate(task_id, candidate["id"], confirm_reviewed_numbering=True)
+    with conn:
+        conn.execute("BEGIN")
+        needed = candidate_proof(conn, selected, engine.store.selected_candidate(task_id))
+    service = DeliveryReservationService(conn)
+    reservation = service.reserve(
+        ReservationRequest(task_id, context.root_id, context.binding_version, context.drive_id,
+                           "tv", 229192, 1, 54, source_hash),
+        identity_proof=needed,
+    ).reservation
+    placeholder = engine.store.find_or_create_transfer(
+        task_id, url, context.drive_id, context.transfer_target_dir, reuse_completed=False,
+    )
+    service.bind_transfer(reservation.id, task_id, placeholder["id"])
+    from datetime import datetime, timezone
+    with pytest.raises(DeliveryReservationError, match=PRIOR_ACQUISITION):
+        service.authorize_submit(
+            reservation.id, task_id, "fixture-no-submit",
+            lease_until=datetime.now(timezone.utc) + timedelta(minutes=2),
+        )
+    engine.store.set_fields(task_id, state="failed", failure_stage="transfer", failure_code=PRIOR_ACQUISITION)
+
+    async def listing(path, **kwargs):
+        assert path == folder
+        assert kwargs["fresh"] and kwargs["strict"]
+        if scenario == "changed_numbering":
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                revoke(conn, 229192, token)
+        return [
+            CloudFile(file["id"], filename, file["path"], 11 if scenario == "different_file" else 10,
+                      False, pickcode="mock-pc"),
+        ]
+
+    fake_drive = SimpleNamespace(list=AsyncMock(side_effect=listing), offload=AsyncMock())
+    monkeypatch.setattr(engine, "_drive", lambda identifier: ({}, fake_drive))
+    recovery = engine.transfer_recovery
+    assert recovery.review(task_id).reason_code == PRIOR_ACQUISITION
+    history = engine.store.get_task(original["id"])
+    old_evidence = engine.store.get_transfer(transfer["id"])
+    if scenario in {"different_file", "changed_numbering"}:
+        with pytest.raises(ValueError):
+            asyncio.run(recovery.inspect_remote(task_id))
+    else:
+        result = asyncio.run(recovery.inspect_remote(task_id))
+        should_match = scenario in {"matched", "stale_on_confirm"}
+        assert result.status == ("matched" if should_match else "unmatched")
+        assert result.matched_file_name == (filename if should_match else None)
+        assert bool(result.reuse_token) is should_match
+    if scenario in {"matched", "stale_on_confirm"}:
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.routes.tasks import create_router
+
+        api = FastAPI()
+        api.include_router(create_router(SimpleNamespace(api_pipeline=engine)))
+        with TestClient(api) as client:
+            response = client.get(f"/tasks/{task_id}/transfer-files?verify=true")
+            assert response.status_code == 200, response.text
+            assert response.json()["remoteCheck"]["matchedFileName"] == filename
+            assert response.json()["remoteCheck"]["reuseToken"] == result.reuse_token
+            assert not response.json()["files"]
+            assert "mock-pc" not in response.text
+            endpoint = f"/tasks/{task_id}/confirm-prior-file"
+            body = dict(operationId="fixture-reuse-a", reuseToken=result.reuse_token)
+            if scenario == "stale_on_confirm":
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    revoke(conn, 229192, token)
+                assert client.post(endpoint, json=body).status_code == 409
+            else:
+                assert client.post(endpoint, json={**body, "reuseToken": "e" * 64}).status_code == 409
+                accepted = client.post(endpoint, json=body)
+                assert accepted.status_code == 202, accepted.text
+                assert accepted.json()["state"] == "pending_organize"
+                assert client.post(endpoint, json=body).json() == accepted.json()
+                assert client.post(endpoint, json={**body, "operationId": "different-id"}).status_code == 409
+        if scenario == "matched":
+            assert engine.store.get_transfer(placeholder["id"])["state"] == "cancelled"
+            assert engine.store.get_task(task_id)["transfer_job_id"] == transfer["id"]
+            after = service.get(reservation.id)
+            assert after.phase == "completed" and after.submit_attempt_count == 0
+            with conn:
+                conn.execute("BEGIN")
+                from app.services.episode_identity.execution_files import validated_output_task
+                queued = engine.store.get_task(task_id)
+                assert validated_output_task(conn, queued)["episode"] == 54
+    assert fake_drive.list.await_count == int(scenario != "partial") + int(scenario in {"matched", "stale_on_confirm"}) + int(scenario == "matched")
+    fake_drive.offload.assert_not_awaited()
+    assert engine.store.get_task(original["id"]) == history
+    assert engine.store.get_transfer(transfer["id"]) == old_evidence
+    assert (conn.execute("SELECT count(*) FROM episode_prior_download_reuse").fetchone()[0]
+            == int(scenario == "matched"))
+    assert not conn.execute("SELECT 1 FROM asset_delivery_receipt").fetchone()
+
+    if scenario == "matched":
+        from pathlib import Path
+        from app.application.pipeline_asset_delivery import deliver_pipeline_asset
+        from app.config import AppPaths
+
+        # Resume through a fresh application stage using the persisted reuse
+        # proof, not the preview object or the HTTP request's connection state.
+        item = CloudFile(file["id"], filename, file["path"], 10, False, pickcode="mock-pc")
+
+        async def browse(directory, **_):
+            assert not conn.in_transaction
+            return [item] if str(PurePosixPath(item.path).parent) == directory else []
+
+        async def move(fid, directory):
+            assert fid == item.id and not conn.in_transaction
+            item.path = str(PurePosixPath(directory) / item.name)
+
+        async def rename(fid, name):
+            assert fid == item.id and not conn.in_transaction
+            item.name = name
+            item.path = str(PurePosixPath(item.path).with_name(name))
+
+        organizer_drive = SimpleNamespace(
+            list=AsyncMock(side_effect=browse),
+            ensure_dir_id=AsyncMock(side_effect=lambda path: path),
+            get_dir_id=AsyncMock(side_effect=lambda path: path),
+            invalidate_directory_cache=lambda _cid: None,
+            rename_file=AsyncMock(side_effect=rename),
+            move_file_id=AsyncMock(side_effect=move),
+            delete_file_id=AsyncMock(),
+            offload=AsyncMock(),
+        )
+        old_stage = engine.organize
+        resumed = type(old_stage)(replace(
+            old_stage.dependencies, drive=lambda _: ({"id": context.drive_id}, organizer_drive),
+        ))
+        asyncio.run(resumed.run(engine.store.get_task(task_id)))
+        assert engine.store.get_task(task_id)["state"] == "pending_strm"
+        local = deliver_pipeline_asset(
+            conn, task_id, config_getter=lambda: engine.config,
+            drives_getter=engine.drive_repo.fetch_all, signing_key_path=AppPaths.STRM_KEY,
+        )
+        assert Path(local).is_file()
+        receipt = conn.execute(
+            "SELECT * FROM asset_delivery_receipt WHERE task_id=?", (task_id,),
+        ).fetchone()
+        assert receipt["cloud_file_id"] == file["id"]
+        assert engine.store.get_task(task_id)["state"] == "completed"
+        assert "S01E54" in item.name and "S02E01" not in item.name
+        assert engine.store.get_task(original["id"]) == history
+        assert engine.store.get_transfer(transfer["id"]) == old_evidence
+        organizer_drive.offload.assert_not_awaited()
+        organizer_drive.delete_file_id.assert_not_awaited()
+
+
+def test_reviewed_numbering_is_revalidated_through_organize_boundary(tmp_path):
+    from datetime import datetime, timezone
+
+    from app.application.delivery_reservation import DeliveryReservationService
+    from app.contracts.delivery_reservation import ReservationRequest
+    from app.domain import resource_share_hash
+    from app.services.episode_identity.candidates import candidate_proof
+    from app.services.episode_identity.execution_files import settle_received_files, validated_output_task
+    from app.services.episode_identity.metadata_store import EpisodeMetadataStore
+    from app.services.episode_identity.publication import publish_observations
+    from current_pipeline import engine_for, movie_subscription
+
+    conn, engine = engine_for(tmp_path)
+    sub = {
+        **movie_subscription("organize-reviewed"), "title": "沧元图", "original_title": None,
+        "kind": "tv", "tmdb_id": 229192, "category": "动漫", "season": 1,
+    }
+    engine.subscription_repo.add(sub)
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        EpisodeMetadataStore(conn).save(observation(), expected_revision=0)
+        publish_observations(conn, 229192)
+    series = conn.execute("SELECT id FROM episode_series").fetchone()[0]
+    resource, statement = seed((conn, series, None, None), offset=53)[0]
+    task, _ = engine.store.create_task(sub, 1, 54)
+    task_id = task["id"]
+    engine.store.set_fields(task_id, state="waiting_resource")
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        token = preview(conn, resource, statement)["proposals"][0]["token"]
+        assert approve(conn, resource, statement, token)["rematched"] == 1
+    candidate, = engine.store.candidates(task_id)
+    task = engine.store.select_candidate(task_id, candidate["id"], confirm_reviewed_numbering=True)
+    assert task["state"] == "pending_transfer"
+    context = engine._asset_delivery_context(task)
+    stored = engine.store.selected_candidate(task_id)
+    with conn:
+        conn.execute("BEGIN")
+        proof = candidate_proof(conn, task, stored)
+    url = stored["transfer_url"]
+    service = DeliveryReservationService(conn)
+    decision = service.reserve(
+        ReservationRequest(task_id, context.root_id, context.binding_version, context.drive_id,
+                           "tv", 229192, 1, 54, resource_share_hash(url)),
+        identity_proof=proof,
+    )
+    tid = engine.store.find_or_create_transfer(task_id, url, context.drive_id, context.transfer_target_dir)["id"]
+    service.bind_transfer(decision.reservation.id, task_id, tid)
+    deadline = datetime.now(timezone.utc) + timedelta(minutes=3)
+    assert service.authorize_submit(decision.reservation.id, task_id, "mock-worker", lease_until=deadline).action == "submit_once"
+    filename = "[Example-Group][国漫][沧元图 第2季][2026][01][GB][1080P].mkv"
+    engine.store.update_transfer(
+        tid, state="completed", receive_phase="completed", submit_result={"snapshotTruncated": False},
+        discovered_files=[dict(id="file", name=filename, path=context.transfer_target_dir + "/" + filename,
+                               size=10, pickcode="synthetic")],
+    )
+    service.record_outcome(decision.reservation.id, tid, "2d0d3b78-11fe-44d8-a16f-bcc5f3405ad1", "completed")
+    engine.store.set_fields(task_id, state="transferring")
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        assert settle_received_files(conn, task_id, checkpoint=lambda: None)
+    task = engine.store.get_task(task_id)
+    assert task["state"] == "pending_organize"
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        output = validated_output_task(conn, task)
+        assert (output["tmdb_id"], output["season"], output["episode"]) == (229192, 1, 54)
+        revoke(conn, 229192, token)
+        with pytest.raises(EpisodeIdentityError, match="original_file_mapping_changed"):
+            validated_output_task(conn, task)
+
+
+def test_tv_upgrade_proof_pins_unique_manifest_file_without_subscription(published):
+    from app.application.upgrade_episode_proof import exact_episode_file
+
+    conn, _, _, _ = published
+    resource, statement = seed(published)[0]
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        token = preview(conn, resource, statement)["proposals"][0]["token"]
+        approve(conn, resource, statement, token)
+        claim = EpisodeSourceStore(conn).claim(statement)
+        resolution = EpisodeResolver(conn).resolve(claim)
+        episode_id, = resolution.targets
+        manifest = {"files": [
+            {"fileId":"e31", "name":"[Example-Group][国漫][沧元图 第2季][2026][01][GB][1080P].mkv", "size":100, "parents":[]},
+            {"fileId":"s31", "name":"沧元图.srt", "size":3, "parents":[]},
+        ]}
+        proof = exact_episode_file(conn, episode_id, claim.origin_id, claim.source_sha256, manifest)
+        assert proof.fid == "e31" and proof.size == 100 and proof.dependency_sha256 == resolution.dependency_sha256
+        with pytest.raises(ValueError, match="清单不完整"):
+            exact_episode_file(conn, episode_id, claim.origin_id, claim.source_sha256, {**manifest,"truncated":"budget"})
+        ambiguous = {"files":[*manifest["files"], {**manifest["files"][0],"fileId":"other"}]}
+        with pytest.raises(ValueError, match="唯一"):
+            exact_episode_file(conn, episode_id, claim.origin_id, claim.source_sha256, ambiguous)
+        revoke(conn, 229192, token)
+        with pytest.raises(ValueError, match="编号"):
+            exact_episode_file(conn, episode_id, claim.origin_id, claim.source_sha256, manifest)
+    assert not conn.execute("SELECT 1 FROM pipeline_task").fetchone()
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+
+
+@pytest.mark.parametrize("blocker", [None,"lease","selected","remote_link","write_intent","neighbor"])
+def test_additive_upgrade_keeps_confirmed_numbering_on_quiescent_source_review(tmp_path, monkeypatch, blocker):
+    from contextlib import closing
+    from pathlib import Path
+    import sqlite3
+    from unittest.mock import Mock
+
+    from app import migrations
+    from app.db import Database
+    from app.repositories import write_transaction
+    from app.services.episode_identity.metadata_store import EpisodeMetadataStore
+    from app.services.episode_identity.publication import publish_observations
+    from current_pipeline import engine_for, movie_subscription
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "tools"))
+    from nas_migration import migrate, preflight
+    from nas_release import ReleaseBusy, require_idle
+
+    with monkeypatch.context() as baseline:
+        versions = [version for version in migrations.discover() if version[0] <= 124]
+        baseline.setattr(migrations, "discover", lambda: versions)
+        conn,engine=engine_for(tmp_path)
+    drive=Mock(side_effect=AssertionError("此验收不访问真实提供方"))
+    monkeypatch.setattr(engine,"_drive",drive)
+    sub={**movie_subscription("review-upgrade"),"kind":"tv","tmdb_id":229192,
+         "title":"沧元图","original_title":None,"category":"动漫","season":1}
+    engine.subscription_repo.add(sub)
+    with write_transaction(conn):
+        EpisodeMetadataStore(conn).save(observation(),expected_revision=0)
+        publish_observations(conn,229192)
+    series=conn.execute("SELECT id FROM episode_series").fetchone()[0]
+    sources=seed((conn,series,None,None),offset=53)
+    task,_=engine.store.create_task(sub,1,54)
+    engine.store.set_fields(task["id"],state="waiting_resource")
+    resource,statement=sources[0]
+    with write_transaction(conn):
+        token=preview(conn,resource,statement)["proposals"][0]["token"]
+        assert approve(conn,resource,statement,token)["rematched"]==1
+    candidate,=engine.store.candidates(task["id"])
+    assert not candidate["selected"]
+    assert engine.store.get_task(task["id"])["state"]=="awaiting_selection"
+    blocked_id=task["id"]
+    if blocker=="lease":
+        engine.store.set_fields(task["id"],lease_until="2099-01-01T00:00:00+00:00")
+    elif blocker=="selected":
+        with write_transaction(conn):
+            conn.execute("UPDATE resource_candidate SET selected=1 WHERE id=?",(candidate["id"],))
+    elif blocker=="remote_link":
+        context=engine._asset_delivery_context(task)
+        transfer=engine.store.find_or_create_transfer(task["id"],"https://115.com/s/historical",
+                                                    context.drive_id,context.transfer_target_dir)
+        engine.store.update_transfer(transfer["id"],state="transferring",submitted_at="2026-12-16T00:00:00+00:00")
+        engine.store.set_fields(task["id"],transfer_job_id=None)
+    elif blocker=="write_intent":
+        engine.store.set_fields(task["id"],organizer_intent_json="{}")
+    elif blocker=="neighbor":
+        other,_=engine.store.create_task(sub,1,55)
+        engine.store.set_fields(other["id"],state="transferring",lease_until="2099-01-01T00:00:00+00:00")
+        blocked_id=other["id"]
+    tables=("pipeline_task","resource_candidate","episode_numbering_review","episode_statement_choice",
+            "episode_statement_resolution","transfer_job","transfer_job_task","asset_delivery_receipt")
+    before={table:tuple(map(tuple,conn.execute(f"SELECT * FROM {table}"))) for table in tables}
+    signing = Path(tmp_path/"strm-sign.key").read_bytes()
+    local = Path(engine.config.localMediaRoot)/"synthetic-existing.strm"
+    local.write_bytes(b"https://invalid.example/keep-unchanged")
+    if blocker:
+        with pytest.raises(ReleaseBusy) as raised:
+            require_idle(conn)
+        assert raised.value.task_ids==[blocked_id]
+    else:
+        require_idle(conn)
+    Database.close_connection()
+    checked=preflight(tmp_path,"a"*40,"v6.0.0")
+    assert checked.state==("blocked" if blocker else "ready"),checked.model_dump()
+    assert checked.blockers.taskIds==([blocked_id] if blocker else [])
+    applied=migrate(tmp_path,"a"*40,"v6.0.0")
+    assert applied.state==("blocked" if blocker else "succeeded"),applied.model_dump()
+    if not blocker:
+        assert migrate(tmp_path,"a"*40,"v6.0.0").state=="succeeded"
+    with closing(sqlite3.connect(tmp_path/"automedia.sqlite")) as opened:
+        for table,rows in before.items():
+            assert tuple(map(tuple,opened.execute(f"SELECT * FROM {table}")))==rows
+    assert local.read_bytes()==b"https://invalid.example/keep-unchanged"
+    assert Path(tmp_path/"strm-sign.key").read_bytes()==signing
+    drive.assert_not_called()

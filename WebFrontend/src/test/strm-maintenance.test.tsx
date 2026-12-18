@@ -50,10 +50,10 @@ describe("STRM 维护入口", () => {
   // 挂在任务中心的页头里。队列页只该有属于队列的动作。
   it("任务中心页头只剩队列自己的动作", async () => {
     stubFetch({ "/api/v1/jobs/summary": {}, "/api/v1/jobs": { items: [] } });
-    wrap(<JobsPage />, "/jobs");
+    wrap(<JobsPage />, "/jobs?state=done");
 
     fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
-    expect(screen.getByRole("menuitem", { name: "清空已完成" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "清理已完成记录" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "维护" })).toBeNull();
     expect(screen.queryByText("重建 STRM")).toBeNull();
     expect(screen.queryByText("STRM 孤儿清单")).toBeNull();
@@ -72,7 +72,7 @@ describe("STRM 维护入口", () => {
     });
     wrap(<MaintenancePage />, "/maintenance");
 
-    fireEvent.click(await screen.findByRole("button", { name: "查看清单" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^STRM 孤儿清单$/ }));
     expect(await screen.findByText("/media/剧集/别人的.strm")).toBeInTheDocument();
     expect(screen.getByText("非本服务写入")).toBeInTheDocument();
 
@@ -94,7 +94,7 @@ describe("STRM 维护入口", () => {
     });
     wrap(<RuntimeSettings tab="paths" />, "/config?tab=paths");
 
-    const field = await screen.findByLabelText("公开重定向地址");
+    const field = await screen.findByLabelText("重定向地址");
     fireEvent.change(field, { target: { value: "https://new.example.com" } });
     fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
 

@@ -133,6 +133,7 @@ class TransferRemoteCheck(TransportModel):
     matchedFileId: str | None = None
     matchedFileName: str | None = None
     providerSubmissionConfirmed: bool = False
+    reuseToken: str | None = None
 
 
 class TransferFileReviewTask(TransportModel):
@@ -287,6 +288,8 @@ class JobQueueBucket(TransportModel):
 
 
 class JobSummaryResponse(TransportModel):
+    decisionInbox: bool | None = None
+    decisionDeepLinks: bool | None = None
     modules: dict[JobModule, JobCounts]
     functions: dict[JobFunction, JobCounts]
     queue: dict[JobFunction, JobQueueBucket]

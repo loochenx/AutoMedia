@@ -619,6 +619,7 @@ class LibraryOptionItem(TransportModel):
 
 
 class LibraryEpisode(TransportModel):
+    airState: Literal["unknown", "scheduled", "due"] = "unknown"
     season: int
     episode: int
     title: str | None = None
@@ -634,9 +635,18 @@ class LibraryPrewarmState(TransportModel):
     resultCount: int
 
 
+class LibraryGapScope(TransportModel):
+    subscriptionId: str
+    title: str
+    season: int | None = None
+    startEpisode: int
+
+
 class LibraryDetailResponse(LibraryItem):
     episodes: list[LibraryEpisode]
     prewarm: LibraryPrewarmState
+    gapScopes: list[LibraryGapScope] = Field(default_factory=list)
+    subscriptionScopes: list[LibraryGapScope] = Field(default_factory=list)
 
 
 class DiscoverySearchItem(TransportModel):
@@ -664,6 +674,7 @@ class DiscoverySeasonItem(TransportModel):
     episodeCount: int
     name: str | None = None
     subscriptionId: str | None = None
+    archivedSubscriptionId: str | None = None
 
 
 class SubscriptionRangePreview(TransportModel):
@@ -692,6 +703,7 @@ class DiscoveryDetailResponse(TransportModel):
     subscribed: bool
     subscriptionId: str | None = None
     wholeSeriesSubscriptionId: str | None = None
+    archivedSubscriptionId: str | None = None
     inLibrary: bool | None = None
     name: str | None = None
     tmdbId: int | None = None
@@ -991,7 +1003,20 @@ class MessageKnownResource(TransportModel):
     permanentState: str | None = None
 
 
+class MessageTorrentScope(TransportModel):
+    evidenceSource: Literal["registered_history", "source_payload"] | None = None
+    infoHash: str
+    fingerprint: str
+    mainPath: str
+    mainSize: int
+    fileCount: int
+    totalBytes: int
+
+
 class MessageLinkRow(TransportModel):
+    torrentScope: MessageTorrentScope | None = None
+    issue: str | None = None
+    issueText: str | None = None
     url: str
     transferType: str
     transferLabel: str
@@ -1004,10 +1029,15 @@ class MessageLinkRow(TransportModel):
     state: str
 
 
+class MessageArchiveProof(TransportModel):
+    sourceHost: str
+
+
 class MessagePreviewResponse(TransportModel):
     linkCount: int
     subscriptionCount: int
     rows: list[MessageLinkRow]
+    archiveProof: MessageArchiveProof | None = None
 
 
 class MessageCommitScanJob(TransportModel):
@@ -1016,9 +1046,15 @@ class MessageCommitScanJob(TransportModel):
     jobId: str
 
 
+class MessageCommitTask(TransportModel):
+    taskId: str
+    subscriptionId: str
+
+
 class MessageCommitResponse(TransportModel):
     scanJobs: list[MessageCommitScanJob]
     attachedTaskCount: int
+    attachedTasks: list[MessageCommitTask] = Field(default_factory=list)
 
 
 # Temp import
@@ -1208,6 +1244,8 @@ class NotificationCondition(TransportModel):
 
 
 class NotificationsResponse(TransportModel):
+    decisionInbox: bool | None = None
+    decisionDeepLinks: bool | None = None
     unread: int = 0
     items: list[NotificationItem] = Field(default_factory=list)
     conditions: list[NotificationCondition] = Field(default_factory=list)

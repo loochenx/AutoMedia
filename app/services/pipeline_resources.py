@@ -361,6 +361,18 @@ class ResourceSupply:
             elapsed = (now - self._last_pansou_fetch_at).total_seconds()
             if elapsed < 2:
                 await asyncio.sleep(2 - elapsed)
+        from app.application.upgrade_catalog_search import FETCH_PREFIX, authorize_fetch
+        try:
+            authorize_fetch(self.conn, self.config, job)
+        except (ValueError, KeyError):
+            with write_transaction(self.conn):
+                self.conn.execute(
+                    """UPDATE resource_fetch_job SET state='completed',error_code='upgrade_scope_changed',
+                       lease_until=NULL,updated_at=?,completed_at=?
+                       WHERE id=? AND state='running' AND attempt_count=?""",
+                    (iso(),iso(),job["id"],job["attempt_count"]),
+                )
+            return
         engine = self._pansou()
         if not engine:
             self.resources.finish_fetch(job, "failed", error_code="not_configured")
@@ -381,7 +393,10 @@ class ResourceSupply:
         with write_transaction(self.conn):
             query_id = self.resources.finish_fetch(job, "success", len(hits))
             self.resources.ingest_pansou(query_id, hits)
-        self.classify_collected_resources(query=str(job.get("query_text") or ""))
+        # Rule discovery only publishes catalog rows. Ordinary subscription
+        # classification/notification runs on its established independent paths.
+        if not (job.get("reason") or "").startswith(FETCH_PREFIX):
+            self.classify_collected_resources(query=str(job.get("query_text") or ""))
 
     def classify_collected_resources(self, query: Optional[str] = None) -> Dict[str, int]:
         """Associate newly collected shares with known subscriptions only.

@@ -32,7 +32,7 @@ function renderPage() {
 describe("资源检索读模型", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-  it("读取规范统计字段并提示 Telegram 停更", async () => {
+  it("提示 Telegram 停更，但不在检索页展示统计", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input);
       if (path === "/api/v1/resources/stats") return response({
@@ -65,11 +65,8 @@ describe("资源检索读模型", () => {
 
     renderPage();
 
-    expect(await screen.findByText("774")).toBeInTheDocument();
-    expect(screen.getByText("500")).toBeInTheDocument();
-    expect(screen.getByText("274")).toBeInTheDocument();
-    expect(screen.getByText("3")).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("Telegram 同步异常");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Telegram 来源可能缺少最新资源");
+    expect(screen.queryByText("资源统计")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "检查资源频道" })).toBeInTheDocument();
     // 列头只剩一份 DOM，而且对读屏隐藏，所以按文字断言而不是表格角色。
     expect(screen.getByText("传输方式")).toBeInTheDocument();
@@ -79,7 +76,7 @@ describe("资源检索读模型", () => {
     expect(screen.queryByText("最近发布")).not.toBeInTheDocument();
   });
 
-  it("统计请求失败时不把错误显示成零资源", async () => {
+  it("频道健康且无频道时不发额外统计请求", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input);
       if (path === "/api/v1/resources/stats") return response({ detail: "统计不可用" }, 500);
@@ -91,8 +88,9 @@ describe("资源检索读模型", () => {
 
     renderPage();
 
-    fireEvent.click(screen.getByText("资源统计", { exact: true }));
-    expect(await screen.findByText("统计不可用")).toBeVisible();
+    expect(await screen.findByText("暂无资源")).toBeVisible();
+    expect(vi.mocked(fetch).mock.calls.map(([url])=>String(url))).not.toContain("/api/v1/resources/stats");
+    expect(screen.queryByText("统计不可用")).not.toBeInTheDocument();
     expect(screen.queryByText("资源总数")).not.toBeInTheDocument();
     expect(screen.getByRole("searchbox", { name: "标题或分享链接" })).toBeEnabled();
   });

@@ -248,6 +248,44 @@ def safe_search_backoff(task: dict, *, now: datetime | None = None) -> bool:
         return False
 
 
+def safe_unselected_review(conn: sqlite3.Connection, task: dict) -> bool:
+    """Awaiting a human pick is idle only when no write or provider request exists."""
+    fields = (*SEARCH_EXTERNAL_FIELDS, "selected_candidate_id", "forced_candidate_id",
+              "retry_transfer_id", "transferred_cloud_file_id", "organizer_intent_json",
+              "organizer_proof_json", "local_strm_path", "strm_written_at", "strm_expected_sha256",
+              "resume_state", "failure_stage", "failure_code", "completed_at", "emby_item_id")
+    if (
+        task.get("state") != "awaiting_selection"
+        or task.get("completion_policy") != "asset_delivery_v1"
+        or any(field not in task or task[field] is not None for field in fields)
+    ):
+        return False
+    # Task pointers may be clear even when an older linked operation still
+    # owns the task. Require a candidate that has never been selected, and
+    # fail closed if the installed database cannot prove absence of effects.
+    probes = (
+        "SELECT 1 FROM resource_candidate WHERE task_id=:task AND selected IS NOT 0",
+        "SELECT 1 FROM transfer_job_task WHERE task_id=:task",
+        "SELECT 1 FROM delivery_reservation WHERE owner_task_id=:task",
+        "SELECT 1 FROM delivery_reservation_claim WHERE task_id=:task",
+        "SELECT 1 FROM episode_transfer_submission WHERE task_id=:task",
+        "SELECT 1 FROM local_mutation_intent WHERE owner_id=:task",
+        "SELECT 1 FROM artifact_write_claim WHERE task_id=:task",
+        "SELECT 1 FROM asset_delivery_receipt WHERE task_id=:task",
+        "SELECT 1 FROM completed_transfer_recovery WHERE task_id=:task",
+        "SELECT 1 FROM episode_cutover_owner WHERE task_id=:task",
+        """SELECT 1 FROM resource_fetch_waiter w JOIN resource_fetch_job j ON j.id=w.job_id
+           WHERE w.task_id=:task AND j.state IN ('pending','running')""",
+    )
+    try:
+        params = {"task": task["id"]}
+        return bool(conn.execute(
+            "SELECT 1 FROM resource_candidate WHERE task_id=:task AND selected=0 LIMIT 1", params,
+        ).fetchone()) and not any(conn.execute(query+" LIMIT 1", params).fetchone() for query in probes)
+    except (sqlite3.OperationalError, KeyError):
+        return False
+
+
 def safe_scheduled_job(job: dict, *, now: datetime | None = None) -> bool:
     """A future job with no active work can keep its schedule across a release."""
     inventory_wait = (job.get("kind"), job.get("state"), job.get("stage")) == (
@@ -294,7 +332,7 @@ def require_idle(conn: sqlite3.Connection, *, migrating_episode_tasks: bool = Fa
 
     tasks, task_ids = blockers("SELECT * FROM pipeline_task WHERE state NOT IN "
                                "('completed','adopted','cancelled','failed','waiting_resource')",
-                               lambda row: safe_search_backoff(row) or safe_held_search(row) or paused_transfer(row) or (
+                               lambda row: safe_search_backoff(row) or safe_held_search(row) or safe_unselected_review(conn, row) or paused_transfer(row) or (
                                    preserve_unleased_transfers and row.get("state") == "transferring"
                                    and row.get("failure_code") == "file_not_matched"
                                    and "lease_until" in row and row["lease_until"] is None) or (

@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api, post } from "../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading } from "../../components/UI";
 import { useActionFeedback } from "../../hooks";
+import { createRequestId } from "../../requestId";
 import type { components } from "../../generated/api";
 import type { TaskCandidate } from "../../types";
 import { dateTimeLabel, episodeCode, episodeOutputLabel, fileSizeLabel } from "../../uiLabels";
@@ -23,21 +24,22 @@ function filesDialogTitle(episode: string | null) {
 
 type ReviewTask = components["schemas"]["TransferFileReviewTask"];
 type ReviewTarget = { task: ReviewTask; transferId: string };
-type ReviewResult = "adopted" | "replaced" | "pack_replaced" | "pack_reused";
+type ReviewResult = "adopted" | "replaced" | "pack_replaced" | "pack_reused" | "prior_reused";
 const manifestSavedMessage = "已保存原下载清单";
 
 export function fileReviewSuccessMessage(result?: ReviewResult) {
   if (result === "adopted") return "已核验并收编";
   if (result === "replaced") return "已排队重新找源";
+  if (result === "prior_reused") return "已排队复用原下载，等待整理入库";
   if (result === "pack_reused") return "已排队复用已有转存";
   if (result === "pack_replaced") return "已排队用所选合集补本集";
   return "文件已确认，整理中";
 }
 
 export function TransferFileDialog({
-  taskId, episode, verify, onClose, onDone, onConfirmed,
+  taskId, episode, verify, onClose, onDone, onConfirmed,single=false,
 }: {
-  taskId: string;
+  taskId: string;single?:boolean;
   episode: string | null;
   verify: boolean;
   onClose: () => void;
@@ -55,7 +57,7 @@ export function TransferFileDialog({
       {notice && <p role="status">{notice}</p>}
       <TransferFilePicker
         key={activeTaskId}
-        taskId={activeTaskId}
+        taskId={activeTaskId} single={single}
         expectedTransferId={target?.transferId}
         verify={verify}
         onDone={() => onDone(activeTask)}
@@ -82,11 +84,11 @@ function TransferFilePicker({
   onSelectTask,
   onConfirmed,
   verify = false,
-  expectedTransferId,
+  expectedTransferId,single=false,
 }: {
   taskId: string;
   verify?: boolean;
-  expectedTransferId?: string;
+  expectedTransferId?: string;single?:boolean;
   onDone: () => Promise<void>;
   onSelectTask: (next: ReviewTarget) => void;
   onConfirmed: (result?: ReviewResult, next?: ReviewTarget) => void;
@@ -102,6 +104,7 @@ function TransferFilePicker({
     retry: false,
   });
   const action = useActionFeedback();
+  const reuseOperation = useRef<{ token: string; id: string } | null>(null);
   type RecheckResult = { manifestSaved: true } | { manifestSaved: false; error: unknown };
   const [pendingRecheckRead, setPendingRecheckRead] = useState<RecheckResult | null>(null);
   const [selectedPack, setSelectedPack] = useState("");
@@ -129,7 +132,7 @@ function TransferFilePicker({
     return <Empty hint="请从任务中心重新打开本集。">本集的原转存已变化</Empty>;
   }
   const relatedTasks = files.data?.relatedFileTasks || [];
-  const otherTask = relatedTasks.find(task => task.taskId !== taskId);
+  const otherTask = !single && relatedTasks.find(task => task.taskId !== taskId);
   const transferId = recovery?.transferId;
   const group = !verify && otherTask && transferId ? (
     <label className="field-group">
@@ -183,6 +186,26 @@ function TransferFilePicker({
       {remote && <p>已核对 {remote.directoryCount} 个目录、{remote.fileCount} 个文件。</p>}
       {remote?.matchedFileName && <p>候选文件：{remote.matchedFileName}</p>}
       <p>本次仅核对原目录，不会重新提交转存。</p>
+      {remote?.reuseToken && remote.status === "matched" && recovery?.reasonCode === "identity_prior_acquisition_requires_reconciliation" && <>
+        <p>确认后用这个旧文件补齐本集。不会重新下载，也不会替换已有媒体。</p>
+        <button className="primary" disabled={busy} onClick={() => void (async () => {
+          const token = remote.reuseToken;
+          if (!token) return;
+          if (reuseOperation.current?.token !== token) {
+            reuseOperation.current = { token, id: createRequestId() };
+          }
+          const operationId = reuseOperation.current.id;
+          const accepted = await action.run(async () => {
+            await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/confirm-prior-file`, { operationId, reuseToken: token });
+            // An accepted command must never appear to have failed just
+            // because a follow-up UI query couldn't refresh.
+            await onDone().catch(() => undefined);
+            return true;
+          }, "已排队复用原下载，等待整理入库");
+          if (accepted) onConfirmed("prior_reused");
+        })()}>{action.busy ? "正在确认…" : "确认复用这个文件"}</button>
+        <ActionNotice feedback={action.feedback} />
+      </>}
     </section>;
   }
   if (recovery?.status === "adopt_existing") {
@@ -313,11 +336,11 @@ function TransferFilePicker({
 export function SubscriptionCandidates({
   taskId,
   onDone,
-  onSelected,
+  onSelected,expectedDecisionAt,
 }: {
   taskId: string;
   onDone: () => Promise<void>;
-  onSelected: () => void;
+  onSelected: () => void;expectedDecisionAt?:string;
 }) {
   const candidates = useQuery({
     queryKey: ["candidates", taskId],
@@ -330,7 +353,7 @@ export function SubscriptionCandidates({
       await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/select-candidate`, {
         candidateId: item.id,
         force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState || ""),
-        confirmReviewedNumbering,
+        confirmReviewedNumbering,expectedDecisionAt,
       });
       await onDone();
       return true;
@@ -351,21 +374,21 @@ export function SubscriptionCandidates({
           key={item.id}
           item={item}
           busy={action.busy}
-          onSelect={() => item.requiresNumberingConfirmation
+          onSelect={() => item.requiresNumberingConfirmation || expectedDecisionAt
             ? setConfirming(item)
             : select(item)}
         />
       ))}
-      {confirming && <Dialog title="确认转存本集" onClose={() => setConfirming(null)}>
-        <p>将使用这条已核对编号的资源提交 115 转存。转存后仍会核验文件，未确认的文件不会入库。</p>
+      {confirming && <Dialog title={confirming.requiresNumberingConfirmation ? "确认转存本集" : "确认获取所选资源"} onClose={() => setConfirming(null)}>
+        <p>{confirming.requiresNumberingConfirmation ? "将使用这条已核对编号的资源提交 115 转存。转存后仍会核验文件，未确认的文件不会入库。" : "将使用所选资源继续获取。其他候选不会提交。"}</p>
         {(confirming.coverageKind === "season_pack" || (confirming.coveredEpisodeCount || 0) > 1) &&
           <p>115 可能转入整包；此次选择只针对当前集。</p>}
         <button onClick={() => setConfirming(null)}>取消</button>
         <button className="primary" onClick={() => {
           const item = confirming;
           setConfirming(null);
-          select(item, true);
-        }}>确认提交 115</button>
+          select(item, Boolean(item.requiresNumberingConfirmation));
+        }}>{confirming.requiresNumberingConfirmation ? "确认提交 115" : "确认获取"}</button>
       </Dialog>}
       <ActionNotice feedback={action.feedback} />
     </section>

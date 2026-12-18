@@ -1,12 +1,13 @@
 import os
+from inspect import iscoroutinefunction
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
 from pathlib import PurePosixPath
 from typing import Any, Dict
 
+from app.application.organize_operation_ledger import OrganizeOperationLedger
 from app.application.organizer_evidence import file_evidence, final_result
-from app.application.organize_plan import OrganizeGuard
 from app.config import DEFAULT_ORGANIZE_DEDUPE_RULE
 from app.domain import VIDEO_EXTENSIONS
 from app.services.pan115 import CloudFile, Pan115Client
@@ -50,8 +51,6 @@ _MOVIE_EXTRA_RE = re.compile(
 _BIT_DEPTH_RE = re.compile(r"(?<!\d)(8|10|12)\s*bits?(?![a-z0-9])", re.I)
 _RESOLUTION_RANK = {"720p": 1, "1080p": 2, "2160p": 3}
 _DYNAMIC_RANK = {"SDR": 1, "HDR": 2, "DV": 3}
-_QUALITY_AXIS_NAMES = ("分辨率", "动态范围", "位深")
-_SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
 
 
 def _safe_component(value: Any) -> str:
@@ -174,106 +173,6 @@ def _quality_axes(name: str) -> tuple[int | None, ...]:
     )
 
 
-def _quality_verdict(challenger: str, holder: str) -> tuple[int, str]:
-    """Return the sign of the comparison and the axis that produced it.
-
-    The axes are ordered rather than summed, because two releases usually
-    differ on several at once and only the leading one should decide: 2160p
-    SDR beats 1080p HDR, but 2160p HDR beats 2160p SDR.  Codec is deliberately
-    not an axis -- H.265 only beats H.264 at the same bitrate, and file size
-    already stands in for bitrate.
-
-    The axis名 comes back with the sign because the event that reports a
-    deletion has to say which attribute decided it; recomputing the ladder at
-    the call site would be a second copy of the rule.
-    """
-    axes = zip(_QUALITY_AXIS_NAMES, _quality_axes(challenger), _quality_axes(holder), strict=False)
-    for name, mine, theirs in axes:
-        if mine is None or theirs is None or mine == theirs:
-            continue
-        return (1 if mine > theirs else -1), name
-    return 0, ""
-
-
-def _verdict(rule: str, challenger: tuple[str, int], holder: tuple[str, int]) -> tuple[bool, str]:
-    """Return whether ``challenger`` (name, size) displaces ``holder``, and why.
-
-    A tie always goes to the holder.  Under the size rule that keeps the copy
-    播放器 has already scanned and every .strm points at; under the quality rule
-    it does the same once the attributes come out even.  ``"并列"`` is that
-    last case: nothing separated the two files and the holder kept the spot by
-    rule rather than by merit, which is worth saying out loud in the event.
-    """
-    if rule == "quality":
-        delta, axis = _quality_verdict(challenger[0], holder[0])
-        if delta:
-            return delta > 0, axis
-    if challenger[1] != holder[1]:
-        return challenger[1] > holder[1], "体积"
-    return False, "并列"
-
-
-def _wins(rule: str, challenger: tuple[str, int], holder: tuple[str, int]) -> bool:
-    return _verdict(rule, challenger, holder)[0]
-
-
-def quality_summary(name: str) -> str:
-    """Spell out what a filename claims on the quality axes, for the event text.
-
-    Silence on an axis is dropped rather than guessed at -- the comparison
-    treats it the same way, and a summary that invented "SDR" for every name
-    that never said so would make two files look further apart than the rule
-    considered them.
-    """
-    resolution, dynamic, depth = _quality_axes(name)
-    parts = [
-        next((token for token, rank in _RESOLUTION_RANK.items() if rank == resolution), ""),
-        next((token for token, rank in _DYNAMIC_RANK.items() if rank == dynamic), ""),
-        f"{depth}bit" if depth else "",
-    ]
-    return " · ".join(part for part in parts if part)
-
-
-def size_label(size: int | None) -> str:
-    """Same rounding the web UI uses, so one file never reads two sizes."""
-    if not size or size <= 0:
-        return "大小未知"
-    value = float(size)
-    unit = 0
-    while value >= 1024 and unit < len(_SIZE_UNITS) - 1:
-        value /= 1024
-        unit += 1
-    rendered = f"{value:.0f}" if value >= 10 or unit == 0 else f"{value:.1f}"
-    return f"{rendered} {_SIZE_UNITS[unit]}"
-
-
-def _decision_entry(name: str, size: int, origin: str) -> Dict[str, Any]:
-    return {"name": name, "size": size, "origin": origin}
-
-
-def decision_lines(decision: Dict[str, Any] | None) -> list[str]:
-    """Turn one dedupe decision into the lines that go under the event headline.
-
-    整理 deletes files, and the headline alone ("本次文件画质更好，已替换…")
-    tells the person nothing they could check afterwards.  These lines name
-    both sides, where each one sat, what it claimed, and which axis decided.
-    """
-    if not decision:
-        return []
-    lines = []
-    for role, entry in (("留下", decision["kept"]), *(("删除", item) for item in decision["removed"])):
-        origin = "媒体库" if entry["origin"] == "library" else "本次"
-        quality = quality_summary(entry["name"])
-        facts = " · ".join(part for part in (quality, size_label(entry["size"])) if part)
-        lines.append(f"{role} {entry['name']}（{origin}）：{facts}")
-    axis = decision.get("axis")
-    if axis == "并列":
-        lines.append("判定依据 两边分不出高下，按规则保留媒体库中已有的那份")
-    elif axis:
-        lines.append(f"判定依据 {axis}")
-    return lines
-
-
 class MediaNaming:
     """Build deterministic cloud folders and filenames for one pipeline task."""
 
@@ -376,23 +275,31 @@ class AutoOrganizer:
         return 0
 
     @staticmethod
+    async def _target_listing(drive: Pan115Client, path: str, cid: str) -> list[CloudFile]:
+        bound = getattr(drive, "list_bound_directory", None)
+        if not iscoroutinefunction(bound):
+            return await drive.list(path, strict=True, fresh=True)
+        rows = await bound(path, cid, max_items=20001)
+        if len(rows) >= 20001:
+            from app.services.pan115 import Pan115DirectoryError
+            raise Pan115DirectoryError("目标目录超过核对上限，未继续整理")
+        return rows
+
+    @staticmethod
     async def _resume_intent(
         drive_client: Pan115Client,
         intent: Dict[str, Any],
         target_items: list[CloudFile],
         target_cid: str,
         side_effect_fence: Callable[[], None] | None,
-        guard: OrganizeGuard | None = None,
+        ledger: OrganizeOperationLedger | None = None,
+        task: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         """Finish one journaled decision without recomputing or resubmitting it."""
 
         async def write(call: Callable[..., Awaitable[Any]], *args: Any) -> Any:
             if side_effect_fence is not None:
                 side_effect_fence()
-            if guard and len(args)>1 and call==drive_client.rename_file:
-                guard.before("rename")
-            if guard and len(args)>1 and call==drive_client.move_file_id:
-                guard.before("move")
             value = await call(*args)
             if side_effect_fence is not None:
                 side_effect_fence()
@@ -449,14 +356,36 @@ class AutoOrganizer:
 
         if not intent["keptExisting"] and target_item is None:
             if source_unchanged and source["name"] != target["name"]:
+                if ledger:
+                    if any(i.id != source["id"] and i.name.casefold() == target["name"].casefold() for i in source_items):
+                        raise FileExistsError("原目录已有同名文件，未改名或移动")
+                    ledger.operation("rename", target_cid, intent, observed=False)
                 await write(drive_client.rename_file, source["id"], target["name"])
+                if ledger:
+                    renamed = {**source, "name": target["name"], "path": f"{source_parent}/{target['name']}"}
+                    verified_source = await drive_client.list(source_parent, strict=True, fresh=True)
+                    if len([item for item in verified_source if item.id == source["id"] and exact(item, renamed)]) != 1:
+                        from app.services.pan115 import Pan115DirectoryError
+                        raise Pan115DirectoryError("改名结果尚未在原目录确认，未继续移动")
+            if ledger:
+                latest_target = await AutoOrganizer._target_listing(drive_client, intent["targetFolder"], target_cid)
+                if any(i.name.casefold() == target["name"].casefold() for i in latest_target) or (
+                    task is not None and AutoOrganizer._same_media(latest_target, task, source["id"])
+                ):
+                    raise FileExistsError("目标已有版本，未继续移动")
+                if source["name"] != target["name"]:
+                    ledger.operation("rename", target_cid, intent, observed=True)
+                ledger.operation("move", target_cid, intent, observed=False)
             await write(drive_client.move_file_id, source["id"], target_cid)
         drive_client.invalidate_directory_cache(target_cid)
-        verified = await drive_client.list(intent["targetFolder"], strict=True, fresh=True)
+        verified = await AutoOrganizer._target_listing(drive_client, intent["targetFolder"], target_cid)
         if not any(exact(item, target) for item in verified):
             raise ValueError("organizer_target_changed")
-        if guard:
-            await guard.finish(drive_client)
+        if ledger:
+            if source["name"] != target["name"]:
+                ledger.operation("rename", target_cid, intent, observed=True)
+            ledger.operation("move", target_cid, intent, observed=True)
+            ledger.complete()
         return final_result(intent)
 
     async def organize_task_file(
@@ -472,10 +401,10 @@ class AutoOrganizer:
         dry_run: bool = False,
         defer_move: bool = False,
         expected_plan: Dict[str, Any] | None = None,
-        guard: OrganizeGuard | None = None,
         side_effect_fence: Callable[[], None] | None = None,
         prepared_intent: Dict[str, Any] | None = None,
         prepare_intent: Callable[[Dict[str, Any]], Dict[str, Any]] | None = None,
+        operation_ledger: OrganizeOperationLedger | None = None,
     ) -> Dict[str, Any]:
         """把一个 115 文件按标准目录改名并搬进媒体库。
 
@@ -492,10 +421,6 @@ class AutoOrganizer:
             """Fence the task on both sides of one provider mutation."""
             if side_effect_fence is not None:
                 side_effect_fence()
-            if guard and len(args)>1 and call==drive_client.rename_file:
-                guard.before("rename")
-            if guard and len(args)>1 and call==drive_client.move_file_id:
-                guard.before("move")
             value = await call(*args)
             if side_effect_fence is not None:
                 side_effect_fence()
@@ -512,7 +437,11 @@ class AutoOrganizer:
                 await drive_client.list(target_folder, strict=True, fresh=True) if target_cid else []
             )
         else:
-            target_cid = await write(drive_client.ensure_dir_id, target_folder)
+            async def ensure(path: str) -> str:
+                if isinstance(drive_client, Pan115Client) and side_effect_fence is not None:
+                    return await drive_client.ensure_dir_id(path, before_create=side_effect_fence)
+                return await drive_client.ensure_dir_id(path)
+            target_cid = await write(ensure, target_folder)
             # The directory client only creates a path after an explicit
             # not-found response.  A malformed or unconfirmed lookup propagates
             # here and can never be mistaken for a missing directory.  `strict`
@@ -520,16 +449,14 @@ class AutoOrganizer:
             # that silently came back empty would read as "no existing copy"
             # and let a duplicate through, and an empty one after a deletion
             # decision would be worse still.
-            target_items = await drive_client.list(target_folder, strict=True, fresh=True)
+            target_items = await self._target_listing(drive_client, target_folder, target_cid)
         if prepared_intent is not None:
             if self._same_media(target_items,task,cloud_file.id) or prepared_intent.get("deletions") or prepared_intent.get("keptExisting"):
                 raise FileExistsError("已有版本或原计划涉及替换，请先核对")
             if prepared_intent.get("targetFolder") != target_folder:
                 raise ValueError("organizer_target_changed")
-            if guard:
-                guard.prepare(cloud_file,task,naming,target_cid,rule)
             return await self._resume_intent(
-                drive_client, prepared_intent, target_items, target_cid, side_effect_fence,guard,
+                drive_client, prepared_intent, target_items, target_cid, side_effect_fence, operation_ledger, task,
             )
         conflict = next((item for item in target_items if item.name == new_name), None)
         if conflict and conflict.id == cloud_file.id:
@@ -555,8 +482,6 @@ class AutoOrganizer:
             raise ValueError("整理计划已变化，请重新核对")
         if dry_run:
             return {**plan,"dryRun":True}
-        if guard:
-            guard.prepare(cloud_file,task,naming,target_cid,rule)
         if prepare_intent is not None:
             incoming_size = await self._incoming_size(drive_client, cloud_file, target_items)
             if incoming_size <= 0:
@@ -567,7 +492,9 @@ class AutoOrganizer:
                 "targetFolder":target_folder,"rule":rule,"keptExisting":False,
                 "decision":None,"deletions":[],"removed":[],
             })
-            return await self._resume_intent(drive_client,intent,target_items,target_cid,side_effect_fence,guard)
+            return await self._resume_intent(
+                drive_client, intent, target_items, target_cid, side_effect_fence, operation_ledger, task,
+            )
 
         if cloud_file.name != new_name:
             await write(drive_client.rename_file, cloud_file.id, new_name)
@@ -576,7 +503,7 @@ class AutoOrganizer:
         # the intended destination.  This is a single target-directory check,
         # never a recursive cloud-drive scan.
         drive_client.invalidate_directory_cache(target_cid)
-        target_items = await drive_client.list(target_folder, strict=True, fresh=True)
+        target_items = await self._target_listing(drive_client, target_folder, target_cid)
         if self._same_media(target_items,task,cloud_file.id):
             raise FileExistsError("整理期间出现其他版本，已停止移动")
         conflict = self._occupant(target_items, new_name, recycled)
@@ -620,6 +547,4 @@ class AutoOrganizer:
         # 往一个目录里搬文件改不了这个目录自己的 cid，丢了它下一集开头的
         # ensure_dir_id 必然落空，一整季就是每集多一次 115 读（1 秒）。
         drive_client.invalidate_directory_cache(target_cid)
-        if guard:
-            await guard.finish(drive_client)
         return moved

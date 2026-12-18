@@ -62,7 +62,7 @@ const savedBody = (fetchMock: ReturnType<typeof vi.fn>) => {
   return JSON.parse(String((call![1] as RequestInit).body));
 };
 
-// 出事的方式是：在「基础路径」改了公开重定向地址没保存，走到「数据保留」
+// 出事的方式是：在「基础路径」改了重定向地址没保存，走到「数据保留」
 // 存别的东西，重定向地址被一起写进去——而那一改会让磁盘上每个 .strm 都得
 // 重建才能播。屏幕上一个字段都看不见，按钮却是亮的。
 describe("保存设置的范围", () => {
@@ -70,7 +70,7 @@ describe("保存设置的范围", () => {
 
   it("别的页签的未保存改动，不会点亮这一页的保存按钮", async () => {
     const { switchTo } = renderConfig("paths");
-    fireEvent.change(await screen.findByLabelText("公开重定向地址"), {
+    fireEvent.change(await screen.findByLabelText("重定向地址"), {
       target: { value: "http://example.test:11580" },
     });
     expect(screen.getByRole("button", { name: /保存设置/ })).toBeEnabled();
@@ -82,7 +82,7 @@ describe("保存设置的范围", () => {
 
   it("保存只提交当前页签上看得见的字段", async () => {
     const { fetchMock, switchTo } = renderConfig("paths");
-    fireEvent.change(await screen.findByLabelText("公开重定向地址"), {
+    fireEvent.change(await screen.findByLabelText("重定向地址"), {
       target: { value: "http://example.test:11580" },
     });
 
@@ -95,7 +95,7 @@ describe("保存设置的范围", () => {
 
   it("重建 STRM 的提示条留在改地址的那一页", async () => {
     const { switchTo } = renderConfig("paths");
-    fireEvent.change(await screen.findByLabelText("公开重定向地址"), {
+    fireEvent.change(await screen.findByLabelText("重定向地址"), {
       target: { value: "http://example.test:11580" },
     });
     fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));
@@ -125,7 +125,8 @@ describe("TMDB API Key", () => {
 
     expect(input).toHaveValue("");
     expect(input).toHaveAttribute("type", "password");
-    expect(screen.getByText(/已配置，不回显/)).toBeTruthy();
+    expect(input).toHaveAttribute("placeholder","留空保留现有 Key");
+    expect(screen.queryByText(/已配置，不回显/)).toBeNull();
     expect(screen.getByRole("button", { name: "清除 Key" })).toBeTruthy();
   });
 });

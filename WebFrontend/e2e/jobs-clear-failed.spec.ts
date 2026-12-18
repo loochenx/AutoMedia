@@ -29,7 +29,7 @@ test("仅媒体任务失败时可以清除，列表计数与通知同步刷新",
     }
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
   });
-  await page.goto("/jobs?state=attention");
+  await page.goto("/jobs?state=done");
   await expect(page.getByText("测试剧 S01E03", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "更多操作" }).click();
   await page.getByRole("menuitem", { name: "清除失败记录" }).click();

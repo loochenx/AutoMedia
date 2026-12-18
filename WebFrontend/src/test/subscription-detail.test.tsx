@@ -65,7 +65,11 @@ describe("订阅详情的分集定位", () => {
     vi.stubGlobal("fetch", vi.fn(async () => response({ ...detail, inventoryState: "current",
       initialReconcileState: "succeeded", expectedCount: 12, presentCount: 9, missingCount: 3 })));
     renderPage("/subscriptions/sub-1");
-    expect(await screen.findByText(/首次核对已完成。当前范围：已播 12 集，NAS 已有 9 集，缺 3 集/)).toBeVisible();
+    const counts=(await screen.findByText("已播范围")).closest("dl");
+    expect(counts).toHaveTextContent("已入库9 集");
+    expect(counts).toHaveTextContent("缺少3 集");
+    expect(counts).toHaveTextContent("已播范围12 集");
+    expect(screen.queryByRole("region",{name:"首次核对"})).not.toBeInTheDocument();
   });
 
   it("交付暂停的分集显示当前原因和任务入口，归入需要处理", async () => {
@@ -464,6 +468,39 @@ describe("订阅详情的分集定位", () => {
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/confirm-file"))).toBe(false);
   });
 
+  it("历史下载只核对不入库，确认后复用且断网重试使用同一操作号", async () => {
+    const reuseToken = "a".repeat(64);
+    let attempts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/transfer-files?verify=true")) return response({
+        files: [], recovery: { status: "reconcile", reason: "历史下载",
+          reasonCode: "identity_prior_acquisition_requires_reconciliation" },
+        remoteCheck: { status: "matched", reason: "历史文件已核对", directoryCount: 1, fileCount: 1,
+          matchedFileName: "确认过的旧文件.mkv", reuseToken },
+      });
+      if (String(input).includes("/confirm-prior-file")) {
+        expect(init?.method).toBe("POST");
+        if (++attempts === 1) return response({ detail: "暂时无法连接" }, 503);
+        return response({ id: "task-9", state: "pending_organize" }, 202);
+      }
+      return response(detail);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPage("/subscriptions/sub-1?episode=2x9&task=task-9&action=check-transfer");
+    expect(await screen.findByText("候选文件：确认过的旧文件.mkv")).toBeInTheDocument();
+    expect(attempts).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "确认复用这个文件" }));
+    await screen.findByText("暂时无法连接");
+    fireEvent.click(screen.getByRole("button", { name: "确认复用这个文件" }));
+    await screen.findByText("已排队复用原下载，等待整理入库");
+    const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(writes).toHaveLength(2);
+    expect(writes[0][1]?.body).toBe(writes[1][1]?.body);
+    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({
+      operationId: expect.stringMatching(/^[0-9a-f-]{36}$/), reuseToken,
+    });
+  });
+
   it("订阅设置和映射入口读取同一作品身份", async () => {
     const work = { seriesId: "show", requestedTmdbId: 79008, primaryTmdbId: 79008, revision: 1,
       commandsEnabled: true, members: [], associations: [] };
@@ -523,7 +560,7 @@ it("排期、处理状态和库存分别显示，未知排期不显示为等待�
   try {
     renderPage("/subscriptions/sub-1?ep=all");
     expect(await screen.findByText("S01E100")).toBeInTheDocument();
-    expect(screen.getByText("待播出")).toBeInTheDocument();
+    expect(within(document.querySelector('[data-episode="1x100"]') as HTMLElement).getByText("待播出")).toBeInTheDocument();
     expect(screen.getByText("排期待确认")).toBeInTheDocument();
     expect(screen.getByText("计划播出：2099-01-01")).toBeInTheDocument();
     expect(screen.queryByText("S02E100")).not.toBeInTheDocument();

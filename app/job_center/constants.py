@@ -56,9 +56,11 @@ def _matches_fields_sql(fields: Mapping[str, str]) -> str:
 
 # Only close a transient Telegram alert after the same channel and mode has
 # actually succeeded. A different channel or a running retry is not evidence.
-_RESOLVED_TELEGRAM_FAILURE_SQL = f"""({_matches_fields_sql(_TELEGRAM_REACHABILITY_FAILURE)}
+# SQLite can evaluate both sides of AND in aggregate expressions. CASE keeps
+# the correlated history lookup off the hot path for unrelated jobs.
+_RESOLVED_TELEGRAM_FAILURE_SQL = f"""(CASE WHEN {_matches_fields_sql(_TELEGRAM_REACHABILITY_FAILURE)}
     AND job_run.target_id IS NOT NULL
-    AND EXISTS (
+    THEN EXISTS (
         SELECT 1 FROM job_run recovered
          WHERE recovered.module = 'sync' AND recovered.kind = 'telegram_sync'
            AND recovered.state = 'succeeded'
@@ -66,7 +68,7 @@ _RESOLVED_TELEGRAM_FAILURE_SQL = f"""({_matches_fields_sql(_TELEGRAM_REACHABILIT
            AND recovered.target_id = job_run.target_id
            AND recovered.mode IS job_run.mode
            AND recovered.completed_at > job_run.updated_at
-    ))"""
+    ) ELSE 0 END)"""
 # Clearing completed jobs may hide a recovery receipt, but must not delete
 # the proof and make the resolved alert reappear.
 JOB_RETAIN_RECOVERY_PROOF_SQL = """(job_run.module = 'sync' AND job_run.kind = 'telegram_sync'
@@ -209,7 +211,11 @@ STAGE_FUNCTIONS = {
     "delivery": "delivery", "awaiting_delivery": "delivery", "pending_delivery": "delivery",
 }
 
-PIPELINE_STATE_SQL = """
+PIPELINE_RUNNING_STATES = (
+    "searching", "transferring", "organizing", "generating_strm", "awaiting_delivery",
+)
+
+PIPELINE_STATE_SQL = f"""
 CASE
   -- The durable hold is intentionally independent from the pipeline state:
   -- recovery needs that state unchanged, while people need to see attention.
@@ -230,10 +236,8 @@ CASE
   -- 当时只修了终态那一半。store.release() 每轮结束都写 next_run_at——转存阶段
   -- 就是 30 或 120 秒后再来一次——所以它是排期，不是退避。放在后面判，正在转
   -- 存的一集会被报成「等待重试」，界面上看起来像出了错，其实一次失败都没有。
-  WHEN state IN (
-    'searching', 'transferring', 'organizing',
-    'generating_strm', 'awaiting_delivery'
-  ) OR lease_until IS NOT NULL THEN 'running'
+  WHEN state IN ({", ".join(repr(state) for state in PIPELINE_RUNNING_STATES)})
+       OR lease_until IS NOT NULL THEN 'running'
   -- 剩下带 next_run_at 的才是真退避：pending_transfer 上那条「PanSou 链接检测
   -- 暂时不可用，将在缓存过期后重试」就是这一档。
   WHEN next_run_at IS NOT NULL THEN 'waiting_retry'

@@ -59,18 +59,28 @@ def create_router(services: Any) -> APIRouter:
         except httpx.HTTPError:
             raise HTTPException(502, "TMDB 详情暂时不可用") from None
         detail["posterURL"] = public_poster_url(detail.get("posterPath"))
-        tracked = [
-            item for item in services.db_subscription_repo.fetch_all()
-            if int(item["tmdb_id"]) == tmdb_id and item["kind"] == media_type
-        ]
+        rows = services.db_subscription_repo.work_scopes(tmdb_id, media_type)
+        tracked = [row for row in rows if row["archived_at"] is None]
         detail["subscribed"] = bool(tracked)
-        detail["subscriptionId"] = tracked[0]["id"] if tracked else None
+        detail["subscriptionId"] = tracked[0]["id"] if len(tracked) == 1 else None
+        archived: dict[int | None, str] = {}
+        for row in rows:
+            if row["archived_at"] is not None:
+                archived.setdefault(None if media_type == "movie" else row["season"], row["id"])
+        detail["archivedSubscriptionId"] = archived.get(None)
         if media_type == "tv":
             by_season = {item["season"]: item["id"] for item in tracked}
             detail["wholeSeriesSubscriptionId"] = by_season.get(None)
+            seasons = {s["season"]: s for s in detail.get("seasons") or ()}
+            # Local historical scopes remain addressable when a remote catalog drops a season.
+            for row in rows:
+                number = row["season"]
+                if number is not None:
+                    seasons.setdefault(number, {"season": number, "episodeCount": 0})
             detail["seasons"] = [
-                {**season, "subscriptionId": by_season.get(season["season"])}
-                for season in detail.get("seasons", [])
+                {**season, "subscriptionId": by_season.get(number),
+                 "archivedSubscriptionId": archived.get(number)}
+                for number, season in sorted(seasons.items())
             ]
         try:
             detail["inLibrary"] = bool(services.library().media_by_tmdb(tmdb_id, media_type))

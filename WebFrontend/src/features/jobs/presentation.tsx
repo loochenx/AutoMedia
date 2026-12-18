@@ -130,21 +130,24 @@ type ReviewJob = Pick<JobSummary, "canReviewHeldTransfer" | "kind" | "state" | "
 export function episodeReviewAction(job: ReviewJob) {
   if (job.kind !== "media_pipeline") return null;
   if (job.canReviewHeldTransfer && job.deliveryHeld && job.subscriptionId && job.domainTaskId) {
-    return { label: "核对原转存", href: subscriptionUrl(job, "files"), record: false };
+    return { code: "original_request" as const, label: "核对原转存", href: subscriptionUrl(job, "files"), record: false };
   }
   const code = (job.deliveryHeld ? job.deliveryHoldCode : job.error?.code) || job.error?.code || "";
   if ((job.deliveryHeld || job.state === "failed" || job.state === "cancelled") && originalTransferReviewCodes.has(code)) {
-    return { label: "核对原转存", href: jobDetailUrl(job.id), record: true };
+    return { code: "original_request" as const, label: "核对原转存", href: jobDetailUrl(job.id), record: true };
   }
   if (job.subscriptionId && job.episode && (job.deliveryHeld ? mappingReviewCodes.has(code) : job.state === "failed" && code === "season_unknown")) {
-    return { label: "核对编号", href: subscriptionUrl(job, "mapping"), record: false };
+    return { code: "numbering" as const, label: "核对编号", href: subscriptionUrl(job, "mapping"), record: false };
   }
   if (job.state === "failed" && !job.deliveryHeld && job.subscriptionId && job.domainTaskId) {
+    if (code === "identity_prior_acquisition_requires_reconciliation") {
+      return { code: "original_request" as const, label: "核对历史下载", href: subscriptionUrl(job, "check-transfer"), record: false };
+    }
     if (code === "transfer_timeout") {
-      return { label: "核对原转存", href: subscriptionUrl(job, "check-transfer"), record: false };
+      return { code: "original_request" as const, label: "核对原转存", href: subscriptionUrl(job, "check-transfer"), record: false };
     }
     if (["file_not_matched", "file_identity_unconfirmed", "file_target_conflict"].includes(code)) {
-      return { label: "前往指认文件", href: subscriptionUrl(job, "files"), record: false };
+      return { code: "file_selection" as const, label: "前往指认文件", href: subscriptionUrl(job, "files"), record: false };
     }
   }
   return null;
@@ -158,10 +161,10 @@ export function tracksOriginalTransfer(job: ReviewJob) {
 export function resourceWaitAction(job: JobSummary) {
   if (!job.subscriptionId) return null;
   if (job.resourceWait?.reason === "source_numbering" && job.episode) {
-    return { label: "核对资源编号", href: subscriptionUrl(job, "mapping") };
+    return { code: "numbering" as const, label: "核对资源编号", href: subscriptionUrl(job, "mapping") };
   }
   if (job.resourceWait?.reason === "no_verified_resource") {
-    return { label: "前往资源刷新", href: subscriptionUrl(job) };
+    return { code: "refresh_sources" as const, label: "前往资源刷新", href: subscriptionUrl(job) };
   }
   return null;
 }
@@ -179,9 +182,8 @@ export function PipelineSteps({ current, completionPolicy, assetDeliveryStatus }
     if (finished || position < index) return "done";
     return position === index ? "current" : "";
   };
-  const finalLabel = completionPolicy === "asset_delivery_v1" ? completed && !assetDelivered ? "交付待核对" : "交付"
-    : unknownPolicy && completed ? "策略待核对"
-      : unknownPolicy ? "交付" : "历史入库";
+  // This labels the stage, never the page's one user-facing conclusion.
+  const finalLabel = completionPolicy === "asset_delivery_v1" || unknownPolicy ? "交付" : "历史入库";
   return <ol className="stepper">{phases.map((phase, position) => <li className={stepClass(position)} key={phase.stage}>{phase.stage === "delivery" ? finalLabel : pipelineStageLabel(phase.stage)}</li>)}</ol>;
 }
 

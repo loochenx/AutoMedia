@@ -1,22 +1,43 @@
 {
   "components": {
     "schemas": {
-      "Acquire": {
+      "AcquisitionAccepted": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "state": {
+            "const": "authorized",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ],
+        "title": "AcquisitionAccepted",
+        "type": "object"
+      },
+      "AcquisitionConsent": {
         "additionalProperties": false,
         "properties": {
-          "items": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "maxProperties": 1000,
-            "minProperties": 1,
-            "title": "Items",
-            "type": "object"
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
           },
           "operationId": {
             "maxLength": 100,
             "minLength": 8,
             "title": "Operationid",
+            "type": "string"
+          },
+          "previewId": {
+            "maxLength": 36,
+            "minLength": 36,
+            "title": "Previewid",
             "type": "string"
           },
           "version": {
@@ -28,9 +49,142 @@
         "required": [
           "operationId",
           "version",
+          "previewId",
+          "confirm"
+        ],
+        "title": "AcquisitionConsent",
+        "type": "object"
+      },
+      "AcquisitionGroup": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "count"
+        ],
+        "title": "AcquisitionGroup",
+        "type": "object"
+      },
+      "AcquisitionGroupFile": {
+        "properties": {
+          "itemId": {
+            "title": "Itemid",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "itemId",
+          "name",
+          "size"
+        ],
+        "title": "AcquisitionGroupFile",
+        "type": "object"
+      },
+      "AcquisitionGroupRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "groupId": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Groupid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "groupId"
+        ],
+        "title": "AcquisitionGroupRequest",
+        "type": "object"
+      },
+      "AcquisitionGroupTicket": {
+        "properties": {
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AcquisitionGroupFile"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "previewId": {
+            "title": "Previewid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "previewId",
+          "expiresAt",
           "items"
         ],
-        "title": "Acquire",
+        "title": "AcquisitionGroupTicket",
+        "type": "object"
+      },
+      "AcquisitionPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "resourceId": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Resourceid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId"
+        ],
+        "title": "AcquisitionPreview",
+        "type": "object"
+      },
+      "AcquisitionTicket": {
+        "properties": {
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "previewId": {
+            "title": "Previewid",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "previewId",
+          "expiresAt",
+          "name",
+          "size"
+        ],
+        "title": "AcquisitionTicket",
         "type": "object"
       },
       "AdoptExistingFile": {
@@ -737,6 +891,48 @@
         "title": "ChannelUpdate",
         "type": "object"
       },
+      "CheckReceipt": {
+        "properties": {
+          "executionRunId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executionrunid"
+          },
+          "runId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runid"
+          },
+          "state": {
+            "enum": [
+              "scheduled",
+              "checked",
+              "superseded"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "runId",
+          "executionRunId"
+        ],
+        "title": "CheckReceipt",
+        "type": "object"
+      },
       "ClearFailedResponse": {
         "additionalProperties": true,
         "properties": {
@@ -812,6 +1008,28 @@
           "ready"
         ],
         "title": "ComponentStatus",
+        "type": "object"
+      },
+      "ConfirmPriorFile": {
+        "properties": {
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Operationid",
+            "type": "string"
+          },
+          "reuseToken": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Reusetoken",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "reuseToken"
+        ],
+        "title": "ConfirmPriorFile",
         "type": "object"
       },
       "ConfirmTransferFile": {
@@ -1579,6 +1797,168 @@
         "title": "DashboardTmdbConnection",
         "type": "object"
       },
+      "DecisionItem": {
+        "properties": {
+          "cursor": {
+            "title": "Cursor",
+            "type": "string"
+          },
+          "episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "itemId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Itemid"
+          },
+          "kind": {
+            "enum": [
+              "job",
+              "media",
+              "upgrade",
+              "import",
+              "recycle"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "numberingEpisodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numberingepisodeid"
+          },
+          "numberingTmdbId": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numberingtmdbid"
+          },
+          "ownerId": {
+            "title": "Ownerid",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "subscriptionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subscriptionid"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updatedAt": {
+            "title": "Updatedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "reason",
+          "ownerId",
+          "itemId",
+          "updatedAt",
+          "cursor"
+        ],
+        "title": "DecisionItem",
+        "type": "object"
+      },
+      "DecisionPage": {
+        "properties": {
+          "asOf": {
+            "title": "Asof",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcursor"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "nextCursor",
+          "asOf"
+        ],
+        "title": "DecisionPage",
+        "type": "object"
+      },
       "DeliveryEpisodeCoordinate": {
         "properties": {
           "episode": {
@@ -1701,6 +2081,17 @@
       "DiscoveryDetailResponse": {
         "additionalProperties": true,
         "properties": {
+          "archivedSubscriptionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archivedsubscriptionid"
+          },
           "firstAirDate": {
             "anyOf": [
               {
@@ -2103,6 +2494,17 @@
       "DiscoverySeasonItem": {
         "additionalProperties": true,
         "properties": {
+          "archivedSubscriptionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archivedsubscriptionid"
+          },
           "episodeCount": {
             "title": "Episodecount",
             "type": "integer"
@@ -3235,6 +3637,16 @@
             "title": "Originid",
             "type": "string"
           },
+          "pendingDecision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourcePendingDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "primaryTmdbId": {
             "anyOf": [
               {
@@ -3448,6 +3860,19 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "enclosurePath": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 2,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enclosurepath"
+          },
           "kind": {
             "enum": [
               "torznab",
@@ -3498,6 +3923,11 @@
           },
           "enabled": {
             "title": "Enabled",
+            "type": "boolean"
+          },
+          "enclosureEnabled": {
+            "default": false,
+            "title": "Enclosureenabled",
             "type": "boolean"
           },
           "errorCode": {
@@ -3651,6 +4081,19 @@
               }
             ],
             "title": "Enabled"
+          },
+          "enclosurePath": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 2,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enclosurepath"
           },
           "name": {
             "anyOf": [
@@ -3977,6 +4420,16 @@
             "title": "Outcomes",
             "type": "array"
           },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GapScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "searchable": {
             "title": "Searchable",
             "type": "integer"
@@ -4034,6 +4487,41 @@
           }
         },
         "title": "GapRefresh",
+        "type": "object"
+      },
+      "GapScope": {
+        "properties": {
+          "episode": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "subscriptionId": {
+            "title": "Subscriptionid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subscriptionId"
+        ],
+        "title": "GapScope",
         "type": "object"
       },
       "GapSearch": {
@@ -4136,6 +4624,50 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HistoryBinding": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "ownership": {
+            "enum": [
+              "user",
+              "system"
+            ],
+            "title": "Ownership",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "versionId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Versionid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "version",
+          "versionId",
+          "ownership",
+          "confirm"
+        ],
+        "title": "HistoryBinding",
         "type": "object"
       },
       "IdentityMetadataAccepted": {
@@ -6327,6 +6859,28 @@
             "title": "Clearablefailedcount",
             "type": "integer"
           },
+          "decisionDeepLinks": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decisiondeeplinks"
+          },
+          "decisionInbox": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decisioninbox"
+          },
           "functions": {
             "additionalProperties": {
               "$ref": "#/components/schemas/JobCounts"
@@ -6531,6 +7085,13 @@
             "title": "Expectedepisodecountknown",
             "type": "boolean"
           },
+          "gapScopes": {
+            "items": {
+              "$ref": "#/components/schemas/LibraryGapScope"
+            },
+            "title": "Gapscopes",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -6695,6 +7256,13 @@
             "title": "Status",
             "type": "string"
           },
+          "subscriptionScopes": {
+            "items": {
+              "$ref": "#/components/schemas/LibraryGapScope"
+            },
+            "title": "Subscriptionscopes",
+            "type": "array"
+          },
           "subscriptionTracked": {
             "title": "Subscriptiontracked",
             "type": "boolean"
@@ -6752,6 +7320,16 @@
             ],
             "title": "Airdate"
           },
+          "airState": {
+            "default": "unknown",
+            "enum": [
+              "unknown",
+              "scheduled",
+              "due"
+            ],
+            "title": "Airstate",
+            "type": "string"
+          },
           "aired": {
             "title": "Aired",
             "type": "boolean"
@@ -6798,6 +7376,41 @@
           "status"
         ],
         "title": "LibraryEpisode",
+        "type": "object"
+      },
+      "LibraryGapScope": {
+        "additionalProperties": true,
+        "properties": {
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "startEpisode": {
+            "title": "Startepisode",
+            "type": "integer"
+          },
+          "subscriptionId": {
+            "title": "Subscriptionid",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subscriptionId",
+          "title",
+          "startEpisode"
+        ],
+        "title": "LibraryGapScope",
         "type": "object"
       },
       "LibraryItem": {
@@ -7329,8 +7942,39 @@
         "title": "LogoutResult",
         "type": "object"
       },
+      "MessageArchiveProof": {
+        "additionalProperties": true,
+        "properties": {
+          "sourceHost": {
+            "title": "Sourcehost",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourceHost"
+        ],
+        "title": "MessageArchiveProof",
+        "type": "object"
+      },
       "MessageCommit": {
         "properties": {
+          "operationId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operationid"
+          },
+          "registeredArchive": {
+            "default": false,
+            "title": "Registeredarchive",
+            "type": "boolean"
+          },
           "selections": {
             "items": {
               "$ref": "#/components/schemas/MessageSelection"
@@ -7343,6 +7987,19 @@
             "maxLength": 131072,
             "title": "Text",
             "type": "string"
+          },
+          "torrentMetadata": {
+            "anyOf": [
+              {
+                "maxLength": 349528,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Torrentmetadata"
           }
         },
         "required": [
@@ -7358,6 +8015,13 @@
           "attachedTaskCount": {
             "title": "Attachedtaskcount",
             "type": "integer"
+          },
+          "attachedTasks": {
+            "items": {
+              "$ref": "#/components/schemas/MessageCommitTask"
+            },
+            "title": "Attachedtasks",
+            "type": "array"
           },
           "scanJobs": {
             "items": {
@@ -7396,6 +8060,25 @@
           "jobId"
         ],
         "title": "MessageCommitScanJob",
+        "type": "object"
+      },
+      "MessageCommitTask": {
+        "additionalProperties": true,
+        "properties": {
+          "subscriptionId": {
+            "title": "Subscriptionid",
+            "type": "string"
+          },
+          "taskId": {
+            "title": "Taskid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "subscriptionId"
+        ],
+        "title": "MessageCommitTask",
         "type": "object"
       },
       "MessageFill": {
@@ -7523,6 +8206,28 @@
             "title": "Hasaccesscode",
             "type": "boolean"
           },
+          "issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issue"
+          },
+          "issueText": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issuetext"
+          },
           "knownResource": {
             "anyOf": [
               {
@@ -7570,6 +8275,16 @@
             "title": "Titleagrees",
             "type": "boolean"
           },
+          "torrentScope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageTorrentScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "transferLabel": {
             "title": "Transferlabel",
             "type": "string"
@@ -7609,6 +8324,19 @@
             "maxLength": 131072,
             "title": "Text",
             "type": "string"
+          },
+          "torrentMetadata": {
+            "anyOf": [
+              {
+                "maxLength": 349528,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Torrentmetadata"
           }
         },
         "required": [
@@ -7621,6 +8349,16 @@
       "MessagePreviewResponse": {
         "additionalProperties": true,
         "properties": {
+          "archiveProof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageArchiveProof"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "linkCount": {
             "title": "Linkcount",
             "type": "integer"
@@ -7647,6 +8385,22 @@
       },
       "MessageSelection": {
         "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "scan_share",
+                  "transfer_share",
+                  "offline_download"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
           "subscriptionId": {
             "maxLength": 128,
             "minLength": 1,
@@ -7661,6 +8415,18 @@
             "title": "Taskids",
             "type": "array"
           },
+          "torrentFingerprint": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Torrentfingerprint"
+          },
           "url": {
             "maxLength": 8192,
             "minLength": 1,
@@ -7673,6 +8439,60 @@
           "subscriptionId"
         ],
         "title": "MessageSelection",
+        "type": "object"
+      },
+      "MessageTorrentScope": {
+        "additionalProperties": true,
+        "properties": {
+          "evidenceSource": {
+            "anyOf": [
+              {
+                "enum": [
+                  "registered_history",
+                  "source_payload"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidencesource"
+          },
+          "fileCount": {
+            "title": "Filecount",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "infoHash": {
+            "title": "Infohash",
+            "type": "string"
+          },
+          "mainPath": {
+            "title": "Mainpath",
+            "type": "string"
+          },
+          "mainSize": {
+            "title": "Mainsize",
+            "type": "integer"
+          },
+          "totalBytes": {
+            "title": "Totalbytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "infoHash",
+          "fingerprint",
+          "mainPath",
+          "mainSize",
+          "fileCount",
+          "totalBytes"
+        ],
+        "title": "MessageTorrentScope",
         "type": "object"
       },
       "MetadataRebuild": {
@@ -8120,6 +8940,28 @@
             "title": "Conditions",
             "type": "array"
           },
+          "decisionDeepLinks": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decisiondeeplinks"
+          },
+          "decisionInbox": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decisioninbox"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/NotificationItem"
@@ -8197,6 +9039,29 @@
           }
         },
         "title": "NumberingChoice",
+        "type": "object"
+      },
+      "NumberingDecisionRef": {
+        "additionalProperties": false,
+        "properties": {
+          "taskId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Taskid",
+            "type": "string"
+          },
+          "updatedAt": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Updatedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "updatedAt"
+        ],
+        "title": "NumberingDecisionRef",
         "type": "object"
       },
       "NumberingOption": {
@@ -8490,6 +9355,18 @@
       },
       "PackCommit": {
         "properties": {
+          "operationId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operationid"
+          },
           "selections": {
             "items": {
               "$ref": "#/components/schemas/PackSelection"
@@ -9499,8 +10376,13 @@
             "type": "string"
           },
           "autoAcquire": {
-            "default": true,
+            "default": false,
             "title": "Autoacquire",
+            "type": "boolean"
+          },
+          "autoReplace": {
+            "default": false,
+            "title": "Autoreplace",
             "type": "boolean"
           },
           "codec": {
@@ -9688,6 +10570,22 @@
           "policy": {
             "$ref": "#/components/schemas/Policy"
           },
+          "scopeMode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "all",
+                  "season",
+                  "selected"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scopemode"
+          },
           "version": {
             "minimum": 0.0,
             "title": "Version",
@@ -9791,6 +10689,49 @@
           "transferVersion"
         ],
         "title": "RecheckTransferFiles",
+        "type": "object"
+      },
+      "RecycleAccepted": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "RecycleAccepted",
+        "type": "object"
+      },
+      "RecycleOperationReceipt": {
+        "properties": {
+          "entry": {
+            "additionalProperties": true,
+            "title": "Entry",
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecycleAccepted"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "entry",
+          "result"
+        ],
+        "title": "RecycleOperationReceipt",
         "type": "object"
       },
       "RegisterRequest": {
@@ -11213,6 +12154,61 @@
         "title": "ResourceRefresh",
         "type": "object"
       },
+      "ResourceReview": {
+        "properties": {
+          "category": {
+            "enum": [
+              "version_choice",
+              "ownership",
+              "media_spec",
+              "original_request",
+              "file_selection",
+              "identity_conflict"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "reason",
+          "path",
+          "category"
+        ],
+        "title": "ResourceReview",
+        "type": "object"
+      },
       "ResourceStats": {
         "additionalProperties": true,
         "properties": {
@@ -11547,6 +12543,44 @@
         "title": "ResourceWait",
         "type": "object"
       },
+      "ReviewPage": {
+        "properties": {
+          "asOf": {
+            "title": "Asof",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UpgradeReview"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextcursor"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "nextCursor",
+          "asOf"
+        ],
+        "title": "ReviewPage",
+        "type": "object"
+      },
       "RuleCommand": {
         "additionalProperties": false,
         "properties": {
@@ -11576,6 +12610,159 @@
           "policy"
         ],
         "title": "RuleCommand",
+        "type": "object"
+      },
+      "RunPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RunSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "newer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Newer"
+          },
+          "older": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Older"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "newer",
+          "older"
+        ],
+        "title": "RunPage",
+        "type": "object"
+      },
+      "RunSummary": {
+        "properties": {
+          "createdAt": {
+            "title": "Createdat",
+            "type": "string"
+          },
+          "delivered": {
+            "title": "Delivered",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "items": {
+            "title": "Items",
+            "type": "integer"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "review": {
+            "title": "Review",
+            "type": "integer"
+          },
+          "ruleId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ruleid"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "tmdbId": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tmdbid"
+          },
+          "uncertain": {
+            "title": "Uncertain",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "ruleId",
+          "createdAt",
+          "kind",
+          "tmdbId",
+          "title",
+          "season",
+          "state",
+          "items",
+          "delivered",
+          "skipped",
+          "review",
+          "uncertain"
+        ],
+        "title": "RunSummary",
         "type": "object"
       },
       "ScanScheduleRequest": {
@@ -11731,6 +12918,19 @@
             "default": false,
             "title": "Confirmreviewednumbering",
             "type": "boolean"
+          },
+          "expectedDecisionAt": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expecteddecisionat"
           },
           "force": {
             "default": false,
@@ -12439,6 +13639,16 @@
       "SourceNumberingConfirmation": {
         "additionalProperties": false,
         "properties": {
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NumberingDecisionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "statementId": {
             "maxLength": 36,
             "minLength": 36,
@@ -12688,6 +13898,30 @@
         "title": "SourceOutcome",
         "type": "object"
       },
+      "SourcePendingDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "proposalToken": {
+            "title": "Proposaltoken",
+            "type": "string"
+          },
+          "updatedAt": {
+            "title": "Updatedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "updatedAt",
+          "proposalToken"
+        ],
+        "title": "SourcePendingDecision",
+        "type": "object"
+      },
       "StartPreview": {
         "properties": {
           "after": {
@@ -12732,6 +13966,28 @@
           "status"
         ],
         "title": "StatusResult",
+        "type": "object"
+      },
+      "StoragePage": {
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "StoragePage",
         "type": "object"
       },
       "StrmGenerate": {
@@ -17776,6 +19032,58 @@
         "title": "TmdbSiblingsResponse",
         "type": "object"
       },
+      "TrackInspection": {
+        "additionalProperties": false,
+        "properties": {
+          "candidateFileId": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidatefileid"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operationId",
+          "version"
+        ],
+        "title": "TrackInspection",
+        "type": "object"
+      },
+      "TrackInspectionAccepted": {
+        "properties": {
+          "deduplicated": {
+            "title": "Deduplicated",
+            "type": "boolean"
+          },
+          "jobId": {
+            "title": "Jobid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "deduplicated"
+        ],
+        "title": "TrackInspectionAccepted",
+        "type": "object"
+      },
       "TransferFileCheckOutcome": {
         "additionalProperties": true,
         "properties": {
@@ -18076,6 +19384,17 @@
           "reason": {
             "title": "Reason",
             "type": "string"
+          },
+          "reuseToken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reusetoken"
           },
           "status": {
             "enum": [
@@ -18765,6 +20084,66 @@
         "title": "UpdateStep",
         "type": "object"
       },
+      "UpgradeReview": {
+        "properties": {
+          "category": {
+            "enum": [
+              "version_choice",
+              "ownership",
+              "media_spec",
+              "original_request",
+              "file_selection",
+              "identity_conflict"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "reason",
+          "path",
+          "category",
+          "item_id"
+        ],
+        "title": "UpgradeReview",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -18829,7 +20208,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "5.6.1"
+    "version": "6.2.1"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -22482,6 +23861,46 @@
         "summary": "Commit Message"
       }
     },
+    "/api/v1/message/operations/{operation_id}": {
+      "get": {
+        "operationId": "get_message_operation_api_v1_message_operations__operation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageCommitResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Message Operation"
+      }
+    },
     "/api/v1/message/preview": {
       "post": {
         "description": "读一段消息，说它能补什么。只读，不碰 115，不写任何东西。",
@@ -22743,6 +24162,53 @@
         "summary": "Detail"
       }
     },
+    "/api/v1/organize-plans/{key}/cancel": {
+      "post": {
+        "operationId": "cancel_unused_plan_api_v1_organize_plans__key__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Command"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Unused Plan"
+      }
+    },
     "/api/v1/organize-plans/{key}/confirm": {
       "post": {
         "operationId": "resume_api_v1_organize_plans__key__confirm_post",
@@ -22970,6 +24436,79 @@
           }
         },
         "summary": "Keep"
+      }
+    },
+    "/api/v1/recycle-entries/{key}/operations/{operation_id}": {
+      "get": {
+        "operationId": "recycle_receipt_api_v1_recycle_entries__key__operations__operation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 8,
+              "title": "Operation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "decision",
+            "required": true,
+            "schema": {
+              "enum": [
+                "keep",
+                "restore"
+              ],
+              "title": "Decision",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecycleOperationReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Recycle Receipt"
       }
     },
     "/api/v1/recycle-entries/{key}/restore": {
@@ -23751,17 +25290,199 @@
     "/api/v1/reviews": {
       "get": {
         "operationId": "reviews_api_v1_reviews_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "upgrade"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ResourceReview"
+                  },
+                  "title": "Response Reviews Api V1 Reviews Get",
+                  "type": "array"
+                }
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Reviews"
+      }
+    },
+    "/api/v1/reviews/inbox": {
+      "get": {
+        "operationId": "decision_inbox_api_v1_reviews_inbox_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "resources"
+              ],
+              "title": "Scope",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "decisionId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Decisionid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 768,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 40,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Decision Inbox"
+      }
+    },
+    "/api/v1/reviews/page": {
+      "get": {
+        "operationId": "paged_reviews_api_v1_reviews_page_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Paged Reviews"
       }
     },
     "/api/v1/settings": {
@@ -23966,6 +25687,107 @@
           }
         },
         "summary": "Test Tmdb"
+      }
+    },
+    "/api/v1/storage/resources": {
+      "get": {
+        "operationId": "storage_resources_api_v1_storage_resources_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "view",
+            "required": true,
+            "schema": {
+              "enum": [
+                "files",
+                "transfers",
+                "recycle"
+              ],
+              "title": "View",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 128,
+              "title": "Query",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "entry",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 128,
+              "title": "Entry",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 40,
+              "title": "State",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 100000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoragePage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Storage Resources"
       }
     },
     "/api/v1/subscribe/": {
@@ -24183,6 +26005,44 @@
         "summary": "Add Subscription"
       }
     },
+    "/api/v1/subscriptions/create-only": {
+      "post": {
+        "operationId": "add_new_subscription_api_v1_subscriptions_create_only_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionCreateResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add New Subscription"
+      }
+    },
     "/api/v1/subscriptions/gaps": {
       "get": {
         "operationId": "list_gaps_api_v1_subscriptions_gaps_get",
@@ -24225,6 +26085,60 @@
               ],
               "title": "Filter",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subscriptionId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Subscriptionid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "season",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 9999,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Season"
+            }
+          },
+          {
+            "in": "query",
+            "name": "episode",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 99999,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Episode"
             }
           }
         ],
@@ -24667,6 +26581,55 @@
           }
         },
         "summary": "Commit Pack"
+      }
+    },
+    "/api/v1/subscriptions/{subscription_id}/pack/operations/{operation_id}": {
+      "get": {
+        "operationId": "pack_operation_api_v1_subscriptions__subscription_id__pack_operations__operation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "subscription_id",
+            "required": true,
+            "schema": {
+              "title": "Subscription Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackCommitResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pack Operation"
       }
     },
     "/api/v1/subscriptions/{subscription_id}/pack/scan": {
@@ -26245,6 +28208,55 @@
         "summary": "Confirm Transfer File"
       }
     },
+    "/api/v1/tasks/{task_id}/confirm-prior-file": {
+      "post": {
+        "operationId": "confirm_prior_file_api_v1_tasks__task_id__confirm_prior_file_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmPriorFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskActionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Prior File"
+      }
+    },
     "/api/v1/tasks/{task_id}/recheck-transfer-files": {
       "post": {
         "operationId": "recheck_transfer_files_api_v1_tasks__task_id__recheck_transfer_files_post",
@@ -27596,9 +29608,9 @@
         "summary": "Inventory"
       }
     },
-    "/api/v1/upgrade-assets/{key}/verify": {
+    "/api/v1/upgrade-assets/{key}/bind": {
       "post": {
-        "operationId": "verify_asset_api_v1_upgrade_assets__key__verify_post",
+        "operationId": "bind_history_api_v1_upgrade_assets__key__bind_post",
         "parameters": [
           {
             "in": "path",
@@ -27608,17 +29620,18 @@
               "title": "Key",
               "type": "string"
             }
-          },
-          {
-            "in": "query",
-            "name": "versionId",
-            "required": true,
-            "schema": {
-              "title": "Versionid",
-              "type": "string"
-            }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryBinding"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -27639,7 +29652,23 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Verify Asset"
+        "summary": "Bind History"
+      }
+    },
+    "/api/v1/upgrade-capabilities": {
+      "get": {
+        "operationId": "upgrade_capabilities_api_v1_upgrade_capabilities_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Upgrade Capabilities"
       }
     },
     "/api/v1/upgrade-rules": {
@@ -27831,6 +29860,54 @@
         "summary": "Schedule"
       }
     },
+    "/api/v1/upgrade-rules/{key}/checks/{check_id}": {
+      "get": {
+        "operationId": "rule_check_api_v1_upgrade_rules__key__checks__check_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "check_id",
+            "required": true,
+            "schema": {
+              "title": "Check Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rule Check"
+      }
+    },
     "/api/v1/upgrade-runs": {
       "get": {
         "operationId": "runs_api_v1_upgrade_runs_get",
@@ -27881,6 +29958,109 @@
         "summary": "Preview"
       }
     },
+    "/api/v1/upgrade-runs/page": {
+      "get": {
+        "operationId": "run_history_api_v1_upgrade_runs_page_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "ruleId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ruleid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "edge",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Edge"
+            }
+          },
+          {
+            "in": "query",
+            "name": "newer",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Newer",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run History"
+      }
+    },
     "/api/v1/upgrade-runs/{key}": {
       "get": {
         "operationId": "run_api_v1_upgrade_runs__key__get",
@@ -27918,9 +30098,9 @@
         "summary": "Run"
       }
     },
-    "/api/v1/upgrade-runs/{key}/acquire": {
+    "/api/v1/upgrade-runs/{key}/acquisition-group-confirm": {
       "post": {
-        "operationId": "acquire_api_v1_upgrade_runs__key__acquire_post",
+        "operationId": "confirm_acquisition_group_api_v1_upgrade_runs__key__acquisition_group_confirm_post",
         "parameters": [
           {
             "in": "path",
@@ -27936,7 +30116,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Acquire"
+                "$ref": "#/components/schemas/AcquisitionConsent"
               }
             }
           },
@@ -27946,7 +30126,9 @@
           "202": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionAccepted"
+                }
               }
             },
             "description": "Successful Response"
@@ -27962,7 +30144,187 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Acquire"
+        "summary": "Confirm Acquisition Group"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/acquisition-group-preview": {
+      "post": {
+        "operationId": "preview_acquisition_group_api_v1_upgrade_runs__key__acquisition_group_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionGroupTicket"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Acquisition Group"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/acquisition-groups": {
+      "get": {
+        "operationId": "acquisition_groups_api_v1_upgrade_runs__key__acquisition_groups_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AcquisitionGroup"
+                  },
+                  "title": "Response Acquisition Groups Api V1 Upgrade Runs  Key  Acquisition Groups Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Acquisition Groups"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/acquisition-operations/{operation_id}": {
+      "get": {
+        "description": "Match the same immutable consent digest. A miss is never proof of rejection.",
+        "operationId": "acquisition_receipt_api_v1_upgrade_runs__key__acquisition_operations__operation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "title": "Operation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "previewId",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "minLength": 36,
+              "title": "Previewid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "itemId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Itemid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Acquisition Receipt"
       }
     },
     "/api/v1/upgrade-runs/{key}/cancel": {
@@ -28057,6 +30419,226 @@
           }
         },
         "summary": "Confirm"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/acquisition-confirm": {
+      "post": {
+        "operationId": "confirm_acquisition_api_v1_upgrade_runs__key__items__item_id__acquisition_confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionConsent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Acquisition"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/acquisition-preview": {
+      "post": {
+        "operationId": "prepare_acquisition_api_v1_upgrade_runs__key__items__item_id__acquisition_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcquisitionPreview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionTicket"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Prepare Acquisition"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/catalog-candidates": {
+      "get": {
+        "operationId": "catalog_candidates_api_v1_upgrade_runs__key__items__item_id__catalog_candidates_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Catalog Candidates"
+      }
+    },
+    "/api/v1/upgrade-runs/{key}/items/{item_id}/inspect-tracks": {
+      "post": {
+        "operationId": "inspect_tracks_api_v1_upgrade_runs__key__items__item_id__inspect_tracks_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackInspection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackInspectionAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Inspect Tracks"
       }
     }
   }

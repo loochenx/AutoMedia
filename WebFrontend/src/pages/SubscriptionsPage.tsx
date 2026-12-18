@@ -3,7 +3,7 @@ import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { PosterImage } from "../components/PosterImage";
 import { usePosterListReturn } from "../components/posterReturn";
-import { Empty, ErrorState, FilterBar, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
+import { Empty, ErrorState, FilterBar, LoadMore, Loading, PageHeader, SegmentedFilter, Status } from "../components/UI";
 import { useFilters } from "../hooks";
 import type { SubscriptionListItem } from "../types";
 import { subscriptionStatusLabels } from "../uiLabels";
@@ -13,20 +13,20 @@ import { SubscriptionSections } from "./subscription/SubscriptionSections";
 import { SubscriptionInventoryNotice } from "./subscription/SubscriptionInventoryNotice";
 
 const segments: Array<[value: string, label: string]> = [
-  ["", "全部"], ["tracking", subscriptionStatusLabels.tracking], ["missing", subscriptionStatusLabels.missing],
+  ["", "全部"], ["tracking", subscriptionStatusLabels.tracking], ["paused", subscriptionStatusLabels.paused],
   ["done", subscriptionStatusLabels.done],
 ];
 
-/**
- * 卡片只有 145px 宽，摆不下「第 1 季 · 7 个任务进行中」。季和在跑的任务数是这里
- * 唯一还需要的两件事，任务在跑本身就是重点，进行中三个字留给详情页。
- */
+// Only show the subscription denominator when its inventory was actually measured.
 function subscriptionSummary(item: SubscriptionListItem, upcomingRelease: string | null) {
   if (upcomingRelease) return `电影 · ${upcomingRelease}`;
   const active = Number(item.activeTaskCount || 0);
+  const known = item.inventoryState !== "unavailable" && item.kind === "tv" &&
+    item.presentCount != null && item.expectedCount != null && item.expectedCount > 0;
   return [
     item.kind === "movie" ? "电影" : (item.season == null ? "整剧" : `第 ${item.season} 季`),
-    active > 0 ? `${active} 个任务` : null,
+    item.archivedAt ? item.archivedAt.slice(0,10) + " 归档"
+      : known ? `目标已入库 ${item.presentCount}/${item.expectedCount}` : active > 0 ? `${active} 个任务` : null,
   ].filter(Boolean).join(" · ");
 }
 
@@ -51,9 +51,9 @@ function addSubscriptionUrl(params: URLSearchParams) {
 
 /** 我的订阅只负责查看和筛选；找新内容是独立、可返回的添加流程。 */
 export function SubscriptionsPage() {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
-  const [filters, update, reset] = useFilters({ q: "", status: "" });
+  const [filters, update, reset] = useFilters({ q: "", status: "", gaps: "" });
   const keyword = filters.q.trim();
   const discover = params.get("discover") === "1";
   const legacyId = params.get("id");
@@ -67,12 +67,35 @@ export function SubscriptionsPage() {
     enabled: !discover,
   });
 
+  const statusFilter = filters.status === "missing" ? "" : filters.status;
+  const gapsOnly = filters.gaps === "1" || filters.status === "missing";
+  const toggleGaps = () => setParams(current => {
+    const next = new URLSearchParams(current);
+    if (next.get("status") === "missing") next.delete("status");
+    if (gapsOnly) next.delete("gaps"); else next.set("gaps","1");
+    next.delete("cursor");
+    return next;
+  });
   const items = (list.data || []).filter((item) => {
     if (!archived && item.archivedAt) return false;
-    if (filters.status && subscriptionSegment(item) !== filters.status) return false;
+    const segment = subscriptionSegment(item);
+    if (statusFilter && (segment === "missing" ? "tracking" : segment) !== statusFilter) return false;
+    if (!archived && gapsOnly && !(item.kind === "tv" && item.inventoryState !== "unavailable" &&
+      (item.missingCount != null ? item.missingCount > 0 : ["partial","missing","not_in_library"].includes(item.status ?? "")))) return false;
     return matchesKeyword(item, keyword);
   });
-  const wall = usePosterListReturn(listUrl("/subscriptions", params), items.length);
+  // The legacy API returns all subscription summaries. Search the full result,
+  // but do not mount 1,000 off-screen poster buttons. The URL remembers the
+  // opened window on return/refresh; useFilters drops the cursor on edits.
+  const matchedPage = /^wall-([1-9]\d{0,5})$/.exec(params.get("cursor") || "");
+  const page = matchedPage ? Number(matchedPage[1]) : 1;
+  const shown = items.slice(0, 48 * page);
+  const wall = usePosterListReturn(listUrl("/subscriptions", params), shown.length, ["subscriptions",archived]);
+  const more = () => setParams(current => {
+    const next = new URLSearchParams(current);
+    next.set("cursor", "wall-" + String(page + 1));
+    return next;
+  }, {replace:true, preventScrollReset:true});
   const waitingInventory = list.data?.find(item => item.inventoryState === "unavailable");
 
   if (legacyId) return <Navigate replace to={legacyDetailUrl("/subscriptions", params)} />;
@@ -99,17 +122,26 @@ export function SubscriptionsPage() {
       >
         {!archived && <SegmentedFilter
           label="订阅状态"
-          value={filters.status}
+          value={statusFilter}
           options={segments}
-          onChange={(value) => update("status", value)}
+          onChange={value => {
+            if (filters.status !== "missing") { update("status", value); return; }
+            setParams(current => {
+              const next = new URLSearchParams(current);
+              next.set("gaps","1"); next.delete("cursor");
+              if (value) next.set("status",value); else next.delete("status");
+              return next;
+            });
+          }}
         />}
+        {!archived && <button type="button" aria-pressed={gapsOnly} onClick={toggleGaps}>只看缺集</button>}
       </FilterBar>
       {!archived && waitingInventory && <SubscriptionInventoryNotice block={waitingInventory.inventoryBlock} />}
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
         <>
           {items.length ? (
-            <section className="poster-grid" aria-label="订阅列表" ref={wall.grid}>
-              {items.map((item) => {
+            <><section className="poster-grid" aria-label="订阅列表" ref={wall.grid}>
+              {shown.map((item) => {
                 const { badge, upcomingRelease } = subscriptionPresentation(item);
                 return (
                   <button
@@ -122,7 +154,7 @@ export function SubscriptionsPage() {
                     <div className="poster">
                       <PosterImage src={item.posterURL} title={item.title} variant="card" />
                       <div className="poster-badges">
-                        {badge && badge.value !== "running" && <Status {...badge} />}
+                        {!archived && badge && badge.value !== "running" && <Status {...badge} />}
                       </div>
                     </div>
                     <strong>{item.title}</strong>
@@ -131,10 +163,12 @@ export function SubscriptionsPage() {
                 );
               })}
             </section>
+            {items.length > 48 && <LoadMore loaded={shown.length} total={items.length} onMore={shown.length<items.length ? more : undefined}/>}
+            </>
           ) : (
-            <Empty action={(keyword || (!archived && filters.status)) &&
+            <Empty action={(keyword || (!archived && (filters.status || gapsOnly))) &&
               <button type="button" onClick={archived ? () => update("q", "") : reset}>清除筛选</button>}>
-              {keyword ? "没有匹配的订阅" : archived ? "暂无归档订阅" : filters.status ? "此分类暂无订阅" : "暂无订阅"}
+              {keyword ? "没有匹配的订阅" : archived ? "暂无归档订阅" : (filters.status || gapsOnly) ? "此分类暂无订阅" : "暂无订阅"}
             </Empty>
           )}
         </>

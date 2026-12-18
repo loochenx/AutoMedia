@@ -29,13 +29,13 @@ function indexStateLabel(value?: string) {
     queued: "排队继续",
     running: "读取中",
     waiting_retry: "待重试",
-    completed: "已完成",
+    completed: "已完成", succeeded: "已完成", failed: "失败", idle: "未开始",
     cancelled: "已替代",
-  } as Record<string, string>)[value || ""] || "索引中";
+  } as Record<string, string>)[value || ""] || "状态未知";
 }
 
 function countLabel(value: unknown) {
-  return typeof value === "number" ? value.toLocaleString("zh-CN") : Number(value || 0).toLocaleString("zh-CN");
+  return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("zh-CN") : "—";
 }
 
 function previewStatusLabel(value?: string | null, canSave?: boolean | null) {
@@ -133,7 +133,7 @@ export function TelegramAccount() {
         </div>
         {account.isLoading ? <Loading /> : account.error ? <ErrorState error={account.error} /> : authorized ? (
           <div className="detail-stack">
-            <p className="form-hint">仅读频道链接，不发送消息；频道在「资源频道」管理。</p>
+            <p className="form-hint">只读频道链接，不发消息。</p>
             <div className="button-row">
               <button className="danger" disabled={action.busy} onClick={() => void action.run(async () => {
                 const result = await post("/api/v1/telegram/auth/logout");
@@ -179,27 +179,25 @@ export function TelegramChannels() {
     enabled: authorized,
     refetchInterval: (query) => query.state.status === "error" || document.hidden ? false : jobStatusInterval(query.state.data?.state),
   });
+  const [showIndex, setShowIndex] = useState(false);
   const accessCodeBackfill = useQuery({
     queryKey: ["telegram-access-codes"],
     queryFn: ({ signal }) => api<TelegramTaskMetrics>("/api/v1/telegram/access-codes/status", { signal }),
-    enabled: authorized,
+    enabled: authorized && showIndex,
     refetchInterval: (query) => query.state.status === "error" || document.hidden ? false : jobStatusInterval(query.state.data?.state),
   });
   const accessCodeReconcile = useQuery({
     queryKey: ["telegram-access-code-reconcile"],
     queryFn: ({ signal }) => api<TelegramTaskMetrics>("/api/v1/telegram/access-codes/reconcile/status", { signal }),
-    enabled: authorized,
+    enabled: authorized && showIndex,
     refetchInterval: (query) => query.state.status === "error" || document.hidden ? false : jobStatusInterval(query.state.data?.state),
   });
   const [addingChannel, setAddingChannel] = useState(false);
-  const channelStateLabels: Record<string, string> = { available: "正常", retrying: "重试中", error: "异常" };
-  const channelHealthLabels: Record<string, string> = { ok: "频道正常", retrying: "频道重试中", error: "频道同步异常" };
   const channelHealth = account.data?.channelHealth || "unknown";
   const enabledCount = channels.data?.filter((channel) => Boolean(channel.enabled)).length || 0;
   const indexByChannel = new Map<string, TelegramRecentIndexChannelRow>(
     ((recentIndex.data?.channels || []) as TelegramRecentIndexChannelRow[]).map((row) => [String(row.id), row]),
   );
-  const diagnostics = recentIndex.data;
   return (
     <div className="panel-stack">
       {confirmation.element}
@@ -207,15 +205,11 @@ export function TelegramChannels() {
         <div className="panel-head">
           <h2>频道白名单</h2>
           <div className="button-row">
-            <span className="muted">{enabledCount} 已启用</span>
-            {authorized && enabledCount > 0 && (
-              <Status value={channelHealth === "error" ? "failed" : channelHealth === "retrying" ? "warning" : channelHealth === "ok" ? "ok" : "unknown"} label={channelHealthLabels[channelHealth] || "频道状态未知"} />
-            )}
             <button className="primary" disabled={!authorized} onClick={() => setAddingChannel(true)}><Plus size={16} />添加频道</button>
           </div>
         </div>
         {authorized && enabledCount > 0 && (channelHealth === "error" || channelHealth === "retrying") && (
-          <p className="form-hint">
+          <p className="form-hint" role="status">
             {channelHealth === "retrying"
               ? `${account.data?.channelRetryingCount || 0} 个频道等待自动重试${account.data?.nextRetryAt ? ` · ${new Date(account.data.nextRetryAt).toLocaleString("zh-CN")}` : ""}`
               : `${account.data?.channelErrorCount || 0} 个频道不可访问`}
@@ -224,9 +218,9 @@ export function TelegramChannels() {
         {!authorized ? (
           <Empty hint={<>先在 <Link to="/config?tab=telegram">Telegram 账号</Link> 扫码登录。</>}>请先登录</Empty>
         ) : !channels.data?.length ? (
-          <Empty hint="添加频道以索引分享链接。">还没有频道</Empty>
+          <Empty>暂无资源频道</Empty>
         ) : (
-          <div className="list">
+          <div className="system-status-list">
             {channels.data.map((channel) => {
               const progress = indexByChannel.get(String(channel.id));
               const name = channel.title || channel.username || String(channel.channelId || channel.id);
@@ -235,10 +229,9 @@ export function TelegramChannels() {
                 <article className="list-row" key={channel.id}>
                   <div>
                     <strong>{name}</strong>
-                    <p>
-                      {channel.category || "未分类"} · {isEnabled ? "已启用" : "已停用"} · {channelStateLabels[channel.accessState || ""] || "状态未知"}
-                      {channelRetryLabel(channel) ? ` · ${channelRetryLabel(channel)}` : ""}
-                    </p>
+                    {(channel.category || !isEnabled || channelRetryLabel(channel)) && <p>
+                      {[channel.category, !isEnabled && "已停用", channelRetryLabel(channel)].filter(Boolean).join(" · ")}
+                    </p>}
                     {progress && (
                       <p className="channel-index">
                         {indexStateLabel(progress.state)} · 已读 {countLabel(progress.processedCount)} 条消息 · 找到 {countLabel(progress.resourceCount)} 个链接
@@ -251,10 +244,12 @@ export function TelegramChannels() {
                       await client.invalidateQueries({ queryKey: ["telegram-channels"] });
                       return result;
                     }, isEnabled ? "已停用" : "已启用")}>{isEnabled ? "停用" : "启用"}</button>
-                    <button disabled={action.busy || !isEnabled} onClick={() => void action.run(() => post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" }), "同步已开始")}>同步</button>
                     <MoreMenu
                       label={`更多操作：${name}`}
                       items={[{
+                        key: "sync", label: "同步此频道", disabled: action.busy || !isEnabled,
+                        onSelect: () => void action.run(() => post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" }), "同步已开始"),
+                      }, {
                         key: "remove",
                         label: "移除",
                         danger: true,
@@ -283,41 +278,32 @@ export function TelegramChannels() {
             <ChannelForm onDone={() => { setAddingChannel(false); void client.invalidateQueries({ queryKey: ["telegram-channels"] }); }} />
           </Dialog>
         )}
-      </section>
-      {authorized && (
-        <section className="panel">
-          <div className="panel-head"><h2>索引进度</h2></div>
-          <div className="detail-stack">
-            <div className="action-tiles">
-              <div>
+        {authorized && (channels.data?.length || recentIndex.data?.jobId) ? (
+          <div className="stack-form">
+            <details onToggle={event => setShowIndex(event.currentTarget.open)}>
+              <summary>查看索引统计</summary>
+              {showIndex && <div className="system-status-list">
+              <div className="list-row">
                 <strong>{operationName("telegram.index.recent")}</strong>
                 <span className="muted">{recentIndex.data?.jobId ? `${indexStateLabel(recentIndex.data.state)} · ${countLabel(recentIndex.data.processedCount)} 条 · ${countLabel(recentIndex.data.resourceCount)} 链接 · 新增 ${countLabel(recentIndex.data.uniqueResourceCount)}` : "尚未导入"}</span>
               </div>
-              <div>
+              <div className="list-row">
                 <strong>{operationName("telegram.accesscode.backfill")}</strong>
                 <span className="muted">缺失 {accessCodeBackfill.data?.missingOrigins ?? "—"} · 已恢复 {countLabel(accessCodeBackfill.data?.recovered)}</span>
               </div>
-              <div>
+              <div className="list-row">
                 <strong>{operationName("telegram.accesscode.reconcile")}</strong>
                 <span className="muted">复核 {countLabel(accessCodeReconcile.data?.processed)}/{countLabel(accessCodeReconcile.data?.messageCount)} · 修正 {countLabel(accessCodeReconcile.data?.corrected)} · 待确认 {countLabel(accessCodeReconcile.data?.review)}</span>
               </div>
+            </div>}
+            </details>
+            <div className="row-actions">
+              <Link className="button-link" to="/maintenance">计划与维护</Link>
+              {recentIndex.data?.jobId && <Link className="button-link" to="/manage?view=logs&diagnostic=telegram-index">查看索引诊断</Link>}
             </div>
-            <p className="form-hint">在<Link to="/maintenance">计划与维护</Link>执行。</p>
-            {diagnostics?.jobId && (
-              <details className="index-diagnostics">
-                <summary>解析诊断</summary>
-                <dl>
-                  <div><dt>正文命中</dt><dd>{countLabel(diagnostics.bodyLinkCount)}</dd></div>
-                  <div><dt>实体命中</dt><dd>{countLabel(diagnostics.entityLinkCount)}</dd></div>
-                  <div><dt>按钮命中</dt><dd>{countLabel(diagnostics.buttonLinkCount)}</dd></div>
-                  <div><dt>未解析 115 引用</dt><dd>{countLabel(diagnostics.unresolved115Count)}</dd></div>
-                </dl>
-                <p className="form-hint">来源可重复计数；未解析项为未提取到分享的 115 地址。</p>
-              </details>
-            )}
           </div>
-        </section>
-      )}
+        ) : null}
+      </section>
     </div>
   );
 }
@@ -349,9 +335,9 @@ function ChannelForm({ onDone }: { onDone: () => void }) {
               <article className="list-row" key={`${item.channelId || extra.raw || "channel"}-${index}`}>
                 <div>
                   <strong>{item.title || item.display || extra.raw}</strong>
-                  <p>{previewStatusLabel(item.status, item.canSave)}{extra.reason ? ` · ${extra.reason}` : ""}</p>
+                  {!item.canSave && extra.reason && <p>{extra.reason}</p>}
                 </div>
-                <Status value={item.canSave ? "ok" : "warning"} label={item.canSave ? "可保存" : "需处理"} />
+                <Status value={item.canSave ? "ok" : "warning"} label={item.canSave ? "可保存" : previewStatusLabel(item.status, item.canSave)} />
               </article>
             );
           })}
@@ -372,7 +358,7 @@ function TelegramCredentials({ onDone }: { onDone: () => void | Promise<void> })
   const [apiId, setApiId] = useState("");
   const [apiHash, setApiHash] = useState("");
   return (
-    <form className="stack-form" onSubmit={(event) => {
+    <form className="settings-form stack-form" onSubmit={(event) => {
       event.preventDefault();
       void action.run(async () => {
         const result = await patch("/api/v1/settings", { telegramAPIId: apiId, telegramAPIHash: apiHash });
@@ -394,7 +380,7 @@ function TwoFactor({ onDone }: { onDone: () => void | Promise<void> }) {
   const action = useActionFeedback();
   const [password, setPassword] = useState("");
   return (
-    <form className="stack-form" onSubmit={(event) => {
+    <form className="settings-form stack-form" onSubmit={(event) => {
       event.preventDefault();
       void action.run(async () => {
         const result = await post("/api/v1/telegram/auth/2fa", { password });
@@ -425,12 +411,11 @@ export function TelegramBot() {
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
-    <section className="panel narrow">
+    <section className="panel">
       <div className="panel-head">
         <h2>Telegram Bot</h2>
-        <Status value={settings.data?.tgBotTokenConfigured ? "ok" : "warning"} label={settings.data?.tgBotTokenConfigured ? "已配置" : "未配置"} />
       </div>
-      <form className="stack-form" onSubmit={(event) => {
+      <form className="settings-form stack-form" onSubmit={(event) => {
         event.preventDefault();
         void action.run(async () => {
           const result = await patch("/api/v1/settings", {
@@ -453,20 +438,20 @@ export function TelegramBot() {
         />
         <div className="button-row">
           <button className="primary" disabled={action.busy}>保存设置</button>
-          {settings.data?.tgBotTokenConfigured && (
-            <button type="button" className="danger" disabled={action.busy} onClick={() => confirmation.ask({
-              title: "清除 Bot Token",
-              message: "停止 Telegram 通知，其他功能保留。",
-              confirmLabel: "清除 Token",
-              onConfirm: () => void action.run(async () => {
-                const result = await patch("/api/v1/settings", { clearTgBotToken: true });
-                await settings.refetch();
-                return result;
-              }, "已清除"),
-            })}>清除 Token</button>
-          )}
         </div>
       </form>
+      {settings.data?.tgBotTokenConfigured && <details className="secondary-details"><summary>凭据管理</summary>
+        <button type="button" className="danger" disabled={action.busy} onClick={() => confirmation.ask({
+          title: "清除 Bot Token",
+          message: "停止 Telegram 通知，其他功能保留。",
+          confirmLabel: "清除 Token",
+          onConfirm: () => void action.run(async () => {
+            const result = await patch("/api/v1/settings", { clearTgBotToken: true });
+            await settings.refetch();
+            return result;
+          }, "已清除"),
+        })}>清除 Token</button>
+      </details>}
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
     </section>

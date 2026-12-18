@@ -58,7 +58,6 @@ from app.services.pipeline_season import ShareSeasonVerifier
 from app.services.pipeline_matching import (
     PipelineFileMatcher,
     file_sizes,
-    observed_season_pack,
     subscription_titles,
 )
 
@@ -264,8 +263,9 @@ class PipelineEngine:
         task = self.store.acquire_next(lease_seconds=180)
         if not task:
             from app.application.replacement import step
-            from app.application import recycling, upgrade_acquisition, upgrade_probe
-            if await step(self) or await upgrade_acquisition.step(self) or await upgrade_probe.step(self) or await recycling.step(self):
+            from app.application import recycling, upgrade_acquisition
+            if (await step(self) or await recycling.step(self) or await upgrade_acquisition.step(self)
+                    or await upgrade_acquisition.step_automatic(self)):
                 return
             await asyncio.sleep(1)
             return
@@ -719,21 +719,6 @@ class PipelineEngine:
             refreshed += int(result["changed"])
         return refreshed
 
-    def _schedule_search_retry(
-        self, task: Dict[str, Any], reason: str, network_error: bool = False
-    ) -> None:
-        attempts = int(task.get("attempt_count") or 0) + 1
-        delays = (300, 900, 1800, 7200) if network_error else (1800, 7200, 21600, 86400)
-        delay = delays[min(attempts - 1, len(delays) - 1)]
-        self.store.transition(
-            task["id"],
-            TaskState.PENDING_SEARCH,
-            "search",
-            f"{reason}；将在 {delay // 60} 分钟后自动重试",
-            {"attempt_count": attempts},
-            utcnow() + timedelta(seconds=delay),
-        )
-
     def _schedule_business_retry(
         self, task: Dict[str, Any], detail: str, error_code: str = "transient_error"
     ) -> None:
@@ -872,39 +857,13 @@ class PipelineEngine:
         )
         return False
 
-    _observed_season_pack = staticmethod(observed_season_pack)
-
-    def _season_is_guessed_here(self, task: Dict[str, Any], candidate: Dict[str, Any]) -> bool:
-        return self.file_matcher.season_is_guessed(task, candidate)
-
     @property
     def season_verifier(self) -> ShareSeasonVerifier:
         return ShareSeasonVerifier(self.store, self.resources, self.file_matcher)
 
-    async def _season_reads_right(
-        self, task: Dict[str, Any], candidate: Dict[str, Any], client: Pan115Client
-    ) -> bool:
-        return await self.season_verifier.verify(task, candidate, client)
-
-    def _observed_wrong_season(
-        self,
-        task: Dict[str, Any],
-        files: Sequence[Dict[str, Any]],
-    ) -> Optional[Tuple[int, List[int]]]:
-        return self.file_matcher.observed_wrong_season(task, files)
-
-    def _select_discovered_file(
-        self,
-        task: Dict[str, Any],
-        files: Sequence[Dict[str, Any]],
-        transfer: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Dict[str, Any]]:
-        return self.file_matcher.select_file(task, files, transfer)
-
     def _subscription(self, subscription_id: str) -> Dict[str, Any]:
         return self.file_matcher.subscription(subscription_id)
 
-    _titles = staticmethod(subscription_titles)
     titles = staticmethod(subscription_titles)
 
     @staticmethod
@@ -942,20 +901,23 @@ class PipelineEngine:
     def manual_movie_gap(self, subscription_id: str) -> Optional[Dict[str, Any]]:
         return self.manual_packs.manual_movie_gap(subscription_id)
 
-    async def commit_manual_pack_async(self,subscription_id: str,url: str,selections: Sequence[Dict[str,Any]]) -> dict:
+    async def commit_manual_pack_async(self,subscription_id: str,url: str,selections: Sequence[Dict[str,Any]], *,
+                                       operation_id: str | None=None) -> dict:
         from app.services.episode_identity.manual_command import commit_identity_pack_async
-        return await commit_identity_pack_async(self.conn, self.config, subscription_id, url, selections, AppPaths.STRM_KEY)
+        return await commit_identity_pack_async(self.conn, self.config, subscription_id, url, selections, AppPaths.STRM_KEY,
+                                                operation_id=operation_id)
 
     def preview_message_links(self, text: str, subscription_ids: Sequence[str]) -> Dict[str, Any]:
         return self.message_intake.preview_message_links(text, subscription_ids)
 
-    async def preview_message_links_async(self,text: str,subscription_ids: Sequence[str]) -> dict:
+    async def preview_message_links_async(self,text: str,subscription_ids: Sequence[str], *, torrent_metadata: str | None=None) -> dict:
         from app.application.message_commands import message_work_async
-        return await message_work_async(self.conn,text,subscription_ids=subscription_ids)
+        return await message_work_async(self.conn,text,subscription_ids=subscription_ids,torrent_metadata=torrent_metadata)
 
-    async def commit_message_links_async(self,text: str,selections: Sequence[dict]) -> dict:
+    async def commit_message_links_async(self,text: str,selections: Sequence[dict], *, operation_id: str | None=None,
+                                         torrent_metadata: str | None=None, registered_archive: bool=False) -> dict:
         from app.application.message_commands import message_work_async
-        return await message_work_async(self.conn,text,selections=selections)
+        return await message_work_async(self.conn,text,selections=selections,operation_id=operation_id,torrent_metadata=torrent_metadata,registered_archive=registered_archive)
 
     def _known_resources(self, urls: Iterable[str]) -> Dict[str, Dict[str, Any]]:
         return self.message_intake._known_resources(urls)

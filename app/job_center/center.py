@@ -171,6 +171,7 @@ class JobCenter:
                 temp_import_batch_folders=self.TEMP_IMPORT_BATCH_FOLDERS,
                 temp_import_batch_max_directories=self.TEMP_IMPORT_BATCH_MAX_DIRECTORIES,
                 temp_import_run=self.temp_import_run,
+                temp_repoint_tasks=self._temp_repoint_tasks,
                 tmdb=self.pipeline.tmdb,
             )
         )
@@ -414,7 +415,13 @@ class JobCenter:
         self.pipeline._prune_task_events_if_due()
         self.asset_catalog.prune_scan_evidence()
         from app.application.upgrades import check_due
-        check_due(self.conn,self.pipeline.config.inventory.get("rootId") or "",utcnow(),self.pipeline.config,self.store)
+        from app.application.upgrade_track_probe import enqueue_automatic
+        root = self.pipeline.config.inventory.get("rootId") or ""
+        now = utcnow()
+        check_due(self.conn, root, now)
+        enqueue_automatic(self.conn, root, now)
+        from app.application.upgrade_catalog_search import enqueue as enqueue_upgrade_search
+        enqueue_upgrade_search(self.conn, self.pipeline.config, root, now)
         self._checkpoint(job["id"])
         await self.pipeline._flush_ingest_notices()
 
@@ -1280,12 +1287,23 @@ class JobCenter:
             return self.video_sizes.retry(job_id)
         raise ValueError('不是可重试的视频大小任务')
 
+    async def _upgrade_track_probe(self, job: dict) -> None:
+        from app.application.upgrade_track_probe import execute
+        await execute(self.pipeline, job, lambda:self._checkpoint(job["id"]))
+
+    async def _upgrade_catalog_search(self, job: dict) -> None:
+        from app.application.upgrade_catalog_search import execute
+        await execute(self.conn, self.pipeline.config, job,
+                      lambda: self._checkpoint(job["id"]), self.pipeline.process_resource_fetch)
+
     async def _execute(self, job: Dict[str, Any]) -> None:
         handlers = {
             "runtime_maintenance": self._runtime_maintenance,
             "resource_reparse": self._resource_reparse,
             "asset_root_register": self.asset_catalog.register,
             "asset_inventory_scan": self.asset_catalog.scan,
+            "upgrade_track_probe": self._upgrade_track_probe,
+            "upgrade_catalog_search": self._upgrade_catalog_search,
             "strm_video_sizes": self.video_sizes.execute,
             "subscription_reconcile": self._reconcile,
             "subscription_restart": self._restart_subscription,
@@ -1389,9 +1407,6 @@ class JobCenter:
     async def _telegram_sync(self, job: Dict[str, Any]) -> None:
         return await self.telegram_jobs.telegram_sync(job)
 
-    def _guard_telegram_attempts(self, child: str, row: Dict[str, Any]) -> None:
-        return self.telegram_jobs.guard_telegram_attempts(child, row)
-
     async def _index_clear(self, job: Dict[str, Any]) -> None:
         return await self.telegram_jobs.index_clear(job)
 
@@ -1424,6 +1439,21 @@ class JobCenter:
         self, name: str, subscriptions: Sequence[Dict[str, Any]]
     ) -> Optional[Dict[str, Any]]:
         return self.temp_organize_jobs.temp_claim(name, subscriptions)
+
+    def _temp_repoint_tasks(
+        self,
+        tmdb_id: int,
+        removed: Sequence[str],
+        winner_path: str,
+        winner_file_id: Optional[str],
+        winner_pickcode: Optional[str],
+        detail: str,
+        *,
+        dry_run: bool = False,
+    ) -> int:
+        return self.temp_organize_jobs.temp_repoint_tasks(
+            tmdb_id, removed, winner_path, winner_file_id, winner_pickcode, detail, dry_run=dry_run
+        )
 
     async def _temp_organize(self, job: Dict[str, Any]) -> None:
         return await self.temp_organize_jobs.temp_organize(job)

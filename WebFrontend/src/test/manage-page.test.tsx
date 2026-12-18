@@ -20,7 +20,7 @@ describe("系统状态", () => {
 
   it("展示服务状态、任务待处理入口与真实的最近入库记录", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input) === "/api/v1/system/status") return response({ components: { database: { ready: true }, telegram: { ready: false, lastError: "无法连接" } } });
+      if (String(input) === "/api/v1/system/status") return response({ components: { database: { ready: true }, telegram: { ready: false, lastError: "technical error" } } });
       if (String(input) === "/api/v1/jobs/summary") return response({ attentionCount: 3, modules: { system: { queued: 1, running: 0 } } });
       return response({ connections: { pansou: { configured: true } }, recentImported: [
         { id: "done", title: "已完成电影", state: "completed", completedAt: "2026-10-24T08:00:00Z" },
@@ -30,12 +30,31 @@ describe("系统状态", () => {
     vi.stubGlobal("fetch", fetchMock);
     mount();
     expect(await screen.findByText("Telegram")).toBeInTheDocument();
-    expect(screen.getByText("无法连接")).toBeInTheDocument();
+    expect(screen.getByText("暂不可用")).toBeInTheDocument();
+    expect(screen.queryByText("technical error")).toBeNull();
+    expect(screen.getByText("1 项服务可用")).toBeVisible();
+    expect(screen.getByRole("link", { name: "查看异常日志" })).toHaveAttribute("href", "/manage?view=logs");
     expect(await screen.findByRole("link", { name: "3 个任务需要处理" })).toHaveAttribute("href", "/jobs?state=attention");
     expect(screen.getByRole("link", { name: "1 个任务运行或排队" })).toHaveAttribute("href", "/jobs?state=running");
     expect(await screen.findByText("已完成电影")).toBeInTheDocument();
     expect(screen.queryByText("未知状态")).toBeNull();
     expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/v1/subscriptions")).toBe(false);
+  });
+
+  it("服务可连接时仍显示来源同步延误，不把服务故障与过期索引混为一谈", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/system/status")) return response({ components: { database: { ready: true }, telegram: { ready: true } } });
+      if (String(input).endsWith("/dashboard")) return response({ connections: { telegram: {
+        channelCount: 2, channelHealth: "ok", lastSyncedAt: "2020-01-01T00:00:00Z",
+      } } });
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    mount();
+    expect(await screen.findByText("2 项服务可用")).toBeVisible();
+    expect(await screen.findByText("Telegram 频道未及时更新")).toBeVisible();
+    expect(screen.getByRole("link", { name: "查看频道" })).toHaveAttribute("href", "/config?tab=channels");
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain("/api/v1/telegram/stats");
   });
 
   it("服务查询失败时仍可打开配置和计划，也可预取更新状态", async () => {

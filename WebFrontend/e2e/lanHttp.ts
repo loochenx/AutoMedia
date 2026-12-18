@@ -8,7 +8,13 @@ export async function serveLanHttp(page: Page, baseURL?: string) {
   // Keep the browser origin genuinely insecure while serving the built app locally.
   await page.route(`${origin}/**`, async route => {
     const url = new URL(route.request().url());
-    await route.fulfill({ response: await route.fetch({ url: new URL(url.pathname + url.search, baseURL).href }) });
+    // Retry ECONNRESET only for the local test site's read-only navigation.
+    const navigation = route.request().isNavigationRequest() && route.request().method() === "GET";
+    const response = await route.fetch({
+      url: new URL(url.pathname + url.search, baseURL).href,
+      maxRetries: navigation ? 1 : 0,
+    });
+    await route.fulfill({ response });
   });
   return async (path: string) => {
     await page.goto(origin + path);

@@ -9,7 +9,7 @@ import sqlite3
 from typing import Any
 from uuid import uuid4
 
-from app.services.pan115 import Pan115DirectoryError, OfflineTaskOutput
+from app.services.pan115 import Pan115Client, Pan115DirectoryError, OfflineTaskOutput
 from app.application.completed_transfer_manifest import _output_files
 
 
@@ -47,13 +47,27 @@ def physical_root(conn: sqlite3.Connection, transfer: Any) -> str:
 
 
 async def bind_empty(
-    conn: sqlite3.Connection, client: Any, transfer: dict, expected: list
+    conn: sqlite3.Connection, client: Any, transfer: dict, expected: list, *, authorize=None
 ) -> tuple[str, str]:
     path = batch_path(transfer["target_dir"], transfer["id"])
     prior = conn.execute(
         "SELECT * FROM transfer_target_binding WHERE transfer_id=?", (transfer["id"],)
     ).fetchone()
-    cid = prior["cid"] if prior else await client.ensure_dir_id(path)
+    def still_pending() -> None:
+        if authorize is not None:
+            authorize()
+        row = conn.execute("SELECT state,drive_id,target_dir FROM transfer_job WHERE id=?", (transfer["id"],)).fetchone()
+        if (not row or row["state"] != "pending" or row["drive_id"] != transfer["drive_id"]
+                or row["target_dir"] != transfer["target_dir"]):
+            raise Pan115DirectoryError("获取任务已变化，未创建目录")
+
+    if prior:
+        cid = prior["cid"]
+    elif isinstance(client, Pan115Client):
+        cid = await client.ensure_dir_id(path, before_create=still_pending)
+    else:
+        still_pending()
+        cid = await client.ensure_dir_id(path)
     if not cid or cid == "0" or await client.list_bound_directory(path, cid, max_items=1):
         raise Pan115DirectoryError("获取目录已有内容，未提交请求")
     encoded = json.dumps(sorted(expected), ensure_ascii=False)
@@ -138,6 +152,9 @@ async def observe(client: Any, transfer: dict, binding: Any) -> tuple[str, list[
     path, cid = binding["path"], binding["cid"]
     if (
         not cid
+        or result.get("target_cid") not in (None, "", cid)
+        or result.get("provider_target_cid") not in (None, "", cid)
+        or result.get("provider_receive_id") not in (None, "", provider)
         or not transfer.get("submitted_at")
         or transfer.get("provider_target_cid") not in (None, "", cid)
     ):
@@ -163,24 +180,55 @@ async def observe(client: Any, transfer: dict, binding: Any) -> tuple[str, list[
             provider_receive_id=provider,
             exact_request=True,
         )
+        if row["state"] == "completed" and (not row.get("found") or (provider and row.get("providerReceiveId") != provider)):
+            return "conflict", []
         if row.get("providerTargetCid") not in (None, "", cid) or (
             provider and row.get("found") and row.get("providerReceiveId") != provider
         ):
             return "conflict", []
         expected = json.loads(binding["expected_json"])
+        # A matching file list alone is evidence only inside the immutable,
+        # isolated directory recorded before this exact submission.
+        frozen_batch = (
+            "transfer_id" in binding.keys()
+            and binding["transfer_id"] == transfer["id"]
+            and binding["drive_id"] == transfer["drive_id"]
+            and binding["work_root"] == transfer["target_dir"]
+            and path == batch_path(transfer["target_dir"], transfer["id"])
+            and transfer["provider_target_cid"] == cid
+            and datetime.fromisoformat(binding["created_at"])
+            <= datetime.fromisoformat(transfer["submitted_at"])
+        )
         if row["state"] != "completed" and not (
             not provider
+            and frozen_batch
             and expected
             and row["state"] == "not_found"
+            and result.get("accepted") is not False
             and not result.get("duplicate")
         ):
             return row["state"], []
         files = await read_tree(client, path, cid)
-        refs = row.get("providerFileRefs") or result.get("provider_file_refs") or []
+        by_id = {f["id"]: f for f in files}
+        confirmed = set()
+        # Compare both independent provider responses. A later partial receipt
+        # cannot erase an earlier conflicting destination ID or fingerprint.
+        for refs in (result.get("provider_file_refs"), row.get("providerFileRefs")):
+            for ref in refs or []:
+                if not isinstance(ref, dict):
+                    return "conflict", []
+                if not ref.get("id"):
+                    continue
+                actual = by_id.get(str(ref["id"]))
+                if not actual or any(
+                    ref.get(k) not in (None, "", actual[k]) for k in ("size", "name", "pickcode")
+                ):
+                    return "conflict", []
+                confirmed.add(actual["id"])
         if expected:
             if Counter(map(tuple, expected)) != Counter((f["name"], f["size"]) for f in files):
                 return "incomplete", []
-        elif not refs or {f["id"] for f in files} != {str(r.get("id")) for r in refs}:
+        elif not confirmed or set(by_id) != confirmed:
             return "unknown", []
     else:
         return "unknown", []

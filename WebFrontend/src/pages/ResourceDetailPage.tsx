@@ -2,16 +2,43 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Copy, ExternalLink, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
+import { JobReceipt, useJobReceipt } from "../components/JobReceipt";
 import { api, copyText, post, safeExternalUrl } from "../api";
-import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, Tabs, useConfirm, SegmentedFilter } from "../components/UI";
+import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, Loading, PageHeader, Status, Tabs, useConfirm, SegmentedFilter } from "../components/UI";
 import { useActionFeedback } from "../hooks";
 import { EpisodeNumberingPanel } from "../components/EpisodeNumberingPanel";
-import type { ResourceDetail, ResourceMediaOption, ResourceOrigin } from "../types";
+import type { AsyncJobResponse, ResourceDetail, ResourceMediaOption, ResourceOrigin } from "../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel, validationResultLabels } from "../uiLabels";
 import { listUrl } from "./detailNav";
 import { resourceDate, resourceKind, transferLabel } from "./resourceParts";
 
 type DetailTab = "info" | "sources" | "classification" | "history";
+type LinkCopy = { clipboard: string; manual: string; trimmedMagnet?: boolean };
+
+function resourceLink(value: string): LinkCopy | null {
+  // Clipboard copy preserves the accepted address. A manual field is not a
+  // clipboard and must not render magnet tracker URLs, passkeys or extras.
+  if (!value) return null;
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code <= 0x20 || code === 0x7f) return null;
+  }
+  if (value.startsWith("magnet:?")) {
+    const ids = [...new Set(new URLSearchParams(value.slice(8)).getAll("xt"))].filter(id =>
+      /^urn:(?:btih:(?:[a-f0-9]{40}|[a-z2-7]{32})|btmh:1220[a-f0-9]{64})$/i.test(id));
+    if (!ids.length) return null;
+    return {clipboard:value,manual:"magnet:?"+ids.map(id=>"xt="+id).join("&"),trimmedMagnet:true};
+  }
+  if (value.startsWith("ed2k://")) {
+    const file = /^ed2k:\/\/\|file\|[^|]+\|[0-9]+\|[a-f0-9]{32}\|\//i.exec(value)?.[0];
+    return file ? {clipboard:value,manual:file} : null;
+  }
+  const normalized = safeExternalUrl(value);
+  if (!normalized) return null;
+  const url = new URL(normalized);
+  if (url.username || url.password) return null;
+  return {clipboard:normalized,manual:normalized};
+}
 
 export function ResourceDetailPage() {
   const { resourceId = "" } = useParams();
@@ -22,7 +49,10 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   const [params] = useSearchParams();
   const client = useQueryClient();
   const action = useActionFeedback();
+  const receipt = useJobReceipt();
   const [activeTab, setActiveTab] = useState<DetailTab>("info");
+  const [copyFallback, setCopyFallback] = useState<Pick<LinkCopy,"manual"|"trimmedMagnet"> | null>(null);
+  const [showManualCopy, setShowManualCopy] = useState(false);
   const [editingClassification, setEditingClassification] = useState(false);
   const [showAllEvents, setShowAllEvents] = useState(false);
   const [mediaId, setMediaId] = useState("");
@@ -44,20 +74,27 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
     void client.invalidateQueries({ queryKey: ["resource-stats"] });
   };
   const run = (permanent = false) => void action.run(async () => {
-    const result = await post(
+    const result = await post<AsyncJobResponse>(
       permanent ? "/api/v1/resources/recheck-permanent" : "/api/v1/resources/check",
       { resourceIds: [resourceId], ...(permanent ? {} : { force: true }) },
     );
+    receipt.record(result);
     refresh();
     await detail.refetch();
     return result;
   }, permanent ? "复核已开始" : "检测已提交");
-  const copyCurrent = () => {
-    if (!detail.data) return;
-    void action.run(
-      () => copyText(detail.data!.transferUrl || detail.data!.shareURLWithAccess || detail.data!.shareURL),
-      "已复制",
-    );
+  const copyResource = (value: string) => {
+    setCopyFallback(null);
+    void action.run(async () => {
+      const target = resourceLink(value);
+      if (!target) throw new Error("链接格式不受支持，未复制");
+      try {
+        await copyText(target.clipboard);
+      } catch {
+        setCopyFallback({manual:target.manual,trimmedMagnet:target.trimmedMagnet});
+        throw new Error("剪贴板不可用");
+      }
+    }, "已复制");
   };
   const bindMedia = () => {
     if (!mediaId || !detail.data) return;
@@ -94,33 +131,33 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   const resource = detail.data;
   const transferType = resource.transferType || "share";
   const link = resource.transferUrl || resource.shareURLWithAccess || resource.shareURL;
-  const external = transferType === "share" ? safeExternalUrl(link) : null;
+  const external = transferType === "share" ? safeExternalUrl(resourceLink(link)?.manual) : null;
   const addressLabel = transferType === "ed2k" ? "电驴地址" : transferType === "magnet" ? "磁力地址" : "转存地址";
+  const name = resource.displayName || resource.displayTitle || resource.title || "资源详情";
   const events = showAllEvents ? resource.validationEvents : resource.validationEvents.slice(0, 10);
   return (
     <>
       {back}
-      <PageHeader
-        title={resource.displayName || "资源详情"}
-        actions={[{
-          key: "copy",
-          label: "复制链接",
-          icon: <Copy size={16} />,
-          disabled: action.busy,
-          onSelect: copyCurrent,
-        }]}
-      />
+      <PageHeader title={name} />
       <div className="resource-detail">
         <section className="resource-detail-summary">
-          <div><Status value={resource.linkState} label={linkStateLabel(resource.linkState)} /><span>{resourceKind(resource.structuredKind)} · {resource.sourceCount} 个来源 · {resourceDate(resource.latestPublishedAt)}</span></div>
+          <div><Status value={resource.linkState} label={linkStateLabel(resource.linkState)} /><span>{resourceKind(resource.structuredKind)}{resource.latestPublishedAt && " · " + resourceDate(resource.latestPublishedAt)}</span></div>
           {(resource.linkSummary || resource.permanentReason) && <p>{resource.linkSummary || resource.permanentReason}</p>}
         </section>
-        <section className="share-panel">
-          <div><span>{addressLabel}</span><strong>{link || "—"}</strong></div>
-          {transferType === "share" && <div className="share-code"><span>访问码</span><strong>{resource.accessCode || "无"}</strong></div>}
-          <div className="share-actions"><button disabled={action.busy} onClick={copyCurrent}><Copy size={16} />复制完整链接</button>{external && <a className="button-link" href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a>}</div>
-        </section>
+        {link && <div className="row-actions">
+          <button className="quiet" disabled={action.busy} onClick={() => copyResource(link)}><Copy size={16} />复制链接</button>
+          {external && <a className="button-link quiet" href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a>}
+        </div>}
         <ActionNotice feedback={action.feedback} />
+        {copyFallback && <div className="row-actions">
+          <button type="button" className="quiet" onClick={()=>setShowManualCopy(true)}>手动复制链接</button>
+        </div>}
+        {copyFallback && showManualCopy && <Dialog title="手动复制链接" presentation="sheet" initialFocus="#manual-resource-link"
+          onClose={()=>setShowManualCopy(false)}>
+          <label>链接<textarea id="manual-resource-link" readOnly rows={3} value={copyFallback.manual} onFocus={event=>event.currentTarget.select()} /></label>
+          {copyFallback.trimmedMagnet && <p className="muted">磁力链接不含追踪器参数。</p>}
+        </Dialog>}
+        <JobReceipt jobId={receipt.jobId} />
         <Tabs
           label="资源详情"
           className="tabs resource-detail-tabs"
@@ -134,11 +171,11 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
           ]}
         >
           {activeTab === "info" && <>
-            <ResourceInfo resource={resource} busy={action.busy} onCheck={() => run(false)} onPermanentCheck={() => run(true)} />
+            <ResourceInfo resource={resource} addressLabel={addressLabel} busy={action.busy} onCheck={() => run(false)} onPermanentCheck={() => run(true)} />
             {(resource.structuredKind === "tv" || resource.mediaBindings?.some(binding => binding.media.mediaKind === "tv")) &&
               <EpisodeNumberingPanel resourceId={resourceId} origins={Object.fromEntries(resource.origins.map(origin => [origin.id, origin.sourceName || sourceLabel(origin.provider)]))} />}
           </>}
-          {activeTab === "sources" && <ResourceSources origins={resource.origins} busy={action.busy} onCopy={url => void action.run(() => copyText(url), "已复制")} />}
+          {activeTab === "sources" && <ResourceSources origins={resource.origins} busy={action.busy} onCopy={copyResource} />}
           {activeTab === "classification" && (
             <ClassificationPanel
               resource={resource}
@@ -187,23 +224,24 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   );
 }
 
-function ResourceInfo({ resource, busy, onCheck, onPermanentCheck }: { resource: ResourceDetail; busy: boolean; onCheck: () => void; onPermanentCheck: () => void }) {
+function ResourceInfo({ resource, addressLabel, busy, onCheck, onPermanentCheck }: { resource: ResourceDetail; addressLabel: string; busy: boolean; onCheck: () => void; onPermanentCheck: () => void }) {
   const confirmation = useConfirm();
+  const hasCheck = resource.linkCheckApplicable !== false || resource.canRecheckPermanent;
   return (
     <section className="resource-tab-panel">
-      <dl className="detail-grid">
-        <dt>资源名称</dt><dd>{resource.displayTitle || resource.title}</dd>
-        <dt>媒体类型</dt><dd>{resourceKind(resource.structuredKind)}</dd>
-        <dt>季集覆盖</dt><dd>{resource.coverageLabel || "待识别"}</dd>
-      </dl>
-      <div className="button-row resource-state-actions">
+      {resource.structuredKind !== "movie" && <dl className="detail-grid">
+        <dt>资源包覆盖</dt><dd>{resource.coverageLabel || "尚未确认"}</dd>
+      </dl>}
+      {hasCheck && <div className="button-row resource-state-actions">
         {resource.linkCheckApplicable !== false && <button disabled={busy || !resource.canCheck} onClick={onCheck}><CheckCircle2 size={16} />{resource.linkState === "unchecked" ? "检测链接" : "重新检测"}</button>}
         {resource.canRecheckPermanent && <button className="danger" disabled={busy} onClick={() => confirmation.ask({ title: "复核永久失效", message: "将进行一次 115 只读验证，不会转存。", confirmLabel: "开始复核", danger: false, onConfirm: onPermanentCheck })}><ShieldCheck size={16} />复核永久失效</button>}
-      </div>
+      </div>}
       {confirmation.element}
       <details className="secondary-details resource-technical-details">
         <summary>技术信息</summary>
         <dl className="detail-grid">
+          <dt>链接类型</dt><dd>{addressLabel}</dd>
+          {resource.accessCode && resource.transferType !== "magnet" && resource.transferType !== "ed2k" && <><dt>访问码</dt><dd>{resource.accessCode}</dd></>}
           <dt>原始标题</dt><dd className="break-all">{resource.title}</dd>
           <dt>首次发现</dt><dd>{dateTimeLabel(resource.firstSeenAt)}</dd>
           <dt>最近发布</dt><dd>{dateTimeLabel(resource.latestPublishedAt)}</dd>
@@ -229,7 +267,6 @@ function ResourceSources({ origins, busy, onCopy }: { origins: ResourceOrigin[];
               {origin.transferType === "share" && (
                 origin.accessCodeState === "needs_review" ? "访问码待确认 · "
                 : origin.accessCodeState === "source_unavailable" ? "原消息待复核 · "
-                : origin.accessCodeState === "configured" ? "访问码已确认 · "
                 : ""
               )}
               {origin.coverageLabel || "覆盖范围待识别"} · {origin.publishedAt ? dateTimeLabel(origin.publishedAt) : "时间未知"}
@@ -286,7 +323,6 @@ function ClassificationPanel(props: {
               options={[["", "按结构自动判断"], ["season_pack", "整季资源"], ["episode", "指定集数"]]} />
           </div>
           <label>覆盖集数<input value={props.episodes} onChange={(event) => props.setEpisodes(event.target.value)} placeholder="例如 1-12,15" /></label>
-          <p className="form-hint">请核对季号与覆盖集数。</p>
           <div className="button-row"><button className="quiet" onClick={() => props.setEditing(false)}>取消</button><button disabled={props.busy || !props.mediaId} onClick={props.onBind}>确认归类</button></div>
         </div>
       )}

@@ -69,7 +69,7 @@ CASE
       ) THEN 'original_transfer'
       WHEN subscription_id IS NOT NULL THEN CASE
           WHEN episode>0 AND failure_code='season_unknown' THEN 'episode_mapping'
-          WHEN failure_code='transfer_timeout' THEN 'original_transfer'
+          WHEN failure_code IN ('transfer_timeout','identity_prior_acquisition_requires_reconciliation') THEN 'original_transfer'
           WHEN failure_code IN ('file_not_matched', 'file_identity_unconfirmed', 'file_target_conflict') THEN 'original_file'
       END
   END
@@ -219,10 +219,11 @@ class JobReadModel:
             if key in functions[function]:
                 functions[function][key] += visible
         clearable_media = int(self.conn.execute(
-            """SELECT COUNT(*) FROM pipeline_task
-               WHERE state IN ('adopted', 'cancelled', 'completed')
-                 AND COALESCE(completed_at, updated_at) > COALESCE(
-                     (SELECT media_cleared_before FROM job_center_clear_state WHERE id=1), '')""",
+            f"""SELECT COUNT(*) FROM pipeline_task task
+               WHERE task.state IN ('adopted', 'cancelled', 'completed')
+                 AND {PIPELINE_VISIBLE_SQL}
+                 AND COALESCE(task.completed_at, task.updated_at) <= ?""",
+            (iso(),),
         ).fetchone()[0])
         return {
             "modules": result,

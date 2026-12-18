@@ -264,3 +264,24 @@ def test_legacy_enabled_archive_remains_protected_from_player_restore(conn):
     )
     with pytest.raises(SubscriptionConflict, match="管理端"):
         commands.add_player(request)
+
+
+@pytest.mark.parametrize("conflict_field", ["recycle", "sameEpisode", "keptExisting"])
+def test_manual_import_conflict_preserves_existing_files_and_rejects_confirmation(conn, conflict_field):
+    _, service, run, payload, file = manual_import(conn)
+    if conflict_field == "keptExisting":
+        file["plan"]["keptExisting"] = True
+    elif conflict_field == "sameEpisode":
+        file["sameEpisode"] = [{"path": "/Media/old.mkv"}]
+    else:
+        file["recycle"] = ["/Media/old.mkv"]
+
+    preview = asyncio.run(service.import_group(run, "group", payload))
+    assert preview["requiresConfirmation"] is True
+    assert preview["conflict"]["recycle"] is True
+    assert "token" not in preview
+    with pytest.raises(ValueError, match="人工入库不替换或回收文件"):
+        asyncio.run(service.import_group(run, "group", {**payload, "confirmToken": "legacy-conflict"}))
+
+    assert conn.execute("SELECT revision FROM temp_import_group WHERE run_id=?", (run,)).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM job_run WHERE kind='temp_import_apply'").fetchone()[0] == 0

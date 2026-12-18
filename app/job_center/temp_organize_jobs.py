@@ -4,7 +4,6 @@ from __future__ import annotations
 import sqlite3
 import re
 from typing import Callable, TYPE_CHECKING
-from app.application.organize_plan import OrganizeGuard
 from app.config import AppConfig
 from app.db import SubscriptionRepo
 from app.pipeline_store import PipelineStore
@@ -23,10 +22,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.application.delivery_reservation import TRANSFER_RECONCILIATION_CODES
+from app.application.organize_operation_ledger import OrganizeOperationLedger
+from app.services.temp_import import cloud_from_snapshot, cloud_snapshot
 from app.domain import (
     SETTLED_STATE_SQL,
     CandidateMatcher,
     EpisodeFileMatcher,
+    TaskState,
 )
 from app.services.pan115_guard import (
     Pan115CircuitOpenError,
@@ -44,6 +46,7 @@ from app.services.strm_plan import (
     walk_cloud_entries,
 )
 
+from app.repositories import write_transaction
 from app.services.local_media import LocalMediaWrites
 from .inventory_context import freeze_inventory_context
 
@@ -176,6 +179,54 @@ class TempOrganizeJobs:
         # 两部剧都认，等于谁都没认出来。
         return next(iter(claimed.values())) if len(claimed) == 1 else None
 
+    def temp_repoint_tasks(
+        self,
+        tmdb_id: int,
+        removed: Sequence[str],
+        winner_path: str,
+        winner_file_id: Optional[str],
+        winner_pickcode: Optional[str],
+        detail: str,
+        *,
+        dry_run: bool = False,
+        config: AppConfig | None = None,
+    ) -> int:
+        """把指着已删文件的任务改指到留下来的那一份。
+
+        去重删掉的是媒体库里的文件，而某个已完成的任务正指着它——不改的话，任务
+        卡片上的路径、STRM 和本地库存三者立刻对不上，而且没有任何地方会再纠正。
+
+        终态任务本来就不该再流转，所以这里走同态转换：``transition`` 的守卫只拦
+        「换一个状态」，同一个状态原地改字段是合法的，还能顺带留下一条事件说明
+        文件为什么换了。
+        """
+
+        gone = {str(path) for path in removed}
+        if not gone:
+            return 0
+        config = config if config is not None else self.dependencies.config
+        target_root = "/" + str(config.targetDir or "").strip("/")
+        fields: Dict[str, Any] = {"cloud_path": winner_path}
+        if winner_file_id:
+            fields["cloud_file_id"] = winner_file_id
+        if winner_pickcode:
+            fields["pickcode"] = winner_pickcode
+        if winner_path.startswith(target_root + "/"):
+            relative = winner_path[len(target_root):].lstrip("/")
+            fields["local_strm_path"] = str(
+                (Path(str(config.localMediaRoot)) / relative).with_suffix(".strm")
+            )
+        repointed = 0
+        for task in self.dependencies.task_store.tasks_for_media(tmdb_id):
+            if str(task.get("cloud_path") or "") not in gone:
+                continue
+            if not dry_run:
+                self.dependencies.task_store.transition(
+                    task["id"], TaskState(task["state"]), "organize", detail, dict(fields),
+                )
+            repointed += 1
+        return repointed
+
     async def temp_organize(self, job: Dict[str, Any]) -> None:
         """仅整理可确认的缺失视频。受保护批次与未识别文件留在原位。"""
         config = deepcopy(self.dependencies.config)
@@ -193,7 +244,7 @@ class TempOrganizeJobs:
         drive, client = self.dependencies.temp_drive()
         inventory_context = freeze_inventory_context(config, local_writes.root, drive_id=drive["id"])
         self.dependencies.jobs.bind_inventory_drive(job["id"], drive["id"])
-        await client.get_dir_id(root)
+        root_id = await client.get_dir_id(root)
 
         # ---- 盘点 ----
         async def on_directory(visited: int, path: str) -> None:
@@ -213,6 +264,25 @@ class TempOrganizeJobs:
             max_directories=self.dependencies.temp_cleanup_max_directories,
             excluded_roots={root + "/人工入库",root + "/自动获取"},
         )
+
+        if not preview:
+            # A rename can hide the old name, and a move can hide the file
+            # from this scan altogether. Recover outstanding, scoped plans
+            # from their original immutable file evidence instead.
+            pending = []
+            for record in self.dependencies.conn.execute(
+                """SELECT plan_json FROM organize_plan
+                   WHERE intent='temp_organize' AND state IN ('executing','ready_delivery')
+                     AND json_extract(json_extract(plan_json,'$.scope'),'$.drive')=?
+                     AND json_extract(json_extract(plan_json,'$.scope'),'$.rootId')=?
+                     AND json_extract(json_extract(plan_json,'$.scope'),'$.tempRoot')=?
+                   ORDER BY created_at LIMIT ?""",
+                (drive["id"], root_id, root, self.dependencies.temp_organize_max_writes),
+            ):
+                scope = json.loads(json.loads(record["plan_json"])["scope"])
+                pending.append(cloud_from_snapshot(scope["source"]))
+            pending_ids = {item.id for item in pending}
+            entries = pending + [item for item in entries if item.id not in pending_ids]
 
         reserved_dirs, reserved_ids = self.temp_reserved(drive["id"])
         subscriptions = [
@@ -297,11 +367,30 @@ class TempOrganizeJobs:
                 unknown.append(path)
                 continue
             try:
+                organize_options: dict[str, Any] = {}
+                ledger = None
+                if not preview:
+                    def fence() -> None:
+                        self.dependencies.checkpoint(job["id"])
+
+                    ledger = OrganizeOperationLedger.for_file(
+                        self.dependencies.conn, drive["id"], entry.id, "temp_organize",
+                        {"source": cloud_snapshot(entry), "tempRoot": root, "rootId": root_id,
+                         "targetDir": target_dir, "localRoot": str(local_root), "task": task,
+                         "binding": {key: (local_writes.root or {}).get(key) for key in ("id", "binding_version")},
+                         "metadata": metadata, "category": category, "rule": config.organizeDedupeRule},
+                        fence,
+                    )
+                    prepared = ledger.prepared()
+                    organize_options = {
+                        "operation_ledger": ledger, "side_effect_fence": fence,
+                        **({"prepared_intent": prepared} if prepared is not None
+                           else {"prepare_intent": ledger.prepare_return}),
+                    }
                 result = await self.dependencies.organizer.organize_task_file(
                     client, entry, task, category, target_dir,
                     metadata=metadata, rule=config.organizeDedupeRule,
-                    dry_run=preview,
-                    guard=OrganizeGuard(self.dependencies.conn,drive["id"],"temp_organize",job["id"]),
+                    dry_run=preview, **organize_options,
                 )
             except FileExistsError:
                 tally["deduped"] += 1
@@ -320,17 +409,28 @@ class TempOrganizeJobs:
                 tally["deduped"] += 1
             else:
                 tally["organized"] += 1
-                touched.setdefault(f"{category}/{identity}", {
+                follow_up = touched.setdefault(f"{category}/{identity}", {
                     "tmdbId": tmdb_id,
                     "kind": "movie" if movie else "tv",
                     "dir": str(local_root / category / identity),
+                    "planIds": [],
                 })
+                if ledger is not None:
+                    follow_up["planIds"].append(ledger.id)
             if index % 5 == 0 or not kept_existing:
                 self.dependencies.jobs.progress(
                     job["id"], "organize",
                     f"已处理 {index}/{len(entries)} 个文件",
                     index, len(entries),
                 )
+
+        # ---- 空目录清扫 ----
+        # 预演不扫：目录是在文件搬走之后才变空的，这会儿去数只会数出 0，
+        # 报一个「将删除 0 个空文件夹」比不报更容易让人误会。
+        swept = 0
+        if not preview:
+            swept, sweep_errors = await self.temp_sweep(job, client, root, root_id, drive["id"])
+            errors += sweep_errors
 
         # ---- 报告 ----
         if unknown:
@@ -387,6 +487,12 @@ class TempOrganizeJobs:
             self.dependencies.jobs.relate(
                 job["id"], "job_run", scrape["jobId"], "related", f"刮削 {subpath}",
             )
+            with write_transaction(self.dependencies.conn):
+                self.dependencies.conn.executemany(
+                    """UPDATE organize_plan SET state='complete'
+                       WHERE id=? AND intent='temp_organize' AND state='ready_delivery'""",
+                    [(plan_id,) for plan_id in info["planIds"]],
+                )
         if local_writes.root_id and not preview:
             dirty = self.dependencies.conn.execute("""SELECT 1 FROM asset_root r
                 LEFT JOIN asset_scan s ON s.id=r.published_scan_id
@@ -408,14 +514,14 @@ class TempOrganizeJobs:
                 summary += f"；{tally['reserved']} 个文件仍有任务在用，会跳过"
             if tally["repointed"]:
                 summary += f"；{tally['repointed']} 个任务的指向会跟着改"
-            summary += "。本次没有动过任何文件"
+            summary += "。本次没有动过任何文件，空文件夹要等文件真的搬走之后才数得出来"
         else:
             summary = (
                 f"入库 {tally['organized']} 个，"
                 f"已有版本跳过 {tally['deduped']} 个，"
                 f"杂项保留 {tally['dropped']} 个，"
                 f"保留 {len(unknown)} 个认不出的视频、{len(sidecars)} 个字幕，"
-                "空文件夹保留"
+                f"删除 {swept} 个空文件夹"
             )
             if tally["reserved"]:
                 summary += f"；{tally['reserved']} 个文件仍有任务在用，已跳过"
@@ -482,3 +588,11 @@ class TempOrganizeJobs:
         return seasons, {
             key: min(2000, max(value + 50, 200)) for key, value in max_episode.items()
         }
+
+    async def temp_sweep(
+        self, job: Dict[str, Any], client: Any, root: str, root_id: str, drive_id: str
+    ) -> Tuple[int, int]:
+        """Never delete a user directory, including one that currently appears empty."""
+        # The provider cannot atomically assert emptiness at delete time. Only a
+        # dedicated managed-batch reclamation job may authorize directory writes.
+        return 0, 0

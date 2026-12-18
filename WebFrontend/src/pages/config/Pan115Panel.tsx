@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, QrCode } from "lucide-react";
 import { useState } from "react";
-import { stateLabel } from "../../uiLabels";
+import { dateTimeLabel, stateLabel } from "../../uiLabels";
 import { api, post } from "../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, Status, useConfirm } from "../../components/UI";
 import { useActionFeedback, useVisiblePollInterval } from "../../hooks";
@@ -41,52 +41,56 @@ export function Drives() {
       </div>
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
-      {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty hint="扫码登录 115 后添加云盘。">暂无网盘</Empty> : (
-        <div className="list">
+      {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty>暂无网盘</Empty> : (
+        <div className="system-status-list">
           {drives.data.map((drive) => {
             const state = risk.data?.find((item) => item.driveId === drive.id);
             const capabilityStates = Object.values(drive.capabilities || {}) as string[];
             const circuitOpen = Boolean(state?.circuitState && state.circuitState !== "closed") || capabilityStates.includes("rate_limited");
-            const credentialInvalid = state?.credentialValid === false || drive.capabilities?.account === "invalid";
+            const credentialInvalid = state?.credentialValid === false || drive.credentialValid === false || drive.capabilities?.account === "invalid";
             const credentialConfigured = Boolean(drive.cookieConfigured);
             const endpointIssue = capabilityStates.some((value) => ["invalid", "unsupported", "network_error"].includes(value));
-            const capabilityUnknown = Boolean(credentialConfigured && drive.capabilities && capabilityStates.some((value) => value === "unknown"));
+            const capabilityUnknown = credentialConfigured && (!drive.capabilities || !capabilityStates.length || capabilityStates.some((value) => value === "unknown"));
             const status = credentialInvalid
               ? { value: "failed", label: "凭证失效" }
               : circuitOpen
-                ? { value: "failed", label: "熔断中" }
+                ? { value: "failed", label: "已暂停请求" }
                 : !credentialConfigured
                   ? { value: "warning", label: "待配置" }
                   : endpointIssue
                     ? { value: "warning", label: "部分不可用" }
                     : capabilityUnknown
-                      ? { value: "warning", label: "待检查" }
+                      ? { value: "warning", label: "部分能力待检查" }
                       : { value: "ok", label: "正常" };
             return (
               <article className="list-row drive-row" key={drive.id}>
                 <div className="drive-identity">
                   <strong>{drive.name}</strong>
-                  <p>登录端 {drive.loginApp || "web"} · 凭证 {credentialInvalid ? "已失效" : credentialConfigured ? "已配置" : "未配置"} · 队列 {state?.queueDepth || 0}</p>
-                  {drive.capabilities && (
-                    <p className="muted">账号 {stateLabel(drive.capabilities.account)} · 文件 {stateLabel(drive.capabilities.files)} · 目录 {stateLabel(drive.capabilities.folders)} · 接收记录 {stateLabel(drive.capabilities.receiveHistory)}</p>
-                  )}
+                  <details><summary>连接详情</summary>
+                    <p>登录端 {drive.loginApp || "web"}</p>
+                    {drive.capabilities && <p>账号 {stateLabel(drive.capabilities.account)} · 文件 {stateLabel(drive.capabilities.files)} · 目录 {stateLabel(drive.capabilities.folders)} · 接收记录 {stateLabel(drive.capabilities.receiveHistory)} · 分享接收 {stateLabel(drive.capabilities.shareReceive)}</p>}
+                    {drive.capabilityCheckedAt && <p>检查于 {dateTimeLabel(drive.capabilityCheckedAt)}</p>}
+                    {typeof state?.queueDepth === "number" && state.queueDepth > 0 && <p>排队 {state.queueDepth} 项</p>}
+                  </details>
                 </div>
                 <Status value={status.value} label={status.label} />
                 <div className="drive-actions">
-                  <DriveCredentialForm drive={drive} onDone={() => void refresh()} />
-                  <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/drives/${encodeURIComponent(drive.id)}/capabilities/check`); await refresh(); return result; }, "能力检查完成")}>检查能力</button>
-                  <button disabled={action.busy} onClick={() => void action.run(async () => {
-                    const result = await post<DriveTestResult>(`/api/v1/drives/${encodeURIComponent(drive.id)}/test`);
-                    await refresh();
-                    if (result.credentialValid === false) throw new Error("115 Cookie 已失效");
-                    if (result.ok !== true) throw new Error("115 接口不可用");
-                    return result;
-                  }, "连接正常")}>测试账号</button>
+                  {credentialInvalid || !credentialConfigured
+                    ? <DriveCredentialForm drive={drive} onDone={() => void refresh()} />
+                    : <details><summary>更换登录</summary><DriveCredentialForm drive={drive} onDone={() => void refresh()} /></details>}
+                  <button disabled={action.busy || circuitOpen || !credentialConfigured || credentialInvalid} onClick={() => void action.run(async () => { const result = await post(`/api/v1/drives/${encodeURIComponent(drive.id)}/capabilities/check`); await refresh(); return result; }, "能力检查完成")}>检查能力</button>
                   <MoreMenu label={`更多操作：${drive.name}`} items={[
+                    { key: "test", label: "测试账号", disabled: action.busy || circuitOpen || !credentialConfigured || credentialInvalid, onSelect: () => void action.run(async () => {
+                      const result = await post<DriveTestResult>(`/api/v1/drives/${encodeURIComponent(drive.id)}/test`);
+                      await refresh();
+                      if (result.credentialValid === false) throw new Error("115 Cookie 已失效");
+                      if (result.ok !== true) throw new Error("115 接口不可用");
+                      return result;
+                    }, "连接正常") },
                     {
                       key: "transfer",
                       label: "转存/离线测试",
-                      disabled: action.busy || !credentialConfigured,
+                      disabled: action.busy || circuitOpen || credentialInvalid || !credentialConfigured,
                       onSelect: () => setTransferFor(drive),
                     },
                     {

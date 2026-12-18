@@ -283,8 +283,6 @@ class PipelineStoreLifecycle:
                 self.conn.execute(
                     """DELETE FROM transfer_job
                          WHERE id = ?
-                           AND NOT EXISTS (SELECT 1 FROM transfer_target_binding b WHERE b.transfer_id=transfer_job.id)
-                           AND NOT EXISTS (SELECT 1 FROM upgrade_item i WHERE i.transfer_id=transfer_job.id)
                            AND NOT EXISTS (
                              SELECT 1 FROM transfer_job_task WHERE transfer_job_id = ?
                            )

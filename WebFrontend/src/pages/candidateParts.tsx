@@ -10,7 +10,7 @@ function rawTitleLine(title?: string) {
   return (first || "").replace(/^名称[:：]\s*/, "").trim() || "未识别资源";
 }
 
-export function candidateTitle(item: TaskCandidate) {
+function candidateTitle(item: TaskCandidate) {
   return item.displayName || item.workTitle || rawTitleLine(item.title);
 }
 

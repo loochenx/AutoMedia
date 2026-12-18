@@ -106,10 +106,8 @@ def test_three_kinds_of_link_in_one_message_are_each_recognised(engine):
         (fill["season"], fill["episode"])
         for fill in row_of(preview, "ed2k")["matches"][0]["fills"]
     ] == [(1, 14)]
-    assert [
-        (fill["season"], fill["episode"])
-        for fill in row_of(preview, "magnet")["matches"][0]["fills"]
-    ] == [(1, 15)]
+    assert row_of(preview, "magnet")["issue"] == "torrent_metadata_required"
+    assert not row_of(preview, "magnet")["matches"]
     # 分享读不到目录之前说不清哪个文件是哪一集，所以整批缺口都摆出来，
     # 精确到集的活儿留给确认之后那次扫描。
     assert len(row_of(preview, "share")["matches"][0]["fills"]) == 3
@@ -290,7 +288,7 @@ def test_previewing_writes_nothing(engine):
 def test_confirming_an_offline_link_forces_it_onto_the_chosen_episode(engine):
     show = series(engine)
     preview = engine.preview_message_links(MESSAGE, [show["id"]])
-    row = row_of(preview, "magnet")
+    row = row_of(preview, "ed2k")
     fill = row["matches"][0]["fills"][0]
 
     result = engine.commit_message_links(MESSAGE, [{
@@ -306,7 +304,7 @@ def test_confirming_an_offline_link_forces_it_onto_the_chosen_episode(engine):
         "SELECT url, source FROM resource_candidate WHERE id = ?",
         (task["forced_candidate_id"],),
     ).fetchone()
-    assert candidate["url"] == MAGNET
+    assert candidate["url"] == ED2K
     assert candidate["source"] == "人工链接"
     assert engine.conn.execute("SELECT task_id FROM episode_manual_source_scope").fetchone()[0] == task["id"]
 
@@ -406,3 +404,192 @@ def test_a_share_the_catalog_has_never_seen_is_not_flagged(engine):
     show = series(engine)
     preview = engine.preview_message_links(MESSAGE, [show["id"]])
     assert row_of(preview, "share")["knownResource"] is None
+
+
+def test_grouped_authorization_revalidates_link_coverage_for_exact_gap(engine):
+    show = series(engine)
+    preview = engine.preview_message_links(MESSAGE, [show["id"]])
+    link = row_of(preview, "ed2k")
+    another = row_of(preview, "share")["matches"][0]["fills"][0]["taskId"]
+    with pytest.raises(ValueError, match="不覆盖指定缺口"):
+        engine.commit_message_links(MESSAGE, [{
+            "url": link["url"], "subscriptionId": show["id"], "taskIds": [another],
+            "action": "offline_download",
+        }])
+    assert engine.store.get_task(another)["state"] == TaskState.WAITING_RESOURCE.value
+    assert not engine.conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    target = link["matches"][0]["fills"][0]["taskId"]
+    result = engine.commit_message_links(MESSAGE, [{
+        "url": link["url"], "subscriptionId": show["id"], "taskIds": [target],
+        "action": "offline_download",
+    }])
+    assert result["attachedTasks"] == [{"taskId": target, "subscriptionId": show["id"]}]
+    assert result["scanJobs"] == []
+    assert engine.store.get_task(another)["state"] == TaskState.WAITING_RESOURCE.value
+
+
+def _pioneer_torrent(leaf="Pioneer.One.S01E06.Xvid-VODO.avi", *, single=False, root="Pioneer.One.S01E06.Xvid-VODO"):
+    from test_torrent_manifest import _args, _info
+    stem, ext = leaf.rsplit(".", 1)
+    sample = stem.replace("Xvid-VODO", "Xvid.Sample-VODO") if "Xvid-VODO" in stem else stem + ".Sample"
+    info = _info(None if single else [
+        (leaf, 346630728), (f"Sample/{sample}.{ext}", 8097330),
+        ("Support.Pioneer.One!.URL", 65), ("vodo.nfo", 5842),
+    ])
+    info[b"name"] = (leaf if single else root).encode()
+    url, data = _args(info)
+    return url + "&dn=" + (leaf if single else root), data
+
+
+def pioneer(engine):
+    return waiting(engine, sub_id="pioneer-tv", title="Pioneer One", kind="tv", season=1,
+                   tmdb=33050, episodes=[(1,6)])
+
+
+def test_verified_directory_magnet_requires_manifest_not_mutable_display_name(engine):
+    import asyncio
+    show=pioneer(engine);url, data=_pioneer_torrent()
+    for link in (url,url.split("&dn=")[0],url+".avi"):
+        row=engine.preview_message_links(link,[show["id"]])["rows"][0]
+        assert row["issue"]=="torrent_metadata_required" and not row["matches"]
+        for action in ({},{"action":"offline_download"}):
+            with pytest.raises(ValueError,match="种子文件"):
+                engine.commit_message_links(link,[{"url":link,"subscriptionId":show["id"],"taskIds":["legacy"],**action}])
+    for wrong_url,wrong_data in [
+        (url.replace(url.split(":")[-1].split("&")[0], "0"*40),data),
+        (url+"\nhttps://115.com/s/xyz",data), (url,"bad base64"),
+    ]:
+        with pytest.raises(ValueError):
+            asyncio.run(engine.preview_message_links_async(wrong_url,[show["id"]],torrent_metadata=wrong_data))
+    assert not engine.conn.execute("SELECT 1 FROM resource_candidate").fetchone()
+
+
+@pytest.mark.parametrize("leaf,root", [
+    ("Other.Show.S01E06.avi","Pioneer.One.S01E06.Xvid-VODO"),
+    ("Pioneer.One.Orbital.S01E06.avi","Pioneer.One.Orbital.S01E06"),
+    ("Pioneer.One.S01E06.avi","Pioneer.One.Orbital.S01E06"),
+    ("Pioneer.One.S01E05.avi","Pioneer.One.S01E05.Xvid-VODO"),
+    ("Pioneer.One.S01E06.avi","Pioneer.One.S01E05.Xvid-VODO"),
+    ("Pioneer.One.S01E06.avi","Other.Show.S01E06.Xvid-VODO"),
+    ("Pioneer.One.S01E05E06.avi","Pioneer.One.S01E06.Xvid-VODO"),
+])
+def test_verified_main_must_match_work_episode_and_consistent_folder(engine,leaf,root):
+    import asyncio
+    show=pioneer(engine);url,data=_pioneer_torrent(leaf,root=root)
+    result=asyncio.run(engine.preview_message_links_async(url,[show["id"]],torrent_metadata=data))
+    row=result["rows"][0]
+    assert row["issue"]=="torrent_no_matching_gap" and not row["matches"]
+
+
+@pytest.mark.parametrize("single",[False,True])
+def test_verified_single_episode_acquisition_is_explicit_idempotent_and_not_delivery(engine,single):
+    import asyncio
+    from uuid import uuid4
+    show=pioneer(engine);url,data=_pioneer_torrent(single=single)
+    row=asyncio.run(engine.preview_message_links_async(url,[show["id"]],torrent_metadata=data))["rows"][0]
+    scope=row["torrentScope"]
+    assert scope["fileCount"]==(1 if single else 4)
+    assert scope["totalBytes"]==(500000 if single else 354733965)
+    assert scope["mainPath"].endswith("Pioneer.One.S01E06.Xvid-VODO.avi")
+    fill,=row["matches"][0]["fills"]
+    assert fill["season"]==1 and fill["episode"]==6
+    assert not engine.conn.execute("SELECT 1 FROM resource_candidate").fetchone()
+    choice={"url":url,"subscriptionId":show["id"],"taskIds":[fill["taskId"]],
+            "action":"offline_download","torrentFingerprint":scope["fingerprint"]}
+    operation=str(uuid4())
+    for kwargs, selection in [
+        ({"operation_id":operation},choice),({"torrent_metadata":data},choice),
+        ({"operation_id":operation,"torrent_metadata":data},dict(choice,torrentFingerprint="a"*64)),
+        ({"operation_id":operation,"torrent_metadata":data},dict(choice,taskIds=["unrelated"])),
+    ]:
+        with pytest.raises(ValueError):
+            asyncio.run(engine.commit_message_links_async(url,[selection],**kwargs))
+    assert not engine.conn.execute("SELECT 1 FROM resource_candidate").fetchone()
+    def commit():
+        return asyncio.run(engine.commit_message_links_async(url,[choice],operation_id=operation,torrent_metadata=data))
+    result=commit()
+    assert result==commit() and result["attachedTaskCount"]==1
+    assert engine.store.get_task(fill["taskId"])["state"]==TaskState.PENDING_TRANSFER.value
+    assert engine.conn.execute("SELECT COUNT(*) FROM resource_candidate").fetchone()[0]==1
+    assert engine.conn.execute("SELECT url FROM resource_candidate").fetchone()[0]==url
+    assert not engine.conn.execute("SELECT 1 FROM transfer_job").fetchone()
+
+
+def test_http_attachment_contract_for_same_episode_and_safe_operation_readback(engine):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from uuid import uuid4
+    from app.routes.message import create_router
+    app=FastAPI(); app.include_router(create_router(SimpleNamespace(api_pipeline=engine)),prefix="/api/v1")
+    show=pioneer(engine);url,data=_pioneer_torrent()
+    with TestClient(app) as client:
+        preview={"text":url,"subscriptionIds":[show["id"]]}
+        assert client.post("/api/v1/message/preview",json=preview).json()["rows"][0]["issue"]=="torrent_metadata_required"
+        row=client.post("/api/v1/message/preview",json={**preview,"torrentMetadata":data}).json()["rows"][0]
+        target=row["matches"][0]["fills"][0]["taskId"]
+        selected={"taskIds":[target],"url":url,"subscriptionId":show["id"],"action":"offline_download",
+                  "torrentFingerprint":row["torrentScope"]["fingerprint"]}
+        body={"text":url,"torrentMetadata":data,"selections":[selected]}
+        assert client.post("/api/v1/message/commit",json=body).status_code==400
+        op=str(uuid4());body["operationId"]=op
+        result=client.post("/api/v1/message/commit",json=body)
+        assert result.status_code==200 and result.json()["attachedTaskCount"]==1
+        assert client.get("/api/v1/message/operations/"+op).json()==result.json()
+        assert client.post("/api/v1/message/commit",json=body).json()==result.json()
+        assert client.post("/api/v1/message/preview",json={**preview,"torrentMetadata":"0"*349529}).status_code==422
+        assert not engine.conn.execute("SELECT 1 FROM transfer_job").fetchone()
+
+
+def test_archive_http_only_exact_preview_and_separate_idempotent_confirmation(engine, monkeypatch):
+    from uuid import uuid4
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes import message
+    from app.application import message_commands
+
+    show = pioneer(engine)
+    url, data = _pioneer_torrent()
+    live = [True]
+    lookups = []
+
+    async def lookup(subscription_id, magnet):
+        lookups.append((subscription_id, magnet))
+        return {"sourceHost": "archive.example", "torrentMetadata": data}
+
+    def current(subscription_id, magnet):
+        assert (subscription_id, magnet) == (show["id"], url)
+        return data if live[0] else None
+    monkeypatch.setattr(message, "lookup_registered_torrent", lookup)
+    monkeypatch.setattr(message_commands, "registered_torrent_cached", current)
+    app = FastAPI()
+    app.include_router(message.create_router(SimpleNamespace(api_pipeline=engine)))
+    with TestClient(app) as client:
+        body = {"text": url, "subscriptionIds": [show["id"]]}
+        assert "archiveProof" not in client.post("/message/preview", json={**body, "torrentMetadata": data}).json()
+        assert "archiveProof" not in client.post("/message/preview", json={**body, "subscriptionIds": [show["id"]]*2}).json()
+        assert "archiveProof" not in client.post("/message/preview", json={**body, "text": url+"\nhttps://115.com/s/other"}).json()
+        assert lookups == []
+        preview = client.post("/message/preview", json=body).json()
+        assert preview["archiveProof"] == {"sourceHost": "archive.example"}
+        assert data not in str(preview) and lookups == [(show["id"], url)]
+        row, = preview["rows"]
+        match, = row["matches"]
+        fill, = match["fills"]
+        assert (fill["season"], fill["episode"], row["torrentScope"]["fileCount"]) == (1, 6, 4)
+        choice = {"url": url, "subscriptionId": show["id"], "taskIds": [fill["taskId"]],
+                  "torrentFingerprint": row["torrentScope"]["fingerprint"], "action": "offline_download"}
+        commit = {"text": url, "operationId": str(uuid4()), "registeredArchive": True, "selections": [choice]}
+        assert client.post("/message/commit", json={**commit, "torrentMetadata": data}).status_code == 400
+        assert client.post("/message/commit", json={**commit, "selections": [choice, choice]}).status_code == 400
+        live[0] = False
+        assert client.post("/message/commit", json=commit).status_code == 410
+        assert not engine.conn.execute("SELECT 1 FROM resource_candidate").fetchone()
+        live[0] = True
+        first = client.post("/message/commit", json=commit)
+        assert first.status_code == 200 and first.json()["attachedTaskCount"] == 1
+        live[0] = False
+        assert client.get("/message/operations/"+commit["operationId"]).json() == first.json()
+        assert client.post("/message/commit", json=commit).json() == first.json()
+        assert len(lookups) == 1
+        assert engine.conn.execute("SELECT COUNT(*) FROM resource_candidate").fetchone()[0] == 1
+        assert not engine.conn.execute("SELECT 1 FROM transfer_job").fetchone()

@@ -39,10 +39,12 @@ function identityLabel(observation: Observation): string {
 export function AssetInventoryPage() {
   const client = useQueryClient();
   const action = useActionFeedback();
+  const [refreshing, setRefreshing] = useState(false);
   const confirmation = useConfirm();
   const [params, setParams] = useSearchParams();
   const rootId = params.get("root");
   const [scanChoice, setScanChoice] = useState({ rootId: "", scanId: "" });
+  const [historyRoot, setHistoryRoot] = useState("");
   const [issuePage, setIssuePage] = useState({ scanId: "", offset: 0 });
   const [assetPage, setAssetPage] = useState({ key: "", offset: 0 });
   const [filter, setFilter] = useState("all");
@@ -73,6 +75,9 @@ export function AssetInventoryPage() {
     queryFn: ({ signal }) => api<Page<{ path: string; reason: string }>>(`/api/v1/assets/scans/${encodeURIComponent(scanId ?? "")}/issues?limit=${PAGE_SIZE}&offset=${issueOffset}`, { signal }),
     refetchInterval: chosenScan?.status === "running" || chosenScan?.status === "staged" ? visiblePoll : false,
   });
+  const historyOpen = !!root && historyRoot === root.id;
+  const showScanIssues = !!issues.data?.total || !!issues.error || issues.isLoading || !!scans.error ||
+    !!chosenScan?.reason || ["delivery", "running", "staged"].includes(chosenScan?.status ?? "");
   const assetKey = `${root?.id}:${filter}`;
   const assetOffset = assetPage.key === assetKey ? assetPage.offset : 0;
   const assets = useQuery({
@@ -85,6 +90,16 @@ export function AssetInventoryPage() {
     queryFn: ({ signal }) => api<Version[]>(`/api/v1/assets/${encodeURIComponent(selectedAsset)}/versions`, { signal }),
   });
   const refresh = () => client.invalidateQueries({ queryKey: ["asset-inventory"] });
+  const refreshStatus = () => void action.run(async () => {
+    setRefreshing(true);
+    const before = overview.data;
+    try {
+      await client.invalidateQueries({ queryKey: ["asset-inventory"] }, { throwOnError: true });
+      return client.getQueryData<Overview>(["asset-inventory", "overview"]) !== before;
+    } finally {
+      setRefreshing(false);
+    }
+  }, changed => changed ? "状态已更新" : "已核对，目录状态无变化");
   const active = overview.data?.activeJobs.find((item) => item.targetId === root?.id);
   const lastJob = active || overview.data?.recentJobs.find((item) => item.targetId === root?.id);
   const registration = overview.data?.activeJobs.find((item) => item.kind === "asset_root_register" && item.targetId === overview.data?.configuredPath);
@@ -99,13 +114,15 @@ export function AssetInventoryPage() {
   });
 
   return <>
-    <PageHeader title="本地资产索引" actions={[{ key: "refresh", label: "刷新状态", onSelect: () => void refresh() }]} />
+    <PageHeader title="媒体目录" actions={[{
+      key: "refresh", label: refreshing ? "刷新中…" : "刷新状态", disabled: action.busy,
+      busy: refreshing, onSelect: refreshStatus,
+    }]} />
     {confirmation.element}
     <ActionNotice feedback={action.feedback} />
-    {overview.data && <p className="muted">{overview.data.inventorySource === "filesystem"
-      ? "本地库存已接管；目录异常时暂停补集。"
-      : "试运行：仅供核对，不参与自动补集或任务完成。"}</p>}
-    {overview.isLoading ? <Loading /> : overview.error ? <ErrorState error={overview.error} /> : <div className="panel-stack asset-report">
+    {overview.data && overview.data.inventorySource !== "filesystem" &&
+      <p className="muted">当前库存仅供核对，不参与补集。</p>}
+    {overview.isLoading ? <Loading /> : overview.error && !overview.data ? <ErrorState error={overview.error} /> : <div className="panel-stack asset-report">
       {!roots.some((item) => item.path === overview.data?.configuredPath) && <section className="panel">
         <h2>登记媒体目录</h2>
         <p className="break-all">{overview.data?.configuredPath}</p>
@@ -115,7 +132,7 @@ export function AssetInventoryPage() {
       </section>}
       {root && <>
         <section className="panel">
-          <div className="panel-head"><h2>媒体目录</h2></div>
+          <div className="panel-head"><h2>目录</h2></div>
           {roots.length > 1 && <label>选择目录<select aria-label="选择媒体目录" value={root.id} onChange={(event) => {
             const next = new URLSearchParams(params);
             next.set("root", event.target.value);
@@ -123,14 +140,19 @@ export function AssetInventoryPage() {
           }}>
             {roots.map((item) => <option value={item.id} key={item.id}>{item.path}</option>)}
           </select></label>}
-          <p className="break-all">{root.path}</p>
-          <div className="button-row">
-            <Status value={root.health === "healthy" ? "succeeded" : "warning"} label={assetRootHealthLabels[root.health] || "待核对"} />
+          {roots.length===1 && <p className="break-all">{root.path}</p>}
+          <div className="row-actions">
+            {root.health !== "healthy" && <Status value="warning" label={assetRootHealthLabels[root.health] || "待核对"} />}
             <Status value={root.inventoryState === "current" ? "succeeded" : "warning"} label={assetInventoryLabels[root.inventoryState] || "待核对"} />
             {root.lastCompleteAt && !root.isFresh && <Status value="warning" label="索引已过期" />}
           </div>
           <p className="muted">上次完整扫描：{root.lastCompleteAt ? dateTimeLabel(root.lastCompleteAt) : "尚未完成"}</p>
           {root.reason && <p role="status">{assetIssueLabel(root.reason)}</p>}
+          {root.publishedScanId && (scanning || root.health === "incomplete") &&
+            <p role="status">本次扫描尚未形成完整库存，仍显示上次完整结果。</p>}
+          {!!root.issueCount && <p><a href="#inventory-scan-issues" onClick={()=>{
+            setScanChoice({rootId:"",scanId:""}); setHistoryRoot(root.id);
+          }}>查看扫描异常 · {root.issueCount} 项</a></p>}
           {!!root.localChanges?.pendingCount && <p role="status">本地修改待核对：{root.localChanges.pendingCount} 项；扫描目录会先核对修改结果。</p>}
           {!!root.localChanges?.recentConflicts.length && <div role="status">
             <p>最近的本地修改有冲突记录，核对文件后可重新扫描。</p>
@@ -140,25 +162,31 @@ export function AssetInventoryPage() {
           </div>}
           <div className="asset-counts">
             <span>文件存在 <strong>{root.counts.present || 0}</strong></span>
-            <span>待核对 <strong>{root.quarantinedCount}</strong></span>
-            <span>疑似缺失 <strong>{root.counts.missingCandidate || 0}</strong></span>
-            <span>已确认缺失 <strong>{root.counts.missingConfirmed || 0}</strong></span>
+            {root.quarantinedCount > 0 && <span>待核对 <strong>{root.quarantinedCount}</strong></span>}
+            {(root.counts.missingCandidate ?? 0) > 0 && <span>疑似缺失 <strong>{root.counts.missingCandidate}</strong></span>}
+            {(root.counts.missingConfirmed ?? 0) > 0 && <span>累计已确认缺失 <strong>{root.counts.missingConfirmed}</strong></span>}
           </div>
           <div className="button-row">
             <button className="primary" disabled={action.busy || !!active} onClick={() => void action.run(async () => {
               const result = await post(`/api/v1/assets/roots/${encodeURIComponent(root.id)}/scan`); await refresh(); return result;
             }, "扫描作业已排队")}>扫描目录</button>
             {lastJob && <Link to={`/jobs/${encodeURIComponent(lastJob.id)}`}>查看扫描作业 · {stateLabel(lastJob.state)}</Link>}
+            <button className="quiet" type="button" aria-expanded={historyOpen} aria-controls={historyOpen || showScanIssues ? "inventory-scan-issues" : undefined}
+              onClick={()=>setHistoryRoot(historyOpen ? "" : root.id)}>扫描历史</button>
           </div>
-          <p className="muted">{root.schedule.enabled
-            ? `每 15 分钟扫描 · 下次 ${dateTimeLabel(root.schedule.nextScanAt)}` : "定时扫描已停用"}
-            {" · "}<Link to="/maintenance#inventory-schedule">管理定时扫描</Link>
-          </p>
+          <div className="row-actions">
+            <Link to="/maintenance#inventory-schedule">定时扫描</Link>
+            {root.schedule.enabled && root.schedule.nextScanAt &&
+              <span className="muted">下次 {dateTimeLabel(root.schedule.nextScanAt)}</span>}
+          </div>
         </section>
-        <section className="panel">
-          <div className="panel-head"><h2>扫描问题</h2>{scans.data?.length ? <select aria-label="选择扫描记录" value={scanId} onChange={(event) => setScanChoice({ rootId: root.id, scanId: event.target.value })}>
-            {scans.data.map((item) => <option key={item.id} value={item.id}>{dateTimeLabel(item.startedAt)} · {assetScanLabels[item.status] || "待核对"}</option>)}
-          </select> : null}</div>
+        {(showScanIssues || historyOpen) && <section id="inventory-scan-issues">
+          {showScanIssues && <h2>扫描问题</h2>}
+          {historyOpen && (scans.isLoading ? <Loading /> : scans.data?.length
+            ? <select aria-label="选择扫描记录" value={scanId} onChange={(event) => setScanChoice({ rootId: root.id, scanId: event.target.value })}>
+              {scans.data.map((item) => <option key={item.id} value={item.id}>{dateTimeLabel(item.startedAt)} · {assetScanLabels[item.status] || "待核对"}</option>)}
+            </select>
+            : !scans.error && <p role="status">尚无扫描记录</p>) }
           {scans.error && <ErrorState error={scans.error} />}
           {chosenScan?.status === "delivery" && <p role="status">交付登记：只记录已交付资产，非完整目录扫描。</p>}
           {chosenScan?.reason && <p role="status">{assetIssueLabel(chosenScan.reason)}</p>}
@@ -167,24 +195,37 @@ export function AssetInventoryPage() {
               <span className="break-all">{item.path}</span><span className="muted">{assetIssueLabel(item.reason)}</span>
             </article>)}</div>
             <OffsetPager label="扫描问题分页" limit={PAGE_SIZE} total={issues.data.total} offset={issueOffset} onChange={(offset) => setIssuePage({ scanId, offset })} />
-          </> : <Empty>{!chosenScan ? "尚无扫描记录" : ["running", "staged"].includes(chosenScan.status) ? "扫描中，结束后显示问题" : "本轮没有文件问题记录"}</Empty>}
-        </section>
-        <section className="panel">
+          </> : chosenScan && (historyOpen || showScanIssues) && <p className="muted" role="status">{
+            ["running", "staged"].includes(chosenScan.status) ? "扫描中，结束后显示问题" : "本轮未发现文件问题"
+          }</p>}
+        </section>}
+        <section>
           <div className="panel-head"><h2>文件与版本</h2><SegmentedFilter label="筛选文件" value={filter} onChange={setFilter}
             options={[["all", "全部文件"], ["quarantined", "待核对"], ["missing_candidate", "疑似缺失"], ["missing_confirmed", "已确认缺失"]]} /></div>
           {assets.isLoading ? <Loading /> : assets.error ? <ErrorState error={assets.error} /> : !assets.data?.items.length ? <Empty action={filter !== "all" && <button type="button" onClick={() => setFilter("all")}>清除筛选</button>}>
             {filter === "all" ? "暂无文件记录" : "没有匹配的文件"}
           </Empty> : <>
-            <div className="list">{assets.data.items.map((asset) => <article className="list-row asset-row" key={asset.id}>
-              <div><strong className="break-all">{asset.observation.path}</strong><p className="muted">{identityLabel(asset.observation)} · {assetPresenceLabels[asset.state] || "待核对"}</p>
+            <div className="list">{assets.data.items.map((asset) => {
+              const identity = asset.observation.identity;
+              const tmdbId = asset.episodeOutput?.tmdbId ?? identity?.tmdbId;
+              const mediaUrl = asset.state === "present" && asset.observation.status === "verified" &&
+                identity && tmdbId && root.id
+                ? `/library/${encodeURIComponent(`asset:${root.id}:${identity.kind}:${tmdbId}`)}` : null;
+              return <article className="list-row asset-row" key={asset.id}>
+              <div><strong className="break-all">{asset.observation.path.split("/").filter(Boolean).at(-1)}</strong><p className="muted">{assetPresenceLabels[asset.state] || "待核对"}</p>
+                <details><summary>文件信息</summary><p className="break-all">{asset.observation.path}</p><p>{identityLabel(asset.observation)}</p>
                 {asset.episodeOutput && <p className="muted">当前整理编号 {episodeOutputLabel(asset.episodeOutput)}</p>}
-                <Provenance items={asset.provenance} /></div>
-              <button onClick={() => setVersionChoice({ rootId: root.id, assetId: asset.id })}>查看版本</button>
-            </article>)}</div>
+                <Provenance items={asset.provenance} /></details></div>
+              <div className="button-row">
+                {mediaUrl && <Link to={mediaUrl}>查看媒体</Link>}
+                <button className="quiet" onClick={() => setVersionChoice({ rootId: root.id, assetId: asset.id })}>查看版本</button>
+              </div>
+            </article>;
+            })}</div>
             <OffsetPager label="资产文件分页" limit={PAGE_SIZE} total={assets.data.total} offset={assetOffset} onChange={(offset) => setAssetPage({ key: assetKey, offset })} />
           </>}
           {selectedAsset && <div className="asset-versions">
-            <div className="panel-head"><h3>版本记录</h3><button onClick={() => setVersionChoice({ rootId: "", assetId: "" })}>收起版本</button></div>
+            <div className="panel-head"><h3>版本记录</h3><button className="quiet" onClick={() => setVersionChoice({ rootId: "", assetId: "" })}>收起版本</button></div>
             {versions.isLoading ? <Loading /> : versions.error ? <ErrorState error={versions.error} /> : versions.data?.map((version) => <div key={version.id} className="list-row asset-row">
               <div><p className="break-all">{version.observation.path}</p><p>{dateTimeLabel(version.createdAt)} · {assetObservationLabels[version.observation.status] || "待核对"}</p><p className="muted">{identityLabel(version.observation)}</p><Provenance items={version.provenance} /></div>
               <code title={version.observation.sha256}>{version.observation.sha256.slice(0, 12)}</code>

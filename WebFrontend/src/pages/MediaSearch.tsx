@@ -32,9 +32,7 @@ export function MediaSearch({
       ),
     enabled: Boolean(debouncedQuery),
   });
-  if (!query) {
-    return <Empty hint="输入片名或原名，搜索 TMDB 后添加订阅。">搜索想订阅的内容</Empty>;
-  }
+  if (!query) return null;
   if (query !== debouncedQuery) return <Loading />;
   if (search.isLoading) return <Loading />;
   if (search.error) return <>
@@ -42,7 +40,7 @@ export function MediaSearch({
     <button type="button" disabled={search.isFetching} onClick={() => void search.refetch()}>重试</button>
   </>;
   if (!search.data?.length) {
-    return <Empty hint="换个关键词，或者用原名再搜一次。">暂无结果</Empty>;
+    return <Empty>暂无结果</Empty>;
   }
   return (
     <section className="poster-grid">
@@ -72,9 +70,9 @@ export function MediaSearch({
               />
               <div className="poster-badges">
                 {(item.subscribed || item.subscriptionTracked) && (
-                  <Status value="subscribed" label="已订阅" />
+                  <Status value="subscribed" label={kind === "tv" ? "有订阅" : "已订阅"} />
                 )}
-                {item.inLibrary && <Status value="ok" label="已入库" />}
+                {item.inLibrary && <Status value="ok" label={kind === "tv" ? "库中有剧集" : "已入库"} />}
               </div>
             </div>
             <strong>{item.title || item.name}</strong>
