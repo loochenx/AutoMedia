@@ -4,7 +4,7 @@ import type { MessageLinkRow as Row } from "../types";
 
 const hash = "aa".repeat(20);
 const url = "magnet:?xt=urn:btih:"+hash+"&dn=Show.S01E03";
-const proof = {evidenceSource:"registered_history", infoHash:hash, fingerprint:"bb".repeat(32),
+const proof = {evidenceSource:"registered_history" as const, infoHash:hash, fingerprint:"bb".repeat(32),
   mainPath:"show/show.s01e03.mp4", mainSize:90, fileCount:3, totalBytes:100};
 const match = {subscriptionId:"sub", title:"Show", kind:"tv", titleAgrees:true, season:1,
   fills:[{season:1,episode:3,taskId:"t"}]};
@@ -22,7 +22,9 @@ describe("磁力清单自动复用的客户端边界", () => {
     {mainPath:"长".repeat(86)}, {mainPath:"x/".repeat(25)+"file.mp4"}, {mainPath:"/abs.mp4"}, {mainPath:"../main.mp4"}, {fileCount:129}, {fileCount:1},
     {totalBytes:2**50+1}, {mainSize:101}, {mainSize:0}, {mainSize:98.5},
   ])("丢弃无法验证的范围 %o", changed => {
-    expect(autoScope({...row,torrentScope:{...proof,...changed}},url,picked)).toBe(false);
+    // HTTP fixtures can be malformed even when the generated contract is strict.
+    const torrentScope = {...proof,...changed} as Row["torrentScope"];
+    expect(autoScope({...row,torrentScope},url,picked)).toBe(false);
   });
   it.each(["&xt=urn:btih:"+hash,"&xs=example","&xl=99","&xl=100&xl=100","#fragment"])("不接受变更范围 %s", suffix => {
     expect(autoScope({...row,url:url+suffix},url+suffix,picked)).toBe(false);
