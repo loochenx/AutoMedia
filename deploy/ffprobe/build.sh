@@ -23,13 +23,21 @@ export SOURCE_DATE_EPOCH
 ./configure --prefix=/usr/local --enable-shared --disable-static --disable-gpl --disable-nonfree \
   --disable-version3 --disable-autodetect --disable-network --disable-doc --disable-debug \
   --disable-everything --disable-programs --enable-ffprobe --enable-small --disable-hwaccels \
-  --disable-avdevice --disable-avfilter --disable-postproc --disable-swscale --disable-swresample \
+  --disable-avdevice --disable-avfilter --disable-postproc --disable-swscale --enable-swresample \
   --enable-protocol=pipe --enable-demuxer=mov,matroska --enable-zlib \
   --enable-decoder=h264,hevc,av1,vp9,mpeg4,mpeg2video,mjpeg,png,aac,ac3,eac3,dca,truehd,flac,opus,mp3,vorbis,alac,pcm_s16le,pcm_s24le,pcm_s32le \
   --enable-parser=h264,hevc,av1,vp9,mpeg4video,mpegvideo,mpegaudio,aac,ac3,dca,mlp,flac,opus,vorbis
 grep -qx '#define CONFIG_FFPROBE 1' config.h
 grep -qx '#define CONFIG_GPL 0' config.h
 grep -qx '#define CONFIG_NONFREE 0' config.h
+# configure can silently disable a requested component when a dependency is
+# missing. Do not ship such a partially functional probe.
+for decoder in H264 HEVC AV1 VP9 MPEG4 MPEG2VIDEO MJPEG PNG AAC AC3 EAC3 DCA TRUEHD FLAC OPUS MP3 VORBIS ALAC PCM_S16LE PCM_S24LE PCM_S32LE; do
+  grep -qx "#define CONFIG_${decoder}_DECODER 1" config_components.h
+done
+for parser in H264 HEVC AV1 VP9 MPEG4VIDEO MPEGVIDEO MPEGAUDIO AAC AC3 DCA MLP FLAC OPUS VORBIS; do
+  grep -qx "#define CONFIG_${parser}_PARSER 1" config_components.h
+done
 make -j"$(nproc)"
 make DESTDIR=/stage install
 cp /stage/usr/local/bin/ffprobe /runtime/usr/local/bin/

@@ -1,4 +1,5 @@
 """Compare same-revision, same-platform gzip OCI images, without loading any layer into RAM."""
+
 import argparse
 import json
 import tarfile
@@ -7,6 +8,7 @@ from pathlib import Path
 
 def layer_map(oci_file):
     with tarfile.open(oci_file, "r:") as archive:
+
         def read(entry):
             file = archive.extractfile(entry)
             if file is None:
@@ -25,6 +27,7 @@ def layer_map(oci_file):
                 config = get_descriptor(document["config"])
                 if config.get("os") == "linux" and config.get("architecture") == "amd64":
                     yield document
+
         candidates = list(manifests(read("index.json")))
         if len(candidates) != 1:
             raise ValueError("expected exactly one linux/amd64 image")
@@ -37,10 +40,14 @@ def layer_map(oci_file):
 def compare(baseline, candidate):
     before = layer_map(baseline)
     after = layer_map(candidate)
-    return {"reference_gzip_layer_bytes": sum(before.values()),
-            "candidate_gzip_layer_bytes": sum(after.values()),
-            "gzip_bytes_saved": sum(before.values()) - sum(after.values()),
-            "fresh_pull_new_gzip_layer_bytes_vs_reference": sum(n for d, n in after.items() if d not in before)}
+    return {
+        "reference_gzip_layer_bytes": sum(before.values()),
+        "candidate_gzip_layer_bytes": sum(after.values()),
+        "gzip_bytes_saved": sum(before.values()) - sum(after.values()),
+        "fresh_pull_new_gzip_layer_bytes_vs_reference": sum(
+            n for d, n in after.items() if d not in before
+        ),
+    }
 
 
 if __name__ == "__main__":
@@ -51,8 +58,11 @@ if __name__ == "__main__":
         parser.add_argument(arg, type=int)
     a = parser.parse_args()
     report = compare(a.reference, a.candidate)
-    report.update(reference_local_bytes=a.reference_local_bytes, candidate_local_bytes=a.candidate_local_bytes,
-                  local_bytes_saved=a.reference_local_bytes - a.candidate_local_bytes)
+    report.update(
+        reference_local_bytes=a.reference_local_bytes,
+        candidate_local_bytes=a.candidate_local_bytes,
+        local_bytes_saved=a.reference_local_bytes - a.candidate_local_bytes,
+    )
     print(json.dumps(report, indent=2))
     if min(report["gzip_bytes_saved"], report["local_bytes_saved"]) <= 0:
         raise SystemExit("candidate must actually shrink on both measures")
