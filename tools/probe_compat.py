@@ -84,7 +84,7 @@ def add_dv_record(data):
     moov, moov_size = parents[0]
     mdat, _, _ = next(row for row in boxes(data, 0, len(data)) if row[2] == b"mdat")
     require(moov + moov_size <= mdat, "expected faststart DV fixture")
-    stbl, stbl_size = parents[5]
+    stbl, stbl_size = parents[[name for name, _ in layout].index(b"stbl")]
     chunks, chunks_size, _ = next(
         row for row in boxes(data, stbl + 8, stbl + stbl_size) if row[2] == b"stco"
     )
