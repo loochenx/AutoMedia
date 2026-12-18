@@ -592,15 +592,19 @@ body:has(dialog[open]) .job-float { visibility: hidden; }
 .stepper li.current { color: var(--accent-fg); font-weight: 600; border-color: var(--accent); }
 
 @media (max-width: 767px) {
-  .panel { padding: 16px; margin-bottom: 16px; }
+  .panel:not(.settings-form) { padding: var(--s-5); }
+  .panel:where(dialog *) { margin-bottom: var(--s-5); }
+  /* Grid and flex stacks already supply their own gap; only loose panels in the page flow need spacing. */
+  .main-content > .panel + .panel { margin-top: var(--s-5); }
   .list-row { flex-wrap: wrap; align-items: center; }
   .list-row > div:first-child { min-width: min(100%, 220px); flex: 1 1 180px; }
-  .button-row { gap: 8px; }
-  .button-row > button { flex: 1 1 auto; }
+  :where(dialog) .button-row > button { flex: 1 1 auto; }
   .stat-grid, .stat-grid.compact { grid-template-columns: repeat(2, 1fr); gap: 12px; }
   .stat { padding: 14px; }
   .stat strong { font-size: 24px; }
+  /* Do not stretch the last filter to fill an otherwise short mobile row. */
   .segmented button { padding-inline: 10px; }
+  .segmented:not(:where(dialog *)) button { flex: 0 0 auto; min-width: 44px; }
   .module-tabs { gap: var(--s-1); }
   .module-tabs button { padding: 0 var(--s-3); font-size: var(--fs-2); }
   .detail-grid { grid-template-columns: minmax(76px, auto) minmax(0, 1fr); gap: 10px 12px; }
@@ -608,6 +612,7 @@ body:has(dialog[open]) .job-float { visibility: hidden; }
   .form-footer { bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px)); flex-wrap: wrap; margin-inline: -16px; padding-inline: 16px; }
   .form-footer > button { width: 100%; }
   .settings-form .form-footer { margin-inline: 0; padding-inline: 0; background: var(--bg); }
+  .settings-form .form-footer:not(:where(dialog *)) > button { width: auto; }
   .folder-picker-current, .inline-error { align-items: stretch; flex-direction: column; }
   .folder-picker-current > button, .inline-error > button { width: 100%; }
   .dialog[open] { max-width: none; margin: auto 0 0; }

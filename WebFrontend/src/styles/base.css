@@ -43,7 +43,7 @@ button.subtle { background: var(--accent-2); }
 button.danger { color: var(--danger-fg); border-color: var(--danger-line); background: var(--danger-bg); }
 
 .button-link {
-  display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: var(--s-3);
+  display: inline-flex; min-height: 44px; min-width: 44px; align-items: center; justify-content: center; gap: var(--s-3);
   padding: 0 var(--s-4); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-1);
   background: var(--surface-2); font-size: var(--fs-2); text-decoration: none;
 }
