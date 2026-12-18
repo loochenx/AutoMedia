@@ -1,0 +1,63 @@
+#!/bin/sh
+# Executed only in a disposable Docker build stage; not a runtime downloader.
+set -eu
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+. /etc/os-release
+test "$ID:$VERSION_CODENAME" = "debian:trixie"
+sources=/etc/apt/sources.list.d/debian.sources
+grep -q '^Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' "$sources"
+sed -i 's/^Types: deb$/Types: deb deb-src/' "$sources"
+apt-get update
+apt-get install -y --no-install-recommends build-essential dpkg-dev xz-utils nasm pkg-config zlib1g-dev patch
+version=$(apt-cache policy ffmpeg | awk '/Candidate:/ {print $2}')
+test -n "$version" && test "$version" != "(none)"
+mkdir -p /source-artifact /build /runtime/usr/local/bin /runtime/usr/local/lib
+cd /source-artifact
+apt-get source --only-source --download-only "ffmpeg=$version"
+sha256sum ffmpeg_* > SOURCE.SHA256
+dpkg-source -x ./ffmpeg_*.dsc /build/ffmpeg
+cd /build/ffmpeg
+test "$(dpkg-parsechangelog -S Version)" = "$version"
+SOURCE_DATE_EPOCH=$(date -ud "$(dpkg-parsechangelog -S Date)" +%s)
+export SOURCE_DATE_EPOCH
+./configure --prefix=/usr/local --enable-shared --disable-static --disable-gpl --disable-nonfree \
+  --disable-version3 --disable-autodetect --disable-network --disable-doc --disable-debug \
+  --disable-everything --disable-programs --enable-ffprobe --enable-small --disable-hwaccels \
+  --disable-avdevice --disable-avfilter --disable-postproc --disable-swscale --disable-swresample \
+  --enable-protocol=pipe --enable-demuxer=mov,matroska --enable-zlib \
+  --enable-decoder=h264,hevc,av1,vp9,mpeg4,mpeg2video,mjpeg,png,aac,ac3,eac3,dca,truehd,flac,opus,mp3,vorbis,alac,pcm_s16le,pcm_s24le,pcm_s32le \
+  --enable-parser=h264,hevc,av1,vp9,mpeg4video,mpegvideo,mpegaudio,aac,ac3,dca,mlp,flac,opus,vorbis
+grep -qx '#define CONFIG_FFPROBE 1' config.h
+grep -qx '#define CONFIG_GPL 0' config.h
+grep -qx '#define CONFIG_NONFREE 0' config.h
+make -j"$(nproc)"
+make DESTDIR=/stage install
+cp /stage/usr/local/bin/ffprobe /runtime/usr/local/bin/
+cp -a /stage/usr/local/lib/*.so.[0-9]* /runtime/usr/local/lib/
+doc=/runtime/usr/share/doc/automedia-ffprobe
+mkdir -p "$doc"
+cp COPYING.LGPLv2.1 LICENSE.md "$doc/"
+cp debian/copyright "$doc/debian-copyright"
+cp /recipe/* /source-artifact/
+cp /source-artifact/SOURCE.SHA256 "$doc/"
+LD_LIBRARY_PATH=/runtime/usr/local/lib /runtime/usr/local/bin/ffprobe -version > "$doc/configuration.txt"
+{
+  printf 'source=Debian ffmpeg %s\nsuite=%s\n' "$version" "$VERSION_CODENAME"
+  cat "$doc/SOURCE.SHA256"
+  cd /runtime
+  find usr/local -type f -print0 | sort -z | xargs -0 sha256sum
+} > "$doc/BUILD-ID"
+cp "$doc/BUILD-ID" "$doc/configuration.txt" /source-artifact/
+# A source-identity record for custom shared objects not owned by dpkg.
+python - "$version" "$doc" <<'PY'
+import hashlib, json, pathlib, sys
+version, doc = sys.argv[1], pathlib.Path(sys.argv[2])
+hashes = {line.split()[1]:line.split()[0] for line in (doc/'SOURCE.SHA256').read_text().splitlines()}
+dsc, = [(name, digest) for name,digest in hashes.items() if name.endswith('.dsc')]
+p = {'type':'library','name':'ffmpeg','version':version,'scope':'required',
+     'licenses':[{'license':{'id':'LGPL-2.1-or-later'}}],
+     'externalReferences':[{'type':'distribution','url':f'https://snapshot.debian.org/package/ffmpeg/{version.replace(":", "%3A")}/',
+                            'hashes':[{'alg':'SHA-256','content':dsc[1]}],'comment':dsc[0]}]}
+doc.joinpath('component.cdx.json').write_text(json.dumps({'bomFormat':'CycloneDX','specVersion':'1.5','version':1,'components':[p]},indent=2)+'\n')
+PY
+cp "$doc/component.cdx.json" /source-artifact/

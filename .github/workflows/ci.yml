@@ -192,6 +192,18 @@ jobs:
           with TemporaryDirectory() as root:
               print(exercise(Path(root), "automedia:ci", "automedia-hold:ci", None, None, offline=True))
           PYTHON
+      - name: Compare full and slim ffprobe on offline media fixtures and real image layers
+        env:
+          IMAGE_VERSION: ${{ steps.docker_identity.outputs.version }}
+        run: bash tools/ffprobe_image_trial.sh
+      - name: Keep ffprobe fixture results, image sizes and corresponding source
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ffprobe-trial-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ffprobe-trial
+          retention-days: 7
+          if-no-files-found: warn
       - name: Verify both image migration CLIs on the same v6.0.1 UX fixture
         shell: bash
         env:

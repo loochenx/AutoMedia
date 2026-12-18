@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# No registry push, release, NAS, media source, or account credentials.
+set -euo pipefail
+: "${GITHUB_SHA:?}" "${RUNNER_TEMP:?}" "${IMAGE_VERSION:?}"
+fixture_dir=$(mktemp -d "$RUNNER_TEMP/ffprobe-fixtures.XXXXXX")
+out="$RUNNER_TEMP/ffprobe-trial"
+mkdir -p "$out"
+common=(--platform linux/amd64 --provenance=false --sbom=false --target final
+        --build-arg "AUTOMEDIA_REVISION=$GITHUB_SHA" --build-arg "AUTOMEDIA_VERSION=$IMAGE_VERSION")
+full=(--build-arg PROBE_RUNTIME_STAGE=ffprobe-reference)
+docker buildx build "${common[@]}" "${full[@]}" --load -t automedia:ffprobe-reference .
+for mode in reference candidate; do
+    image=automedia:ffprobe-reference
+    args=("${full[@]}")
+    access=rw
+    if [[ $mode == candidate ]]; then
+        image=automedia:ci
+        access=ro
+        args=()
+    fi
+    docker run --rm --network none --read-only --tmpfs /tmp --group-add 1001 --user "$(id -u):$(id -g)" \
+       -e PYTHONPATH=/app -e PYTHONDONTWRITEBYTECODE=1 \
+       -v "$PWD/tools/probe_compat.py:/harness/probe_compat.py:ro" \
+       -v "$fixture_dir:/fixtures:$access" --entrypoint python "$image" \
+       /harness/probe_compat.py "$mode" /fixtures | tee "$out/$mode.log"
+    docker buildx build "${common[@]}" "${args[@]}" \
+       --output "type=oci,dest=$RUNNER_TEMP/ffprobe-$mode.tar,compression=gzip,force-compression=true" .
+done
+cp "$fixture_dir/compat.json" "$out/compat.json"
+ref_size=$(docker image inspect --format '{{.Size}}' automedia:ffprobe-reference)
+slim_size=$(docker image inspect --format '{{.Size}}' automedia:ci)
+python3 tools/ffprobe_image_sizes.py "$RUNNER_TEMP/ffprobe-reference.tar" \
+   "$RUNNER_TEMP/ffprobe-candidate.tar" "$ref_size" "$slim_size" | tee "$out/sizes.json"
+for role in automedia:ci automedia-hold:ci; do
+    docker image inspect --format '{{json .RootFS.Layers}}' "$role" >> "$out/normal-hold-layers.txt"
+    docker run --rm --network none --entrypoint /bin/sh "$role" -ec \
+       'command -v ffprobe >/dev/null; ! command -v ffmpeg; ffprobe -version'
+done
+test "$(sort -u "$out/normal-hold-layers.txt" | wc -l)" -eq 1
+docker buildx build --target ffprobe-source --platform linux/amd64 --output "type=local,dest=$out/corresponding-source" .
+test -n "$(find "$out/corresponding-source" -type f -name '*.dsc' -print -quit)"
+{ echo '### ffprobe image trial (linux/amd64; gzip, bytes)'; echo '```json'; cat "$out/sizes.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
