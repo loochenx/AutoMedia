@@ -22,7 +22,8 @@ const test = base.extend<{ safeApi: SafeApi }>({
     await context.route("**/*", async route => {
       const req = route.request(), url = new URL(req.url());
       const path = decodeURIComponent(url.pathname);
-      if (url.origin !== origin || /^\/(?:play|stream|redirect)(?:\/|$)/i.test(path)) {
+      if (url.origin !== origin || /^\/(?:play|stream|redirect)(?:\/|$)/i.test(path)
+        || (path.endsWith("/transfer-files") && url.searchParams.get("verify") === "true")) {
         violations.push(req.method() + " " + path);
         return route.abort();
       }
@@ -36,7 +37,7 @@ const test = base.extend<{ safeApi: SafeApi }>({
         violations.push(req.method() + " " + path); return route.fulfill({ status: 405, json: {} });
       }
       for (const read of readers) {
-        const json = read(path, url);
+        const json = await read(path, url);
         if (json !== undefined) return route.fulfill({ json });
       }
       const common: Record<string, unknown> = {
@@ -55,14 +56,15 @@ const test = base.extend<{ safeApi: SafeApi }>({
 });
 test.use({ serviceWorkers: "block" });
 
-const scoped = "/subscriptions/gaps?subscriptionId=qa-sub&season=2&episode=3&filter=review";
+const scoped = "/subscriptions/gaps?subscriptionId=qa-sub&season=2&episode=3&filter=review&offset=30";
 const fixtureGap = {
   subscriptionId: "qa-sub", title: "隔离剧集", season: 2, episode: 3, group: "review",
   reason: "请选择候选", requiresDecision: true, decisionLabel: "选择资源", taskId: "qa-three", searches: [], canSearch: false,
 };
 const fixtureDecision = { id: "media:qa-three", ownerId: "qa-three", kind: "media", itemId: null,
-  subscriptionId: "qa-sub", season: 2, episode: 3, title: "隔离剧集 S02E03", reason: "candidate_selection",
+  subscriptionId: "qa-sub", season: 2, episode: 3, title: "隔离剧集 S02E03", reason: "source_choice",
   cursor: "qa-cursor", updatedAt: "2026-12-18T00:00:00Z" };
+const candidates = [{ id: "qa-candidate", title: "隔离候选资源", transferType: "magnet", linkCheckApplicable: false }];
 const fixtureJob = {
   id: "media:qa-three", kind: "media_pipeline", module: "media", title: "隔离剧集 S02E03",
   state: "waiting_user", pipelineState: "awaiting_selection", subscriptionId: "qa-sub", domainTaskId: "qa-three",
@@ -70,24 +72,41 @@ const fixtureJob = {
 };
 const list = { counts: { all: 1, waiting: 0, unavailable: 0, review: 1, processing: 0 }, total: 1, inventoryBlocked: 0, outcomes: [] };
 
-test("缺集→单集决策→刷新→返回，保持原集和筛选且没有写入", async ({ page, safeApi }) => {
+function exactGapOrigin(url: URL) {
+  return url.pathname === "/subscriptions/gaps" && url.searchParams.get("subscriptionId") === "qa-sub"
+    && url.searchParams.get("episode") === "3" && url.searchParams.get("season") === "2"
+    && url.searchParams.get("filter") === "review" && url.searchParams.get("offset") === "30";
+}
+
+test("缺集→单集决策→刷新和复制到新标签→返回，保持原集、筛选和分页且没有写入", async ({ page, context, safeApi }) => {
   safeApi.onRead((p, u) => {
     if (p === "/api/v1/subscriptions/gaps") return {
-      ...list, items: [fixtureGap], scope: { subscriptionId: "qa-sub", season: 2, episode: Number(u.searchParams.get("episode")) || null },
+      ...list, total: 31, counts: { ...list.counts, all: 31, review: 31 }, items: [fixtureGap],
+      scope: { subscriptionId: "qa-sub", season: 2, episode: Number(u.searchParams.get("episode")) || null },
     };
     if (p === "/api/v1/jobs/media:qa-three") return fixtureJob;
     if (p === "/api/v1/reviews/inbox") return {items:[fixtureDecision], total:1, asOf:"2026-12-18", nextCursor:null};
+    if (p === "/api/v1/tasks/qa-three/candidates") return candidates;
   });
   await page.goto(scoped);
   const item = page.getByRole("article", { name: /隔离剧集/ });
-  await item.getByRole("link", { name: /选择资源|处理待办/ }).click();
-  await expect(page).not.toHaveURL(/\/subscriptions\/gaps\?/);
+  const lead = item.getByRole("link", { name: /选择资源|处理待办/ });
+  await expect(lead).toHaveAttribute("href", /^\/jobs\/decisions\//);
+  const copied = new URL((await lead.getAttribute("href"))!, page.url());
+  await lead.click();
+  await expect(page.getByRole("heading", { name: /选择资源 · 隔离剧集 S02E03/ })).toBeVisible();
   await page.reload();
-  await page.getByRole("link", { name: /返回缺集/ }).click();
-  await expect(page).toHaveURL(u => u.pathname === "/subscriptions/gaps"
-    && u.searchParams.get("subscriptionId") === "qa-sub" && u.searchParams.get("episode") === "3"
-    && u.searchParams.get("season") === "2" && u.searchParams.get("filter") === "review");
+  await page.getByRole("link", { name: /返回缺集|返回原页面/ }).click();
+  await expect(page).toHaveURL(exactGapOrigin);
   await expect(item).toBeVisible();
+
+  const standalone = await context.newPage();
+  await standalone.goto(copied.href);
+  await expect(standalone.getByRole("button", { name: "选择资源", exact: true })).toBeVisible();
+  await standalone.getByRole("link", { name: /返回缺集|返回原页面/ }).click();
+  await expect(standalone).toHaveURL(exactGapOrigin);
+  await expect(standalone.getByRole("article", { name: /隔离剧集/ })).toBeVisible();
+  expect(safeApi.writes).toEqual([]);
 });
 
 test("库存筛选不漏已播但转存中或等资源的缺集，不算未播和已入库", async ({ page, safeApi }) => {
@@ -129,6 +148,45 @@ test("待办旧入口与主入口指向相同决定，原页面不放第二个�
     await expect(page.locator(".module-section-nav").getByRole("link", { name: "资源待确认", exact: true })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
+});
+
+test("再次打开缓存中的待办须等待最新校验；旧版本不可进入编辑或提交", async ({ page, safeApi }) => {
+  const defer = Promise.withResolvers<void>();
+  const original = fixtureDecision;
+  const revision = { ...original, updatedAt: "2026-12-18T01:00:00Z" };
+  let hold = false;
+  let waiting = false;
+  safeApi.onRead(async (p, u) => {
+    if (p === "/api/v1/tasks/qa-three/candidates") return candidates;
+    if (p !== "/api/v1/reviews/inbox") return undefined;
+    const exact = u.searchParams.get("decisionId") === original.id;
+    if (hold && exact) {
+      waiting = true;
+      await defer.promise;
+    }
+    return { items: [hold && exact ? revision : original], total: 1, asOf: original.updatedAt, nextCursor: null };
+  });
+  await page.goto("/jobs?state=attention");
+  const link = page.locator('a[data-decision-id="media:qa-three"]');
+  const mutate = page.getByRole("button", { name: "选择资源", exact: true });
+  await link.click();
+  await expect(mutate).toBeVisible();
+  await page.getByRole("link", { name: "返回待办", exact: true }).click();
+  await expect(link).toBeVisible();
+  hold = true;
+  try {
+    await link.click();
+    await expect.poll(() => waiting).toBe(true);
+    await expect(mutate).toHaveCount(0);
+  } finally {
+    defer.resolve();
+  }
+  const latest = page.getByRole("link", { name: "查看最新待办", exact: true });
+  await expect(latest).toBeVisible();
+  await expect(mutate).toHaveCount(0);
+  await latest.click();
+  await expect(mutate).toBeVisible();
+  expect(safeApi.writes).toEqual([]);
 });
 
 test("本页补搜只受理一次；刷新后能进入同一份结果", async ({ page, safeApi }) => {
