@@ -207,7 +207,9 @@ test("本页补搜只受理一次；刷新后能进入同一份结果", async ({
   await page.goto("/subscriptions/gaps?filter=waiting");
   await page.getByRole("button", { name: "补搜本页" }).click();
   await page.getByRole("button", { name: "开始补搜" }).click();
-  const receipt = page.locator('a[href*="' + jobId + '"]:visible');
+  // The normal episode link also carries the receipt in its nested return URL.
+  // Count actual links to the result route, not matches inside encoded context.
+  const receipt = page.locator('a[href^="/jobs/' + encodeURIComponent("job:" + jobId) + '"]:visible');
   await expect(receipt).toHaveCount(1);
   await page.reload();
   await expect(receipt).toHaveCount(1);
