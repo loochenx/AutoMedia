@@ -211,7 +211,11 @@ STAGE_FUNCTIONS = {
     "delivery": "delivery", "awaiting_delivery": "delivery", "pending_delivery": "delivery",
 }
 
-PIPELINE_STATE_SQL = """
+PIPELINE_RUNNING_STATES = (
+    "searching", "transferring", "organizing", "generating_strm", "awaiting_delivery",
+)
+
+PIPELINE_STATE_SQL = f"""
 CASE
   -- The durable hold is intentionally independent from the pipeline state:
   -- recovery needs that state unchanged, while people need to see attention.
@@ -232,10 +236,8 @@ CASE
   -- 当时只修了终态那一半。store.release() 每轮结束都写 next_run_at——转存阶段
   -- 就是 30 或 120 秒后再来一次——所以它是排期，不是退避。放在后面判，正在转
   -- 存的一集会被报成「等待重试」，界面上看起来像出了错，其实一次失败都没有。
-  WHEN state IN (
-    'searching', 'transferring', 'organizing',
-    'generating_strm', 'awaiting_delivery'
-  ) OR lease_until IS NOT NULL THEN 'running'
+  WHEN state IN ({", ".join(repr(state) for state in PIPELINE_RUNNING_STATES)})
+       OR lease_until IS NOT NULL THEN 'running'
   -- 剩下带 next_run_at 的才是真退避：pending_transfer 上那条「PanSou 链接检测
   -- 暂时不可用，将在缓存过期后重试」就是这一档。
   WHEN next_run_at IS NOT NULL THEN 'waiting_retry'
