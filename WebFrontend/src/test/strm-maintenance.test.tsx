@@ -72,7 +72,7 @@ describe("STRM 维护入口", () => {
     });
     wrap(<MaintenancePage />, "/maintenance");
 
-    fireEvent.click(await screen.findByRole("button", { name: "查看清单" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^STRM 孤儿清单$/ }));
     expect(await screen.findByText("/media/剧集/别人的.strm")).toBeInTheDocument();
     expect(screen.getByText("非本服务写入")).toBeInTheDocument();
 
@@ -94,7 +94,7 @@ describe("STRM 维护入口", () => {
     });
     wrap(<RuntimeSettings tab="paths" />, "/config?tab=paths");
 
-    const field = await screen.findByLabelText("公开重定向地址");
+    const field = await screen.findByLabelText("重定向地址");
     fireEvent.change(field, { target: { value: "https://new.example.com" } });
     fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
 

@@ -156,8 +156,7 @@ describe("计划与维护", () => {
     expect(target.textContent).toContain("定时已停用");
     expect(target.textContent).not.toContain("下次");
     expect(within(target).getByRole("button", { name: "启用定时" })).toBeTruthy();
-    expect(target.querySelector(".op-schedule-control")).toBeTruthy();
-    expect(target.querySelector(".op-run-control")).toBeTruthy();
+    expect(target.querySelectorAll(".row-actions")).toHaveLength(1);
   });
 
   // 这条用 emby.sync：它同样可定时，但不动文件，不会被确认框挡住——路由和
@@ -193,10 +192,13 @@ describe("计划与维护", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     const apply = row("全量生成 STRM（写入）");
-    expect(within(apply).getByText("会改动文件")).toBeTruthy();
+    expect(within(apply).queryByText("会改动文件")).toBeNull();
+    expect(within(apply).getByText(/保留其他工具的文件/)).toBeVisible();
     fireEvent.click(within(apply).getByRole("button", { name: "写入 STRM" }));
     expect(calls).not.toContain("POST /api/v1/operations/strm.generate.apply/run");
-    fireEvent.click(await screen.findByRole("button", { name: "确认写入 STRM" }));
+    const dialog = await screen.findByRole("dialog", {name:"全量生成 STRM（写入）"});
+    expect(dialog).toHaveTextContent("保留其他工具的文件");
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认写入 STRM" }));
     await waitFor(() => expect(calls).toContain("POST /api/v1/operations/strm.generate.apply/run"));
   });
 
@@ -229,8 +231,8 @@ describe("计划与维护", () => {
   it("计划与维护仍能打开 STRM 孤儿清单", async () => {
     renderPage();
     await screen.findByText("整理 115 临时目录");
-    expect(screen.getByRole("heading", { name: "STRM 孤儿清单" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "查看清单" }));
+    expect(screen.queryByRole("heading", { name: "STRM 孤儿清单" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "STRM 孤儿清单" }));
     expect(await screen.findByText(/没有孤儿文件/)).toBeTruthy();
   });
 });

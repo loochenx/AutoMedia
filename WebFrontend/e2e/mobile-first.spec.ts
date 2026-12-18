@@ -103,16 +103,23 @@ test("各模块从主导航进入，旧地址保留参数和锚点", async ({ pa
   await expect(page.getByRole("heading", { name: "人工入库", exact: true })).toBeVisible();
 });
 
-test("任务默认收起，顶栏通知可直接打开", async ({ page }) => {
+test("跟进只在任务导航提示，任务中心可查；顶栏通知可直接打开", async ({ page }) => {
   await installMobileFixtures(page);
   await page.goto("/dashboard");
-  await expect(page.locator(".job-float")).toHaveClass(/collapsed/);
-  await expect(page.locator(".job-float-body")).toHaveCount(0);
+  const navigation = page.getByRole("navigation", { name: page.viewportSize()!.width < 768 ? "底部导航" : "主导航" });
+  const tasks = navigation.getByRole("link", {name:"任务", exact:true});
+  await expect(tasks.locator(".task-follow-count")).toHaveText("1");
+  await expect(tasks).toHaveAccessibleDescription(/1 项跟进/);
+  await expect(page.locator(".job-float, .mini-job")).toHaveCount(0);
   await page.getByRole("button", { name: /通知，1 条未读/ }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.getByRole("button", { name: "关闭", exact: true }).click();
-  await page.goto("/jobs");
-  await expect(page.locator(".job-float")).toHaveCount(0);
+  await tasks.click();
+  await page.getByRole("link", {name:"查看跟进任务"}).click();
+  await expect(page.getByRole("heading", {name:"我触发的任务"})).toBeVisible();
+  await expect(page.locator(".mini-job")).toHaveCount(1);
+  await page.getByRole("link", {name:"查看全部任务"}).click();
+  await expect(page.getByRole("heading", {name:"任务中心"})).toBeVisible();
 });
 
 test("通知面板适配窄屏，清空后即时更新列表和未读数", async ({ page }) => {
@@ -231,5 +238,6 @@ test("订阅预览不写入，确认后跟踪首次核对", async ({ page }) => 
   expect(state.subscriptionBodies).toMatchObject([{ season: 2, startEpisode: 3 }]);
   receipt = "succeeded";
   await page.reload();
-  await expect(page.getByText(/订阅范围：已播/)).toBeVisible();
+  await expect(page.locator(".subscription-counts")).toContainText("已播范围0 集");
+  await expect(page.getByText("首次核对已排队。")).toHaveCount(0);
 });

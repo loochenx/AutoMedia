@@ -1,14 +1,16 @@
 import {
+  createContext,
   type ReactNode,
+  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { configureApi, post, timedApi } from "../api";
-import { ActionNotice, useConfirm } from "../components/UI";
+import { ActionNotice, Empty, Loading, useConfirm } from "../components/UI";
 import type { AsyncJobResponse, JobSummary } from "../types";
 import { episodeReviewAction, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "../features/jobs/presentation";
 import { pipelineStageLabel, stateLabel as localizedStateLabel } from "../uiLabels";
@@ -17,7 +19,13 @@ import { useActionFeedback } from "../hooks";
 import { readStored, writeStored } from "../storage";
 
 const STORAGE_KEY = "automedia.activeJobs.v1";
-const COLLAPSED_KEY = "automedia.jobTracker.collapsed";
+const JobFollowContext = createContext<{count: number; summary: string; content: ReactNode}>({
+  count: 0, summary: "", content: null,
+});
+
+export function useJobFollow() {
+  return useContext(JobFollowContext);
+}
 const MAX_AGE = 24 * 60 * 60 * 1000;
 
 function completionKeys(jobs: JobSummary[]) {
@@ -64,13 +72,10 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   const { authenticated } = useAuth();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const location = useLocation();
   const [tracked, setTracked] = useState<Tracked[]>(loadTracked);
   const trackedIds = useMemo(() => tracked.map((item) => item.id), [tracked]);
   const [items, setItems] = useState<JobSummary[]>([]);
-  const [collapsed, setCollapsed] = useState(
-    readStored(COLLAPSED_KEY) !== "false",
-  );
+  const [readState, setReadState] = useState<"loading" | "ready" | "error">("loading");
   const previousStates = useRef(new Map<string, string>());
   const completionTimers = useRef(new Map<string, number>());
   const action = useActionFeedback();
@@ -109,12 +114,10 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     writeStored(STORAGE_KEY, JSON.stringify(tracked));
   }, [tracked]);
-  useEffect(() => {
-    writeStored(COLLAPSED_KEY, String(collapsed));
-  }, [collapsed]);
 
   useEffect(() => {
     if (!authenticated || trackedIds.length === 0) {
+      setReadState("loading");
       setItems([]);
       return;
     }
@@ -144,6 +147,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
           if (Number.isFinite(nearest)) nextPoll = Math.max(3000, Math.min(60000, nearest - Date.now()));
         }
         setItems(result.items);
+        setReadState("ready");
         if (result.missingIds.length) {
           setTracked((current) =>
             current.filter((item) => !result.missingIds.includes(item.id)),
@@ -188,6 +192,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
           completionTimers.current.set(item.id, id);
         }
       } catch {
+        if (!stopped) setReadState("error");
         // Keep the last snapshot and reduce load while the service recovers.
         failures = Math.min(failures + 1, 5);
         nextPoll = Math.min(60_000, 3000 * 2 ** failures);
@@ -213,7 +218,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
 
   const sorted = useMemo(
     () =>
-      [...items].sort((a, b) => {
+      items.filter(item => trackedIds.includes(item.id)).sort((a, b) => {
         const rank: Record<string, number> = {
           waiting_user: 0,
           failed: 1,
@@ -224,9 +229,9 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
           succeeded: 6,
           cancelled: 7,
         };
-        return rank[a.state] - rank[b.state];
+        return (rank[a.state] ?? 8) - (rank[b.state] ?? 8);
       }),
-    [items],
+    [items, trackedIds],
   );
 
   const dismiss = (id: string) =>
@@ -242,74 +247,47 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   };
 
   const retryJob = sorted[0];
-  return (
-    <>
-      {children}
-      {authenticated && confirmation.element}
-      {authenticated && sorted.length > 0 && !/^\/(jobs|config|subscriptions\/tmdb|library\/import)(\/|$)/.test(location.pathname) && (
-        <aside className={`job-float ${collapsed ? "collapsed" : ""}`} aria-label="我触发的任务">
-          <button
-            className="job-float-head"
-            aria-expanded={!collapsed}
-            aria-label={collapsed ? "展开我触发的任务" : "收起我触发的任务"}
-            onClick={() => setCollapsed((value) => !value)}
-          >
-            <span>任务进度</span>
-            <span className="pill">
-              {sorted.filter((item) => item.state === "running").length} 执行中
-              ·{" "}
-              {
-                sorted.filter((item) =>
-                  ["waiting_user", "failed"].includes(item.state),
-                ).length
-              }{" "}
-              待处理
-            </span>
+  const groups = [
+    { states: ["failed", "waiting_user"], label: "待处理" },
+    { states: ["queued", "running", "cancel_requested"], label: "在进行" },
+    { states: ["waiting_resource", "waiting_retry"], label: "在等待" },
+    { states: ["succeeded"], label: "已完成" },
+    { states: ["cancelled"], label: "已取消" },
+  ];
+  const summary = sorted.length > 0
+    ? [`${sorted.length} 项跟进`, ...groups.flatMap(group => {
+      const count = sorted.filter(item => group.states.includes(item.state)).length;
+      return count ? [`${count} 项${group.label}`] : [];
+    })].join("，")
+    : "";
+  const content = <>
+    {confirmation.element}
+    {readState === "error" && <p role="status">{sorted.length ? "进度暂未更新，显示上次结果。" : "暂未读取到跟进任务。"}</p>}
+    {trackedIds.length > 0 && readState === "loading" && !sorted.length ? <Loading /> :
+      sorted.length ? <section className="system-status-list" aria-label="我触发的任务">
+        {sorted.map(item => <article className="mini-job list-row" key={item.id}>
+          <button className="mini-job-main" onClick={() => open(item)}>
+            <strong>{item.title}</strong>
+            <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{item.kind === "media_pipeline" || !item.stage ? taskStateLabel(item) : pipelineStageLabel(item.stage)}</span>
+            {item.state === "running" && <progress aria-label="任务进度" max={100} value={item.progress?.percent ?? undefined} />}
           </button>
-          {!collapsed && (
-            <div className="job-float-body">
-              {sorted.slice(0, 3).map((item) => (
-                <article className="mini-job" key={item.id}>
-                  <button className="mini-job-main" onClick={() => open(item)}>
-                    <strong>{item.title}</strong>
-                    <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{item.kind === "media_pipeline" || !item.stage ? taskStateLabel(item) : pipelineStageLabel(item.stage)}</span>
-                    {item.state === "running" && <progress
-                      max={100}
-                      value={item.progress?.percent ?? undefined}
-                    />}
-                  </button>
-                  {/* 等待资源可以一等好几天，浮窗上留一个能收起来的叉。 */}
-                  {["failed", "waiting_user", "waiting_resource"].includes(item.state) && (
-                    <button
-                      className="icon-button"
-                      aria-label="从浮窗隐藏"
-                      onClick={() => dismiss(item.id)}
-                    >
-                      ×
-                    </button>
-                  )}
-                </article>
-              ))}
-              {sorted.length > 3 && <p className="muted">+{sorted.length - 3}</p>}
-              <div className="job-float-actions">
-                <button onClick={() => navigate("/jobs")}>任务中心</button>
-                {retryJob?.canRetry && !episodeReviewAction(retryJob) && (
-                  <button
-                    disabled={action.busy}
-                    onClick={() => requestJobRetry(retryJob, confirmation.ask, () =>
-                      void action.run(() => post(`/api/v1/jobs/${encodeURIComponent(retryJob.id)}/retry`), "已重试"))}
-                  >
-                    {jobRetryLabel(retryJob)}
-                  </button>
-                )}
-              </div>
-              <ActionNotice feedback={action.feedback} />
-            </div>
+          {["failed", "waiting_user", "waiting_resource"].includes(item.state) && (
+            <button className="icon-button" aria-label={`不再跟进：${item.title}`} onClick={() => dismiss(item.id)}>×</button>
           )}
-        </aside>
-      )}
-    </>
-  );
+        </article>)}
+      </section> : readState !== "error" && <Empty>暂无跟进任务</Empty>}
+    {retryJob?.canRetry && !episodeReviewAction(retryJob) && <div className="row-actions">
+      <button disabled={action.busy} onClick={() => requestJobRetry(retryJob, confirmation.ask, () =>
+        void action.run(() => post(`/api/v1/jobs/${encodeURIComponent(retryJob.id)}/retry`), "已重试"))}>
+        {jobRetryLabel(retryJob)}
+      </button>
+    </div>}
+    <ActionNotice feedback={action.feedback} />
+  </>;
+
+  return <JobFollowContext.Provider value={authenticated ? { count: sorted.length, summary, content } : {
+    count: 0, summary: "", content: null,
+  }}>{children}</JobFollowContext.Provider>;
 }
 
 export function stateLabel(state: string) {

@@ -149,6 +149,14 @@ export function JobDetailPage() {
     state: { ...returnState, episodeActionBack: `${jobDetailUrl(job.id)}${returnQuery}`, jobReturnState: returnState },
   });
   // 用任务起止时间定位日志；运行中的任务仅限定起点。
+  const canCancel = job.canCancel && !workPending && !review;
+  const canResume = review && job.deliveryHeld && job.canRetry && !workPending;
+  const showMore = canCancel || originalTransferReview || job.subscriptionId || canResume;
+  const showNext = (inSearch && checkOnly) || (!workPending && !waitsAutomatically && (
+    (review && !review.record) || (waitAction && job.resourceWait?.reason === "source_numbering") ||
+    (job.subscriptionId && job.canSelectCandidate) || (job.canSearchGap && job.domainTaskId) ||
+    (job.canRetry && !review)
+  ));
   const logWindow = new URLSearchParams({ view: "logs" });
   const windowStart = job.startedAt || job.createdAt;
   if (windowStart) logWindow.set("since", windowStart);
@@ -169,7 +177,6 @@ export function JobDetailPage() {
           {/* 媒体任务由步骤条展示阶段，避免重复。 */}
           {job.kind !== "media_pipeline" && <strong>{pipelineStageLabel(job.stage)}</strong>}
         </div>
-        {job.episodeOutput && <p className="muted">任务整理编号 {episodeOutputLabel(job.episodeOutput)}</p>}
         {currentReason && currentReason !== stateLabelText && !workPending && ((job.state === "failed" || job.error) && !job.episodeReviewResult
           ? <section className="failure-panel" role="alert"><p className="failure-message">{currentReason}</p></section>
           : <p className="job-current-reason">{currentReason}</p>)}
@@ -180,7 +187,7 @@ export function JobDetailPage() {
           {episodeWorkLabel(work)}{work.nextRunAt ? ` · ${dateTimeLabel(work.nextRunAt)}` : ""}
         </p> : workPending && <p role="status">补搜已排队</p>}
         {job.resourceWait?.retryAt && <p className="job-next-step">重试时间 {dateTimeLabel(job.resourceWait.retryAt)}</p>}
-        {!stale && <div className="job-next-actions" aria-label="下一步操作">
+        {!stale && (showNext || showMore) && <div className="row-actions" role="group" aria-label="下一步操作">
           {inSearch && checkOnly ? <button disabled={action.busy} onClick={() => void action.run(async () => {
             if (!job.domainTaskId) return null;
             const current = await checkEpisodeSearch([job.domainTaskId]);
@@ -208,10 +215,10 @@ export function JobDetailPage() {
               onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
               {action.busy ? "正在提交…" : jobRetryLabel(job)}
             </button> : null}
-          {(job.canCancel || originalTransferReview || job.subscriptionId) && <details className="secondary-details">
+          {showMore && <details className="secondary-details">
             <summary>更多操作</summary>
             <div className="button-row">
-              {job.canCancel && !workPending && !review && <button disabled={action.busy}
+              {canCancel && <button disabled={action.busy}
                 onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}>安全取消</button>}
               {originalTransferReview && <button disabled={action.busy}
                 onClick={() => void action.run(() => Promise.all([
@@ -219,7 +226,7 @@ export function JobDetailPage() {
                   queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
                 ]), "已读取原转存记录，未重新发起核查")}>读取最新记录</button>}
               {job.subscriptionId && <Link to={subscriptionUrl(job)}>查看订阅</Link>}
-              {review && job.deliveryHeld && job.canRetry && !workPending && <button disabled={action.busy}
+              {canResume && <button disabled={action.busy}
                 onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
                 {jobRetryLabel(job)}
               </button>}
@@ -257,7 +264,7 @@ export function JobDetailPage() {
         <DiagnosticDetails key={`${job.id}:${originalTransferReview}`} url={diagnosticUrl} showOriginalTransfer={originalTransferReview} />
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>
-          <p className="muted">功能：{job.functionLabel || "系统作业"}</p>
+          {job.episodeOutput && <p>整理编号：{episodeOutputLabel(job.episodeOutput)}</p>}
           {lastSearch && <p className="muted">上次补搜：{episodeWorkLabel(lastSearch)}</p>}
           <div className="timeline-head">
             <h3>执行时间线</h3>

@@ -86,7 +86,7 @@ test("手机媒体筛选一次应用两项；Esc 恢复焦点，中文只提交�
   await expect(applied.getByRole("button")).toHaveCount(2);
 });
 
-test("订阅从页头进入操作，取消确认不发送归档请求", async ({ page }) => {
+test("订阅在宽屏页头和手机概况后都只有一个操作入口，取消不发送归档请求", async ({ page }) => {
   await installMobileFixtures(page);
   let archives = 0;
   await page.route("**/api/v1/subscriptions/sub-1", route => {
@@ -98,9 +98,20 @@ test("订阅从页头进入操作，取消确认不发送归档请求", async ({
     return route.fulfill({ json: { ...existingSubscription, archivedAt: archives ? "2026-11-10T12:00:00Z" : null } });
   });
   await page.goto("/subscriptions/sub-1");
-  const actions = page.locator(".page-header");
+  const menu = page.getByRole("main").getByRole("button", { name: "更多操作", exact: true });
+  await expect(menu).toHaveCount(1);
+  const compact = await page.evaluate(() => matchMedia("(max-width: 767px)").matches);
+  const headerMenu = page.locator(".page-header").getByRole("button", { name: "更多操作", exact: true });
+  await expect(headerMenu).toHaveCount(compact ? 0 : 1);
+  if (compact) {
+    const overview = await page.getByRole("region", { name: "订阅概况" }).boundingBox();
+    const action = await menu.boundingBox();
+    expect(overview).not.toBeNull();
+    expect(action).not.toBeNull();
+    expect(action!.y).toBeGreaterThanOrEqual(overview!.y + overview!.height);
+  }
   const openArchive = async () => {
-    await actions.getByRole("button", { name: "更多操作" }).click();
+    await menu.click();
     await page.getByRole("menuitem", { name: "归档" }).click();
   };
   const confirmation = page.getByRole("dialog", { name: "归档订阅" });

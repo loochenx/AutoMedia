@@ -37,10 +37,10 @@ const canDecide=(item:Item,verb:RecycleDecision)=>Number.isSafeInteger(item.vers
   (verb==="keep"?item.canKeep:item.canRestore)===true;
 
 export function ResourceStorageNav({view}: {view?:StorageView}) {
-  return <nav className="button-row work-tabs resource-storage-nav" aria-label="资源视图">
-    <Link className="button-link" aria-current={!view ? "page" : undefined} to="/resources">资源检索</Link>
+  return <nav className="module-section-nav resource-storage-nav" aria-label="资源视图">
+    <Link aria-current={!view ? "page" : undefined} to="/resources">资源检索</Link>
     {(Object.keys(titles) as StorageView[]).map(id=>
-      <Link className="button-link" key={id} to={"/resources?view="+id} aria-current={id===view ? "page" : undefined}>{titles[id]}</Link>)}
+      <Link key={id} to={"/resources?view="+id} aria-current={id===view ? "page" : undefined}>{titles[id]}</Link>)}
   </nav>;
 }
 
@@ -143,7 +143,7 @@ export function ResourceStoragePage({view}: {view:StorageView}) {
     <ActionNotice feedback={action.feedback}/>
     {hasReceipt && <RecycleOperationReceipt entry={entry} operation={request} decision={decision}
       version={Number(revision)} busy={action.busy}/>}
-    {view==="transfers" && batch ? <section className="panel">
+    {view==="transfers" && batch ? <section className="detail-stack">
       <Link to="/resources?view=transfers">返回获取记录</Link>
       <TransferBatchDetails id={batch} initiallyOpen/>
     </section> : <>
@@ -155,7 +155,7 @@ export function ResourceStoragePage({view}: {view:StorageView}) {
       </div>
       {loadingList.isLoading ? <Loading/> : loadingList.error ? <ErrorState error={loadingList.error}/> :
         !loadingList.data?.items?.length ? <Empty>暂无符合条件的记录</Empty> :
-        <section className="panel"><ul>{items.filter(item=>!isAttachment(item)).map(item=>{
+        <section aria-label={titles[view]+"列表"} className="list"><ul>{items.filter(item=>!isAttachment(item)).map(item=>{
           const display=item.path?.split("/").filter(Boolean).at(-1) || "批次未记录目录";
           const batchTitle = item.work_title ? item.work_title + (item.single_episode ? " · S" + String(item.single_season ?? 0).padStart(2,"0") + "E" + String(item.single_episode).padStart(2,"0") : "") :
             (/^[a-f0-9-]{32,36}$/i.test(display) || !item.path ? "获取批次" : display);
@@ -163,15 +163,15 @@ export function ResourceStoragePage({view}: {view:StorageView}) {
           const needsReview=canonical && view==="recycle" && item.state==="review" && canDecide(item,"keep") && params.get("pending")!=="recycle:"+item.id;
           return <li className="upgrade-row" key={item.id}>
             <div><strong>{view==="transfers" ? batchTitle : display}</strong><p>{title}
-              {view==="transfers" && item.files != null ? " · " + item.files + " 个云端文件" : ""}
-              {view==="transfers" && item.delivered != null ? " · " + item.delivered + " 个入库回执" : ""}
+              {view==="transfers" && (item.files ?? 0)>0 ? " · " + item.files + " 个云端文件" : ""}
+              {view==="transfers" && ((item.files ?? 0)>0 || (item.delivered ?? 0)>0) && item.delivered != null ? " · " + item.delivered + " 个入库回执" : ""}
               {view!=="files" && item.ownership ? " · "+({system:"系统管理",user:"个人文件",external:"外部管理"}[item.ownership] || "归属待核对") : ""}
               {item.due_at && item.state==="protected" ? " · 保护至 "+dateTimeLabel(item.due_at) : ""}</p></div>
             {view==="files" && <FileDetails item={item}/>}
             {view==="transfers" && <Link to={"/resources?view=transfers&batch="+encodeURIComponent(item.id)}>查看批次详情</Link>}
             {needsReview && <Link to={decisionHref("recycle:"+item.id)} state={{decisionReturn:location.pathname+location.search}}>处理待办</Link>}
-            {!needsReview && view==="recycle" && canDecide(item,"keep") && !(hasReceipt && entry===item.id) && <button disabled={action.busy} onClick={()=>recycleAction(item,"keep")}>保留文件</button>}
-            {!needsReview && view==="recycle" && canDecide(item,"restore") && !(hasReceipt && entry===item.id) && <button disabled={action.busy} onClick={()=>recycleAction(item,"restore")}>恢复旧版</button>}
+            {!needsReview && view==="recycle" && canDecide(item,"keep") && !(hasReceipt && entry===item.id) && <button className="quiet" disabled={action.busy} onClick={()=>recycleAction(item,"keep")}>保留文件</button>}
+            {!needsReview && view==="recycle" && canDecide(item,"restore") && !(hasReceipt && entry===item.id) && <button className="quiet" disabled={action.busy} onClick={()=>recycleAction(item,"restore")}>恢复旧版</button>}
           </li>;
         })}</ul>
         {attachments.length>0 && <details>

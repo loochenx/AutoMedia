@@ -14,9 +14,9 @@ import type { AsyncJobResponse, LibraryDetail } from "../types";
 type Scope = NonNullable<LibraryDetail["gapScopes"]>[number];
 const seasonName = (season?: number | null) => season == null ? "整剧" : season === 0 ? "特别篇" : `第 ${season} 季`;
 
-function ScopeLink({ scopes, label, url }: { scopes: Scope[]; label: string; url: (scope: Scope) => string }) {
+function ScopeLink({ scopes, label, url, prominent = false }: { scopes: Scope[]; label: string; url: (scope: Scope) => string; prominent?: boolean }) {
   if (scopes.length === 0) return null;
-  if (scopes.length === 1) return <Link to={url(scopes[0])}>{label}</Link>;
+  if (scopes.length === 1) return <Link className={prominent ? "button-link quiet" : undefined} to={url(scopes[0])}>{label}</Link>;
   return <details><summary>{label}：选择范围</summary><ul>
     {scopes.map(scope => <li key={scope.subscriptionId}><Link to={url(scope)}>
       {scope.title} · {seasonName(scope.season)}{scope.startEpisode > 1 ? ` · 第 ${scope.startEpisode} 集起` : ""}
@@ -91,17 +91,18 @@ export function MediaDetailPage() {
               : <Status value={media.status || "in_library"} label={mediaStatus(media)} />}
             {media.productionYear && <span>{media.productionYear}</span>}
           </div>
-          {media.overview && <p>{media.overview}</p>}
+          {media.kind === "tv" && <ScopeLink prominent scopes={gapScopes} label="查看订阅缺集"
+            url={scope => gapUrl(scope.subscriptionId, scope.season ?? undefined)} />}
         </MediaOverview>
+        {media.overview && <details className="secondary-details">
+          <summary>简介</summary><p>{media.overview}</p>
+        </details>}
         {media.kind === "tv" && (
           <section className="media-episodes">
-            <div className="section-head">
-              <h2>每集状态</h2>
-              {subscriptionScopes.length > 0 && <span className="muted">订阅范围：{subscriptionScopes.map(s =>
+            <h2>每集状态</h2>
+            {subscriptionScopes.length > 0 && <p className="muted">订阅范围：{subscriptionScopes.map(s =>
                 seasonName(s.season) + (s.startEpisode > 1 ? "第 " + s.startEpisode + " 集起" : "")).join("、")}
-                {scopedEpisodes.length > 0 && ` · 已播范围已入库 ${inScope}/${scopedEpisodes.length} 集`}</span>}
-              <ScopeLink scopes={gapScopes} label="查看订阅缺集" url={scope => gapUrl(scope.subscriptionId, scope.season ?? undefined)} />
-            </div>
+                {scopedEpisodes.length > 0 && ` · 已播范围已入库 ${inScope}/${scopedEpisodes.length} 集`}</p>}
             {!seasonNumbers.length && <Empty>还没有分集记录</Empty>}
             {seasonNumbers.map((season) => {
               const rows = seasons.get(season)!;

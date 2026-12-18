@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
-import { Empty, PageHeader, useConfirm } from "../components/UI";
+import { Empty, PageHeader, SegmentedFilter, useConfirm } from "../components/UI";
 import { upgradeLabels } from "../uiLabels";
 import { createRequestId } from "../requestId";
 import type { components } from "../generated/api";
@@ -41,7 +41,7 @@ const acquisitionCopy: Record<Acquisition["state"],string> = {
   blocked:"文件或核对依据已变化，未提交获取。",
   cancelled:"已取消获取。",
 };
-const tabs = [["upgrade-assets","手动洗版"],["upgrade-rules","长期规则"],["upgrade-runs","执行记录"]];
+const tabs: Array<[string,string]> = [["upgrade-assets","手动洗版"],["upgrade-rules","长期规则"],["upgrade-runs","执行记录"]];
 const legacyStorage:Record<string,string>={"cloud-files":"files","recycle-entries":"recycle",transfers:"transfers"};
 const base = "/api/v1/";
 const label = (value:string) => upgradeLabels[value] || "需关注";
@@ -295,41 +295,38 @@ function UpgradeWorkspace(){
   const error=(action.variables?.url.endsWith("/check") ? null : action.error) || (tab!=="upgrade-runs" && assets.error) || (tab==="upgrade-rules" && rules.error) || (run && preview.error);
   return <div className="upgrade-center">
     <PageHeader title="洗版中心"/>{confirmation.element}
-    <div className="button-row">
-      {!canonical && params.get("from") === "reviews" && !state?.decision && <Link to={"/jobs?"+reviewSearch.toString()}>返回资源待确认</Link>}
-      {tab === "upgrade-runs" && <Link to="/resources?view=transfers">查看获取记录</Link>}
-      <ReviewNextLink/>
-    </div>
-    <div className="button-row work-tabs">{tabs.map(([id,name])=><button key={id} aria-pressed={id===tab}
-      className={id===tab?"is-current":""} onClick={()=>{if(id!==tab || run) { openView(id); setRuleDraft(null); }
+    {!canonical && params.get("from") === "reviews" && !state?.decision && <Link to={"/jobs?"+reviewSearch.toString()}>返回资源待确认</Link>}
+    {tab === "upgrade-runs" && <Link to="/resources?view=transfers">查看获取记录</Link>}
+    <ReviewNextLink/>
+    <SegmentedFilter label="洗版视图" options={tabs} value={tab}
+      onChange={id=>{if(id!==tab || run) { openView(id); setRuleDraft(null); }
         if(id==="upgrade-assets" && tab==="upgrade-rules"){
           setWork(params.get("work") || "");setSeason("");setIds([]);setPickEpisodes(false);
           setResolution(2160);setDynamic([]);setDepth("");
         }
-        setSelection([]);action.reset();}}>{name}</button>)}</div>
+        setSelection([]);action.reset();}}/>
     {error && <p role="alert">{error.message}</p>}
     {run && action.error instanceof ApiError && action.error.status===409 && <button disabled={preview.isFetching}
       onClick={()=>{setSelection([]);action.reset();void preview.refetch();}}>核对计划最新状态</button>}
     {action.isSuccess && !action.variables.url.endsWith("/check") && <p role="status">{action.variables.url.endsWith("/bind") ? "文件归属已核验，请重新预览洗版。" : action.data.state?label(action.data.state):"操作已记录"}</p>}
     {(assets.isLoading || rules.isLoading || preview.isLoading) && <p role="status">正在加载…</p>}
     {tab==="upgrade-rules" && !editingRule && <button className="primary" onClick={()=>startRule()}>新建规则</button>}
-    {(tab==="upgrade-assets" || editingRule) && assets.data && <section className="panel">
+    {(tab==="upgrade-assets" || editingRule) && assets.data && <section aria-label={editingRule ? "长期规则设置" : "洗版设置"} className="panel-stack">
       {!works.size?<Empty>暂无可核验的媒体资产</Empty>:<>
-        <h2>选择已入库作品</h2>
         <div className="upgrade-fields">
-          <label>作品<select value={work} disabled={!!originalRule} onChange={e=>{setWork(e.target.value);setIds([]);setPickEpisodes(false);setSeason("");setAutomatic("review");setExcluded("");}}>
+          <label>作品<select aria-label="作品" value={work} disabled={!!originalRule} onChange={e=>{setWork(e.target.value);setIds([]);setPickEpisodes(false);setSeason("");setAutomatic("review");setExcluded("");}}>
             <option value="">请选择</option>{[...works].map(([k,a])=><option key={k} value={k}>{workName(a)}{(titleCounts.get(workName(a)) ?? 0) > 1 ? " · TMDB " + a.identity.tmdb_id : ""}</option>)}
           </select></label>
           {current?.identity.kind==="tv" && <label>季<select value={season} disabled={!!originalRule} onChange={e=>{setSeason(e.target.value);setIds([]);}}>
             <option value="">全剧</option>{[...new Set(members.map(a=>a.identity.season))].map(n=><option key={n} value={String(n)}>第 {n} 季</option>)}</select></label>}
-          <label>目标分辨率<select value={resolution} onChange={e=>setResolution(e.target.value?Number(e.target.value) as 720|1080|2160:"")}>
+          {(current || editingRule) && <><label>目标分辨率<select aria-label="目标分辨率" value={resolution} onChange={e=>setResolution(e.target.value?Number(e.target.value) as 720|1080|2160:"")}>
             <option value="">不限</option>{[720,1080,2160].map(n=><option key={n} value={n}>{n}p</option>)}</select></label>
           <label>动态范围<select value={dynamic.join(",")} onChange={e=>setDynamic(e.target.value?e.target.value.split(","):[])}>
             <option value="">不限</option>
             {dynamic.length>1 && <option value={dynamic.join(",")}>{dynamic.join("、")}</option>}
             {["SDR","HDR","DV"].map(v=><option key={v}>{v}</option>)}</select></label>
           <label>最低位深<select value={depth} onChange={e=>setDepth(e.target.value)}><option value="">不限</option>
-            {[8,10,12].map(n=><option key={n} value={n}>{n} bit</option>)}</select></label>
+            {[8,10,12].map(n=><option key={n} value={n}>{n} bit</option>)}</select></label></>}
           {editingRule && <label>检查间隔<select value={hours} onChange={e=>setHours(Number(e.target.value))}>
             {[6,12,24,72].map(n=><option key={n} value={n}>{n} 小时</option>)}</select></label>}
         </div>
@@ -347,7 +344,7 @@ function UpgradeWorkspace(){
         </fieldset>}
         {!editingRule && matches.some(a => a.versionId && a.bindingVersion) && <details>
           <summary>文件归属 · {matches.filter(a => a.ownership === "unknown").length} 项待核对</summary>
-          <p className="muted">只登记你有权管理的文件。缺少原始交付回执的版本不能恢复系统管理。</p>
+          <p className="muted">仅登记你有权管理的文件。</p>
           {matches.map(a => <div className="upgrade-row" key={a.id}>
             <div>{a.path}</div>
             {a.ownership === "unknown" && a.versionId && a.bindingVersion ? <div className="button-row">
@@ -367,16 +364,14 @@ function UpgradeWorkspace(){
             aria-invalid={badExclusions} onChange={e=>setExcluded(e.target.value)}/></label>}
           {badExclusions && <p role="alert">排除分集须使用 S01E05 格式，多集用逗号分隔。</p>}
           {(!canAcquire && !canReplace) && <p className="muted">当前环境未开放自动获取和换版。</p>}
-          <p className="muted">只处理已入库且由 AutoMedia 管理的版本。获取只登记为候选；替换要求核验新旧规格和文件身份。</p>
         </fieldset>}
-        {!editingRule && <p className="muted">手动预览只比较已获取文件，不会使用长期规则的自动操作。</p>}
-        <div className="button-row">
+        {(current || editingRule) && <div className="button-row">
           {editingRule ? <>
             <button className="primary" disabled={busy||!current||badExclusions||blockedAutomatic||!(resolution || dynamic?.length || depth || originalRule?.policy?.audio || originalRule?.policy?.codec)}
               onClick={saveRule}>{originalRule ? "保存规则" : "启用长期检查"}</button>
             <button disabled={busy} onClick={()=>setRuleDraft(null)}>取消编辑</button>
           </> : <button className="primary" disabled={busy||!canPreview||!(resolution || depth || dynamic.length)} onClick={()=>send("upgrade-runs",{...command(),policy,scopeMode,assets:pickEpisodes?validIds:[]})}>预览洗版</button>}
-        </div>
+        </div>}
       </>}
     </section>}
     {acquisitionReceipt.feedback}
@@ -411,7 +406,6 @@ function UpgradeWorkspace(){
         return <div className="upgrade-row" key={i.id} id={"upgrade-item-"+i.id} tabIndex={-1}>
           <div>{i.path}<p className="muted">{i.candidate || label(i.reason)}</p>
             {i.current && options.length > 0 && <VersionComparison key={result.id+":"+i.id} count={options.length}>
-              <p className="muted">规格来自文件名，尚未核验视频轨道的，仅供对比。已核验轨道会单独标注。</p>
               <p>当前版本：{describeSpecs(i.current)} · {describeEvidence(i.current.evidence)}</p>
               <ul>{options.map(option => <li key={option.fileId}>
                 <span>{option.path} · {label(option.reason)}</span>

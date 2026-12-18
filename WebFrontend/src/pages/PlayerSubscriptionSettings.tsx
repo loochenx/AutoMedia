@@ -31,8 +31,8 @@ export function PlayerSubscriptionSettings() {
   const serverOrigin = window.location.origin;
 
   return (
-    <section className="panel narrow">
-      <div className="detail-stack">
+    <section className="panel">
+      <div className="settings-form detail-stack">
         <ActionNotice feedback={action.feedback} />
         <div className="stack-form">
           <SwitchField
@@ -47,7 +47,7 @@ export function PlayerSubscriptionSettings() {
             disabled={action.busy || !value.enabled}
             onChange={(allowRemove) => save({ allowRemove })}
           />
-          <p className="form-hint">开启后取消会同步停止对应订阅，已入库文件保留。</p>
+          {value.enabled && <p className="form-hint">开启后取消会同步停止对应订阅，已入库文件保留。</p>}
         </div>
         <dl className="detail-grid">
           <dt>服务器名称</dt>
@@ -59,7 +59,7 @@ export function PlayerSubscriptionSettings() {
           <dt>密码与有效期</dt>
           <dd>与 AutoMedia 登录密码相同 · {value.tokenLifetimeDays} 天</dd>
         </dl>
-        <div className="button-row">
+        <div className="row-actions">
           <button
             type="button"
             disabled={action.busy}

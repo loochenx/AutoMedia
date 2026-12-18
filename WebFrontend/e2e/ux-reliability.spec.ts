@@ -50,7 +50,7 @@ test("待办加载更多后，另一处解决的项目自动消失，第二页�
   await page.clock.runFor(20_100);
   await expect(page.getByText("另一页处理的待办")).toHaveCount(0);
   await expect(page.getByText("第二页待办")).toBeVisible();
-  await expect(page.getByText(/已显示 2 项 · 共 2 项/)).toBeVisible();
+  await expect(page.getByText(/已显示 2 项 · 共 2 项/)).toHaveCount(0);
 });
 
 test("任务详情读取暂时失败保留快照，恢复后只读刷新且不重复写", async ({ page }) => {

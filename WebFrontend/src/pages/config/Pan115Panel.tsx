@@ -41,8 +41,8 @@ export function Drives() {
       </div>
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
-      {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty hint="扫码登录 115 后添加云盘。">暂无网盘</Empty> : (
-        <div className="list">
+      {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty>暂无网盘</Empty> : (
+        <div className="system-status-list">
           {drives.data.map((drive) => {
             const state = risk.data?.find((item) => item.driveId === drive.id);
             const capabilityStates = Object.values(drive.capabilities || {}) as string[];
@@ -67,9 +67,9 @@ export function Drives() {
                 <div className="drive-identity">
                   <strong>{drive.name}</strong>
                   <details><summary>连接详情</summary>
-                    <p>登录端 {drive.loginApp || "web"} · {credentialInvalid ? "凭证已失效" : credentialConfigured ? "凭证已配置" : "凭证未配置"}</p>
+                    <p>登录端 {drive.loginApp || "web"}</p>
                     {drive.capabilities && <p>账号 {stateLabel(drive.capabilities.account)} · 文件 {stateLabel(drive.capabilities.files)} · 目录 {stateLabel(drive.capabilities.folders)} · 接收记录 {stateLabel(drive.capabilities.receiveHistory)} · 分享接收 {stateLabel(drive.capabilities.shareReceive)}</p>}
-                    <p>{drive.capabilityCheckedAt ? `检查于 ${dateTimeLabel(drive.capabilityCheckedAt)}` : "暂无能力检查时间"}</p>
+                    {drive.capabilityCheckedAt && <p>检查于 {dateTimeLabel(drive.capabilityCheckedAt)}</p>}
                     {typeof state?.queueDepth === "number" && state.queueDepth > 0 && <p>排队 {state.queueDepth} 项</p>}
                   </details>
                 </div>

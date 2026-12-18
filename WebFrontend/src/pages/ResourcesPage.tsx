@@ -1,12 +1,12 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Ban, CircleCheck, CircleHelp, Database } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import { useEffect } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
-import { Dialog, Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, Stat, Status } from "../components/UI";
+import { Dialog, Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, Status } from "../components/UI";
 import { useDebouncedValue, useFilters } from "../hooks";
-import type { CursorPage, DashboardResponse, ResourceListItem, ResourceStats } from "../types";
-import { dateTimeLabel, linkStateLabel, sourceLabel } from "../uiLabels";
+import type { CursorPage, ResourceListItem, ResourceStats } from "../types";
+import { linkStateLabel, sourceLabel } from "../uiLabels";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
 import { ResourceStorageNav, ResourceStoragePage } from "./ResourceStoragePage";
 import { MessageIntakeDialog } from "./messageIntake";
@@ -36,21 +36,17 @@ function ResourceSearchPage() {
   const legacyId = params.get("id");
   const keyword = useDebouncedValue(filters.query);
   const qs = new URLSearchParams({ ...filters, query: keyword, sort: "latest_published", limit: "50" });
-  const stats = useQuery({
-    queryKey: ["resource-stats"],
-    queryFn: () => api<ResourceStats>("/api/v1/resources/stats"),
-    refetchInterval: () => document.hidden ? false : 30_000,
-  });
   const telegram = useQuery({
     queryKey: ["telegram-resource-freshness"],
-    queryFn: () => api<TelegramStats>("/api/v1/telegram/stats"),
+    queryFn: ({signal}) => api<TelegramStats>("/api/v1/telegram/stats", {signal}),
     refetchInterval: () => document.hidden ? false : 30_000,
   });
-  const { data: refresh } = useQuery({
-    queryKey: ["dashboard"],
-    queryFn: () => api<DashboardResponse>("/api/v1/dashboard"),
-    staleTime: 10_000,
-    select: dashboard => dashboard.connections?.pansou?.resourceRefresh,
+  const needsFallback = !!telegram.data?.channelCount && !telegram.data.lastSyncedAt;
+  const stats = useQuery({
+    queryKey: ["resource-stats"],
+    queryFn: ({signal}) => api<ResourceStats>("/api/v1/resources/stats", {signal}),
+    enabled: needsFallback,
+    refetchInterval: () => !needsFallback || document.hidden ? false : 30_000,
   });
   const list = useInfiniteQuery({
     queryKey: ["resources", qs.toString()],
@@ -118,11 +114,12 @@ function ResourceSearchPage() {
       <ResourceStorageNav/>
       <PageHeader
         title="资源检索"
-        actions={[{
+        actions={items.length ? [{
           key: "external-sources",
+          overflow: true,
           label: "外部来源",
           onSelect: () => navigate("/config?tab=sources"),
-        }]}
+        }] : []}
       />
       {telegramUnhealthy && (
         <aside className="global-alert warning" role="alert">
@@ -148,20 +145,6 @@ function ResourceSearchPage() {
         ]}
         showApplied
       />
-      <details className="secondary-details resource-statistics">
-        <summary>资源统计</summary>
-        {stats.error ? <ErrorState error={stats.error} /> : stats.isLoading ? <Loading /> : <div className="stat-grid compact">
-          <Stat label="资源总数" value={stats.data?.resourceCount ?? 0} icon={<Database size={16} />} />
-          <Stat label="当前可用" value={stats.data?.availableCount ?? 0} tone="success" icon={<CircleCheck size={16} />} />
-          <Stat label="待检测 / 复核" value={(stats.data?.uncheckedCount || 0) + (stats.data?.suspectedCount || 0)} tone="warning" icon={<CircleHelp size={16} />} />
-          <Stat label="永久失效" value={stats.data?.permanentInvalidCount ?? 0} tone="danger" icon={<Ban size={16} />} />
-        </div>}
-        {refresh && <p className="resource-refresh-meta muted">
-          最近刷新 {refresh.lastCompletedAt ? dateTimeLabel(refresh.lastCompletedAt) : "暂无记录"}
-          {refresh.queueDepth != null && ` · 队列 ${refresh.queueDepth}`}
-          {refresh.rateLimitedUntil && Date.parse(refresh.rateLimitedUntil) > Date.now() && ` · 限流至 ${dateTimeLabel(refresh.rateLimitedUntil)}`}
-        </p>}
-      </details>
       {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty action={hasFilters
         ? <button type="button" onClick={reset}>清除筛选</button>
         : <button type="button" onClick={() => navigate("/config?tab=sources")}>查看外部来源</button>}>

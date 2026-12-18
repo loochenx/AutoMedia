@@ -56,7 +56,8 @@ describe("候选优选规则", () => {
     expect(screen.getByText(/分辨率、动态范围、位深/)).toBeTruthy();
 
     fireEvent.click(within(select).getByRole("button", { name: "文件大小优先" }));
-    expect(screen.getByText(/同集候选优先选择较大文件/)).toBeTruthy();
+    expect(screen.queryByText(/同集候选优先选择较大文件/)).toBeNull();
+    expect(screen.getByText(/已有版本保持不变/)).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: /保存设置/ }));
     await waitFor(() => {

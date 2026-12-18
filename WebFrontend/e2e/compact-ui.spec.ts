@@ -133,12 +133,28 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("紧凑页面、任务浮窗和任务详情页在各尺寸下无横向溢出", async ({ page }) => {
+test("紧凑页面、任务导航计数和任务详情页在各尺寸下无横向溢出", async ({ page }) => {
   await page.goto("/dashboard");
   await expect(page.getByRole("heading", { name: "系统状态" })).toBeVisible();
   await expect(page.locator(".page-header .muted")).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "最近入库", exact: true })).toBeVisible();
-  await expect(page.locator(".job-float-head")).toBeVisible();
+  await expect(page.getByText("家庭 115")).toBeVisible();
+  const recent = page.getByRole("region", { name: "最近入库", exact: true });
+  await expect(recent).toHaveCount(0);
+  await expect(page.locator(".job-float")).toHaveCount(0);
+  await expect(page.locator(".task-follow-count:visible")).toHaveText("1");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
+
+  await page.route("**/api/v1/dashboard", (route) => route.fulfill({ json: {
+    recentImported: [
+      { id: "done", title: "已入库测试剧集", state: "completed", season: 1, episode: 6, completedAt: "2026-08-10T12:00:00Z" },
+      { id: "searching", title: "还在搜索测试剧集", state: "pending_search" },
+    ],
+  } }));
+  await page.reload();
+  await expect(recent.getByText("已入库测试剧集")).toBeVisible();
+  await expect(recent.getByText("第 1 季第 6 集")).toBeVisible();
+  await expect(recent.getByText("还在搜索测试剧集")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
 
   await page.goto("/jobs/job-1");
   await expect(page.getByRole("heading", { name: "将夜 S01E06 整理任务" })).toBeVisible();

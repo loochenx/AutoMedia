@@ -169,7 +169,7 @@ export function EpisodeCard({
       )}
       {episode.episodeOutput && <p className="episode-alias">当前整理编号 {episodeOutputLabel(episode.episodeOutput)}</p>}
       {aliasLabel && <p className="episode-alias">{aliasLabel}</p>}
-      {!movie && episode.airDate && <p className="episode-alias">计划播出：{episode.airDate}</p>}
+      {!movie && inventoryBucket === "upcoming" && episode.airDate && <p className="episode-alias">计划播出：{episode.airDate}</p>}
       {!episode.deliveryHeld && episode.functionLabel && <p>{episode.functionLabel}{stageLabel && stageLabel !== episode.functionLabel ? ` · ${stageLabel}` : ""}</p>}
       {failureMessage && <EpisodeFailure message={failureMessage} />}
       {resourceWait && <p className="muted">{resourceWaitLabels[resourceWait.reason]}

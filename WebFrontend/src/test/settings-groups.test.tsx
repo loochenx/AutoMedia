@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -23,10 +23,10 @@ function response(payload: unknown) {
   });
 }
 
-function renderTab(tab: RuntimeTab) {
+function renderTab(tab: RuntimeTab, overrides = {}) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input).split("?")[0];
-    if (path === "/api/v1/settings") return response(baseSettings);
+    if (path === "/api/v1/settings") return response({ ...baseSettings, ...overrides });
     if (path === "/api/v1/drives") return response([]);
     return response({ status: "ok" });
   }));
@@ -51,9 +51,17 @@ describe("运行设置分组", () => {
 
     expect(cloud?.textContent).toContain("115 临时目录");
     expect(cloud?.textContent).toContain("115 媒体目录");
-    expect(cloud?.textContent).not.toContain("公开重定向地址");
+    expect(cloud?.textContent).not.toContain("重定向地址");
     expect(local?.textContent).toContain("NAS 本地根目录");
-    expect(local?.textContent).toContain("公开重定向地址");
+    expect(local?.textContent).toContain("重定向地址");
+  });
+
+  it("播放地址仅空白时提示局域网可用，填入后不再显示", async () => {
+    renderTab("paths", {redirectBaseURL: ""});
+    const field = await screen.findByLabelText("重定向地址");
+    expect(field).toHaveAccessibleDescription("填写播放器能访问的地址，局域网即可。");
+    fireEvent.change(field, {target:{value:"http://player.example.test:11580"}});
+    expect(screen.queryByText(/局域网即可/)).toBeNull();
   });
 
   it("TMDB 的地址和它的代理开关待在同一张卡里", async () => {
@@ -64,7 +72,8 @@ describe("运行设置分组", () => {
     expect(tmdb?.textContent).toContain("TMDB 请求走 HTTP 代理");
     // 代理本身供 Telegram 等请求共用，不属于 TMDB。
     expect(tmdb?.textContent).not.toContain("留空不使用");
-    expect(screen.getByText("出站代理").closest("section")?.textContent).toContain("HTTP 代理");
+    expect(screen.getByLabelText("HTTP 代理")).toBeVisible();
+    expect(screen.queryByText("出站代理")).toBeNull();
   });
 
   it("检索和整理是两件事，各占一张卡", async () => {

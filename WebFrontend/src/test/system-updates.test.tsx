@@ -183,10 +183,35 @@ it("旧执行器仍返回 Agent 时保留套件交接和分项结果，隐藏 Ag
   expect(screen.queryByText("drivemby-agent")).toBeNull();
 });
 
-it("没有新版本时不提交无效更新", async () => {
-  mount({ ...base, components: base.components.map(component => ({ ...component, updateAvailable: false })) });
-  await screen.findByText("组件版本");
+it("没有可安装版本时只提供检查，旧按钮不在 DOM", async () => {
+  const fetcher = mount({ ...base, components: base.components.map(component => ({
+    ...component, currentVersion: "v6.2.0", latestVersion: "v6.2.0", updateAvailable: false,
+  })) });
+  await screen.findByText("最新");
+  expect(screen.queryByRole("button", { name: "安装组件更新" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
+  await waitFor(() => expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => String(url)))
+    .toEqual(["/api/v1/system/updates/check"]));
+});
+
+it("已存在安装候选但不可安装时，保留禁用提示且不写入", async () => {
+  const fetcher = mount({ ...base, components: [{ ...base.components[0], canUpdate:false,
+    updateAvailable:true, reason:"组件当前被暂停" }] });
+  expect(await screen.findByText("组件当前被暂停")).toBeVisible();
   expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
+  expect(fetcher.mock.calls.some(([,init]) => init?.method === "POST")).toBe(false);
+});
+
+it("交接期组件已到目标版本仍保留进度、禁用安装而不重复提交", async () => {
+  const id = "10000000-0000-0000-0000-000000000011";
+  const fetcher = mount({ ...base,
+    components: [{ ...base.components[0], currentVersion:"v6.2.1", latestVersion:"v6.2.1", updateAvailable:false }],
+    run: { id, phase:"handing_over", services:["pansou"], startedAt:base.checkedAt },
+    runDetails:{runId:id, phase:"handing_over", operation:"update"},
+  });
+  expect(await screen.findByRole("heading", { name: "交接控制器" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
+  expect(fetcher.mock.calls.some(([,init]) => init?.method === "POST")).toBe(false);
 });
 
 it("优先显示镜像迁移阻塞和恢复动作，保留完整任务链接", async () => {
@@ -278,7 +303,7 @@ it("未知版本或不可更新时不显示最新", async () => {
   expect(await screen.findByText("待检查")).toHaveClass("status-warning");
   expect(screen.getByText("不可更新")).toHaveClass("status-warning");
   expect(screen.queryByText("最新")).toBeNull();
-  expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "安装组件更新" })).toBeNull();
 });
 
 it("安装组件更新排除已退役的组件，默认策略修改仍作用于 PanSou", async () => {
@@ -302,7 +327,7 @@ it("安装组件更新排除已退役的组件，默认策略修改仍作用于 
 it("只有 Agent 可更新时不开放安装组件更新", async () => {
   const fetchMock = mount({ ...base, components: [{ ...base.components[0], id: "drivemby-agent", name: "Drivemby Agent" }] });
   await screen.findByText("组件版本");
-  expect(screen.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "安装组件更新" })).toBeNull();
   expect(screen.queryByText("Drivemby Agent")).toBeNull();
   expect(fetchMock.mock.calls.filter(([, init]) => init?.method)).toHaveLength(0);
 });

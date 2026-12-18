@@ -252,6 +252,8 @@ export function SystemUpdatesPage() {
   const preview = fresh && previewReady && value?.available && !running && eligible.length > 0;
   const applicationUpdate = (method === "web" || method === "backend") && eligible.length === 1 && eligible[0] === "automedia";
   const showInstallAction = !!method && previewReady && eligible.length > 0;
+  const showLegacyInstall = !method && (components.some(item => item.method !== "nas" && item.updateAvailable)
+    || (running && operation === "update") || (!!unconfirmedAt && intent?.operation === "update"));
   const reconnecting = disconnected || !!unconfirmedAt;
   const installed = run?.phase === "succeeded" && operation === "update" && run.services.length > 0;
   const finishedCheck = run?.phase === "succeeded" && (operation === "check" || operation === "update" && !installed);
@@ -267,7 +269,7 @@ export function SystemUpdatesPage() {
   </button>;
 
   return <>
-    <PageHeader title="系统更新" extra={<div className="update-actions">
+    <PageHeader title="系统更新" extra={<div className="row-actions">
       {showInstallAction && !reconnecting ? installButton : <button key={reconnecting ? "reconnect" : "check"} type="button"
         className={!reconnecting && !nasRequired ? "primary" : undefined}
         disabled={action.busy || (!reconnecting && (!value?.available || running))}
@@ -277,7 +279,7 @@ export function SystemUpdatesPage() {
         {(submitting === "check" || (running && operation === "check")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
         {reconnecting ? "重新连接" : run?.phase === "failed" ? "重新检查" : "检查更新"}
       </button>}
-      {!!value && !method && installButton}
+      {!!value && showLegacyInstall && installButton}
     </div>} />
     <ActionNotice feedback={action.feedback} />
     {status.isPending && !value ? <Loading /> : status.isError && !value ? <ErrorState error={status.error} /> : value && <div className="detail-stack">
@@ -306,19 +308,18 @@ export function SystemUpdatesPage() {
         {installed && <button type="button" onClick={() => window.location.reload()}>刷新页面</button>}
       </section>}
       <section className="panel update-versions">
-        <div className="section-heading"><h2>组件版本</h2><span className="muted" role="status">{finishedCheck ? "检查完成" : value.checkedAt ? `检查于 ${dateTimeLabel(value.checkedAt)}` : "尚未检查"}</span></div>
+        <div className="section-heading"><h2>组件版本</h2>{(finishedCheck || value.checkedAt) && <span className="muted" role="status">{finishedCheck ? "检查完成" : `检查于 ${dateTimeLabel(value.checkedAt)}`}</span>}</div>
         {!!suite.length && <div className="update-suite">
-          <div className="list-row suite-version">
+          <div className="system-status-list"><div className="list-row suite-version">
             <div><h3>{method ? "AutoMedia" : "自建套件"}</h3><p>{mixed ? "版本未统一" : versionRange(suiteCurrent, suiteTarget)}</p></div>
             <Status value={suiteLabel === updateAvailabilityLabels.latest ? "ok" : "warning"} label={suiteLabel} />
-            {!mixed && suite.length > 1 && <p className="suite-components">{suite.map(component => component.name).join(" · ")}</p>}
-          </div>
+          </div></div>
           {mixed && suite.map(component => <VersionRow key={component.id} component={component} />)}
           {[...new Set(suite.map(component => component.reason).filter(reason => reason && !(method === "nas" && reason === "此版本需到飞牛更新镜像")))].map(reason => <p className="muted" key={reason}>{reason}</p>)}
         </div>}
-        {officials.length > 0 && <div className="list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>}
+        {officials.length > 0 && <div className="system-status-list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>}
         {nasRequired && <section className="update-path" aria-label="飞牛镜像升级">
-          <a className="button-link primary" href={`${updateGuide}#飞牛镜像升级`} target="_blank" rel="noreferrer">查看飞牛升级步骤</a>
+          <div className="row-actions"><a className="button-link" href={`${updateGuide}#飞牛镜像升级`} target="_blank" rel="noreferrer">查看飞牛升级步骤</a></div>
           <p>新镜像启动时会自动核对数据库并执行所需迁移。</p>
           {nasImage && <details><summary>目标镜像</summary>
             <p className="break-all"><code>{nasImage}</code></p>

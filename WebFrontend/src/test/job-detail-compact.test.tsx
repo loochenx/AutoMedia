@@ -92,7 +92,9 @@ describe("任务详情", () => {
       subscriptionId: "sub-1", season: 2, episode: 1, events: [],
       episodeOutput: { tmdbId: 229192, season: 1, episode: 54 },
     });
-    expect(await screen.findByText("任务整理编号 S01E54 · TMDB 229192")).toBeInTheDocument();
+    expect(await screen.findByText("整理编号：S01E54 · TMDB 229192")).not.toBeVisible();
+    fireEvent.click(screen.getByText("执行记录与任务信息"));
+    expect(screen.getByText("整理编号：S01E54 · TMDB 229192")).toBeVisible();
     fireEvent.click(screen.getByRole("link", { name: "查看订阅", hidden: true }));
     expect(await screen.findByText(/episode=2x1/)).toBeInTheDocument();
   });
@@ -296,7 +298,8 @@ describe("任务详情", () => {
       state: "running", stage: "transfer", pipelineState: "transferring",
       functionLabel: "媒体入库", events: [],
     });
-    await waitFor(() => expect(screen.getByText("功能：媒体入库")).toBeInTheDocument());
+    await screen.findByRole("heading",{name:"测试剧集 S01E03"});
+    expect(screen.queryByText("功能：媒体入库")).not.toBeInTheDocument();
     expect(container.querySelector(".detail-hero strong")).toBeNull();
     expect(container.querySelectorAll(".stepper li")).toHaveLength(5);
   });

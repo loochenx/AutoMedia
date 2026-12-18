@@ -530,19 +530,6 @@
 
 .job-log-link { justify-self: start; }
 
-.job-float {
-  position: fixed; z-index: var(--z-tracker); right: 24px; bottom: 24px;
-  width: min(380px, calc(100vw - 40px)); max-height: 60dvh; overflow: hidden;
-  border: 1px solid var(--line-2); border-radius: var(--r-2); background: var(--surface);
-  box-shadow: 0 18px 60px var(--scrim); backdrop-filter: none;
-}
-
-.job-float-head { justify-content: space-between; width: 100%; min-height: 48px; gap: 12px; border: 0; border-radius: 0; background: var(--surface-2); }
-
-.job-float.collapsed { width: auto; min-width: 260px; }
-
-.job-float-body { display: grid; gap: var(--s-2); max-height: 45dvh; padding: var(--s-3); overflow-y: auto; overscroll-behavior: contain; }
-
 .mini-job { display: flex; gap: var(--s-2); border-bottom: 1px solid var(--line-soft); }
 
 .mini-job-main { display: grid; flex: 1; justify-content: stretch; padding: var(--s-3); text-align: left; border: 0; background: transparent; }
@@ -552,12 +539,6 @@
 .mini-job-main span { color: var(--muted); font-size: var(--fs-1); }
 
 .mini-job-main progress { width: 100%; height: 4px; margin-top: var(--s-2); accent-color: var(--accent); }
-
-.job-float-actions { display: flex; justify-content: flex-end; gap: var(--s-3); padding-top: var(--s-2); }
-
-.job-float-actions button { min-height: 44px; font-size: var(--fs-1); }
-
-body:has(dialog[open]) .job-float { visibility: hidden; }
 
 /* 进度条、时间线与步骤条 */
 .progress-row { display: flex; align-items: center; gap: var(--s-4); font-variant-numeric: tabular-nums; }
@@ -592,15 +573,19 @@ body:has(dialog[open]) .job-float { visibility: hidden; }
 .stepper li.current { color: var(--accent-fg); font-weight: 600; border-color: var(--accent); }
 
 @media (max-width: 767px) {
-  .panel { padding: 16px; margin-bottom: 16px; }
+  .panel:not(.settings-form) { padding: var(--s-5); }
+  .panel:where(dialog *) { margin-bottom: var(--s-5); }
+  /* Grid and flex stacks already supply their own gap; only loose panels in the page flow need spacing. */
+  .main-content > .panel + .panel { margin-top: var(--s-5); }
   .list-row { flex-wrap: wrap; align-items: center; }
   .list-row > div:first-child { min-width: min(100%, 220px); flex: 1 1 180px; }
-  .button-row { gap: 8px; }
-  .button-row > button { flex: 1 1 auto; }
+  :where(dialog) .button-row > button { flex: 1 1 auto; }
   .stat-grid, .stat-grid.compact { grid-template-columns: repeat(2, 1fr); gap: 12px; }
   .stat { padding: 14px; }
   .stat strong { font-size: 24px; }
+  /* Do not stretch the last filter to fill an otherwise short mobile row. */
   .segmented button { padding-inline: 10px; }
+  .segmented:not(:where(dialog *)) button { flex: 0 0 auto; min-width: 44px; }
   .module-tabs { gap: var(--s-1); }
   .module-tabs button { padding: 0 var(--s-3); font-size: var(--fs-2); }
   .detail-grid { grid-template-columns: minmax(76px, auto) minmax(0, 1fr); gap: 10px 12px; }
@@ -608,6 +593,7 @@ body:has(dialog[open]) .job-float { visibility: hidden; }
   .form-footer { bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px)); flex-wrap: wrap; margin-inline: -16px; padding-inline: 16px; }
   .form-footer > button { width: 100%; }
   .settings-form .form-footer { margin-inline: 0; padding-inline: 0; background: var(--bg); }
+  .settings-form .form-footer:not(:where(dialog *)) > button { width: auto; }
   .folder-picker-current, .inline-error { align-items: stretch; flex-direction: column; }
   .folder-picker-current > button, .inline-error > button { width: 100%; }
   .dialog[open] { max-width: none; margin: auto 0 0; }
@@ -624,8 +610,4 @@ body:has(dialog[open]) .job-float { visibility: hidden; }
   .notification-panel .dialog-close, .notification-action { min-height: 44px; }
   .notification-panel .dialog-close { width: 44px; }
   .job-card { grid-template-columns: minmax(0, 1fr); }
-  .job-float { right: 8px; bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px) + 8px); width: calc(100% - 16px); max-height: 60dvh; }
-  .job-float.collapsed { width: calc(100% - 16px); }
-  .job-float-head { font-size: 14px; }
-  .job-float-body { max-height: 40dvh; }
 }

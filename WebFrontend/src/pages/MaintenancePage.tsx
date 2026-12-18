@@ -23,6 +23,8 @@ const runLabels: Record<string, string> = {
   "metadata.force": "覆盖元数据", "strm.rebuild": "更新 STRM 地址",
 };
 const runLabel = (id: string) => runLabels[id] || "立即运行";
+// Only show recurring context that the title/action does not already convey.
+const repeatedHints = new Set(["subscription.reconcile", "telegram.accesscode.backfill", "telegram.accesscode.reconcile"]);
 const GROUP_ORDER = ["media", "resources", "maintenance"] as const;
 
 // 不能定时的作业没有排期可说，「只能手动触发」写满八行只是噪声——没有启用
@@ -149,7 +151,7 @@ export function MaintenancePage() {
       <ActionNotice feedback={action.feedback} />
       <JobReceipt jobId={receipt.jobId} />
       {orphansOpen && <StrmOrphanDialog onClose={() => setOrphansOpen(false)} />}
-      <div className="panel-stack">
+      <div className="detail-stack">
         {scope === null && <InventoryScanSchedule />}
         {scope !== null && operations.isSuccess && !items.length && <p role="status">原维护事项已不可用。</p>}
         {operations.isLoading ? <Loading /> : operations.error ? <ErrorState error={operations.error} /> :
@@ -161,14 +163,14 @@ export function MaintenancePage() {
                 <div className="panel-head">
                   <h2>{operationGroupLabels[group]}</h2>
                 </div>
-                <div className="list">
+                <div className="system-status-list">
                   {rows.map((operation) => {
                     const preview = paired.get(operation.id);
                     return (
                       <article className="list-row op-row" key={operation.id} aria-labelledby={`op-title-${operation.id}`}>
                         <div className="op-main">
                           <strong id={`op-title-${operation.id}`}>{operationName(operation.id)}</strong>
-                          {operationHint(operation.id) && <p>{operationHint(operation.id)}</p>}
+                          {!repeatedHints.has(operation.id) && operationHint(operation.id) && <p>{operationHint(operation.id)}</p>}
                           {scheduleSummary(operation) && <p className="op-meta">{scheduleSummary(operation)}</p>}
                           {(operation.active || operation.lastRun?.state === "failed") && <p className="op-meta"><LastRun operation={operation} /></p>}
                           {!operation.active && operation.lastRun && operation.lastRun.state !== "failed" &&
@@ -178,7 +180,7 @@ export function MaintenancePage() {
                           {preview && !preview.active && preview.lastRun && preview.lastRun.state !== "failed" && <details><summary>上次预览</summary><LastRun operation={preview} /></details>}
                         </div>
                         <div className="row-actions">
-                          {operation.danger && <Status value="warning" label="会改动文件" />}
+                          {operation.danger && !operationHint(operation.id) && <Status value="warning" label="会改动文件" />}
                           {!operation.available && (
                             <>
                               <Status value="failed" label={operation.unavailableReason || "暂不可用"} />
@@ -188,25 +190,21 @@ export function MaintenancePage() {
                             </>
                           )}
                           {operation.schedulable && (
-                            <div className="op-schedule-control">
-                              <button aria-describedby={`op-title-${operation.id}`} disabled={action.busy} onClick={() => toggle(operation)}>
-                                {operation.enabled ? "停用定时" : "启用定时"}
-                              </button>
-                            </div>
-                          )}
-                          <div className="op-run-control">
-                            {preview && <button
-                              disabled={action.busy || !!operation.active || !!preview.active || !preview.available}
-                              onClick={() => run(preview)}>{runLabel(preview.id)}</button>}
-                            <button
-                              className={scope !== null ? "primary" : undefined}
-                              aria-describedby={`op-title-${operation.id}`}
-                              disabled={action.busy || !!operation.active || !!preview?.active || !operation.available}
-                              onClick={() => run(operation)}
-                            >
-                              <Play size={15} />{runLabel(operation.id)}
+                            <button aria-describedby={`op-title-${operation.id}`} disabled={action.busy} onClick={() => toggle(operation)}>
+                              {operation.enabled ? "停用定时" : "启用定时"}
                             </button>
-                          </div>
+                          )}
+                          {preview && <button
+                            disabled={action.busy || !!operation.active || !!preview.active || !preview.available}
+                            onClick={() => run(preview)}>{runLabel(preview.id)}</button>}
+                          <button
+                            className={scope !== null ? "primary" : undefined}
+                            aria-describedby={`op-title-${operation.id}`}
+                            disabled={action.busy || !!operation.active || !!preview?.active || !operation.available}
+                            onClick={() => run(operation)}
+                          >
+                            <Play size={15} />{runLabel(operation.id)}
+                          </button>
                         </div>
                       </article>
                     );
@@ -215,10 +213,9 @@ export function MaintenancePage() {
               </section>
             );
           })}
-        {scope === null && <section className="panel op-panel">
-          <div className="panel-head"><h2>STRM 孤儿清单</h2><button onClick={() => setOrphansOpen(true)}><ListX size={16} />查看清单</button></div>
-          <p className="muted">云端文件缺失，可能无法播放。</p>
-        </section>}
+        {scope === null && <div className="row-actions">
+          <button onClick={() => setOrphansOpen(true)}><ListX size={16} />STRM 孤儿清单</button>
+        </div>}
       </div>
     </>
   );

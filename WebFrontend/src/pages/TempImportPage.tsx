@@ -223,17 +223,19 @@ export function TempImportPage() {
     {current?.runId && <>
       <section className="panel">
         <strong>{current.state === "succeeded" ? "扫描完成" : current.state === "failed" ? "扫描失败" : current.state === "cancelled" ? "扫描已取消" : "扫描处理中"}</strong>
-        <p className="muted">目录 {current.directories?.done || 0}/{current.directories?.total || 0} · 视频 {current.videos || 0}{current.sidecars ? ` · 其他文件 ${current.sidecars}` : ""}</p>
+        {["queued", "running", "waiting_retry"].includes(current.state || "") && !!current.directories?.total && (
+          <p className="muted">目录 {current.directories.done || 0}/{current.directories.total}</p>
+        )}
         {current.error && <p className="op-failed">{current.error}</p>}
         <p role="status">已入库 {current.counts?.imported ?? 0} 组 · 待处理 {needsAttention} 组 · 失败 {current.counts?.failed ?? 0} 组
           {!!current.counts?.queued && ` · ${current.counts.queued} 组入库中`}</p>
-        <details>
-          <summary>分组统计</summary>
+        {(["discovered","auto_ready","recycle","unsupported"] as const).some(key => (current.counts?.[key] ?? 0) > 0) && <details>
+          <summary>其他分组</summary>
           <div className="temp-import-counts">
-            {(["discovered", "auto_ready", "queued", "imported", "needs_identification", "recycle", "unsupported", "failed"] as const)
+            {(["discovered", "auto_ready", "recycle", "unsupported"] as const)
               .filter(key => (current.counts?.[key] ?? 0) > 0).map(key => <span key={key}>{statuses[key]} {current.counts?.[key]}</span>)}
           </div>
-        </details>
+        </details>}
       </section>
       <div className="temp-import-filters">
         <SegmentedFilter
@@ -244,7 +246,7 @@ export function TempImportPage() {
         />
       </div>
       {groups.isLoading ? <Loading /> : groups.error ? <ErrorState error={groups.error} /> :
-        <section className="panel temp-import-list">
+        <section className="temp-import-list">
           {!groups.data?.items.length && <p className="muted">{["running", "queued", "waiting_retry"].includes(current.state || "") ? "扫描完成后显示待处理项目。" : "暂无项目。"}</p>}
           {groups.data?.items.map(group => <article className="temp-import-row" key={group.groupId}>
             <div className="temp-import-row-head">
@@ -293,9 +295,8 @@ function TempImportHistoryPageContent({ previewId }: { previewId: string }) {
   });
   return <>
     <PageHeader title="旧预演记录" />
-    <p className="muted">历史记录只供查看。</p>
     {history.isLoading ? <Loading /> : history.error ? <ErrorState error={history.error} /> :
-      <section className="panel temp-import-list">
+      <section className="temp-import-list">
         <p className="muted">{stateLabel(history.data?.state)} · 共 {history.data?.total || 0} 个视频</p>
         {history.data?.items.map(item => <article className="temp-import-row" key={item.fileId}>
           <strong>{item.source.path}</strong><p className="muted">{stateLabel(item.result?.status || item.status)}</p>

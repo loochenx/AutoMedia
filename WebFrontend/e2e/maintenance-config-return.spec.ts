@@ -19,11 +19,11 @@ test("维护配置来回只查看原事项，按钮不被底栏或收缩视口�
   await page.setViewportSize({ width: 320, height: 460 });
   await page.getByRole("combobox", { name: "配置项" }).selectOption("network");
   await expect(page.getByRole("heading", { name: "TMDB 元数据" })).toBeVisible();
-  const help = page.locator(".network-help summary");
-  await help.focus();
-  await page.keyboard.press("Enter");
-  await expect(page.getByText(/TMDB 连接失败时/)).toBeVisible();
-  expect(await help.evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+  const key = page.getByLabel("TMDB API Key");
+  await key.focus();
+  await expect(key).toBeFocused();
+  await expect(page.getByText("连接排查", {exact:true})).toHaveCount(0);
+  expect((await key.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await page.getByRole("link", { name: "返回维护事项" }).click();
   await expect(page).toHaveURL(/\/maintenance\?operation=telegram\.index\.recent$/);
   await expect(page.getByText("索引最近消息", { exact: true })).toBeVisible();

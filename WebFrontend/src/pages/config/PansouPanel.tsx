@@ -21,7 +21,7 @@ export function Pansou() {
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
-    <section className="panel narrow">
+    <section className="panel">
       <div className="panel-head">
         <h2>PanSou</h2>
         <button
@@ -40,7 +40,7 @@ export function Pansou() {
         </button>
       </div>
       <form
-        className="stack-form"
+        className="settings-form stack-form"
         onChange={() => { setTest(null); action.clearFeedback(); }}
         onSubmit={(event) => {
           event.preventDefault();
@@ -84,8 +84,8 @@ export function Pansou() {
       <ActionNotice feedback={action.feedback} />
       {test && <details className="secondary-details">
         <summary>插件 {test.pluginCount} 个 · 频道 {test.channelCount} 个</summary>
-        <p>插件 · {test.plugins?.join("、") || "未返回名称"}</p>
-        <p>频道 · {test.channels?.join("、") || "未返回名称"}</p>
+        {!!test.plugins?.length && <p>插件 · {test.plugins.join("、")}</p>}
+        {!!test.channels?.length && <p>频道 · {test.channels.join("、")}</p>}
       </details>}
     </section>
   );

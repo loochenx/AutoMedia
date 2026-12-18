@@ -44,18 +44,23 @@ export function ExternalSources() {
         <h2>外部来源</h2>
         <button className="primary" disabled={action.busy} onClick={() => setEditor("new")}>添加来源</button>
       </div>
-      <p className="muted">Torznab 按需补搜，RSS / Atom 定时收取。支持 115 分享、磁力和 ED2K。</p>
       <ActionNotice feedback={action.feedback} />
       {list.error && <ErrorState error={list.error} />}
       {list.isLoading && <Loading />}
       {list.data?.length === 0 && <Empty>尚未添加外部来源</Empty>}
-      <div className="list">
-        {list.data?.map(source => (
-          <article className="list-row source-row" aria-label={source.name} key={source.id}>
+      {!!list.data?.length && <div className="system-status-list">
+        {list.data.map(source => (
+          <article className="list-row" aria-label={source.name} key={source.id}>
             <div>
               <strong>{source.name}</strong>
-              <p>{sourceLabel(source.kind)} · {source.address}{source.tokenConfigured && " · 已配置密钥"}</p>
+              <p className="break-all">{sourceLabel(source.kind)} · {source.address}</p>
               {source.errorCode && <p><span className="text-warning">{externalSourceErrors[source.errorCode] ?? "来源异常"}</span></p>}
+              <details>
+                <summary>{!source.enabled ? "已停用 · " : ""}已收录 {source.resourceCount} 条</summary>
+                {(source.lastCheckedAt || source.lastSuccessAt) && <p>{source.lastCheckedAt && `上次检查 ${dateTimeLabel(source.lastCheckedAt)}`}{source.lastSuccessAt && ` · 上次成功 ${dateTimeLabel(source.lastSuccessAt)}`}</p>}
+                {source.lastCheckedAt && <p>上批结果 {source.lastResultCount} 条 · 不支持的条目 {source.unsupportedCount} 条</p>}
+                {source.enabled && source.nextRunAt && <p>下次执行 {dateTimeLabel(source.nextRunAt)}</p>}
+              </details>
             </div>
             <div className="row-actions">
               <button disabled={action.busy} onClick={() => setEditor(source)}>编辑</button>
@@ -72,15 +77,9 @@ export function ExternalSources() {
                 }) },
               ]} />
             </div>
-            <details>
-              <summary>{source.enabled ? "已启用" : "已停用"} · 已收录 {source.resourceCount} 条</summary>
-              <p>上次检查 {dateTimeLabel(source.lastCheckedAt)} · 上次成功 {dateTimeLabel(source.lastSuccessAt)}</p>
-              {source.lastCheckedAt && <p>上批结果 {source.lastResultCount} 条 · 不支持的条目 {source.unsupportedCount} 条</p>}
-              {source.enabled && source.nextRunAt && <p>下次执行 {dateTimeLabel(source.nextRunAt)}</p>}
-            </details>
           </article>
         ))}
-      </div>
+      </div>}
       {editor && <SourceEditor source={editor === "new" ? undefined : editor}
         onClose={() => setEditor(null)}
         onSave={() => {

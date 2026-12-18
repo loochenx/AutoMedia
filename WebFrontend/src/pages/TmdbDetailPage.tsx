@@ -169,7 +169,7 @@ export function TmdbDetailPage() {
           {media.overview && <p>{media.overview}</p>}
         </MediaOverview>
         {kind === "tv" && (
-          <section className="subscription-confirmation" aria-labelledby="subscription-confirmation-title">
+          <section aria-labelledby="subscription-confirmation-title">
             <h2 id="subscription-confirmation-title">确认订阅范围</h2>
             <div className="subscription-season-fields">
               <label>

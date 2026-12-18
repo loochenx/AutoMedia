@@ -9,8 +9,8 @@ import { api, post } from "../api";
 import { decisionHref,useDecisionLinks } from "../features/jobs/decisionInbox";
 import { EpisodeIdentityMapping } from "../components/EpisodeIdentityPanel";
 import { MediaOverview } from "../components/MediaOverview";
-import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, OffsetPager, PageHeader, Status, useConfirm } from "../components/UI";
-import { useActionFeedback, useVisiblePollInterval } from "../hooks";
+import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, OffsetPager, PageActions, PageHeader, Status, useConfirm } from "../components/UI";
+import { useActionFeedback, useCompactHeader, useVisiblePollInterval } from "../hooks";
 import type { components } from "../generated/api";
 import type { EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode } from "../types";
 import { dateTimeLabel, episodeCode, episodeOutputLabel, episodeStatusLabel } from "../uiLabels";
@@ -45,6 +45,7 @@ export function SubscriptionDetailPage() {
 
 function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: string }) {
   const [params, setSearchParams] = useSearchParams();
+  const compact = useCompactHeader();
   useRetainPosterPages(listUrl("/subscriptions", params));
   const location=useLocation();
   const { state: returnState }=location;
@@ -181,7 +182,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     await refresh();
   };
   const { badge, upcomingRelease } = subscriptionPresentation(detail.data);
-  const { season, startEpisode, initialReconcileState: initial, expectedCount, presentCount, missingCount } = detail.data;
+  const { season, startEpisode, initialReconcileState: initial } = detail.data;
   const isSeries = (detail.data.kind || "tv") === "tv";
   const waitingResource = (detail.data.episodes || []).filter(
     (episode) => episode.status === "waiting_resource",
@@ -218,7 +219,6 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       key: "reconcile",
       label: "缺集核对",
       icon: <RefreshCw size={16} />,
-      hint: "只比这一部：TMDB 上有、库里没有的集排进检索。",
       primary: true,
       disabled: action.busy || Boolean(detail.data.inventoryBlock?.reconcileJobId),
       onSelect: () => void action.run(
@@ -242,7 +242,6 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       key: "pack-fill",
       label: "手动补集",
       icon: <PackagePlus size={16} />,
-      hint: `从一个整包分享里挑出还缺的 ${waitingResource} 集。`,
       overflow: true,
       disabled: action.busy,
       onSelect: openPack,
@@ -251,7 +250,6 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       key: "mapping",
       label: "剧集映射",
       icon: <Layers size={16} />,
-      hint: "资源里的季号和集号是本订阅哪一集的别名；哪些同族条目的资源不归本订阅。",
       overflow: true,
       onSelect: () => openMapping(),
     }] : []),
@@ -351,7 +349,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     <>
       {back}
       <ReviewNextLink/>
-      <PageHeader title={detail.data.title || "订阅详情"} actions={actions} />
+      <PageHeader title={detail.data.title || "订阅详情"} actions={compact ? [] : actions} />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       {!params.get("action") && (params.get("packOp")
@@ -359,25 +357,21 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         : params.get("packBatch") && <Link to={"/resources?view=transfers&batch="+encodeURIComponent(params.get("packBatch")!)}>查看本次获取批次</Link>)}
       <div className="detail-stack">
         {!inventoryAvailable && <SubscriptionInventoryNotice block={detail.data.inventoryBlock} />}
-        {isSeries && initial && !detail.data.archivedAt && <section className="subscription-confirmation" aria-label="首次核对">
-          <p aria-live="polite">
+        {isSeries && initial && initial !== "succeeded" && !detail.data.archivedAt && (
+          <p className="muted" role="status">
             {initial === "queued" ? "首次核对已排队。"
               : initial === "running" ? "正在首次核对已播范围和 NAS 库存。"
               : initial === "waiting_retry" ? "首次核对暂未完成，系统会重试。"
               : initial === "failed" || initial === "cancelled" ? "首次核对未完成，可在任务中查看原因。"
-              : initial === "succeeded" && inventoryAvailable && expectedCount != null && presentCount != null && missingCount != null
-                ? `订阅范围：已播 ${expectedCount} 集，已入库 ${presentCount} 集，缺 ${missingCount} 集。`
-                : initial === "succeeded" ? "首次核对已完成，当前 NAS 库存暂未核实。"
-                : "首次核对尚未完成。"}
+              : "首次核对尚未完成。"}
           </p>
-        </section>}
+        )}
         <MediaOverview label="订阅概况" title={detail.data.title} poster={detail.data.posterURL}>
           <div className="media-overview-meta">
             {badge && <Status {...badge} />}
             <span>{subscriptionRange}</span>
           </div>
-          {typeof detail.data.overview === "string" && detail.data.overview && <p>{detail.data.overview}</p>}
-          {isSeries && initial !== "succeeded" && (
+          {isSeries && (
             <dl className="subscription-counts">
               {inventoryAvailable && <><div><dt>已入库</dt><dd>{importedEpisodes} 集</dd></div>
               <div><dt>缺少</dt><dd>{missingEpisodes} 集</dd></div></>}
@@ -385,10 +379,14 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
             </dl>
           )}
         </MediaOverview>
+        {compact && <PageActions actions={actions}/>}
+        {typeof detail.data.overview === "string" && detail.data.overview && <details className="secondary-details">
+          <summary>简介</summary><p>{detail.data.overview}</p>
+        </details>}
         {isSeries ? <section className="subscription-episodes">
           <h2>分集状态</h2>
           {inventoryAvailable && detail.data.episodes.some((episode) => episode.deliveryReceipt) && (
-            <details className="subscription-confirmation" aria-label="NAS 入库回执"><summary>入库回执</summary>
+            <details className="secondary-details" aria-label="NAS 入库回执"><summary>入库回执</summary>
               <p>回执只确认 STRM 已写入 NAS，不代表播放器已收录。</p>
               {detail.data.deliveryBatches?.map(({ episodes }) => (
                 <details key={episodes.map(({ season, episode }) => `${season}x${episode}`).join(";")}>

@@ -54,7 +54,7 @@ describe("本地资产索引", () => {
     expect(screen.getByText("疑似缺失", { selector: "span" })).toHaveTextContent("2");
     expect(screen.getByText("累计已确认缺失", { selector: "span" })).toHaveTextContent("3");
     expect(await screen.findByText("媒体身份冲突")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "管理定时扫描" })).toHaveAttribute("href", "/maintenance#inventory-schedule");
+    expect(screen.getByRole("link", { name: "定时扫描" })).toHaveAttribute("href", "/maintenance#inventory-schedule");
   });
   it("登记前确认挂载和标识写入，提交冻结配置", async () => {
     const calls = renderPage({ data: { ...overview, roots: [] } });
@@ -88,6 +88,7 @@ describe("本地资产索引", () => {
     await screen.findByText("媒体身份冲突");
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     expect(await screen.findByText("下一页文件.strm")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "扫描历史" }));
     fireEvent.change(screen.getByLabelText("选择扫描记录"), { target: { value: "scan-old" } });
     await waitFor(() => expect(calls.some((call) => call.path.includes("/scans/scan-old/issues?limit=50&offset=0"))).toBe(true));
   });
@@ -109,6 +110,7 @@ describe("本地资产索引", () => {
   it("交付登记单独标识，不能读作完整目录扫描", async () => {
     const delivery = { ...scan, id: "delivery-1", status: "delivery" };
     renderPage({ data: { ...overview, roots: [{ ...root, latestScan: delivery }] }, scans: [delivery] });
+    fireEvent.click(await screen.findByRole("button", { name: "扫描历史" }));
     expect(await screen.findByRole("option", { name: /交付登记/ })).toBeTruthy();
     expect(screen.getByText("交付登记：只记录已交付资产，非完整目录扫描。")).toBeTruthy();
   });

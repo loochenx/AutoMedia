@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { useDecisionInbox } from "../features/jobs/decisionInbox";
 import { api } from "../api";
-import { DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
+import { DetailBackLink, ErrorState, Loading, PageHeader, Status } from "../components/UI";
 import { dateTimeLabel } from "../uiLabels";
 import { LogsPanel } from "./logsParts";
 import type { DashboardDrive, DashboardResponse, JobSummaryResponse, SystemStatus } from "../types";
@@ -74,7 +74,7 @@ function SystemStatusPage() {
           <div className="panel-head"><h2 id="connection-status-heading">连接</h2></div>
           {dashboard.isLoading ? <Loading /> : dashboard.error ? <ErrorState error={dashboard.error} /> : <div className="system-status-list">
             {syncIssue && <article className="list-row">
-              <div><strong>Telegram 频道未及时更新</strong><p>{lastSync ? `上次同步 ${dateTimeLabel(lastSync)}` : "暂无已确认的同步时间"}</p></div>
+              <div><strong>Telegram 频道未及时更新</strong>{lastSync && <p>上次同步 {dateTimeLabel(lastSync)}</p>}</div>
               <Link to="/config?tab=channels">查看频道</Link>
             </article>}
             <article className="list-row">
@@ -88,17 +88,14 @@ function SystemStatusPage() {
           </div>}
         </section>
       </div>
-      {(!dashboard.error || dashboard.data) && <section className="panel" aria-labelledby="recent-imported-heading">
+      {!!recentImported.length && <section className="panel" aria-labelledby="recent-imported-heading">
         <div className="panel-head">
           <h2 id="recent-imported-heading">最近入库</h2>
-          {typeof dashboard.data?.stats?.importedRecently === "number" && <span className="muted">近 7 天 {dashboard.data.stats.importedRecently} 条</span>}
         </div>
-        {dashboard.isLoading ? <Loading /> : recentImported.length > 0
-          ? <div className="system-status-list">{recentImported.map((task, index) => <article className="list-row" key={task.id || index}>
+        <div className="system-status-list">{recentImported.map((task, index) => <article className="list-row" key={task.id || index}>
             <div><strong>{task.title || "未命名媒体"}</strong><p>{task.season != null && task.episode != null && (task.season > 0 || task.episode > 0) ? `第 ${task.season} 季第 ${task.episode} 集` : "电影"}</p></div>
             <time dateTime={task.completedAt || task.updatedAt || undefined}>{dateTimeLabel(task.completedAt || task.updatedAt)}</time>
           </article>)}</div>
-          : <Empty>暂无入库记录</Empty>}
       </section>}
     </div>
   </>;
