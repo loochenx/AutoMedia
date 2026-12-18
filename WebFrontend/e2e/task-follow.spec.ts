@@ -43,3 +43,48 @@ test("跟进任务在导航提示，不占正文；重试确认与解除跟进�
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(mutations).toEqual([]);
 });
+
+test("跟进只请求最近 24 小时的最后 20 个任务，列表不在其他页面展开", async ({ page }) => {
+  const key = "automedia.activeJobs.v1";
+  const ids = Array.from({length: 25}, (_, index) => `job:bound-${index + 1}`);
+  const visibleIds = ids.slice(-20);
+  await page.addInitScript(({ key, ids }) => {
+    const now = Date.now();
+    localStorage.setItem(key, JSON.stringify([
+      ...ids.map(id => ({id, addedAt: now - 1000})),
+      {id: "job:expired", addedAt: now - 25 * 60 * 60 * 1000},
+    ]));
+  }, {key, ids});
+  let requests = 0;
+  const writes: string[] = [];
+  await page.route("**/api/v1/**", route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() !== "GET") writes.push(req.method());
+    if (url.pathname.endsWith("/auth/session")) return route.fulfill({json: {authenticated: true, csrfToken: "fixture"}});
+    if (url.pathname.endsWith("/jobs/track")) {
+      requests++;
+      const live = url.searchParams.getAll("ids");
+      expect(live).toEqual(visibleIds);
+      return route.fulfill({json: {items: live.map(id => ({id, title:`跟进 ${id}`, kind:"demo", state:"queued"})), missingIds:[]}});
+    }
+    if (url.pathname.endsWith("/jobs")) return route.fulfill({json: {items:[], nextCursor:null}});
+    return route.fulfill({json:{}});
+  });
+  await page.goto("/manage");
+  const nav = page.getByRole("navigation", {name:page.viewportSize()!.width < 768 ? "底部导航" : "主导航"});
+  const tasks = nav.getByRole("link", {name:"任务", exact:true});
+  await expect(tasks.locator(".task-follow-count")).toHaveText("20");
+  await expect(tasks).toHaveAttribute("href", "/jobs");
+  await expect(page.locator(".mini-job, .job-float")).toHaveCount(0);
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key) || "[]")
+    .map((item: {id: string}) => item.id), key)).toEqual(visibleIds);
+  await tasks.click();
+  await page.getByRole("link", {name:"查看跟进任务"}).click();
+  const list = page.getByRole("region", {name:"我触发的任务"});
+  await expect(list.getByRole("article")).toHaveCount(20);
+  await expect(list.getByText("跟进 job:bound-6", {exact:true})).toBeVisible();
+  await expect(list.getByText("跟进 job:expired", {exact:true})).toHaveCount(0);
+  expect(requests).toBeGreaterThan(0);
+  expect(writes).toEqual([]);
+});

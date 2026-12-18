@@ -37,6 +37,11 @@ test("剪贴板两种方式均被拒绝，只有明确打开才显示不含追�
   await expect(dialog.getByRole("textbox",{name:"链接",exact:true})).toHaveValue(magnet);
   await expect(dialog).toContainText("不含追踪器参数");
   expect(await page.content()).not.toContain(token);
+  const persisted = await page.evaluate(() => JSON.stringify({
+    local: Object.entries(localStorage), session: Object.entries(sessionStorage), cookie: document.cookie,
+  }));
+  expect(persisted).not.toContain(token);
+  expect(persisted).not.toContain(hash);
   await dialog.getByRole("button",{name:"关闭"}).click();
   await expect(dialog).toHaveCount(0);
   await expect(manual).toBeFocused();
@@ -135,4 +140,33 @@ for (const width of [320,390]) test(`${width}px：订阅详情的缺集核对在
   await page.getByText("简介",{exact:true}).click();
   await expect(page.getByText(overview)).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+test("来源访问码可查看和复制，不保存在浏览器存储", async ({ page }) => {
+  await installMobileFixtures(page);
+  const accessCode = "SYNTHETIC_SOURCE_ACCESS_1626";
+  const shareURL = `https://share.example.test/s/fixture?pwd=${accessCode}`;
+  await page.addInitScript(expected => {
+    Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
+      writeText: async (text: string) => { document.body.dataset.copyCheck = text === expected ? "matched" : "wrong"; },
+    }});
+  }, shareURL);
+  await page.route("**/api/v1/resources/access-test", route => route.fulfill({json:{
+    id:"access-test", title:"测试分享", displayName:"测试分享", structuredKind:"movie", transferType:"share",
+    shareURL, linkState:"unchecked", validationEvents:[], origins:[
+      {id:"origin", sourceName:"示例来源", title:"测试分享", transferType:"share", shareURL, accessCode},
+    ],
+  }}));
+  await page.goto("/resources/access-test");
+  await page.getByRole("tab", {name:"全部来源 1"}).click();
+  const origin = page.getByRole("article").filter({hasText:"示例来源"});
+  await expect(origin.getByText(new RegExp(accessCode))).toBeVisible();
+  await origin.getByRole("button", {name:"复制链接"}).click();
+  await expect(page.locator("body")).toHaveAttribute("data-copy-check", "matched");
+  await expect(page.getByText("已复制", {exact:true})).toBeVisible();
+  const persisted = await page.evaluate(() => JSON.stringify({
+    local:Object.entries(localStorage), session:Object.entries(sessionStorage), cookie:document.cookie,
+  }));
+  expect(persisted).not.toContain(accessCode);
+  expect(persisted).not.toContain(shareURL);
 });

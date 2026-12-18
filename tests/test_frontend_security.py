@@ -21,28 +21,40 @@ def test_no_unsafe_html_or_inline_event_handlers():
     assert "insertAdjacentHTML" not in source
 
 
-def test_active_job_tracker_bounds_storage_and_display():
+def test_active_job_tracker_bounds_storage_and_scopes_rendering():
+    tracker = (FRONTEND / "src/contexts/JobTrackerContext.tsx").read_text(encoding="utf-8")
+    shell = (FRONTEND / "src/components/AppShell.tsx").read_text(encoding="utf-8")
+    jobs = (FRONTEND / "src/pages/JobsPage.tsx").read_text(encoding="utf-8")
     source = frontend_source()
     styles = "\n".join(path.read_text() for path in sorted((FRONTEND / "src").rglob("*.css")))
 
-    assert "slice(-20)" in source
-    assert "24 * 60 * 60 * 1000" in source
-    assert "sorted.slice(0, 3)" in source
+    # Both reload and insertion trim the same stored IDs; the full set of
+    # bounded jobs is not a floating overlay. Browser checks exercise the
+    # cutoff, request count, storage, main navigation and rendered case.
+    assert tracker.count("slice(-20)") == 2
+    assert "const MAX_AGE = 24 * 60 * 60 * 1000" in tracker
+    assert "Number(item?.addedAt || 0) > cutoff" in tracker
+    assert "trackedIds.includes(item.id)" in tracker
     assert "typeof payload.jobId" in source
-    assert ".job-float" in styles
-    assert re.search(r"max-height:\s*60d?vh", styles)
+    assert 'to={to}' in shell and 'to="/jobs?follow=1"' not in shell
+    assert "follow.content" in jobs and "follow.content" not in shell
+    assert ".job-float" not in styles
 
 
 def test_resource_library_displays_access_code_without_persisting_it_locally():
+    resource = (FRONTEND / "src/pages/ResourceDetailPage.tsx").read_text(encoding="utf-8")
     source = frontend_source()
 
-    assert "/api/v1/resources/recheck-permanent" in source
+    assert "/api/v1/resources/recheck-permanent" in resource
     assert "/reveal-access" not in source
-    assert "origin.accessCode" in source
-    assert "访问码" in source
-    assert "onCopy(origin.shareURL)" in source
-    assert 'action.run(() => copyText(url), "已复制")' in source
-    assert "safeExternalUrl(origin.sourceURL)" in source
+    assert "origin.accessCode" in resource
+    assert "访问码" in resource
+    assert "onCopy(origin.shareURL)" in resource
+    assert "onCopy={copyResource}" in resource
+    assert "await copyText(target.clipboard)" in resource
+    assert "setCopyFallback({manual:target.manual,trimmedMagnet:target.trimmedMagnet})" in resource
+    assert "safeExternalUrl(origin.sourceURL)" in resource
+    assert not re.search(r"localStorage|sessionStorage|writeStored|indexedDB", resource)
     assert "localStorage.setItem(secret" not in source
 
 
