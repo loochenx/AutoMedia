@@ -157,6 +157,7 @@ type FetchHandlers = {
   preview?: unknown;
   previewWithManifest?: unknown;
   commit?: unknown;
+  commitStatus?: number;
   packScan?: unknown;
   resume?: Record<string, unknown>;
 };
@@ -171,7 +172,7 @@ function stubFetch(handlers: FetchHandlers = {}, calls: StubCall[] = []) {
         || handlers.preview || previewBody);
     }
     if (url.includes("/message/commit")) {
-      return response(handlers.commit ?? { scanJobs: [], attachedTaskCount: 1 });
+      return response(handlers.commit ?? { scanJobs: [], attachedTaskCount: 1 }, handlers.commitStatus);
     }
     // 带作业号的是那次扫描的答案，不带的是「这部还剩什么可挑」——前者更具体，
     // 得先认。
@@ -215,6 +216,70 @@ describe("批量补集", () => {
   async function upload(file = new File(["fixture"], "episode.torrent")) {
     fireEvent.change(await screen.findByLabelText(/选择配套的 .torrent 文件/), {target: {files: [file]}});
   }
+
+  const registered = {...verified, rows: [{...verified.rows[0], state: "matched"}],
+    archiveProof: {sourceHost: "archive.example.org"}};
+  it("登记归档免传文件，显示来源和整包范围；选择后只提交一次", async () => {
+    const calls = stubFetch({preview: registered});
+    renderPage();
+    await toPreview(magnet);
+    expect(await screen.findByText("清单来源：archive.example.org")).toBeVisible();
+    expect(screen.getByText(/115 将下载整个种子：4 个文件/)).toBeVisible();
+    expect(screen.queryByLabelText(/选择配套的 .torrent 文件/)).toBeNull();
+    const choice = screen.getByRole("checkbox", {name: /用 磁力/});
+    expect(choice).not.toBeChecked();
+    fireEvent.click(choice);
+    expect(calls.filter(c=>c.url.endsWith("/message/commit"))).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", {name: "离线下载 · 1 项"}));
+    await waitFor(()=>expect(calls.filter(c=>c.url.endsWith("/message/commit")).map(c=>c.body)).toEqual([{
+      text: magnet, operationId: expect.any(String),
+      registeredArchive: true, selections: [{url: magnet, subscriptionId: "sub-tv", taskIds: ["task-6"],
+        action: "offline_download", torrentFingerprint: scope.fingerprint}],
+    }]));
+    expect(calls.filter(c=>c.url.endsWith("/message/preview")).map(c=>c.body)).toEqual([{text:magnet, subscriptionIds:["sub-tv"]}]);
+    expect(calls.some(c=>c.url.includes("archive.example.org"))).toBe(false);
+  });
+
+  it("返回修改后不得沿用归档授权，重新预览旧服务的候选不被采信", async () => {
+    const handlers: FetchHandlers = {preview: registered};
+    const calls = stubFetch(handlers);
+    renderPage(); await toPreview(magnet);
+    await screen.findByText("清单来源：archive.example.org");
+    fireEvent.click(screen.getByRole("button", {name:"返回修改"}));
+    const other = magnet.replace("Fixture", "Another");
+    handlers.preview = {...verified, rows:[{...verified.rows[0], url:other}]};
+    fireEvent.change(await openCompose(), {target: {value: other}});
+    fireEvent.click(screen.getByRole("button", {name:"看看能补什么"}));
+    expect(await screen.findByText(/服务未核实剧集文件清单/)).toBeVisible();
+    expect(screen.queryByText(/清单来源/)).toBeNull();
+    expect(screen.queryByRole("checkbox", {name:/用 磁力/})).toBeNull();
+    expect(calls.filter(c=>c.url.endsWith("/message/commit"))).toHaveLength(0);
+  });
+
+  it.each([
+    ["跨订阅", {...registered, rows:[{...registered.rows[0], matches:[{...match, subscriptionId:"unselected"}]}]}],
+    ["多个目标", {...registered, rows:[{...registered.rows[0], matches:[{...match, fills:[...match.fills, ...match.fills]}]}]}],
+    ["错误的来源", {...registered, archiveProof:{...registered.archiveProof, sourceHost:"archive.example.org/path"}}],
+  ])("归档候选不精确或无法验证（%s）不显示可授权的剧集", async (_, data) => {
+    const calls = stubFetch({preview: data});
+    renderPage(); await toPreview(magnet);
+    expect(await screen.findByText(/服务未核实剧集文件清单/)).toBeVisible();
+    expect(screen.queryByText(/清单来源/)).toBeNull();
+    expect(screen.queryByRole("checkbox", {name:/用 磁力/})).toBeNull();
+    expect(calls.filter(c=>c.url.endsWith("/message/commit"))).toHaveLength(0);
+  });
+
+  it("归档提交结果不明时只查询回执，不重复 POST 或把清单写入地址", async () => {
+    const calls = stubFetch({preview:registered, commit:{detail:"unavailable"}, commitStatus:503});
+    renderPage(); await toPreview(magnet);
+    fireEvent.click(await screen.findByRole("checkbox", {name:/用 磁力/}));
+    fireEvent.click(screen.getByRole("button", {name:"离线下载 · 1 项"}));
+    fireEvent.click(await screen.findByRole("button", {name:"再次核对回执"}));
+    await waitFor(()=>expect(calls.filter(c=>c.url.includes("/message/operations/")).length).toBeGreaterThan(1));
+    expect(calls.filter(c=>c.url.endsWith("/message/commit"))).toHaveLength(1);
+    expect(screen.queryByRole("button",{name:"离线下载 · 1 项"})).toBeNull();
+    expect(screen.getByTestId("address")).not.toHaveTextContent(registered.archiveProof.sourceHost);
+  });
 
   it("目录磁力凭清单核对正片；单独选择、确认后才提交整包", async () => {
     const calls = stubFetch({preview: unresolved, previewWithManifest: verified});
