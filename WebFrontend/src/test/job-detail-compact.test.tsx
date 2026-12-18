@@ -31,6 +31,60 @@ function mountDetail(job: Record<string, unknown>) {
 }
 
 describe("任务详情", () => {
+  const partialSearch = {
+    jobId: "search-job", kind: "search", state: "succeeded",
+    updatedAt: "2026-12-15T10:00:00Z", result: "部分渠道未完成检索",
+  };
+
+  it("已接收的转存显示 115 处理状态和下次检查，补搜结果仅作历史", async () => {
+    mountDetail({
+      id: "media:transfer", kind: "media_pipeline", title: "示例剧集 S01E06",
+      state: "running", pipelineState: "transferring", transferState: "submitted",
+      providerState: "pending", nextCheckAt: "2026-12-15T10:02:00Z",
+      episodeWork: partialSearch, events: [],
+    });
+    expect(await screen.findByText("执行中")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent(/115 处理中 · 下次检查 .+/);
+    expect(screen.queryByText("待重试")).not.toBeInTheDocument();
+    expect(screen.queryByText("部分渠道未完成检索")).not.toBeInTheDocument();
+    expect(screen.getByText("上次补搜：部分渠道未完成检索")).not.toBeVisible();
+    fireEvent.click(screen.getByText("执行记录与任务信息"));
+    expect(screen.getByText("上次补搜：部分渠道未完成检索")).toBeVisible();
+  });
+
+  it("仍在等待资源时，最近补搜结果会给出即时反馈", async () => {
+    mountDetail({
+      id: "media:search", kind: "media_pipeline", title: "示例剧集 S01E06",
+      state: "waiting_resource", pipelineState: "waiting_resource", episodeWork: partialSearch, events: [],
+    });
+    expect(await screen.findByText("部分渠道未完成检索")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("部分渠道未完成检索");
+    expect(screen.queryByText(/上次补搜/)).not.toBeInTheDocument();
+  });
+
+  it("真正的转存退避仍显示待重试与当前原因，不被上次补搜盖住", async () => {
+    mountDetail({
+      id: "media:retry", kind: "media_pipeline", title: "示例剧集 S01E06",
+      state: "waiting_retry", pipelineState: "pending_transfer", episodeWork: partialSearch, events: [],
+      error: { message: "链接检测暂不可用，稍后重试" },
+    });
+    expect(await screen.findByText("待重试")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("链接检测暂不可用，稍后重试");
+    expect(screen.queryByText("部分渠道未完成检索")).not.toBeInTheDocument();
+  });
+
+  it("失败任务不被仍在排队的旧补搜盖住，可继续处理真实原因", async () => {
+    mountDetail({
+      id: "media:failed", kind: "media_pipeline", title: "示例剧集 S01E06",
+      state: "failed", pipelineState: "failed", subscriptionId: "sub-1", season: 1, episode: 6,
+      domainTaskId: "failed", episodeWork: { ...partialSearch, state: "queued", result: null }, events: [],
+      error: { code: "file_target_conflict", message: "原转存文件与本集不匹配" },
+    });
+    expect(await screen.findByRole("button", { name: "前往指认文件" })).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("原转存文件与本集不匹配");
+    expect(screen.queryByText("补搜已排队")).not.toBeInTheDocument();
+  });
+
   it("展示任务记录的整理编号并按订阅编号返回", async () => {
     mountDetail({
       id: "media:task-1", kind: "media_pipeline", module: "media", title: "沧元图 S02E01",

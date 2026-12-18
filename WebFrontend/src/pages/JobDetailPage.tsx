@@ -13,6 +13,11 @@ import { listUrl } from "./detailNav";
 import type { JobDetail } from "../types";
 import { dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, resourceWaitLabels, transferStateLabel } from "../uiLabels";
 
+function searchIsCurrent(job: JobDetail) {
+  return job.kind === "media_pipeline"
+    && ["pending_search", "searching", "waiting_resource"].includes(job.pipelineState || job.state);
+}
+
 export function JobDetailPage() {
   const { jobId = "" } = useParams();
   const navigate = useNavigate();
@@ -31,7 +36,9 @@ export function JobDetailPage() {
     refetchInterval: query => {
       const job = query.state.data;
       if (query.state.status === "error" || document.hidden) return false;
-      if (job && (episodeWorkActive(job.episodeWork) || (acceptedSearch && job.episodeWork?.jobId !== acceptedSearch) || checkOnly)) return 3000;
+      if (job?.episodeWork?.kind === "review" && episodeWorkActive(job.episodeWork)) return 3000;
+      if (job && searchIsCurrent(job) && (episodeWorkActive(job.episodeWork)
+        || (acceptedSearch && job.episodeWork?.jobId !== acceptedSearch) || checkOnly)) return 3000;
       if (job && tracksOriginalTransfer(job) && job.transferState !== "completed") return 10000;
       return isFinishedJob(job?.state) ? false : 3000;
     },
@@ -65,8 +72,14 @@ export function JobDetailPage() {
   const waitAction = resourceWaitAction(job);
   const originalTransferReview = tracksOriginalTransfer(job);
   const diagnosticUrl = `/api/v1/jobs/${encodeURIComponent(job.id)}/diagnostics`;
-  const work = job.episodeWork;
-  const workPending = episodeWorkActive(work) || Boolean(acceptedSearch && work?.jobId !== acceptedSearch);
+  const inSearch = searchIsCurrent(job);
+  // A previous search stays useful as history, not as the live transfer status.
+  const hiddenSearchWork = job.episodeWork?.kind === "search" && !inSearch;
+  const work = hiddenSearchWork ? null : job.episodeWork;
+  const lastSearch = hiddenSearchWork && !episodeWorkActive(job.episodeWork) ? job.episodeWork : null;
+  const workPending = episodeWorkActive(work) || Boolean(inSearch && acceptedSearch && work?.jobId !== acceptedSearch);
+  const providerIsProcessing = job.pipelineState === "transferring" && job.state === "running"
+    && (job.providerState === "pending" || job.providerState === "processing" || job.providerState === "queued");
   const waitsAutomatically = job.resourceWait?.reason === "link_backoff";
   const currentReason = job.episodeReviewResult || job.error?.message || job.deliveryHoldReason
     || (job.resourceWait ? resourceWaitLabels[job.resourceWait.reason] : "")
@@ -96,12 +109,15 @@ export function JobDetailPage() {
         {currentReason && !workPending && (job.error && !job.episodeReviewResult && !workPending
           ? <section className="failure-panel" role="alert"><p className="failure-message">{currentReason}</p></section>
           : <p className="job-current-reason">{currentReason}</p>)}
+        {providerIsProcessing && <p role="status">
+          115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
+        </p>}
         {work ? <p role="status">
           {episodeWorkLabel(work)}{work.nextRunAt ? ` · ${dateTimeLabel(work.nextRunAt)}` : ""}
         </p> : workPending && <p role="status">补搜已排队</p>}
         {job.resourceWait?.retryAt && <p className="job-next-step">重试时间 {dateTimeLabel(job.resourceWait.retryAt)}</p>}
         <div className="job-next-actions" aria-label="下一步操作">
-          {checkOnly ? <button disabled={action.busy} onClick={() => void action.run(async () => {
+          {inSearch && checkOnly ? <button disabled={action.busy} onClick={() => void action.run(async () => {
             if (!job.domainTaskId) return null;
             const current = await checkEpisodeSearch([job.domainTaskId]);
             if (current) setAccepted({ owner: jobId, id: current.jobId });
@@ -160,7 +176,7 @@ export function JobDetailPage() {
                 读的人还得先分辨哪几行是真的。没有就不占地方。 */}
             {job.targetDir && <><span>临时目录</span><strong>{job.targetDir}</strong></>}
             {job.elapsedSeconds != null && <><span>已等待</span><strong>{formatDuration(job.elapsedSeconds)}</strong></>}
-            {job.nextCheckAt && <><span>下次检查</span><strong>{dateTimeLabel(job.nextCheckAt)}</strong></>}
+            {job.nextCheckAt && !providerIsProcessing && <><span>下次检查</span><strong>{dateTimeLabel(job.nextCheckAt)}</strong></>}
             {job.lastReceiveCheckedAt && <><span>上次核对</span><strong>{dateTimeLabel(job.lastReceiveCheckedAt)}</strong></>}
             {job.sharedTransfer && <><span>共享季包</span><strong>{`${job.relatedEpisodeCount || 0} 集共用一次转存`}</strong></>}
           </div>
@@ -180,6 +196,7 @@ export function JobDetailPage() {
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>
           <p className="muted">功能：{job.functionLabel || "系统作业"}</p>
+          {lastSearch && <p className="muted">上次补搜：{episodeWorkLabel(lastSearch)}</p>}
           {job.error?.code && <p className="failure-code">错误标识 {job.error.code}</p>}
           <div className="timeline-head">
             <h3>执行时间线</h3>

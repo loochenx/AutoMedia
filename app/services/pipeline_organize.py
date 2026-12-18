@@ -53,14 +53,18 @@ class OrganizeStage:
             return None
         from app.services.episode_identity.execution_files import validated_output_task
         from app.services.episode_identity.files import assert_task_file_evidence
-        if self.store.conn.in_transaction:
-            raise RuntimeError('organize_identity_requires_idle_connection')
-        self.store.conn.execute('BEGIN')
+        # The directory-intent fence runs inside its owner's write transaction.
+        # Read that same snapshot; never finish or roll back the owner's work.
+        conn = self.store.conn
+        owns_snapshot = not conn.in_transaction
+        if owns_snapshot:
+            conn.execute("BEGIN")
         try:
-            validated_output_task(self.store.conn,task)
-            return assert_task_file_evidence(self.store.conn,task['id'])
+            validated_output_task(conn, task)
+            return assert_task_file_evidence(conn, task["id"])
         finally:
-            self.store.conn.rollback()
+            if owns_snapshot:
+                conn.rollback()
 
     async def _verify_identity_source(self,task: Task,context: FrozenDeliveryContext,client: Any) -> None:
         if not isinstance(context,FrozenDeliveryContextV2):

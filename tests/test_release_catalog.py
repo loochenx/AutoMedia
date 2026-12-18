@@ -82,9 +82,9 @@ def test_release_promotion_keeps_each_version_and_does_not_move_pointers_back(ca
     other_runtime = catalog_module.runtime_catalog_tag('e' * 64)
 
     def create(command, *, check):
-        assert check and command[:4] == ['docker', 'buildx', 'imagetools', 'create']
+        assert check and command[:5] == ['docker', 'buildx', 'imagetools', 'create', '--prefer-index=false']
         digest = command[-1]
-        for reference in command[5:-1:2]:
+        for reference in command[6:-1:2]:
             tag = reference.rsplit(':', 1)[1]
             registry[tag] = releases[digest]
             calls.append(tag)

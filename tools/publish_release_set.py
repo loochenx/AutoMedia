@@ -75,7 +75,9 @@ def publish_pointers(version, revision, normal_digest, catalog_digest, runtime_t
     number = _version_number(version)
 
     def tag(digest, *names):
-        command = ['docker', 'buildx', 'imagetools', 'create']
+        # A single manifest must not be wrapped in a new index: the public
+        # pointer is required to name the exact digest verified by the gate.
+        command = ['docker', 'buildx', 'imagetools', 'create', '--prefer-index=false']
         for name in names:
             command.extend(['--tag', f'{REPOSITORY}:{name}'])
         subprocess.run([*command, digest], check=True)

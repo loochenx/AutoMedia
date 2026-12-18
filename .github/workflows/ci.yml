@@ -162,12 +162,17 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
+      - name: Resolve immutable Debian build base
+        run: |
+          base=$(tools/ffprobe_python_base.sh)
+          echo "FFPROBE_PYTHON_BASE=$base" >> "$GITHUB_ENV"
       - uses: docker/build-push-action@v7
         with:
           context: .
           tags: automedia:ci
           load: true
           build-args: |
+            AUTOMEDIA_PYTHON_BASE=${{ env.FFPROBE_PYTHON_BASE }}
             AUTOMEDIA_REVISION=${{ github.sha }}
             AUTOMEDIA_VERSION=${{ steps.docker_identity.outputs.version }}
           push: false
@@ -192,6 +197,28 @@ jobs:
           with TemporaryDirectory() as root:
               print(exercise(Path(root), "automedia:ci", "automedia-hold:ci", None, None, offline=True))
           PYTHON
+      - name: Compare full and slim ffprobe on offline media fixtures and real image layers
+        env:
+          IMAGE_VERSION: ${{ steps.docker_identity.outputs.version }}
+        run: bash tools/ffprobe_image_trial.sh
+      - name: Rehearse immutable runtime push gate without registry writes
+        env:
+          IMAGE: docker.io/loochenx/automedia
+          REVISION: ${{ github.sha }}
+          VERSION: ${{ steps.docker_identity.outputs.version }}
+        run: |
+          tools/build_ffprobe_release.sh check-only
+          docker run --rm --network none --entrypoint cat automedia:release-normal \
+            /usr/share/doc/automedia-ffprobe/BUILD-ID > "$RUNNER_TEMP/ffprobe-trial/rebuild-id.txt"
+          cmp "$RUNNER_TEMP/ffprobe-trial/BUILD-ID" "$RUNNER_TEMP/ffprobe-trial/rebuild-id.txt"
+      - name: Keep ffprobe fixture results, image sizes and corresponding source
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ffprobe-trial-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ffprobe-trial
+          retention-days: 7
+          if-no-files-found: warn
       - name: Verify both image migration CLIs on the same v6.0.1 UX fixture
         shell: bash
         env:
