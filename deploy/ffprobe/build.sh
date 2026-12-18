@@ -5,7 +5,9 @@ export LC_ALL=C DEBIAN_FRONTEND=noninteractive
 . /etc/os-release
 test "$ID:$VERSION_CODENAME" = "debian:trixie"
 sources=/etc/apt/sources.list.d/debian.sources
-grep -q '^Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' "$sources"
+# Debian 13 transitioned from .gpg to .pgp; both are distribution keyrings.
+awk '$1 == "Signed-By:" {n++; if ($2 !~ /^\/usr\/share\/keyrings\/debian-archive-keyring\.(pgp|gpg)$/ || NF != 2) bad=1}
+     END {if (!n || bad) exit 1}' "$sources" || { echo "Unexpected Debian archive keyring" >&2; exit 1; }
 sed -i 's/^Types: deb$/Types: deb deb-src/' "$sources"
 apt-get update
 apt-get install -y --no-install-recommends build-essential dpkg-dev xz-utils nasm pkg-config zlib1g-dev patch
@@ -20,7 +22,10 @@ cd /build/ffmpeg
 test "$(dpkg-parsechangelog -S Version)" = "$version"
 SOURCE_DATE_EPOCH=$(date -ud "$(dpkg-parsechangelog -S Date)" +%s)
 export SOURCE_DATE_EPOCH
+export DEB_BUILD_MAINT_OPTIONS=hardening=+all
 ./configure --prefix=/usr/local --enable-shared --disable-static --disable-gpl --disable-nonfree \
+  --extra-cflags="$(dpkg-buildflags --get CFLAGS) $(dpkg-buildflags --get CPPFLAGS)" \
+  --extra-ldflags="$(dpkg-buildflags --get LDFLAGS)" \
   --disable-version3 --disable-autodetect --disable-network --disable-doc --disable-debug \
   --disable-everything --disable-programs --enable-ffprobe --enable-small --disable-hwaccels \
   --disable-avdevice --disable-avfilter --disable-postproc --disable-swscale --enable-swresample \

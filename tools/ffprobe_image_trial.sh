@@ -34,9 +34,14 @@ python3 tools/ffprobe_image_sizes.py "$RUNNER_TEMP/ffprobe-reference.tar" \
 for role in automedia:ci automedia-hold:ci; do
     docker image inspect --format '{{json .RootFS.Layers}}' "$role" >> "$out/normal-hold-layers.txt"
     docker run --rm --network none --entrypoint /bin/sh "$role" -ec \
-       'command -v ffprobe >/dev/null; ! command -v ffmpeg; ffprobe -version'
+       'command -v ffprobe >/dev/null; if command -v ffmpeg; then exit 1; fi; ffprobe -version'
 done
 test "$(sort -u "$out/normal-hold-layers.txt" | wc -l)" -eq 1
 docker buildx build --target ffprobe-source --platform linux/amd64 --output "type=local,dest=$out/corresponding-source" .
 test -n "$(find "$out/corresponding-source" -type f -name '*.dsc' -print -quit)"
+docker run --rm --network none --entrypoint cat automedia:ci \
+    /usr/share/doc/automedia-ffprobe/BUILD-ID > "$out/BUILD-ID"
+cmp "$out/BUILD-ID" "$out/corresponding-source/BUILD-ID"
+(cd "$out/corresponding-source" && sha256sum -c SOURCE.SHA256)
+
 { echo '### ffprobe image trial (linux/amd64; gzip, bytes)'; echo '```json'; cat "$out/sizes.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
