@@ -5988,6 +5988,8 @@ export interface components {
             selections: components["schemas"]["MessageSelection"][];
             /** Text */
             text: string;
+            /** Torrentmetadata */
+            torrentMetadata?: string | null;
         };
         /** MessageCommitResponse */
         MessageCommitResponse: {
@@ -6067,6 +6069,10 @@ export interface components {
         MessageLinkRow: {
             /** Hasaccesscode */
             hasAccessCode: boolean;
+            /** Issue */
+            issue?: string | null;
+            /** Issuetext */
+            issueText?: string | null;
             knownResource?: components["schemas"]["MessageKnownResource"] | null;
             /** Matches */
             matches: components["schemas"]["MessageLinkMatch"][];
@@ -6078,6 +6084,7 @@ export interface components {
             structuredTitle?: string | null;
             /** Titleagrees */
             titleAgrees: boolean;
+            torrentScope?: components["schemas"]["MessageTorrentScope"] | null;
             /** Transferlabel */
             transferLabel: string;
             /** Transfertype */
@@ -6093,6 +6100,8 @@ export interface components {
             subscriptionIds: string[];
             /** Text */
             text: string;
+            /** Torrentmetadata */
+            torrentMetadata?: string | null;
         };
         /** MessagePreviewResponse */
         MessagePreviewResponse: {
@@ -6113,8 +6122,27 @@ export interface components {
             subscriptionId: string;
             /** Taskids */
             taskIds?: string[];
+            /** Torrentfingerprint */
+            torrentFingerprint?: string | null;
             /** Url */
             url: string;
+        };
+        /** MessageTorrentScope */
+        MessageTorrentScope: {
+            /** Filecount */
+            fileCount: number;
+            /** Fingerprint */
+            fingerprint: string;
+            /** Infohash */
+            infoHash: string;
+            /** Mainpath */
+            mainPath: string;
+            /** Mainsize */
+            mainSize: number;
+            /** Totalbytes */
+            totalBytes: number;
+        } & {
+            [key: string]: unknown;
         };
         /** MetadataRebuild */
         MetadataRebuild: {

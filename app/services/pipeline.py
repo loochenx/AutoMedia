@@ -952,13 +952,14 @@ class PipelineEngine:
     def preview_message_links(self, text: str, subscription_ids: Sequence[str]) -> Dict[str, Any]:
         return self.message_intake.preview_message_links(text, subscription_ids)
 
-    async def preview_message_links_async(self,text: str,subscription_ids: Sequence[str]) -> dict:
+    async def preview_message_links_async(self,text: str,subscription_ids: Sequence[str], *, torrent_metadata: str | None=None) -> dict:
         from app.application.message_commands import message_work_async
-        return await message_work_async(self.conn,text,subscription_ids=subscription_ids)
+        return await message_work_async(self.conn,text,subscription_ids=subscription_ids,torrent_metadata=torrent_metadata)
 
-    async def commit_message_links_async(self,text: str,selections: Sequence[dict], *, operation_id: str | None=None) -> dict:
+    async def commit_message_links_async(self,text: str,selections: Sequence[dict], *, operation_id: str | None=None,
+                                         torrent_metadata: str | None=None) -> dict:
         from app.application.message_commands import message_work_async
-        return await message_work_async(self.conn,text,selections=selections,operation_id=operation_id)
+        return await message_work_async(self.conn,text,selections=selections,operation_id=operation_id,torrent_metadata=torrent_metadata)
 
     def _known_resources(self, urls: Iterable[str]) -> Dict[str, Dict[str, Any]]:
         return self.message_intake._known_resources(urls)

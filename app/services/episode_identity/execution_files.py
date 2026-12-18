@@ -26,6 +26,8 @@ from .files import (
 )
 from .season_guard import CROSS_SEASON
 from .submission import received_submission
+from .source_store import EpisodeSourceStore
+from .torrent_scope import from_statement
 from .store import EpisodeIdentityStore
 
 
@@ -113,7 +115,10 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
     listed=_received_manifest(transfer)
     source,submission=received_submission(conn,transfer,task_id)
     files=capture_original_files(listed,physical_root(conn,transfer))
-    matches=resolve_original_files(conn,source,files,checkpoint=checkpoint)
+    complete = _complete_manifest(transfer, submission.selected_file_ids)
+    scope = from_statement(EpisodeSourceStore(conn).frozen_statement(source))
+    matches = (() if scope and not complete else
+               resolve_original_files(conn, source, files, checkpoint=checkpoint))
     index=EpisodeIdentityStore(conn)
     for match in matches:
         if match.state!='resolved' or len(match.episode_ids)!=1:
@@ -133,7 +138,6 @@ def settle_received_files(conn: sqlite3.Connection, task_id: str, *, checkpoint:
         if len(winners)!=1:
             raise EpisodeIdentityError('original_file_target_unconfirmed')
     selected_ids=submission.selected_file_ids
-    complete=_complete_manifest(transfer,selected_ids)
     observation=record_original_observation(conn,source,files,stage='received',complete=complete,transfer_job_id=transfer['id'])
     checkpoint()
     if len(winners)==1:
@@ -185,6 +189,8 @@ def _preview_received_files(conn: sqlite3.Connection, task: dict, transfer: dict
         if original['id']!=transfer['id'] or original['updated_at']!=transfer['updated_at']:
             return None
         source,submission=received_submission(conn,original,task["id"])
+        if from_statement(EpisodeSourceStore(conn).frozen_statement(source)) and not _complete_manifest(original, submission.selected_file_ids):
+            return None
         if files is None:
             if not _complete_manifest(original, submission.selected_file_ids):
                 return None

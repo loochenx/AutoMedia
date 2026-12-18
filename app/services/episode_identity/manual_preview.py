@@ -3,12 +3,16 @@ from collections import defaultdict
 from dataclasses import asdict
 import json
 import sqlite3
+from pathlib import PurePosixPath
+from app.contracts.torrent_manifest import TorrentEvidence
 from collections.abc import Callable
 
 from app.application.pipeline_delivery_context import FrozenDeliveryContextV2,validate_episode_bindings
 from app.contracts.episode_identity import EpisodeIdentityError,canonical_json,digest,utc_stamp
 from app.domain import resource_share_hash, subscription_titles
+from .declarations import parse_declarations
 from .files import resolve_file_coordinates
+from app.services.share_pick import names_work
 from app.contracts.episode_source import OriginalFileObservation
 from .manual_sources import capture_share_files
 
@@ -21,7 +25,8 @@ def identity_pack_tasks(conn: sqlite3.Connection,subscription_id: str) -> list[d
     return [dict(row) for row in rows]
 
 
-def message_identity_gaps(conn: sqlite3.Connection,subscription: dict,url: str,transfer_type: str,gaps: list[dict]) -> tuple[set[str],list[dict]]:
+def message_identity_gaps(conn: sqlite3.Connection,subscription: dict,url: str,transfer_type: str,gaps: list[dict],
+                          torrent: TorrentEvidence | None=None) -> tuple[set[str],list[dict]]:
     """A pasted offline filename is interpreted without creating source records."""
     own=not conn.in_transaction
     if own:conn.execute('BEGIN')
@@ -30,13 +35,28 @@ def message_identity_gaps(conn: sqlite3.Connection,subscription: dict,url: str,t
         wanted=[gap for gap in gaps if gap['taskId'] in identifiers]
         if not tasks or transfer_type=='share':return identifiers,wanted
         from app.contracts.resources import download_link_filename
-        filename=download_link_filename(url)
+        # A magnet display name is editable; it does not establish single-file scope.
+        if transfer_type=='magnet' and torrent is None:return identifiers,[]
+        filename=PurePosixPath(torrent.main_path).name if torrent else download_link_filename(url)
         if not filename:return identifiers,[]
-        try:file=OriginalFileObservation('original-offline-name',filename,None)
+        try:file=OriginalFileObservation('original-offline-name',filename,torrent.main_size if torrent else None)
         except EpisodeIdentityError:return identifiers,[]
         owner=conn.execute('SELECT series_id FROM episode_external_series WHERE tmdb_id=?',(subscription['tmdb_id'],)).fetchone()
         if owner is None:return identifiers,[]
         titles=work_titles(conn,owner['series_id'])
+        if torrent:
+            # The main leaf must name this work independently (a matching folder
+            # cannot lend its identity to a different show). A folder that itself
+            # explicitly names an episode must not contradict the leaf.
+            leaf=parse_declarations(filename,file_name=True)
+            if len(leaf)!=1:return identifiers,[]
+            for part in PurePosixPath(torrent.main_path).parts[:-1]:
+                parents=parse_declarations(part)
+                if parents and (len(parents)!=1 or parents[0].excluded or
+                    parents[0].episodes!=leaf[0].episodes or
+                    (parents[0].season is not None and parents[0].season!=leaf[0].season) or
+                    not names_work(part,titles)):
+                    return identifiers,[]
         matches=resolve_file_coordinates(conn,owner['series_id'],[file],titles)
         if matches[0].state!='resolved':return identifiers,[]
         contexts=[(task,FrozenDeliveryContextV2(**json.loads(task['delivery_context_json']))) for task in tasks]

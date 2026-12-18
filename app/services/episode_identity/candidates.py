@@ -56,6 +56,11 @@ def candidate_proof(conn: sqlite3.Connection,task: dict,candidate: dict, *,
         raise EpisodeIdentityError('reviewed_numbering_transfer_requires_explicit_source')
     if candidate.get('origin_evidence_sha256')!=proofs[0].claim.source_sha256:
         raise EpisodeIdentityError('identity_candidate_source_changed')
+    from .source_store import EpisodeSourceStore
+    from .torrent_scope import from_statement
+    pinned = from_statement(EpisodeSourceStore(conn).frozen_statement(proofs[0].claim))
+    if pinned:
+        pinned.verify_url(candidate.get("transfer_url") or candidate["url"], exact=True)
     if task.get("replaces_task_id"):
         from .confirmed_pack import check_pin
         check_pin(conn, task, candidate, context["episode_identity_id"], proofs[0].claim)

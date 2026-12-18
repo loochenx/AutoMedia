@@ -12,6 +12,8 @@ from app.job_center.resources_enqueue import enqueue_share_scan
 from app.job_center.store import JobStore
 from app.pipeline_store import PipelineStore
 from app.services.pipeline_intake import MessageIntake
+from app.services.message_torrents import read_attachment, require_scope
+from app.contracts.torrent_manifest import TorrentEvidence
 from app.transactions import repository_write
 
 
@@ -51,8 +53,9 @@ def read_receipt(conn: sqlite3.Connection, operation_id: str) -> dict | None:
 
 
 def commit_with_receipt(
-    conn: sqlite3.Connection, service: MessageIntake, text: str, selections: Sequence[dict], operation_id: str,
+    conn: sqlite3.Connection, service: MessageIntake, text: str, selections: Sequence[dict], operation_id: str, *, torrent: TorrentEvidence | None=None,
 ) -> dict:
+    require_scope(text, selections, torrent)
     key = "intake:" + operation_id
     # Store a digest rather than pasted message text, provider links, or access codes.
     digest = sha256(json.dumps([text, selections], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -62,7 +65,7 @@ def commit_with_receipt(
             if existing["digest"] != digest:
                 raise MessageOperationConflict("这次授权的范围已变更，请核对原操作")
             return json.loads(existing["response"])
-        response = service.commit_message_links(text, selections)
+        response = service.commit_message_links(text, selections, **({"torrent": torrent} if torrent else {}))
         conn.execute(
             "INSERT INTO resource_command VALUES(?,?,?,?)",
             (key, digest, json.dumps(response), datetime.now(timezone.utc).isoformat()),
@@ -71,7 +74,8 @@ def commit_with_receipt(
 
 
 async def message_work_async(conn: sqlite3.Connection,text: str, *, subscription_ids: Sequence[str] | None=None,
-                             selections: Sequence[dict] | None=None, operation_id: str | None=None) -> dict:
+                             selections: Sequence[dict] | None=None, operation_id: str | None=None,
+                             torrent_metadata: str | None=None) -> dict:
     if conn.in_transaction:raise RuntimeError('message_work_requires_idle_owner')
     if len(text.encode())>131072:raise ValueError('消息内容过长，请分批预览')
     if (subscription_ids is None)==(selections is None):raise ValueError('请选择预览或提交')
@@ -83,14 +87,17 @@ async def message_work_async(conn: sqlite3.Connection,text: str, *, subscription
             if stop.is_set():raise InterruptedError('message_work_cancelled')
         own.set_progress_handler(lambda:int(stop.is_set()),1000)
         try:
+            torrent=read_attachment(text,torrent_metadata)
+            if torrent is not None and selections is not None and not operation_id:
+                raise ValueError("请在核对种子后单独确认下载")
             service=_intake(own,checkpoint)
             if subscription_ids is not None:
                 own.execute('PRAGMA query_only=ON');own.execute('BEGIN')
-                result=service.preview_message_links(text,subscription_ids)
+                result=service.preview_message_links(text,subscription_ids,**({"torrent":torrent} if torrent else {}))
             else:
                 assert selections is not None
                 result = (
-                    commit_with_receipt(own, service, text, selections, operation_id)
+                    commit_with_receipt(own, service, text, selections, operation_id, torrent=torrent)
                     if operation_id else service.commit_message_links(text, selections)
                 )
             checkpoint();return result

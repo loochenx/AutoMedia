@@ -46,8 +46,8 @@ const previewBody = {
       }],
     },
     {
-      url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
-      transferType: "magnet",
+      url: "ed2k://|file|fixture.S01E15.avi|123456|0123456789abcdef0123456789abcdef|/",
+      transferType: "ed2k",
       transferLabel: "115 离线下载",
       hasAccessCode: false,
       structuredTitle: "别的作品",
@@ -155,6 +155,7 @@ function renderPage(entry = "/resources?action=message") {
 
 type FetchHandlers = {
   preview?: unknown;
+  previewWithManifest?: unknown;
   commit?: unknown;
   packScan?: unknown;
   resume?: Record<string, unknown>;
@@ -166,7 +167,8 @@ function stubFetch(handlers: FetchHandlers = {}, calls: StubCall[] = []) {
     const url = String(input);
     calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
     if (url.includes("/message/preview")) {
-      return response(handlers.preview ?? previewBody);
+      return response((init?.body && JSON.parse(String(init.body)).torrentMetadata && handlers.previewWithManifest)
+        || handlers.preview || previewBody);
     }
     if (url.includes("/message/commit")) {
       return response(handlers.commit ?? { scanJobs: [], attachedTaskCount: 1 });
@@ -202,6 +204,111 @@ async function toPreview(text = "一段消息") {
 describe("批量补集", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+  const magnet = "magnet:?xt=urn:btih:"+"a".repeat(40)+"&dn=Fixture.S01E06";
+  const manifestRow = {url: magnet, transferType: "magnet", matches: [], issue: "torrent_metadata_required"};
+  const unresolved = {linkCount: 1, subscriptionCount: 1, rows: [manifestRow]};
+  const scope = {infoHash: "a".repeat(40), fingerprint: "b".repeat(64),
+    mainPath: "Fixture.S01E06/Feature.S01E06.avi", mainSize: 1024, fileCount: 4, totalBytes: 2048};
+  const match = {...previewBody.rows[1].matches[0], titleAgrees: true,
+    fills: [{taskId: "task-6", season: 1, episode: 6}]};
+  const verified = { ...unresolved, rows: [{...manifestRow, issue: null, matches: [match], torrentScope: scope}]};
+  async function upload(file = new File(["fixture"], "episode.torrent")) {
+    fireEvent.change(await screen.findByLabelText(/选择配套的 .torrent 文件/), {target: {files: [file]}});
+  }
+
+  it("目录磁力凭清单核对正片；单独选择、确认后才提交整包", async () => {
+    const calls = stubFetch({preview: unresolved, previewWithManifest: verified});
+    renderPage();
+    await toPreview(magnet);
+    await upload();
+    expect(await screen.findByText(/已核对正片：Fixture.S01E06/)).toBeVisible();
+    expect(screen.getByText(/115 将下载整个种子：4 个文件，共 2.0 KB/)).toBeVisible();
+    const checkbox = screen.getByRole("checkbox", {name: /用 磁力/});
+    expect(checkbox).not.toBeChecked();
+    expect(calls.filter(call=>call.url.endsWith("/message/preview")).map(call=>call.body)).toEqual([
+      {text: magnet, subscriptionIds: ["sub-tv"]},
+      {text: magnet, subscriptionIds: ["sub-tv"], torrentMetadata: btoa("fixture")},
+    ]);
+    fireEvent.click(checkbox);
+    expect(calls.filter(call=>call.url.endsWith("/message/commit"))).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", {name: "离线下载 · 1 项"}));
+    await waitFor(()=>expect(calls.filter(call=>call.url.endsWith("/message/commit")).map(call=>call.body)).toEqual([{
+      text: magnet, torrentMetadata: btoa("fixture"), operationId: expect.any(String),
+      selections: [{url: magnet, subscriptionId: "sub-tv", action: "offline_download", taskIds: ["task-6"],
+        torrentFingerprint: scope.fingerprint}],
+    }]));
+  });
+
+  it("初次预览时旧服务仅凭 .avi 显示名匹配剧集，不可直接授权", async () => {
+    const oldRow = {...manifestRow, url: magnet+".avi", issue: undefined, matches: [match]};
+    stubFetch({preview: {...unresolved, rows: [oldRow]}});
+    renderPage();
+    await toPreview(oldRow.url);
+    expect(await screen.findByText("服务未核实剧集文件清单，不能登记下载。")).toBeVisible();
+    expect(screen.queryByRole("checkbox", {name: /用 磁力/})).toBeNull();
+    expect(screen.queryByLabelText(/选择配套的 .torrent 文件/)).toBeNull();
+  });
+
+  it("剧集和电影同时比对：保留普通电影候选，同时提供剧集清单核对", async () => {
+    const movie = {...match, kind: "movie", subscriptionId: "sub-movie", title: "电影候选", titleAgrees: false};
+    const calls = stubFetch({preview: {...unresolved, rows: [{...manifestRow, matches: [movie]}]},
+      previewWithManifest: verified});
+    renderPage();
+    await toPreview(magnet);
+    expect(await screen.findByRole("checkbox", {name: /补 电影候选/})).not.toBeChecked();
+    await upload();
+    expect(await screen.findByRole("checkbox", {name: /补 凡人修仙传/})).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", {name: /补 电影候选/})).toBeNull();
+    expect(calls.filter(call=>call.url.endsWith("/message/commit"))).toHaveLength(0);
+  });
+
+  it("旧服务返回标题匹配但没有核实范围时拒绝提交；允许更换文件", async () => {
+    const calls = stubFetch({preview: unresolved, previewWithManifest: {
+      ...unresolved, rows: [{...manifestRow, issue: null, matches: [match]}],
+    }});
+    renderPage();
+    await toPreview(magnet);
+    await upload();
+    expect(await screen.findByText("未能核实这个种子的文件清单，不会启动下载。")).toBeVisible();
+    expect(screen.queryByRole("checkbox", {name: /用 磁力/})).toBeNull();
+    expect(screen.getByLabelText(/选择配套的 .torrent 文件/)).toBeEnabled();
+    expect(calls.filter(call=>call.url.endsWith("/message/commit"))).toHaveLength(0);
+  });
+
+  it("拒绝超限文件；多个链接时指引逐条核对，不提供上传", async () => {
+    const handlers = {preview: unresolved};
+    const calls = stubFetch(handlers);
+    renderPage();
+    await toPreview(magnet);
+    await upload(new File([new Uint8Array(256*1024+1)], "too-large.torrent"));
+    expect(await screen.findByText(/请选择不超过 256 KiB/)).toBeVisible();
+    expect(calls.filter(call=>call.url.endsWith("/message/preview"))).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", {name: "返回修改"}));
+    handlers.preview = {...unresolved, linkCount: 2, rows: [manifestRow, {...manifestRow, url: magnet+"2"}]};
+    fireEvent.click(screen.getByRole("button", {name: "看看能补什么"}));
+    expect((await screen.findAllByText(/请单独粘贴这条磁力链接/)).length).toBe(2);
+    expect(screen.queryByLabelText(/选择配套的 .torrent 文件/)).toBeNull();
+  });
+
+  it("改原文后清除上一次核对凭据，普通离线链接不携带 .torrent", async () => {
+    const handlers: FetchHandlers = {preview: unresolved, previewWithManifest: verified};
+    const calls = stubFetch(handlers);
+    renderPage();
+    await toPreview(magnet);
+    await upload();
+    await screen.findByText(/已核对正片/);
+    fireEvent.click(screen.getByRole("button", {name: "返回修改"}));
+    const other = "ed2k://|file|other.S01E06.avi|123|0123456789abcdef0123456789abcdef|/";
+    handlers.preview = {...verified, rows: [{url: other, matches: [match], transferType: "ed2k"}]};
+    fireEvent.change(await openCompose(), {target: {value: other}});
+    fireEvent.click(screen.getByRole("button", {name: "看看能补什么"}));
+    fireEvent.click(await screen.findByRole("button", {name: "离线下载 · 1 项"}));
+    await waitFor(()=>expect(calls.filter(call=>call.url.endsWith("/message/commit")).map(call=>call.body)).toEqual([{
+      text: other, operationId: expect.any(String),
+      selections: [{url: other, subscriptionId: "sub-tv", action: "offline_download", taskIds: ["task-6"]}],
+    }]));
+  });
+
   it("没选订阅就不能往下走", async () => {
     stubFetch();
     renderPage();
@@ -232,7 +339,7 @@ describe("批量补集", () => {
     await toPreview();
 
     expect(await screen.findByText("115 分享")).toBeInTheDocument();
-    expect(screen.getByText("磁力")).toBeInTheDocument();
+    expect(screen.getByText("电驴")).toBeInTheDocument();
     // 分享读目录之前说不清哪个文件是哪一集，所以这里不点集。
     expect(screen.getByText("先扫描目录，再从还缺的 3 集里挑")).toBeInTheDocument();
     // 离线链接自己的文件名写着是第几集，直接点名。
@@ -303,11 +410,11 @@ describe("批量补集", () => {
 
     expect(await screen.findByText("片名不符，请核对")).toBeInTheDocument();
     const share = screen.getByLabelText(/^用 115 分享 .+ 补 凡人修仙传$/);
-    const magnet = screen.getByLabelText(/^用 磁力 .+ 补 凡人修仙传$/);
+    const offline = screen.getByLabelText(/^用 电驴 .+ 补 凡人修仙传$/);
     expect(share).toBeChecked();
-    expect(magnet).not.toBeChecked();
-    fireEvent.click(magnet);
-    expect(magnet).toBeChecked();
+    expect(offline).not.toBeChecked();
+    fireEvent.click(offline);
+    expect(offline).toBeChecked();
   });
 
   it("对不上缺口的链接列出来，但没有可勾的东西", async () => {
@@ -341,7 +448,7 @@ describe("批量补集", () => {
     const calls = stubFetch();
     renderPage();
     await toPreview();
-    fireEvent.click(await screen.findByLabelText(/^用 磁力 .+ 补 凡人修仙传$/));
+    fireEvent.click(await screen.findByLabelText(/^用 电驴 .+ 补 凡人修仙传$/));
     fireEvent.click(await screen.findByRole("radio", { name: "扫描分享" }));
     fireEvent.click(screen.getByRole("button", { name: "扫描 1 个分享" }));
     await screen.findByText("已受理");
@@ -352,7 +459,7 @@ describe("批量补集", () => {
           { url: "https://115.com/s/swzpack", subscriptionId: "sub-tv", taskIds: [], action: "scan_share" },
         ] },
         { text: "一段消息", operationId: expect.any(String), selections: [{
-          url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+          url: "ed2k://|file|fixture.S01E15.avi|123456|0123456789abcdef0123456789abcdef|/",
           subscriptionId: "sub-tv", taskIds: ["task-15"], action: "offline_download",
         }] },
       ]);

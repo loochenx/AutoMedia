@@ -11,6 +11,8 @@ from app.contracts.episode_source import OriginalFileObservation
 from app.domain import TaskState,resource_share_hash,resource_url_hash,transfer_type_for_url
 from app.pipeline_store import PipelineStore
 from app.resource_catalog import ResourceCatalog
+from app.contracts.torrent_manifest import TorrentEvidence
+from .torrent_scope import PREFIX, TorrentScope
 from .source_store import EpisodeSourceStore
 from .store import EpisodeIdentityStore
 from .resolver import EpisodeResolver
@@ -68,7 +70,8 @@ def load_trusted_pack(conn: sqlite3.Connection,task: dict,url: str) -> TrustedPa
 
 
 def attach_manual_source(conn: sqlite3.Connection,task_id: str,url: str,original_title: str,
-                         *, scan_job_id: str | None=None,file: OriginalFileObservation | None=None) -> dict:
+                         *, scan_job_id: str | None=None,file: OriginalFileObservation | None=None,
+                         torrent_evidence: TorrentEvidence | None=None) -> dict:
     """Caller commits the real source, proof, candidate and state together."""
     if not conn.in_transaction:raise RuntimeError('manual_source_requires_transaction')
     from app.config import env_setting
@@ -80,6 +83,8 @@ def attach_manual_source(conn: sqlite3.Connection,task_id: str,url: str,original
         raise EpisodeIdentityError('identity_manual_task_not_untouched')
     context=FrozenDeliveryContextV2(**json.loads(task['delivery_context_json']))
     validate_episode_binding(conn,task,context)
+    if transfer_type_for_url(url) == 'magnet' and torrent_evidence is None:
+        raise EpisodeIdentityError('请先提供对应的种子文件，磁力链接的显示名不能证明实际文件。')
     if transfer_type_for_url(url)=='share' and (scan_job_id is None or file is None):
         raise EpisodeIdentityError('identity_manual_scan_required')
     if transfer_type_for_url(url)!='share' and (scan_job_id is not None or file is not None):
@@ -87,8 +92,15 @@ def attach_manual_source(conn: sqlite3.Connection,task_id: str,url: str,original
     if file is not None and original_title!=file.original_relative_path:raise EpisodeIdentityError('identity_manual_source_invalid')
     subscription=dict(conn.execute('SELECT * FROM subscription WHERE id=?',(task['subscription_id'],)).fetchone())
     catalog=ResourceCatalog(conn)
+    scope = TorrentScope(torrent_evidence, digest(url)) if torrent_evidence is not None else None
+    key = digest([task_id,scan_job_id,asdict(file) if file else url,original_title])
+    if scope is not None:
+        if scan_job_id or file or original_title != scope.evidence.main_path:
+            raise EpisodeIdentityError('identity_manual_source_invalid')
+        scope.verify_url(url, exact=True)
+        key = PREFIX + digest([task_id, scope.serialized()])
     resource,origin=catalog.ingest('manual_identity',original_title,url,source_name='人工指定的原始文件',
-        source_key=digest([task_id,scan_job_id,asdict(file) if file else url,original_title]),trust_score=100)
+        source_key=key,trust_score=100,metadata={'torrentScope':scope.serialized()} if scope else None)
     catalog.bind_work_identity(resource,subscription)
     conn.execute('INSERT OR IGNORE INTO episode_manual_source_scope VALUES(?,?,?,?,?)',
         (origin,task_id,scan_job_id,file.file_id if file else None,utc_stamp()))
