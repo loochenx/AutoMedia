@@ -21,17 +21,19 @@ function resourceLink(value: string): LinkCopy | null {
   if (!value) return null;
   for (const char of value) {
     const code = char.charCodeAt(0);
-    if (code <= 0x20 || code === 0x7f) return null;
+    if (code < 0x20 || code === 0x7f) return null;
   }
+  // ED2K filenames may contain spaces. Keep optional fields out of the manual copy.
+  if (/^ed2k:\/\//i.test(value)) {
+    const file = /^(ed2k:\/\/\|file\|[^|<>]+\|[0-9]+\|[a-f0-9]{32}\|)(?:[a-z]=[^|\s<>]*\|)*\/?$/i.exec(value);
+    return file ? {clipboard:value, manual:file[1] + "/"} : null;
+  }
+  if (value.includes(" ")) return null;
   if (value.startsWith("magnet:?")) {
     const ids = [...new Set(new URLSearchParams(value.slice(8)).getAll("xt"))].filter(id =>
       /^urn:(?:btih:(?:[a-f0-9]{40}|[a-z2-7]{32})|btmh:1220[a-f0-9]{64})$/i.test(id));
     if (!ids.length) return null;
     return {clipboard:value,manual:"magnet:?"+ids.map(id=>"xt="+id).join("&"),trimmedMagnet:true};
-  }
-  if (value.startsWith("ed2k://")) {
-    const file = /^ed2k:\/\/\|file\|[^|]+\|[0-9]+\|[a-f0-9]{32}\|\//i.exec(value)?.[0];
-    return file ? {clipboard:value,manual:file} : null;
   }
   const normalized = safeExternalUrl(value);
   if (!normalized) return null;
