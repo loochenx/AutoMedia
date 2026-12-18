@@ -269,8 +269,8 @@ describe("批量补集", () => {
     expect(calls.filter(c=>c.url.endsWith("/message/commit"))).toHaveLength(0);
   });
 
-  it("归档提交结果不明时只查询回执，不重复 POST 或把清单写入地址", async () => {
-    const calls = stubFetch({preview:registered, commit:{detail:"unavailable"}, commitStatus:503});
+  it.each([409, 503])("归档提交结果不明（%s）时只查询回执，不重复 POST", async (commitStatus) => {
+    const calls = stubFetch({preview:registered, commit:{detail:"unavailable"}, commitStatus});
     renderPage(); await toPreview(magnet);
     fireEvent.click(await screen.findByRole("checkbox", {name:/用 磁力/}));
     fireEvent.click(screen.getByRole("button", {name:"离线下载 · 1 项"}));
@@ -279,6 +279,28 @@ describe("批量补集", () => {
     expect(calls.filter(c=>c.url.endsWith("/message/commit"))).toHaveLength(1);
     expect(screen.queryByRole("button",{name:"离线下载 · 1 项"})).toBeNull();
     expect(screen.getByTestId("address")).not.toHaveTextContent(registered.archiveProof.sourceHost);
+  });
+
+  it("登记归档失效已确认未提交，保留原文和订阅并允许重新预览", async () => {
+    const handlers: FetchHandlers = {preview:registered, commit:{detail:"归档授权已过期或撤销。"}, commitStatus:410};
+    const calls = stubFetch(handlers);
+    renderPage(); await toPreview(magnet);
+    fireEvent.click(await screen.findByRole("checkbox", {name:/用 磁力/}));
+    fireEvent.click(screen.getByRole("button", {name:"离线下载 · 1 项"}));
+    expect(await openCompose()).toHaveValue(magnet);
+    expect(screen.getByLabelText("比对 凡人修仙传 第 1 季")).toBeChecked();
+    expect(await screen.findByText(/本次未提交。.*归档授权已过期或撤销。.*请重新预览。/)).toBeVisible();
+    expect(screen.queryByText("清单来源：archive.example.org")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:"再次核对回执"})).not.toBeInTheDocument();
+    expect(screen.getByTestId("address")).not.toHaveTextContent("intakeOp");
+    const previewButton = screen.getByRole("button", {name:"看看能补什么"});
+    handlers.preview = unresolved;
+    fireEvent.click(previewButton);
+    expect(await screen.findByLabelText(/选择配套的 .torrent 文件/)).toBeVisible();
+    expect(calls.filter(c=>c.url.endsWith("/message/preview")).map(c=>c.body)).toEqual(
+      Array(2).fill({text:magnet, subscriptionIds:["sub-tv"]}));
+    expect(calls.filter(c=>c.url.includes("/message/operations/"))).toHaveLength(0);
+    expect(calls.filter(c=>c.url.endsWith("/message/commit"))).toHaveLength(1);
   });
 
   it("目录磁力凭清单核对正片；单独选择、确认后才提交整包", async () => {

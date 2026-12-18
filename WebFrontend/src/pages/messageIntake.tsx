@@ -780,7 +780,8 @@ export function MessageIntakeDialog({
           : {}),
       });
     } catch (error) {
-      if (!(error instanceof ApiError) || ![400, 403, 404, 422].includes(error.status)) {
+      const archiveUnavailable = !!scoped && !!attachment?.archive && error instanceof ApiError && error.status === 410;
+      if (!archiveUnavailable && (!(error instanceof ApiError) || ![400, 403, 404, 422].includes(error.status))) {
         setAttachment(null);
         setUnknown(true);
         throw new Error("结果待核对，请先查看原任务。", { cause: error });
@@ -790,6 +791,13 @@ export function MessageIntakeDialog({
         next.delete("intakeOp",operationId);
         return next;
       }, {replace:true});
+      if (archiveUnavailable) {
+        setAttachment(null);
+        setPreview(null);
+        setChecked({});
+        setTargetChoices({});
+        throw new Error(`本次未提交。${error.message}请重新预览。`, {cause: error});
+      }
       throw error;
     }
     const next: CommitResult = {
