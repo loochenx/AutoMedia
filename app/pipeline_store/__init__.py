@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from app.contracts.torrent_manifest import TorrentEvidence
+    from app.contracts.torrent_manifest import ManifestProvenance, TorrentEvidence
     from app.resource_catalog import ResourceCatalog
     from app.application.pipeline_delivery_context import FrozenDeliveryContext
 from app.domain import TaskState
@@ -290,11 +290,11 @@ class PipelineStore:
         work_title: Optional[str] = None,
         evidence_title: Optional[str] = None,
         torrent_evidence: TorrentEvidence | None = None,
-        derived_manifest: bool = False,
+        manifest_origin: ManifestProvenance = "unknown",
     ) -> Dict[str, Any]:
         return self._transfers.attach_manual_candidate(
             task_id, url, title, work_title=work_title, evidence_title=evidence_title,torrent_evidence=torrent_evidence,
-            derived_manifest=derived_manifest
+            manifest_origin=manifest_origin
         )
 
     def find_or_create_transfer(

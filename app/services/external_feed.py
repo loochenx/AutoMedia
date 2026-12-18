@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -243,8 +243,30 @@ def _inline_atom(item: ET.Element, expected_key: str) -> tuple[bytes, str] | Non
 _TORZNAB = "{http://torznab.com/schemas/2015/feed}"
 
 
+def _private_attachment_query(query: bytes, secrets: set[str]) -> bool:
+    """Inspect, never log, a bounded signed query before it can reach transport.
+
+    Check literal and form-decoded values, including nested escapes. A final
+    undecodable/over-nested value is ambiguous and the attachment is skipped.
+    """
+    if not query or not secrets:
+        return False
+    value = query.decode("ascii")
+    for _ in range(4):
+        if any(secret in variant for variant in (value, value.replace("+", " ")) for secret in secrets):
+            return True
+        try:
+            decoded = unquote(value, errors="strict")
+        except UnicodeDecodeError:
+            return True
+        if decoded == value:
+            return False
+        value = decoded
+    return True
+
+
 def _enclosure(item: ET.Element, root: ET.Element, source: RegisteredSourceCredentials,
-               key: str) -> httpx.URL | None:
+               key: str, secrets: set[str]) -> httpx.URL | None:
     """Accept bound attachment metadata from a single real entry, not arbitrary link text."""
     if not source.enclosurePath:
         return None
@@ -277,7 +299,8 @@ def _enclosure(item: ET.Element, root: ET.Element, source: RegisteredSourceCrede
         if key != source_key(f"magnet:{identity}") or (hashes and
                 magnet_info_hash("magnet:?xt=urn:btih:" + hashes[0]).hex() != identity):
             return None
-        return enclosure_url(source.url, source.enclosurePath, binary[0])
+        url = enclosure_url(source.url, source.enclosurePath, binary[0])
+        return url if url is not None and not _private_attachment_query(url.query, secrets) else None
     except ValueError:
         return None
 
@@ -300,6 +323,10 @@ def _feed(root: ET.Element, headers: httpx.Headers, source: ExternalSourceTest) 
                and len(value) >= 4}
     if source.token:
         secrets.add(source.token)
+    # Short private feed parameters are filtered too for attachment forwarding;
+    # do not change which search results the regular feed ingester accepts.
+    attachment_secrets = secrets | {value for key, value in httpx.URL(source.url).params.multi_items()
+        if value and key.casefold() not in {"q", "query", "keyword", "keywords", "search"}}
     for item in items:
         title = redact_sensitive((item.findtext("title") or "").strip()[:512])
         title = re.split(r"(?i)https?://|magnet:|ed2k:|code115:", title, maxsplit=1)[0].strip()
@@ -339,7 +366,7 @@ def _feed(root: ET.Element, headers: httpx.Headers, source: ExternalSourceTest) 
                     entries[key] = replace(entries[key], enclosure=None)
             if len(item_keys) == 1 and not prior_keys:
                 key = next(iter(item_keys))
-                if not entries[key].inline and (attachment := _enclosure(item, root, source, key)):
+                if not entries[key].inline and (attachment := _enclosure(item, root, source, key, attachment_secrets)):
                     entries[key] = replace(entries[key], enclosure=attachment)
         unsupported += int(not found)
 

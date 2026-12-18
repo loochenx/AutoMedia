@@ -77,7 +77,7 @@ def test_cached_preview_then_explicit_commit_then_read_only_receipt_replay(scena
     assert client.get("/api/v1/message/operations/" + op).json() == result.json()
     assert client.post("/api/v1/message/commit", json={**body, "operationId": str(uuid4())}).status_code == 400
     assert conn.execute("SELECT COUNT(*) FROM resource_candidate").fetchone()[0] == 1
-    assert conn.execute("SELECT source_key FROM resource_origin WHERE provider='manual_identity'").fetchone()[0].startswith("torrent-scope-v1:derived:")
+    assert conn.execute("SELECT source_key FROM resource_origin WHERE provider='manual_identity'").fetchone()[0].startswith(f"torrent-scope-v1:{provider}:")
     assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
 
 
@@ -149,3 +149,81 @@ def test_archive_confirmation_cannot_silently_use_registered_history(scenario):
     assert client.post("/api/v1/message/commit", json={**ordinary, "registeredArchive": True}).status_code == 409
     assert conn.execute("SELECT count(*) FROM resource_command").fetchone()[0] == 1
     assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+
+
+@pytest.mark.parametrize("end", ["removed", "expired"])
+def test_consumed_archive_grant_never_becomes_upload_history(engine, tmp_path, monkeypatch, end):
+    import base64
+    from datetime import UTC, datetime, timedelta
+    from hashlib import sha256
+    import json
+    from unittest.mock import AsyncMock
+
+    from app.contracts.torrent_manifest import magnet_info_hash
+    from app.services import registered_torrent
+    from app.services.message_torrent_history import resolve_verified_history
+
+    from test_message_intake import waiting
+    show = waiting(engine, sub_id=str(uuid4()), title="Pioneer One", kind="tv", season=1, tmdb=33050, episodes=[(1, 6)])
+    url, encoded = _pioneer_torrent()
+    raw = base64.b64decode(encoded)
+    path = tmp_path / "torrent-archive-grant.json"
+    grant = dict(subscriptionId=show["id"], infoHash=magnet_info_hash(url).hex(), fileSha256=sha256(raw).hexdigest(),
+                 url="https://fixture.example.org/item.torrent", expiresAt=(datetime.now(UTC) + timedelta(minutes=10)).isoformat())
+    path.write_text(json.dumps(grant))
+    path.chmod(0o600)
+    transport = AsyncMock(return_value=raw)
+    monkeypatch.setattr(registered_torrent.AppPaths, "ROOT", tmp_path)
+    monkeypatch.setattr(registered_torrent, "_attempts", {})
+    monkeypatch.setattr(registered_torrent, "read_enclosure", transport)
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(api_pipeline=engine)), prefix="/api/v1")
+    with TestClient(app) as client:
+        row = preview(client, url, [show["id"]])
+        choice = selection(row)
+        op = str(uuid4())
+        ordinary = {"text": url, "operationId": op, "selections": [choice]}
+        accepted = client.post("/api/v1/message/commit", json={**ordinary, "registeredArchive": True})
+        assert accepted.status_code == 200 and accepted.json()["attachedTaskCount"] == 1
+        assert engine.conn.execute("SELECT source_key FROM resource_origin WHERE provider='manual_identity'").fetchone()[0].startswith("torrent-scope-v1:registered_archive:")
+        if end == "removed":
+            path.unlink()
+        else:
+            path.write_text(json.dumps({**grant, "expiresAt": (datetime.now(UTC) - timedelta(seconds=1)).isoformat()}))
+        assert resolve_verified_history(engine.conn, url, [show["id"]]) is None
+        assert not preview(client, url, [show["id"]]).get("torrentScope")
+        rejected = client.post("/api/v1/message/commit", json={**ordinary, "operationId": str(uuid4())})
+        assert rejected.status_code == 400
+        assert client.get("/api/v1/message/operations/" + op).json() == accepted.json()
+        assert client.post("/api/v1/message/commit", json={**ordinary, "registeredArchive": True}).json() == accepted.json()
+        assert engine.conn.execute("SELECT count(*) FROM resource_command").fetchone()[0] == 1
+        assert not engine.conn.execute("SELECT 1 FROM transfer_job").fetchone()
+        transport.assert_awaited_once()
+
+
+def test_uploaded_provenance_is_positive_and_legacy_receipts_remain_readable(engine):
+    """Do not infer old unmarked uploads from operator-selected task/receipt state."""
+    import json
+    from app.services.message_torrent_history import resolve_verified_history
+
+    show = pioneer(engine)
+    url, encoded = _pioneer_torrent()
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(api_pipeline=engine)), prefix="/api/v1")
+    with TestClient(app) as client:
+        data = client.post("/api/v1/message/preview", json={"text": url, "subscriptionIds": [show["id"]], "torrentMetadata": encoded}).json()
+        op = str(uuid4())
+        accepted = client.post("/api/v1/message/commit", json={"text": url, "operationId": op,
+            "selections": [selection(data["rows"][0])], "torrentMetadata": encoded})
+        assert accepted.status_code == 200
+        assert resolve_verified_history(engine.conn, url, [show["id"]]) == verify_torrent_manifest(url, encoded)
+        row = engine.conn.execute("SELECT id,source_key,metadata_json FROM resource_origin WHERE provider='manual_identity'").fetchone()
+        meta = json.loads(row["metadata_json"])
+        assert meta.pop("manifestProvenance") == "user_upload_v1"
+        assert row["source_key"].startswith("torrent-scope-v1:user_upload_v1:")
+        # Simulate the old indistinguishable v6.1.2/v6.1.3 format. No positive backfill.
+        with engine.conn:
+            engine.conn.execute("UPDATE resource_origin SET source_key=?,metadata_json=? WHERE id=?",
+                (row["source_key"].replace("user_upload_v1:", ""), json.dumps(meta), row["id"]))
+        assert resolve_verified_history(engine.conn, url, [show["id"]]) is None
+        assert client.get("/api/v1/message/operations/" + op).json() == accepted.json()

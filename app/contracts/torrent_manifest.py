@@ -11,6 +11,7 @@ import hashlib
 from pathlib import PurePosixPath
 import re
 import unicodedata
+from typing import Literal
 from urllib.parse import parse_qsl, urlsplit
 
 from app.contracts.episode_identity import digest
@@ -23,6 +24,8 @@ _MAX_LENGTH = 1 << 50
 _MAX_SAMPLE_BYTES = 64 * 1024 * 1024
 _MAX_OTHER_BYTES = 4 * 1024 * 1024
 _RELEASE_SEPARATORS = re.compile(r"[. _-]+")
+
+type ManifestProvenance = Literal["user_upload_v1", "registered_archive", "registered_history", "source_payload", "unknown"]
 
 type BValue = bytes | int | list[BValue] | dict[bytes, BValue]
 

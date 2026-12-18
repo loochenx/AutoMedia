@@ -12,6 +12,12 @@ from app.contracts.torrent_manifest import TorrentEvidence, catalog_magnet_info_
 PREFIX = "torrent-scope-v1:"
 
 
+def active_manifest_subscription(conn: sqlite3.Connection, identifier: str) -> sqlite3.Row | None:
+    """Both evidence sources require a live, settled TV subscription."""
+    return conn.execute("""SELECT tmdb_id FROM subscription WHERE id=? AND kind='tv' AND enabled=1
+        AND archived_at IS NULL AND reconcile_token IS NULL""", (identifier,)).fetchone()
+
+
 @dataclass(frozen=True)
 class TorrentScope:
     evidence: TorrentEvidence

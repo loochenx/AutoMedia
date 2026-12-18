@@ -179,3 +179,17 @@ def test_configuration_change_during_download_revokes_proof(engine, scenario, mo
         fetch(engine, source)
     assert not engine.conn.execute("SELECT 1 FROM external_atom_manifest").fetchone()
     assert not engine.conn.execute("SELECT 1 FROM transfer_job").fetchone()
+
+
+@pytest.mark.parametrize("query", ["ticket=FAKE-SOURCE-TOKEN", "ticket=%46AKE-SOURCE-TOKEN",
+                                   "ticket=%2546AKE-FEED-KEY", "prefix=beforeFAKE-FEED-KEYafter"])
+def test_enclosure_skips_configured_secrets_before_transport(engine, scenario, query, caplog):
+    _, url, requests, responses = scenario
+    source = sources.save_source(engine.conn, ExternalSourceCreate(
+        name="Local fixture", kind="rss", url=FEED + "?access=FAKE-FEED-KEY", token="FAKE-SOURCE-TOKEN",
+        enclosurePath="/download"))
+    responses["body"] = rss(entry(url, "https://release.example.org/download?" + query))
+    assert fetch(engine, source) == 1
+    assert requests == []
+    assert "FAKE-" not in caplog.text and "/download?" not in caplog.text
+    assert not engine.conn.execute("SELECT 1 FROM external_atom_manifest").fetchone()

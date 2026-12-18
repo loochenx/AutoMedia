@@ -10,7 +10,7 @@ from test_episode_torrent_execution import _magnet, manifest
 
 
 def test_verified_history_binds_owner_and_hash_but_not_untrusted_display_name(waiting):
-    conn, _, task, _, url = manifest(waiting)
+    conn, _, task, _, url = manifest(waiting, manifest_origin="user_upload_v1")
     before = conn.total_changes
     encoded_hash = base64.b32encode(magnet_info_hash(url)).decode()
     alias = f"magnet:?xt=urn:btih:{encoded_hash}&dn=different"
@@ -33,9 +33,13 @@ def test_verified_history_binds_owner_and_hash_but_not_untrusted_display_name(wa
     "DELETE FROM episode_manual_source_scope",
     "UPDATE episode_source_statement_head SET active=0",
     "UPDATE subscription SET enabled=0",
+    "UPDATE subscription SET reconcile_token='working'",
+    "UPDATE resource_origin SET failure_code='unavailable'",
     "UPDATE resource_media_binding SET match_state='needs_review'",
     "DELETE FROM resource_media_binding",
     "UPDATE resource_origin SET source_key='torrent-scope-v1:derived:0000'",
+    "UPDATE resource_origin SET source_key=replace(source_key,'user_upload_v1:','')",
+    "UPDATE resource_origin SET metadata_json=json_remove(metadata_json,'$.manifestProvenance')",
     "UPDATE resource_candidate SET origin_evidence_sha256='changed'",
     "UPDATE resource_candidate SET url=url || '&dn=changed'",
     "UPDATE resource_origin SET metadata_json=json_set(metadata_json,'$.torrentScope.manifest.main_size',999)",
@@ -47,19 +51,19 @@ def test_verified_history_binds_owner_and_hash_but_not_untrusted_display_name(wa
     "UPDATE resource_origin SET source_key=source_key || 'altered'",
 ])
 def test_stale_revoked_or_changed_history_is_never_a_proof(waiting, change):
-    conn, _, task, _, url = manifest(waiting)
+    conn, _, task, _, url = manifest(waiting, manifest_origin="user_upload_v1")
     with conn:
         conn.execute(change)
     assert history.resolve_verified_history(conn, url, [task["subscription_id"]]) is None
 
 
 def test_history_cap_returns_unknown_not_a_partial_match(waiting, monkeypatch):
-    conn, _, task, _, url = manifest(waiting)
+    conn, _, task, _, url = manifest(waiting, manifest_origin="user_upload_v1")
     monkeypatch.setattr(history, "_MAX_TASKS", 0)
     assert history.resolve_verified_history(conn, url, [task["subscription_id"]]) is None
 
 def test_history_lookup_uses_indexed_tasks_and_operates_on_read_only_connection(waiting):
-    conn, _, task, _, url = manifest(waiting)
+    conn, _, task, _, url = manifest(waiting, manifest_origin="user_upload_v1")
     query = history._HISTORY.format(marks=":s0")
     plan = [r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + query,
         {"s0": task["subscription_id"], "since": "", "cap": 513, "size": 16384})]
@@ -72,7 +76,7 @@ def test_history_lookup_uses_indexed_tasks_and_operates_on_read_only_connection(
         conn.execute("PRAGMA query_only=OFF")
 
 def test_derived_record_may_not_mask_genuine_source(waiting):
-    conn, _, task, _, url = manifest(waiting)
+    conn, _, task, _, url = manifest(waiting, manifest_origin="user_upload_v1")
     args = {"s0": task["subscription_id"], "since": "", "cap": 513, "size": 16384}
     row = dict(conn.execute(history._HISTORY.format(marks=":s0"), args).fetchone())
     derived = {**row, "source_key": "torrent-scope-v1:derived:old", "metadata_json": "{}"}

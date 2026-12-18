@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Callable
 import json
 import sqlite3
-from app.contracts.torrent_manifest import TorrentEvidence
+from app.contracts.torrent_manifest import ManifestProvenance, TorrentEvidence
 from app.transactions import repository_write
 import uuid
 from typing import Any, Dict, List, Optional, Sequence
@@ -214,7 +214,7 @@ class PipelineStoreTransfers:
         work_title: Optional[str] = None,
         evidence_title: Optional[str] = None,
         torrent_evidence: TorrentEvidence | None = None,
-        derived_manifest: bool = False,
+        manifest_origin: ManifestProvenance = "unknown",
     ) -> Dict[str, Any]:
         """Point one waiting episode at a hand-pasted link and queue its receive.
 
@@ -263,7 +263,7 @@ class PipelineStoreTransfers:
                 if not external_name:raise ValueError('新身份任务的分享文件必须先通过原始目录扫描核对')
                 with repository_write(self.conn):
                     return attach_manual_source(self.conn,task_id,url,external_name,torrent_evidence=torrent_evidence,
-                                                derived_manifest=derived_manifest)
+                                                manifest_origin=manifest_origin)
             titles = [value for value in (work_title, task_row.get("title")) if value]
             verdict = (
                 CandidateMatcher.evaluate(

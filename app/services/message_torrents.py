@@ -5,6 +5,7 @@ from typing import Literal
 
 from app.contracts.torrent_manifest import TorrentEvidence, magnet_info_hash, verify_torrent_manifest
 from app.domain import extract_resource_references, normalize_share_url
+from app.services.episode_identity.torrent_scope import active_manifest_subscription
 
 
 def read_attachment(text: str, encoded: str | None) -> TorrentEvidence | None:
@@ -54,8 +55,7 @@ def stored_manifest(conn: sqlite3.Connection, text: str, subscription_ids: Seque
         info_hash = magnet_info_hash(url).hex()
     except ValueError:
         return None
-    sub = conn.execute("SELECT kind FROM subscription WHERE id=? AND enabled=1 AND archived_at IS NULL", ids).fetchone()
-    if sub is None or sub["kind"] != "tv":
+    if active_manifest_subscription(conn, ids[0]) is None:
         return None
     from app.services.message_torrent_history import resolve_verified_history
     from app.services.external_manifests import resolve_registered_feed

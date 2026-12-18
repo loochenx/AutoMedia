@@ -14,7 +14,7 @@ from app.pipeline_store import PipelineStore
 from app.services.pipeline_intake import MessageIntake
 from app.services.message_torrents import read_attachment, require_scope, stored_manifest
 from app.services.registered_torrent import registered_torrent_cached
-from app.contracts.torrent_manifest import TorrentEvidence
+from app.contracts.torrent_manifest import ManifestProvenance, TorrentEvidence
 from app.transactions import repository_write
 
 
@@ -77,8 +77,9 @@ def commit_with_receipt(
             if existing["digest"] != digest:
                 raise MessageOperationConflict("这次授权的范围已变更，请核对原操作")
             return json.loads(existing["response"])
-        derived = False
+        origin: ManifestProvenance = "user_upload_v1" if torrent is not None else "unknown"
         if registered_archive:
+            origin = "registered_archive"
             cached = registered_torrent_cached(selections[0]["subscriptionId"], selections[0]["url"])
             if not cached:
                 raise MessageArchiveExpired("归档核对已失效，本次未提交。请重新预览。")
@@ -87,9 +88,10 @@ def commit_with_receipt(
             # Resolve again under the write lock; a preview is not a lease or consent.
             found = stored_manifest(conn, text, [str(selections[0].get("subscriptionId") or "")])
             torrent = found[0] if found else None
-            derived = found is not None
+            if found:
+                origin = found[1]
         require_scope(text, selections, torrent)
-        response = (service.commit_message_links(text, selections, torrent=torrent, derived_manifest=derived)
+        response = (service.commit_message_links(text, selections, torrent=torrent, manifest_origin=origin)
                     if torrent else service.commit_message_links(text, selections))
         conn.execute(
             "INSERT INTO resource_command VALUES(?,?,?,?)",

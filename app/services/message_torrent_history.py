@@ -36,14 +36,14 @@ SELECT (SELECT count(*) FROM tasks) AS visible_tasks,
     o.source_key AS origin_source_key,o.provider AS origin_provider,s.source_sha256,
     CASE WHEN length(CAST(s.original_json AS BLOB))<=:size THEN s.original_json END AS original_json
 FROM candidates t CROSS JOIN subscription sub ON sub.id=t.subscription_id
-    AND sub.enabled=1 AND sub.archived_at IS NULL AND sub.kind='tv'
+    AND sub.enabled=1 AND sub.archived_at IS NULL AND sub.reconcile_token IS NULL AND sub.kind='tv'
 CROSS JOIN episode_external_series x ON x.tmdb_id=sub.tmdb_id
 CROSS JOIN episode_task_binding b ON b.task_id=t.task_id
 CROSS JOIN episode_identity e ON e.id=b.episode_id AND e.series_id=x.series_id
 CROSS JOIN episode_manual_source_scope m ON m.origin_id=t.origin_id AND m.task_id=t.task_id
     AND m.scan_job_id IS NULL AND m.original_file_id IS NULL
 CROSS JOIN resource_origin o ON o.id=m.origin_id AND o.provider='manual_identity'
-    AND o.transfer_type='magnet' AND o.resource_id=t.resource_id
+    AND o.transfer_type='magnet' AND o.resource_id=t.resource_id AND o.failure_code IS NULL
 CROSS JOIN resource_item i ON i.id=o.resource_id
 CROSS JOIN catalog_media cm ON cm.tmdb_id=sub.tmdb_id AND cm.media_kind='tv'
 CROSS JOIN resource_media_binding rb ON rb.resource_id=i.id AND rb.media_id=cm.id
@@ -84,7 +84,7 @@ def resolve_verified_history(conn: sqlite3.Connection, magnet: str,
         if index == _MAX_TASKS or row["visible_tasks"] > _MAX_TASKS:
             return None
         if (not row["enabled"] or row["permanent_state"]
-                or row["source_key"].startswith(PREFIX + "derived:")):
+                or not row["source_key"].startswith(PREFIX + "user_upload_v1:")):
             continue
         try:
             if magnet_info_hash(row["approved_url"]) != wanted:
@@ -98,12 +98,13 @@ def resolve_verified_history(conn: sqlite3.Connection, magnet: str,
                 continue
             # A later use of an old proof must not mint an independent record
             # with a new TTL that survives revocation of its upstream origin.
-            if "torrentEvidenceDerived" in json.loads(row["metadata_json"]):
+            metadata = json.loads(row["metadata_json"])
+            if metadata.get("manifestProvenance") != "user_upload_v1" or "torrentEvidenceDerived" in metadata:
                 continue
             record = from_origin(dict(row))
             if record is None or record != from_statement(row):
                 return None
-            if (row["source_key"] != PREFIX + digest([row["owner"], record.serialized()])
+            if (row["source_key"] != PREFIX + "user_upload_v1:" + digest([row["owner"], record.serialized()])
                     or row["source_sha256"] != row["origin_evidence_sha256"]):
                 return None
             record.verify_url(row["approved_url"], exact=True)

@@ -18,7 +18,7 @@ from app.domain import (
     resource_url_with_access,
     transfer_label,
 )
-from app.contracts.torrent_manifest import TorrentEvidence
+from app.contracts.torrent_manifest import ManifestProvenance, TorrentEvidence
 from app.services.message_torrents import preview_scope, require_scope
 from app.pipeline_store import PipelineStore
 from app.services.pipeline_matching import (
@@ -290,7 +290,7 @@ class MessageIntake:
         self,
         text: str,
         selections: Sequence[Dict[str, Any]],
-        *, torrent: TorrentEvidence | None = None, derived_manifest: bool = False,
+        *, torrent: TorrentEvidence | None = None, manifest_origin: ManifestProvenance = "unknown",
     ) -> Dict[str, Any]:
         """Act on the rows a person confirmed, through the paths that exist.
 
@@ -403,7 +403,7 @@ class MessageIntake:
                         subscription["title"],
                         work_title=subscription.get("title"),
                         torrent_evidence=torrent,
-                        derived_manifest=derived_manifest,
+                        manifest_origin=manifest_origin,
                     )
                     attached.append({"taskId": task_id, "subscriptionId": subscription_id})
             self.checkpoint()

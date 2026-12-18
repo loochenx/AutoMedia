@@ -8,6 +8,7 @@ from app.contracts.torrent_manifest import (
     MAX_TORRENT_BYTES, TorrentEvidence, catalog_magnet_info_hash, magnet_info_hash, verify_torrent_manifest,
 )
 from app.pipeline_store import iso, parse_iso, utcnow
+from app.services.episode_identity.torrent_scope import active_manifest_subscription
 from app.services.replacement_sources import replacement_source_key
 from app.services.resource_labels import source_key
 
@@ -69,8 +70,7 @@ def resolve_registered_feed(conn: sqlite3.Connection, magnet: str, subscription_
     except ValueError:
         return None
     sid = subscription_ids[0]
-    sub = conn.execute("""SELECT tmdb_id FROM subscription WHERE id=? AND enabled=1 AND kind='tv'
-        AND archived_at IS NULL AND reconcile_token IS NULL""", (sid,)).fetchone()
+    sub = active_manifest_subscription(conn, sid)
     if not sub:
         return None
     rows = conn.execute("""SELECT DISTINCT o.resource_id,o.id FROM external_source_item x
