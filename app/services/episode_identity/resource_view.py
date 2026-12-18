@@ -93,7 +93,7 @@ def pending_numbering_links(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -
     if len(scopes)>3:
         return {}
     visible={(r["id"],r["number"]) for r in rows}
-    links=defaultdict(list)
+    links: defaultdict[tuple[str, int], list[dict[str, str]]] = defaultdict(list)
     evidence=defaultdict(set)
     for tmdb in sorted(scopes):
         for proposal in work_preview(conn,tmdb)["proposals"]:
