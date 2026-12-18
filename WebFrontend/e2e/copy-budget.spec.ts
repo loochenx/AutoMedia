@@ -9,7 +9,7 @@ const samples = [
   { url: "/config?tab=telegram", ready: "button.danger", root: ".config-panel", baseline: 9 },
   { url: "/config?tab=channels", ready: ".empty", root: ".config-panel", baseline: 14 },
   { url: "/config?tab=paths", ready: ".cloud-path-field strong", root: ".config-panel", baseline: 27 },
-  { url: "/config?tab=resources", ready: ".form-section", root: ".config-panel", baseline: 32 },
+  { url: "/config?tab=resources", ready: ".settings-form section", root: ".config-panel", baseline: 32 },
 ];
 test("同一配置和订阅样本的常驻说明预算（不计安全文案）", async ({ page }, testInfo) => {
   await installMobileFixtures(page);
@@ -26,7 +26,7 @@ test("同一配置和订阅样本的常驻说明预算（不计安全文案）",
       await expect(root.getByText(/还没有频道|暂无资源频道/, {exact:false}).last()).toBeVisible();
     }
     if (sample.url.endsWith("paths")) await expect(root.getByText("/MediaTemp", {exact:true})).toBeVisible();
-    if (sample.url.endsWith("network")) await expect(root.getByText("已配置，不回显。")).toBeVisible();
+    if (sample.url.endsWith("network")) await expect(root.getByPlaceholder("留空保留现有 Key")).toBeVisible();
     if (sample.url.endsWith("resources")) await expect(root.getByText(/已有版本保持不变/)).toBeVisible();
     const lines = await root.locator("p:visible, .empty-hint:visible, .form-section-hint:visible, .form-hint:visible").evaluateAll(nodes => {
       // Controls and links are next steps, not prose. Exclude location-independent

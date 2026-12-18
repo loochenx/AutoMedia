@@ -3,7 +3,7 @@ import { api } from "../api";
 import { numberingCards,type NumberingPreview } from "../features/jobs/numberingDecisionGroups";
 import { useEffect,useRef } from "react";
 import { Link,useLocation,useNavigationType } from "react-router-dom";
-import { Empty, ErrorState, LoadMore, Loading } from "./UI";
+import { Empty, ErrorState, Loading } from "./UI";
 import { decisionHref,decisionTarget, type Decision, type DecisionScope,useDecisionInbox } from "../features/jobs/decisionInbox";
 
 const listFocus=new Map<string,string>();
@@ -52,7 +52,7 @@ export function DecisionInbox({inbox,scope,search,canonical=false}:{inbox:Inbox;
   if(!inbox.data && inbox.error) return <><ErrorState error={inbox.error}/>{after && <Link to={firstPage}>回到待办首页</Link>}</>;
   return <section ref={panel} tabIndex={-1} className="resource-review-panel" aria-label="人工待办">
     {after && <Link to={firstPage}>回到待办首页</Link>}
-    {total!=null && <p aria-live="polite">已显示 {items.length} 项 · 共 {total} 项</p>}
+    {total!=null && items.length<total && <p aria-live="polite">已显示 {items.length} 项 · 共 {total} 项</p>}
     {!items.length ? <Empty>暂无待处理事项</Empty> :
       <ul className="resource-review-list">{cards.map(({members,proposal},index)=>{
         const item=members[0],last=members[members.length-1];
@@ -70,7 +70,11 @@ export function DecisionInbox({inbox,scope,search,canonical=false}:{inbox:Inbox;
             scope,canonical,cursor:last.cursor,originId:item.id,hasMore:index<cards.length-1||inbox.hasNextPage,
           }}}>{target.action}</Link></li>;
       })}</ul>}
-    <LoadMore loaded={items.length} loading={inbox.isFetchingNextPage} failed={inbox.isFetchNextPageError}
-      onMore={inbox.hasNextPage?()=>void inbox.fetchNextPage():undefined}/>
+    {(inbox.hasNextPage || inbox.isFetchNextPageError) && <div className="load-more">
+      {inbox.isFetchNextPageError && <span role="alert">下一页加载失败，已加载的内容仍可查看。</span>}
+      {inbox.hasNextPage && <button type="button" disabled={inbox.isFetchingNextPage} onClick={()=>void inbox.fetchNextPage()}>
+        {inbox.isFetchingNextPage ? "加载中…" : inbox.isFetchNextPageError ? "重试加载" : "加载更多"}
+      </button>}
+    </div>}
   </section>;
 }

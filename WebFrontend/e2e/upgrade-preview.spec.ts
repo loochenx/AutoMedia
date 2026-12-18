@@ -74,7 +74,7 @@ test("个人旧文件的备选版本必须单独确认才会授权洗版", async
   await page.getByLabel("作品").selectOption("movie-13");
   await page.getByRole("button", { name: "预览洗版" }).click();
   const comparison = page.getByRole("button", { name: "对比当前版本和 2 个候选" });
-  const evidence = page.getByText(/规格来自文件名，尚未核验视频轨道/);
+  const evidence = page.getByText(/来自文件名，未核验视频轨道/).first();
   await expect(comparison).toHaveAttribute("aria-expanded", "false");
   await expect(evidence).toBeHidden();
   await comparison.click();

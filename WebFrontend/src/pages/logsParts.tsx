@@ -38,11 +38,11 @@ function TelegramIndexSnapshot() {
   });
   const fields = [["正文命中", state.data?.bodyLinkCount], ["实体命中", state.data?.entityLinkCount],
     ["按钮命中", state.data?.buttonLinkCount], ["未解析 115 引用", state.data?.unresolved115Count]] as const;
-  return <section className="panel index-diagnostics" aria-label="最近一次频道索引">
-    <h2>最近一次频道索引</h2>
+  return <section className="panel field-group" aria-labelledby="index-diagnostic-title">
+    <h2 id="index-diagnostic-title">最近一次频道索引</h2>
     {state.isPending ? <Loading /> : state.isError ? <p>索引统计暂不可用。</p> : !state.data?.jobId ? <p>尚无索引记录。</p> :
-      <><dl>{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{typeof value === "number" ? value.toLocaleString("zh-CN") : "—"}</dd></div>)}</dl>
-        <p>同一链接可能匹配多类；下方为全站日志。</p></>}
+      <><dl className="stat-grid compact">{fields.map(([label, value]) => <div className="detail-grid" key={label}><dt>{label}</dt><dd>{typeof value === "number" ? value.toLocaleString("zh-CN") : "—"}</dd></div>)}</dl>
+        <p>下方为全站日志。</p></>}
     <Link to="/config?tab=channels">返回资源频道</Link>
   </section>;
 }

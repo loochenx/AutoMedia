@@ -72,7 +72,7 @@ export function SourceNumberingReview({ tmdbId, readOnly, focus, onConfirmed }: 
   const contents:ReactNode=<>
     <ActionNotice feedback={action.feedback} />
     {!open ? null : query.isPending ? <Loading /> : query.error ? <ErrorState error={query.error} />
-      : !proposals.length ? <p>{focus?.proposalToken ? "这段编号依据已经变化。请返回待办重新核对。" : "暂无证据一致的编号区间。不会用日期或单集猜测补齐。"}</p>
+      : !proposals.length ? <p>{focus?.proposalToken ? "这段编号依据已经变化。请返回待办重新核对。" : "暂无证据一致的编号区间。"}</p>
       : proposals.map(proposal => {
         const first = proposal.pairs[0], last = proposal.pairs.at(-1);
         if (!first || !last) return null;

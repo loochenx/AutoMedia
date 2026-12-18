@@ -65,7 +65,11 @@ describe("订阅详情的分集定位", () => {
     vi.stubGlobal("fetch", vi.fn(async () => response({ ...detail, inventoryState: "current",
       initialReconcileState: "succeeded", expectedCount: 12, presentCount: 9, missingCount: 3 })));
     renderPage("/subscriptions/sub-1");
-    expect(await screen.findByText(/订阅范围：已播 12 集，已入库 9 集，缺 3 集/)).toBeVisible();
+    const counts=(await screen.findByText("已播范围")).closest("dl");
+    expect(counts).toHaveTextContent("已入库9 集");
+    expect(counts).toHaveTextContent("缺少3 集");
+    expect(counts).toHaveTextContent("已播范围12 集");
+    expect(screen.queryByRole("region",{name:"首次核对"})).not.toBeInTheDocument();
   });
 
   it("交付暂停的分集显示当前原因和任务入口，归入需要处理", async () => {

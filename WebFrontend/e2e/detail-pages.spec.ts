@@ -269,10 +269,10 @@ test("弹窗点击遮罩关闭，点击内容不关闭", async ({ page }) => {
   await expect(dialog).toBeHidden();
 });
 
-test("页头主操作区只留缺集核对，其余操作收进更多菜单", async ({ page }) => {
+test("订阅主操作区只留缺集核对，其余操作收进更多菜单", async ({ page }) => {
   await page.goto("/subscriptions/sub-1");
 
-  const actions = page.locator(".page-header");
+  const actions = page.locator("main .page-actions");
   await expect(actions.getByRole("button", { name: "缺集核对" })).toBeVisible();
   for (const label of ["资源刷新", "剧集映射", "重跑整条订阅", "归档"]) {
     await expect(actions.getByRole("button", { name: label })).toHaveCount(0);
@@ -307,7 +307,7 @@ test("从订阅详情选择跨编号剧集，确认后保存作品关联", async
   await expect(page.getByText("主 TMDB 79008", { exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "作品与逐集对应" })).toHaveCount(0);
 
-  await page.locator(".page-header").getByRole("button", { name: "更多操作" }).click();
+  await page.locator("main .page-actions").getByRole("button", { name: "更多操作" }).click();
   await page.getByRole("menuitem", { name: "剧集映射" }).click();
 
   const dialog = page.getByRole("dialog");

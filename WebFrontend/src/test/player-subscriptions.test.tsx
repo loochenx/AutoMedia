@@ -27,15 +27,17 @@ it("展示已确定的连接信息，关闭入口时不能开启移除", async (
   expect(screen.getByText("automedia")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "复制地址" })).toBeInTheDocument();
   expect(screen.getByRole("switch", { name: "允许播放器取消订阅" })).toBeDisabled();
-  expect(screen.getByText(/开启后取消会同步停止对应订阅，已入库文件保留/)).toBeInTheDocument();
+  expect(screen.queryByText(/开启后取消会同步停止对应订阅，已入库文件保留/)).toBeNull();
   expect(screen.getByText(/与 AutoMedia 登录密码相同 · 30 天/)).toBeInTheDocument();
   expect(screen.queryByLabelText("密码")).not.toBeInTheDocument();
 });
 
 it("停用同时关闭同步移除，并以服务端返回值刷新界面", async () => {
   const fetcher = setup(true);
-  fireEvent.click(await screen.findByRole("switch", { name: "启用播放器订阅" }));
-  await waitFor(() => expect(screen.getByRole("switch", { name: "启用播放器订阅" })).not.toBeChecked());
+  const toggle = await screen.findByRole("switch", { name: "启用播放器订阅" });
+  expect(screen.getByText(/开启后取消会同步停止对应订阅，已入库文件保留/)).toBeInTheDocument();
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle).not.toBeChecked());
   expect(screen.getByRole("switch", { name: "允许播放器取消订阅" })).not.toBeChecked();
   const call = fetcher.mock.calls.find(([, init]) => init?.method === "PUT");
   expect(JSON.parse(String(call?.[1]?.body))).toEqual({ enabled: false, allowRemove: false });

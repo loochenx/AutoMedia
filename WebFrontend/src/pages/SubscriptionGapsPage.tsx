@@ -117,9 +117,9 @@ export function SubscriptionGapsPage() {
         : season !== null ? season==="0"?"特别篇":`第 ${season} 季` : "当前订阅"} · <Link to="/subscriptions/gaps">查看全部缺集</Link></p>}
       {data.inventoryBlocked > 0 && <aside className="list-row" role="status">
         <div>{data.inventoryBlocked} 个订阅等待库存核对，暂未计入缺集。</div>
-        <Link className="button-link" to="/library/assets">查看库存</Link>
+        <Link className="button-link quiet" to="/library/assets">查看库存</Link>
       </aside>}
-      <SegmentedFilter label="按处理进度筛选" showLabel value={filter} disabled={action.busy}
+      <SegmentedFilter label="按处理进度筛选" value={filter} disabled={action.busy}
         options={filters.map(key => [key, `${gapGroupLabels[key]} ${data.counts[key]}`])}
         onChange={value => setPage(value === "all" ? {} : { filter: value })} />
       <ActionNotice feedback={submittedScope === scopeKey ? action.feedback : null} />

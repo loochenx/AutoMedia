@@ -3,13 +3,16 @@ import { writeFile } from "node:fs/promises";
 import { cases, exampleLink, fixedReply, inspect, measure } from "../bench/core-copy/fixture.mjs";
 import { installMobileFixtures } from "./mobileFixtures";
 
-test("七条用户路径的同态常驻说明清单（不提交外部业务操作）", async ({ page }, testInfo) => {
+test("七条用户路径的同态常驻说明清单（不提交外部业务操作）", async ({ page, baseURL }, testInfo) => {
   test.setTimeout(60_000);
+  if (!baseURL) throw new Error("Core copy tests require a local Playwright baseURL.");
+  const appOrigin = new URL(baseURL).origin;
+  if (new URL(appOrigin).hostname !== "127.0.0.1") throw new Error("Core copy tests require a loopback Playwright baseURL.");
   const baseline = process.env.CORE_COPY_SIDE === "baseline";
   const failures: string[] = [];
   const inventory = [];
   await page.route("**/*", async route => {
-    if (new URL(route.request().url()).origin === "http://127.0.0.1:4173") return route.continue();
+    if (new URL(route.request().url()).origin === appOrigin) return route.continue();
     failures.push("非本地访问 " + new URL(route.request().url()).origin);
     await route.abort();
   });

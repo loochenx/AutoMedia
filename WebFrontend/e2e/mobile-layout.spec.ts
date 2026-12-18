@@ -33,9 +33,24 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
       const overflow = await page.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth }));
       expect(overflow.scroll, `${name} ${width}px 页面横向溢出`).toBeLessThanOrEqual(overflow.width);
       if (width < 768) {
-        await expect(page.getByRole("navigation", { name: "底部导航" })).toBeVisible();
-        expect(await page.locator(".mobile-nav a").allTextContents()).toEqual(["媒体库", "订阅", "资源", "任务", "系统"]);
-        const navBottom = await page.locator(".mobile-nav").evaluate(nav => nav.getBoundingClientRect().bottom);
+        const nav = page.getByRole("navigation", { name: "底部导航" });
+        await expect(nav).toBeVisible();
+        const links = nav.getByRole("link");
+        const names = ["媒体库", "订阅", "资源", "任务", "系统"];
+        await expect(links).toHaveCount(names.length);
+        for (const [index, label] of names.entries()) {
+          await expect(links.nth(index)).toHaveAccessibleName(label);
+        }
+        const tasks = nav.getByRole("link", { name: "任务", exact: true });
+        await expect(tasks).toHaveAttribute("href", "/jobs");
+        const badge = tasks.locator(".task-follow-count");
+        await expect(badge).toHaveText("1");
+        await expect(badge).toHaveAttribute("aria-hidden", "true");
+        const announcement = page.locator("#job-follow-status");
+        await expect(announcement).toHaveAttribute("aria-live", "polite");
+        await expect(announcement).toHaveText(/1 项跟进/);
+        await expect(tasks).toHaveAccessibleDescription(/1 项跟进/);
+        const navBottom = await nav.evaluate(node => node.getBoundingClientRect().bottom);
         expect(navBottom).toBeLessThanOrEqual(await page.evaluate(() => window.innerHeight));
       }
       const controls = await page.locator("button:visible, .module-section-nav a:visible, .mobile-nav a:visible").evaluateAll(nodes => nodes.map(node => {

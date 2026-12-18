@@ -3,6 +3,7 @@ import { AlertTriangle, Trash2 } from "lucide-react";
 import { useEffect } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
+import { useJobFollow } from "../contexts/JobTrackerContext";
 import { ActionNotice, Empty, ErrorState, Loading, LoadMore, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
 import type { components } from "../generated/api";
@@ -77,12 +78,22 @@ function jobReason(job: JobSummary): string {
 
 export function JobsPage() {
   const { search, hash, state } = useLocation();
-  if (new URLSearchParams(search).get("view") === "logs")
+  const params = new URLSearchParams(search);
+  if (params.get("view") === "logs")
     return <Navigate replace to={{ pathname: "/manage", search, hash }} state={state} />;
-  return <JobsQueuePage />;
+  return params.get("follow") === "1" ? <JobsFollowPage /> : <JobsQueuePage />;
+}
+
+function JobsFollowPage() {
+  const follow = useJobFollow();
+  return <>
+    <PageHeader title="我触发的任务" extra={<Link className="button-link" to="/jobs">查看全部任务</Link>} />
+    {follow.content}
+  </>;
 }
 
 function JobsQueuePage() {
+  const follow = useJobFollow();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const view = params.get("view") === "reviews" ? "reviews" : "jobs";
@@ -233,12 +244,13 @@ function JobsQueuePage() {
 
   return (
     <>
-      <nav className="module-section-nav" aria-label="任务分区">
+      {!canonical && <nav className="module-section-nav" aria-label="任务分区">
         <Link to={view === "jobs" ? { search: params.toString() } : `/jobs?state=${bucket.key}`} aria-current={view === "jobs" ? "page" : undefined}>作业队列</Link>
-        {!canonical && <Link to={view === "reviews" ? { search: params.toString() } : "/jobs?view=reviews"} aria-current={view === "reviews" ? "page" : undefined}>资源待确认</Link>}
-      </nav>
+        <Link to={view === "reviews" ? { search: params.toString() } : "/jobs?view=reviews"} aria-current={view === "reviews" ? "page" : undefined}>资源待确认</Link>
+      </nav>}
       <PageHeader
         title={view === "reviews" ? "资源待确认" : "任务中心"}
+        extra={view === "jobs" && follow.count > 0 && <Link className="button-link" to="/jobs?follow=1">查看跟进任务</Link>}
         actions={view !== "jobs" || bucket.key !== "done" ? [] : [
           {
             key: "clear-completed",
@@ -246,7 +258,6 @@ function JobsQueuePage() {
             icon: <Trash2 size={16} />,
             overflow: true,
             danger: true,
-            hint: "删除已结束的作业列表记录，媒体历史保留。",
             disabled: action.busy || !!summary.error || !summary.data?.clearableCount,
             onSelect: () => confirmation.ask({
               title: "清理已完成记录",
@@ -261,7 +272,6 @@ function JobsQueuePage() {
             icon: <Trash2 size={16} />,
             overflow: true,
             danger: true,
-            hint: "清除任务中心的失败记录，媒体历史与重试能力保留。",
             disabled: action.busy || !summary.data?.clearableFailedCount,
             onSelect: () => confirmation.ask({
               title: "清除失败记录",
@@ -361,7 +371,7 @@ function JobsQueuePage() {
             })}
           </section>
         )}
-        {!showInbox && <LoadMore loaded={jobs.length}
+        {!showInbox && (list.hasNextPage || list.isFetchNextPageError) && <LoadMore loaded={jobs.length}
           loading={list.isFetchingNextPage} failed={list.isFetchNextPageError}
           onMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined} />}
         </>

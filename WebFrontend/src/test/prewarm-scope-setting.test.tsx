@@ -47,10 +47,11 @@ describe("资源预热范围", () => {
     expect(screen.getByText(/新建订阅或发现缺集时检索/)).toBeTruthy();
 
     fireEvent.click(within(select).getByRole("button", { name: "仅新缺集" }));
-    expect(screen.getByText(/仅发现新缺集时检索/)).toBeTruthy();
+    expect(within(select).getByRole("button", {name:"仅新缺集"})).toHaveAttribute("aria-pressed","true");
+    expect(screen.queryByText(/仅发现新缺集时检索/)).toBeNull();
 
     fireEvent.click(within(select).getByRole("button", { name: "停用" }));
-    // 停用不等于按钮消失，这一句是为了不让人以为功能没了。
-    expect(screen.getByText(/仅手动检索/)).toBeTruthy();
+    expect(within(select).getByRole("button", {name:"停用"})).toHaveAttribute("aria-pressed","true");
+    expect(screen.queryByText(/仅手动检索/)).toBeNull();
   });
 });

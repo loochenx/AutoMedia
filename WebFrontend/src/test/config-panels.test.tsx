@@ -91,15 +91,11 @@ describe("Telegram 频道面板", () => {
     fireEvent.click(screen.getByRole("button", { name: "更多操作：资源频道" }));
     expect(screen.getByRole("menuitem", { name: "移除" })).toBeInTheDocument();
 
-    // 触发搬去了「计划与维护」，统计留在这儿——状态贴着被观察的对象才有用。
-    // 名字也从 operationLabels 取，同一件事不该在两个页面上叫两个名。
-    const tiles = document.querySelectorAll(".action-tiles > div");
-    expect(tiles).toHaveLength(3);
-    tiles.forEach((tile) => {
-      expect(tile.querySelector("button")).toBeNull();
-      expect(tile.querySelector("strong")).toBeTruthy();
-      expect(tile.querySelector("span.muted")).toBeTruthy();
-    });
+    // No hidden rows or extra boxed panel until the user actually opens the existing disclosure.
+    expect(screen.queryByText("索引最近消息")).toBeNull();
+    const details = screen.getByText("查看索引统计").closest("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
     expect(screen.getByText("索引最近消息")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "计划与维护" }).getAttribute("href")).toBe("/maintenance");
   });
@@ -123,7 +119,7 @@ describe("Telegram 频道面板", () => {
     renderPanel(<TelegramChannels />, indexed);
     await screen.findByText("资源频道");
     expect(screen.getByRole("heading", { name: "频道白名单" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "索引进度" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "索引进度" })).toBeNull();
     expect(screen.getByText("查看索引统计").closest("details")?.open).toBe(false);
     expect(screen.queryByText("正文命中")).toBeNull();
     expect(screen.getByRole("link", {name:"查看索引诊断"})).toHaveAttribute("href","/manage?view=logs&diagnostic=telegram-index");
@@ -153,8 +149,8 @@ describe("Telegram 频道面板", () => {
         configured: true, status: "authorized", channelHealth: "error", channelErrorCount: 2,
       },
     });
-    expect(await screen.findByText("频道同步异常")).toBeInTheDocument();
-    expect(screen.getByText("2 个频道不可访问")).toBeInTheDocument();
+    expect(await screen.findByText("2 个频道不可访问")).toBeInTheDocument();
+    expect(screen.queryByText("频道同步异常")).toBeNull();
   });
 });
 

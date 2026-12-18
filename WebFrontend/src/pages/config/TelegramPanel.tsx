@@ -193,8 +193,6 @@ export function TelegramChannels() {
     refetchInterval: (query) => query.state.status === "error" || document.hidden ? false : jobStatusInterval(query.state.data?.state),
   });
   const [addingChannel, setAddingChannel] = useState(false);
-  const channelStateLabels: Record<string, string> = { available: "正常", retrying: "重试中", error: "异常" };
-  const channelHealthLabels: Record<string, string> = { ok: "频道正常", retrying: "频道重试中", error: "频道同步异常" };
   const channelHealth = account.data?.channelHealth || "unknown";
   const enabledCount = channels.data?.filter((channel) => Boolean(channel.enabled)).length || 0;
   const indexByChannel = new Map<string, TelegramRecentIndexChannelRow>(
@@ -207,15 +205,11 @@ export function TelegramChannels() {
         <div className="panel-head">
           <h2>频道白名单</h2>
           <div className="button-row">
-            <span className="muted">{enabledCount} 已启用</span>
-            {authorized && enabledCount > 0 && (
-              <Status value={channelHealth === "error" ? "failed" : channelHealth === "retrying" ? "warning" : channelHealth === "ok" ? "ok" : "unknown"} label={channelHealthLabels[channelHealth] || "频道状态未知"} />
-            )}
             <button className="primary" disabled={!authorized} onClick={() => setAddingChannel(true)}><Plus size={16} />添加频道</button>
           </div>
         </div>
         {authorized && enabledCount > 0 && (channelHealth === "error" || channelHealth === "retrying") && (
-          <p className="form-hint">
+          <p className="form-hint" role="status">
             {channelHealth === "retrying"
               ? `${account.data?.channelRetryingCount || 0} 个频道等待自动重试${account.data?.nextRetryAt ? ` · ${new Date(account.data.nextRetryAt).toLocaleString("zh-CN")}` : ""}`
               : `${account.data?.channelErrorCount || 0} 个频道不可访问`}
@@ -226,7 +220,7 @@ export function TelegramChannels() {
         ) : !channels.data?.length ? (
           <Empty>暂无资源频道</Empty>
         ) : (
-          <div className="list">
+          <div className="system-status-list">
             {channels.data.map((channel) => {
               const progress = indexByChannel.get(String(channel.id));
               const name = channel.title || channel.username || String(channel.channelId || channel.id);
@@ -235,10 +229,9 @@ export function TelegramChannels() {
                 <article className="list-row" key={channel.id}>
                   <div>
                     <strong>{name}</strong>
-                    <p>
-                      {channel.category || "未分类"} · {isEnabled ? "已启用" : "已停用"} · {channelStateLabels[channel.accessState || ""] || "状态未知"}
-                      {channelRetryLabel(channel) ? ` · ${channelRetryLabel(channel)}` : ""}
-                    </p>
+                    {(channel.category || !isEnabled || channelRetryLabel(channel)) && <p>
+                      {[channel.category, !isEnabled && "已停用", channelRetryLabel(channel)].filter(Boolean).join(" · ")}
+                    </p>}
                     {progress && (
                       <p className="channel-index">
                         {indexStateLabel(progress.state)} · 已读 {countLabel(progress.processedCount)} 条消息 · 找到 {countLabel(progress.resourceCount)} 个链接
@@ -285,32 +278,32 @@ export function TelegramChannels() {
             <ChannelForm onDone={() => { setAddingChannel(false); void client.invalidateQueries({ queryKey: ["telegram-channels"] }); }} />
           </Dialog>
         )}
-      </section>
-      {authorized && (
-        <section className="panel">
-          <div className="panel-head"><h2>索引进度</h2></div>
-          <div className="detail-stack">
-            <details onToggle={event => setShowIndex(event.currentTarget.open)}><summary>查看索引统计</summary>
-            <div className="action-tiles">
-              <div>
+        {authorized && (channels.data?.length || recentIndex.data?.jobId) ? (
+          <div className="stack-form">
+            <details onToggle={event => setShowIndex(event.currentTarget.open)}>
+              <summary>查看索引统计</summary>
+              {showIndex && <div className="system-status-list">
+              <div className="list-row">
                 <strong>{operationName("telegram.index.recent")}</strong>
                 <span className="muted">{recentIndex.data?.jobId ? `${indexStateLabel(recentIndex.data.state)} · ${countLabel(recentIndex.data.processedCount)} 条 · ${countLabel(recentIndex.data.resourceCount)} 链接 · 新增 ${countLabel(recentIndex.data.uniqueResourceCount)}` : "尚未导入"}</span>
               </div>
-              <div>
+              <div className="list-row">
                 <strong>{operationName("telegram.accesscode.backfill")}</strong>
                 <span className="muted">缺失 {accessCodeBackfill.data?.missingOrigins ?? "—"} · 已恢复 {countLabel(accessCodeBackfill.data?.recovered)}</span>
               </div>
-              <div>
+              <div className="list-row">
                 <strong>{operationName("telegram.accesscode.reconcile")}</strong>
                 <span className="muted">复核 {countLabel(accessCodeReconcile.data?.processed)}/{countLabel(accessCodeReconcile.data?.messageCount)} · 修正 {countLabel(accessCodeReconcile.data?.corrected)} · 待确认 {countLabel(accessCodeReconcile.data?.review)}</span>
               </div>
-            </div>
+            </div>}
             </details>
-            <Link className="button-link" to="/maintenance">计划与维护</Link>
-            {recentIndex.data?.jobId && <Link to="/manage?view=logs&diagnostic=telegram-index">查看索引诊断</Link>}
+            <div className="row-actions">
+              <Link className="button-link" to="/maintenance">计划与维护</Link>
+              {recentIndex.data?.jobId && <Link className="button-link" to="/manage?view=logs&diagnostic=telegram-index">查看索引诊断</Link>}
+            </div>
           </div>
-        </section>
-      )}
+        ) : null}
+      </section>
     </div>
   );
 }
@@ -342,9 +335,9 @@ function ChannelForm({ onDone }: { onDone: () => void }) {
               <article className="list-row" key={`${item.channelId || extra.raw || "channel"}-${index}`}>
                 <div>
                   <strong>{item.title || item.display || extra.raw}</strong>
-                  <p>{previewStatusLabel(item.status, item.canSave)}{extra.reason ? ` · ${extra.reason}` : ""}</p>
+                  {!item.canSave && extra.reason && <p>{extra.reason}</p>}
                 </div>
-                <Status value={item.canSave ? "ok" : "warning"} label={item.canSave ? "可保存" : "需处理"} />
+                <Status value={item.canSave ? "ok" : "warning"} label={item.canSave ? "可保存" : previewStatusLabel(item.status, item.canSave)} />
               </article>
             );
           })}
@@ -365,7 +358,7 @@ function TelegramCredentials({ onDone }: { onDone: () => void | Promise<void> })
   const [apiId, setApiId] = useState("");
   const [apiHash, setApiHash] = useState("");
   return (
-    <form className="stack-form" onSubmit={(event) => {
+    <form className="settings-form stack-form" onSubmit={(event) => {
       event.preventDefault();
       void action.run(async () => {
         const result = await patch("/api/v1/settings", { telegramAPIId: apiId, telegramAPIHash: apiHash });
@@ -387,7 +380,7 @@ function TwoFactor({ onDone }: { onDone: () => void | Promise<void> }) {
   const action = useActionFeedback();
   const [password, setPassword] = useState("");
   return (
-    <form className="stack-form" onSubmit={(event) => {
+    <form className="settings-form stack-form" onSubmit={(event) => {
       event.preventDefault();
       void action.run(async () => {
         const result = await post("/api/v1/telegram/auth/2fa", { password });
@@ -418,12 +411,11 @@ export function TelegramBot() {
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
-    <section className="panel narrow">
+    <section className="panel">
       <div className="panel-head">
         <h2>Telegram Bot</h2>
-        <Status value={settings.data?.tgBotTokenConfigured ? "ok" : "warning"} label={settings.data?.tgBotTokenConfigured ? "已配置" : "未配置"} />
       </div>
-      <form className="stack-form" onSubmit={(event) => {
+      <form className="settings-form stack-form" onSubmit={(event) => {
         event.preventDefault();
         void action.run(async () => {
           const result = await patch("/api/v1/settings", {

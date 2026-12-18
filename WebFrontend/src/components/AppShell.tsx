@@ -2,6 +2,7 @@ import { Clapperboard, Library, ListTodo, LogOut, PanelLeftClose, PanelLeftOpen,
 import { type ReactNode, useRef, useState } from "react";
 import { Link, matchPath, useLocation } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
+import { useJobFollow } from "../contexts/JobTrackerContext";
 import { useActionFeedback } from "../hooks";
 import { ConnectionAlert } from "./ConnectionAlert";
 import { useFormDrafts } from "./useFormDrafts";
@@ -23,15 +24,22 @@ function readCollapsed() {
 }
 function NavigationLinks() {
   const { pathname } = useLocation();
+  const follow = useJobFollow();
   return mainItems.map(({ to, label, icon: Icon, matches }) => {
     const active = matches ? matches(pathname) : Boolean(matchPath({ path: to, end: false }, pathname));
-    return <Link key={to} to={to} title={label} aria-label={label} className={active ? "active" : undefined}
-      aria-current={active ? "page" : undefined}><Icon size={20} aria-hidden="true" /><span>{label}</span></Link>;
+    const showFollow = to === "/jobs" && follow.count > 0;
+    const classes = [active && "active", showFollow && "task-nav-target"].filter(Boolean).join(" ") || undefined;
+    return <Link key={to} to={to} title={showFollow ? `${label} · ${follow.summary}` : label}
+      aria-label={label} aria-describedby={showFollow ? "job-follow-status" : undefined} className={classes}
+      aria-current={active ? "page" : undefined}><Icon size={20} aria-hidden="true" /><span>{label}</span>
+      {showFollow && <b className="task-follow-count pill" aria-hidden="true">{follow.count}</b>}
+    </Link>;
   });
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { logout } = useAuth();
+  const follow = useJobFollow();
   const sessionAction = useActionFeedback();
   const signOut = () => void sessionAction.run(logout);
   const main = useRef<HTMLElement | null>(null);
@@ -46,6 +54,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return <div className={`app-shell${collapsed ? " sidebar-collapsed" : ""}`}>
     <a className="skip-link" href="#main-content">跳到页面内容</a>
     <GlobalProgress />
+    <span id="job-follow-status" className="notify-unread-label" aria-live="polite" aria-atomic="true">{follow.summary}</span>
     <aside className="sidebar">
       <Link className="brand" to="/library" aria-label="AutoMedia 首页"><img className="brand-mark" src="/automedia.svg" alt="" width={34} height={34} /><strong>AutoMedia</strong></Link>
       <nav aria-label="主导航">

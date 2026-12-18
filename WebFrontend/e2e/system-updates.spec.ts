@@ -178,7 +178,7 @@ test("刷新期间会话接口断线，仅显示本地进度并在恢复后重�
   offline = false;
   completed = true;
   await expect(page.getByRole("heading", { name: "更新完成" })).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole("button", { name: "安装组件更新" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "安装组件更新" })).toHaveCount(0);
   expect(posts).toBe(1);
 });
 

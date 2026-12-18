@@ -24,7 +24,7 @@ const preview={linkCount:1,subscriptionCount:1,rows:[{url:exampleLink,transferTy
 const inbox={items:[{id:"episode:copy-episode",kind:"episode",title:"将夜 S01E02",ownerId:decision.id,
   itemId:"copy-episode",season:1,episode:2,reason:"candidate_selection",state:"pending",updatedAt:published}],nextCursor:null,total:1,scope:"all",asOf:published};
 export const cases=[
-  {key:"A-detail",label:"A 媒体详情（已入库，有作品简介）",url:"/library/media-1",ready:"在城市灯火与四季更迭之间"},
+  {key:"A-detail",label:"A 媒体详情（已入库，有作品简介）",url:"/library/media-1",ready:"繁花"},
   {key:"A-add",label:"A 新增订阅（未输入，片名搜索已就绪）",url:"/subscriptions/add",readySelector:"input[type=search]"},
   {key:"A-gap",label:"A 缺集（缺第 2 集，原请求待核）",url:"/subscriptions/gaps",ready:reason},
   {key:"B-paste",label:"B 粘贴链接（已有订阅，未解析）",url:"/resources?action=message",ready:"将夜",dialog:true},
