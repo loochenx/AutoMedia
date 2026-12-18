@@ -28,13 +28,13 @@ def _magnet():
     return _args(info)
 
 
-def manifest(waiting):
+def manifest(waiting, *, manifest_origin="unknown"):
     conn, engine, task, _, _ = waiting
     url, encoded = _magnet()
     # A display name not even containing coordinates is not the source of truth.
     url += "&dn=directory-release"
     evidence = verify_torrent_manifest(url, encoded)
-    task = engine.store.attach_manual_candidate(task["id"], url, "ignored", torrent_evidence=evidence)
+    task = engine.store.attach_manual_candidate(task["id"], url, "ignored", torrent_evidence=evidence, manifest_origin=manifest_origin)
     candidate = engine.store.selected_candidate(task["id"])
     assert candidate["url"] == url and candidate["title"] == "directory-release/" + LEAF
     assert task["state"] == "pending_transfer" and not conn.execute("SELECT 1 FROM delivery_transfer_submit_guard").fetchone()

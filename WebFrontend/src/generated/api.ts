@@ -4837,6 +4837,8 @@ export interface components {
              * @default true
              */
             enabled?: boolean;
+            /** Enclosurepath */
+            enclosurePath?: string | null;
             /**
              * Kind
              * @enum {string}
@@ -4855,6 +4857,11 @@ export interface components {
             address: string;
             /** Enabled */
             enabled: boolean;
+            /**
+             * Enclosureenabled
+             * @default false
+             */
+            enclosureEnabled?: boolean;
             /** Errorcode */
             errorCode: string | null;
             /** Id */
@@ -4902,6 +4909,8 @@ export interface components {
             clearToken?: boolean;
             /** Enabled */
             enabled?: boolean | null;
+            /** Enclosurepath */
+            enclosurePath?: string | null;
             /** Name */
             name?: string | null;
             /** Token */
@@ -6142,6 +6151,8 @@ export interface components {
         };
         /** MessageTorrentScope */
         MessageTorrentScope: {
+            /** Evidencesource */
+            evidenceSource?: ("registered_history" | "source_payload") | null;
             /** Filecount */
             fileCount: number;
             /** Fingerprint */

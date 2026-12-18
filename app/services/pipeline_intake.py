@@ -18,7 +18,7 @@ from app.domain import (
     resource_url_with_access,
     transfer_label,
 )
-from app.contracts.torrent_manifest import TorrentEvidence
+from app.contracts.torrent_manifest import ManifestProvenance, TorrentEvidence
 from app.services.message_torrents import preview_scope, require_scope
 from app.pipeline_store import PipelineStore
 from app.services.pipeline_matching import (
@@ -165,7 +165,7 @@ class MessageIntake:
                 if not matches:
                     details.update(issue="torrent_no_matching_gap", issueText="种子已核对，但正片与所选订阅的当前缺集不匹配")
             elif reference.transfer_type == "magnet" and any(sub.get("kind") == "tv" for sub in subscriptions):
-                details.update(issue="torrent_metadata_required", issueText="磁力链接不含文件清单，请选择对应的 .torrent 文件核对正片")
+                details.update(issue="torrent_metadata_required", issueText="暂未找到可核对的文件清单。可换一个来源，或补充对应的种子文件。")
             rows.append(
                 {
                     # 回给界面的是分享的身份，不带访问码——normalize_share_url 摘掉
@@ -290,7 +290,7 @@ class MessageIntake:
         self,
         text: str,
         selections: Sequence[Dict[str, Any]],
-        *, torrent: TorrentEvidence | None = None,
+        *, torrent: TorrentEvidence | None = None, manifest_origin: ManifestProvenance = "unknown",
     ) -> Dict[str, Any]:
         """Act on the rows a person confirmed, through the paths that exist.
 
@@ -403,6 +403,7 @@ class MessageIntake:
                         subscription["title"],
                         work_title=subscription.get("title"),
                         torrent_evidence=torrent,
+                        manifest_origin=manifest_origin,
                     )
                     attached.append({"taskId": task_id, "subscriptionId": subscription_id})
             self.checkpoint()

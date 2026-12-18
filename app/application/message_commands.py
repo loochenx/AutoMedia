@@ -12,9 +12,9 @@ from app.job_center.resources_enqueue import enqueue_share_scan
 from app.job_center.store import JobStore
 from app.pipeline_store import PipelineStore
 from app.services.pipeline_intake import MessageIntake
-from app.services.message_torrents import read_attachment, require_scope
+from app.services.message_torrents import read_attachment, require_scope, stored_manifest
 from app.services.registered_torrent import registered_torrent_cached
-from app.contracts.torrent_manifest import TorrentEvidence
+from app.contracts.torrent_manifest import ManifestProvenance, TorrentEvidence
 from app.transactions import repository_write
 
 
@@ -61,11 +61,12 @@ def commit_with_receipt(
     conn: sqlite3.Connection, service: MessageIntake, text: str, selections: Sequence[dict], operation_id: str, *, torrent: TorrentEvidence | None=None,
     registered_archive: bool = False,
 ) -> dict:
-    if not registered_archive:
+    if registered_archive:
+        if (torrent is not None or len(selections) != 1 or not selections[0].get("torrentFingerprint")
+                or selections[0].get("action") != "offline_download" or len(selections[0].get("taskIds") or []) != 1):
+            raise ValueError("请单独确认一个归档种子和一集正片")
+    elif torrent is not None:
         require_scope(text, selections, torrent)
-    elif (len(selections) != 1 or not selections[0].get("torrentFingerprint")
-            or selections[0].get("action") != "offline_download" or len(selections[0].get("taskIds") or []) != 1):
-        raise ValueError("请单独确认一个归档种子和一集正片")
     key = "intake:" + operation_id
     # Store a digest rather than pasted message text, provider links, or access codes.
     scope = [text, selections] if not registered_archive else [text, selections, "registered_archive"]
@@ -76,13 +77,22 @@ def commit_with_receipt(
             if existing["digest"] != digest:
                 raise MessageOperationConflict("这次授权的范围已变更，请核对原操作")
             return json.loads(existing["response"])
+        origin: ManifestProvenance = "user_upload_v1" if torrent is not None else "unknown"
         if registered_archive:
+            origin = "registered_archive"
             cached = registered_torrent_cached(selections[0]["subscriptionId"], selections[0]["url"])
             if not cached:
                 raise MessageArchiveExpired("归档核对已失效，本次未提交。请重新预览。")
             torrent = read_attachment(text, cached)
-            require_scope(text, selections, torrent)
-        response = service.commit_message_links(text, selections, **({"torrent": torrent} if torrent else {}))
+        elif torrent is None and len(selections) == 1 and selections[0].get("torrentFingerprint"):
+            # Resolve again under the write lock; a preview is not a lease or consent.
+            found = stored_manifest(conn, text, [str(selections[0].get("subscriptionId") or "")])
+            torrent = found[0] if found else None
+            if found:
+                origin = found[1]
+        require_scope(text, selections, torrent)
+        response = (service.commit_message_links(text, selections, torrent=torrent, manifest_origin=origin)
+                    if torrent else service.commit_message_links(text, selections))
         conn.execute(
             "INSERT INTO resource_command VALUES(?,?,?,?)",
             (key, digest, json.dumps(response), datetime.now(timezone.utc).isoformat()),
@@ -112,7 +122,16 @@ async def message_work_async(conn: sqlite3.Connection,text: str, *, subscription
             service=_intake(own,checkpoint)
             if subscription_ids is not None:
                 own.execute('PRAGMA query_only=ON');own.execute('BEGIN')
-                result=service.preview_message_links(text,subscription_ids,**({"torrent":torrent} if torrent else {}))
+                found = stored_manifest(own, text, subscription_ids) if torrent is None else None
+                evidence = found[0] if found else torrent
+                result=service.preview_message_links(text,subscription_ids,**({"torrent":evidence} if evidence else {}))
+                if found:
+                    # Never expose a cached filename for an unrelated work with a similar title.
+                    for row in result["rows"]:
+                        if row.get("matches") and row.get("torrentScope"):
+                            row["torrentScope"]["evidenceSource"] = found[1]
+                        elif "torrentScope" in row:
+                            row.pop("torrentScope")
             else:
                 assert selections is not None
                 result = (

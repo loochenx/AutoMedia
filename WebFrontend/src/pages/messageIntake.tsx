@@ -13,6 +13,7 @@ import type {
 import { jobDetailUrl } from "../features/jobs/presentation";
 import { createRequestId } from "../requestId";
 import { episodeCode, fileSizeLabel, linkKindLabel } from "../uiLabels";
+import { autoScope, filterMagnetPreview, scopeMatches } from "./messageTorrent";
 import { PackFillDialog, type Resumable } from "./packParts";
 import { bindLegacyPackOperation, packOperation, recordedScan, setPackOperation } from "./packReceipts";
 
@@ -55,7 +56,7 @@ function archiveAttachment(data: Preview, proof: PreviewEnvelope["archiveProof"]
   const match = row.matches[0];
   const scope = row.torrentScope;
   if (row.issue || row.state !== "matched" || row.transferType !== "magnet" || !/^magnet:\?/i.test(row.url)
-      || !verifiedScope(scope) || row.matches.length !== 1 || match.kind !== "tv" || match.titleAgrees !== true
+      || !verifiedScope(scope) || !scopeMatches(row.url, scope) || row.matches.length !== 1 || match.kind !== "tv" || match.titleAgrees !== true
       || !picked.has(match.subscriptionId) || match.fills.length !== 1 || !match.fills[0].taskId) return null;
   return {url: row.url, fingerprint: scope.fingerprint,
     archive: {sourceHost: host, subscriptionId: match.subscriptionId, taskId: match.fills[0].taskId}};
@@ -362,10 +363,11 @@ function PreviewScreen({
               );
             })}
             {(!row.matches.length || needsTorrent(row)) && <div>
-                <span className="muted">{row.issueText || (needsTorrent(row)
-                  ? "仅凭磁力名称无法确认正片和下载范围。" : "对不上你选的任何一部的缺口，这一条不会动。")}</span>
+                <span className="muted">{needsTorrent(row) ? "暂无可核实的文件清单。可返回换个来源，或补充种子文件。"
+                  : row.issue === "torrent_no_matching_gap" ? "已核对文件清单，正片与所选订阅的当前缺集不匹配。"
+                  : row.issueText || "对不上你选的任何一部的缺口，这一条不会动。"}</span>
                 {needsTorrent(row) && (preview.linkCount === 1 && preview.rows.length === 1
-                  ? <label className="field">选择配套的 .torrent 文件
+                  ? <details><summary>补充种子文件（可选）</summary><label className="field">选择配套的 .torrent 文件
                       <input type="file" accept=".torrent,application/x-bittorrent" disabled={busy || unknown}
                         onChange={event=>{
                           const file = event.currentTarget.files?.[0];
@@ -373,7 +375,7 @@ function PreviewScreen({
                           if (file) onAttachTorrent(row, file);
                         }} />
                       <small>只核对文件清单，不启动下载。</small>
-                    </label>
+                    </label></details>
                   : <p>请单独粘贴这条磁力链接，再选择配套的 .torrent 文件。</p>)}
             </div>}
           </div>
@@ -704,13 +706,13 @@ export function MessageIntakeDialog({
       applyPreview(data);
       return;
     }
-    // Older API versions treated a magnet display name as proof of a TV file.
-    // Without our explicitly attached manifest, never expose such a TV match.
-    applyPreview({...data, rows: data.rows.map(row => {
-      if (row.transferType !== "magnet" || !row.matches.some(match => match.kind !== "movie")) return row;
-      return {...row, torrentScope: null, matches: row.matches.filter(match => match.kind === "movie"),
-        issueText: row.issueText || "服务未核实剧集文件清单，不能登记下载。"};
-    })});
+    if (archiveProof != null) {
+      // An invalid exact grant cannot be silently reinterpreted as local history.
+      applyPreview({...data, rows: data.rows.map(row => row.transferType === "magnet"
+        ? {...row, matches: [], torrentScope: null, issue: "torrent_metadata_required", issueText: null} : row)});
+      return;
+    }
+    applyPreview(filterMagnetPreview(data, text, picked));
   });
   const attachTorrent = (row: LinkRow, file: File) => void action.run(async () => {
     if (!needsTorrent(row) || preview?.linkCount !== 1 || preview.rows.length !== 1) return;
@@ -723,7 +725,7 @@ export function MessageIntakeDialog({
     const newRow = updated.rows[0];
     const scope = newRow?.torrentScope;
     if (updated.linkCount !== 1 || updated.rows.length !== 1 || newRow?.url !== row.url
-        || newRow.transferType !== "magnet" || !verifiedScope(scope)) {
+        || newRow.transferType !== "magnet" || !scope || !scopeMatches(row.url, scope)) {
       throw new Error(newRow?.issueText || "未能核实这个种子的文件清单，不会启动下载。");
     }
     setAttachment({data: encoded, url: row.url, fingerprint: scope.fingerprint});
@@ -755,9 +757,11 @@ export function MessageIntakeDialog({
     const targets=chosen.flatMap(link=>link.fills.map(fill=>fill.taskId));
     if (mode!=="scan_share" && (chosen.some(link=>!link.fills.length) || new Set(targets).size!==targets.length)) return;
     const scoped = chosen.find(link=>link.row.torrentScope);
-    if (scoped && (!attachment || chosen.length !== 1 || targets.length !== 1 || mode !== "offline_download"
-        || attachment.url !== scoped.row.url || attachment.fingerprint !== scoped.row.torrentScope?.fingerprint
-        || (attachment.archive && (attachment.archive.subscriptionId !== scoped.match.subscriptionId || attachment.archive.taskId !== targets[0])))) {
+    const manual = scoped && attachment && attachment.url === scoped.row.url
+      && attachment.fingerprint === scoped.row.torrentScope?.fingerprint ? attachment : null;
+    if (scoped && (chosen.length !== 1 || targets.length !== 1 || mode !== "offline_download"
+        || (manual?.archive && (manual.archive.subscriptionId !== scoped.match.subscriptionId || manual.archive.taskId !== targets[0]))
+        || (!manual && !autoScope(scoped.row, text, picked)))) {
       throw new Error("下载范围尚未核实，请返回重新预览。");
     }
     const selections = chosen.map(({row, match, fills}) => ({
@@ -775,9 +779,8 @@ export function MessageIntakeDialog({
     let data: CommitResult;
     try {
       data = await post<CommitResult>("/api/v1/message/commit", {
-        text, selections, operationId, ...(scoped && attachment
-          ? attachment.archive ? {registeredArchive: true} : {torrentMetadata: attachment.data}
-          : {}),
+        text, selections, operationId, ...(manual
+          ? manual.archive ? {registeredArchive: true} : {torrentMetadata: manual.data} : {}),
       });
     } catch (error) {
       const archiveUnavailable = !!scoped && !!attachment?.archive && error instanceof ApiError && error.status === 410;

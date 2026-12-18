@@ -11,7 +11,7 @@ from app.contracts.episode_source import OriginalFileObservation
 from app.domain import TaskState,resource_share_hash,resource_url_hash,transfer_type_for_url
 from app.pipeline_store import PipelineStore
 from app.resource_catalog import ResourceCatalog
-from app.contracts.torrent_manifest import TorrentEvidence
+from app.contracts.torrent_manifest import ManifestProvenance, TorrentEvidence
 from .torrent_scope import PREFIX, TorrentScope
 from .source_store import EpisodeSourceStore
 from .store import EpisodeIdentityStore
@@ -71,7 +71,7 @@ def load_trusted_pack(conn: sqlite3.Connection,task: dict,url: str) -> TrustedPa
 
 def attach_manual_source(conn: sqlite3.Connection,task_id: str,url: str,original_title: str,
                          *, scan_job_id: str | None=None,file: OriginalFileObservation | None=None,
-                         torrent_evidence: TorrentEvidence | None=None) -> dict:
+                         torrent_evidence: TorrentEvidence | None=None, manifest_origin: ManifestProvenance = "unknown") -> dict:
     """Caller commits the real source, proof, candidate and state together."""
     if not conn.in_transaction:raise RuntimeError('manual_source_requires_transaction')
     from app.config import env_setting
@@ -103,9 +103,12 @@ def attach_manual_source(conn: sqlite3.Connection,task_id: str,url: str,original
         if not names_exact_work(scope.evidence,work_titles(conn,series_id)):
             raise EpisodeIdentityError('identity_manual_file_not_resolved')
         scope.verify_url(url, exact=True)
-        key = PREFIX + digest([task_id, scope.serialized()])
+        # A verified derivative is valid for the confirmed execution, never a
+        # new primary observation. Distinct keys preserve the original proof's
+        # expiry and revocation, even for an identical task and URL.
+        key = PREFIX + manifest_origin + ":" + digest([task_id, scope.serialized()])
     resource,origin=catalog.ingest('manual_identity',original_title,url,source_name='人工指定的原始文件',
-        source_key=key,trust_score=100,metadata={'torrentScope':scope.serialized()} if scope else None)
+        source_key=key,trust_score=100,metadata={'torrentScope':scope.serialized(), 'manifestProvenance':manifest_origin} if scope else None)
     catalog.bind_work_identity(resource,subscription)
     conn.execute('INSERT OR IGNORE INTO episode_manual_source_scope VALUES(?,?,?,?,?)',
         (origin,task_id,scan_job_id,file.file_id if file else None,utc_stamp()))

@@ -214,6 +214,8 @@ describe("批量补集", () => {
     fills: [{taskId: "task-6", season: 1, episode: 6}]};
   const verified = { ...unresolved, rows: [{...manifestRow, issue: null, matches: [match], torrentScope: scope}]};
   async function upload(file = new File(["fixture"], "episode.torrent")) {
+    const summary = await screen.findByText("补充种子文件（可选）");
+    if (!summary.closest("details")?.open) fireEvent.click(summary);
     fireEvent.change(await screen.findByLabelText(/选择配套的 .torrent 文件/), {target: {files: [file]}});
   }
 
@@ -250,7 +252,7 @@ describe("批量补集", () => {
     handlers.preview = {...verified, rows:[{...verified.rows[0], url:other}]};
     fireEvent.change(await openCompose(), {target: {value: other}});
     fireEvent.click(screen.getByRole("button", {name:"看看能补什么"}));
-    expect(await screen.findByText(/服务未核实剧集文件清单/)).toBeVisible();
+    expect(await screen.findByText(/暂无可核实的文件清单/)).toBeVisible();
     expect(screen.queryByText(/清单来源/)).toBeNull();
     expect(screen.queryByRole("checkbox", {name:/用 磁力/})).toBeNull();
     expect(calls.filter(c=>c.url.endsWith("/message/commit"))).toHaveLength(0);
@@ -259,11 +261,14 @@ describe("批量补集", () => {
   it.each([
     ["跨订阅", {...registered, rows:[{...registered.rows[0], matches:[{...match, subscriptionId:"unselected"}]}]}],
     ["多个目标", {...registered, rows:[{...registered.rows[0], matches:[{...match, fills:[...match.fills, ...match.fills]}]}]}],
+    ["不得换成其他证明来源", {...registered, archiveProof:{sourceHost:"invalid/host"}, rows:[{...registered.rows[0],
+      torrentScope: {...scope,evidenceSource:"registered_history"}}]}],
+    ["错误的磁力哈希", {...registered, rows:[{...registered.rows[0],torrentScope:{...scope,infoHash:"c".repeat(40)}}]}],
     ["错误的来源", {...registered, archiveProof:{...registered.archiveProof, sourceHost:"archive.example.org/path"}}],
   ])("归档候选不精确或无法验证（%s）不显示可授权的剧集", async (_, data) => {
     const calls = stubFetch({preview: data});
     renderPage(); await toPreview(magnet);
-    expect(await screen.findByText(/服务未核实剧集文件清单/)).toBeVisible();
+    expect(await screen.findByText(/暂无可核实的文件清单/)).toBeVisible();
     expect(screen.queryByText(/清单来源/)).toBeNull();
     expect(screen.queryByRole("checkbox", {name:/用 磁力/})).toBeNull();
     expect(calls.filter(c=>c.url.endsWith("/message/commit"))).toHaveLength(0);
@@ -297,7 +302,11 @@ describe("批量补集", () => {
     await waitFor(()=>expect(previewButton).toBeEnabled());
     handlers.preview = unresolved;
     fireEvent.click(previewButton);
-    expect(await screen.findByLabelText(/选择配套的 .torrent 文件/)).toBeVisible();
+    const optional = await screen.findByText("补充种子文件（可选）");
+    expect(optional).toBeVisible();
+    expect(screen.getByLabelText(/选择配套的 .torrent 文件/)).not.toBeVisible();
+    fireEvent.click(optional);
+    expect(screen.getByLabelText(/选择配套的 .torrent 文件/)).toBeVisible();
     expect(calls.filter(c=>c.url.endsWith("/message/preview")).map(c=>c.body)).toEqual(
       Array(2).fill({text:magnet, subscriptionIds:["sub-tv"]}));
     expect(calls.filter(c=>c.url.includes("/message/operations/"))).toHaveLength(0);
@@ -325,6 +334,49 @@ describe("批量补集", () => {
       selections: [{url: magnet, subscriptionId: "sub-tv", action: "offline_download", taskIds: ["task-6"],
         torrentFingerprint: scope.fingerprint}],
     }]));
+  });
+
+  it.each(["registered_history", "source_payload"])("已有可信清单 %s：不需上传、不预选，点击确认只发范围指纹", async evidenceSource => {
+    const calls = stubFetch({preview: {...unresolved, rows: [{...verified.rows[0],
+      torrentScope: {...scope, evidenceSource}}]}});
+    renderPage();
+    await toPreview(magnet);
+    const box = await screen.findByRole("checkbox", {name: /用 磁力/});
+    expect(box).not.toBeChecked();
+    expect(screen.getByText(/115 将下载整个种子：4 个文件/)).toBeVisible();
+    expect(screen.queryByLabelText(/选择配套的 .torrent 文件/)).toBeNull();
+    fireEvent.click(box);
+    expect(calls.filter(call => call.url.endsWith("/message/commit"))).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", {name: "离线下载 · 1 项"}));
+    await waitFor(() => expect(calls.filter(call => call.url.endsWith("/message/commit")).map(call=>call.body)).toEqual([{
+      operationId: expect.any(String), text: magnet,
+      selections: [{url: magnet, subscriptionId: "sub-tv", action: "offline_download",
+        taskIds: ["task-6"], torrentFingerprint: scope.fingerprint}],
+    }]));
+  });
+
+  it("无法证实清单时不是缺集不匹配；补充种子不再是必做项", async () => {
+    stubFetch({preview: {...verified, rows: [{...verified.rows[0], torrentScope: {...scope,
+      infoHash: "c".repeat(40), evidenceSource: "registered_history"}}]}});
+    renderPage();
+    await toPreview(magnet);
+    expect(await screen.findByText(/暂无可核实的文件清单/)).toBeVisible();
+    expect(screen.getByText("补充种子文件（可选）")).toBeVisible();
+    expect(screen.queryByRole("checkbox", {name: /用 磁力/})).toBeNull();
+    expect(screen.queryByText(/缺集不匹配/)).toBeNull();
+  });
+
+  it("清单已核对但没有所选缺集时，不显示候选、其他作品文件名或上传", async () => {
+    const calls = stubFetch({preview: {...unresolved, rows: [{...manifestRow, issue: "torrent_no_matching_gap",
+      issueText: "不得展示别的作品文件.mp4", torrentScope: null}]}});
+    renderPage();
+    await toPreview(magnet);
+    expect(await screen.findByText("已核对文件清单，正片与所选订阅的当前缺集不匹配。")).toBeVisible();
+    expect(screen.queryByText(/别的作品文件/)).toBeNull();
+    expect(screen.queryByText(/已核对正片/)).toBeNull();
+    expect(screen.queryByRole("checkbox", {name: /用 磁力/})).toBeNull();
+    expect(screen.queryByText("补充种子文件（可选）")).toBeNull();
+    expect(calls.filter(call => call.url.endsWith("/message/commit"))).toHaveLength(0);
   });
 
   it("初次预览时旧服务仅凭 .avi 显示名匹配剧集，不可直接授权", async () => {
