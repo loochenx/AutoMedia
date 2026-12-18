@@ -7,8 +7,8 @@ import { Dialog, Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, St
 import { useDebouncedValue, useFilters } from "../hooks";
 import type { CursorPage, ResourceListItem, ResourceStats } from "../types";
 import { linkStateLabel, sourceLabel } from "../uiLabels";
+import { useIgnoreDraftParams } from "../contexts/DraftContext";
 import { detailUrl, legacyDetailUrl } from "./detailNav";
-import { ResourceStorageNav, ResourceStoragePage } from "./ResourceStoragePage";
 import { MessageIntakeDialog } from "./messageIntake";
 import { resourceDate, resourceKind, transferLabel } from "./resourceParts";
 
@@ -22,7 +22,13 @@ export function ResourcesPage() {
   const [params] = useSearchParams();
   const view=params.get("view");
   if (params.get("action")!=="message" && (view==="files" || view==="recycle" || view==="transfers")) {
-    return <ResourceStoragePage key={view} view={view}/>;
+    const next = new URLSearchParams(params);
+    next.delete("view");
+    const batch = view === "transfers" ? next.get("batch") : null;
+    if (batch) next.delete("batch");
+    const path = batch ? `/resources/transfers/${encodeURIComponent(batch)}` : `/resources/${view}`;
+    const qs = next.toString();
+    return <Navigate replace to={qs ? `${path}?${qs}` : path} />;
   }
   return <ResourceSearchPage/>;
 }
@@ -31,6 +37,7 @@ function ResourceSearchPage() {
   const navigate = useNavigate();
   const { state: origin } = useLocation();
   const [params, setParams] = useSearchParams();
+  useIgnoreDraftParams(["intakeOp", "packOp"], params.get("action") === "message");
   const [filters, update, reset] = useFilters({ query: "", cloudType: "", transferType: "", provider: "", linkState: "" });
   const hasFilters = Object.values(filters).some(Boolean);
   const legacyId = params.get("id");
@@ -111,14 +118,13 @@ function ResourceSearchPage() {
 
   return (
     <>
-      <ResourceStorageNav/>
       <PageHeader
         title="资源检索"
         actions={items.length ? [{
           key: "external-sources",
           overflow: true,
           label: "外部来源",
-          onSelect: () => navigate("/config?tab=sources"),
+          onSelect: () => navigate("/system/config/sources"),
         }] : []}
       />
       {telegramUnhealthy && (
@@ -128,7 +134,7 @@ function ResourceSearchPage() {
             Telegram 来源可能缺少最新资源
             {telegramLastSync ? `，上次同步 ${shortDateTime(telegramLastSync)}` : ""}
           </div>
-          <button type="button" onClick={() => navigate("/config?tab=channels")}>检查资源频道</button>
+          <button type="button" onClick={() => navigate("/system/config/channels")}>检查资源频道</button>
         </aside>
       )}
       <FilterBar
@@ -147,7 +153,7 @@ function ResourceSearchPage() {
       />
       {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty action={hasFilters
         ? <button type="button" onClick={reset}>清除筛选</button>
-        : <button type="button" onClick={() => navigate("/config?tab=sources")}>查看外部来源</button>}>
+        : <button type="button" onClick={() => navigate("/system/config/sources")}>查看外部来源</button>}>
         {hasFilters ? "没有匹配的资源" : "暂无资源"}
       </Empty> : (
         <ResourceResults items={items} onOpen={openResource} />

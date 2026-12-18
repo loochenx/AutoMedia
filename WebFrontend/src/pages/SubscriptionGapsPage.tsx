@@ -10,7 +10,6 @@ import { episodeWorkActive, episodeWorkLabel, queueEpisodeSearch, refreshEpisode
 import type { components } from "../generated/api";
 import { useActionFeedback } from "../hooks";
 import { dateTimeLabel, episodeCoordinateLabel, gapGroupLabels, linkKindLabel, sourceLabel } from "../uiLabels";
-import { SubscriptionSections } from "./subscription/SubscriptionSections";
 import { withGapOrigin } from "./detailNav";
 
 type Gap = components["schemas"]["GapItem"];
@@ -97,7 +96,6 @@ export function SubscriptionGapsPage() {
   }
 
   return <>
-    <SubscriptionSections active="gaps" />
     <PageHeader title="缺集管理" actions={[...(filter === "waiting" ? [{
       key: "refresh", label: "补搜本页", primary: true,
       disabled: action.busy || !!list.error || !batchIds.length,

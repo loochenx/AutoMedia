@@ -11,7 +11,8 @@ export function maintenanceOrigin(params: URLSearchParams): string | null {
 }
 
 export function configTabUrl(tab: string, origin: string | null) {
-  const params = new URLSearchParams({ tab });
+  const params = new URLSearchParams();
   if (origin) { params.set("return", "maintenance"); params.set("operation", origin); }
-  return `/config?${params}`;
+  const query = params.toString();
+  return `/system/config/${encodeURIComponent(tab)}${query ? `?${query}` : ""}`;
 }

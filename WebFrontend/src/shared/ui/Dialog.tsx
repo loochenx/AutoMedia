@@ -1,0 +1,130 @@
+import { X } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useFormDrafts } from "../../components/useFormDrafts";
+
+let overlayCount = 0;
+let releaseScroll = () => {};
+function lockOverlayScroll() {
+  if (overlayCount++ === 0) {
+    const y = window.scrollY;
+    const previous = document.body.style.cssText;
+    document.body.style.position = "fixed";
+    document.body.style.top = `-${y}px`;
+    document.body.style.width = "100%";
+    releaseScroll = () => { document.body.style.cssText = previous; window.scrollTo({ top: y, behavior: "instant" }); };
+  }
+  let released = false;
+  return () => { if (!released) { released = true; if (--overlayCount === 0) releaseScroll(); } };
+}
+
+/**
+ * A one-off decision that interrupts the page, driven by a native `<dialog>`:
+ * the focus trap, Escape and the inert background come from the browser.
+ * Closing always goes through `onClose`, whichever way it was triggered.
+ */
+export function Dialog({
+  title,
+  actions,
+  initialFocus,
+  presentation = "fullscreen",
+  className,
+  onClose,
+  children,
+}: {
+  title: string;
+  /** 作用于整个弹窗内容的操作，跟标题同排；逐条内容自己的操作不放这儿。 */
+  actions?: ReactNode;
+  initialFocus?: string;
+  presentation?: "fullscreen" | "sheet";
+  className?: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement | null>(null);
+  const pressedBackdrop = useRef(false);
+  const { dirty, reset } = useFormDrafts(ref, presentation === "fullscreen");
+  const [discard, setDiscard] = useState(false);
+  const requestClose = () => {
+    if (dirty) setDiscard(true);
+    else ref.current?.close();
+  };
+
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const previous = document.activeElement;
+    if (!node.open) node.showModal();
+    const unlock = lockOverlayScroll();
+    if (initialFocus && !window.matchMedia?.("(pointer: coarse)").matches) node.querySelector<HTMLElement>(initialFocus)?.focus();
+    return () => {
+      unlock();
+      if (previous instanceof HTMLElement && previous !== document.body && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [initialFocus]);
+
+  return (
+    <dialog
+      className={`dialog dialog-${presentation}${className ? ` ${className}` : ""}`}
+      ref={ref}
+      aria-label={title}
+      onClose={onClose}
+      onCancel={(event) => { event.preventDefault(); requestClose(); }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        requestClose();
+      }}
+      onPointerDown={event => { pressedBackdrop.current = event.target === ref.current; }}
+      onClick={event => { if ((pressedBackdrop.current || event.detail === 0) && event.target === ref.current) requestClose(); }}
+    >
+      <header className="dialog-head">
+        <h2>{title}</h2>
+        <div className="dialog-head-actions">
+          {actions}
+          <button className="quiet dialog-close" aria-label="关闭" onClick={requestClose}>
+            <X size={16} />
+          </button>
+        </div>
+      </header>
+      <div className="dialog-body">{children}</div>
+      {discard && <Dialog title="放弃尚未保存的修改？" presentation="sheet" onClose={() => setDiscard(false)}>
+        <p>关闭后，本次填写的内容将丢失。</p>
+        <div className="button-row dialog-footer">
+          <button type="button" onClick={() => setDiscard(false)}>继续编辑</button>
+          <button type="button" className="danger" onClick={() => { reset(); ref.current?.querySelectorAll("form").forEach(form => form.dispatchEvent(new CustomEvent("automedia:form-saved", { bubbles: true }))); ref.current?.close(); }}>放弃修改并关闭</button>
+        </div>
+      </Dialog>}
+    </dialog>
+  );
+}
+
+export type ConfirmRequest = {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  onConfirm: () => void;
+};
+
+export function useConfirm() {
+  const [pending, setPending] = useState<ConfirmRequest | null>(null);
+  const close = () => setPending(null);
+
+  const element = pending && (
+    <Dialog title={pending.title} presentation="sheet" onClose={close}>
+      <p>{pending.message}</p>
+      <div className="button-row">
+        <button onClick={close}>取消</button>
+        <button
+          className={pending.danger === false ? "primary" : "danger"}
+          onClick={() => { close(); pending.onConfirm(); }}
+        >
+          {pending.confirmLabel || "确认"}
+        </button>
+      </div>
+    </Dialog>
+  );
+
+  return { ask: (request: ConfirmRequest) => setPending(request), element };
+}

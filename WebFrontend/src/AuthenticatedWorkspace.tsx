@@ -1,11 +1,17 @@
 import { Component, type ErrorInfo, lazy, type ReactNode, Suspense } from "react";
-import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { NativeDecisionBoundary } from "./components/NativeDecisionBoundary";
 import { AppShell } from "./components/AppShell";
-import { ModuleSections } from "./components/ModuleSections";
+import { ModuleSections, registerSectionPrefetch } from "./components/ModuleSections";
 import { JobTrackerProvider } from "./contexts/JobTrackerContext";
 import { NavigationProvider } from "./contexts/NavigationContext";
-import { legacyConfigTab } from "./pages/configPaths";
+import { fetchUpdateStatus, updateQueryKey, updateStatusFreshMs } from "./features/system-updates/model";
+import {
+  LegacyConfigurationRedirect,
+  LegacyImportHistoryRedirect,
+  LegacyManageRedirect,
+  LegacyRedirect,
+} from "./app/legacyRedirects";
 import { PageFailure } from "./App";
 
 const ConfigurationPage = lazy(() => import("./pages/ConfigurationPage").then(module => ({ default: module.ConfigurationPage })));
@@ -21,14 +27,24 @@ const TempImportHistoryPage = lazy(() => import("./pages/TempImportPage").then(m
 const MediaDetailPage = lazy(() => import("./pages/MediaDetailPage").then(module => ({ default: module.MediaDetailPage })));
 const ResourceDetailPage = lazy(() => import("./pages/ResourceDetailPage").then(module => ({ default: module.ResourceDetailPage })));
 const ResourcesPage = lazy(() => import("./pages/ResourcesPage").then(module => ({ default: module.ResourcesPage })));
+const ResourceStoragePage = lazy(() => import("./pages/ResourceStoragePage").then(module => ({ default: module.ResourceStoragePage })));
 const SubscriptionGapsPage = lazy(() => import("./pages/SubscriptionGapsPage").then(module => ({ default: module.SubscriptionGapsPage })));
 const SubscriptionDetailPage = lazy(() => import("./pages/SubscriptionDetailPage").then(module => ({ default: module.SubscriptionDetailPage })));
 const SubscriptionsPage = lazy(() => import("./pages/SubscriptionsPage").then(module => ({ default: module.SubscriptionsPage })));
 const TmdbDetailPage = lazy(() => import("./pages/TmdbDetailPage").then(module => ({ default: module.TmdbDetailPage })));
-
-const ManagePage = lazy(() => import("./pages/ManagePage").then(module => ({ default: module.ManagePage })));
+const SystemStatusPage = lazy(() => import("./pages/ManagePage").then(module => ({ default: module.SystemStatusPage })));
+const SystemLogsPage = lazy(() => import("./pages/ManagePage").then(module => ({ default: module.SystemLogsPage })));
 const SystemUpdatesPage = lazy(() => import("./pages/SystemUpdatesPage").then(module => ({ default: module.SystemUpdatesPage })));
 const AddSubscriptionPage = lazy(() => import("./pages/AddSubscriptionPage").then(module => ({ default: module.AddSubscriptionPage })));
+
+registerSectionPrefetch("/system/updates", (client) => {
+  void import("./pages/SystemUpdatesPage").catch(() => undefined);
+  void client.prefetchQuery({
+    queryKey: updateQueryKey,
+    queryFn: ({ signal }) => fetchUpdateStatus(signal),
+    staleTime: updateStatusFreshMs,
+  });
+});
 
 class PageBoundary extends Component<{ children: ReactNode; location: string }, { failed: boolean; location: string }> {
   state = { failed: false, location: this.props.location };
@@ -52,6 +68,8 @@ export function AuthenticatedWorkspace() {
             <Suspense fallback={<div className="empty" role="status">正在加载页面…</div>}>
               <NativeDecisionBoundary><Routes>
                 <Route path="/" element={<Navigate to="/library" replace />} />
+
+                {/* 媒体库 */}
                 <Route element={<ModuleSections module="library" />}>
                   <Route path="/library" element={<LibraryPage />} />
                   <Route path="/library/assets" element={<AssetInventoryPage />} />
@@ -60,27 +78,56 @@ export function AuthenticatedWorkspace() {
                   <Route path="/library/import/history/:previewId" element={<TempImportHistoryPage />} />
                 </Route>
                 <Route path="/library/:mediaId" element={<MediaDetailPage />} />
-                <Route path="/subscriptions" element={<SubscriptionsPage />} />
-                <Route path="/subscriptions/gaps" element={<SubscriptionGapsPage />} />
+
+                {/* 订阅 */}
+                <Route element={<ModuleSections module="subscriptions" />}>
+                  <Route path="/subscriptions" element={<SubscriptionsPage />} />
+                  <Route path="/subscriptions/gaps" element={<SubscriptionGapsPage />} />
+                  <Route path="/subscriptions/archived" element={<SubscriptionsPage archived />} />
+                </Route>
                 <Route path="/subscriptions/add" element={<AddSubscriptionPage />} />
                 <Route path="/subscriptions/tmdb/:mediaType/:tmdbId" element={<TmdbDetailPage />} />
                 <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />
-                <Route path="/resources" element={<ResourcesPage />} />
+
+                {/* 资源 */}
+                <Route element={<ModuleSections module="resources" />}>
+                  <Route path="/resources" element={<ResourcesPage />} />
+                  <Route path="/resources/files" element={<ResourceStoragePage key="files" view="files" />} />
+                  <Route path="/resources/transfers" element={<ResourceStoragePage key="transfers" view="transfers" />} />
+                  <Route path="/resources/transfers/:batchId" element={<ResourceStoragePage key="transfers-detail" view="transfers" />} />
+                  <Route path="/resources/recycle" element={<ResourceStoragePage key="recycle" view="recycle" />} />
+                </Route>
                 <Route path="/resources/:resourceId" element={<ResourceDetailPage />} />
-                <Route path="/jobs" element={<JobsPage />} />
+
+                {/* 任务 */}
+                <Route element={<ModuleSections module="jobs" />}>
+                  <Route path="/jobs" element={<JobsPage />} />
+                  <Route path="/jobs/inbox" element={<JobsPage section="inbox" />} />
+                  <Route path="/jobs/queue" element={<JobsPage section="queue" />} />
+                  <Route path="/jobs/follow" element={<JobsPage section="follow" />} />
+                </Route>
                 <Route path="/jobs/decisions/:decisionId" element={<DecisionPage />} />
                 <Route path="/jobs/:jobId" element={<JobDetailPage />} />
+
+                {/* 系统 */}
                 <Route element={<ModuleSections module="system" />}>
-                  <Route path="/manage" element={<ManagePage />} />
-                  <Route path="/config" element={<ConfigurationPage />} />
-                  <Route path="/maintenance" element={<MaintenancePage />} />
-                  <Route path="/manage/updates" element={<SystemUpdatesPage />} />
+                  <Route path="/system/status" element={<SystemStatusPage />} />
+                  <Route path="/system/config" element={<Navigate to="/system/config/115" replace />} />
+                  <Route path="/system/config/:tab" element={<ConfigurationPage />} />
+                  <Route path="/system/maintenance" element={<MaintenancePage />} />
+                  <Route path="/system/logs" element={<SystemLogsPage />} />
+                  <Route path="/system/updates" element={<SystemUpdatesPage />} />
                 </Route>
-                {/* Keep bookmarks and saved notification links working across moves. */}
-                <Route path="/dashboard" element={<LegacyRedirect to="/manage" />} />
-                <Route path="/automations" element={<LegacyRedirect to="/maintenance" />} />
+
+                {/* 旧链接兼容重定向 */}
+                <Route path="/manage" element={<LegacyManageRedirect />} />
+                <Route path="/manage/updates" element={<LegacyRedirect to="/system/updates" />} />
+                <Route path="/config" element={<LegacyConfigurationRedirect fallback="115" />} />
+                <Route path="/maintenance" element={<LegacyRedirect to="/system/maintenance" />} />
+                <Route path="/dashboard" element={<LegacyRedirect to="/system/status" />} />
+                <Route path="/automations" element={<LegacyRedirect to="/system/maintenance" />} />
                 <Route path="/discover" element={<LegacyRedirect to="/subscriptions/add" remove="discover" />} />
-                <Route path="/logs" element={<LegacyRedirect to="/manage" query={{ view: "logs" }} />} />
+                <Route path="/logs" element={<LegacyRedirect to="/system/logs" />} />
                 <Route path="/integrations" element={<LegacyConfigurationRedirect fallback="115" />} />
                 <Route path="/settings" element={<LegacyConfigurationRedirect fallback="paths" />} />
                 <Route path="/maintenance/assets" element={<LegacyRedirect to="/library/assets" />} />
@@ -94,23 +141,4 @@ export function AuthenticatedWorkspace() {
       </JobTrackerProvider>
     </NavigationProvider>
   );
-}
-
-function LegacyRedirect({ to, query, remove }: { to: string; query?: Record<string, string>; remove?: string }) {
-  const { search, hash, state } = useLocation();
-  const params = new URLSearchParams(search);
-  if (remove) params.delete(remove);
-  for (const [key, value] of Object.entries(query || {})) params.set(key, value);
-  return <Navigate replace state={state} to={{ pathname: to, search: params.toString(), hash }} />;
-}
-
-function LegacyConfigurationRedirect({ fallback }: { fallback: string }) {
-  const { search } = useLocation();
-  const requested = new URLSearchParams(search).get("tab");
-  return <LegacyRedirect to="/config" query={{ tab: legacyConfigTab(requested, fallback) }} />;
-}
-
-function LegacyImportHistoryRedirect() {
-  const { previewId = "" } = useParams();
-  return <LegacyRedirect to={`/library/import/history/${encodeURIComponent(previewId)}`} />;
 }

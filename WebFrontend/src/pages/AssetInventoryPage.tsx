@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, post } from "../api";
 import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, Status, useConfirm, SegmentedFilter } from "../components/UI";
 import { useActionFeedback, useVisiblePollInterval } from "../hooks";
+import { InventoryScheduleToggle } from "../features/assets/components/InventoryScheduleControl";
 import {
   assetInventoryLabels, assetIssueLabel, assetObservationLabels, assetPresenceLabels,
   assetRootHealthLabels, assetScanLabels, dateTimeLabel, episodeCode, episodeOutputLabel, stateLabel,
@@ -174,11 +175,7 @@ export function AssetInventoryPage() {
             <button className="quiet" type="button" aria-expanded={historyOpen} aria-controls={historyOpen || showScanIssues ? "inventory-scan-issues" : undefined}
               onClick={()=>setHistoryRoot(historyOpen ? "" : root.id)}>扫描历史</button>
           </div>
-          <div className="row-actions">
-            <Link to="/maintenance#inventory-schedule">定时扫描</Link>
-            {root.schedule.enabled && root.schedule.nextScanAt &&
-              <span className="muted">下次 {dateTimeLabel(root.schedule.nextScanAt)}</span>}
-          </div>
+          <InventoryScheduleToggle root={root} compact />
         </section>
         {(showScanIssues || historyOpen) && <section id="inventory-scan-issues">
           {showScanIssues && <h2>扫描问题</h2>}

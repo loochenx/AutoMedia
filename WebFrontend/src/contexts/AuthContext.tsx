@@ -64,7 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         if (disposed || generation !== request) return;
         const unavailable = !(error instanceof ApiError) || error.status >= 500;
-        if (unavailable && window.location.pathname === "/manage/updates" && (readSavedRun() || readUpdateIntent())) {
+        if (unavailable && (window.location.pathname === "/system/updates" || window.location.pathname === "/manage/updates") && (readSavedRun() || readUpdateIntent())) {
           configureApi({ csrf: null });
           setAuthenticated(false);
           setReconnecting(true);
@@ -116,6 +116,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       {children}
     </AuthContext.Provider>
   );
+}
+
+export function useOptionalAuth() {
+  return useContext(AuthContext);
 }
 
 export function useAuth() {

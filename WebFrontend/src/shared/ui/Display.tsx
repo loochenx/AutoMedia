@@ -1,0 +1,41 @@
+import { ArrowLeft } from "lucide-react";
+import type { ReactNode } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { posterReturnKey } from "../../components/posterReturn";
+
+export function DetailBackLink({ to, children }: { to: string; children: ReactNode }) {
+  const { state } = useLocation();
+  const key = posterReturnKey(state, to);
+  return (
+    <Link className="detail-back" to={to} state={key ? { posterReturnKey: key } : undefined}>
+      <ArrowLeft size={15} />{children}
+    </Link>
+  );
+}
+
+export function Stat({
+  label,
+  value,
+  hint,
+  tone,
+  icon,
+}: {
+  label: string;
+  value: ReactNode;
+  hint?: ReactNode;
+  tone?: "danger" | "warning" | "success";
+  icon?: ReactNode;
+}) {
+  return (
+    <article className={`stat ${tone || ""}`}>
+      {icon && <span className="stat-icon" aria-hidden="true">{icon}</span>}
+      <span className="stat-label">{label}</span>
+      <strong>{value}</strong>
+      {hint && <small>{hint}</small>}
+    </article>
+  );
+}
+
+export function Status({ value, label }: { value: string; label?: string }) {
+  return <span className={`status status-${value}`}>{label || value}</span>;
+}

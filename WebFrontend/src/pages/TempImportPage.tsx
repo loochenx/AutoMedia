@@ -114,7 +114,7 @@ export function TempImportPage() {
   });
   const [drafts, setDrafts] = useState(new Map<string, GroupDraft>());
   const hasUnsaved = drafts.size > 0 || conflicts.size > 0;
-  const { markSaved } = useUnsavedChanges(hasUnsaved);
+  const { markSaved } = useUnsavedChanges(hasUnsaved, { ignoreParams: ["run", "group", "status", "offset"] });
   const [previousId] = useState(previousPreviewId);
   // The old local bookmark can outlive the database after a migration or restore.
   const previous = useQuery({

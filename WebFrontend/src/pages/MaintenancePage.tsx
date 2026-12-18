@@ -53,9 +53,9 @@ function LastRun({ operation }: { operation: Operation }) {
   );
 }
 
+import { InventoryScheduleToggle } from "../features/assets/components/InventoryScheduleControl";
+
 function InventoryScanSchedule() {
-  const client = useQueryClient();
-  const action = useActionFeedback();
   const inventory = useQuery({
     queryKey: ["asset-inventory", "overview"],
     queryFn: ({ signal }) => api<InventoryOverview>("/api/v1/assets/overview", { signal }),
@@ -63,23 +63,9 @@ function InventoryScanSchedule() {
   const roots = inventory.data?.roots ?? [];
   return <section className="panel" id="inventory-schedule">
     <h2>媒体目录定时扫描</h2>
-    <ActionNotice feedback={action.feedback} />
     {inventory.isLoading ? <Loading /> : inventory.error ? <ErrorState error={inventory.error} /> : !roots.length
       ? <p className="muted">暂无已登记目录。<Link to="/library/assets">查看媒体目录</Link></p>
-      : roots.map(root => <div className="list-row" key={root.id}>
-        <div><strong className="break-all">{root.path}</strong>
-          <p>{root.schedule.enabled ? `每 15 分钟扫描 · 下次 ${dateTimeLabel(root.schedule.nextScanAt)}` : "定时扫描已停用"}</p>
-        </div>
-        <button disabled={action.busy} onClick={() => void action.run(async () => {
-          const result = await api(`/api/v1/assets/roots/${encodeURIComponent(root.id)}/schedule`, {
-            method: "PUT", body: JSON.stringify({ enabled: !root.schedule.enabled }),
-          });
-          await client.invalidateQueries({ queryKey: ["asset-inventory"] });
-          return result;
-        }, root.schedule.enabled ? "定时扫描已停用" : "定时扫描已启用")}>
-          {root.schedule.enabled ? "停用定时扫描" : "启用定时扫描"}
-        </button>
-      </div>)}
+      : roots.map(root => <InventoryScheduleToggle key={root.id} root={root} />)}
   </section>;
 }
 
@@ -146,7 +132,7 @@ export function MaintenancePage() {
 
   return (
     <>
-      <PageHeader title="计划与维护" extra={scope !== null && <Link to="/maintenance" className="button-link">查看全部计划</Link>} />
+      <PageHeader title="计划与维护" extra={scope !== null && <Link to="/system/maintenance" className="button-link">查看全部计划</Link>} />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       <JobReceipt jobId={receipt.jobId} />

@@ -9,7 +9,6 @@ import type { SubscriptionListItem } from "../types";
 import { subscriptionStatusLabels } from "../uiLabels";
 import { detailUrl, legacyDetailUrl, listUrl } from "./detailNav";
 import { subscriptionPresentation, subscriptionSegment } from "./subscriptionParts";
-import { SubscriptionSections } from "./subscription/SubscriptionSections";
 import { SubscriptionInventoryNotice } from "./subscription/SubscriptionInventoryNotice";
 
 const segments: Array<[value: string, label: string]> = [
@@ -50,14 +49,14 @@ function addSubscriptionUrl(params: URLSearchParams) {
 }
 
 /** 我的订阅只负责查看和筛选；找新内容是独立、可返回的添加流程。 */
-export function SubscriptionsPage() {
+export function SubscriptionsPage({ archived: archivedRoute = false }: { archived?: boolean } = {}) {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const [filters, update, reset] = useFilters({ q: "", status: "", gaps: "" });
   const keyword = filters.q.trim();
   const discover = params.get("discover") === "1";
   const legacyId = params.get("id");
-  const archived = filters.status === "archived";
+  const archived = archivedRoute || filters.status === "archived";
   const list = useQuery({
     queryKey: ["subscriptions", archived],
     queryFn: () =>
@@ -90,7 +89,7 @@ export function SubscriptionsPage() {
   const matchedPage = /^wall-([1-9]\d{0,5})$/.exec(params.get("cursor") || "");
   const page = matchedPage ? Number(matchedPage[1]) : 1;
   const shown = items.slice(0, 48 * page);
-  const wall = usePosterListReturn(listUrl("/subscriptions", params), shown.length, ["subscriptions",archived]);
+  const wall = usePosterListReturn(listUrl(archivedRoute ? "/subscriptions/archived" : "/subscriptions", params), shown.length, ["subscriptions",archived]);
   const more = () => setParams(current => {
     const next = new URLSearchParams(current);
     next.set("cursor", "wall-" + String(page + 1));
@@ -103,7 +102,6 @@ export function SubscriptionsPage() {
 
   return (
     <>
-      <SubscriptionSections active={archived ? "archived" : "list"} />
       <PageHeader
         title={archived ? subscriptionStatusLabels.archived : "订阅"}
         actions={archived ? [] : [{

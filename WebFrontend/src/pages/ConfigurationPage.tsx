@@ -1,5 +1,5 @@
 import { lazy, type ReactNode, Suspense } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { configTabUrl, maintenanceOrigin } from "./configPaths";
 import { Loading, PageHeader } from "../components/UI";
 
@@ -43,12 +43,13 @@ const LEGACY_SECTION_LANDING: Record<string, string> = { services: "115", runtim
 
 export function ConfigurationPage() {
   const navigate = useNavigate();
+  const { tab: routeTab } = useParams();
   const [params] = useSearchParams();
   const origin = maintenanceOrigin(params);
-  const requested = params.get("tab") || LEGACY_SECTION_LANDING[params.get("section") || ""];
+  const requested = routeTab || params.get("tab") || LEGACY_SECTION_LANDING[params.get("section") || ""];
   const active = items.find((item) => item.tab === requested) ?? items[0];
   return <>
-    <PageHeader title="配置中心" extra={origin && <Link className="button-link" to={`/maintenance?operation=${encodeURIComponent(origin)}`}>返回维护事项</Link>} />
+    <PageHeader title="配置中心" extra={origin && <Link className="button-link" to={`/system/maintenance?operation=${encodeURIComponent(origin)}`}>返回维护事项</Link>} />
     <div className="config-detail-layout">
       <nav className="config-detail-nav" aria-label="配置分区">
         {groups.map((group) => <div key={group.label}><p>{group.label}</p>{group.items.map((item) => <Link key={item.tab} to={configTabUrl(item.tab, origin)} aria-current={active.tab === item.tab ? "page" : undefined}>{item.label}</Link>)}</div>)}

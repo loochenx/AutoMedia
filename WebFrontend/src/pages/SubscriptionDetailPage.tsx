@@ -9,6 +9,7 @@ import { api, post } from "../api";
 import { decisionHref,useDecisionLinks } from "../features/jobs/decisionInbox";
 import { EpisodeIdentityMapping } from "../components/EpisodeIdentityPanel";
 import { MediaOverview } from "../components/MediaOverview";
+import { useIgnoreDraftParams } from "../contexts/DraftContext";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, OffsetPager, PageActions, PageHeader, Status, useConfirm } from "../components/UI";
 import { useActionFeedback, useCompactHeader, useVisiblePollInterval } from "../hooks";
 import type { components } from "../generated/api";
@@ -51,6 +52,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const { state: returnState }=location;
   const navigate=useNavigate();
   const urlAction=params.get("action") || "";
+  useIgnoreDraftParams(["packOp"], urlAction === "pack");
   const episodeAction=["candidates","files","check-transfer"].includes(urlAction) || (urlAction==="mapping" && params.has("episode"));
   const canonical=useDecisionLinks(episodeAction);
   const decide=(episode:SubscriptionEpisode)=>navigate(decisionHref("media:"+episode.taskId,undefined,undefined,location.pathname+location.search),{state:{

@@ -1,0 +1,195 @@
+import { Search, SlidersHorizontal, X } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useCompactHeader } from "../../hooks";
+import { ImeInput } from "./Controls";
+import { Dialog } from "./Dialog";
+
+export function SegmentedFilter({
+  label,
+  value,
+  options,
+  onChange,
+  showLabel = false,
+  disabled = false,
+}: {
+  label: string;
+  value: string;
+  options: Array<[value: string, label: string]>;
+  onChange: (value: string) => void;
+  showLabel?: boolean;
+  disabled?: boolean;
+}) {
+  const choices = (
+    <div className="segmented" role="group" aria-label={label}>
+      {options.map(([option, text]) => (
+        <button
+          key={option}
+          type="button"
+          disabled={disabled}
+          aria-pressed={option === value}
+          onClick={() => onChange(option)}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+  return showLabel ? <div className="segmented-field"><span>{label}</span>{choices}</div> : choices;
+}
+
+export type FilterSelect = {
+  segmented?: boolean;
+  key: string;
+  label: string;
+  value: string;
+  options: Array<[value: string, label: string]>;
+  onChange: (value: string) => void;
+};
+
+const FOLD_AFTER = 3;
+
+export function FilterBar({
+  search,
+  filters = [],
+  compactFilters = [],
+  showApplied = false,
+  onApplyFilters,
+  children,
+}: {
+  search?: { value: string; placeholder: string; onChange: (value: string) => void };
+  filters?: FilterSelect[];
+  compactFilters?: FilterSelect[];
+  showApplied?: boolean;
+  onApplyFilters?: (values: Record<string, string>) => void;
+  children?: ReactNode;
+}) {
+  const compact = useCompactHeader();
+  const visible = compact ? [...filters, ...compactFilters] : filters;
+  const applied = visible.flatMap(filter => {
+    const option = filter.options.find(([value]) => value === filter.value);
+    return option && option !== filter.options[0] ? [{ filter, label: option[1] }] : [];
+  });
+  return (
+    <div className="filter-bar">
+      {search && (
+        <label className="filter-search">
+          <Search size={16} />
+          <ImeInput
+            type="search"
+            aria-label={search.placeholder}
+            enterKeyHint="search"
+            autoComplete="off"
+            value={search.value}
+            placeholder={search.placeholder}
+            onChange={(event) => search.onChange(event.target.value)}
+          />
+        </label>
+      )}
+      {children}
+      {visible.length > 0 && (compact || visible.length > FOLD_AFTER)
+        ? <MoreFilters filters={visible} onApply={onApplyFilters} />
+        : visible.map((filter) => <FilterField key={filter.key} filter={filter} />)}
+      {showApplied && compact && applied.length > 0 && (
+        <div className="applied-filters" role="group" aria-label="已生效的筛选">
+          {applied.map(({ filter, label }) => (
+            <button type="button" key={filter.key} aria-label={`移除筛选：${label}`} onClick={() => filter.onChange(filter.options[0]?.[0] ?? "")}>
+              {label}<X size={14} aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FilterField({ filter, showLabel = false }: { filter: FilterSelect; showLabel?: boolean }) {
+  if (filter.segmented) {
+    return <SegmentedFilter label={filter.label} value={filter.value} options={filter.options}
+      onChange={filter.onChange} showLabel={showLabel} />;
+  }
+  const select = (
+    <select
+      aria-label={filter.label}
+      value={filter.value}
+      onChange={(event) => filter.onChange(event.target.value)}
+    >
+      {filter.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+    </select>
+  );
+  return showLabel ? <label><span>{filter.label}</span>{select}</label> : select;
+}
+
+function MoreFilters({ filters, onApply }: { filters: FilterSelect[]; onApply?: (values: Record<string, string>) => void }) {
+  const [open, setOpen] = useState(false);
+  const compact = useCompactHeader();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const box = useRef<HTMLDivElement | null>(null);
+  const active = filters.filter(filter => filter.options.slice(1).some(([value]) => value === filter.value));
+  const closeSheet = () => {
+    setOpen(false);
+    requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const clicked = (event: MouseEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", clicked);
+    return () => document.removeEventListener("mousedown", clicked);
+  }, [open]);
+
+  return (
+    <div
+      className="more-filters"
+      ref={box}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !open || compact) return;
+        setOpen(false);
+        (box.current?.querySelector("button") as HTMLButtonElement | null)?.focus();
+      }}
+    >
+      <button
+        type="button"
+        className={active.length ? "subtle" : undefined}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        ref={trigger}
+        onClick={(event) => {
+          if (compact) event.currentTarget.focus({ preventScroll: true });
+          setDraft(Object.fromEntries(filters.map(filter => [filter.key, filter.value])));
+          setOpen(!open);
+        }}
+      >
+        <SlidersHorizontal size={16} />
+        更多筛选{active.length ? `（${active.length}）` : ""}
+      </button>
+      {open && compact ? <Dialog title="筛选" presentation="sheet" onClose={closeSheet}>
+        <div className="filter-sheet-fields">{filters.map(filter => <FilterField key={filter.key} showLabel filter={{ ...filter, value: draft[filter.key] ?? filter.value, onChange: value => setDraft(current => ({ ...current, [filter.key]: value })) }} />)}</div>
+        <div className="button-row dialog-footer">
+          <button type="button" onClick={() => setDraft(Object.fromEntries(filters.map(filter => [filter.key, filter.options[0]?.[0] ?? ""])))}>重置</button>
+          <button type="button" className="primary" onClick={() => {
+            const changed = filters.filter(filter => draft[filter.key] !== undefined && draft[filter.key] !== filter.value);
+            if (changed.length && onApply) onApply(Object.fromEntries(changed.map(filter => [filter.key, draft[filter.key]])));
+            else changed.forEach(filter => filter.onChange(draft[filter.key]));
+            closeSheet();
+          }}>查看结果</button>
+        </div>
+      </Dialog> : open && (
+        <div className="more-filters-panel" role="group" aria-label="更多筛选">
+          {filters.map((filter) => (
+            <FilterField key={filter.key} filter={filter} showLabel />
+          ))}
+          <button
+            type="button"
+            disabled={!active.length}
+            onClick={() => active.forEach((filter) => filter.onChange(filter.options[0]?.[0] ?? ""))}
+          >
+            清空筛选
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

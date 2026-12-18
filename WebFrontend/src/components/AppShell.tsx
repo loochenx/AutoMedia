@@ -16,7 +16,7 @@ const mainItems = [
   { to: "/subscriptions", label: "订阅", icon: Clapperboard },
   { to: "/resources", label: "资源", icon: ScanSearch },
   { to: "/jobs", label: "任务", icon: ListTodo },
-  { to: "/manage", label: "系统", icon: Settings2, matches: isSystemPath },
+  { to: "/system/status", label: "系统", icon: Settings2, matches: isSystemPath },
 ];
 const COLLAPSED_KEY = "automedia.sidebarCollapsed.v1";
 function readCollapsed() {
@@ -44,7 +44,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   const signOut = () => void sessionAction.run(logout);
   const main = useRef<HTMLElement | null>(null);
   useFormDrafts(main);
-  const location = useLocation();
   const [notifications, setNotifications] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const toggle = () => setCollapsed(current => {
@@ -68,7 +67,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       <ConnectionAlert />
       <ActionNotice feedback={sessionAction.feedback} />
       {children}
-      {location.pathname === "/manage" && <div className="manage-session"><button type="button" className="logout" disabled={sessionAction.busy} onClick={signOut}><LogOut size={18} />退出登录</button></div>}
     </main>
     <nav className="mobile-nav" aria-label="底部导航"><NavigationLinks /></nav>
     {notifications && <NotificationPanel onClose={() => setNotifications(false)} />}

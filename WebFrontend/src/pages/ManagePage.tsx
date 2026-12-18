@@ -1,8 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
+import { LogOut } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useDecisionInbox } from "../features/jobs/decisionInbox";
 import { api } from "../api";
-import { DetailBackLink, ErrorState, Loading, PageHeader, Status } from "../components/UI";
+import { useOptionalAuth } from "../contexts/AuthContext";
+import { useDecisionInbox } from "../features/jobs/decisionInbox";
+import { useActionFeedback } from "../hooks";
+import { ActionNotice, ErrorState, Loading, PageHeader, Status } from "../components/UI";
 import { dateTimeLabel } from "../uiLabels";
 import { LogsPanel } from "./logsParts";
 import type { DashboardDrive, DashboardResponse, JobSummaryResponse, SystemStatus } from "../types";
@@ -11,15 +14,20 @@ const componentLabels: Record<string, string> = { database: "数据库", pipelin
 
 export function ManagePage() {
   const [params] = useSearchParams();
-  if (params.get("view") === "logs") return <>
-    <DetailBackLink to="/manage">返回系统状态</DetailBackLink>
-    <PageHeader title="运行日志" />
-    <LogsPanel />
-  </>;
+  if (params.get("view") === "logs") return <SystemLogsPage />;
   return <SystemStatusPage />;
 }
 
-function SystemStatusPage() {
+export function SystemLogsPage() {
+  return <>
+    <PageHeader title="运行日志" />
+    <LogsPanel />
+  </>;
+}
+
+export function SystemStatusPage() {
+  const auth = useOptionalAuth();
+  const sessionAction = useActionFeedback();
   const dashboard = useQuery({ queryKey: ["dashboard"], queryFn: () => api<DashboardResponse>("/api/v1/dashboard"), staleTime: 10_000 });
   const status = useQuery({ queryKey: ["system-status"], queryFn: () => api<SystemStatus>("/api/v1/system/status") });
   const jobs = useQuery({ queryKey: ["job-summary"], queryFn: () => api<JobSummaryResponse>("/api/v1/jobs/summary"), staleTime: 10_000 });
@@ -40,19 +48,20 @@ function SystemStatusPage() {
     }),
     { attention: 0, active: 0 },
   );
-  const inbox=useDecisionInbox("all",jobs.data?.decisionInbox===true);
+  const inbox = useDecisionInbox("all", jobs.data?.decisionInbox === true);
   const attention = jobs.data?.decisionInbox ? inbox.data?.pages[0]?.total ?? 0 : jobs.data?.attentionCount ?? counts.attention;
   const recentImported = (dashboard.data?.recentImported || [])
     .filter(task => task.state === "completed" || task.state === "adopted").slice(0, 5);
 
   return <>
     <PageHeader title="系统状态" extra={<div className="row-actions">
-      <Link to="/manage?view=logs" className="button-link">
+      <Link to="/system/logs" className="button-link">
         {exceptions.some(([, item]) => !item.disabled) ? "查看异常日志" : "查看运行日志"}
       </Link>
-      {attention > 0 && <Link to="/jobs?state=attention" className="button-link">{attention} 个任务需要处理</Link>}
-      {counts.active > 0 && <Link to="/jobs?state=running" className="button-link">{counts.active} 个任务运行或排队</Link>}
+      {attention > 0 && <Link to="/jobs/inbox" className="button-link">{attention} 个任务需要处理</Link>}
+      {counts.active > 0 && <Link to="/jobs/queue?state=running" className="button-link">{counts.active} 个任务运行或排队</Link>}
     </div>} />
+    <ActionNotice feedback={sessionAction.feedback} />
     <div className="panel-stack">
       {jobs.error && <ErrorState error={jobs.error} />}
       <div className="system-status-grid">
@@ -75,7 +84,7 @@ function SystemStatusPage() {
           {dashboard.isLoading ? <Loading /> : dashboard.error ? <ErrorState error={dashboard.error} /> : <div className="system-status-list">
             {syncIssue && <article className="list-row">
               <div><strong>Telegram 频道未及时更新</strong>{lastSync && <p>上次同步 {dateTimeLabel(lastSync)}</p>}</div>
-              <Link to="/config?tab=channels">查看频道</Link>
+              <Link to="/system/config/channels">查看频道</Link>
             </article>}
             <article className="list-row">
               <strong>PanSou</strong>
@@ -97,6 +106,11 @@ function SystemStatusPage() {
             <time dateTime={task.completedAt || task.updatedAt || undefined}>{dateTimeLabel(task.completedAt || task.updatedAt)}</time>
           </article>)}</div>
       </section>}
+      {auth && <div className="manage-session">
+        <button type="button" className="logout" disabled={sessionAction.busy} onClick={() => void sessionAction.run(auth.logout)}>
+          <LogOut size={18} />退出登录
+        </button>
+      </div>}
     </div>
   </>;
 }

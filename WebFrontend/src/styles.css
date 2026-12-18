@@ -4,3 +4,4 @@
 @import "./styles/layout.css" layer(layout);
 @import "./styles/components.css" layer(components);
 @import "./styles/pages.css" layer(pages);
+@import "./styles/upgrades.css" layer(pages);

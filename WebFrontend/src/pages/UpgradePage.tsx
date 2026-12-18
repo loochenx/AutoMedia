@@ -12,7 +12,6 @@ import { RuleCheckReceipt, UpgradeHistory } from "./UpgradeHistory";
 import { UpgradeBatchAcquisition } from "./UpgradeBatchAcquisition";
 import { removeAcquisitionReceipt, useUpgradeAcquisitionReceipt } from "./upgradeAcquisitionReceipt";
 import { UpgradeTrackCheck } from "./UpgradeTrackCheck";
-import "./upgrade.css";
 
 type Policy = components["schemas"]["Policy"];
 type Capabilities = {automaticAcquisition:boolean;automaticReplacement:boolean};

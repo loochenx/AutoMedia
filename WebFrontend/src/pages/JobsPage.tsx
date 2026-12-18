@@ -76,23 +76,26 @@ function jobReason(job: JobSummary): string {
     || job.providerMessage || job.assetDeliveryReason || "";
 }
 
-export function JobsPage() {
+export function JobsPage({ section }: { section?: "inbox" | "queue" | "follow" } = {}) {
   const { search, hash, state } = useLocation();
   const params = new URLSearchParams(search);
-  if (params.get("view") === "logs")
-    return <Navigate replace to={{ pathname: "/manage", search, hash }} state={state} />;
-  return params.get("follow") === "1" ? <JobsFollowPage /> : <JobsQueuePage />;
+  if (params.get("view") === "logs") {
+    params.delete("view");
+    return <Navigate replace to={{ pathname: "/system/logs", search: params.toString(), hash }} state={state} />;
+  }
+  if (section === "follow" || params.get("follow") === "1") return <JobsFollowPage />;
+  return <JobsQueuePage section={section} />;
 }
 
 function JobsFollowPage() {
   const follow = useJobFollow();
   return <>
-    <PageHeader title="我触发的任务" extra={<Link className="button-link" to="/jobs">查看全部任务</Link>} />
+    <PageHeader title="我触发的任务" extra={<Link className="button-link" to="/jobs/queue">查看全部任务</Link>} />
     {follow.content}
   </>;
 }
 
-function JobsQueuePage() {
+function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
   const follow = useJobFollow();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
