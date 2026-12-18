@@ -6,7 +6,21 @@ import type { components } from "../../generated/api";
 import { useActionFeedback, useVisiblePollInterval } from "../../hooks";
 import { dateTimeLabel, externalSourceErrors, sourceLabel } from "../../uiLabels";
 
-type Source = components["schemas"]["ExternalSourceItem"];
+type Source = components["schemas"]["ExternalSourceItem"] & { enclosureEnabled?: boolean };
+
+function validEnclosurePath(path: string) {
+  return path.length <= 512 && /^\/[A-Za-z0-9_~.-]+(?:\/[A-Za-z0-9_~.-]+)*$/.test(path)
+    && !path.split("/").some(part => part === "." || part === "..");
+}
+function supportsEnclosureAddress(address: string) {
+  try {
+    const url = new URL(address);
+    return url.protocol === "https:" && url.port === "" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 const base = "/api/v1/external-sources";
 const endpoint = (source: Source) => `${base}/${encodeURIComponent(source.id)}`;
 
@@ -87,19 +101,31 @@ function SourceEditor({ source, onClose, onSave }: { source?: Source; onClose: (
   const [token, setToken] = useState("");
   const [clearToken, setClearToken] = useState(false);
   const [enabled, setEnabled] = useState(true);
+  const [enclosure, setEnclosure] = useState<boolean | null>(null);
+  const [enclosurePath, setEnclosurePath] = useState("");
   const action = useActionFeedback();
   const credentials = {
     ...(url.trim() && { url: url.trim() }),
     ...(token.trim() && { token: token.trim() }),
   };
   const keepToken = source?.tokenConfigured && !url.trim();
-  const canSave = !!name.trim() && (!!source || !!url.trim());
+  const retainEnclosure = source?.enclosureEnabled === true && !url.trim();
+  const enclosureOn = enclosure ?? retainEnclosure;
+  const path = enclosurePath.trim();
+  const enclosureAddress = url.trim() || source?.address || "";
+  const invalidAddress = enclosureOn && !supportsEnclosureAddress(enclosureAddress);
+  const invalidPath = enclosureOn && (path ? !validEnclosurePath(path) : !retainEnclosure);
+  const canSave = !!name.trim() && (!!source || !!url.trim()) && !invalidAddress && !invalidPath;
   return (
     <Dialog title={source ? "编辑来源" : "添加来源"} initialFocus="[name=name]" onClose={onClose}>
       <form className="stack-form" autoComplete="off" onChange={action.clearFeedback} onSubmit={event => {
         event.preventDefault();
         if (!canSave) return;
-        const body = { name: name.trim(), ...credentials };
+        const body = {
+          name: name.trim(), ...credentials,
+          ...(enclosureOn && path ? { enclosurePath: path }
+            : !enclosureOn && retainEnclosure ? { enclosurePath: null } : {}),
+        };
         void action.run(() => source
           ? patch<Source>(endpoint(source), { ...body, ...(keepToken && clearToken && { clearToken: true }) })
           : post<Source>(base, { ...body, kind, enabled }),
@@ -114,13 +140,43 @@ function SourceEditor({ source, onClose, onSave }: { source?: Source; onClose: (
         </select></label>
         <label>完整地址<input type="url" maxLength={2048} required={!source} value={url} spellCheck={false}
           placeholder={source ? `留空保留 · ${source.address}` : "https://…"}
-          onChange={event => { setUrl(event.target.value); setClearToken(false); }} /></label>
+          onChange={event => {
+            if (url.trim() !== event.target.value.trim()) {
+              setEnclosure(null);
+              setEnclosurePath("");
+            }
+            setUrl(event.target.value);
+            setClearToken(false);
+          }} /></label>
         {source?.tokenConfigured && url.trim() && <span className="text-warning">修改地址会移除原密钥。如需鉴权，请重新填写。</span>}
         <label>{kind === "torznab" ? "API Key" : "Bearer Token"}<input type="password" autoComplete="new-password" maxLength={1024}
           value={token} disabled={clearToken} placeholder={keepToken && !clearToken ? "留空保留" : "可留空"}
           onChange={event => setToken(event.target.value)} /></label>
         {keepToken && !token.trim() && <SwitchField label="清除原密钥" checked={clearToken} onChange={setClearToken} />}
         {!source && <SwitchField label="启用" checked={enabled} onChange={setEnabled} />}
+        {source?.enclosureEnabled && url.trim() && <span className="text-warning">
+          替换地址后不会沿用原种子附件授权。
+        </span>}
+        <details>
+          <summary>种子附件{enclosureOn ? " · 已启用" : "（可选）"}</summary>
+          <div className="stack-form">
+            <p className="muted">启用后，在该来源搜集资源时少量核对同一 HTTPS 主机的种子附件。只读取文件清单，不下载媒体。</p>
+            <SwitchField label="读取种子附件的文件清单" checked={enclosureOn} disabled={action.busy}
+              onChange={checked => { setEnclosure(checked); if (!checked) setEnclosurePath(""); }} />
+            {enclosureOn && <>
+              <label>允许的附件路径
+                <input type="text" name="enclosure-path" maxLength={512} spellCheck={false} autoComplete="off"
+                  placeholder={retainEnclosure ? "留空保留" : undefined}
+                  value={enclosurePath} required={!retainEnclosure} aria-invalid={Boolean(path && invalidPath)}
+                  aria-describedby="enclosure-path-hint" onChange={event => setEnclosurePath(event.target.value)} />
+              </label>
+              <small id="enclosure-path-hint" className={path && invalidPath ? "text-warning" : "muted"}>
+                只填一个精确路径，例如 /download。不填域名或参数。
+              </small>
+              {invalidAddress && <span className="text-warning">读取种子附件需要公开的 HTTPS 来源地址（标准端口 443）。</span>}
+            </>}
+          </div>
+        </details>
         <ActionNotice feedback={action.feedback} />
         <div className="button-row">
           {(!source || url.trim()) && <button type="button" disabled={action.busy || !url.trim()} onClick={() => void action.run(
