@@ -58,7 +58,7 @@ def create_router(services: Any) -> APIRouter:
             try:
                 proof = await lookup_registered_torrent(subscription_id, row["url"])
             except ValueError:
-                row["issueText"] = "已授权的归档未能完成核对；可稍后重新预览或选择其他来源。"
+                row["issueText"] = "未能核对已授权的归档，本次未提交下载。可改选其他来源。"
                 return preview
             if proof is None:
                 return preview
