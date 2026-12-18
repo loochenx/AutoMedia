@@ -17,6 +17,7 @@ class ExternalSourceTest(BaseModel):
 class ExternalSourceCreate(ExternalSourceTest):
     name: str = Field(min_length=1, max_length=80)
     enabled: bool = True
+    enclosurePath: str | None = Field(default=None, min_length=2, max_length=512)
 
 
 class ExternalSourceUpdate(BaseModel):
@@ -26,6 +27,7 @@ class ExternalSourceUpdate(BaseModel):
     token: str | None = Field(default=None, min_length=1, max_length=1024)
     clearToken: bool = False
     enabled: bool | None = None
+    enclosurePath: str | None = Field(default=None, min_length=2, max_length=512)
 
 
 class ExternalSourceItem(BaseModel):
@@ -35,6 +37,7 @@ class ExternalSourceItem(BaseModel):
     enabled: bool
     address: str
     tokenConfigured: bool
+    enclosureEnabled: bool = False
     lastCheckedAt: str | None
     lastSuccessAt: str | None
     nextRunAt: str | None
@@ -42,3 +45,8 @@ class ExternalSourceItem(BaseModel):
     lastResultCount: int
     unsupportedCount: int
     resourceCount: int
+
+
+class RegisteredSourceCredentials(ExternalSourceTest):
+    """Private credentials for a registered source, never a probe or public response."""
+    enclosurePath: str | None = Field(default=None, min_length=2, max_length=512)

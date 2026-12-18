@@ -1,10 +1,10 @@
-"""Bounded, read-only Torznab, RSS and Atom clients. Never follow item links."""
+"""Bounded feed client; item attachments are only candidates for a separate opt-in adapter."""
 
 import asyncio
 import ipaddress
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode
@@ -12,7 +12,8 @@ from xml.etree import ElementTree as ET
 
 import httpx
 
-from app.contracts.external_sources import ExternalSourceTest
+from app.contracts.external_sources import ExternalSourceTest, RegisteredSourceCredentials
+from app.contracts.torrent_manifest import MAX_TORRENT_BASE64, magnet_info_hash, verified_cacheable_torrent
 from app.domain import (
     ResourceLinkReference,
     download_link_filename,
@@ -25,6 +26,7 @@ from app.domain import (
 )
 from app.pipeline_store import iso, utcnow
 from app.security import redact_sensitive
+from app.services.external_enclosure import enclosure_url
 from app.services.pansou import PansouSearchEngine
 from app.services.replacement_sources import replacement_source_key
 from app.services.resource_labels import source_key
@@ -34,6 +36,7 @@ MAX_ITEMS = 1000
 _ERRORS = {
     "invalid_address": (422, "请填写有效的 HTTP 或 HTTPS 地址"),
     "invalid_token": (422, "请检查来源密钥"),
+    "invalid_enclosure": (422, "种子附件需要公网 HTTPS 来源和一个固定路径，例如 /download"),
     "credentials_missing": (409, "请重新填写来源地址和密钥"),
     "not_found": (404, "来源不存在"),
     "disabled": (409, "来源已停用"),
@@ -85,6 +88,8 @@ class Entry:
     title: str
     link: ResourceLinkReference
     published: str | None
+    inline: tuple[bytes, str] | None = field(default=None, repr=False)
+    enclosure: httpx.URL | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -113,6 +118,15 @@ def _retry_after(value: str) -> str | None:
     return iso(date) if date else None
 
 
+_ATOM = "{http://www.w3.org/2005/Atom}"
+
+
+class _FeedNode(ET.Element):
+    __slots__ = ("original_tag",)
+
+    original_tag: str
+
+
 class _SafeTree(ET.TreeBuilder):
     def doctype(self, name: str, pubid: str, system: str) -> None:
         raise ExternalSourceError("invalid_feed")
@@ -120,10 +134,12 @@ class _SafeTree(ET.TreeBuilder):
 
 def _xml(data: bytes) -> ET.Element:
     try:
-        root = ET.fromstring(data, parser=ET.XMLParser(target=_SafeTree()))
+        root = ET.fromstring(data, parser=ET.XMLParser(target=_SafeTree(element_factory=_FeedNode)))
     except (ET.ParseError, LookupError, ValueError):
         raise ExternalSourceError("invalid_feed") from None
     for element in root.iter():
+        if isinstance(element, _FeedNode):
+            element.original_tag = element.tag
         element.tag = element.tag.rsplit("}", 1)[-1].lower()
         if element.tag == "error":
             code = element.get("code")
@@ -155,6 +171,9 @@ def _values(item: ET.Element) -> Iterator[str]:
         elif part.tag == "attr" and part.get("name", "").lower() == "magneturl":
             value = part.get("value", "")
         elif part.tag in {"description", "content", "encoded", "summary"}:
+            if part.get("type", "").strip().lower() == "application/x-bittorrent":
+                # Never parse binary content as link text, nor follow content@src.
+                continue
             value = "".join(part.itertext())
             if len(value) <= 32768:
                 # Avoid extracting lookalikes inside longer, unsupported URLs.
@@ -199,6 +218,70 @@ def _canonical(ref: ResourceLinkReference) -> ResourceLinkReference | None:
     return None
 
 
+def _inline_atom(item: ET.Element, expected_key: str) -> tuple[bytes, str] | None:
+    """RFC 4287 §4.1.3.3: binary content is inline base64 only in the absence of src."""
+    if getattr(item, "original_tag", None) != _ATOM + "entry":
+        return None
+    contents = [part for part in item if getattr(part, "original_tag", None) == _ATOM + "content"]
+    links = [part for part in item if getattr(part, "original_tag", None) == _ATOM + "link"
+             and url_scheme(part.get("href", "")) == "magnet"]
+    if len(contents) != 1 or len(links) != 1 or links[0].get("rel", "alternate") not in {"alternate", "enclosure"}:
+        return None
+    part, link = contents[0], links[0].get("href", "").strip()
+    if (len(link) > 8192 or part.get("type", "").strip().lower() != "application/x-bittorrent" or "src" in part.attrib
+            or len(part) or not part.text or len(part.text) > MAX_TORRENT_BASE64 * 2
+            or source_key(replacement_source_key(link)) != expected_key):
+        return None
+    # Only XML whitespace may separate standard Base64 lines. The verifier
+    # enforces decoded size, full layout and original magnet scope before storage.
+    try:
+        return verified_cacheable_torrent(link, re.sub(r"[ \r\n\t]", "", part.text))
+    except ValueError:
+        return None
+
+
+_TORZNAB = "{http://torznab.com/schemas/2015/feed}"
+
+
+def _enclosure(item: ET.Element, root: ET.Element, source: RegisteredSourceCredentials,
+               key: str) -> httpx.URL | None:
+    """Accept bound attachment metadata from a single real entry, not arbitrary link text."""
+    if not source.enclosurePath:
+        return None
+    original = getattr(item, "original_tag", None)
+    binary, magnets, hashes = [], [], []
+    if getattr(root, "original_tag", None) == _ATOM + "feed" and original == _ATOM + "entry":
+        for part in item:
+            if getattr(part, "original_tag", None) != _ATOM + "link":
+                continue
+            if part.get("rel", "alternate") == "enclosure" and part.get("type", "").strip().lower() == "application/x-bittorrent":
+                binary.append(part.get("href", ""))
+            elif part.get("rel", "alternate") == "alternate" and url_scheme(part.get("href", "")) == "magnet":
+                magnets.append(part.get("href", ""))
+    elif getattr(root, "original_tag", None) == "rss" and original == "item":
+        for part in item:
+            tag = getattr(part, "original_tag", None)
+            if tag == "enclosure" and part.get("type", "").strip().lower() == "application/x-bittorrent":
+                binary.append(part.get("url", ""))
+            elif tag in {"link", "magneturl"} and url_scheme(part.text or "") == "magnet":
+                magnets.append((part.text or "").strip())
+            elif source.kind == "torznab" and tag == _TORZNAB + "attr":
+                if part.get("name", "").casefold() == "magneturl":
+                    magnets.append(part.get("value", ""))
+                elif part.get("name", "").casefold() == "infohash":
+                    hashes.append(part.get("value", ""))
+    if len(binary) != 1 or len(magnets) != 1 or len(hashes) > 1:
+        return None
+    try:
+        identity = magnet_info_hash(magnets[0]).hex()
+        if key != source_key(f"magnet:{identity}") or (hashes and
+                magnet_info_hash("magnet:?xt=urn:btih:" + hashes[0]).hex() != identity):
+            return None
+        return enclosure_url(source.url, source.enclosurePath, binary[0])
+    except ValueError:
+        return None
+
+
 def _feed(root: ET.Element, headers: httpx.Headers, source: ExternalSourceTest) -> Feed:
     if root.tag == "rss" and (channel := root.find("channel")) is not None:
         items = channel.findall("item")
@@ -222,6 +305,8 @@ def _feed(root: ET.Element, headers: httpx.Headers, source: ExternalSourceTest) 
         title = re.split(r"(?i)https?://|magnet:|ed2k:|code115:", title, maxsplit=1)[0].strip()
         date = _date(item.findtext("pubdate") or item.findtext("published") or item.findtext("updated") or "")
         found = False
+        item_keys: set[str] = set()
+        prior_keys: set[str] = set()
         for value in _values(item):
             if not title or len(value) > 32768:
                 continue
@@ -231,10 +316,31 @@ def _feed(root: ET.Element, headers: httpx.Headers, source: ExternalSourceTest) 
                     continue
                 found = True
                 key = source_key(replacement_source_key(link.url))
+                if key not in item_keys and key in entries:
+                    prior_keys.add(key)
+                item_keys.add(key)
                 if key not in entries or (link.access_code and not entries[key].link.access_code):
                     entries[key] = Entry(title, link, iso(date) if date else None)
                 if len(entries) > MAX_ITEMS:
                     raise ExternalSourceError("too_large")
+        if source.kind == "rss" and getattr(root, "original_tag", None) == _ATOM + "feed":
+            # A duplicate item may be a contradictory edition. Never combine a
+            # link from one item with a payload from another.
+            for key in prior_keys:
+                if entries[key].inline:
+                    entries[key] = replace(entries[key], inline=None)
+            if len(item_keys) == 1 and not prior_keys:
+                key = next(iter(item_keys))
+                if inline := _inline_atom(item, key):
+                    entries[key] = replace(entries[key], inline=inline)
+        if isinstance(source, RegisteredSourceCredentials) and source.enclosurePath:
+            for key in prior_keys:
+                if entries[key].enclosure:
+                    entries[key] = replace(entries[key], enclosure=None)
+            if len(item_keys) == 1 and not prior_keys:
+                key = next(iter(item_keys))
+                if not entries[key].inline and (attachment := _enclosure(item, root, source, key)):
+                    entries[key] = replace(entries[key], enclosure=attachment)
         unsupported += int(not found)
 
     def validator(name: str) -> str | None:

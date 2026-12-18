@@ -228,6 +228,25 @@ def _feature(entries: list[tuple[tuple[str, ...], int]]) -> tuple[str, int]:
 
 
 def verify_torrent_manifest(url: str, encoded: str) -> TorrentEvidence:
+    evidence, _, _ = _verified_torrent_info(url, encoded)
+    return evidence
+
+
+def verified_cacheable_torrent(url: str, encoded: str) -> tuple[bytes, str]:
+    """Keep only original hash-bound bytes, not tracker URLs, comments or extension credentials."""
+    evidence, info_bytes, info = _verified_torrent_info(url, encoded)
+    if set(info) - {b"name", b"name.utf-8", b"piece length", b"pieces", b"length", b"files", b"private"}:
+        raise ValueError(_INVALID)
+    if info.get(b"private", 0) not in (0, 1):
+        raise ValueError(_INVALID)
+    files = info.get(b"files", [])
+    if not isinstance(files, list) or any(not isinstance(f, dict) or set(f) - {b"path", b"path.utf-8", b"length"}
+                                         for f in files):
+        raise ValueError(_INVALID)
+    return b"d4:info" + info_bytes + b"e", evidence.fingerprint
+
+
+def _verified_torrent_info(url: str, encoded: str) -> tuple[TorrentEvidence, bytes, dict[bytes, BValue]]:
     expected = magnet_info_hash(url)
     if not isinstance(encoded, str) or not 1 <= len(encoded) <= MAX_TORRENT_BASE64:
         raise ValueError(_INVALID)
@@ -266,5 +285,6 @@ def verify_torrent_manifest(url: str, encoded: str) -> TorrentEvidence:
             or not isinstance(pieces, bytes) or len(pieces) != 20 * ((total + piece - 1) // piece)):
         raise ValueError(_INVALID)
     path, size = _feature(entries)
-    return TorrentEvidence(expected.hex(), name, path, size, len(entries), total,
+    evidence = TorrentEvidence(expected.hex(), name, path, size, len(entries), total,
                           hashlib.sha256(info_bytes).hexdigest(), digest(sorted(("/".join(parts), n) for parts, n in entries)))
+    return evidence, info_bytes, info

@@ -1,15 +1,20 @@
 """User-configured external sources, incremental collection and per-source retry state."""
 
+import asyncio
+import base64
 import json
 import sqlite3
+import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
 from app.api_utils import to_camel
 from app.config import CredentialStore
-from app.contracts.external_sources import ExternalSourceCreate, ExternalSourceTest, ExternalSourceUpdate
+from app.contracts.external_sources import ExternalSourceCreate, ExternalSourceTest, ExternalSourceUpdate, RegisteredSourceCredentials
+from app.contracts.torrent_manifest import verified_cacheable_torrent
 from app.pipeline_store import iso, parse_iso, utcnow
 from app.resource_catalog import ResourceCatalog
 from app.services.external_feed import (
@@ -18,10 +23,29 @@ from app.services.external_feed import (
     FeedClient,
     public_address,
 )
+from app.services.external_enclosure import (
+    EnclosureSourceBusy, enclosure_source_allowed, read_enclosure, validate_enclosure_path,
+)
+from app.services.external_manifests import MAX_AGE, MAX_ALL, MAX_PER_SOURCE
 from app.services.resource_labels import source_key
 from app.transactions import repository_write
 
 POLL_INTERVAL = timedelta(minutes=30)
+_ENCLOSURES_PER_BATCH = 2
+_GLOBAL_BATCHES_PER_FIVE_MINUTES = 4
+_ENCLOSURE_BATCH_SECONDS = 10
+
+
+@dataclass(frozen=True)
+class _EnclosureProof:
+    metainfo: bytes
+    fingerprint: str
+
+
+def _validate_enclosure(source: RegisteredSourceCredentials) -> None:
+    if source.enclosurePath and not (validate_enclosure_path(source.enclosurePath)
+                                    and enclosure_source_allowed(source.url)):
+        raise ExternalSourceError("invalid_enclosure")
 
 
 def _get(conn: sqlite3.Connection, source_id: str) -> sqlite3.Row:
@@ -44,6 +68,7 @@ def list_sources(conn: sqlite3.Connection, source_id: str | None = None) -> list
     rows = conn.execute(
         """SELECT s.id,name,kind,s.enabled,address,token_configured,last_checked_at,
             last_success_at,next_run_at,error_code,last_result_count,unsupported_count,
+            s.enclosure_enabled enclosure_enabled,
             (SELECT count(*) FROM external_source_item i WHERE i.source_id=s.id) resource_count
             FROM external_source s WHERE ? IS NULL OR s.id=? ORDER BY s.rowid""",
         (source_id, source_id),
@@ -51,11 +76,13 @@ def list_sources(conn: sqlite3.Connection, source_id: str | None = None) -> list
     return [to_camel(dict(row)) for row in rows]
 
 
-def _credentials(row: sqlite3.Row) -> ExternalSourceTest:
+def _credentials(row: sqlite3.Row) -> RegisteredSourceCredentials:
     try:
         value = CredentialStore.get(row["credential_ref"])
-        source = ExternalSourceTest.model_validate_json(value or "")
-        if row["address"] == public_address(source) and row["kind"] == source.kind:
+        source = RegisteredSourceCredentials.model_validate_json(value or "")
+        _validate_enclosure(source)
+        if (row["address"] == public_address(source) and row["kind"] == source.kind
+                and bool(row["enclosure_enabled"]) == bool(source.enclosurePath)):
             return source
     except (RuntimeError, ValueError):
         pass
@@ -76,41 +103,50 @@ def save_source(
         with repository_write(conn):
             if isinstance(payload, ExternalSourceCreate):
                 source_id = str(uuid4())
-                source = ExternalSourceTest(kind=payload.kind, url=payload.url, token=payload.token)
+                source = RegisteredSourceCredentials(kind=payload.kind, url=payload.url, token=payload.token,
+                                                     enclosurePath=payload.enclosurePath)
                 address = public_address(source)
+                _validate_enclosure(source)
                 created = "external." + uuid4().hex
                 CredentialStore.set(created, source.model_dump_json())
                 conn.execute(
                     """INSERT INTO external_source
-                    (id,name,kind,enabled,address,credential_ref,token_configured)
-                    VALUES(?,?,?,?,?,?,?)""",
-                    (source_id, payload.name, source.kind, payload.enabled, address, created, bool(source.token)),
+                    (id,name,kind,enabled,address,credential_ref,token_configured,enclosure_enabled)
+                    VALUES(?,?,?,?,?,?,?,?)""",
+                    (source_id, payload.name, source.kind, payload.enabled, address, created, bool(source.token), bool(source.enclosurePath)),
                 )
             else:
                 assert source_id is not None
                 row = _get(conn, source_id)
                 if payload.token and payload.clearToken:
                     raise ExternalSourceError("invalid_token")
-                if payload.url or payload.token or payload.clearToken:
-                    # An explicitly supplied URL is a credential replacement.
-                    # A new address must never inherit a saved API key.
-                    url = payload.url or _credentials(row).url
-                    source = ExternalSourceTest(kind=row["kind"], url=url, token=payload.token)
+                enclosure_changed = "enclosurePath" in payload.model_fields_set
+                if payload.url or payload.token or payload.clearToken or enclosure_changed:
+                    # A replaced URL inherits neither credential nor attachment policy.
+                    previous = None if payload.url else _credentials(row)
+                    url = payload.url or (previous.url if previous else "")
+                    token = (payload.token if payload.url or payload.token or payload.clearToken
+                             else previous.token if previous else None)
+                    path = (payload.enclosurePath if enclosure_changed else
+                            previous.enclosurePath if previous else None)
+                    source = RegisteredSourceCredentials(kind=row["kind"], url=url, token=token, enclosurePath=path)
                     address = public_address(source)
+                    _validate_enclosure(source)
                     created = "external." + uuid4().hex
                     CredentialStore.set(created, source.model_dump_json())
                     retired = row["credential_ref"]
                     conn.execute(
-                        """UPDATE external_source SET address=?,credential_ref=?,token_configured=?,
+                        """UPDATE external_source SET address=?,credential_ref=?,token_configured=?,enclosure_enabled=?,
                         caps_json=NULL,etag=NULL,last_modified=NULL,last_checked_at=NULL,
                         last_success_at=NULL,error_code=NULL,failures=0,next_run_at=NULL,
                         last_result_count=0,unsupported_count=0 WHERE id=?""",
-                        (address, created, bool(source.token), source_id),
+                        (address, created, bool(source.token), bool(source.enclosurePath), source_id),
                     )
                 conn.execute(
                     """UPDATE external_source SET name=coalesce(?,name),enabled=coalesce(?,enabled),
-                    revision=revision+1 WHERE id=?""", (payload.name, payload.enabled, source_id),
+                    etag=NULL,last_modified=NULL,revision=revision+1 WHERE id=?""", (payload.name, payload.enabled, source_id),
                 )
+                conn.execute("DELETE FROM external_atom_manifest WHERE source_id=?", (source_id,))
             result = list_sources(conn, source_id)[0]
     except BaseException:
         if created:
@@ -140,7 +176,8 @@ async def probe_source(source: ExternalSourceTest, *, proxy: str | None = None) 
 
 
 async def probe_saved(conn: sqlite3.Connection, source_id: str, *, proxy: str | None = None) -> None:
-    await probe_source(_credentials(_get(conn, source_id)), proxy=proxy)
+    stored = _credentials(_get(conn, source_id))
+    await probe_source(ExternalSourceTest(kind=stored.kind, url=stored.url, token=stored.token), proxy=proxy)
 
 
 def _check_current(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
@@ -151,14 +188,72 @@ def _check_current(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
         raise ExternalSourceError("changed")
 
 
-def _ingest(catalog: ResourceCatalog, row: sqlite3.Row, feed: Feed) -> int:
+def _existing_enclosures(conn: sqlite3.Connection, source_id: str) -> dict[str, str]:
+    return {row["link_hash"]: row["checked_at"] for row in conn.execute(
+        "SELECT link_hash,checked_at FROM external_atom_manifest WHERE source_id=? AND proof_kind='enclosure'", (source_id,))}
+
+
+async def _download_enclosures(conn: sqlite3.Connection, row: sqlite3.Row, feed: Feed,
+                               checkpoint: Callable[[], None]) -> dict[str, _EnclosureProof]:
+    proofs: dict[str, _EnclosureProof] = {}
+    if not row["enclosure_enabled"]:
+        return proofs
+    now = utcnow()
+    existing = _existing_enclosures(conn, row["id"])
+    candidates = [(key, entry) for key, entry in feed.entries.items()
+                  if entry.enclosure and not entry.inline and not iso(now - MAX_AGE) <= existing.get(key, "") <= iso(now)]
+    if not candidates:
+        return proofs
+    # Reserve before networking, and keep the budget across restarts/cancellation.
+    checkpoint()
+    with repository_write(conn):
+        prior = _get(conn, row["id"])["enclosure_checked_at"]
+        if prior and prior > iso(now - POLL_INTERVAL):
+            return proofs
+        total = conn.execute("""SELECT count(*) FROM external_source WHERE enclosure_enabled=1
+            AND enclosure_checked_at>?""", (iso(now - timedelta(minutes=5)),)).fetchone()[0]
+        if total >= _GLOBAL_BATCHES_PER_FIVE_MINUTES:
+            return proofs
+        conn.execute("UPDATE external_source SET enclosure_checked_at=? WHERE id=?", (iso(now), row["id"]))
+    deadline = time.monotonic() + _ENCLOSURE_BATCH_SECONDS
+    for key, entry in candidates[:_ENCLOSURES_PER_BATCH]:
+        checkpoint()
+        assert entry.enclosure is not None
+        try:
+            async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                raw = await read_enclosure(entry.enclosure)
+        except (EnclosureSourceBusy, TimeoutError):
+            break
+        if raw is None:
+            # No fallback, retries, or attempts at another item after uncertain/rate-limited reads.
+            break
+        try:
+            info, fingerprint = verified_cacheable_torrent(entry.link.url, base64.b64encode(raw).decode("ascii"))
+        except ValueError:
+            continue
+        proofs[key] = _EnclosureProof(info, fingerprint)
+    return proofs
+
+
+def _ingest(catalog: ResourceCatalog, row: sqlite3.Row, feed: Feed, enclosures: dict[str, _EnclosureProof]) -> int:
     conn = catalog.conn
     count = 0
+    cached = 0
+    checked = iso()
+    if row["kind"] == "rss":
+        conn.execute("DELETE FROM external_atom_manifest WHERE source_id=? AND proof_kind='inline'", (row["id"],))
+    # RSS 200 is a full snapshot; a Torznab 200 covers only returned results.
+    # Neither is allowed to preserve the proof of an item that withdrew its URL.
+    for key, at in _existing_enclosures(conn, row["id"]).items():
+        entry = feed.entries.get(key)
+        if (at < iso(utcnow() - MAX_AGE) or (entry is None and row["kind"] == "rss")
+                or (entry is not None and (not entry.enclosure or entry.inline))):
+            conn.execute("DELETE FROM external_atom_manifest WHERE source_id=? AND link_hash=?", (row["id"],key))
     for key, entry in feed.entries.items():
         # A feed can republish the same link under a different GUID. Use
         # transfer identity for deduplication and retain each source's evidence.
         previous = conn.execute(
-            """SELECT i.source_id,i.content_hash,r.share_url FROM external_source_item i
+            """SELECT i.source_id,i.content_hash,r.share_url,i.origin_id FROM external_source_item i
             JOIN resource_origin o ON o.id=i.origin_id
             JOIN resource_item r ON r.id=o.resource_id
             WHERE i.link_hash=? ORDER BY (i.source_id=?) DESC LIMIT 1""",
@@ -167,21 +262,39 @@ def _ingest(catalog: ResourceCatalog, row: sqlite3.Row, feed: Feed) -> int:
         digest = source_key(entry.title, entry.link.access_code, entry.published)
         if (row["kind"] == "rss" and previous and previous["source_id"] == row["id"]
                 and previous["content_hash"] == digest):
-            continue
-        _, origin_id = catalog.ingest(
-            row["kind"], entry.title,
-            previous["share_url"] if previous and entry.link.transfer_type == "share" else entry.link.url,
-            source_key=source_key(row["id"], key), source_name=row["name"],
-            access_code=entry.link.access_code, published_at=entry.published,
-            transfer_type=entry.link.transfer_type,
-        )
-        conn.execute(
-            """INSERT INTO external_source_item(source_id,link_hash,origin_id,content_hash)
-            VALUES(?,?,?,?) ON CONFLICT(source_id,link_hash) DO UPDATE SET
-            origin_id=excluded.origin_id,content_hash=excluded.content_hash""",
-            (row["id"], key, origin_id, digest),
-        )
-        count += 1
+            origin_id = previous["origin_id"]
+        else:
+            _, origin_id = catalog.ingest(
+                row["kind"], entry.title,
+                previous["share_url"] if previous and entry.link.transfer_type == "share" else entry.link.url,
+                source_key=source_key(row["id"], key), source_name=row["name"],
+                access_code=entry.link.access_code, published_at=entry.published,
+                transfer_type=entry.link.transfer_type,
+            )
+            conn.execute(
+                """INSERT INTO external_source_item(source_id,link_hash,origin_id,content_hash)
+                VALUES(?,?,?,?) ON CONFLICT(source_id,link_hash) DO UPDATE SET
+                origin_id=excluded.origin_id,content_hash=excluded.content_hash""",
+                (row["id"], key, origin_id, digest),
+            )
+            count += 1
+        if row["kind"] == "rss" and entry.inline and cached < MAX_PER_SOURCE:
+            raw, fingerprint = entry.inline
+            conn.execute("""INSERT OR REPLACE INTO external_atom_manifest
+                (origin_id,source_id,link_hash,revision,checked_at,fingerprint,metainfo)
+                VALUES(?,?,?,?,?,?,?)""", (origin_id,row["id"],key,row["revision"],checked,fingerprint,raw))
+            cached += 1
+        elif proof := enclosures.get(key):
+            conn.execute("""INSERT OR REPLACE INTO external_atom_manifest
+                (origin_id,source_id,link_hash,revision,checked_at,fingerprint,metainfo,proof_kind)
+                VALUES(?,?,?,?,?,?,?,'enclosure')""",
+                (origin_id,row["id"],key,row["revision"],checked,proof.fingerprint,proof.metainfo))
+    conn.execute("""DELETE FROM external_atom_manifest WHERE origin_id IN (
+        SELECT origin_id FROM external_atom_manifest WHERE source_id=? ORDER BY checked_at DESC,origin_id LIMIT -1 OFFSET ?
+    )""", (row["id"], MAX_PER_SOURCE))
+    conn.execute("""DELETE FROM external_atom_manifest WHERE origin_id IN (
+        SELECT origin_id FROM external_atom_manifest ORDER BY checked_at DESC,origin_id LIMIT -1 OFFSET ?
+    )""", (MAX_ALL,))
     return count
 
 
@@ -235,7 +348,12 @@ async def fetch_source(
             caps_json = json.dumps(caps)
             feed = await client.search(caps, str(query), season, episode)
         else:
-            feed = await client.poll(row["etag"], row["last_modified"])
+            # A feed validator cannot renew a separately downloaded file; ask for
+            # the current feed document again when its enclosure budget reopens.
+            unfetched = parse_iso(row["enclosure_checked_at"])
+            recheck = row["enclosure_enabled"] and bool(unfetched and unfetched <= utcnow() - MAX_AGE)
+            feed = await client.poll(None if recheck else row["etag"], None if recheck else row["last_modified"])
+        enclosure_proofs = await _download_enclosures(conn, row, feed, check) if feed else {}
     except ExternalSourceError as exc:
         _failure(conn, row, exc)
         raise
@@ -243,8 +361,12 @@ async def fetch_source(
     # The validators must never advance past a failed or interrupted ingest.
     with repository_write(conn):
         _check_current(conn, row)
-        count = _ingest(catalog or ResourceCatalog(conn), row, feed) if feed else 0
+        count = _ingest(catalog or ResourceCatalog(conn), row, feed, enclosure_proofs) if feed else 0
         now = utcnow()
+        if feed is None and row["kind"] == "rss" and (row["etag"] or row["last_modified"]):
+            # A conditional 304 validates the same registered feed snapshot only.
+            conn.execute("""UPDATE external_atom_manifest SET checked_at=?
+                WHERE source_id=? AND revision=? AND proof_kind='inline'""", (iso(now), row["id"], row["revision"]))
         next_run = iso(now + POLL_INTERVAL) if row["kind"] == "rss" else None
         conn.execute(
             """UPDATE external_source SET last_checked_at=?,last_success_at=?,next_run_at=?,

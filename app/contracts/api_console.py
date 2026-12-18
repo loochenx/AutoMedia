@@ -1003,6 +1003,7 @@ class MessageKnownResource(TransportModel):
 
 
 class MessageTorrentScope(TransportModel):
+    evidenceSource: Literal["registered_history", "source_payload"] | None = None
     infoHash: str
     fingerprint: str
     mainPath: str
