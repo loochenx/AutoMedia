@@ -20208,7 +20208,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.2.1"
+    "version": "6.2.2"
   },
   "openapi": "3.1.0",
   "paths": {
