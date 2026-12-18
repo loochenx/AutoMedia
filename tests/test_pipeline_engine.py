@@ -44,6 +44,7 @@ from app.services.pan115_guard import (
 )
 from app.services.pansou import PansouSearchEngine, PansouSearchError, ResourceHit
 from app.services.pipeline import parse_iso
+from app.services.pipeline_matching import observed_season_pack
 from app.services.pipeline_transfer import TRANSFER_RECEIVE_MAX_CHECKS, TransferStage
 from app.services.runtime_scheduler import next_local_cron
 
@@ -196,7 +197,7 @@ def _reads_right(engine, conn, task, names, error=None):
     client = SimpleNamespace(share_root_names=AsyncMock(
         side_effect=error, return_value=list(names or []),
     ), walk_share=AsyncMock(return_value={"files": [], "truncated": None}))
-    return asyncio.run(engine._season_reads_right(
+    return asyncio.run(engine.season_verifier.verify(
         engine.store.get_task(task["id"]), guessed_candidate(conn), client,
     ))
 
@@ -2409,8 +2410,9 @@ def test_pipeline_waits_for_structured_catalog_instead_of_live_source_search(tmp
 
     current = engine.store.get_task(task["id"])
     assert current["state"] == TaskState.WAITING_RESOURCE.value
+    assert current["attempt_count"] == 0
+    assert current["next_run_at"] is None
     assert conn.execute("SELECT COUNT(*) FROM resource_fetch_job").fetchone()[0] == 0
-    conn.close()
     conn.close()
 
 
@@ -3215,7 +3217,7 @@ def test_unbound_provider_files_never_win_by_path_name_or_size(tmp_path,filename
     file = {"id":"remote-file","name":filename.rsplit("/",1)[-1],"path":"/incoming/"+filename,"size":4096}
     transfer = {"url":"ed2k://|file|测试剧集.S01E07.mkv|4096|55555555555555555555555555555555|/",
                 "target_dir":"/incoming","transfer_type":"ed2k"}
-    assert engine._select_discovered_file(task,[file],transfer) is None
+    assert engine.file_matcher.select_file(task,[file],transfer) is None
 
 
 def test_task_event_prune_also_runs_on_a_freshly_booted_machine(
@@ -3659,21 +3661,21 @@ def test_the_directory_we_built_does_not_vouch_for_a_movie(tmp_path):
         {"id": "2", "name": "一念永恆.2020.S01E174.mp4", "size": 800,
          "path": f"{target}/一念永恆.2020.S01E174.mp4"},
     ]
-    assert engine._select_discovered_file(task, strangers, transfer) is None
+    assert engine.file_matcher.select_file(task, strangers, transfer) is None
 
     # 片名写在文件名上的那个仍然照收。
     mine = {"id": "3", "name": "八仙！.2026.2160p.mp4", "size": 10,
             "path": f"{target}/八仙！.2026.2160p.mp4"}
-    assert engine._select_discovered_file(task, [*strangers, mine], transfer) is mine
+    assert engine.file_matcher.select_file(task, [*strangers, mine], transfer) is mine
 
     # 分享自带的目录名是别人写的，作数。
     inner = {"id": "4", "name": "movie.mp4", "size": 10,
              "path": f"{target}/八仙！ 2026 4K/movie.mp4"}
-    assert engine._select_discovered_file(task, [inner], transfer) is inner
+    assert engine.file_matcher.select_file(task, [inner], transfer) is inner
 
     # 只有一个视频的老兜底不受影响：分享把文件名洗成 1080P.mp4 是常态。
     lone = {"id": "5", "name": "1080P.mp4", "size": 10, "path": f"{target}/1080P.mp4"}
-    assert engine._select_discovered_file(task, [lone], transfer) is lone
+    assert engine.file_matcher.select_file(task, [lone], transfer) is lone
 
 
 def _unmatched_pack(engine, subscription, files, target="/MediaTemp/一念永恒"):
@@ -3762,10 +3764,10 @@ def test_a_legacy_publisher_alias_cannot_prove_a_received_file(tmp_path):
     }
 
     # 没有对照时它不是这一集：S03E01 和 S01E107 是两个坐标。
-    assert engine._select_discovered_file(task, [item]) is None
+    assert engine.file_matcher.select_file(task, [item]) is None
 
     _applied_alias(engine)
-    assert engine._select_discovered_file(task, [item]) is None
+    assert engine.file_matcher.select_file(task, [item]) is None
 
 
 def test_a_pack_the_alias_explains_is_not_reported_as_the_wrong_season(tmp_path):
@@ -3781,10 +3783,10 @@ def test_a_pack_the_alias_explains_is_not_reported_as_the_wrong_season(tmp_path)
     files = _wrong_season_pack(count=16, season=3)
 
     # 判据本身照旧认出「包里是第 3 季」。
-    assert engine._observed_season_pack(task, files) == (3, list(range(1, 17)))
+    assert observed_season_pack(task, files) == (3, list(range(1, 17)))
     # 但对照解释得了这件事，就不往资源库里写更正。
     _applied_alias(engine)
-    assert engine._observed_wrong_season(task, files) is None
+    assert engine.file_matcher.observed_wrong_season(task, files) is None
 
 
 def test_a_pack_that_simply_lacks_this_episode_is_not_the_wrong_season(tmp_path):
@@ -3803,7 +3805,7 @@ def test_a_pack_that_simply_lacks_this_episode_is_not_the_wrong_season(tmp_path)
 
     _applied_alias(engine)
     # 第 140 集是发布组的 S03E34，这个包里没有——可这不代表它是错季。
-    assert engine._observed_wrong_season(task, files) is None
+    assert engine.file_matcher.observed_wrong_season(task, files) is None
 
 
 def test_the_other_show_in_the_title_does_not_make_this_season_a_guess(tmp_path):
@@ -3820,7 +3822,7 @@ def test_the_other_show_in_the_title_does_not_make_this_season_a_guess(tmp_path)
 
     def guessed_here(title):
         candidate = dict(guessed_candidate(conn), title=title)
-        return engine._season_is_guessed_here(
+        return engine.file_matcher.season_is_guessed(
             engine.store.get_task(task["id"]), candidate,
         )
 
@@ -3840,7 +3842,7 @@ def test_a_candidate_whose_season_was_written_down_is_never_read_again(tmp_path)
     task, _ = engine.store.create_task(subscription, 1, 165)
     candidate = dict(guessed_candidate(conn), season_guessed=0,
                      title="名称: 一念永恒S03E59")
-    assert not engine._season_is_guessed_here(
+    assert not engine.file_matcher.season_is_guessed(
         engine.store.get_task(task["id"]), candidate,
     )
 
@@ -4354,7 +4356,7 @@ def test_an_unseasoned_share_preview_file_cannot_prove_the_full_episode(tmp_path
             walk_share=AsyncMock(return_value={'files': [{'name': '一念永恒 S01E07-trailer.mkv', 'parents': []}]}),
         )
         candidate = {**guessed_candidate(conn), 'coverage_kind': 'unverified_episode'}
-        assert not asyncio.run(engine._season_reads_right(engine.store.get_task(task['id']), candidate, client))
+        assert not asyncio.run(engine.season_verifier.verify(engine.store.get_task(task['id']), candidate, client))
         assert engine.store.get_task(task['id'])['failure_code'] == 'season_unknown'
     finally:
         conn.close()

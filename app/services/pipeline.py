@@ -58,7 +58,6 @@ from app.services.pipeline_season import ShareSeasonVerifier
 from app.services.pipeline_matching import (
     PipelineFileMatcher,
     file_sizes,
-    observed_season_pack,
     subscription_titles,
 )
 
@@ -720,21 +719,6 @@ class PipelineEngine:
             refreshed += int(result["changed"])
         return refreshed
 
-    def _schedule_search_retry(
-        self, task: Dict[str, Any], reason: str, network_error: bool = False
-    ) -> None:
-        attempts = int(task.get("attempt_count") or 0) + 1
-        delays = (300, 900, 1800, 7200) if network_error else (1800, 7200, 21600, 86400)
-        delay = delays[min(attempts - 1, len(delays) - 1)]
-        self.store.transition(
-            task["id"],
-            TaskState.PENDING_SEARCH,
-            "search",
-            f"{reason}；将在 {delay // 60} 分钟后自动重试",
-            {"attempt_count": attempts},
-            utcnow() + timedelta(seconds=delay),
-        )
-
     def _schedule_business_retry(
         self, task: Dict[str, Any], detail: str, error_code: str = "transient_error"
     ) -> None:
@@ -873,39 +857,13 @@ class PipelineEngine:
         )
         return False
 
-    _observed_season_pack = staticmethod(observed_season_pack)
-
-    def _season_is_guessed_here(self, task: Dict[str, Any], candidate: Dict[str, Any]) -> bool:
-        return self.file_matcher.season_is_guessed(task, candidate)
-
     @property
     def season_verifier(self) -> ShareSeasonVerifier:
         return ShareSeasonVerifier(self.store, self.resources, self.file_matcher)
 
-    async def _season_reads_right(
-        self, task: Dict[str, Any], candidate: Dict[str, Any], client: Pan115Client
-    ) -> bool:
-        return await self.season_verifier.verify(task, candidate, client)
-
-    def _observed_wrong_season(
-        self,
-        task: Dict[str, Any],
-        files: Sequence[Dict[str, Any]],
-    ) -> Optional[Tuple[int, List[int]]]:
-        return self.file_matcher.observed_wrong_season(task, files)
-
-    def _select_discovered_file(
-        self,
-        task: Dict[str, Any],
-        files: Sequence[Dict[str, Any]],
-        transfer: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Dict[str, Any]]:
-        return self.file_matcher.select_file(task, files, transfer)
-
     def _subscription(self, subscription_id: str) -> Dict[str, Any]:
         return self.file_matcher.subscription(subscription_id)
 
-    _titles = staticmethod(subscription_titles)
     titles = staticmethod(subscription_titles)
 
     @staticmethod

@@ -84,9 +84,7 @@ export function numberingStatusLabel(status: string, reason: string, unseasoned 
   return ({ ambiguous: "编号多解", metadata_incomplete: "元数据待补齐", conflict: "编号待核对", excluded: "已排除" } as Record<string, string>)[status] || "待核对";
 }
 
-export function episodeCoordinateLabel(season: number, episode: number): string {
-  return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
-}
+export { episodeCode as episodeCoordinateLabel };
 
 export const externalSourceErrors: Record<string, string> = {
   unauthorized: "认证失败",

@@ -1407,9 +1407,6 @@ class JobCenter:
     async def _telegram_sync(self, job: Dict[str, Any]) -> None:
         return await self.telegram_jobs.telegram_sync(job)
 
-    def _guard_telegram_attempts(self, child: str, row: Dict[str, Any]) -> None:
-        return self.telegram_jobs.guard_telegram_attempts(child, row)
-
     async def _index_clear(self, job: Dict[str, Any]) -> None:
         return await self.telegram_jobs.index_clear(job)
 
