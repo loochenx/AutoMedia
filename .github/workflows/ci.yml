@@ -206,7 +206,11 @@ jobs:
           IMAGE: docker.io/loochenx/automedia
           REVISION: ${{ github.sha }}
           VERSION: ${{ steps.docker_identity.outputs.version }}
-        run: tools/build_ffprobe_release.sh check-only
+        run: |
+          tools/build_ffprobe_release.sh check-only
+          docker run --rm --network none --entrypoint cat automedia:release-normal \
+            /usr/share/doc/automedia-ffprobe/BUILD-ID > "$RUNNER_TEMP/ffprobe-trial/rebuild-id.txt"
+          cmp "$RUNNER_TEMP/ffprobe-trial/BUILD-ID" "$RUNNER_TEMP/ffprobe-trial/rebuild-id.txt"
       - name: Keep ffprobe fixture results, image sizes and corresponding source
         if: always()
         uses: actions/upload-artifact@v7

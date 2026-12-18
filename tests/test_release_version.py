@@ -38,7 +38,13 @@ def test_source_and_package_versions_cannot_drift():
     assert lock["version"] == lock["packages"][""]["version"] == VERSION
     workflow = (root / ".github/workflows/publish.yml").read_text()
     assert 'run_path("app/version.py")["VERSION"]' in workflow
-    assert 'AUTOMEDIA_VERSION=${{ steps.release.outputs.version }}' in workflow
+    builder = (root / "tools/build_ffprobe_release.sh").read_text()
+    assert 'VERSION: ${{ steps.release.outputs.version }}' in workflow
+    assert '--build-arg "AUTOMEDIA_VERSION=$VERSION"' in builder
+    assert builder.index('python3 tools/ffprobe_release_source.py') < builder.index('docker push')
+    assert workflow.index('python3 tools/ffprobe_release_source.py') < workflow.index(
+        'publish_pointers(*sys.argv[1:])'
+    )
     assert 'if [ "$actual" != "$VERSION $REVISION" ]; then' in workflow
     assert 'if [ "$actual" != "$REVISION" ]; then' in workflow
     assert 'publish_pointers(*sys.argv[1:])' in workflow
