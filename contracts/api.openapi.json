@@ -3828,6 +3828,19 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "enclosurePath": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 2,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enclosurepath"
+          },
           "kind": {
             "enum": [
               "torznab",
@@ -3878,6 +3891,11 @@
           },
           "enabled": {
             "title": "Enabled",
+            "type": "boolean"
+          },
+          "enclosureEnabled": {
+            "default": false,
+            "title": "Enclosureenabled",
             "type": "boolean"
           },
           "errorCode": {
@@ -4031,6 +4049,19 @@
               }
             ],
             "title": "Enabled"
+          },
+          "enclosurePath": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 2,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enclosurepath"
           },
           "name": {
             "anyOf": [

@@ -6,7 +6,7 @@ import type { components } from "../../generated/api";
 import { useActionFeedback, useVisiblePollInterval } from "../../hooks";
 import { dateTimeLabel, externalSourceErrors, sourceLabel } from "../../uiLabels";
 
-type Source = components["schemas"]["ExternalSourceItem"] & { enclosureEnabled?: boolean };
+type Source = components["schemas"]["ExternalSourceItem"];
 
 function validEnclosurePath(path: string) {
   return path.length <= 512 && /^\/[A-Za-z0-9_~.-]+(?:\/[A-Za-z0-9_~.-]+)*$/.test(path)

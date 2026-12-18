@@ -27,7 +27,8 @@ def _feed_proof(conn: sqlite3.Connection, resource_id: str, origin_id: str, url:
         SELECT m.metainfo,m.fingerprint,i.share_url,o.source_key,m.link_hash,s.id,o.stale_at
         FROM external_atom_manifest m
         JOIN external_source_item x ON x.source_id=m.source_id AND x.link_hash=m.link_hash AND x.origin_id=m.origin_id
-        JOIN external_source s ON s.id=x.source_id AND s.enabled=1 AND s.kind='rss' AND s.revision=m.revision
+        JOIN external_source s ON s.id=x.source_id AND s.enabled=1 AND s.revision=m.revision
+         AND ((m.proof_kind='inline' AND s.kind='rss') OR (m.proof_kind='enclosure' AND s.enclosure_enabled=1))
         JOIN resource_origin o ON o.id=x.origin_id AND o.provider=s.kind AND o.enabled=1 AND o.failure_code IS NULL AND o.transfer_type='magnet'
         JOIN resource_item i ON i.id=o.resource_id AND i.permanent_state IS NULL AND i.transfer_type='magnet'
         WHERE m.origin_id=? AND i.id=? AND m.checked_at BETWEEN ? AND ? AND s.error_code IS NULL
@@ -74,7 +75,8 @@ def resolve_registered_feed(conn: sqlite3.Connection, magnet: str, subscription_
         return None
     rows = conn.execute("""SELECT DISTINCT o.resource_id,o.id FROM external_source_item x
         JOIN external_atom_manifest m ON m.origin_id=x.origin_id AND m.source_id=x.source_id AND m.link_hash=x.link_hash
-        JOIN external_source s ON s.id=x.source_id AND s.enabled=1 AND s.revision=m.revision AND s.kind='rss'
+        JOIN external_source s ON s.id=x.source_id AND s.enabled=1 AND s.revision=m.revision
+         AND ((m.proof_kind='inline' AND s.kind='rss') OR (m.proof_kind='enclosure' AND s.enclosure_enabled=1))
         JOIN resource_origin o ON o.id=x.origin_id AND o.enabled=1 AND o.provider=s.kind
         WHERE x.link_hash=? AND EXISTS(SELECT 1 FROM resource_media_binding b JOIN catalog_media c ON c.id=b.media_id
            WHERE b.resource_id=o.resource_id AND b.match_state IN ('confirmed','auto')
