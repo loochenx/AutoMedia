@@ -18,6 +18,7 @@ from app.services.external_feed import (
     FeedClient,
     public_address,
 )
+from app.services.external_manifests import MAX_ALL, MAX_PER_SOURCE
 from app.services.resource_labels import source_key
 from app.transactions import repository_write
 
@@ -109,8 +110,9 @@ def save_source(
                     )
                 conn.execute(
                     """UPDATE external_source SET name=coalesce(?,name),enabled=coalesce(?,enabled),
-                    revision=revision+1 WHERE id=?""", (payload.name, payload.enabled, source_id),
+                    etag=NULL,last_modified=NULL,revision=revision+1 WHERE id=?""", (payload.name, payload.enabled, source_id),
                 )
+                conn.execute("DELETE FROM external_atom_manifest WHERE source_id=?", (source_id,))
             result = list_sources(conn, source_id)[0]
     except BaseException:
         if created:
@@ -154,11 +156,17 @@ def _check_current(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
 def _ingest(catalog: ResourceCatalog, row: sqlite3.Row, feed: Feed) -> int:
     conn = catalog.conn
     count = 0
+    # One successful RSS/Atom 200 supersedes its previous proof snapshot,
+    # including removed or now malformed entries. Never keep proof on a link alone.
+    cached = 0
+    checked = iso()
+    if row["kind"] == "rss":
+        conn.execute("DELETE FROM external_atom_manifest WHERE source_id=?", (row["id"],))
     for key, entry in feed.entries.items():
         # A feed can republish the same link under a different GUID. Use
         # transfer identity for deduplication and retain each source's evidence.
         previous = conn.execute(
-            """SELECT i.source_id,i.content_hash,r.share_url FROM external_source_item i
+            """SELECT i.source_id,i.content_hash,r.share_url,i.origin_id FROM external_source_item i
             JOIN resource_origin o ON o.id=i.origin_id
             JOIN resource_item r ON r.id=o.resource_id
             WHERE i.link_hash=? ORDER BY (i.source_id=?) DESC LIMIT 1""",
@@ -167,21 +175,32 @@ def _ingest(catalog: ResourceCatalog, row: sqlite3.Row, feed: Feed) -> int:
         digest = source_key(entry.title, entry.link.access_code, entry.published)
         if (row["kind"] == "rss" and previous and previous["source_id"] == row["id"]
                 and previous["content_hash"] == digest):
-            continue
-        _, origin_id = catalog.ingest(
-            row["kind"], entry.title,
-            previous["share_url"] if previous and entry.link.transfer_type == "share" else entry.link.url,
-            source_key=source_key(row["id"], key), source_name=row["name"],
-            access_code=entry.link.access_code, published_at=entry.published,
-            transfer_type=entry.link.transfer_type,
-        )
-        conn.execute(
-            """INSERT INTO external_source_item(source_id,link_hash,origin_id,content_hash)
-            VALUES(?,?,?,?) ON CONFLICT(source_id,link_hash) DO UPDATE SET
-            origin_id=excluded.origin_id,content_hash=excluded.content_hash""",
-            (row["id"], key, origin_id, digest),
-        )
-        count += 1
+            origin_id = previous["origin_id"]
+        else:
+            _, origin_id = catalog.ingest(
+                row["kind"], entry.title,
+                previous["share_url"] if previous and entry.link.transfer_type == "share" else entry.link.url,
+                source_key=source_key(row["id"], key), source_name=row["name"],
+                access_code=entry.link.access_code, published_at=entry.published,
+                transfer_type=entry.link.transfer_type,
+            )
+            conn.execute(
+                """INSERT INTO external_source_item(source_id,link_hash,origin_id,content_hash)
+                VALUES(?,?,?,?) ON CONFLICT(source_id,link_hash) DO UPDATE SET
+                origin_id=excluded.origin_id,content_hash=excluded.content_hash""",
+                (row["id"], key, origin_id, digest),
+            )
+            count += 1
+        if row["kind"] == "rss" and entry.inline and cached < MAX_PER_SOURCE:
+            raw, fingerprint = entry.inline
+            conn.execute("""INSERT INTO external_atom_manifest
+                (origin_id,source_id,link_hash,revision,checked_at,fingerprint,metainfo)
+                VALUES(?,?,?,?,?,?,?)""", (origin_id,row["id"],key,row["revision"],checked,fingerprint,raw))
+            cached += 1
+    if cached:
+        conn.execute("""DELETE FROM external_atom_manifest WHERE origin_id IN (
+            SELECT origin_id FROM external_atom_manifest ORDER BY checked_at DESC,origin_id LIMIT -1 OFFSET ?
+        )""", (MAX_ALL,))
     return count
 
 
@@ -245,6 +264,10 @@ async def fetch_source(
         _check_current(conn, row)
         count = _ingest(catalog or ResourceCatalog(conn), row, feed) if feed else 0
         now = utcnow()
+        if feed is None and row["kind"] == "rss" and (row["etag"] or row["last_modified"]):
+            # A conditional 304 validates the same registered feed snapshot only.
+            conn.execute("""UPDATE external_atom_manifest SET checked_at=?
+                WHERE source_id=? AND revision=?""", (iso(now), row["id"], row["revision"]))
         next_run = iso(now + POLL_INTERVAL) if row["kind"] == "rss" else None
         conn.execute(
             """UPDATE external_source SET last_checked_at=?,last_success_at=?,next_run_at=?,
