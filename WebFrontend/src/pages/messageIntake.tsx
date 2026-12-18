@@ -34,7 +34,32 @@ function intakeAction(row: LinkRow, match: LinkMatch): IntakeAction {
   return row.transferType !== "share" ? "offline_download" : match.kind === "movie" ? "transfer_share" : "scan_share";
 }
 const METADATA_LIMIT = 256 * 1024;
-type AttachedTorrent = { data: string; url: string; fingerprint: string };
+type ArchiveGrant = { sourceHost: string; subscriptionId: string; taskId: string };
+type AttachedTorrent = { url: string; fingerprint: string } & ({ data: string; archive?: never } | { archive: ArchiveGrant; data?: never });
+type PreviewEnvelope = Preview & { archiveProof?: { sourceHost: string } | null };
+function verifiedScope(scope: LinkRow["torrentScope"]): scope is NonNullable<LinkRow["torrentScope"]> {
+  return !!scope && /^[0-9a-f]{64}$/i.test(scope.fingerprint) && /^[0-9a-f]{40}$/i.test(scope.infoHash)
+    && !!scope.mainPath?.trim() && Number.isSafeInteger(scope.fileCount) && scope.fileCount > 0
+    && Number.isSafeInteger(scope.mainSize) && scope.mainSize > 0
+    && Number.isSafeInteger(scope.totalBytes) && scope.totalBytes >= scope.mainSize;
+}
+
+// No archive request is issued by the browser. The server binds the registered
+// manifest to the selection again on commit. A registered manifest never leaves the server.
+function archiveAttachment(data: Preview, proof: PreviewEnvelope["archiveProof"], picked: Set<string>): AttachedTorrent | null {
+  if (!proof || picked.size !== 1 || data.subscriptionCount !== 1 || data.linkCount !== 1 || data.rows.length !== 1) return null;
+  const host = proof.sourceHost;
+  if (typeof host !== "string" || !host.length || host.length > 253 || !host.split(".").every(label =>
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return null;
+  const row = data.rows[0];
+  const match = row.matches[0];
+  const scope = row.torrentScope;
+  if (row.issue || row.state !== "matched" || row.transferType !== "magnet" || !/^magnet:\?/i.test(row.url)
+      || !verifiedScope(scope) || row.matches.length !== 1 || match.kind !== "tv" || match.titleAgrees !== true
+      || !picked.has(match.subscriptionId) || match.fills.length !== 1 || !match.fills[0].taskId) return null;
+  return {url: row.url, fingerprint: scope.fingerprint,
+    archive: {sourceHost: host, subscriptionId: match.subscriptionId, taskId: match.fills[0].taskId}};
+}
 function needsTorrent(row: LinkRow) {
   return row.transferType === "magnet" && row.issue === "torrent_metadata_required";
 }
@@ -218,6 +243,7 @@ function ComposeScreen({
 function PreviewScreen({
   preview,
   checked,
+  archiveHost,
   setChecked,
   onBack,
   onCommit,
@@ -226,6 +252,7 @@ function PreviewScreen({
 }: {
   preview: Preview;
   checked: Record<string, boolean>;
+  archiveHost?: string;
   setChecked: (next: Record<string, boolean>) => void;
   onBack: () => void;
   onCommit: (mode: IntakeAction) => void;
@@ -289,6 +316,7 @@ function PreviewScreen({
               </span>
             )}
             {row.torrentScope && <div>
+              {archiveHost && <p>清单来源：{archiveHost}</p>}
               <p>已核对正片：{row.torrentScope.mainPath}（{fileSizeLabel(row.torrentScope.mainSize)}）</p>
               <p>若确认，115 将下载整个种子：{row.torrentScope.fileCount} 个文件，共 {fileSizeLabel(row.torrentScope.totalBytes)}。仅匹配正片。</p>
             </div>}
@@ -668,8 +696,14 @@ export function MessageIntakeDialog({
   };
   const runPreview = () => void action.run(async () => {
     setAttachment(null);
-    const data = await post<Preview>("/api/v1/message/preview", {text, subscriptionIds: [...picked]});
+    const {archiveProof, ...data} = await post<PreviewEnvelope>("/api/v1/message/preview", {text, subscriptionIds: [...picked]});
     if (!alive.current) return;
+    const registered = archiveAttachment(data, archiveProof, picked);
+    if (registered) {
+      setAttachment(registered);
+      applyPreview(data);
+      return;
+    }
     // Older API versions treated a magnet display name as proof of a TV file.
     // Without our explicitly attached manifest, never expose such a TV match.
     applyPreview({...data, rows: data.rows.map(row => {
@@ -689,11 +723,7 @@ export function MessageIntakeDialog({
     const newRow = updated.rows[0];
     const scope = newRow?.torrentScope;
     if (updated.linkCount !== 1 || updated.rows.length !== 1 || newRow?.url !== row.url
-        || newRow.transferType !== "magnet" || !scope || !/^[0-9a-f]{64}$/i.test(scope.fingerprint)
-        || !/^[0-9a-f]{40}$/i.test(scope.infoHash) || !scope.mainPath?.trim()
-        || !Number.isSafeInteger(scope.fileCount) || scope.fileCount < 1
-        || !Number.isSafeInteger(scope.mainSize) || scope.mainSize < 1
-        || !Number.isSafeInteger(scope.totalBytes) || scope.totalBytes < scope.mainSize) {
+        || newRow.transferType !== "magnet" || !verifiedScope(scope)) {
       throw new Error(newRow?.issueText || "未能核实这个种子的文件清单，不会启动下载。");
     }
     setAttachment({data: encoded, url: row.url, fingerprint: scope.fingerprint});
@@ -726,7 +756,8 @@ export function MessageIntakeDialog({
     if (mode!=="scan_share" && (chosen.some(link=>!link.fills.length) || new Set(targets).size!==targets.length)) return;
     const scoped = chosen.find(link=>link.row.torrentScope);
     if (scoped && (!attachment || chosen.length !== 1 || targets.length !== 1 || mode !== "offline_download"
-        || attachment.url !== scoped.row.url || attachment.fingerprint !== scoped.row.torrentScope?.fingerprint)) {
+        || attachment.url !== scoped.row.url || attachment.fingerprint !== scoped.row.torrentScope?.fingerprint
+        || (attachment.archive && (attachment.archive.subscriptionId !== scoped.match.subscriptionId || attachment.archive.taskId !== targets[0])))) {
       throw new Error("下载范围尚未核实，请返回重新预览。");
     }
     const selections = chosen.map(({row, match, fills}) => ({
@@ -744,10 +775,14 @@ export function MessageIntakeDialog({
     let data: CommitResult;
     try {
       data = await post<CommitResult>("/api/v1/message/commit", {
-        text, selections, operationId, ...(scoped && attachment ? { torrentMetadata: attachment.data } : {}),
+        text, selections, operationId, ...(scoped && attachment
+          ? attachment.archive ? {registeredArchive: true} : {torrentMetadata: attachment.data}
+          : {}),
       });
     } catch (error) {
-      if (!(error instanceof ApiError) || ![400, 403, 404, 422].includes(error.status)) {
+      const archiveUnavailable = !!scoped && !!attachment?.archive && error instanceof ApiError && error.status === 410;
+      if (!archiveUnavailable && (!(error instanceof ApiError) || ![400, 403, 404, 422].includes(error.status))) {
+        setAttachment(null);
         setUnknown(true);
         throw new Error("结果待核对，请先查看原任务。", { cause: error });
       }
@@ -756,6 +791,13 @@ export function MessageIntakeDialog({
         next.delete("intakeOp",operationId);
         return next;
       }, {replace:true});
+      if (archiveUnavailable) {
+        setAttachment(null);
+        setPreview(null);
+        setChecked({});
+        setTargetChoices({});
+        throw new Error("归档核对已失效，本次未提交。请重新预览。", {cause: error});
+      }
       throw error;
     }
     const next: CommitResult = {
@@ -763,6 +805,7 @@ export function MessageIntakeDialog({
       attachedTaskCount: accepted.attachedTaskCount + data.attachedTaskCount,
       attachedTasks: [...(accepted.attachedTasks || []), ...(data.attachedTasks || [])],
     };
+    if (scoped) setAttachment(null);
     setAccepted(next);
     setCompleted(new Set([...completed, ...chosen.map(link=>link.id)]));
     if (chosen.length === remaining.length) viewResult(next, operationId);
@@ -797,6 +840,7 @@ export function MessageIntakeDialog({
         <PreviewScreen
           preview={preview}
           checked={checked}
+          archiveHost={attachment?.archive?.sourceHost}
           setChecked={setChecked}
           onBack={() => { setPreview(null); setAttachment(null); }}
           onAttachTorrent={attachTorrent}

@@ -538,3 +538,58 @@ def test_http_attachment_contract_for_same_episode_and_safe_operation_readback(e
         assert client.post("/api/v1/message/commit",json=body).json()==result.json()
         assert client.post("/api/v1/message/preview",json={**preview,"torrentMetadata":"0"*349529}).status_code==422
         assert not engine.conn.execute("SELECT 1 FROM transfer_job").fetchone()
+
+
+def test_archive_http_only_exact_preview_and_separate_idempotent_confirmation(engine, monkeypatch):
+    from uuid import uuid4
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes import message
+    from app.application import message_commands
+
+    show = pioneer(engine)
+    url, data = _pioneer_torrent()
+    live = [True]
+    lookups = []
+
+    async def lookup(subscription_id, magnet):
+        lookups.append((subscription_id, magnet))
+        return {"sourceHost": "archive.example", "torrentMetadata": data}
+
+    def current(subscription_id, magnet):
+        assert (subscription_id, magnet) == (show["id"], url)
+        return data if live[0] else None
+    monkeypatch.setattr(message, "lookup_registered_torrent", lookup)
+    monkeypatch.setattr(message_commands, "registered_torrent_cached", current)
+    app = FastAPI()
+    app.include_router(message.create_router(SimpleNamespace(api_pipeline=engine)))
+    with TestClient(app) as client:
+        body = {"text": url, "subscriptionIds": [show["id"]]}
+        assert "archiveProof" not in client.post("/message/preview", json={**body, "torrentMetadata": data}).json()
+        assert "archiveProof" not in client.post("/message/preview", json={**body, "subscriptionIds": [show["id"]]*2}).json()
+        assert "archiveProof" not in client.post("/message/preview", json={**body, "text": url+"\nhttps://115.com/s/other"}).json()
+        assert lookups == []
+        preview = client.post("/message/preview", json=body).json()
+        assert preview["archiveProof"] == {"sourceHost": "archive.example"}
+        assert data not in str(preview) and lookups == [(show["id"], url)]
+        row, = preview["rows"]
+        match, = row["matches"]
+        fill, = match["fills"]
+        assert (fill["season"], fill["episode"], row["torrentScope"]["fileCount"]) == (1, 6, 4)
+        choice = {"url": url, "subscriptionId": show["id"], "taskIds": [fill["taskId"]],
+                  "torrentFingerprint": row["torrentScope"]["fingerprint"], "action": "offline_download"}
+        commit = {"text": url, "operationId": str(uuid4()), "registeredArchive": True, "selections": [choice]}
+        assert client.post("/message/commit", json={**commit, "torrentMetadata": data}).status_code == 400
+        assert client.post("/message/commit", json={**commit, "selections": [choice, choice]}).status_code == 400
+        live[0] = False
+        assert client.post("/message/commit", json=commit).status_code == 410
+        assert not engine.conn.execute("SELECT 1 FROM resource_candidate").fetchone()
+        live[0] = True
+        first = client.post("/message/commit", json=commit)
+        assert first.status_code == 200 and first.json()["attachedTaskCount"] == 1
+        live[0] = False
+        assert client.get("/message/operations/"+commit["operationId"]).json() == first.json()
+        assert client.post("/message/commit", json=commit).json() == first.json()
+        assert len(lookups) == 1
+        assert engine.conn.execute("SELECT COUNT(*) FROM resource_candidate").fetchone()[0] == 1
+        assert not engine.conn.execute("SELECT 1 FROM transfer_job").fetchone()

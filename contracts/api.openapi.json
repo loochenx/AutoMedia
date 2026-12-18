@@ -7858,6 +7858,20 @@
         "title": "LogoutResult",
         "type": "object"
       },
+      "MessageArchiveProof": {
+        "additionalProperties": true,
+        "properties": {
+          "sourceHost": {
+            "title": "Sourcehost",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourceHost"
+        ],
+        "title": "MessageArchiveProof",
+        "type": "object"
+      },
       "MessageCommit": {
         "properties": {
           "operationId": {
@@ -7871,6 +7885,11 @@
               }
             ],
             "title": "Operationid"
+          },
+          "registeredArchive": {
+            "default": false,
+            "title": "Registeredarchive",
+            "type": "boolean"
           },
           "selections": {
             "items": {
@@ -8246,6 +8265,16 @@
       "MessagePreviewResponse": {
         "additionalProperties": true,
         "properties": {
+          "archiveProof": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageArchiveProof"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "linkCount": {
             "title": "Linkcount",
             "type": "integer"
@@ -19999,7 +20028,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.1.1"
+    "version": "6.1.2"
   },
   "openapi": "3.1.0",
   "paths": {

@@ -5,10 +5,11 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel,Field
 
 from app.api_utils import redacted_http_error
-from app.application.message_commands import MessageOperationConflict, read_receipt
+from app.application.message_commands import MessageArchiveExpired, MessageOperationConflict, read_receipt
 from app.contracts.api_console import MessageCommitResponse, MessagePreviewResponse
 from app.pipeline_store import TransferAlreadySubmittedError
 from app.contracts.torrent_manifest import MAX_TORRENT_BASE64
+from app.services.registered_torrent import lookup_registered_torrent
 
 
 class MessagePreview(BaseModel):
@@ -32,6 +33,7 @@ class MessageCommit(BaseModel):
     torrentMetadata: str | None = Field(default=None,min_length=1,max_length=MAX_TORRENT_BASE64)
     selections: List[MessageSelection]=Field(max_length=100)
     operationId: UUID | None = None
+    registeredArchive: bool = False
 
 
 def create_router(services: Any) -> APIRouter:
@@ -42,10 +44,35 @@ def create_router(services: Any) -> APIRouter:
         """读一段消息，说它能补什么。只读，不碰 115，不写任何东西。"""
 
         try:
-            return await services.api_pipeline.preview_message_links_async(
+            preview = await services.api_pipeline.preview_message_links_async(
                 payload.text, payload.subscriptionIds,
                 **({"torrent_metadata": payload.torrentMetadata} if payload.torrentMetadata is not None else {}),
             )
+            rows = preview.get("rows") or []
+            if (payload.torrentMetadata is not None or len(payload.subscriptionIds) != 1 or
+                    preview.get("linkCount") != 1 or len(rows) != 1 or
+                    rows[0].get("transferType") != "magnet" or rows[0].get("issue") != "torrent_metadata_required"):
+                return preview
+            row = rows[0]
+            subscription_id = payload.subscriptionIds[0]
+            try:
+                proof = await lookup_registered_torrent(subscription_id, row["url"])
+            except ValueError:
+                row["issueText"] = "未能核对已授权的归档，本次未提交下载。可改选其他来源。"
+                return preview
+            if proof is None:
+                return preview
+            verified = await services.api_pipeline.preview_message_links_async(
+                payload.text, [subscription_id], torrent_metadata=proof["torrentMetadata"],
+            )
+            checked = verified.get("rows") or []
+            if (len(checked) == 1 and checked[0].get("url") == row["url"] and checked[0].get("torrentScope")):
+                matches = checked[0].get("matches") or []
+                if (len(matches) == 1 and matches[0].get("subscriptionId") == subscription_id
+                        and len(matches[0].get("fills") or []) == 1):
+                    verified["archiveProof"] = {"sourceHost": proof["sourceHost"]}
+                return verified
+            return preview
         except KeyError:
             raise HTTPException(404, "订阅不存在") from None
         except ValueError as exc:
@@ -64,14 +91,19 @@ def create_router(services: Any) -> APIRouter:
             raise HTTPException(400, "没有选择任何链接")
         try:
             selections = [selection.model_dump(exclude_none=True) for selection in payload.selections]
+            if payload.registeredArchive and (payload.torrentMetadata is not None or payload.operationId is None):
+                raise ValueError("请从归档重新预览后单独确认下载")
             if payload.torrentMetadata is not None and payload.operationId is None:
                 raise ValueError("请在核对种子后单独确认下载")
             if payload.operationId is not None:
                 return await services.api_pipeline.commit_message_links_async(
                     payload.text, selections, operation_id=str(payload.operationId),
+                    **({"registered_archive": True} if payload.registeredArchive else {}),
                     **({"torrent_metadata": payload.torrentMetadata} if payload.torrentMetadata is not None else {}),
                 )
             return await services.api_pipeline.commit_message_links_async(payload.text, selections)
+        except MessageArchiveExpired as exc:
+            raise redacted_http_error(410, exc) from None
         except MessageOperationConflict as exc:
             raise redacted_http_error(409, exc) from None
         except TransferAlreadySubmittedError as exc:
