@@ -466,6 +466,8 @@ def test_verified_directory_magnet_requires_manifest_not_mutable_display_name(en
 
 @pytest.mark.parametrize("leaf,root", [
     ("Other.Show.S01E06.avi","Pioneer.One.S01E06.Xvid-VODO"),
+    ("Pioneer.One.Orbital.S01E06.avi","Pioneer.One.Orbital.S01E06"),
+    ("Pioneer.One.S01E06.avi","Pioneer.One.Orbital.S01E06"),
     ("Pioneer.One.S01E05.avi","Pioneer.One.S01E05.Xvid-VODO"),
     ("Pioneer.One.S01E06.avi","Pioneer.One.S01E05.Xvid-VODO"),
     ("Pioneer.One.S01E06.avi","Other.Show.S01E06.Xvid-VODO"),

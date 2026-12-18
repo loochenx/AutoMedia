@@ -97,6 +97,11 @@ def attach_manual_source(conn: sqlite3.Connection,task_id: str,url: str,original
     if scope is not None:
         if scan_job_id or file or original_title != scope.evidence.main_path:
             raise EpisodeIdentityError('identity_manual_source_invalid')
+        from .manual_preview import work_titles
+        from .torrent_titles import names_exact_work
+        series_id=conn.execute('SELECT series_id FROM episode_identity WHERE id=?',(context.episode_identity_id,)).fetchone()[0]
+        if not names_exact_work(scope.evidence,work_titles(conn,series_id)):
+            raise EpisodeIdentityError('identity_manual_file_not_resolved')
         scope.verify_url(url, exact=True)
         key = PREFIX + digest([task_id, scope.serialized()])
     resource,origin=catalog.ingest('manual_identity',original_title,url,source_name='人工指定的原始文件',

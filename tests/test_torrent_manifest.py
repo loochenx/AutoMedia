@@ -161,3 +161,8 @@ def test_original_magnet_length_hint_must_agree_with_complete_scope():
     for suffix in ("&xl=500001", "&xl=0", "&xl=500000&XL=500000"):
         with pytest.raises(ValueError, match="大小"):
             verify_torrent_manifest(url + suffix, encoded)
+
+
+def test_zero_length_companion_cannot_be_authorized_without_receiptable_size():
+    with pytest.raises(ValueError):
+        verify_torrent_manifest(*_args(_info([("Example.Show.S01E06.avi", 1000), ("note.txt", 0)])))

@@ -10,9 +10,8 @@ from collections.abc import Callable
 from app.application.pipeline_delivery_context import FrozenDeliveryContextV2,validate_episode_bindings
 from app.contracts.episode_identity import EpisodeIdentityError,canonical_json,digest,utc_stamp
 from app.domain import resource_share_hash, subscription_titles
-from .declarations import parse_declarations
+from .torrent_titles import names_exact_work
 from .files import resolve_file_coordinates
-from app.services.share_pick import names_work
 from app.contracts.episode_source import OriginalFileObservation
 from .manual_sources import capture_share_files
 
@@ -44,19 +43,7 @@ def message_identity_gaps(conn: sqlite3.Connection,subscription: dict,url: str,t
         owner=conn.execute('SELECT series_id FROM episode_external_series WHERE tmdb_id=?',(subscription['tmdb_id'],)).fetchone()
         if owner is None:return identifiers,[]
         titles=work_titles(conn,owner['series_id'])
-        if torrent:
-            # The main leaf must name this work independently (a matching folder
-            # cannot lend its identity to a different show). A folder that itself
-            # explicitly names an episode must not contradict the leaf.
-            leaf=parse_declarations(filename,file_name=True)
-            if len(leaf)!=1:return identifiers,[]
-            for part in PurePosixPath(torrent.main_path).parts[:-1]:
-                parents=parse_declarations(part)
-                if parents and (len(parents)!=1 or parents[0].excluded or
-                    parents[0].episodes!=leaf[0].episodes or
-                    (parents[0].season is not None and parents[0].season!=leaf[0].season) or
-                    not names_work(part,titles)):
-                    return identifiers,[]
+        if torrent and not names_exact_work(torrent,titles):return identifiers,[]
         matches=resolve_file_coordinates(conn,owner['series_id'],[file],titles)
         if matches[0].state!='resolved':return identifiers,[]
         contexts=[(task,FrozenDeliveryContextV2(**json.loads(task['delivery_context_json']))) for task in tasks]

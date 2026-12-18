@@ -102,6 +102,16 @@ class _Reader:
 
 
 def magnet_info_hash(url: str) -> bytes:
+    """Read a magnet eligible for manifest verification and submission."""
+    return _read_info_hash(url, require_whole_bundle=True)
+
+
+def catalog_magnet_info_hash(url: str) -> bytes:
+    """Compare an existing catalog alias without authorizing or resolving it."""
+    return _read_info_hash(url, require_whole_bundle=False)
+
+
+def _read_info_hash(url: str, *, require_whole_bundle: bool) -> bytes:
     error = "需要一条只含一个 BTIH 标识的标准磁力链接，不支持替代来源或指定文件范围。"
     if not isinstance(url, str) or len(url) > 8192:
         raise ValueError(error)
@@ -112,7 +122,7 @@ def magnet_info_hash(url: str) -> bytes:
         raise ValueError(error) from None
     topics = [v for k, v in params if k.lower() == "xt"]
     if (loc.scheme != "magnet" or loc.netloc or loc.path or loc.fragment or len(topics) != 1
-            or any(k.lower() not in {"xt", "tr", "dn", "xl"} for k, _ in params)):
+            or (require_whole_bundle and any(k.lower() not in {"xt", "tr", "dn", "xl"} for k, _ in params))):
         raise ValueError(error)
     prefix = "urn:btih:"
     value = topics[0][len(prefix):]
@@ -139,7 +149,7 @@ def _segment(value: BValue | None) -> str:
 
 
 def _length(value: BValue | None) -> int:
-    if not isinstance(value, int) or not 0 <= value <= _MAX_LENGTH:
+    if not isinstance(value, int) or not 0 < value <= _MAX_LENGTH:
         raise ValueError(_INVALID)
     return value
 

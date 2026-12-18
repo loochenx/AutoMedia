@@ -14,6 +14,7 @@ from app.episode_store import EpisodeCache
 from app.services.episode_identity.candidates import candidate_proof
 from app.services.episode_identity.execution_files import settle_received_files_async, select_received_file
 from app.services.episode_identity.permit import attach_identity_proof
+from app.resource_catalog import ResourceCatalog
 from test_episode_manual_sources import waiting as waiting, bound as bound, delivery as delivery
 from test_torrent_manifest import _args, _info
 
@@ -21,11 +22,15 @@ LEAF = "沧元图.S01E54.avi"
 FILES = [(LEAF, 1000), ("Sample/沧元图.S01E54.Sample.avi", 100), ("发行说明.nfo", 25)]
 
 
-def manifest(waiting):
-    conn, engine, task, _, _ = waiting
+def _magnet():
     info = _info(FILES)
     info[b"name"] = b"directory-release"
-    url, encoded = _args(info)
+    return _args(info)
+
+
+def manifest(waiting):
+    conn, engine, task, _, _ = waiting
+    url, encoded = _magnet()
     # A display name not even containing coordinates is not the source of truth.
     url += "&dn=directory-release"
     evidence = verify_torrent_manifest(url, encoded)
@@ -121,3 +126,44 @@ def test_even_video_like_magnet_display_name_cannot_skip_manifest_at_store_bound
         engine.store.attach_manual_candidate(task["id"], "magnet:?xt=urn:btih:"+"a"*40+"&dn=沧元图.S01E54.avi", "沧元图")
     assert engine.store.get_task(task["id"])["state"] == "waiting_resource"
     assert not conn.execute("SELECT 1 FROM resource_candidate").fetchone()
+
+def test_historical_catalog_alias_does_not_replace_clean_approved_provider_url(waiting):
+    conn = waiting[0]
+    url, _ = _magnet()
+    old_url = url + "&xs=https%3A%2F%2Fexample.invalid%2Fold.torrent&x.pe=example.invalid%3A1"
+    resource, _ = ResourceCatalog(conn).ingest("pansou", "historical alias", old_url)
+    conn, engine, task, clean_url, service, reservation, transfer, _ = permit(waiting)
+    assert engine.store.selected_candidate(task["id"])["resource_id"] == resource
+    assert conn.execute("SELECT share_url FROM resource_item WHERE id=?", (resource,)).fetchone()[0] == old_url
+    service.authorize_submit(reservation, task["id"], "test",
+                             lease_until=datetime.now(timezone.utc) + timedelta(minutes=1))
+    request = service.assert_submit_active(reservation, task["id"])
+    assert request is not None and request.url == clean_url and not request.selected_file_ids
+    with conn:
+        conn.execute("UPDATE transfer_job SET url=? WHERE id=?", (old_url, transfer))
+    with pytest.raises(ValueError, match="identity_submit_request_changed"):
+        service.assert_submit_active(reservation, task["id"])
+
+
+@pytest.mark.parametrize("bad_url", ["unknown", "ambiguous"])
+def test_historical_catalog_alias_still_requires_one_matching_btih(waiting, bad_url):
+    conn, engine, task, _, _ = waiting
+    url, encoded = _magnet()
+    if bad_url == "unknown":
+        resource, _ = ResourceCatalog(conn).ingest("pansou", "historical alias", url)
+        # A changed catalog alias cannot silently switch an authorized torrent.
+        manifest(waiting)
+        with conn:
+            conn.execute("UPDATE resource_item SET share_url=? WHERE id=?",
+                         ("magnet:?xt=urn:btih:" + "a" * 40, resource))
+        candidate = engine.store.selected_candidate(task["id"])
+        conn.execute("BEGIN")
+        with pytest.raises(EpisodeIdentityError, match="identity_torrent_scope_changed"):
+            candidate_proof(conn, engine.store.get_task(task["id"]), candidate)
+        conn.rollback()
+    else:
+        ResourceCatalog(conn).ingest("pansou", "historical alias", url + "&xt=urn:btih:" + "a" * 40)
+        with pytest.raises(EpisodeIdentityError, match="identity_torrent_scope_changed"):
+            engine.store.attach_manual_candidate(task["id"], url, "ignored",
+                                                 torrent_evidence=verify_torrent_manifest(url, encoded))
+        assert engine.store.get_task(task["id"])["state"] == "waiting_resource"

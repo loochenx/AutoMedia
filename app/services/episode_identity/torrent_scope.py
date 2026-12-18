@@ -7,7 +7,7 @@ import sqlite3
 
 from app.contracts.episode_identity import EpisodeIdentityError, digest
 from app.contracts.episode_source import OriginalFileObservation
-from app.contracts.torrent_manifest import TorrentEvidence, magnet_info_hash
+from app.contracts.torrent_manifest import TorrentEvidence, catalog_magnet_info_hash, magnet_info_hash
 
 PREFIX = "torrent-scope-v1:"
 
@@ -24,7 +24,12 @@ class TorrentScope:
         return digest([PREFIX, origin_id, self.serialized()])
 
     def verify_url(self, url: str, *, exact: bool) -> None:
-        if magnet_info_hash(url).hex() != self.evidence.info_hash or (exact and digest(url) != self.url_digest):
+        parser = magnet_info_hash if exact else catalog_magnet_info_hash
+        try:
+            matches_hash = parser(url).hex() == self.evidence.info_hash
+        except ValueError:
+            matches_hash = False
+        if not matches_hash or (exact and digest(url) != self.url_digest):
             raise EpisodeIdentityError("identity_torrent_scope_changed")
 
     def layout_matches(self, files: Sequence[OriginalFileObservation]) -> bool:
