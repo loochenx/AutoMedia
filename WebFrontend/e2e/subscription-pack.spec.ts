@@ -65,7 +65,7 @@ test("批量补集保留同一订阅的两个扫描，错配离线链接须手�
       json: { linkCount: 4, subscriptionCount: 1, rows: [
         ...shares.map(url => ({ url, transferType: "share", matches: [matching] })),
         { url: "https://115.com/s/skip", transferType: "share", matches: [matching] },
-        { url: "magnet:?xt=urn:btih:fixture", transferType: "magnet", matches: [{ ...matching, titleAgrees: false }] },
+        { url: "ed2k://|file|fixture.avi|123|0123456789abcdef0123456789abcdef|/", transferType: "ed2k", matches: [{ ...matching, titleAgrees: false }] },
       ] },
     });
     if (pathname.endsWith("/message/commit")) {
@@ -80,7 +80,7 @@ test("批量补集保留同一订阅的两个扫描，错配离线链接须手�
   await page.getByLabel("消息原文").fill(shares.join("\n"));
   await page.getByRole("checkbox", { name: /比对 补集测试剧/ }).check();
   await page.getByRole("button", { name: "看看能补什么" }).click();
-  const mismatch = page.getByRole("checkbox", { name: /用 磁力/ });
+  const mismatch = page.getByRole("checkbox", { name: /用 电驴/ });
   await expect(mismatch).not.toBeChecked();
   await mismatch.check();
   await page.getByRole("checkbox", { name: /用 115 分享 skip/ }).uncheck();
@@ -176,4 +176,66 @@ test("同一订阅跨扫描切换并刷新，断线的授权只属于原扫描",
   await expect(page.getByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=batch-first");
   expect(commits).toHaveLength(1);
   expect(new Set(reads)).toEqual(new Set(["/api/v1/subscriptions/sub-1/pack/operations/"+commits[0]]));
+});
+
+test("磁力种子核对清单后仍需主动授权，回执超时只读核对", async ({page}) => {
+  const url = "magnet:?xt=urn:btih:" + "a".repeat(40) + "&dn=Pioneer.One.S01E06.Xvid-VODO";
+  const mainPath = "Pioneer.One.S01E06.Xvid-VODO/Pioneer.One.S01E06.Xvid-VODO.avi";
+  const manifest = Buffer.from("synthetic manifest");
+  const fingerprint = "b".repeat(64);
+  let commits = 0, reads = 0, previews = 0;
+  await page.route("**/api/v1/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/auth/session")) return route.fulfill({json: {authenticated: true, csrfToken: "test"}});
+    if (path.endsWith("/resources")) return route.fulfill({json: {items: [], total: 0, nextCursor: null}});
+    if (path.endsWith("/subscriptions")) return route.fulfill({json: [{...detail, title: "Pioneer One", missingCount: 1}]});
+    if (path.endsWith("/message/preview")) {
+      previews++;
+      const body = route.request().postDataJSON();
+      expect(body.text).toBe(url);
+      expect(body.subscriptionIds).toEqual(["sub-1"]);
+      const attached = Boolean(body.torrentMetadata);
+      if (attached) expect(body.torrentMetadata).toBe(manifest.toString("base64"));
+      return route.fulfill({json: {linkCount: 1, subscriptionCount: 1, rows: [{
+        url, transferType: "magnet", issue: attached ? null : "torrent_metadata_required",
+        torrentScope: attached ? {infoHash: "a".repeat(40), fingerprint, mainPath,
+          mainSize: 346630728, fileCount: 4, totalBytes: 354800100} : null,
+        matches: attached ? [{subscriptionId: "sub-1", title: "Pioneer One", titleAgrees: true, kind: "tv",
+          fills: [{taskId: "e6", season: 1, episode: 6}]}] : [],
+      }] }});
+    }
+    if (path.endsWith("/message/commit")) {
+      commits++;
+      const body = route.request().postDataJSON();
+      expect(body.text).toBe(url);
+      expect(body.torrentMetadata).toBe(manifest.toString("base64"));
+      expect(body.selections).toEqual([{url, subscriptionId: "sub-1", action: "offline_download",
+        taskIds: ["e6"], torrentFingerprint: fingerprint}]);
+      return route.fulfill({status: 503, json: {detail: "回执超时"}});
+    }
+    if (path.includes("/message/operations/")) {
+      reads++;
+      return route.fulfill({status: 404, json: {detail: "原提交仍待核对"}});
+    }
+    return route.fulfill({json: {}});
+  });
+  await page.goto("/resources?action=message");
+  await page.getByLabel("消息原文").fill(url);
+  await page.getByRole("checkbox", {name: /比对 Pioneer One/}).check();
+  await page.getByRole("button", {name: "看看能补什么"}).click();
+  await page.getByLabel(/选择配套的 .torrent 文件/).setInputFiles({
+    name: "episode.torrent", mimeType: "application/x-bittorrent", buffer: manifest,
+  });
+  await expect(page.getByText(/已核对正片：Pioneer.One.S01E06/)).toBeVisible();
+  await expect(page.getByText(/115 将下载整个种子：4 个文件/)).toBeVisible();
+  const choice = page.getByRole("checkbox", {name: /补 Pioneer One/});
+  await expect(choice).not.toBeChecked();
+  await choice.check();
+  expect(commits).toBe(0);
+  expect(previews).toBe(2);
+  await page.getByRole("button", {name: "离线下载 · 1 项"}).click();
+  await expect(page.getByText(/请勿重复提交/)).toBeVisible();
+  await page.getByRole("button", {name: "再次核对回执"}).click();
+  await expect.poll(()=>reads).toBeGreaterThanOrEqual(2);
+  expect(commits).toBe(1);
 });

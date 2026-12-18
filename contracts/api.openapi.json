@@ -7884,6 +7884,19 @@
             "maxLength": 131072,
             "title": "Text",
             "type": "string"
+          },
+          "torrentMetadata": {
+            "anyOf": [
+              {
+                "maxLength": 349528,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Torrentmetadata"
           }
         },
         "required": [
@@ -8090,6 +8103,28 @@
             "title": "Hasaccesscode",
             "type": "boolean"
           },
+          "issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issue"
+          },
+          "issueText": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issuetext"
+          },
           "knownResource": {
             "anyOf": [
               {
@@ -8137,6 +8172,16 @@
             "title": "Titleagrees",
             "type": "boolean"
           },
+          "torrentScope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageTorrentScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "transferLabel": {
             "title": "Transferlabel",
             "type": "string"
@@ -8176,6 +8221,19 @@
             "maxLength": 131072,
             "title": "Text",
             "type": "string"
+          },
+          "torrentMetadata": {
+            "anyOf": [
+              {
+                "maxLength": 349528,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Torrentmetadata"
           }
         },
         "required": [
@@ -8244,6 +8302,18 @@
             "title": "Taskids",
             "type": "array"
           },
+          "torrentFingerprint": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Torrentfingerprint"
+          },
           "url": {
             "maxLength": 8192,
             "minLength": 1,
@@ -8256,6 +8326,45 @@
           "subscriptionId"
         ],
         "title": "MessageSelection",
+        "type": "object"
+      },
+      "MessageTorrentScope": {
+        "additionalProperties": true,
+        "properties": {
+          "fileCount": {
+            "title": "Filecount",
+            "type": "integer"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "infoHash": {
+            "title": "Infohash",
+            "type": "string"
+          },
+          "mainPath": {
+            "title": "Mainpath",
+            "type": "string"
+          },
+          "mainSize": {
+            "title": "Mainsize",
+            "type": "integer"
+          },
+          "totalBytes": {
+            "title": "Totalbytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "infoHash",
+          "fingerprint",
+          "mainPath",
+          "mainSize",
+          "fileCount",
+          "totalBytes"
+        ],
+        "title": "MessageTorrentScope",
         "type": "object"
       },
       "MetadataRebuild": {
@@ -19890,7 +19999,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.1.0"
+    "version": "6.1.1"
   },
   "openapi": "3.1.0",
   "paths": {

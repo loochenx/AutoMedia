@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Callable
 import json
 import sqlite3
+from app.contracts.torrent_manifest import TorrentEvidence
 from app.transactions import repository_write
 import uuid
 from typing import Any, Dict, List, Optional, Sequence
@@ -212,6 +213,7 @@ class PipelineStoreTransfers:
         *,
         work_title: Optional[str] = None,
         evidence_title: Optional[str] = None,
+        torrent_evidence: TorrentEvidence | None = None,
     ) -> Dict[str, Any]:
         """Point one waiting episode at a hand-pasted link and queue its receive.
 
@@ -249,13 +251,17 @@ class PipelineStoreTransfers:
             task_row = self.dependencies.get_task(task_id)
             if replacement_source_key(url) in replaced_source_keys(self.conn, task_row.get("replaces_task_id")):
                 raise ValueError("这条来源已用于本集的原转存，请选择其他来源")
+            if torrent_evidence is not None and (task_row['media_kind'] != 'tv' or transfer_type != 'magnet'):
+                raise ValueError('种子清单仅适用于已核对的剧集磁力链接')
             if task_row['media_kind'] == 'tv':
                 from app.contracts.resources import download_link_filename
                 from app.services.episode_identity.manual_sources import attach_manual_source
                 external_name=download_link_filename(url) if transfer_type!='share' else None
+                if torrent_evidence is not None:
+                    external_name = torrent_evidence.main_path
                 if not external_name:raise ValueError('新身份任务的分享文件必须先通过原始目录扫描核对')
                 with repository_write(self.conn):
-                    return attach_manual_source(self.conn,task_id,url,external_name)
+                    return attach_manual_source(self.conn,task_id,url,external_name,torrent_evidence=torrent_evidence)
             titles = [value for value in (work_title, task_row.get("title")) if value]
             verdict = (
                 CandidateMatcher.evaluate(

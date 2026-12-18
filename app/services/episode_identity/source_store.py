@@ -12,6 +12,8 @@ from app.contracts.episode_identity import EpisodeIdentityError, ExpectedEpisode
 from app.contracts.resources import download_link_filename, normalize_title
 from app.services.resource_parsing import claim_text, number_claim
 from app.services.share_pick import names_work
+from pathlib import PurePosixPath
+from . import torrent_scope
 from .declarations import CLAIM_PARSER_VERSION, MAX_DECLARATION_TEXT_BYTES, parse_declarations
 from .store import EpisodeIdentityStore
 
@@ -35,6 +37,9 @@ def original_fingerprint(row: dict, *, now: datetime | None = None) -> str | Non
                 return None
         except (ValueError,TypeError):
             return None
+    pinned = torrent_scope.from_origin(row)
+    if pinned is not None:
+        return pinned.fingerprint(row['id'])
     filename=download_link_filename(row['share_url']) if row['transfer_type'] in ('magnet','ed2k') else None
     text=filename or '\n'.join(str(row[k] or '') for k in ('title','work_title'))
     fingerprint=digest([CLAIM_PARSER_VERSION,row['id'],row['resource_id'],row['share_url'],
@@ -124,9 +129,13 @@ class EpisodeSourceStore:
             if series_id not in titles:
                 raise EpisodeIdentityError('identity_work_binding_required')
             filename=download_link_filename(origin['share_url']) if origin['transfer_type'] in ('magnet','ed2k') else None
+            pinned = torrent_scope.from_origin(dict(origin))
+            if pinned is not None:
+                filename = PurePosixPath(pinned.evidence.main_path).name
             declarations=parse_declarations(filename or '\n'.join(str(origin[k] or '') for k in ('title','work_title')),file_name=bool(filename))
             original=canonical_json({'title':origin['title'],'workTitle':origin['work_title'],
-                                     'downloadFilename':filename,'transferType':origin['transfer_type']})
+                                     'downloadFilename':filename,'transferType':origin['transfer_type'],
+                                     **({'torrentScope':pinned.serialized()} if pinned else {})})
             if len(original.encode())>MAX_DECLARATION_TEXT_BYTES:
                 raise EpisodeIdentityError('source_declaration_oversized')
             previous=self.conn.execute('SELECT * FROM episode_source_statement_head WHERE origin_id=? AND series_id=?',
@@ -206,7 +215,9 @@ class EpisodeSourceStore:
     def frozen_statement(self,claim: SourceClaim) -> sqlite3.Row:
         if not self.conn.in_transaction:
             raise RuntimeError('source_statement_requires_read_snapshot')
-        row=self.conn.execute('SELECT * FROM episode_source_statement WHERE id=?',(claim.declaration_id,)).fetchone()
+        row=self.conn.execute('''SELECT s.*,o.source_key AS origin_source_key,o.provider AS origin_provider
+            FROM episode_source_statement s JOIN resource_origin o ON o.id=s.origin_id
+            WHERE s.id=?''',(claim.declaration_id,)).fetchone()
         if (row is None or row['source_sha256']!=claim.source_sha256
                 or row['series_id']!=claim.series_id or row['origin_id']!=claim.origin_id
                 or row['claim_season']!=(claim.season if claim.season is not None else -1)

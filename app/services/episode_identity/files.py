@@ -22,6 +22,7 @@ from .resolver import EpisodeResolver
 from .season_guard import CROSS_SEASON, season_collision
 from .store import EpisodeIdentityStore
 from .source_store import EpisodeSourceStore
+from .torrent_scope import from_statement
 
 MAX_ORIGINAL_FILES = 10000
 MAX_FILE_OBSERVATION_BYTES = 4*1024*1024
@@ -73,7 +74,16 @@ def resolve_original_files(conn: sqlite3.Connection,source: SourceClaim,files: S
     source_only=owners=={source.series_id}
     from .manual_preview import work_titles
     titles=[statement["title"], *work_titles(conn,source.series_id)]
-    return resolve_file_coordinates(conn,source.series_id,files,titles,source_only=source_only,source=source,checkpoint=checkpoint)
+    scope = from_statement(statement)
+    if scope is None:
+        return resolve_file_coordinates(conn,source.series_id,files,titles,source_only=source_only,source=source,checkpoint=checkpoint)
+    approved = [f for f in files if scope.permits(f)] if scope.layout_matches(files) else []
+    selected: dict[str, ObservedFileMatch] = {}
+    if len(approved) == 1:
+        selected = {m.file.file_id: m for m in resolve_file_coordinates(
+            conn, source.series_id, approved, titles, source_only=source_only, source=source, checkpoint=checkpoint,
+        )}
+    return tuple(selected.get(f.file_id) or ObservedFileMatch(f, (), "metadata_incomplete", "torrent_member_not_approved") for f in files)
 
 
 def resolve_file_coordinates(conn: sqlite3.Connection,series_id: str,files: Sequence[OriginalFileObservation],titles: Sequence[str],
@@ -380,6 +390,9 @@ def assert_task_file_evidence(conn: sqlite3.Connection,task_id: str) -> Original
     if output is None or (output.tmdb_id,output.season,output.episode)!=tuple(context.get(k) for k in ('output_tmdb_id','output_season','output_episode')):
         raise EpisodeIdentityError('original_file_output_changed')
     file=OriginalFileObservation(**value['file'])
+    scope = from_statement(EpisodeSourceStore(conn).frozen_statement(source))
+    if scope and (not scope.layout_matches(files) or not scope.permits(file) or file not in files):
+        raise EpisodeIdentityError('identity_torrent_scope_changed')
     if file.file_id!=row['file_id']:
         raise EpisodeIdentityError('original_file_evidence_corrupt')
     if (row['transferred_cloud_file_id'] is not None and row['transferred_cloud_file_id']!=file.file_id

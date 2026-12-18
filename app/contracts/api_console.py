@@ -1002,7 +1002,19 @@ class MessageKnownResource(TransportModel):
     permanentState: str | None = None
 
 
+class MessageTorrentScope(TransportModel):
+    infoHash: str
+    fingerprint: str
+    mainPath: str
+    mainSize: int
+    fileCount: int
+    totalBytes: int
+
+
 class MessageLinkRow(TransportModel):
+    torrentScope: MessageTorrentScope | None = None
+    issue: str | None = None
+    issueText: str | None = None
     url: str
     transferType: str
     transferLabel: str
