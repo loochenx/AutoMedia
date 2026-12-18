@@ -129,11 +129,14 @@ def generate(root, tmp):
         ),
     ):
         hdr = transfer != "bt709"
+        primaries = "bt2020" if hdr else "bt709"
+        matrix = "bt2020nc" if hdr else "bt709"
         ff(
             "-f",
             "lavfi",
             "-i",
-            "color=c=blue:s=1280x720:r=1",
+            f"color=c=blue:s=1280x720:r=1,format={pixel},"
+            f"setparams=color_primaries={primaries}:color_trc={transfer}:colorspace={matrix}",
             "-frames:v",
             1,
             "-threads",
@@ -308,9 +311,16 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             generate(root, Path(tmp))
     records = {}
+    failures = []
     for name, spec in CASES.items():
-        records[name] = inspect(root / name, spec)
+        try:
+            records[name] = inspect(root / name, spec)
+        except (RuntimeError, ValueError) as exc:
+            print(f"{args.role}: FAIL {name}: {exc}", flush=True)
+            failures.append(name)
+            continue
         print(f"{args.role}: {name}: {records[name]['status']}", flush=True)
+    require(not failures, f"failed mandatory cases: {failures}")
     manifest = root / "compat.json"
     records = json.loads(json.dumps(records))
     if args.role == "reference":
