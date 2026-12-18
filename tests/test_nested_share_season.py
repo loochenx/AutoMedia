@@ -29,7 +29,7 @@ def test_season_verification_reads_nested_files_without_inventing_a_season(
                 "truncated": None,
             }),
         )
-        assert asyncio.run(engine._season_reads_right(
+        assert asyncio.run(engine.season_verifier.verify(
             engine.store.get_task(task["id"]), guessed_candidate(conn), client,
         )) is expected
         assert client.walk_share.await_args.kwargs["max_directories"] == 20
@@ -54,7 +54,7 @@ def test_partial_listing_does_not_reclassify_the_entire_share(tmp_path):
                 "truncated": "directory_limit",
             }),
         )
-        assert asyncio.run(engine._season_reads_right(
+        assert asyncio.run(engine.season_verifier.verify(
             engine.store.get_task(task["id"]), guessed_candidate(conn), client,
         )) is False
         assert engine.store.get_task(task["id"])["failure_code"] == "season_unknown"

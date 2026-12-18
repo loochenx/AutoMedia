@@ -1425,7 +1425,7 @@ def test_a_sync_that_crashed_in_our_own_code_does_not_blame_the_proxy(tmp_path):
     }
 
     with pytest.raises(_JobExecutionError) as raised:
-        center._guard_telegram_attempts("child-crash", row)
+        center.telegram_jobs.guard_telegram_attempts("child-crash", row)
     assert raised.value.code == "telegram_sync_failed"
     assert "代理" not in str(raised.value)
     assert "telegram_valueerror" in str(raised.value)
@@ -1434,7 +1434,7 @@ def test_a_sync_that_crashed_in_our_own_code_does_not_blame_the_proxy(tmp_path):
 
     row["failure_code"] = "telegram_connection_error"
     with pytest.raises(_JobExecutionError) as raised:
-        center._guard_telegram_attempts("child-offline", row)
+        center.telegram_jobs.guard_telegram_attempts("child-offline", row)
     assert raised.value.code == "telegram_unreachable"
     assert "代理" in str(raised.value)
     connection.close()

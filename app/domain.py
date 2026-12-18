@@ -685,33 +685,6 @@ def standalone_access_code(value: Any) -> Optional[str]:
     return None
 
 
-@dataclass(frozen=True)
-class EpisodeKey:
-    season: int
-    episode: int
-
-
-class MissingEpisodeCalculator:
-    @staticmethod
-    def calculate(
-        aired: Iterable[Tuple[int, int]],
-        present: Iterable[Tuple[int, int]],
-        subscribed_seasons: Optional[Sequence[int]] = None,
-        start_episode: int = 1,
-    ) -> List[EpisodeKey]:
-        aired_set = {(int(season), int(episode)) for season, episode in aired}
-        present_set = {(int(season), int(episode)) for season, episode in present}
-        season_filter = {int(value) for value in subscribed_seasons or [] if int(value) >= 0}
-        missing = []
-        for season, episode in sorted(aired_set - present_set):
-            if season_filter and season not in season_filter:
-                continue
-            if episode < max(1, int(start_episode or 1)):
-                continue
-            missing.append(EpisodeKey(season, episode))
-        return missing
-
-
 class CandidateMatcher:
     @staticmethod
     def title_matched(value: str, titles: Sequence[str]) -> bool:

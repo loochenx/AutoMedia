@@ -6,7 +6,7 @@ import { MediaOverview } from "../components/MediaOverview";
 import { useRetainPosterPages } from "../components/posterReturn";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status } from "../components/UI";
 import { useActionFeedback } from "../hooks";
-import { episodeStatusLabel } from "../uiLabels";
+import { episodeCode, episodeStatusLabel } from "../uiLabels";
 import { detailUrl, libraryOrigin, listUrl, tmdbDetailUrl } from "./detailNav";
 import { episodeProgress, mediaStatus } from "./libraryParts";
 import type { AsyncJobResponse, LibraryDetail } from "../types";
@@ -89,7 +89,7 @@ export function MediaDetailPage() {
                 const eligible = episode.aired && episode.status !== "completed" ? seasonScopes.filter(
                   scope=>episode.episode>=scope.startEpisode) : [];
                 return <div className="episode" key={`${episode.season}-${episode.episode}`}>
-                  <strong>S{String(episode.season).padStart(2, "0")}E{String(episode.episode).padStart(2, "0")}</strong>
+                  <strong>{episodeCode(episode.season, episode.episode)}</strong>
                   <span>{episode.title || "未命名"}</span>
                   <Status value={episode.status} label={episodeStatusLabel(episode.status)} />
                   <ScopeLink scopes={eligible} label="核对本集" url={scope => gapUrl(scope.subscriptionId, episode.season, episode.episode)} />
