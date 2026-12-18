@@ -198,7 +198,7 @@ test("本页补搜只受理一次；刷新后能进入同一份结果", async ({
       { ...fixtureGap, group: "waiting", requiresDecision: false, reason: "等待来源", canSearch: !accepted,
         episodeWork: accepted ? { jobId, state: "running", kind: "search" } : null },
     ] };
-    if (p === "/api/v1/jobs/" + jobId) return { id: jobId, kind: "job", state: "running", title: "本轮补搜结果", events: [] };
+    if (p === "/api/v1/jobs/job:" + jobId) return { id: "job:" + jobId, kind: "job", state: "running", title: "本轮补搜结果", events: [] };
   });
   safeApi.onWrite(postPath, req => {
     expect(req.postDataJSON().taskIds).toEqual(["qa-three"]);
