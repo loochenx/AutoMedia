@@ -796,7 +796,7 @@ export function MessageIntakeDialog({
         setPreview(null);
         setChecked({});
         setTargetChoices({});
-        throw new Error(`本次未提交。${error.message}请重新预览。`, {cause: error});
+        throw new Error("归档核对已失效，本次未提交。请重新预览。", {cause: error});
       }
       throw error;
     }

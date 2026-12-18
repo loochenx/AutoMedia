@@ -282,18 +282,19 @@ describe("批量补集", () => {
   });
 
   it("登记归档失效已确认未提交，保留原文和订阅并允许重新预览", async () => {
-    const handlers: FetchHandlers = {preview:registered, commit:{detail:"归档授权已过期或撤销。"}, commitStatus:410};
+    const handlers: FetchHandlers = {preview:registered, commit:{detail:"归档核对已失效，本次未提交。请重新预览。"}, commitStatus:410};
     const calls = stubFetch(handlers);
     renderPage(); await toPreview(magnet);
     fireEvent.click(await screen.findByRole("checkbox", {name:/用 磁力/}));
     fireEvent.click(screen.getByRole("button", {name:"离线下载 · 1 项"}));
     expect(await openCompose()).toHaveValue(magnet);
-    expect(screen.getByLabelText("比对 凡人修仙传 第 1 季")).toBeChecked();
-    expect(await screen.findByText(/本次未提交。.*归档授权已过期或撤销。.*请重新预览。/)).toBeVisible();
+    expect(await screen.findByLabelText("比对 凡人修仙传 第 1 季")).toBeChecked();
+    expect(await screen.findByText("归档核对已失效，本次未提交。请重新预览。")).toBeVisible();
     expect(screen.queryByText("清单来源：archive.example.org")).not.toBeInTheDocument();
     expect(screen.queryByRole("button",{name:"再次核对回执"})).not.toBeInTheDocument();
-    expect(screen.getByTestId("address")).not.toHaveTextContent("intakeOp");
+    await waitFor(()=>expect(screen.getByTestId("address")).not.toHaveTextContent("intakeOp"));
     const previewButton = screen.getByRole("button", {name:"看看能补什么"});
+    await waitFor(()=>expect(previewButton).toBeEnabled());
     handlers.preview = unresolved;
     fireEvent.click(previewButton);
     expect(await screen.findByLabelText(/选择配套的 .torrent 文件/)).toBeVisible();
