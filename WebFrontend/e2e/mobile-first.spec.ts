@@ -74,8 +74,19 @@ test("各模块从主导航进入，旧地址保留参数和锚点", async ({ pa
   await navigation.getByRole("link", { name: "资源" }).click();
   await expect(page.getByRole("heading", { name: "资源检索" })).toBeVisible();
   await navigation.getByRole("link", { name: "任务" }).click();
-  await page.getByRole("navigation", { name: "任务分区" }).getByRole("link", { name: "运行日志" }).click();
-  await expect(page).toHaveURL(/\/jobs\?view=logs$/);
+  const taskNavigation = page.getByRole("navigation", { name: "任务分区" });
+  await expect(taskNavigation).toBeVisible();
+  await expect(taskNavigation.getByRole("link", { name: "运行日志" })).toHaveCount(0);
+  await navigation.getByRole("link", { name: "系统" }).click();
+  await page.getByRole("link", { name: "查看运行日志" }).click();
+  await expect(page).toHaveURL(/\/manage\?view=logs$/);
+  await expect(page.getByRole("heading", { name: "运行日志", exact: true })).toBeVisible();
+  await page.goto("/logs?level=WARNING&category=job_center#log-marker");
+  await expect(page).toHaveURL(url => url.pathname === "/manage"
+    && url.searchParams.get("view") === "logs"
+    && url.searchParams.get("level") === "WARNING"
+    && url.searchParams.get("category") === "job_center" && url.hash === "#log-marker");
+  await expect(page.getByRole("textbox", { name: "日志分类" })).toHaveValue("job_center");
   await navigation.getByRole("link", { name: "订阅" }).click();
   await page.getByRole("navigation", { name: "订阅分区" }).getByRole("link", { name: "已归档" }).click();
   await expect(page).toHaveURL(/\/subscriptions\?status=archived$/);

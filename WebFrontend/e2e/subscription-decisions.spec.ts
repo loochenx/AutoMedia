@@ -56,5 +56,7 @@ test("重复异常折叠，同一集只显示一个决策，自动等待没有�
   await expect(page.getByText("原转存文件缺少证据", { exact: true })).toHaveCount(1);
   const first = page.getByRole("article", { name: "将夜 S01E01" });
   await expect(first.getByRole("link", { name: "核对原转存文件" })).toHaveCount(1);
-  await expect(first.getByRole("link", { name: "核对原转存文件" })).toHaveAttribute("href", "/jobs/media%3Atask-1");
+  const target = new URL((await first.getByRole("link", { name: "核对原转存文件" }).getAttribute("href"))!, page.url());
+  expect(decodeURIComponent(target.pathname)).toBe("/jobs/media:task-1");
+  expect(target.searchParams.get("gapOrigin")).toBe(""); // the unfiltered list is an intentional return scope
 });
