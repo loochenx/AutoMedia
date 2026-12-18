@@ -290,9 +290,11 @@ class PipelineStore:
         work_title: Optional[str] = None,
         evidence_title: Optional[str] = None,
         torrent_evidence: TorrentEvidence | None = None,
+        derived_manifest: bool = False,
     ) -> Dict[str, Any]:
         return self._transfers.attach_manual_candidate(
-            task_id, url, title, work_title=work_title, evidence_title=evidence_title,torrent_evidence=torrent_evidence
+            task_id, url, title, work_title=work_title, evidence_title=evidence_title,torrent_evidence=torrent_evidence,
+            derived_manifest=derived_manifest
         )
 
     def find_or_create_transfer(

@@ -8331,6 +8331,21 @@
       "MessageTorrentScope": {
         "additionalProperties": true,
         "properties": {
+          "evidenceSource": {
+            "anyOf": [
+              {
+                "enum": [
+                  "registered_history",
+                  "source_payload"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidencesource"
+          },
           "fileCount": {
             "title": "Filecount",
             "type": "integer"

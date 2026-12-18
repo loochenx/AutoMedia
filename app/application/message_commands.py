@@ -12,7 +12,7 @@ from app.job_center.resources_enqueue import enqueue_share_scan
 from app.job_center.store import JobStore
 from app.pipeline_store import PipelineStore
 from app.services.pipeline_intake import MessageIntake
-from app.services.message_torrents import read_attachment, require_scope
+from app.services.message_torrents import read_attachment, require_scope, stored_manifest
 from app.contracts.torrent_manifest import TorrentEvidence
 from app.transactions import repository_write
 
@@ -55,7 +55,8 @@ def read_receipt(conn: sqlite3.Connection, operation_id: str) -> dict | None:
 def commit_with_receipt(
     conn: sqlite3.Connection, service: MessageIntake, text: str, selections: Sequence[dict], operation_id: str, *, torrent: TorrentEvidence | None=None,
 ) -> dict:
-    require_scope(text, selections, torrent)
+    if torrent is not None:
+        require_scope(text, selections, torrent)
     key = "intake:" + operation_id
     # Store a digest rather than pasted message text, provider links, or access codes.
     digest = sha256(json.dumps([text, selections], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -65,7 +66,15 @@ def commit_with_receipt(
             if existing["digest"] != digest:
                 raise MessageOperationConflict("这次授权的范围已变更，请核对原操作")
             return json.loads(existing["response"])
-        response = service.commit_message_links(text, selections, **({"torrent": torrent} if torrent else {}))
+        derived = False
+        if torrent is None and len(selections) == 1 and selections[0].get("torrentFingerprint"):
+            # Resolve again under the write lock; a preview is not a lease or consent.
+            found = stored_manifest(conn, text, [str(selections[0].get("subscriptionId") or "")])
+            torrent = found[0] if found else None
+            derived = found is not None
+        require_scope(text, selections, torrent)
+        response = (service.commit_message_links(text, selections, torrent=torrent, derived_manifest=derived)
+                    if torrent else service.commit_message_links(text, selections))
         conn.execute(
             "INSERT INTO resource_command VALUES(?,?,?,?)",
             (key, digest, json.dumps(response), datetime.now(timezone.utc).isoformat()),
@@ -93,7 +102,16 @@ async def message_work_async(conn: sqlite3.Connection,text: str, *, subscription
             service=_intake(own,checkpoint)
             if subscription_ids is not None:
                 own.execute('PRAGMA query_only=ON');own.execute('BEGIN')
-                result=service.preview_message_links(text,subscription_ids,**({"torrent":torrent} if torrent else {}))
+                found = stored_manifest(own, text, subscription_ids) if torrent is None else None
+                evidence = found[0] if found else torrent
+                result=service.preview_message_links(text,subscription_ids,**({"torrent":evidence} if evidence else {}))
+                if found:
+                    # Never expose a cached filename for an unrelated work with a similar title.
+                    for row in result["rows"]:
+                        if row.get("matches") and row.get("torrentScope"):
+                            row["torrentScope"]["evidenceSource"] = found[1]
+                        elif "torrentScope" in row:
+                            row.pop("torrentScope")
             else:
                 assert selections is not None
                 result = (

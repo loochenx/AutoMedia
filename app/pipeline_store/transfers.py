@@ -214,6 +214,7 @@ class PipelineStoreTransfers:
         work_title: Optional[str] = None,
         evidence_title: Optional[str] = None,
         torrent_evidence: TorrentEvidence | None = None,
+        derived_manifest: bool = False,
     ) -> Dict[str, Any]:
         """Point one waiting episode at a hand-pasted link and queue its receive.
 
@@ -261,7 +262,8 @@ class PipelineStoreTransfers:
                     external_name = torrent_evidence.main_path
                 if not external_name:raise ValueError('新身份任务的分享文件必须先通过原始目录扫描核对')
                 with repository_write(self.conn):
-                    return attach_manual_source(self.conn,task_id,url,external_name,torrent_evidence=torrent_evidence)
+                    return attach_manual_source(self.conn,task_id,url,external_name,torrent_evidence=torrent_evidence,
+                                                derived_manifest=derived_manifest)
             titles = [value for value in (work_title, task_row.get("title")) if value]
             verdict = (
                 CandidateMatcher.evaluate(

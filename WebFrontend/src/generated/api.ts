@@ -6129,6 +6129,8 @@ export interface components {
         };
         /** MessageTorrentScope */
         MessageTorrentScope: {
+            /** Evidencesource */
+            evidenceSource?: ("registered_history" | "source_payload") | null;
             /** Filecount */
             fileCount: number;
             /** Fingerprint */
