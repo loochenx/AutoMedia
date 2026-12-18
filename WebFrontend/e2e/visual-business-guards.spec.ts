@@ -170,3 +170,33 @@ test("来源访问码可查看和复制，不保存在浏览器存储", async ({
   expect(persisted).not.toContain(accessCode);
   expect(persisted).not.toContain(shareURL);
 });
+
+test("电驴链接保留文件名空格，手动复制隐藏附加字段，拒绝控制字符", async ({page}) => {
+  await installMobileFixtures(page);
+  const base = "ed2k://|file|183 4K.mp4|2519122504|91D140E4951068404770151D9E7EFCCD|";
+  const full = base + "h=ABC123|/";
+  let link = full;
+  await page.route("**/api/v1/resources/ed2k-test", route => route.fulfill({json: {
+    id: "ed2k-test", title: "测试片", origins: [], validationEvents: [],
+    structuredKind: "movie", transferType: "ed2k", transferUrl: link,
+  }}));
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {value: {writeText: async (value: string) => {
+      if (document.body.dataset.copied) throw new Error("denied");
+      document.body.dataset.copied = value;
+    }}});
+    document.execCommand = () => false;
+  });
+  await page.goto("/resources/ed2k-test");
+  const copy = page.getByRole("button", {name: "复制链接", exact: true});
+  await copy.click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", full);
+  await copy.click();
+  await page.getByRole("button", {name: "手动复制链接"}).click();
+  await expect(page.getByRole("textbox", {name: "链接"})).toHaveValue(base + "/");
+  link = full.replace(" ", "\n");
+  await page.reload();
+  await copy.click();
+  await expect(page.getByText("链接格式不受支持，未复制")).toBeVisible();
+  await expect(page.locator("body")).not.toHaveAttribute("data-copied");
+});

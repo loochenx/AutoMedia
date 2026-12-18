@@ -246,7 +246,6 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const retryJob = sorted[0];
   const groups = [
     { states: ["failed", "waiting_user"], label: "待处理" },
     { states: ["queued", "running", "cancel_requested"], label: "在进行" },
@@ -254,15 +253,17 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     { states: ["succeeded"], label: "已完成" },
     { states: ["cancelled"], label: "已取消" },
   ];
-  const summary = sorted.length > 0
-    ? [`${sorted.length} 项跟进`, ...groups.flatMap(group => {
+  const summary = [
+    trackedIds.length ? `${trackedIds.length} 项跟进` : "",
+    ...groups.flatMap(group => {
       const count = sorted.filter(item => group.states.includes(item.state)).length;
       return count ? [`${count} 项${group.label}`] : [];
-    })].join("，")
-    : "";
+    }),
+    trackedIds.length && readState === "error" ? "进度读取失败" : "",
+  ].filter(Boolean).join("，");
   const content = <>
     {confirmation.element}
-    {readState === "error" && <p role="status">{sorted.length ? "进度暂未更新，显示上次结果。" : "暂未读取到跟进任务。"}</p>}
+    {readState === "error" && <p role="status">{sorted.length ? "进度暂未更新，显示上次结果。" : "跟进任务读取失败，稍后自动重试。"}</p>}
     {trackedIds.length > 0 && readState === "loading" && !sorted.length ? <Loading /> :
       sorted.length ? <section className="system-status-list" aria-label="我触发的任务">
         {sorted.map(item => <article className="mini-job list-row" key={item.id}>
@@ -271,21 +272,27 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
             <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{item.kind === "media_pipeline" || !item.stage ? taskStateLabel(item) : pipelineStageLabel(item.stage)}</span>
             {item.state === "running" && <progress aria-label="任务进度" max={100} value={item.progress?.percent ?? undefined} />}
           </button>
+          {item.canRetry && !episodeReviewAction(item) && (
+            <button className="quiet" disabled={action.busy}
+              aria-label={`${jobRetryLabel(item)}：${item.title}`}
+              onClick={event => {
+                // WebKit does not always focus a tapped button before the dialog opens.
+                if (item.canResubmit) event.currentTarget.focus({ preventScroll: true });
+                requestJobRetry(item, confirmation.ask, () =>
+                  void action.run(() => post(`/api/v1/jobs/${encodeURIComponent(item.id)}/retry`), "已重试"));
+              }}>
+              {jobRetryLabel(item)}
+            </button>
+          )}
           {["failed", "waiting_user", "waiting_resource"].includes(item.state) && (
             <button className="icon-button" aria-label={`不再跟进：${item.title}`} onClick={() => dismiss(item.id)}>×</button>
           )}
         </article>)}
       </section> : readState !== "error" && <Empty>暂无跟进任务</Empty>}
-    {retryJob?.canRetry && !episodeReviewAction(retryJob) && <div className="row-actions">
-      <button disabled={action.busy} onClick={() => requestJobRetry(retryJob, confirmation.ask, () =>
-        void action.run(() => post(`/api/v1/jobs/${encodeURIComponent(retryJob.id)}/retry`), "已重试"))}>
-        {jobRetryLabel(retryJob)}
-      </button>
-    </div>}
     <ActionNotice feedback={action.feedback} />
   </>;
 
-  return <JobFollowContext.Provider value={authenticated ? { count: sorted.length, summary, content } : {
+  return <JobFollowContext.Provider value={authenticated ? { count: trackedIds.length, summary, content } : {
     count: 0, summary: "", content: null,
   }}>{children}</JobFollowContext.Provider>;
 }

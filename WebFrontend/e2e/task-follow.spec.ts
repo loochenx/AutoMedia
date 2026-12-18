@@ -88,3 +88,42 @@ test("跟进只请求最近 24 小时的最后 20 个任务，列表不在其他
   expect(requests).toBeGreaterThan(0);
   expect(writes).toEqual([]);
 });
+
+test("多条跟进任务只重试点击的那一条", async ({ page }) => {
+  const jobs = ["甲", "乙"].map((title, index) => ({
+    id: `job:failed-${index}`, title, state: "failed", kind: "demo", canRetry: true,
+  }));
+  await page.addInitScript(items => {
+    localStorage.setItem("automedia.activeJobs.v1", JSON.stringify(items.map(({id}) => ({id, addedAt: Date.now()}))));
+  }, jobs);
+  const writes: string[] = [];
+  await page.route("**/api/v1/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() !== "GET") writes.push(path);
+    if (path.endsWith("/auth/session")) return route.fulfill({json: {authenticated: true, csrfToken: "fixture"}});
+    if (path.endsWith("/jobs/track")) return route.fulfill({json: {items: jobs, missingIds: []}});
+    return route.fulfill({json: {}});
+  });
+  await page.goto("/jobs?follow=1");
+  const second = page.getByRole("article").filter({hasText: "乙"});
+  await second.getByRole("button", {name: "重试：乙"}).click();
+  await expect(page.getByText("已重试", {exact: true})).toBeVisible();
+  expect(writes).toEqual(["/api/v1/jobs/job%3Afailed-1/retry"]);
+});
+
+test("跟进任务首次读取失败时保留入口，恢复后显示进度", async ({ page }) => {
+  await installMobileFixtures(page);
+  let offline = true;
+  await page.route("**/api/v1/jobs/track?*", route => offline
+    ? route.fulfill({status: 503, json: {}})
+    : route.fulfill({json: {items: [{id: "job:mobile-1", title: "已恢复跟进", state: "running", kind: "demo"}], missingIds: []}}));
+  await page.goto("/jobs");
+  await expect(page.locator("#job-follow-status")).toContainText("进度读取失败");
+  await page.getByRole("link", {name: "查看跟进任务"}).click();
+  await expect(page.getByText(/跟进任务读取失败/)).toBeVisible();
+  await expect(page.getByText("暂无跟进任务")).toHaveCount(0);
+  offline = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.getByText("已恢复跟进")).toBeVisible();
+  await expect(page.getByText(/跟进任务读取失败/)).toHaveCount(0);
+});
