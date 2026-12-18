@@ -193,3 +193,15 @@ def test_enclosure_skips_configured_secrets_before_transport(engine, scenario, q
     assert requests == []
     assert "FAKE-" not in caplog.text and "/download?" not in caplog.text
     assert not engine.conn.execute("SELECT 1 FROM external_atom_manifest").fetchone()
+
+
+def test_form_encoded_token_preserves_literal_plus_and_space(engine, scenario):
+    from urllib.parse import urlencode
+    _, url, requests, responses = scenario
+    token = "DEMO prefix+suffix"
+    source = sources.save_source(engine.conn, ExternalSourceCreate(
+        name="Local fixture", kind="rss", url=FEED, token=token, enclosurePath="/download"))
+    responses["body"] = rss(entry(url, "https://release.example.org/download?" + urlencode({"ticket": token})))
+    assert fetch(engine, source) == 1
+    assert requests == []
+    assert not engine.conn.execute("SELECT 1 FROM external_atom_manifest").fetchone()

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import unquote, urlencode
+from urllib.parse import unquote, unquote_plus, urlencode
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -251,17 +251,21 @@ def _private_attachment_query(query: bytes, secrets: set[str]) -> bool:
     """
     if not query or not secrets:
         return False
-    value = query.decode("ascii")
+    frontier = {query.decode("ascii")}
+    seen: set[str] = set()
     for _ in range(4):
-        if any(secret in variant for variant in (value, value.replace("+", " ")) for secret in secrets):
+        if any(secret in value for value in frontier for secret in secrets):
             return True
+        seen.update(frontier)
         try:
-            decoded = unquote(value, errors="strict")
+            # Form-decoding must map input '+' to a space *before* expanding
+            # escapes so '%2B' can still be a literal '+' in the same value.
+            frontier = {decoder(value, errors="strict") for value in frontier
+                        for decoder in (unquote, unquote_plus)} - seen
         except UnicodeDecodeError:
             return True
-        if decoded == value:
+        if not frontier:
             return False
-        value = decoded
     return True
 
 
