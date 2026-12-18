@@ -34,6 +34,8 @@ FROM scratch AS ffprobe-source
 COPY --from=ffprobe-builder /source-artifact/ /
 
 FROM ${AUTOMEDIA_PYTHON_BASE} AS ffprobe-runtime
+LABEL io.automedia.ffprobe.license="LGPL-2.1-or-later" \
+    io.automedia.ffprobe.source="/usr/share/doc/automedia-ffprobe/corresponding-source.tar.gz"
 COPY --from=ffprobe-builder /runtime/ /
 COPY --from=ffprobe-builder /source-layer/ /usr/share/doc/automedia-ffprobe/
 RUN ldconfig && ffprobe -v error -show_entries stream_side_data_list -sections >/dev/null \

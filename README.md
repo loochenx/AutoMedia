@@ -85,3 +85,7 @@ PR 和 main 推送按改动选择检查。后端改动检查 Python 与镜像，
 NAS 常驻 AutoMedia、Drivemby Agent 和 PanSou。沿用原 bridge、端口和数据卷。飞牛负责镜像更新；管理页可热更新网页，或等待作业完成后重启单个业务进程。旧安装按[三容器切换步骤](docs/system-updates.md#首次切换到三容器)迁移。
 
 [架构](docs/architecture.md) · [运维](docs/operations.md) · [更新](docs/system-updates.md) · [恢复](docs/nas-release-recovery.md) · [剧集身份与只读核对](docs/episode-identity-implementation.md)
+
+### FFmpeg 许可与对应源码
+
+官方镜像包含 [FFmpeg](https://ffmpeg.org/) 的精简版 ffprobe，按 [LGPL 2.1 或更新版本](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) 分发。每个已发布镜像摘要内都含该构建的对应源码与许可证，无需登录即可获取。见[如何从镜像取出源码、校验并重建](deploy/ffprobe/RELEASE.md#get-source-by-exact-image-digest)。
