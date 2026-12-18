@@ -73,33 +73,14 @@ jobs:
           echo "normal=$normal" >> "$GITHUB_OUTPUT"
           echo "hold=$hold" >> "$GITHUB_OUTPUT"
           echo "catalog=$catalog" >> "$GITHUB_OUTPUT"
-      - name: Publish normal runtime
-        if: steps.existing.outputs.normal != 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          target: final
-          platforms: linux/amd64
-          push: true
-          build-args: |
-            AUTOMEDIA_REVISION=${{ steps.release.outputs.revision }}
-            AUTOMEDIA_VERSION=${{ steps.release.outputs.version }}
-          tags: ${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
-          cache-from: |
-            type=gha,scope=release-dockerhub
-            type=gha,scope=buildkit
-          cache-to: type=gha,mode=max,scope=release-dockerhub
-      - name: Publish compatible paused runtime
-        if: steps.existing.outputs.hold != 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: deploy/automedia-hold.Dockerfile
-          platforms: linux/amd64
-          push: true
-          build-args: AUTOMEDIA_RUNTIME_IMAGE=${{ steps.release.outputs.image }}:sha-${{ steps.release.outputs.revision }}
-          tags: ${{ steps.release.outputs.image }}:hold-${{ steps.release.outputs.revision }}
-          cache-from: type=gha,scope=release-dockerhub
+      - name: Stage and verify corresponding source before pushing immutable runtime images
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          REVISION: ${{ steps.release.outputs.revision }}
+          VERSION: ${{ steps.release.outputs.version }}
+          NORMAL_EXISTS: ${{ steps.existing.outputs.normal }}
+          HOLD_EXISTS: ${{ steps.existing.outputs.hold }}
+        run: tools/build_ffprobe_release.sh push
       - name: Verify published images and create release catalog
         id: verify
         env:
@@ -119,6 +100,18 @@ jobs:
               exit 1
             fi
           done
+          # No Docker Hub account is required for either public digest or its
+          # embedded corresponding source. Check before publishing any pointer.
+          public_config=$(mktemp -d)
+          trap 'rmdir "$public_config"' EXIT
+          for digest in "$normal_digest" "$hold_digest"; do
+            docker --config "$public_config" pull "$digest"
+          done
+          rmdir "$public_config"
+          trap - EXIT
+          python3 tools/ffprobe_release_source.py "$normal_digest" "$hold_digest" \
+            > /tmp/automedia-release-catalog/ffprobe-corresponding-source.json
+          cat /tmp/automedia-release-catalog/ffprobe-corresponding-source.json
           if [ "$CATALOG_EXISTS" = false ]; then
             docker buildx build --platform linux/amd64 --push --build-arg "AUTOMEDIA_REVISION=$REVISION" \
               --build-arg "AUTOMEDIA_RUNTIME_IMAGE=$normal_digest" -f deploy/release-catalog.Dockerfile -t "$IMAGE:release-$REVISION" /tmp/automedia-release-catalog
@@ -164,7 +157,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: nas-release-set-dockerhub
-          path: /tmp/automedia-release-catalog/published.json
+          path: |
+            /tmp/automedia-release-catalog/published.json
+            /tmp/automedia-release-catalog/ffprobe-corresponding-source.json
           if-no-files-found: error
       - name: Publish update pointer
         env:

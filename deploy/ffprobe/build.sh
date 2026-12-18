@@ -11,15 +11,26 @@ awk '$1 == "Signed-By:" {n++; if ($2 !~ /^\/usr\/share\/keyrings\/debian-archive
 sed -i 's/^Types: deb$/Types: deb deb-src/' "$sources"
 apt-get update
 apt-get install -y --no-install-recommends build-essential dpkg-dev xz-utils nasm pkg-config zlib1g-dev patch
-version=$(apt-cache policy ffmpeg | awk '/Candidate:/ {print $2}')
-test -n "$version" && test "$version" != "(none)"
+binary_version=$(apt-cache policy ffmpeg | awk '/Candidate:/ {print $2}')
+test -n "$binary_version" && test "$binary_version" != "(none)"
+version=$(apt-cache show "ffmpeg=$binary_version" | sed -n 's/^Source: ffmpeg (\([^)]*\)).*$/\1/p' | head -n 1)
+version=${version:-$binary_version}
 mkdir -p /source-artifact /build /runtime/usr/local/bin /runtime/usr/local/lib
 cd /source-artifact
-apt-get source --only-source --download-only "ffmpeg=$version"
+if [ -n "${FFPROBE_REPLAY_SOURCE:-}" ]; then
+  (cd "$FFPROBE_REPLAY_SOURCE" && sha256sum -c SOURCE.SHA256)
+  cp "$FFPROBE_REPLAY_SOURCE"/ffmpeg_* .
+else
+  apt-get source --only-source --download-only "ffmpeg=$version"
+fi
 sha256sum ffmpeg_* > SOURCE.SHA256
 dpkg-source -x ./ffmpeg_*.dsc /build/ffmpeg
 cd /build/ffmpeg
-test "$(dpkg-parsechangelog -S Version)" = "$version"
+if [ -n "${FFPROBE_REPLAY_SOURCE:-}" ]; then
+  version=$(dpkg-parsechangelog -S Version)
+else
+  test "$(dpkg-parsechangelog -S Version)" = "$version"
+fi
 SOURCE_DATE_EPOCH=$(date -ud "$(dpkg-parsechangelog -S Date)" +%s)
 export SOURCE_DATE_EPOCH
 export DEB_BUILD_MAINT_OPTIONS=hardening=+all
@@ -51,7 +62,7 @@ doc=/runtime/usr/share/doc/automedia-ffprobe
 mkdir -p "$doc"
 cp COPYING.LGPLv2.1 LICENSE.md "$doc/"
 cp debian/copyright "$doc/debian-copyright"
-cp /recipe/* /source-artifact/
+cp /recipe/build.sh /recipe/REBUILD.md /source-artifact/
 cp /source-artifact/SOURCE.SHA256 "$doc/"
 LD_LIBRARY_PATH=/runtime/usr/local/lib /runtime/usr/local/bin/ffprobe -version > "$doc/configuration.txt"
 {
@@ -74,3 +85,22 @@ p = {'type':'library','name':'ffmpeg','version':version,'scope':'required',
 doc.joinpath('component.cdx.json').write_text(json.dumps({'bomFormat':'CycloneDX','specVersion':'1.5','version':1,'components':[p]},indent=2)+'\n')
 PY
 cp "$doc/component.cdx.json" /source-artifact/
+
+dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > /source-artifact/TOOLCHAIN.tsv
+printf 'base=%s\narchitecture=%s\nsource_version=%s\ndebian_binary_candidate=%s\nsource_date_epoch=%s\n' \
+  "${AUTOMEDIA_PYTHON_BASE:-unknown}" "$(dpkg --print-architecture)" "$version" "$binary_version" "$SOURCE_DATE_EPOCH" \
+  > /source-artifact/BUILD-ENV
+cp "$sources" /source-artifact/debian.sources
+cp "$doc/COPYING.LGPLv2.1" "$doc/LICENSE.md" "$doc/debian-copyright" /source-artifact/
+if [ -z "${FFPROBE_REPLAY_SOURCE:-}" ]; then
+  for index in /var/lib/apt/lists/*_InRelease; do
+    test -f "$index"
+    cp "$index" "/source-artifact/$(basename "$index")"
+  done
+fi
+mkdir -p /source-layer
+tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
+  --mode='u=rwX,go=rX' -C /source-artifact -cf /source-layer/source.tar .
+gzip -n -9 -c /source-layer/source.tar > /source-layer/corresponding-source.tar.gz
+rm /source-layer/source.tar
+(cd /source-layer && sha256sum corresponding-source.tar.gz > SOURCE-ARCHIVE.SHA256)

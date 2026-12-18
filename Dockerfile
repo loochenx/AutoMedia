@@ -1,3 +1,4 @@
+ARG AUTOMEDIA_PYTHON_BASE=python:3.12-slim
 ARG PROBE_RUNTIME_STAGE=ffprobe-runtime
 FROM node:22-alpine AS frontend
 WORKDIR /frontend
@@ -6,7 +7,7 @@ RUN npm ci
 COPY WebFrontend/ ./
 RUN npm run build
 
-FROM python:3.12-slim AS python-builder
+FROM ${AUTOMEDIA_PYTHON_BASE} AS python-builder
 ENV VIRTUAL_ENV=/opt/venv
 RUN python -m venv "$VIRTUAL_ENV"
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
@@ -14,7 +15,7 @@ WORKDIR /build
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-FROM python:3.12-slim AS ffprobe-reference
+FROM ${AUTOMEDIA_PYTHON_BASE} AS ffprobe-reference
 # Ship a distro-maintained probe. Runtime access still requires both the
 # explicit feature flag and the account-specific HTTPS host allowlist.
 RUN apt-get update \
@@ -24,15 +25,17 @@ RUN apt-get update \
 RUN mkdir -p /usr/share/doc/automedia-ffprobe \
     && dpkg-query -W ffmpeg > /usr/share/doc/automedia-ffprobe/BUILD-ID
 
-FROM python:3.12-slim AS ffprobe-builder
-COPY deploy/ffprobe/ /recipe/
+FROM ${AUTOMEDIA_PYTHON_BASE} AS ffprobe-builder
+ARG AUTOMEDIA_PYTHON_BASE
+COPY deploy/ffprobe/build.sh deploy/ffprobe/REBUILD.md /recipe/
 RUN sh /recipe/build.sh
 
 FROM scratch AS ffprobe-source
 COPY --from=ffprobe-builder /source-artifact/ /
 
-FROM python:3.12-slim AS ffprobe-runtime
+FROM ${AUTOMEDIA_PYTHON_BASE} AS ffprobe-runtime
 COPY --from=ffprobe-builder /runtime/ /
+COPY --from=ffprobe-builder /source-layer/ /usr/share/doc/automedia-ffprobe/
 RUN ldconfig && ffprobe -v error -show_entries stream_side_data_list -sections >/dev/null \
     && test "$(ffprobe -v error -protocols | awk '/^  / {print $1}' | sort -u)" = pipe \
     && ! command -v ffmpeg

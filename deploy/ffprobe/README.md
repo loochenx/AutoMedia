@@ -1,7 +1,15 @@
 # AutoMedia media header probe
 
-This Linux component is built from the exact FFmpeg source version corresponding to the current binary candidate in Debian trixie's authenticated archive/security indexes, including Debian's patches. APT validates the source archives against those indexes. No external FFmpeg binary is downloaded. Output contains the LGPL-2.1-or-later shared libraries (replaceable), ffprobe, source checksums, license notices and a CycloneDX component record. It has pipe I/O only: authentication, networking and bounded input remain in the Python application. A metadata result does not imply playback or complete media verification.
+The container builds an LGPL-2.1-or-later ffprobe from the exact Debian trixie
+source candidate, authenticated by Debian's APT archive keyring. No third-party
+prebuilt media tool is downloaded. It exposes only pipe input and MP4/MKV
+demuxers. Python retains authorized network access, byte/time caps and existing
+feature gates. Metadata inspection does not imply playback or validation of
+the entire underlying video.
 
-**Release/security owner:** AutoMedia maintainers. Rebuild the ffprobe-builder stage without cache (and pull fresh bases) for Debian FFmpeg security updates; do not reuse the old probe layer just because the app code changed. Review Debian's security tracker and the exact source version and run the feature-parity suite before promotion. Debian suite transitions intentionally require review. Record the image digest, source checksums and accompanying exact source artifact together. No special permission to redistribute external codecs is assumed.
-
-Export the matching source and build recipe from the **same BuildKit build/cache** as the candidate: `docker buildx build --target ffprobe-source --output type=local,dest=out/ffprobe-source .`. It contains the original upstream archive, Debian patches, Debian source control file and build instructions; distribute that complete archive alongside any externally distributed image, not just a link to rolling Debian mirrors. Verify SOURCE.SHA256 and BUILD-ID match the image before publishing. Image records are in /usr/share/doc/automedia-ffprobe. The reference build argument is for CI comparisons only, never for publishing latest.
+See [RELEASE.md](RELEASE.md) for source access, evidence, and the release gate,
+and [REBUILD.md](REBUILD.md) for build and dynamic library replacement.
+The `ffprobe-source` BuildKit target exports the unpacked build envelope for
+offline comparison. The `ffprobe-reference` target is only a CI baseline, not
+a publishable runtime. Release normal and hold include the matching source as
+a permanent layer of each image.

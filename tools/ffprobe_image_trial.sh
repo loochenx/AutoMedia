@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # No registry push, release, NAS, media source, or account credentials.
 set -euo pipefail
-: "${GITHUB_SHA:?}" "${RUNNER_TEMP:?}" "${IMAGE_VERSION:?}"
+: "${GITHUB_SHA:?}" "${RUNNER_TEMP:?}" "${IMAGE_VERSION:?}" "${FFPROBE_PYTHON_BASE:?}"
 fixture_dir=$(mktemp -d "$RUNNER_TEMP/ffprobe-fixtures.XXXXXX")
 out="$RUNNER_TEMP/ffprobe-trial"
 mkdir -p "$out"
 common=(--platform linux/amd64 --provenance=false --sbom=false --target final
-        --build-arg "AUTOMEDIA_REVISION=$GITHUB_SHA" --build-arg "AUTOMEDIA_VERSION=$IMAGE_VERSION")
+        --build-arg "AUTOMEDIA_PYTHON_BASE=$FFPROBE_PYTHON_BASE" --build-arg "AUTOMEDIA_REVISION=$GITHUB_SHA" --build-arg "AUTOMEDIA_VERSION=$IMAGE_VERSION")
 full=(--build-arg PROBE_RUNTIME_STAGE=ffprobe-reference)
 docker buildx build "${common[@]}" "${full[@]}" --load -t automedia:ffprobe-reference .
 for mode in reference candidate; do
@@ -25,11 +25,12 @@ for role in automedia:ci automedia-hold:ci; do
        'command -v ffprobe >/dev/null; if command -v ffmpeg; then exit 1; fi; ffprobe -version'
 done
 test "$(sort -u "$out/normal-hold-layers.txt" | wc -l)" -eq 1
-docker buildx build --target ffprobe-source --platform linux/amd64 --output "type=local,dest=$out/corresponding-source" .
+docker buildx build --target ffprobe-source --platform linux/amd64 --build-arg "AUTOMEDIA_PYTHON_BASE=$FFPROBE_PYTHON_BASE" --output "type=local,dest=$out/corresponding-source" .
 test -n "$(find "$out/corresponding-source" -type f -name '*.dsc' -print -quit)"
 docker run --rm --network none --entrypoint cat automedia:ci \
     /usr/share/doc/automedia-ffprobe/BUILD-ID > "$out/BUILD-ID"
 cmp "$out/BUILD-ID" "$out/corresponding-source/BUILD-ID"
+python3 tools/ffprobe_release_source.py automedia:ci automedia-hold:ci | tee "$out/source-receipt.json"
 (cd "$out/corresponding-source" && sha256sum -c SOURCE.SHA256)
 
 { echo '### ffprobe image trial (linux/amd64; gzip, bytes)'; echo '```json'; cat "$out/sizes.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
