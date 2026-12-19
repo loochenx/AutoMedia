@@ -1,4 +1,4 @@
-import { type ChangeEvent, type InputHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type Ref, type ChangeEvent, type InputHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 /**
  * Keeps the locally composed value while an IME is active. URL-backed filters
@@ -10,6 +10,7 @@ export function ImeInput({
   onChange,
   ...props
 }: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange"> & {
+  ref?: Ref<HTMLInputElement>;
   value: string;
   onChange: (event: ChangeEvent<HTMLInputElement>) => void;
 }) {

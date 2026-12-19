@@ -1,7 +1,9 @@
+import { ChevronRight } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
-import { DetailBackLink, Empty, ErrorState, FilterBar, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
+import { DetailBackLink, ErrorState, FilterBar, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
 import { dateTimeLabel } from "../../../uiLabels";
+import { StorageEmpty } from "../components/StorageEmpty";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
 import { TransferBatchDetails } from "../components/TransferBatchDetails";
 import {
@@ -87,14 +89,14 @@ export function TransfersPage() {
           ) : list.listQuery.error ? (
             <ErrorState error={list.listQuery.error} />
           ) : !list.listQuery.data?.items?.length ? (
-            <Empty>暂无符合条件的记录</Empty>
+            <StorageEmpty list={list} />
           ) : (
             <section aria-label={STORAGE_TITLES.transfers + "列表"} className="list">
               <ul className="storage-list">
                 {list.items.map(item => (
-                  <li className="list-row storage-row" key={item.id}>
+                  <li className="list-row storage-row storage-detail-row" key={item.id}>
                     <div>
-                      <strong>{formatTransferBatchTitle(item)}</strong>
+                      <strong id={`batch-title-${encodeURIComponent(item.id)}`}>{formatTransferBatchTitle(item)}</strong>
                       <p>
                         {storageStateLabel("transfers", item.state)}
                         {(item.files ?? 0) > 0 ? " · " + item.files + " 个云端文件" : ""}
@@ -105,10 +107,13 @@ export function TransfersPage() {
                         {item.due_at && item.state === "protected" ? " · 保护至 " + dateTimeLabel(item.due_at) : ""}
                       </p>
                     </div>
-                    <Link className="button-link quiet" ref={restoreId === item.id ? restoreTarget : undefined}
+                    <Link className="button-link quiet" aria-label="查看批次详情" aria-describedby={`batch-title-${encodeURIComponent(item.id)}`}
+                      ref={restoreId === item.id ? restoreTarget : undefined}
                       tabIndex={restoreId === item.id ? 0 : undefined}
                       to={`${TRANSFERS_PATH}/${encodeURIComponent(item.id)}${scope}`}
-                      state={{ openedTransferBatch: item.id }}>查看批次详情</Link>
+                      state={{ openedTransferBatch: item.id }}>
+                      <span>查看批次详情</span><ChevronRight aria-hidden="true" size={18} />
+                    </Link>
                   </li>
                 ))}
               </ul>

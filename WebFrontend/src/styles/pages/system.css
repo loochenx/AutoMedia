@@ -24,7 +24,7 @@
 /* Keep the audit pagination clear of the floating task button on tablets. */
 .gap-outcomes .offset-pager { justify-content: flex-start; }
 .gap-outcomes p { font-size: var(--fs-2); color: var(--text-2); }
-.gap-row .gap-episode-link { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
+.gap-row .gap-episode-link { color: var(--accent-fg-2); display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 .gap-row, .source-row { flex-wrap: wrap; gap: var(--s-3); overflow-wrap: anywhere; }
 .gap-row > div:first-child, .source-row > div:first-child { flex: 1 1 280px; }
 .gap-row details, .source-row details { flex: 1 0 100%; min-width: 0; border-top: 1px solid var(--line-soft); }
@@ -62,7 +62,8 @@
 
 .drive-credential { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
 
-.drive-credential select { width: auto; min-width: 108px; }
+.drive-actions > details[open] { flex: 1 1 100%; min-width: 0; }
+.drive-credential select { width: auto; max-width: 100%; min-width: min(108px, 100%); }
 
 /* 二维码有 220px 宽，扫码期间让整个凭证块独占一行，别把其余按钮挤走。 */
 .drive-credential.scanning { flex: 1 1 100%; justify-content: flex-start; }
@@ -308,9 +309,13 @@
   .op-panel .panel-head { align-items: flex-start; flex-direction: column; gap: var(--s-2); }
   .op-row .row-actions { display: flex; width: 100%; flex-wrap: wrap; justify-content: flex-start; }
   .op-schedule-control, .op-run-control { flex: 1 1 120px; }
-  .log-view article { grid-template-columns: 1fr auto; }
+  .config-panel .form-grid + .form-grid { margin-top: var(--s-5); }
+  .config-panel .field-group > label { display: grid; min-width: 0; gap: var(--s-3); }
+  .log-view article { grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-2) var(--s-3); padding-block: var(--s-4); }
+  .log-view p { font-family: var(--ui-font); font-size: var(--fs-2); }
+  .log-view code { overflow-wrap: anywhere; }
   .log-view code, .log-view p { grid-column: 1 / -1; }
   .page-actions:has(.update-actions), .update-actions { width: 100%; }
-  .update-actions button { flex: 1; }
+  .update-actions button { flex: 1 1 118px; min-height: 48px; }
 }
 

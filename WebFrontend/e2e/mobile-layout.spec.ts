@@ -4,7 +4,7 @@ import { installMobileFixtures } from "./mobileFixtures";
 for (const width of [320, 390, 430, 768, 1024, 1440]) {
   test(`${width}px 的核心页面与触控区域`, async ({ page }, testInfo) => {
     // Each viewport covers dozens of navigations and several full-page screenshots.
-    test.setTimeout(90_000);
+    test.setTimeout(150_000);
     const state = await installMobileFixtures(page);
     state.showcase = true;
     await page.route("**/api/v1/storage/resources?*",route=>route.fulfill({json:{items:[{
@@ -15,6 +15,21 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
       id:"asset-layout",path:"剧集/布局测试剧/S01E04.strm",ownership:"system",
       identity:{kind:"tv",tmdb_id:42,season:1},
     }]}));
+    await page.route("**/api/v1/external-sources", route => route.fulfill({ json: [] }));
+    await page.route("**/api/v1/resources/res-1/episode-resolution", route => route.fulfill({ json: { items: [], seriesOptions: [] } }));
+    await page.route("**/api/v1/reviews/inbox**", route => route.fulfill({ json: { items: [], total: 0, nextCursor: null } }));
+    await page.route("**/api/v1/system/updates", route => route.fulfill({ json: {
+      available: true, connected: true, automatic: false, suiteAutomatic: false, run: null,
+      components: [{ id: "pansou", name: "PanSou", currentVersion: "v1.0.0", latestVersion: "v1.0.1", canUpdate: true, updateAvailable: true }],
+    } }));
+    await page.route("**/api/v1/transfers/batch-scope", route => route.fulfill({ json: {
+      state: "completed", summary: { files: 1, subscriptionDelivered: 1 }, items: [],
+    } }));
+    await page.route("**/api/v1/subscriptions/gaps?*", route => route.fulfill({ json: {
+      total: 1, inventoryBlocked: 0, counts: { all: 1, waiting: 1, unavailable: 0, review: 0, processing: 0 },
+      items: [{ subscriptionId: "sub-1", title: "将夜", season: 1, episode: 3, group: "waiting",
+        searches: [], requiresDecision: false, reason: "等待补搜可用资源" }],
+    } }));
     await page.setViewportSize({ width, height: width >= 768 ? 900 : 844 });
     for (const [name, path] of [
       ["subscriptions", "/subscriptions"], ["archive", "/subscriptions?status=archived"], ["add", "/subscriptions/add"],
@@ -24,15 +39,25 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
       ["media-detail", "/library/media-1"], ["resource-detail", "/resources/res-1"], ["jobs", "/jobs"], ["job-detail", "/jobs/job:mobile-1"],
       ["logs", "/jobs?view=logs"], ["maintenance", "/maintenance"], ["updates", "/manage/updates"],
       ["assets", "/library/assets"], ["import", "/library/import"], ["import-history", "/library/import/history/history-1"],
-      ["config-default", "/config"], ...["player", "pansou", "telegram", "channels", "bot", "paths", "resources", "retention"].map(tab => [`config-${tab}`, `/config?tab=${tab}`]),
+      ["gaps", "/subscriptions/gaps"], ["transfers", "/resources/transfers"], ["batch", "/resources/transfers/batch-scope"],
+      ["recycle", "/resources/recycle"], ["inbox", "/jobs/inbox"], ["queue", "/jobs/queue"], ["follow", "/jobs/follow"],
+      ["decision", "/jobs/decisions/missing"], ["config-default", "/config"], ...["sources", "player", "pansou", "telegram", "channels", "bot", "paths", "resources", "retention"].map(tab => [`config-${tab}`, `/config?tab=${tab}`]),
     ]) {
       await page.goto(path);
       await expect(page.locator(".page-header h1")).toBeVisible();
       if(name==="resource-storage") await expect(page.getByText("需要多看一眼的剧集名称.S02E39.2160p.mkv",{exact:true})).toBeVisible();
       if(name==="upgrade") await expect(page.getByRole("button",{name:"预览洗版"})).toBeVisible();
+      await expect(page.getByText("正在加载…", { exact: true }).first()).toBeHidden();
+      await expect(page.locator("main")).not.toContainText("E2E fixture 未覆盖");
       const overflow = await page.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth }));
       expect(overflow.scroll, `${name} ${width}px 页面横向溢出`).toBeLessThanOrEqual(overflow.width);
       if (width < 768) {
+        const clipped = await page.locator(".module-section-nav a, .module-tabs button, .segmented-counts button").evaluateAll(nodes =>
+          nodes.filter(node => {
+            const box = node.getBoundingClientRect();
+            return box.left < 0 || box.right > innerWidth || node.scrollWidth > node.clientWidth + 1;
+          }).map(node => node.textContent));
+        expect(clipped, name + " 导航与状态无需横滑").toEqual([]);
         const nav = page.getByRole("navigation", { name: "底部导航" });
         await expect(nav).toBeVisible();
         const links = nav.getByRole("link");
@@ -53,7 +78,7 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
         const navBottom = await nav.evaluate(node => node.getBoundingClientRect().bottom);
         expect(navBottom).toBeLessThanOrEqual(await page.evaluate(() => window.innerHeight));
       }
-      const controls = await page.locator("button:visible, .module-section-nav a:visible, .mobile-nav a:visible").evaluateAll(nodes => nodes.map(node => {
+      const controls = await page.locator("button:visible, main a:visible, main summary:visible, .mobile-nav a:visible").evaluateAll(nodes => nodes.map(node => {
         const { height, width } = node.getBoundingClientRect();
         return { label: node.getAttribute("aria-label") || node.textContent?.trim(), height, width };
       }));

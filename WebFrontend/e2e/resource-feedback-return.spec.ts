@@ -29,22 +29,22 @@ test("从筛选后第二页返回获取记录，保留搜索、状态、页码�
   const search = page.getByRole("searchbox", { name: "文件或目录" });
   await search.fill("特别合集");
   await expect.poll(() => requests.some(r => r.query === "特别合集" && r.offset === "0")).toBe(true);
-  const more = page.getByRole("button", { name: /更多筛选/ });
-  if (compact) {
-    await more.click();
-    const dialog = page.getByRole("dialog", { name: "筛选" });
-    await dialog.getByRole("combobox", { name: "状态" }).selectOption("completed");
-    await dialog.getByRole("button", { name: "查看结果" }).click();
-  } else {
-    await page.getByRole("combobox", { name: "状态" }).selectOption("completed");
-  }
+  await expect(page.getByRole("button", { name: /更多筛选/ })).toHaveCount(0);
+  await page.getByRole("combobox", { name: "状态" }).selectOption("completed");
   const pager = page.getByRole("navigation", { name: "获取记录分页" });
   await pager.getByRole("button", { name: "下一页", exact: true }).click();
   await expect(pager).toContainText("第 2 / 2 页");
   const item = page.getByRole("listitem").filter({ hasText: "特别合集第二页" });
   const open = item.getByRole("link", { name: "查看批次详情" });
+  await expect(open).toHaveAccessibleDescription(/特别合集第二页/);
   const original = new URL(page.url());
-  await open.click();
+  if (compact) {
+    const title = await item.locator("strong").boundingBox();
+    if (!title) throw new Error("批次标题不可见");
+    await page.mouse.click(title.x + 8, title.y + 8);
+  } else {
+    await open.click();
+  }
   await expect(page.getByRole("heading", { name: "获取批次详情" })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(original.href);
@@ -159,4 +159,27 @@ test("真实剪贴板分别复制页首与来源完整地址，并只在各自�
   } finally {
     await page.evaluate(() => navigator.clipboard.writeText(""));
   }
+});
+
+test("空页回到第一页保留条件，清除筛选只需一次操作", async ({ page }) => {
+  await installMobileFixtures(page);
+  await page.route("**/api/v1/storage/resources?*", route => route.fulfill({ json: { items: [], total: 0 } }));
+  for (const view of ["files", "transfers", "recycle"]) {
+    await page.goto("/resources/" + view + "?query=长街&offset=50");
+    await page.getByRole("button", { name: "返回第一页" }).click();
+    await expect(page.getByRole("searchbox")).toHaveValue("长街");
+    await page.getByRole("button", { name: "清除筛选" }).click();
+    await expect(page.getByRole("searchbox")).toHaveValue("");
+    await expect(page).toHaveURL(new RegExp("/resources/" + view + "$"));
+  }
+});
+
+test("清空搜索后保留筛选和输入焦点", async ({ page }) => {
+  await installMobileFixtures(page);
+  await page.goto("/resources?query=长街&provider=telegram");
+  await page.getByRole("button", { name: "清空搜索" }).click();
+  await expect(page.getByRole("searchbox")).toBeFocused();
+  await expect(page).toHaveURL(/resources\?provider=telegram$/);
+  await page.getByRole("button", { name: "移除筛选：Telegram" }).click();
+  await expect(page).toHaveURL(/resources$/);
 });

@@ -1,9 +1,11 @@
+import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api } from "../../../api";
-import { Dialog, Empty, ErrorState, FilterBar, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
+import { Dialog, ErrorState, FilterBar, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
 import { dateTimeLabel } from "../../../uiLabels";
+import { StorageEmpty } from "../components/StorageEmpty";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
 import {
   formatStorageDisplayName,
@@ -77,7 +79,8 @@ function FileDetailDialog({ item, onClose }: { item: StorageItem; onClose: () =>
 }
 
 export function CloudFilesPage() {
-  const { offset, keyword, state, listQuery, items, setFilter } = useStorageList("files");
+  const list = useStorageList("files");
+  const { offset, keyword, state, listQuery, items, setFilter } = list;
   const [selectedItem, setSelectedItem] = useState<StorageItem | null>(null);
   const isAttachment = (item: StorageItem) => item.state === "candidate" && isSidecarPath(item.path || "");
   const attachments = items.filter(isAttachment);
@@ -108,20 +111,23 @@ export function CloudFilesPage() {
       ) : listQuery.error ? (
         <ErrorState error={listQuery.error} />
       ) : !listQuery.data?.items?.length ? (
-        <Empty>暂无符合条件的记录</Empty>
+        <StorageEmpty list={list} />
       ) : (
         <section aria-label={STORAGE_TITLES.files + "列表"} className="list">
           <ul className="storage-list">
             {primaryItems.map(item => (
-              <li className="list-row storage-row" key={item.id}>
+              <li className="list-row storage-row storage-detail-row" key={item.id}>
                 <div>
-                  <strong>{formatStorageDisplayName(item)}</strong>
+                  <strong id={`file-title-${encodeURIComponent(item.id)}`}>{formatStorageDisplayName(item)}</strong>
                   <p>
                     {storageStateLabel("files", item.state)}
                     {item.due_at && item.state === "protected" ? " · 保护至 " + dateTimeLabel(item.due_at) : ""}
                   </p>
                 </div>
-                <button type="button" className="quiet" onClick={() => setSelectedItem(item)}>查看文件详情</button>
+                <button type="button" className="quiet" aria-label="查看文件详情"
+                  aria-describedby={`file-title-${encodeURIComponent(item.id)}`} onClick={() => setSelectedItem(item)}>
+                  <span>查看文件详情</span><ChevronRight aria-hidden="true" size={18} />
+                </button>
               </li>
             ))}
           </ul>
@@ -130,12 +136,15 @@ export function CloudFilesPage() {
               <summary>其他文件（{attachments.length}）</summary>
               <ul className="storage-list">
                 {attachments.map(item => (
-                  <li className="list-row storage-row" key={item.id}>
+                  <li className="list-row storage-row storage-detail-row" key={item.id}>
                     <div>
-                      <strong>{item.path?.split("/").at(-1)}</strong>
+                      <strong id={`file-title-${encodeURIComponent(item.id)}`}>{formatStorageDisplayName(item)}</strong>
                       <p>随附文件</p>
                     </div>
-                    <button type="button" className="quiet" onClick={() => setSelectedItem(item)}>查看文件详情</button>
+                    <button type="button" className="quiet" aria-label="查看文件详情"
+                      aria-describedby={`file-title-${encodeURIComponent(item.id)}`} onClick={() => setSelectedItem(item)}>
+                      <span>查看文件详情</span><ChevronRight aria-hidden="true" size={18} />
+                    </button>
                   </li>
                 ))}
               </ul>
