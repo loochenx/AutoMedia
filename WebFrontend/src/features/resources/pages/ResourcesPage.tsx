@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
 import { Dialog, Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, Status } from "../../../shared/ui";
@@ -17,6 +17,8 @@ type TelegramStats = {
   channelHealth?: "ok" | "retrying" | "error";
   lastSyncedAt?: string | null;
 };
+
+const obsoleteFilters = ["accessCode", "sourceState", "sort"];
 
 export function ResourcesPage() {
   const [params] = useSearchParams();
@@ -35,7 +37,7 @@ export function ResourcesPage() {
 
 function ResourceSearchPage() {
   const navigate = useNavigate();
-  const { state: origin } = useLocation();
+  const { state: origin, hash } = useLocation();
   const [params, setParams] = useSearchParams();
   useIgnoreDraftParams(["intakeOp", "packOp"], params.get("action") === "message");
   const [filters, update, reset, applyFilters] = useFilters({ query: "", cloudType: "", transferType: "", provider: "", linkState: "" });
@@ -72,21 +74,14 @@ function ResourceSearchPage() {
   });
   const items = list.data?.pages.flatMap((page) => page.items) || [];
 
-  useEffect(() => {
-    // setSearchParams navigates even when it returns the params unchanged, so
-    // running this while a legacy "?id=" URL is redirecting would replace the
-    // redirect with the list URL again.
-    if (legacyId) return;
-    setParams((current) => {
-      if (!["accessCode", "sourceState", "sort"].some((key) => current.has(key))) return current;
-      const next = new URLSearchParams(current);
-      next.delete("accessCode");
-      next.delete("sourceState");
-      next.delete("sort");
-      next.delete("cursor");
-      return next;
-    }, { replace: true });
-  }, [setParams, legacyId]);
+  useLayoutEffect(() => {
+    // A same-URL replace still writes browser history and can undo Back.
+    // Normalize only legacy list URLs, before paint, not after a user navigation.
+    if (legacyId || !obsoleteFilters.some((key) => params.has(key))) return;
+    const next = new URLSearchParams(params);
+    [...obsoleteFilters, "cursor"].forEach((key) => next.delete(key));
+    void navigate({ search: next.toString(), hash }, { replace: true, state: origin });
+  }, [hash, legacyId, navigate, origin, params]);
 
   const telegramLastSync = telegram.data?.lastSyncedAt || stats.data?.latestTelegramSyncAt;
   const telegramStale = Boolean(
