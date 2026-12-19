@@ -11,7 +11,7 @@ import type { components } from "../../../generated/api";
 import { useActionFeedback } from "../../../hooks";
 import { dateTimeLabel, episodeCoordinateLabel, gapGroupLabels, linkKindLabel, sourceLabel } from "../../../uiLabels";
 import { usePosterListReturn } from "../../../shared/components/posterReturn";
-import { withGapOrigin } from "../../../shared/lib/detailNav";
+import { gapListUrl, withGapOrigin } from "../../../shared/lib/detailNav";
 
 type Gap = components["schemas"]["GapItem"];
 type GapPage = components["schemas"]["GapPage"];
@@ -79,8 +79,7 @@ export function SubscriptionGapsPage() {
     (checkedScope?.season ?? null)!==(season===null?null:Number(season)) ||
     (checkedScope?.episode ?? null)!==(episode===null?null:Number(episode)));
   const data = wrongScope ? undefined : list.data;
-  const query = params.toString();
-  const gapList = usePosterListReturn(location.pathname + (query ? "?" + query : ""), data?.items.length ?? 0);
+  const gapList = usePosterListReturn(gapListUrl(params), data?.items.length ?? 0);
   const batchIds = filter === "waiting" ? (data?.items ?? []).flatMap(
     item => item.taskId && item.canSearch && !episodeWorkActive(item.episodeWork) ? [item.taskId] : [],
   ) : [];

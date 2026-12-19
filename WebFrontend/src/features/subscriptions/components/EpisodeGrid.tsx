@@ -77,11 +77,11 @@ export function EpisodeSection({
     ? episodes
     : episodes.filter((episode) => inEpisodeFilter(episode, bucket));
   const seasons = [...new Set(visible.map((episode) => Number(episode.season)))].sort((a, b) => a - b);
-  const focusSeason = Number((focusEpisode || "").split("x")[0]);
+  const focusSeason = focusEpisode ? Number(focusEpisode.split("x")[0]) : null;
   const opened = new Set(seasons.filter((season) => visible.some(
     (episode) => Number(episode.season) === season && episodeBucket(episode) === "attention",
   )));
-  if (focusSeason) opened.add(focusSeason);
+  if (focusSeason !== null) opened.add(focusSeason);
   if (!opened.size && seasons.length) opened.add(seasons[0]);
 
   const grid = (rows: SubscriptionEpisode[]) => (

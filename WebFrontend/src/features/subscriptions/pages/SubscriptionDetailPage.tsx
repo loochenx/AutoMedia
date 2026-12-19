@@ -119,8 +119,9 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     if (scrolledTo.current === focusEpisode) return;
     const card = grid.current?.querySelector<HTMLElement>(`[data-episode="${CSS.escape(focusEpisode)}"]`);
     if (!card) return;
-    scrolledTo.current = focusEpisode;
     card.focus({ preventScroll: true });
+    if (document.activeElement !== card) return;
+    scrolledTo.current = focusEpisode;
     card.scrollIntoView({ block: "center", behavior: "instant" });
   }, [focusEpisode, episodesLoaded]);
   const refresh = async (fileTask?: components["schemas"]["TransferFileReviewTask"]) => {
