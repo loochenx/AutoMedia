@@ -12,6 +12,12 @@ test("跟进任务在导航提示，不占正文；重试确认与解除跟进�
     id:"job:mobile-1", title:"跟进失败示例", kind:"demo", state:"failed", canRetry:true, canResubmit:true,
     error:{message:"raw-private-error fixture"},
   }], missingIds:[]}}));
+  await page.route("**/api/v1/notifications", route => route.fulfill({
+    json: { decisionInbox: true, unread: 0, items: [], conditions: [] },
+  }));
+  await page.route("**/api/v1/reviews/inbox?*", route => route.fulfill({
+    json: { items: [], total: 3 },
+  }));
   await page.goto("/config?tab=paths");
   const main = page.getByRole("main");
   await expect(main.getByRole("heading",{name:"配置中心"})).toBeVisible();
@@ -20,7 +26,12 @@ test("跟进任务在导航提示，不占正文；重试确认与解除跟进�
   await expect(tasks.locator(".task-follow-count")).toHaveText("1");
   await expect(tasks).toHaveAttribute("href","/jobs");
   await expect(tasks).toContainText("跟进 1");
-  await expect(tasks).toHaveAccessibleDescription(/我的 1 项跟进，1 项待处理/);
+  await expect(tasks).toHaveAccessibleDescription("本浏览器跟进 1 项任务，其中 1 项待处理");
+  await page.getByRole("button", {name:"通知", exact:true}).click();
+  const notifications = page.getByRole("dialog", {name:"通知"});
+  await expect(notifications.getByRole("button", {name:"待我处理 · 全部 3 项"})).toBeVisible();
+  await notifications.getByRole("button", {name:"关闭"}).click();
+  await expect(notifications).toHaveCount(0);
   await expect(page.locator(".job-float")).toHaveCount(0);
   await expect(main.getByText("跟进失败示例")).toHaveCount(0);
   await tasks.click();

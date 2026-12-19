@@ -111,7 +111,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
           <button type="button" onClick={() => void query.refetch()}>重试</button>
         </div>
       ) : <Loading />)}
-      {pending!=null && pending>0 && <button type="button" onClick={()=>go("/jobs/inbox")}>待我处理 · {pending} 项</button>}
+      {pending!=null && pending>0 && <button type="button" onClick={()=>go("/jobs/inbox")}>待我处理 · 全部 {pending} 项</button>}
       {conditions.length > 0 && (
         <section className="notification-alerts" aria-label="实时告警">
           {conditions.map(({ id, tone, message, href }) => (

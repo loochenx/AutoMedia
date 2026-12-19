@@ -253,14 +253,15 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     { states: ["succeeded"], label: "已完成" },
     { states: ["cancelled"], label: "已取消" },
   ];
-  const summary = [
-    trackedIds.length ? `我的 ${trackedIds.length} 项跟进` : "",
-    ...groups.flatMap(group => {
-      const count = sorted.filter(item => group.states.includes(item.state)).length;
-      return count ? [`${count} 项${group.label}`] : [];
-    }),
-    trackedIds.length && readState === "error" ? "进度读取失败" : "",
-  ].filter(Boolean).join("，");
+  const followBreakdown = groups.flatMap(group => {
+    const count = sorted.filter(item => group.states.includes(item.state)).length;
+    return count ? [`${count} 项${group.label}`] : [];
+  }).join("、");
+  const summary = trackedIds.length ? [
+    `本浏览器跟进 ${trackedIds.length} 项任务`,
+    followBreakdown && `其中 ${followBreakdown}`,
+    readState === "error" && "进度读取失败",
+  ].filter(Boolean).join("，") : "";
   const content = <>
     {confirmation.element}
     {readState === "error" && <p role="status">{sorted.length ? "进度暂未更新，显示上次结果。" : "跟进任务读取失败，稍后自动重试。"}</p>}
