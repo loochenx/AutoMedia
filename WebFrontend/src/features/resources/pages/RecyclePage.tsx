@@ -3,10 +3,11 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, post } from "../../../api";
 import { useActionFeedback } from "../../../hooks";
 import { createRequestId } from "../../../requestId";
-import { ActionNotice, DetailBackLink, Empty, ErrorState, FilterBar, Loading, OffsetPager, PageHeader, useConfirm } from "../../../shared/ui";
+import { ActionNotice, DetailBackLink, ErrorState, FilterBar, Loading, OffsetPager, PageHeader, useConfirm } from "../../../shared/ui";
 import { dateTimeLabel } from "../../../uiLabels";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
 import { decisionHref, useDecisionLinks } from "../../jobs/decisionInbox";
+import { StorageEmpty } from "../components/StorageEmpty";
 import { RecycleOperationReceipt, type RecycleDecision } from "../components/RecycleOperationReceipt";
 import {
   canDecideRecycle,
@@ -40,7 +41,8 @@ export function RecyclePage() {
   const client = useQueryClient();
   const confirmation = useConfirm();
   const action = useActionFeedback();
-  const { offset, keyword, state, listQuery, items, setFilter } = useStorageList("recycle", { entry });
+  const list = useStorageList("recycle", { entry });
+  const { offset, keyword, state, listQuery, items, setFilter } = list;
 
   const stateOptions: Array<[string, string]> = [
     ["", "全部状态"],
@@ -128,7 +130,7 @@ export function RecyclePage() {
       ) : listQuery.error ? (
         <ErrorState error={listQuery.error} />
       ) : !listQuery.data?.items?.length ? (
-        <Empty>暂无符合条件的记录</Empty>
+        <StorageEmpty list={list} />
       ) : (
         <section aria-label={STORAGE_TITLES.recycle + "列表"} className="list">
           <ul className="storage-list">
@@ -171,7 +173,7 @@ export function RecyclePage() {
           </ul>
           <OffsetPager
             label={STORAGE_TITLES.recycle + "分页"}
-            offset={entry ? 0 : offset}
+            offset={offset}
             limit={STORAGE_PAGE_LIMIT}
             total={listQuery.data.total}
             disabled={listQuery.isFetching}

@@ -5,7 +5,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, patch, post } from "../../../api";
 import { CloudFolderPicker } from "../../../shared/components/CloudFolderPicker";
 import { ActionNotice, ErrorState, Loading, SwitchField, useConfirm, SegmentedFilter } from "../../../shared/ui";
-import { useActionFeedback } from "../../../hooks";
+import { useActionFeedback, useCompactHeader } from "../../../hooks";
 import { useUnsavedChanges } from "../../../app/navigation/DraftContext";
 import type { Drive, Settings, SettingsSaveResult } from "../../../types";
 import { tmdbHostLabel, tmdbHostOptions } from "../../../uiLabels";
@@ -302,6 +302,16 @@ function NumberChoices({ label, value, options, format, onChange }: {
   format: (value: number) => string;
   onChange: (value: number) => void;
 }) {
+  const compact = useCompactHeader();
+  if (compact) {
+    return <label>
+      <span>{label}</span>
+      <select value={value} onChange={event => onChange(Number(event.target.value))}>
+        {!options.includes(value) && <option value={value}>{format(value)}</option>}
+        {options.map(option => <option key={option} value={option}>{format(option)}</option>)}
+      </select>
+    </label>;
+  }
   return (
     <SegmentedFilter
       label={label}

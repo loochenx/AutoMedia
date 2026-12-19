@@ -14,14 +14,14 @@ export function SegmentedFilter({
 }: {
   label: string;
   value: string;
-  options: Array<[value: string, label: string]>;
+  options: Array<[value: string, label: string, count?: number | string]>;
   onChange: (value: string) => void;
   showLabel?: boolean;
   disabled?: boolean;
 }) {
   const choices = (
-    <div className="segmented" role="group" aria-label={label}>
-      {options.map(([option, text]) => (
+    <div className={options.some(option => option[2] != null) ? "segmented segmented-counts" : "segmented"} role="group" aria-label={label}>
+      {options.map(([option, text, count]) => (
         <button
           key={option}
           type="button"
@@ -29,7 +29,7 @@ export function SegmentedFilter({
           aria-pressed={option === value}
           onClick={() => onChange(option)}
         >
-          {text}
+          {text}{count != null && <> <b>{count}</b></>}
         </button>
       ))}
     </div>
@@ -65,6 +65,8 @@ export function FilterBar({
 }) {
   const compact = useCompactHeader();
   const visible = compact ? [...filters, ...compactFilters] : filters;
+  const searchInput = useRef<HTMLInputElement>(null);
+  const folded = compact ? visible.length > 1 : visible.length > FOLD_AFTER;
   const applied = visible.flatMap(filter => {
     const option = filter.options.find(([value]) => value === filter.value);
     return option && option !== filter.options[0] ? [{ filter, label: option[1] }] : [];
@@ -72,9 +74,10 @@ export function FilterBar({
   return (
     <div className="filter-bar">
       {search && (
-        <label className="filter-search">
+        <div className="filter-search">
           <Search size={16} />
           <ImeInput
+            ref={searchInput}
             type="search"
             aria-label={search.placeholder}
             enterKeyHint="search"
@@ -83,13 +86,22 @@ export function FilterBar({
             placeholder={search.placeholder}
             onChange={(event) => search.onChange(event.target.value)}
           />
-        </label>
+          {search.value && (
+            <button type="button" className="quiet icon-button" aria-label="清空搜索"
+              onClick={() => {
+                searchInput.current?.focus({ preventScroll: true });
+                search.onChange("");
+              }}>
+              <X size={16} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       )}
       {children}
-      {visible.length > 0 && (compact || visible.length > FOLD_AFTER)
+      {folded
         ? <MoreFilters filters={visible} onApply={onApplyFilters} />
-        : visible.map((filter) => <FilterField key={filter.key} filter={filter} />)}
-      {showApplied && compact && applied.length > 0 && (
+        : visible.map((filter) => <FilterField key={filter.key} filter={filter} native={compact} />)}
+      {showApplied && folded && applied.length > 0 && (
         <div className="applied-filters" role="group" aria-label="已生效的筛选">
           {applied.map(({ filter, label }) => (
             <button type="button" key={filter.key} aria-label={`移除筛选：${label}`} onClick={() => filter.onChange(filter.options[0]?.[0] ?? "")}>
@@ -102,8 +114,8 @@ export function FilterBar({
   );
 }
 
-function FilterField({ filter, showLabel = false }: { filter: FilterSelect; showLabel?: boolean }) {
-  if (filter.segmented) {
+function FilterField({ filter, showLabel = false, native = false }: { filter: FilterSelect; showLabel?: boolean; native?: boolean }) {
+  if (filter.segmented && !native) {
     return <SegmentedFilter label={filter.label} value={filter.value} options={filter.options}
       onChange={filter.onChange} showLabel={showLabel} />;
   }
@@ -154,7 +166,7 @@ function MoreFilters({ filters, onApply }: { filters: FilterSelect[]; onApply?: 
         type="button"
         className={active.length ? "subtle" : undefined}
         aria-expanded={open}
-        aria-haspopup="dialog"
+        aria-haspopup={compact ? "dialog" : undefined}
         ref={trigger}
         onClick={(event) => {
           if (compact) event.currentTarget.focus({ preventScroll: true });

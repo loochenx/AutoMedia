@@ -76,7 +76,7 @@
   .resource-row .resource-source { grid-area: source; }
   .resource-row .status { grid-area: state; align-self: center; }
   .resource-row time { grid-area: date; align-self: center; justify-self: end; }
-  .resource-row > span, .resource-row time { color: var(--muted); font-size: var(--fs-1); }
+  .resource-row > span:not(.status), .resource-row time { color: var(--muted); font-size: var(--fs-2); }
   .resource-detail-tabs { display: flex; overflow-x: auto; top: calc(var(--topbar-height) + env(safe-area-inset-top, 0px)); }
   .resource-detail-tabs button { flex: 1 0 auto; padding-inline: 4px; font-size: 14px; white-space: nowrap; }
   .share-panel { grid-template-columns: 1fr; }

@@ -122,6 +122,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
           onChange: (value) => update("q", value),
         }}
       >
+        {!archived && <button type="button" aria-pressed={gapsOnly} onClick={toggleGaps}>只看缺集</button>}
         {!archived && <SegmentedFilter
           label="订阅状态"
           value={statusFilter}
@@ -136,7 +137,6 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
             });
           }}
         />}
-        {!archived && <button type="button" aria-pressed={gapsOnly} onClick={toggleGaps}>只看缺集</button>}
       </FilterBar>
       {!archived && waitingInventory && <SubscriptionInventoryNotice block={waitingInventory.inventoryBlock} />}
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (

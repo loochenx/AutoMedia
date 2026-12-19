@@ -12,12 +12,12 @@ const EPISODE_BUCKETS: Array<[value: string, label: string]> = [
 ];
 
 const BUCKET_EMPTY: Record<string, string> = {
-  attention: "这一部没有等着人动手的分集",
+  attention: "暂无需要处理的分集",
   waiting: "暂无等待中的分集",
-  running: "没有正在跑的分集",
-  library: "还没有入库的分集",
+  running: "暂无进行中的分集",
+  library: "暂无已入库的分集",
   pending: "暂无已确认的缺集",
-  upcoming: "没有已排期的待播分集",
+  upcoming: "暂无已排期的待播分集",
 };
 
 const LIBRARY_STATES = new Set(["completed", "adopted"]);
@@ -106,7 +106,9 @@ export function EpisodeSection({
       </FilterBar>
       <div ref={gridRef}>
         {!visible.length ? (
-          <Empty hint="可切换筛选或查看全部。">
+          <Empty action={bucket !== "all" && episodes.length > 0 && (
+            <button type="button" onClick={() => onBucket("all")}>查看全部分集</button>
+          )}>
             {BUCKET_EMPTY[bucket] || "还没有分集记录"}
           </Empty>
         ) : seasons.length < 2 ? grid(visible) : seasons.map((season) => {

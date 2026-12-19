@@ -143,10 +143,17 @@ export function useStorageList(view: StorageView, options?: { entry?: string; en
       return next;
     });
 
+  const clearFilters = () => setParams(previous => {
+    const next = new URLSearchParams(previous);
+    for (const key of ["query", "state", "offset"]) next.delete(key);
+    return next;
+  });
+
   return {
+    clearFilters,
     params,
     setParams,
-    offset,
+    offset: entry ? 0 : offset,
     keyword,
     state,
     listQuery,

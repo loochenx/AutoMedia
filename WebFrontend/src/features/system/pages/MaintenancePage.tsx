@@ -64,7 +64,7 @@ function InventoryScanSchedule() {
   return <section className="panel" id="inventory-schedule">
     <h2>媒体目录定时扫描</h2>
     {inventory.isLoading ? <Loading /> : inventory.error ? <ErrorState error={inventory.error} /> : !roots.length
-      ? <p className="muted">暂无已登记目录。<Link to="/library/assets">查看媒体目录</Link></p>
+      ? <div className="row-actions"><span className="muted">暂无已登记目录</span><Link className="button-link" to="/library/assets">查看媒体目录</Link></div>
       : roots.map(root => <InventoryScheduleToggle key={root.id} root={root} />)}
   </section>;
 }

@@ -17,7 +17,7 @@ test("任务主入口优先展示待处理，显式分组不被覆盖", async ({
   failed = 19;
   await page.goto("/jobs?state=running");
   await expect(page.getByRole("button", { name: "进行中 0" })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "查看待我处理的任务" }).click();
+  await page.getByRole("button", { name: "查看待办" }).click();
   await expect(page).toHaveURL(/state=attention$/);
 });
 

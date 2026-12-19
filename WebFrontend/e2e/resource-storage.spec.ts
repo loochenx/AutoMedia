@@ -18,7 +18,9 @@ test("旧云端文件链接保留分页并跳到资源模块，浏览只读",asy
   });
   await page.goto("/library/upgrades?view=cloud-files&offset=50");
   await expect(page).toHaveURL(/\/resources\/files\?offset=50/);
-  await page.getByText("查看文件详情").click();
+  const details = page.getByRole("button", { name: "查看文件详情" });
+  await expect(details).toHaveAccessibleDescription("当前文件.mkv");
+  await details.click();
   await expect(page.getByText("/incoming/原始文件.mkv")).toBeVisible();
   await expect(page.getByRole("link",{name:"查看原获取批次"})).toHaveAttribute("href","/resources/transfers/batch-2");
   await page.getByRole("dialog").getByRole("button",{name:"关闭"}).click();

@@ -269,9 +269,9 @@ export function SystemUpdatesPage() {
   </button>;
 
   return <>
-    <PageHeader title="系统更新" extra={<div className="row-actions">
+    <PageHeader title="系统更新" extra={<div className={showLegacyInstall ? "update-actions" : "row-actions"}>
       {showInstallAction && !reconnecting ? installButton : <button key={reconnecting ? "reconnect" : "check"} type="button"
-        className={!reconnecting && !nasRequired ? "primary" : undefined}
+        className={!reconnecting && !nasRequired && !showLegacyInstall ? "primary" : undefined}
         disabled={action.busy || (!reconnecting && (!value?.available || running))}
         aria-busy={submitting === "check" || (running && operation === "check")}
         onClick={reconnecting ? () => { if (intent) void receipt.refetch(); reconnect(); }

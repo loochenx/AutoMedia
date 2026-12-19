@@ -121,7 +121,7 @@ export function SubscriptionGapsPage() {
         <Link className="button-link quiet" to="/library/assets">查看库存</Link>
       </aside>}
       <SegmentedFilter label="按处理进度筛选" value={filter} disabled={action.busy}
-        options={filters.map(key => [key, `${gapGroupLabels[key]} ${data.inventoryBlocked && !data.counts[key] ? "—" : data.counts[key]}`])}
+        options={filters.map(key => [key, gapGroupLabels[key], data.inventoryBlocked && !data.counts[key] ? "—" : data.counts[key]])}
         onChange={value => setPage(value === "all" ? {} : { filter: value })} />
       <ActionNotice feedback={submittedScope === scopeKey ? action.feedback : null} />
       <JobReceipt jobId={receipt.jobId} href={withGapOrigin(jobDetailUrl(receipt.jobId), params)} label="查看本轮补搜" />

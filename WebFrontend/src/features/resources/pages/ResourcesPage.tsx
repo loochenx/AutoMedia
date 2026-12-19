@@ -212,7 +212,7 @@ function ResourceResults({ items, onOpen }: { items: ResourceListItem[]; onOpen:
           <span className="resource-transfer">{item.transferLabel || transferLabel(item.transferType)}</span>
           <span className="resource-kind">{resourceKind(item.structuredKind)}</span>
           <span className="resource-source">{sourceSummary(item)}</span>
-          {item.linkState !== "unchecked" ? <Status value={item.linkState} label={linkStateLabel(item.linkState)} /> : <span aria-label="链接尚未检测">—</span>}
+          <Status value={item.linkState} label={linkStateLabel(item.linkState)} />
           <time>{resourceDate(item.latestPublishedAt)}</time>
         </button>
       ))}

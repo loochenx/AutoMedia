@@ -16,8 +16,10 @@ import { decisionHref, useDecisionInbox } from "../decisionInbox";
 import { ResourceReviewPanel } from "../../resources/components/ResourceReviewPanel";
 
 function jobMetadata(job: JobSummary, state: string) {
-  const labels = [job.functionLabel, !isFinishedJob(job.state) && job.stage && pipelineStageLabel(job.stage),
-    job.source && sourceLabel(job.source)];
+  const stage = !isFinishedJob(job.state) && job.stage ? pipelineStageLabel(job.stage) : "";
+  const action = job.functionLabel;
+  const showAction = action && !job.title.includes(action) && !stage.includes(action);
+  const labels = [showAction && action, stage, job.source && sourceLabel(job.source)];
   return [...new Set(labels.filter(label => label && label !== state))].join(" · ");
 }
 
@@ -368,7 +370,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
             <Empty action={activeFunction || attention
               ? <button type="button" onClick={() => selectFilters("", "")}>清除筛选</button>
               : bucket.key !== "attention" && hasAttention
-                ? <button type="button" onClick={() => selectBucket("attention")}>查看待我处理的任务</button>
+                ? <button type="button" onClick={() => selectBucket("attention")}>查看待办</button>
                 : undefined}>
               {activeFunction || attention ? "没有匹配的任务" : "暂无任务"}
             </Empty>

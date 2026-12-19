@@ -356,7 +356,7 @@ test("批次详情把 STRM 交付和待选候选分开显示", async ({ page }) 
   }}));
   await page.goto("/resources");
   await page.getByRole("link",{name:"获取记录",exact:true}).click();
-  await page.getByText("查看批次详情",{exact:true}).click();
+  await page.getByRole("link",{name:"查看批次详情",exact:true}).click();
   await expect(page.getByText("第 1 季第 1 集 · 已交付，有 STRM 回执")).toBeVisible();
   await expect(page.getByText("· 候选待选，未换版",{exact:false})).toBeVisible();
   await expect(page.getByRole("link",{name:"第2集.strm"})).toHaveAttribute("href","/library/upgrades?run=run-demo&item=item-b");
