@@ -38,6 +38,7 @@ export function Drives() {
   const [adding, setAdding] = useState(false);
   const [transferFor, setTransferFor] = useState<Drive | null>(null);
   const [transferPending, setTransferPending] = useState(false);
+  const [transferUnconfirmed, setTransferUnconfirmed] = useState(false);
   const [transferReceipt, setTransferReceipt] = useState(recentTransferReceipt);
   const rememberTransfer = (kind: TransferReceipt["kind"]) => {
     // Store acceptance only, never the request fields or provider response.
@@ -74,6 +75,8 @@ export function Drives() {
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       {!transferFor && <TransferReceiptNotice receipt={transferReceipt} />}
+      {!transferFor && transferPending && <p role="status">正在提交测试，关闭窗口不会取消请求。</p>}
+      {!transferFor && !transferPending && transferUnconfirmed && <p role="status">此次测试未获确认，未自动重试。</p>}
       {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty>暂无网盘</Empty> : (
         <div className="system-status-list">
           {drives.data.map((drive) => {
@@ -123,8 +126,8 @@ export function Drives() {
                     {
                       key: "transfer",
                       label: "转存/离线测试",
-                      disabled: action.busy || circuitOpen || credentialInvalid || !credentialConfigured,
-                      onSelect: () => setTransferFor(drive),
+                      disabled: action.busy || transferPending || circuitOpen || credentialInvalid || !credentialConfigured,
+                      onSelect: () => { setTransferUnconfirmed(false); setTransferFor(drive); },
                     },
                     {
                       key: "delete",
@@ -156,9 +159,11 @@ export function Drives() {
       )}
       {transferFor && (
         <Dialog title={`${transferFor.name} · 转存/离线测试`} initialFocus="input"
-          closeDisabled={transferPending} onClose={() => setTransferFor(null)}>
+          pendingExitMessage={transferPending ? "关闭窗口不会取消已提交的测试；本次填写内容将丢失。" : undefined}
+          onClose={() => setTransferFor(null)}>
           <TransferReceiptNotice receipt={transferReceipt} />
-          <TransferTestForm drive={transferFor} onAccepted={rememberTransfer} onPending={setTransferPending} />
+          <TransferTestForm drive={transferFor} onAccepted={rememberTransfer} onPending={setTransferPending}
+            onUnconfirmed={() => setTransferUnconfirmed(true)} />
         </Dialog>
       )}
     </section>
@@ -226,10 +231,11 @@ function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => vo
   );
 }
 
-function TransferTestForm({ drive, onAccepted, onPending }: {
+function TransferTestForm({ drive, onAccepted, onPending, onUnconfirmed }: {
   drive: Drive;
   onAccepted: (kind: TransferReceipt["kind"]) => void;
   onPending: (pending: boolean) => void;
+  onUnconfirmed: () => void;
 }) {
   const action = useActionFeedback();
   const [shareUrl, setShareUrl] = useState("");
@@ -258,6 +264,9 @@ function TransferTestForm({ drive, onAccepted, onPending }: {
             if (current.get("shareUrl") === shareUrl && current.get("targetCid") === targetCid) markFormSaved(form);
             setAccepted(submission);
             onAccepted(result.transferType === "ed2k" || result.transferType === "magnet" ? "offline" : "share");
+          } catch (error) {
+            onUnconfirmed();
+            throw error;
           } finally {
             onPending(false);
           }

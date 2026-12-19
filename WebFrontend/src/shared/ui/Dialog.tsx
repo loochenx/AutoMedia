@@ -28,7 +28,7 @@ export function Dialog({
   initialFocus,
   presentation = "fullscreen",
   className,
-  closeDisabled = false,
+  pendingExitMessage,
   onClose,
   children,
 }: {
@@ -38,17 +38,18 @@ export function Dialog({
   initialFocus?: string;
   presentation?: "fullscreen" | "sheet";
   className?: string;
-  closeDisabled?: boolean;
+  pendingExitMessage?: string;
   onClose: () => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement | null>(null);
   const pressedBackdrop = useRef(false);
   const { dirty, reset } = useFormDrafts(ref, presentation === "fullscreen");
-  const [discard, setDiscard] = useState(false);
+  const [discard, setDiscard] = useState<"draft" | { pendingMessage: string } | null>(null);
+  const pendingExit = typeof discard === "object" ? discard?.pendingMessage : undefined;
   const requestClose = () => {
-    if (closeDisabled) return;
-    if (dirty) setDiscard(true);
+    if (pendingExitMessage) setDiscard({ pendingMessage: pendingExitMessage });
+    else if (dirty) setDiscard("draft");
     else ref.current?.close();
   };
 
@@ -85,17 +86,17 @@ export function Dialog({
         <h2>{title}</h2>
         <div className="dialog-head-actions">
           {actions}
-          <button className="quiet dialog-close" aria-label="关闭" disabled={closeDisabled} onClick={requestClose}>
+          <button className="quiet dialog-close" aria-label="关闭" onClick={requestClose}>
             <X size={16} />
           </button>
         </div>
       </header>
       <div className="dialog-body">{children}</div>
-      {discard && <Dialog title="放弃尚未保存的修改？" presentation="sheet" onClose={() => setDiscard(false)}>
-        <p>关闭后，本次填写的内容将丢失。</p>
+      {discard && <Dialog title={pendingExit ? "关闭测试窗口？" : "放弃尚未保存的修改？"} presentation="sheet" onClose={() => setDiscard(null)}>
+        <p>{pendingExit || "关闭后，本次填写的内容将丢失。"}</p>
         <div className="button-row dialog-footer">
-          <button type="button" onClick={() => setDiscard(false)}>继续编辑</button>
-          <button type="button" className="danger" onClick={() => { reset(); ref.current?.querySelectorAll("form").forEach(form => form.dispatchEvent(new CustomEvent("automedia:form-saved", { bubbles: true }))); ref.current?.close(); }}>放弃修改并关闭</button>
+          <button type="button" onClick={() => setDiscard(null)}>{pendingExit ? "返回测试" : "继续编辑"}</button>
+          <button type="button" className={pendingExit ? "quiet" : "danger"} onClick={() => { reset(); ref.current?.querySelectorAll("form").forEach(form => form.dispatchEvent(new CustomEvent("automedia:form-saved", { bubbles: true }))); ref.current?.close(); }}>{pendingExit ? "关闭窗口" : "放弃修改并关闭"}</button>
         </div>
       </Dialog>}
     </dialog>

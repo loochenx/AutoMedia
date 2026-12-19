@@ -131,10 +131,12 @@ for (const close of ["关闭","Escape"] as const) test(`115 接受后按 ${close
   await expect.poll(()=>calls.length).toBe(1);
   await expect(submit).toBeDisabled();
   await expect(dialog.getByRole("status").filter({hasText:"正在提交测试"})).toBeVisible();
-  await expect(dialog.getByRole("button",{name:"关闭", exact:true})).toBeDisabled();
   await page.keyboard.press("Escape");
-  await expect(dialog).toBeVisible();
+  const pendingClose = page.getByRole("dialog",{name:"关闭测试窗口？"});
+  await expect(pendingClose).toContainText("关闭窗口不会取消已提交的测试");
   await expect(discard(page)).toHaveCount(0);
+  await pendingClose.getByRole("button",{name:"返回测试"}).click();
+  await expect(dialog).toBeVisible();
   expect(calls).toHaveLength(1);
   finish();
   const shown = dialog.getByRole("status").filter({hasText:receipt});
@@ -157,6 +159,25 @@ for (const close of ["关闭","Escape"] as const) test(`115 接受后按 ${close
   const stored = await page.evaluate(() => JSON.parse(sessionStorage.getItem("automedia.115-test-receipt.v1") ?? "null"));
   expect(stored).toEqual({kind:"share",acceptedAt:expect.any(Number)});
   expect(calls).toEqual([{shareUrl:example,targetCid:"123",confirm:true}]);
+});
+
+test("115 等待响应时关闭窗口不取消请求且不可重复发起", async ({page}) => {
+  const {calls,finish} = await mockTransfer(page);
+  const dialog = await openTransfer(page);
+  await dialog.getByRole("button",{name:"提交测试"}).click();
+  await expect.poll(()=>calls.length).toBe(1);
+  await expect(dialog.getByRole("status").filter({hasText:"正在提交测试"})).toBeVisible();
+  await page.keyboard.press("Escape");
+  const pendingClose = page.getByRole("dialog",{name:"关闭测试窗口？"});
+  await pendingClose.getByRole("button",{name:"关闭窗口",exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("status").filter({hasText:"正在提交测试"})).toBeVisible();
+  await page.getByRole("button",{name:"更多操作：家庭 115"}).click();
+  await expect(page.getByRole("menuitem",{name:"转存/离线测试"})).toBeDisabled();
+  expect(calls).toHaveLength(1);
+  finish();
+  await expect(page.getByRole("status").filter({hasText:receipt})).toBeVisible();
+  expect(calls).toHaveLength(1);
 });
 
 test("115 拒绝后内容仍受保护；手动重试接受后，在请求期间改的内容仍是独立草稿",async({page})=>{
