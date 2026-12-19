@@ -1,9 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { installMobileFixtures } from "./mobileFixtures";
 
-test("从筛选后第二页返回获取记录，保留搜索、状态、页码与原批次焦点", async ({ page }, testInfo) => {
+test("从筛选后第二页返回获取记录，保留搜索、状态、页码与原批次焦点", async ({ page }) => {
   await installMobileFixtures(page);
-  if (testInfo.project.name === "mobile") await page.setViewportSize({ width: 320, height: 640 });
+  const compact = (page.viewportSize()?.width ?? 1440) < 768;
+  if (compact) await page.setViewportSize({ width: 320, height: 640 });
   const requests: Array<{ query: string; state: string; offset: string }> = [];
   const mutations: string[] = [];
   page.on("request", request => { if (request.method() !== "GET" && request.url().includes("/api/v1/")) mutations.push(request.url()); });
@@ -29,7 +30,7 @@ test("从筛选后第二页返回获取记录，保留搜索、状态、页码�
   await search.fill("特别合集");
   await expect.poll(() => requests.some(r => r.query === "特别合集" && r.offset === "0")).toBe(true);
   const more = page.getByRole("button", { name: /更多筛选/ });
-  if (testInfo.project.name === "mobile") {
+  if (compact) {
     await more.click();
     const dialog = page.getByRole("dialog", { name: "筛选" });
     await dialog.getByRole("combobox", { name: "状态" }).selectOption("completed");
@@ -124,7 +125,8 @@ test("长来源列表中复制失败与手动补救留在点击行和视口，�
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test("真实剪贴板分别复制页首与来源完整地址，并只在各自位置给出成功回馈", async ({ page, context, baseURL }) => {
+test("真实剪贴板分别复制页首与来源完整地址，并只在各自位置给出成功回馈", async ({ page, context, baseURL, browserName }) => {
+  test.skip(browserName !== "chromium", "原生剪贴板授权由 Chromium 验证；其他浏览器仍跑双授权拒绝与手动复制路径");
   await installMobileFixtures(page);
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: baseURL });
   const mainAddress = "https://example.test/s/top?pwd=FIXTURE_TOP";
