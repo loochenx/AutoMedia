@@ -42,8 +42,12 @@ export function TransfersPage() {
     if (!restoreId || !ready || restoredKey.current === key) return;
     const frame = requestAnimationFrame(() => {
       restoredKey.current = key;
-      // Do not steal focus from a user who already acted while the results loaded.
-      if (document.activeElement === document.body) restoreTarget.current?.focus();
+      // Safari can move focus to the page's inert main landmark when the detail link unmounts.
+      // Treat it like the document body, but keep focus on any control the user reached.
+      const active = document.activeElement;
+      if (!active || active === document.body || active === document.documentElement || active.matches("main#main-content")) {
+        restoreTarget.current?.focus();
+      }
     });
     return () => cancelAnimationFrame(frame);
   }, [key, ready, restoreId]);
