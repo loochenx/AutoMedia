@@ -11,6 +11,7 @@ from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from app.contracts.subscriptions import SubscriptionSourcePreference
 from app.services.organizer import _quality_tokens, _quality_axes
 
 
@@ -28,7 +29,7 @@ class Policy(BaseModel):
     audio: str = Field(default="", max_length=64)
     include: list[str] = Field(default_factory=list, max_length=20)
     exclude: list[str] = Field(default_factory=list, max_length=20)
-    preferredSource: Literal["telegram", "rss", "pansou", "torznab"] | None = None
+    preferredSource: SubscriptionSourcePreference | None = None
     maxBytes: int | None = Field(default=None, gt=0)
     hours: Literal[6, 12, 24, 72] = 24
     autoAcquire: bool = False

@@ -36,14 +36,20 @@ class LogBufferHandler(logging.Handler):
         `deque` 的 maxlen 是只读的，只能换一个新的。从旧队列构造新队列时，
         容量调小的那一次会从左边（最旧的）开始丢，正是想要的顺序。
         """
-        with self.lock:
+        self.acquire()
+        try:
             if maxlen <= 0 or maxlen == self.buffer.maxlen:
                 return
             self.buffer = collections.deque(self.buffer, maxlen=maxlen)
+        finally:
+            self.release()
 
     def newest_first(self) -> list[dict]:
-        with self.lock:
+        self.acquire()
+        try:
             return list(reversed(self.buffer))
+        finally:
+            self.release()
 
 
 log_buffer_handler = LogBufferHandler(maxlen=2000)
