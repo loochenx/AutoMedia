@@ -30,11 +30,15 @@ export function withGapOrigin(path: string, search: URLSearchParams) {
   return `${path}${path.includes("?") ? "&" : "?"}gapOrigin=${encodeURIComponent(origin)}`;
 }
 
+// The list's history key and its backlink must share one URL representation.
+export function gapListUrl(search: URLSearchParams) {
+  const filters = gapFilters(search).toString();
+  return `/subscriptions/gaps${filters ? `?${filters}` : ""}`;
+}
+
 export function gapOriginUrl(search: URLSearchParams, legacy?: unknown) {
   const origin = search.get("gapOrigin") ?? (typeof legacy === "string" ? legacy : null);
-  if (origin === null) return null;
-  const filters = gapFilters(new URLSearchParams(origin)).toString();
-  return `/subscriptions/gaps${filters ? `?${filters}` : ""}`;
+  return origin === null ? null : gapListUrl(new URLSearchParams(origin));
 }
 
 export function detailUrl(listPath: string, id: string, search: URLSearchParams) {

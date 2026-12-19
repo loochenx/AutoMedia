@@ -10,6 +10,8 @@
 .system-status-list .list-row time { color: var(--muted); font-size: var(--fs-2); text-align: end; }
 
 .manage-session { display: none; }
+.manage-session > .logout { width: fit-content; }
+.resource-policy .segmented { justify-self: start; }
 
 .config-panel { min-width: 0; }
 

@@ -49,7 +49,8 @@ def test_resource_library_displays_access_code_without_persisting_it_locally():
     assert "/reveal-access" not in source
     assert "origin.accessCode" in resource
     assert "访问码" in resource
-    assert "onCopy(origin.shareURL)" in resource
+    # The clicked origin supplies the full authorized link; its ID only places feedback on that row.
+    assert "onCopy(origin.shareURL, origin.id)" in resource
     assert "onCopy={copyResource}" in resource
     assert "await copyText(target.clipboard)" in resource
     assert "setCopyFallback({manual:target.manual,trimmedMagnet:target.trimmedMagnet})" in resource

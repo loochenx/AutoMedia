@@ -7,8 +7,12 @@ function value(field: Control) {
   return field instanceof HTMLInputElement && ["checkbox", "radio"].includes(field.type)
     ? String(field.checked) : field.value;
 }
-function snapshot(scope: Element) {
-  return new Map(Array.from(scope.querySelectorAll<Control>(fields), field => [field, value(field)]));
+function snapshot(scope: Element, loose: boolean) {
+  // A form owns its fields. Do not also put them in the dialog-wide
+  // baseline when showModal focuses a header action first.
+  const controls = Array.from(scope.querySelectorAll<Control>(fields)).filter(field =>
+    !loose || (!field.closest("form") && field.closest("dialog") === scope));
+  return new Map(controls.map(field => [field, value(field)]));
 }
 
 export function useFormDrafts(root: RefObject<HTMLElement | null>, loose = false) {
@@ -41,7 +45,10 @@ export function useFormDrafts(root: RefObject<HTMLElement | null>, loose = false
     if (!node) return;
     const scopeOf = (target: EventTarget | null) => {
       if (!(target instanceof Element) || !node.contains(target)) return null;
-      return target.closest("form") || (loose ? node : null);
+      if (node.matches("dialog") && target.closest("dialog") !== node) return null;
+      const form = target.closest("form");
+      if (form && node.contains(form)) return form;
+      return loose && !form ? node : null;
     };
     const prepare = (event: Event) => {
       const scope = scopeOf(event.target);
@@ -57,13 +64,13 @@ export function useFormDrafts(root: RefObject<HTMLElement | null>, loose = false
       for (const previous of drafts.current.keys()) {
         if (!node.contains(previous)) drafts.current.delete(previous);
       }
-      drafts.current.set(scope, snapshot(scope));
+      drafts.current.set(scope, snapshot(scope, loose && scope === node));
     };
     const changed = (event: Event) => {
       const scope = scopeOf(event.target);
       if (!scope) return;
       if (!drafts.current.has(scope)) {
-        const initial = snapshot(scope);
+        const initial = snapshot(scope, loose && scope === node);
         const target = event.target;
         if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
           initial.set(target, target instanceof HTMLInputElement && ["checkbox", "radio"].includes(target.type)

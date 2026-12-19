@@ -119,7 +119,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
     <>
-      <section className="panel"><form className="settings-form field-group" onSubmit={save}>
+      <section className="panel"><form className={`settings-form field-group${tab === "resources" ? " resource-policy" : ""}`} onSubmit={save}>
         {tab === "paths" && (
           <PathsTab form={form} set={set} canChoose115Folder={canChoose115Folder} drivesLoading={drives.isLoading} onPick={setPicking} />
         )}

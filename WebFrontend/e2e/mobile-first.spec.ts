@@ -108,7 +108,7 @@ test("跟进只在任务导航提示，任务中心可查；顶栏通知可直�
   const navigation = page.getByRole("navigation", { name: page.viewportSize()!.width < 768 ? "底部导航" : "主导航" });
   const tasks = navigation.getByRole("link", {name:"任务", exact:true});
   await expect(tasks.locator(".task-follow-count")).toHaveText("1");
-  await expect(tasks).toHaveAccessibleDescription(/1 项跟进/);
+  await expect(tasks).toHaveAccessibleDescription(/本浏览器跟进 1 项任务/);
   await expect(page.locator(".job-float, .mini-job")).toHaveCount(0);
   await page.getByRole("button", { name: /通知，1 条未读/ }).click();
   await expect(page.getByRole("dialog")).toBeVisible();

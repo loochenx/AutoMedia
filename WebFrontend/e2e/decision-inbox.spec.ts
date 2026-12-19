@@ -27,7 +27,7 @@ test("通知与任务共用待办计数；下一项可以到未加载页，且�
   await expect(page.getByText("已显示 40 项 · 共 41 项")).toBeVisible();
   await expect(page.getByRole("button",{name:/待我处理\s*41/})).toBeVisible();
   await page.getByRole("button",{name:"通知",exact:true}).click();
-  await page.getByRole("button",{name:"待我处理 · 41 项"}).click();
+  await page.getByRole("button",{name:"待我处理 · 全部 41 项"}).click();
   await page.getByRole("listitem").filter({hasText:"人工决策 40"}).getByRole("link",{name:"查看任务"}).click();
   await expect(page.getByRole("heading",{name:"当前决策 job:task-40"})).toBeVisible();
   await page.getByRole("button",{name:"下一项"}).click();

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Copy, ExternalLink, ShieldCheck } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { JobReceipt, useJobReceipt } from "../../jobs/components/JobReceipt";
 import { api, copyText, post, safeExternalUrl } from "../../../api";
@@ -53,6 +53,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   const action = useActionFeedback();
   const receipt = useJobReceipt();
   const [activeTab, setActiveTab] = useState<DetailTab>("info");
+  const [copyOriginId, setCopyOriginId] = useState<string | null>(null);
   const [copyFallback, setCopyFallback] = useState<Pick<LinkCopy,"manual"|"trimmedMagnet"> | null>(null);
   const [showManualCopy, setShowManualCopy] = useState(false);
   const [editingClassification, setEditingClassification] = useState(false);
@@ -75,7 +76,13 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
     void client.invalidateQueries({ queryKey: ["resources"] });
     void client.invalidateQueries({ queryKey: ["resource-stats"] });
   };
+  const clearCopy = () => {
+    setCopyOriginId(null);
+    setCopyFallback(null);
+    setShowManualCopy(false);
+  };
   const run = (permanent = false) => void action.run(async () => {
+    clearCopy();
     const result = await post<AsyncJobResponse>(
       permanent ? "/api/v1/resources/recheck-permanent" : "/api/v1/resources/check",
       { resourceIds: [resourceId], ...(permanent ? {} : { force: true }) },
@@ -85,9 +92,10 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
     await detail.refetch();
     return result;
   }, permanent ? "复核已开始" : "检测已提交");
-  const copyResource = (value: string) => {
-    setCopyFallback(null);
+  const copyResource = (value: string, originId: string | null = null) => {
     void action.run(async () => {
+      clearCopy();
+      setCopyOriginId(originId);
       const target = resourceLink(value);
       if (!target) throw new Error("链接格式不受支持，未复制");
       try {
@@ -104,6 +112,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
     if (!media) return;
     const resource = detail.data;
     void action.run(async () => {
+      clearCopy();
       const result = await post(`/api/v1/resources/${encodeURIComponent(resourceId)}/bind-media`, {
         tmdbId: media.tmdbId,
         mediaKind: media.mediaKind,
@@ -124,6 +133,17 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
       refresh();
       return result;
     }, "媒体归类已更新");
+  };
+
+  const copyFeedback = (originId: string | null) => {
+    if (copyOriginId !== originId || (!action.feedback && !copyFallback)) return null;
+    return <>
+      <ActionNotice feedback={action.feedback} />
+      {copyFallback && <button type="button" className="quiet" onClick={event => {
+        event.currentTarget.focus({ preventScroll: true });
+        setShowManualCopy(true);
+      }}>手动复制链接</button>}
+    </>;
   };
 
   if (detail.isLoading) return <>{back}<Loading /></>;
@@ -150,10 +170,9 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
           <button type="button" className="quiet" disabled={action.busy} onClick={() => copyResource(link)}><Copy size={16} />复制链接</button>
           {external && <a className="button-link quiet" href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a>}
         </div>}
-        <ActionNotice feedback={action.feedback} />
-        {copyFallback && <div className="row-actions">
-          <button type="button" className="quiet" onClick={()=>setShowManualCopy(true)}>手动复制链接</button>
-        </div>}
+        {copyOriginId === null && (copyFallback
+          ? <div className="row-actions">{copyFeedback(null)}</div>
+          : <ActionNotice feedback={action.feedback} />)}
         {copyFallback && showManualCopy && <Dialog title="手动复制链接" presentation="sheet" initialFocus="#manual-resource-link"
           onClose={()=>setShowManualCopy(false)}>
           <label>链接<textarea id="manual-resource-link" readOnly rows={3} value={copyFallback.manual} onFocus={event=>event.currentTarget.select()} /></label>
@@ -177,7 +196,8 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
             {(resource.structuredKind === "tv" || resource.mediaBindings?.some(binding => binding.media.mediaKind === "tv")) &&
               <EpisodeNumberingPanel resourceId={resourceId} origins={Object.fromEntries(resource.origins.map(origin => [origin.id, origin.sourceName || sourceLabel(origin.provider)]))} />}
           </>}
-          {activeTab === "sources" && <ResourceSources origins={resource.origins} busy={action.busy} onCopy={copyResource} />}
+          {activeTab === "sources" && <ResourceSources origins={resource.origins} busy={action.busy}
+            onCopy={copyResource} feedbackFor={copyFeedback} />}
           {activeTab === "classification" && (
             <ClassificationPanel
               resource={resource}
@@ -255,11 +275,17 @@ function ResourceInfo({ resource, addressLabel, busy, onCheck, onPermanentCheck 
   );
 }
 
-function ResourceSources({ origins, busy, onCopy }: { origins: ResourceOrigin[]; busy: boolean; onCopy: (url: string) => void }) {
+function ResourceSources({ origins, busy, onCopy, feedbackFor }: {
+  origins: ResourceOrigin[];
+  busy: boolean;
+  onCopy: (url: string, originId: string) => void;
+  feedbackFor: (originId: string) => ReactNode;
+}) {
   return (
     <section className="resource-tab-panel resource-origin-list">
-      {!origins.length ? <Empty>暂无来源</Empty> : origins.map((origin) => (
-        <article className="origin-card" key={origin.id}>
+      {!origins.length ? <Empty>暂无来源</Empty> : origins.map((origin) => {
+        const feedback = feedbackFor(origin.id);
+        return <article className="origin-card" key={origin.id}>
           <div>
             <strong>{origin.sourceName || sourceLabel(origin.provider)}</strong>
             <span> · {origin.transferLabel || transferLabel(origin.transferType)}</span>
@@ -277,9 +303,10 @@ function ResourceSources({ origins, busy, onCopy }: { origins: ResourceOrigin[];
           </div>
           <Status value={origin.linkState || "unchecked"} label={linkStateLabel(origin.linkState)} />
           {safeExternalUrl(origin.sourceURL) && <a href={safeExternalUrl(origin.sourceURL)!} target="_blank" rel="noreferrer">原消息</a>}
-          <button type="button" className="quiet" disabled={busy} onClick={() => onCopy(origin.shareURL)}><Copy size={16} />复制链接</button>
-        </article>
-      ))}
+          <button type="button" className="quiet" disabled={busy} onClick={() => onCopy(origin.shareURL, origin.id)}><Copy size={16} />复制链接</button>
+          {feedback && <div className="row-actions origin-copy-feedback">{feedback}</div>}
+        </article>;
+      })}
     </section>
   );
 }

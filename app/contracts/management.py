@@ -43,6 +43,7 @@ class SystemVersion(BaseModel):
 
 
 class LogEntry(BaseModel):
+    eventId: str | None = None
     timestamp: str
     level: str
     category: str

@@ -56,6 +56,10 @@
 
 .resource-tab-panel { display: grid; gap: var(--s-5); }
 
+.resource-origin-list .origin-copy-feedback { grid-column: 1 / -1; }
+
+.resource-storage > .detail-back { justify-self: start; }
+
 @media (max-width: 1023px) {
   /* 同一行改成一张卡：标题独占一行，三个属性并排，状态与日期收在底边。 */
   .resource-list { display: grid; gap: var(--s-3); overflow: visible; border: 0; background: transparent; }

@@ -1,8 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useDebouncedValue } from "../../../hooks";
-import { api } from "../../../api";
+import { useDebouncedValue, useVisiblePollInterval } from "../../../hooks";
+import { api, ApiError } from "../../../api";
 import { Empty, ErrorState, FilterBar, ImeInput, Loading, Status } from "../../../shared/ui";
 import type { LogPage } from "../../../types";
 import { logLevelLabels } from "../../../uiLabels";
@@ -48,6 +48,7 @@ function TelegramIndexSnapshot() {
 }
 
 export function LogsPanel() {
+  const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const level = params.get("level") || (params.get("since") || params.get("until") ? "all" : "problems");
   const category = params.get("category") || "";
@@ -67,11 +68,40 @@ export function LogsPanel() {
   const query = new URLSearchParams({ level: level === "all" ? "" : level, category: debouncedCategory, limit: "200" });
   if (since) query.set("since", since);
   if (until) query.set("until", until);
-  const logs = useQuery({
-    queryKey: ["logs", query.toString()],
-    queryFn: () => api<LogPage>(`/api/v1/logs?${query}`),
-    refetchInterval: () => document.hidden ? false : 5000,
+  const scope = query.toString();
+  const poll = useVisiblePollInterval(5000);
+  const logs = useInfiniteQuery({
+    queryKey: ["logs", scope],
+    initialPageParam: "",
+    queryFn: ({ pageParam, signal }) => {
+      const params = new URLSearchParams(scope);
+      if (pageParam) params.set("cursor", pageParam);
+      return api<LogPage>(`/api/v1/logs?${params}`, { signal });
+    },
+    getNextPageParam: (last, _pages, _cursor, cursors) =>
+      last.nextCursor && !cursors.includes(last.nextCursor) ? last.nextCursor : undefined,
+    retry: false,
+    gcTime: 0,
+    // Refresh the active cursor chain in order, without multiplying polling
+    // traffic or clearing a load-more error before the user can retry it.
+    refetchInterval: result => !result.state.error && poll && poll * Math.max(1, result.state.data?.pages.length ?? 1),
   });
+  const rows = new Map<string, LogPage["items"][number]>();
+  const legacyOccurrences = new Map<string, number>();
+  for (const item of logs.data?.pages.flatMap(page => page.items) ?? []) {
+    if (item.eventId) {
+      rows.set(item.eventId, item);
+    } else {
+      // A legacy backend has no event identity. Keep distinct occurrences,
+      // including messages whose visible fields are byte-for-byte the same.
+      const textKey = JSON.stringify([item.timestamp, item.level, item.category, item.message]);
+      const occurrence = (legacyOccurrences.get(textKey) ?? 0) + 1;
+      legacyOccurrences.set(textKey, occurrence);
+      rows.set(`legacy:${textKey}:${occurrence}`, item);
+    }
+  }
+  const expiredCursor = logs.isFetchNextPageError && logs.error instanceof ApiError && [400, 409].includes(logs.error.status);
+  const stillFiltering = category !== debouncedCategory;
 
   return (
     <>
@@ -96,22 +126,41 @@ export function LogsPanel() {
       >
         <ImeInput aria-label="日志分类" value={category} onChange={(event) => patch({ category: event.target.value })} placeholder="分类" />
       </FilterBar>
-      {logs.isLoading ? <Loading /> : logs.error ? <ErrorState error={logs.error} /> : !logs.data?.items.length ? (
+      {logs.isLoading || stillFiltering ? <Loading /> : !logs.data && logs.error ? (
+        <div className="detail-stack">
+          <ErrorState error={logs.error} />
+          <div className="row-actions"><button type="button" disabled={logs.isFetching} onClick={() => void logs.refetch()}>重试读取</button></div>
+        </div>
+      ) : !rows.size ? (
         <Empty action={level === "problems" && !category && !since && !until ? <button onClick={() => patch({ level: "all" })}>查看全部日志</button> : (level !== "all" || category || since || until) &&
           <button type="button" onClick={() => patch({ level: "all", category: "", since: "", until: "" })}>清除筛选</button>}>
           {level === "problems" && !category && !since && !until ? "暂无异常日志" : level !== "all" || category || since || until ? "没有匹配的日志" : "暂无日志"}
         </Empty>
       ) : (
-        <section className="log-view">
-          {logs.data.items.map((item, index) => (
-            <article key={`${item.timestamp}-${index}`}>
-              <time>{moment(item.timestamp)}</time>
-              <Status value={item.level.toLowerCase()} label={logLevelLabels[item.level] || item.level} />
-              <code>{item.category}</code>
-              <p>{item.message}</p>
-            </article>
-          ))}
-        </section>
+        <div className="detail-stack">
+          <section className="log-view" aria-label="日志记录">
+            {[...rows].map(([id, item]) => (
+              <article key={id}>
+                <time>{moment(item.timestamp)}</time>
+                <Status value={item.level.toLowerCase()} label={logLevelLabels[item.level] || item.level} />
+                <code>{item.category}</code>
+                <p>{item.message}</p>
+              </article>
+            ))}
+          </section>
+          {(logs.isFetchNextPageError || logs.isRefetchError) && <p role="status" className="text-warning">
+            {expiredCursor ? "较早的分页已失效，已保留当前记录。" : logs.isFetchNextPageError
+              ? "暂时无法加载更早日志，已保留当前记录。" : "暂时无法刷新日志，已保留当前记录。"}
+          </p>}
+          {(logs.hasNextPage || logs.isRefetchError) && <div className="row-actions">
+            {expiredCursor && <button type="button" onClick={() => void client.resetQueries({ queryKey: ["logs", scope], exact: true })}>重新读取日志</button>}
+            {logs.hasNextPage && !expiredCursor && <button type="button" disabled={logs.isFetching} aria-busy={logs.isFetchingNextPage}
+              onClick={() => void logs.fetchNextPage({ cancelRefetch: false })}>
+              {logs.isFetchingNextPage ? "正在加载…" : logs.isFetchNextPageError ? "重试加载更早日志" : "加载更早日志"}
+            </button>}
+            {logs.isRefetchError && <button type="button" disabled={logs.isFetching} onClick={() => void logs.refetch()}>重试刷新</button>}
+          </div>}
+        </div>
       )}
     </>
   );

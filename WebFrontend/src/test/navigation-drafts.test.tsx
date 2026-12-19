@@ -68,3 +68,41 @@ describe("表单离开保护", () => {
     expect(screen.getByLabelText("地址")).toHaveValue("新地址");
   });
 });
+
+it("真正提交的表单清除自己的草稿；同一弹窗内另一个表单及无表单输入仍受保护", async () => {
+  const close = vi.fn();
+  render(<Dialog title="两处配置" onClose={close}>
+    <Form save={async () => ({})} />
+    <form onSubmit={event => event.preventDefault()}><label>备用地址<input defaultValue="" /></label></form>
+    <label>备注<input defaultValue="" /></label>
+  </Dialog>);
+  // Native showModal initially focuses × on touch. An inner form should not
+  // appear both in the loose dialog snapshot and in its own form draft.
+  const exit = screen.getByRole("button", { name: "关闭" });
+  fireEvent.focusIn(exit);
+  edit();
+  const extra = screen.getByLabelText("备用地址");
+  const note = screen.getByLabelText("备注");
+  fireEvent.focusIn(extra);
+  fireEvent.change(extra, { target: { value: "另一个草稿" } });
+  fireEvent.focusIn(note);
+  fireEvent.change(note, { target: { value: "独立草稿" } });
+  const save = screen.getByRole("button", { name:"保存" });
+  save.focus();
+  fireEvent.click(save);
+  await waitFor(() => expect(save).toBeEnabled());
+  fireEvent.click(exit);
+  const guard = await screen.findByRole("dialog",{name:"放弃尚未保存的修改？"});
+  fireEvent.click(screen.getByRole("button",{name:"继续编辑"}));
+  expect(guard).not.toBeInTheDocument();
+
+  fireEvent.change(extra, { target: { value:"" } });
+  fireEvent.click(exit);
+  await screen.findByRole("dialog",{name:"放弃尚未保存的修改？"});
+  fireEvent.click(screen.getByRole("button",{name:"继续编辑"}));
+
+  fireEvent.change(note, { target: { value:"" } });
+  fireEvent.click(exit);
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole("dialog",{name:"放弃尚未保存的修改？"})).not.toBeInTheDocument();
+});

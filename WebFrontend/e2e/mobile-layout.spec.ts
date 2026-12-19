@@ -48,8 +48,8 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
         await expect(badge).toHaveAttribute("aria-hidden", "true");
         const announcement = page.locator("#job-follow-status");
         await expect(announcement).toHaveAttribute("aria-live", "polite");
-        await expect(announcement).toHaveText(/1 项跟进/);
-        await expect(tasks).toHaveAccessibleDescription(/1 项跟进/);
+        await expect(announcement).toHaveText(/本浏览器跟进 1 项任务/);
+        await expect(tasks).toHaveAccessibleDescription(/本浏览器跟进 1 项任务/);
         const navBottom = await nav.evaluate(node => node.getBoundingClientRect().bottom);
         expect(navBottom).toBeLessThanOrEqual(await page.evaluate(() => window.innerHeight));
       }

@@ -5963,6 +5963,8 @@ export interface components {
         LogEntry: {
             /** Category */
             category: string;
+            /** Eventid */
+            eventId?: string | null;
             /** Level */
             level: string;
             /** Message */
