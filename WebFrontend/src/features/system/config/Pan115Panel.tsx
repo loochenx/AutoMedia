@@ -4,7 +4,7 @@ import { useState } from "react";
 import { dateTimeLabel, stateLabel } from "../../../uiLabels";
 import { api, post } from "../../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, Status, useConfirm } from "../../../shared/ui";
-import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
+import { markFormSaved, useActionFeedback, useVisiblePollInterval } from "../../../hooks";
 import type { Drive, DriveTestResult, DriveTransferTestResult, Pan115RiskItem } from "../../../types";
 import { Pan115QrBox, qrApps, usePan115QrLogin } from "./usePan115QrLogin";
 
@@ -14,6 +14,7 @@ export function Drives() {
   const confirmation = useConfirm();
   const [adding, setAdding] = useState(false);
   const [transferFor, setTransferFor] = useState<Drive | null>(null);
+  const [transferReceipt, setTransferReceipt] = useState<string | null>(null);
   const riskPoll = useVisiblePollInterval(15_000);
   const drives = useQuery({
     queryKey: ["drives"],
@@ -41,6 +42,7 @@ export function Drives() {
       </div>
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
+      {!transferFor && transferReceipt && <ActionNotice feedback={{ tone: "success", message: transferReceipt }} />}
       {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty>暂无网盘</Empty> : (
         <div className="system-status-list">
           {drives.data.map((drive) => {
@@ -91,7 +93,7 @@ export function Drives() {
                       key: "transfer",
                       label: "转存/离线测试",
                       disabled: action.busy || circuitOpen || credentialInvalid || !credentialConfigured,
-                      onSelect: () => setTransferFor(drive),
+                      onSelect: () => { setTransferReceipt(null); setTransferFor(drive); },
                     },
                     {
                       key: "delete",
@@ -123,7 +125,7 @@ export function Drives() {
       )}
       {transferFor && (
         <Dialog title={`${transferFor.name} · 转存/离线测试`} initialFocus="input" onClose={() => setTransferFor(null)}>
-          <TransferTestForm drive={transferFor} />
+          <TransferTestForm drive={transferFor} onAccepted={setTransferReceipt} />
         </Dialog>
       )}
     </section>
@@ -191,32 +193,42 @@ function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => vo
   );
 }
 
-function TransferTestForm({ drive }: { drive: Drive }) {
+function transferTestReceipt(result: DriveTransferTestResult) {
+  return result.transferType === "ed2k" || result.transferType === "magnet" ? "115 离线下载任务已提交" : "115 转存任务已提交";
+}
+
+function TransferTestForm({ drive, onAccepted }: { drive: Drive; onAccepted: (message: string) => void }) {
   const action = useActionFeedback();
   const [shareUrl, setShareUrl] = useState("");
   const [targetCid, setTargetCid] = useState("");
-  const ready = Boolean(shareUrl.trim() && targetCid.trim());
+  const [accepted, setAccepted] = useState("");
+  const payload = { shareUrl: shareUrl.trim(), targetCid: targetCid.trim(), confirm: true };
+  const submission = JSON.stringify(payload);
+  const ready = Boolean(payload.shareUrl && payload.targetCid && submission !== accepted);
   return (
     <form
       className="stack-form"
       onSubmit={(event) => {
         event.preventDefault();
         if (!ready) return;
-        void action.run(
-          async () => {
-            const result = await post<DriveTransferTestResult>(`/api/v1/drives/${encodeURIComponent(drive.id)}/transfer-test`, { shareUrl: shareUrl.trim(), targetCid: targetCid.trim(), confirm: true });
-            if (!result.ok || !["completed", "processing"].includes(result.transferState || "")) {
-              throw new Error(result.providerMessage || "115 未确认转存成功");
-            }
-            return result;
-          },
-          (result) => result?.transferType === "ed2k" || result?.transferType === "magnet" ? "115 离线下载任务已提交" : "115 转存任务已提交",
-          { commitDraft: true, target: event.currentTarget },
-        );
+        const form = event.currentTarget;
+        void action.run(async () => {
+          const result = await post<DriveTransferTestResult>(`/api/v1/drives/${encodeURIComponent(drive.id)}/transfer-test`, payload);
+          if (!result.ok || !["completed", "processing"].includes(result.transferState || "")) {
+            throw new Error(result.providerMessage || "115 未确认转存成功");
+          }
+          const current = new FormData(form);
+          // Accepted once. Input edited while the request was in flight may be
+          // the next test's draft, not the accepted request's fields.
+          if (current.get("shareUrl") === shareUrl && current.get("targetCid") === targetCid) markFormSaved(form);
+          setAccepted(submission);
+          onAccepted(transferTestReceipt(result));
+          return result;
+        }, transferTestReceipt);
       }}
     >
-      <label>分享 / ed2k / magnet 链接<input value={shareUrl} onChange={(event) => setShareUrl(event.target.value)} placeholder="https://115.com/s/… 、ed2k://… 或 magnet:?…" /></label>
-      <label>目标目录 ID<input inputMode="numeric" value={targetCid} onChange={(event) => setTargetCid(event.target.value)} placeholder="115 中已存在的目录 ID" /></label>
+      <label>分享 / ed2k / magnet 链接<input name="shareUrl" value={shareUrl} onChange={(event) => setShareUrl(event.target.value)} placeholder="https://115.com/s/… 、ed2k://… 或 magnet:?…" /></label>
+      <label>目标目录 ID<input name="targetCid" inputMode="numeric" value={targetCid} onChange={(event) => setTargetCid(event.target.value)} placeholder="115 中已存在的目录 ID" /></label>
       <p className="form-hint">提交真实测试任务，失败不自动重试。</p>
       <button className="primary" disabled={action.busy || !ready}>提交测试</button>
       <ActionNotice feedback={action.feedback} />

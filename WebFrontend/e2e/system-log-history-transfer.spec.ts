@@ -1,0 +1,153 @@
+
+import { expect, test, type Page } from "@playwright/test";
+import { installMobileFixtures } from "./mobileFixtures";
+
+function entry(message: string, timestamp: string, category = "fixture.scope") {
+  return { timestamp, level: "ERROR", category, message };
+}
+const current = entry("首页最新的日志", "2026-12-19T12:00:00Z");
+const boundary = entry("跨页重合的一条日志", "2026-12-19T11:00:00Z");
+const older = entry("较早的日志", "2026-12-19T10:00:00Z");
+const more = (page: Page) => page.getByRole("button", {name: "加载更早日志", exact: true});
+const windowUrl = "/system/logs?level=ERROR&category=fixture.scope&since=2026-12-19T08%3A00%3A00Z&until=2026-12-19T13%3A00%3A00Z";
+
+test("加载更早日志保留时间、级别及分类；失败可重试、跨页去重、重复游标停止", async ({ page }) => {
+  await installMobileFixtures(page);
+  let olderReads = 0;
+  await page.route("**/api/v1/logs?*", route => {
+    expect(route.request().method()).toBe("GET");
+    const scope = new URL(route.request().url()).searchParams;
+    expect(Object.fromEntries(scope)).toMatchObject({level:"ERROR", category:"fixture.scope",
+      since:"2026-12-19T08:00:00Z",until:"2026-12-19T13:00:00Z",limit:"200"});
+    const cursor = scope.get("cursor");
+    if (!cursor) return route.fulfill({ json: { items: [current,boundary], nextCursor: boundary.timestamp } });
+    expect(cursor).toBe(boundary.timestamp);
+    return ++olderReads === 1 ? route.fulfill({status: 503, json:{detail:"模拟暂时读取失败"}})
+      : route.fulfill({json:{items:[boundary, older], nextCursor: boundary.timestamp}});
+  });
+  await page.goto(windowUrl);
+  await expect(page.getByText(current.message)).toBeVisible();
+  await more(page).click();
+  await expect(page.getByText("暂时无法加载更早日志，已保留当前记录。")).toBeVisible();
+  await expect(page.getByText(current.message)).toBeVisible();
+  expect(olderReads).toBe(1);
+  await page.getByRole("button", {name:"重试加载更早日志"}).click();
+  await expect(page.getByText(older.message)).toBeVisible();
+  await expect(page.getByText(boundary.message)).toHaveCount(1);
+  await expect(more(page)).toHaveCount(0);
+  expect(olderReads).toBe(2);
+  expect(new URL(page.url()).searchParams.has("cursor")).toBe(false);
+});
+
+test("刷新最新时已加载的较早日志不丢；变更分类立即停用原上下文并从新首页开始", async ({ page }) => {
+  await installMobileFixtures(page);
+  await page.clock.install();
+  const refreshed = entry("轮询看到的新日志", "2026-12-19T12:20:00Z");
+  const filtered = entry("另一个分类的日志", "2026-12-19T12:30:00Z", "another");
+  let update = false;
+  const requests: Array<{category: string | null; cursor: string | null}> = [];
+  await page.route("**/api/v1/logs?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    const category = params.get("category"), cursor = params.get("cursor");
+    requests.push({category,cursor});
+    if (category === "another") return route.fulfill({json:{items:[filtered],nextCursor:null}});
+    return route.fulfill({json:cursor?{items:[older],nextCursor:null}
+      :{items:update?[refreshed,current,boundary]:[current,boundary],nextCursor:boundary.timestamp}});
+  });
+  await page.goto(windowUrl); await more(page).click();await expect(page.getByText(older.message)).toBeVisible();
+  update = true;
+  await page.clock.runFor(10_200);
+  await expect(page.getByText(refreshed.message)).toBeVisible();
+  await expect(page.getByText(older.message)).toBeVisible();
+  await page.getByRole("textbox",{name:"日志分类"}).fill("another");
+  await page.clock.runFor(600);
+  await expect(page.getByText(filtered.message)).toBeVisible();
+  await expect(page.getByText(older.message)).toHaveCount(0);
+  expect(requests.some(x=>x.category==="another" && !x.cursor)).toBe(true);
+  expect(requests.some(x=>x.category==="another" && x.cursor)).toBe(false);
+  await page.getByRole("textbox",{name:"日志分类"}).fill("fixture.scope");
+  await page.clock.runFor(600);
+  await expect(more(page)).toBeVisible();await expect(page.getByText(older.message)).toHaveCount(0);
+});
+
+const example = "https://115.com/s/samplefixture";
+const title = "家庭 115 · 转存/离线测试";
+async function openTransfer(page: Page) {
+  await page.goto("/system/config/115");
+  await page.getByRole("button",{name:"更多操作：家庭 115"}).click();
+  await page.getByRole("menuitem",{name:"转存/离线测试"}).click();
+  const dialog = page.getByRole("dialog",{name:title});
+  await dialog.getByLabel("分享 / ed2k / magnet 链接").fill(example);
+  await dialog.getByLabel("目标目录 ID").fill("123");
+  return dialog;
+}
+const discard = (page: Page) => page.getByRole("dialog",{name:"放弃尚未保存的修改？"});
+const receipt = "115 转存任务已提交";
+async function mockTransfer(page: Page, options: { failInitially?: boolean } = {}) {
+  await installMobileFixtures(page);
+  const calls: unknown[] = [];
+  let release: (()=>void) | undefined;
+  await page.route("**/api/v1/drives/drive-1/transfer-test", async route => {
+    expect(route.request().method()).toBe("POST");
+    calls.push(route.request().postDataJSON());
+    if(options.failInitially && calls.length===1) return route.fulfill({json:{ok:false,providerMessage:"模拟未接受"}});
+    await new Promise<void>(resolve => { release=resolve; });
+    return route.fulfill({json:{ok:true,transferType:"share",transferState:"processing"}});
+  });
+  return {calls, finish:()=>release?.()};
+}
+
+for (const close of ["关闭","Escape"] as const) test(`115 接受后按 ${close} 可退出且页内仍能查看结果，不重提同一请求`, async ({page}) =>{
+  const {calls,finish} = await mockTransfer(page);
+  const dialog = await openTransfer(page);
+  const submit = dialog.getByRole("button",{name:"提交测试"});
+  await submit.click();
+  await expect.poll(()=>calls.length).toBe(1);
+  await expect(submit).toBeDisabled();
+  finish();
+  await expect(dialog.getByRole("status")).toHaveText(receipt);
+  await expect(submit).toBeDisabled();
+  const closed = close === "Escape" ? page.keyboard.press("Escape") : dialog.getByRole("button",{name:"关闭", exact:true}).click();
+  await closed;
+  await expect(dialog).toHaveCount(0); await expect(discard(page)).toHaveCount(0);
+  await expect(page.getByRole("status").filter({hasText:receipt})).toBeVisible();
+  expect(calls).toEqual([{shareUrl:example,targetCid:"123",confirm:true}]);
+});
+
+test("115 拒绝后内容仍受保护；手动重试接受后，在请求期间改的内容仍是独立草稿",async({page})=>{
+  const {calls,finish}=await mockTransfer(page,{failInitially:true});
+  const dialog=await openTransfer(page), submit=dialog.getByRole("button",{name:"提交测试"});
+  const target=dialog.getByLabel("目标目录 ID");
+  await submit.click();await expect(dialog.getByText("模拟未接受")).toBeVisible();
+  await page.keyboard.press("Escape");await expect(discard(page)).toBeVisible();
+  await discard(page).getByRole("button",{name:"继续编辑"}).click();await expect(target).toHaveValue("123");
+  await submit.click();await expect.poll(()=>calls.length).toBe(2);
+  await target.fill("456");
+  finish();
+  await expect(dialog.getByRole("status")).toHaveText(receipt);await expect(target).toHaveValue("456");
+  await page.keyboard.press("Escape");await expect(discard(page)).toBeVisible();
+  await discard(page).getByRole("button",{name:"放弃修改并关闭"}).click();
+  await expect(dialog).toHaveCount(0);await expect(page.getByRole("status").filter({hasText:receipt})).toBeVisible();
+  expect(calls).toEqual([{shareUrl:example,targetCid:"123",confirm:true},{shareUrl:example,targetCid:"123",confirm:true}]);
+});
+
+test("系统退出与候选规则按内容宽度，手机仍保留 44px 点击区", async ({page})=>{
+  await installMobileFixtures(page);
+  const width = page.viewportSize()?.width ?? 1440;
+  if(width<768) {
+    await page.goto("/system/status");
+    const target=page.locator("main").getByRole("button",{name:"退出登录"});
+    const box=await target.boundingBox();
+    expect(box!.width).toBeLessThan(200);
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  }
+  await page.goto("/system/config/resources");
+  for(const name of ["画质优先","文件大小优先"]){
+    const target=page.getByRole("button",{name,exact:true});
+    await expect(target).toBeVisible();
+    const box=await target.boundingBox();
+    expect(box!.width).toBeLessThan(200);
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  }
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
