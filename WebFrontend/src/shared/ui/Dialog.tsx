@@ -28,6 +28,7 @@ export function Dialog({
   initialFocus,
   presentation = "fullscreen",
   className,
+  closeDisabled = false,
   onClose,
   children,
 }: {
@@ -37,6 +38,7 @@ export function Dialog({
   initialFocus?: string;
   presentation?: "fullscreen" | "sheet";
   className?: string;
+  closeDisabled?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -45,6 +47,7 @@ export function Dialog({
   const { dirty, reset } = useFormDrafts(ref, presentation === "fullscreen");
   const [discard, setDiscard] = useState(false);
   const requestClose = () => {
+    if (closeDisabled) return;
     if (dirty) setDiscard(true);
     else ref.current?.close();
   };
@@ -82,7 +85,7 @@ export function Dialog({
         <h2>{title}</h2>
         <div className="dialog-head-actions">
           {actions}
-          <button className="quiet dialog-close" aria-label="关闭" onClick={requestClose}>
+          <button className="quiet dialog-close" aria-label="关闭" disabled={closeDisabled} onClick={requestClose}>
             <X size={16} />
           </button>
         </div>

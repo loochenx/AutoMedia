@@ -27,7 +27,7 @@ function TransferReceiptNotice({ receipt }: { receipt: TransferReceipt | null })
   if (!receipt) return null;
   const label = receipt.kind === "offline" ? "115 离线下载任务已提交" : "115 转存任务已提交";
   return <ActionNotice feedback={{ tone: "success",
-    message: `${label} · ${dateTimeLabel(new Date(receipt.acceptedAt).toISOString())} · 本标签页记录`,
+    message: `上次测试：${label} · ${dateTimeLabel(new Date(receipt.acceptedAt).toISOString())} · 本标签页记录`,
   }} />;
 }
 
@@ -37,6 +37,7 @@ export function Drives() {
   const confirmation = useConfirm();
   const [adding, setAdding] = useState(false);
   const [transferFor, setTransferFor] = useState<Drive | null>(null);
+  const [transferPending, setTransferPending] = useState(false);
   const [transferReceipt, setTransferReceipt] = useState(recentTransferReceipt);
   const rememberTransfer = (kind: TransferReceipt["kind"]) => {
     // Store acceptance only, never the request fields or provider response.
@@ -154,9 +155,10 @@ export function Drives() {
         </Dialog>
       )}
       {transferFor && (
-        <Dialog title={`${transferFor.name} · 转存/离线测试`} initialFocus="input" onClose={() => setTransferFor(null)}>
+        <Dialog title={`${transferFor.name} · 转存/离线测试`} initialFocus="input"
+          closeDisabled={transferPending} onClose={() => setTransferFor(null)}>
           <TransferReceiptNotice receipt={transferReceipt} />
-          <TransferTestForm drive={transferFor} onAccepted={rememberTransfer} />
+          <TransferTestForm drive={transferFor} onAccepted={rememberTransfer} onPending={setTransferPending} />
         </Dialog>
       )}
     </section>
@@ -224,7 +226,11 @@ function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => vo
   );
 }
 
-function TransferTestForm({ drive, onAccepted }: { drive: Drive; onAccepted: (kind: TransferReceipt["kind"]) => void }) {
+function TransferTestForm({ drive, onAccepted, onPending }: {
+  drive: Drive;
+  onAccepted: (kind: TransferReceipt["kind"]) => void;
+  onPending: (pending: boolean) => void;
+}) {
   const action = useActionFeedback();
   const [shareUrl, setShareUrl] = useState("");
   const [targetCid, setTargetCid] = useState("");
@@ -240,16 +246,21 @@ function TransferTestForm({ drive, onAccepted }: { drive: Drive; onAccepted: (ki
         if (!ready) return;
         const form = event.currentTarget;
         void action.run(async () => {
-          const result = await post<DriveTransferTestResult>(`/api/v1/drives/${encodeURIComponent(drive.id)}/transfer-test`, payload);
-          if (!result.ok || !["completed", "processing"].includes(result.transferState || "")) {
-            throw new Error(result.providerMessage || "115 未确认转存成功");
+          onPending(true);
+          try {
+            const result = await post<DriveTransferTestResult>(`/api/v1/drives/${encodeURIComponent(drive.id)}/transfer-test`, payload);
+            if (!result.ok || !["completed", "processing"].includes(result.transferState || "")) {
+              throw new Error(result.providerMessage || "115 未确认转存成功");
+            }
+            const current = new FormData(form);
+            // Accepted once. Input edited while the request was in flight may be
+            // the next test's draft, not the accepted request's fields.
+            if (current.get("shareUrl") === shareUrl && current.get("targetCid") === targetCid) markFormSaved(form);
+            setAccepted(submission);
+            onAccepted(result.transferType === "ed2k" || result.transferType === "magnet" ? "offline" : "share");
+          } finally {
+            onPending(false);
           }
-          const current = new FormData(form);
-          // Accepted once. Input edited while the request was in flight may be
-          // the next test's draft, not the accepted request's fields.
-          if (current.get("shareUrl") === shareUrl && current.get("targetCid") === targetCid) markFormSaved(form);
-          setAccepted(submission);
-          onAccepted(result.transferType === "ed2k" || result.transferType === "magnet" ? "offline" : "share");
         });
       }}
     >
@@ -257,6 +268,7 @@ function TransferTestForm({ drive, onAccepted }: { drive: Drive; onAccepted: (ki
       <label>目标目录 ID<input name="targetCid" inputMode="numeric" value={targetCid} onChange={(event) => setTargetCid(event.target.value)} placeholder="115 中已存在的目录 ID" /></label>
       <p className="form-hint">提交真实测试任务，失败不自动重试。</p>
       <button className="primary" disabled={action.busy || !ready}>提交测试</button>
+      {action.busy && <p role="status">正在提交测试，请稍候。</p>}
       <ActionNotice feedback={action.feedback} />
     </form>
   );

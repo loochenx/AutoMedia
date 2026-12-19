@@ -130,8 +130,15 @@ for (const close of ["关闭","Escape"] as const) test(`115 接受后按 ${close
   await submit.click();
   await expect.poll(()=>calls.length).toBe(1);
   await expect(submit).toBeDisabled();
+  await expect(dialog.getByRole("status").filter({hasText:"正在提交测试"})).toBeVisible();
+  await expect(dialog.getByRole("button",{name:"关闭", exact:true})).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  await expect(discard(page)).toHaveCount(0);
+  expect(calls).toHaveLength(1);
   finish();
   const shown = dialog.getByRole("status").filter({hasText:receipt});
+  await expect(shown).toContainText("上次测试");
   await expect(shown).toContainText("本标签页记录");
   const accepted = await shown.innerText();
   await expect(submit).toBeDisabled();
