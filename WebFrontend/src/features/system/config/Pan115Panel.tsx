@@ -8,13 +8,43 @@ import { markFormSaved, useActionFeedback, useVisiblePollInterval } from "../../
 import type { Drive, DriveTestResult, DriveTransferTestResult, Pan115RiskItem } from "../../../types";
 import { Pan115QrBox, qrApps, usePan115QrLogin } from "./usePan115QrLogin";
 
+const recentTransferSessionKey = "automedia.115-test-receipt.v1";
+type TransferReceipt = { kind: "share" | "offline"; acceptedAt: number };
+
+function recentTransferReceipt(): TransferReceipt | null {
+  try {
+    const value: Partial<TransferReceipt> = JSON.parse(sessionStorage.getItem(recentTransferSessionKey) ?? "null") ?? {};
+    const { kind, acceptedAt } = value;
+    if ((kind === "share" || kind === "offline") && typeof acceptedAt === "number"
+      && Number.isSafeInteger(acceptedAt) && acceptedAt > 0 && acceptedAt <= Date.now() + 60_000) return { kind, acceptedAt };
+  } catch {
+    // Browser storage may be blocked. The in-page receipt still works.
+  }
+  return null;
+}
+
+function TransferReceiptNotice({ receipt }: { receipt: TransferReceipt | null }) {
+  if (!receipt) return null;
+  const label = receipt.kind === "offline" ? "115 离线下载任务已提交" : "115 转存任务已提交";
+  return <ActionNotice feedback={{ tone: "success",
+    message: `${label} · ${dateTimeLabel(new Date(receipt.acceptedAt).toISOString())} · 本标签页记录`,
+  }} />;
+}
+
 export function Drives() {
   const client = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const [adding, setAdding] = useState(false);
   const [transferFor, setTransferFor] = useState<Drive | null>(null);
-  const [transferReceipt, setTransferReceipt] = useState<string | null>(null);
+  const [transferReceipt, setTransferReceipt] = useState(recentTransferReceipt);
+  const rememberTransfer = (kind: TransferReceipt["kind"]) => {
+    // Store acceptance only, never the request fields or provider response.
+    const receipt: TransferReceipt = { kind, acceptedAt: Date.now() };
+    setTransferReceipt(receipt);
+    try { sessionStorage.setItem(recentTransferSessionKey, JSON.stringify(receipt)); }
+    catch { /* In-page feedback remains visible. */ }
+  };
   const riskPoll = useVisiblePollInterval(15_000);
   const drives = useQuery({
     queryKey: ["drives"],
@@ -42,7 +72,7 @@ export function Drives() {
       </div>
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
-      {!transferFor && transferReceipt && <ActionNotice feedback={{ tone: "success", message: transferReceipt }} />}
+      {!transferFor && <TransferReceiptNotice receipt={transferReceipt} />}
       {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty>暂无网盘</Empty> : (
         <div className="system-status-list">
           {drives.data.map((drive) => {
@@ -93,7 +123,7 @@ export function Drives() {
                       key: "transfer",
                       label: "转存/离线测试",
                       disabled: action.busy || circuitOpen || credentialInvalid || !credentialConfigured,
-                      onSelect: () => { setTransferReceipt(null); setTransferFor(drive); },
+                      onSelect: () => setTransferFor(drive),
                     },
                     {
                       key: "delete",
@@ -125,7 +155,8 @@ export function Drives() {
       )}
       {transferFor && (
         <Dialog title={`${transferFor.name} · 转存/离线测试`} initialFocus="input" onClose={() => setTransferFor(null)}>
-          <TransferTestForm drive={transferFor} onAccepted={setTransferReceipt} />
+          <TransferReceiptNotice receipt={transferReceipt} />
+          <TransferTestForm drive={transferFor} onAccepted={rememberTransfer} />
         </Dialog>
       )}
     </section>
@@ -193,11 +224,7 @@ function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => vo
   );
 }
 
-function transferTestReceipt(result: DriveTransferTestResult) {
-  return result.transferType === "ed2k" || result.transferType === "magnet" ? "115 离线下载任务已提交" : "115 转存任务已提交";
-}
-
-function TransferTestForm({ drive, onAccepted }: { drive: Drive; onAccepted: (message: string) => void }) {
+function TransferTestForm({ drive, onAccepted }: { drive: Drive; onAccepted: (kind: TransferReceipt["kind"]) => void }) {
   const action = useActionFeedback();
   const [shareUrl, setShareUrl] = useState("");
   const [targetCid, setTargetCid] = useState("");
@@ -222,9 +249,8 @@ function TransferTestForm({ drive, onAccepted }: { drive: Drive; onAccepted: (me
           // the next test's draft, not the accepted request's fields.
           if (current.get("shareUrl") === shareUrl && current.get("targetCid") === targetCid) markFormSaved(form);
           setAccepted(submission);
-          onAccepted(transferTestReceipt(result));
-          return result;
-        }, transferTestReceipt);
+          onAccepted(result.transferType === "ed2k" || result.transferType === "magnet" ? "offline" : "share");
+        });
       }}
     >
       <label>分享 / ed2k / magnet 链接<input name="shareUrl" value={shareUrl} onChange={(event) => setShareUrl(event.target.value)} placeholder="https://115.com/s/… 、ed2k://… 或 magnet:?…" /></label>

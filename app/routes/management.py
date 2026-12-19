@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from datetime import datetime
+import re
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -23,6 +24,30 @@ def _log_moment(value: Optional[str]) -> Optional[datetime]:
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.astimezone()
+
+
+_LOG_CURSOR = re.compile(r"lg1_([0-9a-f]{32})_([1-9][0-9]{0,17})")
+
+
+def _log_cursor(cursor: str | None, records: list[dict]) -> tuple[int | None, datetime | None]:
+    if not cursor:
+        return None, None
+    if len(cursor) > 64:
+        raise HTTPException(400, "日志分页标记无效，请重新读取。")
+    match = _LOG_CURSOR.fullmatch(cursor)
+    if match is None:
+        # Prior releases handed callers an ISO timestamp instead of a token.
+        legacy = _log_moment(cursor)
+        if legacy is None:
+            raise HTTPException(400, "日志分页标记无效，请重新读取。")
+        return None, legacy
+    generation, sequence_text = match.groups()
+    sequence = int(sequence_text)
+    newest = records[0].get("_sequence", 0) if records else 0
+    oldest = records[-1].get("_sequence", 0) if records else 0
+    if generation != log_buffer_handler.generation or not oldest <= sequence <= newest:
+        raise HTTPException(409, "日志分页已失效，请重新读取。")
+    return sequence, None
 
 
 def create_router(security: SecurityManager, process_status: Callable[[], dict]) -> APIRouter:
@@ -68,7 +93,8 @@ def create_router(security: SecurityManager, process_status: Callable[[], dict])
         limit: int = 100,
     ):
         bounded = max(1, min(int(limit), 500))
-        records = list(reversed(log_buffer_handler.buffer))
+        records = log_buffer_handler.newest_first()
+        sequence, legacy_moment = _log_cursor(cursor, records)
         if level and level.lower() == "problems":
             records = [item for item in records if item["level"] in {"WARNING", "ERROR", "CRITICAL"}]
         elif level:
@@ -89,12 +115,15 @@ def create_router(security: SecurityManager, process_status: Callable[[], dict])
                 return not (window_end and moment > window_end)
 
             records = [item for item in records if inside(item)]
-        if cursor:
-            records = [item for item in records if item["timestamp"] < cursor]
+        if sequence is not None:
+            records = [item for item in records if item.get("_sequence", 0) < sequence]
+        elif legacy_moment is not None:
+            records = [item for item in records
+                       if (moment := _log_moment(item["timestamp"])) is not None and moment < legacy_moment]
         page = records[:bounded]
         return {
             "items": page,
-            "nextCursor": page[-1]["timestamp"] if len(records) > len(page) else None,
+            "nextCursor": (page[-1].get("eventId") or page[-1]["timestamp"]) if len(records) > len(page) else None,
         }
 
     return router

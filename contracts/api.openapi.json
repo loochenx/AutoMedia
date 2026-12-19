@@ -7841,6 +7841,17 @@
             "title": "Category",
             "type": "string"
           },
+          "eventId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eventid"
+          },
           "level": {
             "title": "Level",
             "type": "string"
