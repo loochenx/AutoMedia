@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
 import { JobReceipt, useJobReceipt } from "../../jobs/components/JobReceipt";
 import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter, Status, useConfirm } from "../../../shared/ui";
@@ -38,6 +38,7 @@ function gapId(gap: Gap) {
 }
 
 export function SubscriptionGapsPage() {
+  const location = useLocation();
   const navigate = useNavigate();
   const canonical=useDecisionLinks();
   const [params, setParams] = useSearchParams();
@@ -153,7 +154,7 @@ export function SubscriptionGapsPage() {
                 {gap.taskId && gap.requiresDecision && !workActive && !submitting && <Link className="button-link"
                   to={openDecision ? decisionHref(`media:${gap.taskId}`, undefined, undefined, "/subscriptions/gaps?" + params.toString())
                     : withGapOrigin(jobDetailUrl(`media:${gap.taskId}`), params)}
-                  state={openDecision ? {decisionReturn: "/subscriptions/gaps?" + params.toString(), decisionReturnState: returnState} : returnState}>
+                  state={openDecision ? { backgroundLocation: location, decisionReturn: "/subscriptions/gaps?" + params.toString(), decisionReturnState: returnState } : returnState}>
                   {gap.decisionLabel || "处理缺集"}</Link>}
                 <SearchHistory gap={gap} />
               </article>;

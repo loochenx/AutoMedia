@@ -10,15 +10,16 @@ type Preview = components["schemas"]["SourceNumberingPreview"];
 type Proposal = components["schemas"]["SourceNumberingProposal"];
 type Accepted = components["schemas"]["SourceNumberingAccepted"];
 
-type Focus = {season:number;episode:number;taskId:string;updatedAt:string;episodeId?:string|null;proposalToken?:string|null};
+type Focus = { season: number; episode: number; taskId: string; updatedAt: string; episodeId?: string | null; proposalToken?: string | null };
 export function SourceNumberingReview({ tmdbId, readOnly, focus, onConfirmed }: {
-  tmdbId:number;readOnly:boolean;focus?:Focus;onConfirmed?:()=>void;
+  tmdbId: number; readOnly: boolean; focus?: Focus; onConfirmed?: () => void;
 }) {
-  const [expanded,setExpanded]=useState(false);
-  const open=Boolean(focus)||expanded;
+  const [expanded, setExpanded] = useState(false);
+  const open = Boolean(focus) || expanded;
   const queryKey = ["source-numbering-review", tmdbId];
   const query = useQuery({
-    queryKey, enabled: open,
+    queryKey,
+    enabled: open,
     queryFn: () => api<Preview>(`/api/v1/episode-identities/${tmdbId}/source-numbering-review`),
   });
   const action = useActionFeedback();
@@ -32,8 +33,12 @@ export function SourceNumberingReview({ tmdbId, readOnly, focus, onConfirmed }: 
       confirmLabel: "确认编号",
       onConfirm: () => void action.run(async () => {
         const result = await api<Accepted>(`/api/v1/resources/${proposal.resourceId}/source-numbering-review`, {
-          method: "PUT", body: JSON.stringify({ statementId: proposal.statementId, token: proposal.token,
-            decision:focus?{taskId:focus.taskId,updatedAt:focus.updatedAt}:undefined }),
+          method: "PUT",
+          body: JSON.stringify({
+            statementId: proposal.statementId,
+            token: proposal.token,
+            decision: focus ? { taskId: focus.taskId, updatedAt: focus.updatedAt } : undefined,
+          }),
         });
         await Promise.all([
           client.invalidateQueries({ queryKey }),
@@ -55,7 +60,8 @@ export function SourceNumberingReview({ tmdbId, readOnly, focus, onConfirmed }: 
       confirmLabel: "撤回编号",
       onConfirm: () => void action.run(async () => {
         const result = await api<components["schemas"]["SourceNumberingRevoked"]>(
-          `/api/v1/episode-identities/${tmdbId}/source-numbering-review/${reviewId}`, { method: "DELETE" },
+          `/api/v1/episode-identities/${tmdbId}/source-numbering-review/${reviewId}`,
+          { method: "DELETE" },
         );
         await Promise.all([
           client.invalidateQueries({ queryKey }),
@@ -67,37 +73,48 @@ export function SourceNumberingReview({ tmdbId, readOnly, focus, onConfirmed }: 
     });
   }
 
-  const proposals=query.data?.proposals.filter(proposal=>!focus || ((!focus.proposalToken || focus.proposalToken===proposal.token) && proposal.pairs.some(pair=>
-    pair.targetSeason===focus.season && pair.targetEpisode===focus.episode && (!focus.episodeId || focus.episodeId===pair.episodeId)))) || [];
-  const contents:ReactNode=<>
+  const proposals = query.data?.proposals.filter(proposal => !focus || ((!focus.proposalToken || focus.proposalToken === proposal.token) && proposal.pairs.some(pair =>
+    pair.targetSeason === focus.season && pair.targetEpisode === focus.episode && (!focus.episodeId || focus.episodeId === pair.episodeId)))) || [];
+  const contents: ReactNode = <>
     <ActionNotice feedback={action.feedback} />
     {!open ? null : query.isPending ? <Loading /> : query.error ? <ErrorState error={query.error} />
-      : !proposals.length ? <p>{focus?.proposalToken ? "这段编号依据已经变化。请返回待办重新核对。" : "暂无证据一致的编号区间。"}</p>
+      : !proposals.length ? <p className="muted">{focus?.proposalToken ? "这段编号依据已经变化。请返回待办重新核对。" : "暂无证据一致的编号区间。"}</p>
       : proposals.map(proposal => {
         const first = proposal.pairs[0], last = proposal.pairs.at(-1);
         if (!first || !last) return null;
         const confirmed = proposal.pairs.every(pair => pair.alreadyConfirmed);
-        return <article className="episode-numbering-row" key={proposal.token}>
-          <strong>{proposal.releaseLabel} · {episodeCoordinateLabel(proposal.sourceSeason, first.sourceEpisode)} 至 {episodeCoordinateLabel(proposal.sourceSeason, last.sourceEpisode)}</strong>
-          <p>{confirmed ? "编号已确认，转存需另行确认" : `${proposal.pairs.length} 集的发布日期与主条目排期、顺序一致，待核对`}</p>
-          <details open={focus ? true : undefined}><summary>查看逐集对应和日期</summary>
-            <ul>{proposal.pairs.map(pair => <li key={pair.sourceEpisode}>
-              {episodeCoordinateLabel(proposal.sourceSeason, pair.sourceEpisode)} → {episodeCoordinateLabel(pair.targetSeason, pair.targetEpisode)}
-              {pair.title ? ` · ${pair.title}` : ""} · 发布 {pair.releaseDate} / 播出 {pair.airDate}
-            </li>)}</ul></details>
-          {!confirmed && <button disabled={readOnly || action.busy} onClick={() => review(proposal)}>确认这 {proposal.pairs.length} 集的编号</button>}
+        return <article className="episode-numbering-row decision-proposal-card" key={proposal.token}>
+          <div className="episode-numbering-heading">
+            <strong>{proposal.releaseLabel} · {episodeCoordinateLabel(proposal.sourceSeason, first.sourceEpisode)} 至 {episodeCoordinateLabel(proposal.sourceSeason, last.sourceEpisode)}</strong>
+          </div>
+          <p className="muted">{confirmed ? "编号已确认，转存需另行确认" : `${proposal.pairs.length} 集的发布日期与主条目排期、顺序一致，待核对`}</p>
+          <details className="secondary-details" open={focus ? true : undefined}>
+            <summary>查看逐集对应和日期<span className="disclosure-meta">{proposal.pairs.length} 集</span></summary>
+            <ul className="numbering-pair-list">
+              {proposal.pairs.map(pair => <li key={pair.sourceEpisode}>
+                <strong>{episodeCoordinateLabel(proposal.sourceSeason, pair.sourceEpisode)} → {episodeCoordinateLabel(pair.targetSeason, pair.targetEpisode)}</strong>
+                <span>{pair.title ? `${pair.title} · ` : ""}发布 {pair.releaseDate} / 播出 {pair.airDate}</span>
+              </li>)}
+            </ul>
+          </details>
+          {!confirmed && <div className="button-row">
+            <button type="button" className="primary" disabled={readOnly || action.busy} onClick={() => review(proposal)}>确认这 {proposal.pairs.length} 集的编号</button>
+          </div>}
         </article>;
       })}
-    {!focus && open && query.data?.reviews?.length ? <details>
-      <summary>已确认区间 · {query.data.reviews.length}</summary>
-      {query.data.reviews.map(record => <article className="episode-numbering-row" key={record.reviewId}>
-        <span>{record.releaseLabel} · {episodeCoordinateLabel(record.sourceSeason, record.firstEpisode)} 至 {episodeCoordinateLabel(record.sourceSeason, record.lastEpisode)} · {record.episodeCount} 集</span>
-        <button className="quiet" disabled={readOnly || action.busy} onClick={() => revoke(record.reviewId)}>撤回编号</button>
-      </article>)}
+    {!focus && open && query.data?.reviews?.length ? <details className="secondary-details">
+      <summary>已确认区间<span className="disclosure-meta">{query.data.reviews.length}</span></summary>
+      <div className="list">
+        {query.data.reviews.map(record => <article className="list-row" key={record.reviewId}>
+          <span>{record.releaseLabel} · {episodeCoordinateLabel(record.sourceSeason, record.firstEpisode)} 至 {episodeCoordinateLabel(record.sourceSeason, record.lastEpisode)} · {record.episodeCount} 集</span>
+          <button type="button" className="quiet" disabled={readOnly || action.busy} onClick={() => revoke(record.reviewId)}>撤回编号</button>
+        </article>)}
+      </div>
     </details> : null}
     {confirm.element}
   </>;
   return focus ? <section aria-label="来源编号核对" className="episode-source-numbering-review">{contents}</section> :
-    <details onToggle={event=>setExpanded(event.currentTarget.open)} className="episode-source-numbering-review">
-      <summary>来源编号核对</summary>{contents}</details>;
+    <details onToggle={event => setExpanded(event.currentTarget.open)} className="episode-source-numbering-review secondary-details">
+      <summary>来源编号核对</summary>{contents}
+    </details>;
 }

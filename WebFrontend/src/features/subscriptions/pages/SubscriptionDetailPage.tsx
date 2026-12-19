@@ -55,9 +55,16 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   useIgnoreDraftParams(["packOp"], urlAction === "pack");
   const episodeAction=["candidates","files","check-transfer"].includes(urlAction) || (urlAction==="mapping" && params.has("episode"));
   const canonical=useDecisionLinks(episodeAction);
-  const decide=(episode:SubscriptionEpisode)=>navigate(decisionHref("media:"+episode.taskId,undefined,undefined,location.pathname+location.search),{state:{
-    decisionReturn:location.pathname+location.search,decisionReturnState:returnState,
-  }});
+  const decide = (episode: SubscriptionEpisode) => navigate(
+    decisionHref("media:" + episode.taskId, undefined, undefined, location.pathname + location.search),
+    {
+      state: {
+        backgroundLocation: location,
+        decisionReturn: location.pathname + location.search,
+        decisionReturnState: returnState,
+      },
+    },
+  );
   const setParams: typeof setSearchParams = (next, options) => setSearchParams(next, { ...options, state: returnState });
   const client = useQueryClient();
   const action = useActionFeedback();

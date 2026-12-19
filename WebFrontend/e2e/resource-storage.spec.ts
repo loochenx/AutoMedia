@@ -21,6 +21,7 @@ test("旧云端文件链接保留分页并跳到资源模块，浏览只读",asy
   await page.getByText("查看文件详情").click();
   await expect(page.getByText("/incoming/原始文件.mkv")).toBeVisible();
   await expect(page.getByRole("link",{name:"查看原获取批次"})).toHaveAttribute("href","/resources/transfers/batch-2");
+  await page.getByRole("dialog").getByRole("button",{name:"关闭"}).click();
   await page.getByRole("link",{name:"回收",exact:true}).click();
   await expect(page.getByRole("button",{name:"保留文件"})).toBeVisible();
   await expect(page.getByRole("button",{name:"恢复旧版"})).toHaveCount(0);

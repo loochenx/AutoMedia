@@ -84,7 +84,7 @@ export function SystemStatusPage() {
           {dashboard.isLoading ? <Loading /> : dashboard.error ? <ErrorState error={dashboard.error} /> : <div className="system-status-list">
             {syncIssue && <article className="list-row">
               <div><strong>Telegram 频道未及时更新</strong>{lastSync && <p>上次同步 {dateTimeLabel(lastSync)}</p>}</div>
-              <Link to="/system/config/channels">查看频道</Link>
+              <Link className="button-link quiet" to="/system/config/channels">查看频道</Link>
             </article>}
             <article className="list-row">
               <strong>PanSou</strong>

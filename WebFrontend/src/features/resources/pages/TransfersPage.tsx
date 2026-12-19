@@ -22,10 +22,10 @@ export function TransfersPage() {
   return (
     <div className="resource-storage">
       <ReviewNextLink />
-      <PageHeader title={STORAGE_TITLES.transfers} />
+      {batch && <DetailBackLink to="/resources/transfers">返回获取记录</DetailBackLink>}
+      <PageHeader title={batch ? "获取批次详情" : STORAGE_TITLES.transfers} />
       {batch ? (
         <section className="detail-stack">
-          <DetailBackLink to="/resources/transfers">返回获取记录</DetailBackLink>
           <TransferBatchDetails id={batch} initiallyOpen />
         </section>
       ) : (
@@ -53,9 +53,9 @@ export function TransfersPage() {
             <Empty>暂无符合条件的记录</Empty>
           ) : (
             <section aria-label={STORAGE_TITLES.transfers + "列表"} className="list">
-              <ul>
+              <ul className="storage-list">
                 {list.items.map(item => (
-                  <li className="upgrade-row" key={item.id}>
+                  <li className="list-row storage-row" key={item.id}>
                     <div>
                       <strong>{formatTransferBatchTitle(item)}</strong>
                       <p>
@@ -68,7 +68,7 @@ export function TransfersPage() {
                         {item.due_at && item.state === "protected" ? " · 保护至 " + dateTimeLabel(item.due_at) : ""}
                       </p>
                     </div>
-                    <Link to={`/resources/transfers/${encodeURIComponent(item.id)}`}>查看批次详情</Link>
+                    <Link className="button-link quiet" to={`/resources/transfers/${encodeURIComponent(item.id)}`}>查看批次详情</Link>
                   </li>
                 ))}
               </ul>

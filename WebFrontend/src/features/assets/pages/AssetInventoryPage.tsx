@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, post } from "../../../api";
-import { ActionNotice, Empty, ErrorState, Loading, OffsetPager, PageHeader, Status, useConfirm, SegmentedFilter } from "../../../shared/ui";
+import { ActionNotice, Dialog, Empty, ErrorState, Loading, OffsetPager, PageHeader, Status, useConfirm, SegmentedFilter } from "../../../shared/ui";
 import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
 import { InventoryScheduleToggle } from "../components/InventoryScheduleControl";
 import {
@@ -128,7 +128,7 @@ export function AssetInventoryPage() {
         <h2>登记媒体目录</h2>
         <p className="break-all">{overview.data?.configuredPath}</p>
         <p className="muted">确认挂载并登记后开始首次扫描；周期刷新默认关闭。</p>
-        {registration ? <Link to={`/jobs/${encodeURIComponent(registration.id)}`}>查看登记作业 · {stateLabel(registration.state)}</Link>
+        {registration ? <Link className="button-link quiet" to={`/jobs/${encodeURIComponent(registration.id)}`}>查看登记作业 · {stateLabel(registration.state)}</Link>
           : <button className="primary" disabled={action.busy} onClick={register}>确认并登记</button>}
       </section>}
       {root && <>
@@ -171,7 +171,7 @@ export function AssetInventoryPage() {
             <button className="primary" disabled={action.busy || !!active} onClick={() => void action.run(async () => {
               const result = await post(`/api/v1/assets/roots/${encodeURIComponent(root.id)}/scan`); await refresh(); return result;
             }, "扫描作业已排队")}>扫描目录</button>
-            {lastJob && <Link to={`/jobs/${encodeURIComponent(lastJob.id)}`}>查看扫描作业 · {stateLabel(lastJob.state)}</Link>}
+            {lastJob && <Link className="button-link quiet" to={`/jobs/${encodeURIComponent(lastJob.id)}`}>查看扫描作业 · {stateLabel(lastJob.state)}</Link>}
             <button className="quiet" type="button" aria-expanded={historyOpen} aria-controls={historyOpen || showScanIssues ? "inventory-scan-issues" : undefined}
               onClick={()=>setHistoryRoot(historyOpen ? "" : root.id)}>扫描历史</button>
           </div>
@@ -214,20 +214,19 @@ export function AssetInventoryPage() {
                 {asset.episodeOutput && <p className="muted">当前整理编号 {episodeOutputLabel(asset.episodeOutput)}</p>}
                 <Provenance items={asset.provenance} /></details></div>
               <div className="button-row">
-                {mediaUrl && <Link to={mediaUrl}>查看媒体</Link>}
-                <button className="quiet" onClick={() => setVersionChoice({ rootId: root.id, assetId: asset.id })}>查看版本</button>
+                {mediaUrl && <Link className="button-link quiet" to={mediaUrl}>查看媒体</Link>}
+                <button type="button" className="quiet" onClick={() => setVersionChoice({ rootId: root.id, assetId: asset.id })}>查看版本</button>
               </div>
             </article>;
             })}</div>
             <OffsetPager label="资产文件分页" limit={PAGE_SIZE} total={assets.data.total} offset={assetOffset} onChange={(offset) => setAssetPage({ key: assetKey, offset })} />
           </>}
-          {selectedAsset && <div className="asset-versions">
-            <div className="panel-head"><h3>版本记录</h3><button className="quiet" onClick={() => setVersionChoice({ rootId: "", assetId: "" })}>收起版本</button></div>
-            {versions.isLoading ? <Loading /> : versions.error ? <ErrorState error={versions.error} /> : versions.data?.map((version) => <div key={version.id} className="list-row asset-row">
-              <div><p className="break-all">{version.observation.path}</p><p>{dateTimeLabel(version.createdAt)} · {assetObservationLabels[version.observation.status] || "待核对"}</p><p className="muted">{identityLabel(version.observation)}</p><Provenance items={version.provenance} /></div>
+          {selectedAsset && <Dialog title="版本记录" onClose={() => setVersionChoice({ rootId: "", assetId: "" })}>
+            {versions.isLoading ? <Loading /> : versions.error ? <ErrorState error={versions.error} /> : !versions.data?.length ? <Empty>暂无版本记录</Empty> : <div className="list">{versions.data.map((version) => <div key={version.id} className="list-row asset-row">
+              <div><p className="break-all"><strong>{version.observation.path}</strong></p><p>{dateTimeLabel(version.createdAt)} · {assetObservationLabels[version.observation.status] || "待核对"}</p><p className="muted">{identityLabel(version.observation)}</p><Provenance items={version.provenance} /></div>
               <code title={version.observation.sha256}>{version.observation.sha256.slice(0, 12)}</code>
-            </div>)}
-          </div>}
+            </div>)}</div>}
+          </Dialog>}
         </section>
       </>}
     </div>}

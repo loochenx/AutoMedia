@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, lazy, type ReactNode, Suspense } from "react";
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { type Location, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { NativeDecisionBoundary } from "./shell/NativeDecisionBoundary";
 import { AppShell } from "./shell/AppShell";
 import { ModuleSections, registerSectionPrefetch } from "./shell/ModuleSections";
@@ -62,81 +62,90 @@ class PageBoundary extends Component<{ children: ReactNode; location: string }, 
 
 export function AuthenticatedWorkspace() {
   const location = useLocation();
+  const state = location.state as { backgroundLocation?: Location } | null;
+  const backgroundLocation = state?.backgroundLocation;
   return (
     <NavigationProvider>
       <JobTrackerProvider>
         <AppShell>
           <PageBoundary location={location.pathname + location.search}>
             <Suspense fallback={<div className="empty" role="status">正在加载页面…</div>}>
-              <NativeDecisionBoundary><Routes>
-                <Route path="/" element={<Navigate to="/library" replace />} />
+              <NativeDecisionBoundary>
+                <Routes location={backgroundLocation || location}>
+                  <Route path="/" element={<Navigate to="/library" replace />} />
 
-                {/* 媒体库 */}
-                <Route element={<ModuleSections module="library" />}>
-                  <Route path="/library" element={<LibraryPage />} />
-                  <Route path="/library/assets" element={<AssetInventoryPage />} />
-                  <Route path="/library/upgrades" element={<UpgradePage />} />
-                  <Route path="/library/import" element={<TempImportPage />} />
-                  <Route path="/library/import/history/:previewId" element={<TempImportHistoryPage />} />
-                </Route>
-                <Route path="/library/:mediaId" element={<MediaDetailPage />} />
+                  {/* 媒体库 */}
+                  <Route element={<ModuleSections module="library" />}>
+                    <Route path="/library" element={<LibraryPage />} />
+                    <Route path="/library/assets" element={<AssetInventoryPage />} />
+                    <Route path="/library/upgrades" element={<UpgradePage />} />
+                    <Route path="/library/import" element={<TempImportPage />} />
+                    <Route path="/library/import/history/:previewId" element={<TempImportHistoryPage />} />
+                  </Route>
+                  <Route path="/library/:mediaId" element={<MediaDetailPage />} />
 
-                {/* 订阅 */}
-                <Route element={<ModuleSections module="subscriptions" />}>
-                  <Route path="/subscriptions" element={<SubscriptionsPage />} />
-                  <Route path="/subscriptions/gaps" element={<SubscriptionGapsPage />} />
-                  <Route path="/subscriptions/archived" element={<SubscriptionsPage archived />} />
-                </Route>
-                <Route path="/subscriptions/add" element={<AddSubscriptionPage />} />
-                <Route path="/subscriptions/tmdb/:mediaType/:tmdbId" element={<TmdbDetailPage />} />
-                <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />
+                  {/* 订阅 */}
+                  <Route element={<ModuleSections module="subscriptions" />}>
+                    <Route path="/subscriptions" element={<SubscriptionsPage />} />
+                    <Route path="/subscriptions/gaps" element={<SubscriptionGapsPage />} />
+                    <Route path="/subscriptions/archived" element={<SubscriptionsPage archived />} />
+                  </Route>
+                  <Route path="/subscriptions/add" element={<AddSubscriptionPage />} />
+                  <Route path="/subscriptions/tmdb/:mediaType/:tmdbId" element={<TmdbDetailPage />} />
+                  <Route path="/subscriptions/:subscriptionId" element={<SubscriptionDetailPage />} />
 
-                {/* 资源 */}
-                <Route element={<ModuleSections module="resources" />}>
-                  <Route path="/resources" element={<ResourcesPage />} />
-                  <Route path="/resources/files" element={<CloudFilesPage />} />
-                  <Route path="/resources/transfers" element={<TransfersPage />} />
-                  <Route path="/resources/transfers/:batchId" element={<TransfersPage />} />
-                  <Route path="/resources/recycle" element={<RecyclePage />} />
-                </Route>
-                <Route path="/resources/:resourceId" element={<ResourceDetailPage />} />
+                  {/* 资源 */}
+                  <Route element={<ModuleSections module="resources" />}>
+                    <Route path="/resources" element={<ResourcesPage />} />
+                    <Route path="/resources/files" element={<CloudFilesPage />} />
+                    <Route path="/resources/transfers" element={<TransfersPage />} />
+                    <Route path="/resources/transfers/:batchId" element={<TransfersPage />} />
+                    <Route path="/resources/recycle" element={<RecyclePage />} />
+                  </Route>
+                  <Route path="/resources/:resourceId" element={<ResourceDetailPage />} />
 
-                {/* 任务 */}
-                <Route element={<ModuleSections module="jobs" />}>
-                  <Route path="/jobs" element={<JobsPage />} />
-                  <Route path="/jobs/inbox" element={<JobsPage section="inbox" />} />
-                  <Route path="/jobs/queue" element={<JobsPage section="queue" />} />
-                  <Route path="/jobs/follow" element={<JobsPage section="follow" />} />
-                </Route>
-                <Route path="/jobs/decisions/:decisionId" element={<DecisionPage />} />
-                <Route path="/jobs/:jobId" element={<JobDetailPage />} />
+                  {/* 任务 */}
+                  <Route element={<ModuleSections module="jobs" />}>
+                    <Route path="/jobs" element={<JobsPage />} />
+                    <Route path="/jobs/inbox" element={<JobsPage section="inbox" />} />
+                    <Route path="/jobs/queue" element={<JobsPage section="queue" />} />
+                    <Route path="/jobs/follow" element={<JobsPage section="follow" />} />
+                  </Route>
+                  <Route path="/jobs/decisions/:decisionId" element={<DecisionPage />} />
+                  <Route path="/jobs/:jobId" element={<JobDetailPage />} />
 
-                {/* 系统 */}
-                <Route element={<ModuleSections module="system" />}>
-                  <Route path="/system/status" element={<SystemStatusPage />} />
-                  <Route path="/system/config" element={<Navigate to="/system/config/115" replace />} />
-                  <Route path="/system/config/:tab" element={<ConfigurationPage />} />
-                  <Route path="/system/maintenance" element={<MaintenancePage />} />
-                  <Route path="/system/logs" element={<SystemLogsPage />} />
-                  <Route path="/system/updates" element={<SystemUpdatesPage />} />
-                </Route>
+                  {/* 系统 */}
+                  <Route element={<ModuleSections module="system" />}>
+                    <Route path="/system/status" element={<SystemStatusPage />} />
+                    <Route path="/system/config" element={<Navigate to="/system/config/115" replace />} />
+                    <Route path="/system/config/:tab" element={<ConfigurationPage />} />
+                    <Route path="/system/maintenance" element={<MaintenancePage />} />
+                    <Route path="/system/logs" element={<SystemLogsPage />} />
+                    <Route path="/system/updates" element={<SystemUpdatesPage />} />
+                  </Route>
 
-                {/* 旧链接兼容重定向 */}
-                <Route path="/manage" element={<LegacyManageRedirect />} />
-                <Route path="/manage/updates" element={<LegacyRedirect to="/system/updates" />} />
-                <Route path="/config" element={<LegacyConfigurationRedirect fallback="115" />} />
-                <Route path="/maintenance" element={<LegacyRedirect to="/system/maintenance" />} />
-                <Route path="/dashboard" element={<LegacyRedirect to="/system/status" />} />
-                <Route path="/automations" element={<LegacyRedirect to="/system/maintenance" />} />
-                <Route path="/discover" element={<LegacyRedirect to="/subscriptions/add" remove="discover" />} />
-                <Route path="/logs" element={<LegacyRedirect to="/system/logs" />} />
-                <Route path="/integrations" element={<LegacyConfigurationRedirect fallback="115" />} />
-                <Route path="/settings" element={<LegacyConfigurationRedirect fallback="paths" />} />
-                <Route path="/maintenance/assets" element={<LegacyRedirect to="/library/assets" />} />
-                <Route path="/maintenance/temp-import" element={<LegacyRedirect to="/library/import" />} />
-                <Route path="/maintenance/temp-import/history/:previewId" element={<LegacyImportHistoryRedirect />} />
-                <Route path="*" element={<Navigate to="/library" replace />} />
-              </Routes></NativeDecisionBoundary>
+                  {/* 旧链接兼容重定向 */}
+                  <Route path="/manage" element={<LegacyManageRedirect />} />
+                  <Route path="/manage/updates" element={<LegacyRedirect to="/system/updates" />} />
+                  <Route path="/config" element={<LegacyConfigurationRedirect fallback="115" />} />
+                  <Route path="/maintenance" element={<LegacyRedirect to="/system/maintenance" />} />
+                  <Route path="/dashboard" element={<LegacyRedirect to="/system/status" />} />
+                  <Route path="/automations" element={<LegacyRedirect to="/system/maintenance" />} />
+                  <Route path="/discover" element={<LegacyRedirect to="/subscriptions/add" remove="discover" />} />
+                  <Route path="/logs" element={<LegacyRedirect to="/system/logs" />} />
+                  <Route path="/integrations" element={<LegacyConfigurationRedirect fallback="115" />} />
+                  <Route path="/settings" element={<LegacyConfigurationRedirect fallback="paths" />} />
+                  <Route path="/maintenance/assets" element={<LegacyRedirect to="/library/assets" />} />
+                  <Route path="/maintenance/temp-import" element={<LegacyRedirect to="/library/import" />} />
+                  <Route path="/maintenance/temp-import/history/:previewId" element={<LegacyImportHistoryRedirect />} />
+                  <Route path="*" element={<Navigate to="/library" replace />} />
+                </Routes>
+                {backgroundLocation && (
+                  <Routes>
+                    <Route path="/jobs/decisions/:decisionId" element={<DecisionPage modal />} />
+                  </Routes>
+                )}
+              </NativeDecisionBoundary>
             </Suspense>
           </PageBoundary>
         </AppShell>

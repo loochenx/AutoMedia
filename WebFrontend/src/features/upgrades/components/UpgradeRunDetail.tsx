@@ -103,7 +103,7 @@ export function UpgradeRunDetail({
               <span>
                 {i.path} · {upgradeLabel(i.reason)}
               </span>
-              <Link to={decisionHref(decisionId)} state={{ decisionReturn: "/library/upgrades?" + params }}>
+              <Link className="button-link primary" to={decisionHref(decisionId)} state={{ decisionReturn: "/library/upgrades?" + params }}>
                 处理待办
               </Link>
             </div>
