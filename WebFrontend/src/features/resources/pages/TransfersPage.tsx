@@ -1,4 +1,5 @@
-import { Link, useParams } from "react-router-dom";
+import { useLayoutEffect, useRef } from "react";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { DetailBackLink, Empty, ErrorState, FilterBar, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
 import { dateTimeLabel } from "../../../uiLabels";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
@@ -13,16 +14,48 @@ import {
   useStorageList,
 } from "../model/storageShared";
 
+const TRANSFERS_PATH = "/resources/transfers";
+
+function transferListSearch(params: URLSearchParams) {
+  // Only known list controls travel between list and batch. Never use a supplied return URL.
+  const next = new URLSearchParams();
+  const query = params.get("query")?.slice(0, 128);
+  if (query) next.set("query", query);
+  const state = params.get("state");
+  if (STORAGE_STATES.transfers.some(([value]) => value === state) && state) next.set("state", state);
+  const offset = Number(params.get("offset"));
+  if (Number.isSafeInteger(offset) && offset > 0 && offset <= 100000) next.set("offset", String(offset));
+  return next.size ? "?" + next.toString() : "";
+}
+
 export function TransfersPage() {
   const { batchId } = useParams();
   const list = useStorageList("transfers", { enabled: !batchId });
   const batch = batchId || list.params.get("batch") || "";
+  const { key, state } = useLocation();
+  const scope = transferListSearch(list.params);
+  const restoreId = !batch && typeof state?.restoreTransferBatch === "string" ? state.restoreTransferBatch : null;
+  const restoreTarget = useRef<HTMLAnchorElement>(null);
+  const restoredKey = useRef<string | null>(null);
+  const ready = list.listQuery.isSuccess;
+  useLayoutEffect(() => {
+    if (!restoreId || !ready || restoredKey.current === key) return;
+    const frame = requestAnimationFrame(() => {
+      restoredKey.current = key;
+      // Do not steal focus from a user who already acted while the results loaded.
+      if (document.activeElement === document.body) restoreTarget.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [key, ready, restoreId]);
   const stateOptions: Array<[string, string]> = [["", "全部状态"], ...STORAGE_STATES.transfers];
 
   return (
     <div className="resource-storage">
       <ReviewNextLink />
-      {batch && <DetailBackLink to="/resources/transfers">返回获取记录</DetailBackLink>}
+      {batch && <DetailBackLink to={TRANSFERS_PATH + scope}
+        state={state?.openedTransferBatch === batch ? { restoreTransferBatch: batch } : undefined}>
+        返回获取记录
+      </DetailBackLink>}
       <PageHeader title={batch ? "获取批次详情" : STORAGE_TITLES.transfers} />
       {batch ? (
         <section className="detail-stack">
@@ -68,7 +101,9 @@ export function TransfersPage() {
                         {item.due_at && item.state === "protected" ? " · 保护至 " + dateTimeLabel(item.due_at) : ""}
                       </p>
                     </div>
-                    <Link className="button-link quiet" to={`/resources/transfers/${encodeURIComponent(item.id)}`}>查看批次详情</Link>
+                    <Link className="button-link quiet" ref={restoreId === item.id ? restoreTarget : undefined}
+                      to={`${TRANSFERS_PATH}/${encodeURIComponent(item.id)}${scope}`}
+                      state={{ openedTransferBatch: item.id }}>查看批次详情</Link>
                   </li>
                 ))}
               </ul>
