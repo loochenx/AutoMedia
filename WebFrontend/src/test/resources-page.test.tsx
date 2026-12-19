@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ResourceDetailPage } from "../features/resources/pages/ResourceDetailPage";
@@ -31,6 +31,37 @@ function renderPage() {
 
 describe("资源检索读模型", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it.each([
+    ["/resources?query=abc&cursor=current", "?query=abc&cursor=current", false],
+    ["/resources?query=abc&transferType=magnet&provider=pansou", "?query=abc&transferType=magnet&provider=pansou", false],
+    [
+      "/resources?query=abc&transferType=magnet&provider=pansou&accessCode=missing&sourceState=stale&sort=old&cursor=outdated",
+      "?query=abc&transferType=magnet&provider=pansou", true,
+    ],
+  ])("只在旧检索条件存在时替换地址：%s", async (entry, search, normalized) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      response(String(input).startsWith("/api/v1/resources?") ? { items: [], total: 0 } : {})));
+    const router = createMemoryRouter([{ path: "/resources", element: <ResourcesPage /> }], {
+      initialEntries: [{ pathname: "/resources", search: new URL(entry, "http://fixture").search, hash: "#results", state: { from: "fixture" } }],
+    });
+    const originalKey = router.state.location.key;
+    const replacements: string[] = [];
+    const unsubscribe = router.subscribe(({ historyAction, location }) => {
+      if (historyAction === "REPLACE") replacements.push(location.search);
+    });
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+      expect(await screen.findByText("没有匹配的资源")).toBeVisible();
+      expect(replacements).toEqual(normalized ? [search] : []);
+      expect(router.state.location).toMatchObject({ search, hash: "#results", state: { from: "fixture" } });
+      expect(router.state.location.key === originalKey).toBe(!normalized);
+    } finally {
+      unsubscribe();
+      router.dispose();
+    }
+  });
 
   it("提示 Telegram 停更，但不在检索页展示统计", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
