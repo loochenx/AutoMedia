@@ -102,6 +102,7 @@ export function TransfersPage() {
                       </p>
                     </div>
                     <Link className="button-link quiet" ref={restoreId === item.id ? restoreTarget : undefined}
+                      tabIndex={restoreId === item.id ? 0 : undefined}
                       to={`${TRANSFERS_PATH}/${encodeURIComponent(item.id)}${scope}`}
                       state={{ openedTransferBatch: item.id }}>查看批次详情</Link>
                   </li>
