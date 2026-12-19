@@ -21,7 +21,7 @@ test("同一个待办从两个范围进入；刷新不写入；过期和已解�
     id:"c",title:"本集候选",transferType:"magnet",linkCheckApplicable:false,
   }]}));
   await page.goto("/jobs?view=reviews");
-  await expect(page).toHaveURL(/state=attention&scope=resources/);
+  await expect(page).toHaveURL(/\/jobs\/inbox\?scope=resources/);
   await expect(page.getByRole("link",{name:"资源待确认"})).toHaveCount(0);
   const link=page.locator('a[data-decision-id="media:one"]');
   await expect(link).toHaveCount(1);

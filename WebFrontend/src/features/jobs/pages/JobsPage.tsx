@@ -260,10 +260,6 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
 
   return (
     <>
-      {!section && !canonical && <nav className="module-section-nav" aria-label="任务分区">
-        <Link to={view === "jobs" ? { search: params.toString() } : `/jobs?state=${bucket.key}`} aria-current={view === "jobs" ? "page" : undefined}>作业队列</Link>
-        <Link to={view === "reviews" ? { search: params.toString() } : "/jobs?view=reviews"} aria-current={view === "reviews" ? "page" : undefined}>资源待确认</Link>
-      </nav>}
       <PageHeader
         title={view === "reviews" ? "资源待确认" : isInboxSection ? "待我处理" : isQueueSection ? "作业队列" : "任务中心"}
         extra={view === "jobs" && follow.count > 0 && <Link className="button-link" to="/jobs/follow">查看跟进任务</Link>}
