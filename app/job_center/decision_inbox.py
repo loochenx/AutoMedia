@@ -60,11 +60,54 @@ WHERE r.root_id=? AND (alert.id IS NOT NULL OR (
 ))"""
 
 
+def _actionable_numbering_task_ids(conn: sqlite3.Connection) -> list[str]:
+    """Only source_numbering_wait tasks with an unconfirmed evidence proposal belong in the inbox."""
+    rows = conn.execute(
+        f"""WITH media_base AS (
+              SELECT task.id, task.season, task.episode, {_MEDIA_EVENT_FIELDS_SQL}
+                FROM pipeline_task task
+               WHERE {PIPELINE_VISIBLE_SQL}
+            )
+            SELECT m.id, m.season, m.episode, b.episode_id, s.primary_tmdb_id
+              FROM media_base m
+              JOIN episode_task_binding b
+                ON b.task_id = m.id AND b.output_season = m.season AND b.output_episode = m.episode
+              JOIN episode_identity e ON e.id = b.episode_id
+              JOIN episode_series s ON s.id = e.series_id
+             WHERE m.source_numbering_wait
+               AND s.primary_tmdb_id IS NOT NULL"""
+    ).fetchall()
+    if not rows:
+        return []
+    from app.services.episode_identity.numbering_review import work_preview
+
+    by_tmdb: dict[int, list[sqlite3.Row]] = {}
+    for row in rows:
+        by_tmdb.setdefault(int(row["primary_tmdb_id"]), []).append(row)
+    actionable: list[str] = []
+    for tmdb_id, tasks in by_tmdb.items():
+        proposals = work_preview(conn, tmdb_id).get("proposals") or []
+        covered = {
+            (pair["targetSeason"], pair["targetEpisode"], pair["episodeId"])
+            for proposal in proposals
+            for pair in proposal.get("pairs") or ()
+            if not pair.get("alreadyConfirmed")
+        }
+        if not covered:
+            continue
+        for row in tasks:
+            if (row["season"], row["episode"], row["episode_id"]) in covered:
+                actionable.append(row["id"])
+    return actionable
+
+
 def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int,
                   anchor: tuple[str, str] | None, *, decision_id: str | None = None) -> dict[str, Any]:
     # Reuse job-center visibility and disposition predicates, not failure totals.
     # The latest completed manual scan owns import decisions. Never turn every
     # historical file, unrequested ownership check or automatically recovering job into a todo.
+    import json
+    actionable_numbering = json.dumps(_actionable_numbering_task_ids(conn))
     query = f"""
         WITH media_base AS (
           SELECT task.*, {_MEDIA_EVENT_FIELDS_SQL} FROM pipeline_task task WHERE {PIPELINE_VISIBLE_SQL}
@@ -74,6 +117,7 @@ def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int
           SELECT 'media:'||id,'media',title || CASE WHEN episode>0 THEN printf(' · S%02dE%02d',season,episode) ELSE '' END,
                  COALESCE(({_ATTENTION_SQL}), CASE WHEN state='awaiting_selection' THEN 'source_choice' END, failure_code,delivery_hold_reason),
                  id,NULL,updated_at FROM mapped_task WHERE {_HUMAN_MEDIA_SQL}
+                 AND (NOT COALESCE(source_numbering_wait, 0) OR id IN (SELECT value FROM json_each(?)))
                  AND (?='all' OR ({_ATTENTION_SQL}) IS NOT NULL OR state='awaiting_selection' OR failure_code='provider_unconfirmed')
           UNION ALL
           SELECT 'job:'||id,'job',title,failure_code,id,NULL,updated_at
@@ -99,7 +143,7 @@ def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int
             ORDER BY updatedAt DESC,id DESC LIMIT ?
         ) p ON 1=1 ORDER BY p.updatedAt DESC,p.id DESC
     """
-    records = [dict(row) for row in conn.execute(query, (root_id, scope, scope, scope, root_id, *((decision_id,) if decision_id is not None else ()), *(anchor or ()), limit+1))]
+    records = [dict(row) for row in conn.execute(query, (root_id, actionable_numbering, scope, scope, scope, root_id, *((decision_id,) if decision_id is not None else ()), *(anchor or ()), limit+1))]
     items = [{k: v for k,v in row.items() if k!="total"} for row in records if row["id"] is not None]
     # Read the page's coordinates in one local query, never per row. The
     # destination is a read-only decision screen; the action endpoint still

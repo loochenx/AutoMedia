@@ -72,6 +72,13 @@ describe("订阅详情的分集定位", () => {
     expect(screen.queryByRole("region",{name:"首次核对"})).not.toBeInTheDocument();
   });
 
+  it("从已归档进入的订阅详情返回到已归档并保留搜索词", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => response({ ...detail, archivedAt: "2026-01-01T00:00:00" })));
+    renderPage("/subscriptions/sub-1?q=%E5%BD%92%E6%A1%A3%E9%AA%8C%E6%94%B6&fromArchived=1");
+    const back = await screen.findByRole("link", { name: "返回已归档" });
+    expect(back).toHaveAttribute("href", "/subscriptions/archived?q=%E5%BD%92%E6%A1%A3%E9%AA%8C%E6%94%B6");
+  });
+
   it("交付暂停的分集显示当前原因和任务入口，归入需要处理", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => response({ ...detail, episodes: [{
       season: 1, episode: 195, status: "transferring", functionLabel: "转存", taskId: "task-195",

@@ -131,6 +131,7 @@ describe("资源检索读模型", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^花开锦绣（2026）· S01E01-E10/ }));
     expect(await screen.findByRole("heading", { level: 1, name: "花开锦绣（2026）· S01E01-E10" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "返回资源检索" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制链接" })).toHaveClass("quiet");
     expect(screen.getByText("转存地址")).toBeInTheDocument();
     expect(screen.getByText("访问码")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "资源信息", selected: true })).toBeInTheDocument();
@@ -151,6 +152,9 @@ describe("资源检索读模型", () => {
     expect(sources.getAttribute("aria-controls")).toBe(panel.id);
     expect(screen.getByRole("tab", { name: "全部来源 1", selected: true })).toBeInTheDocument();
     expect(await screen.findByText("测试频道")).toBeInTheDocument();
+    const copyButtons = screen.getAllByRole("button", { name: "复制链接" });
+    expect(copyButtons).toHaveLength(2);
+    for (const button of copyButtons) expect(button).toHaveClass("quiet");
     expect(screen.queryByText("覆盖范围待识别")).not.toBeInTheDocument();
   });
 });

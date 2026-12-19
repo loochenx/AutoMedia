@@ -111,6 +111,10 @@ def test_approval_parks_the_actual_bound_task_without_dispatch(tmp_path):
     # The native work token is not authority for a different/changed task.
     # Force the test event to be newest, even if task creation shares a timestamp.
     conn.execute("UPDATE pipeline_event SET created_at='2099-12-31' WHERE stage='resource_numbering'")
+    from app.job_center.decision_inbox import decision_page
+    inbox = decision_page(conn, "", "all", 50, None)
+    assert [item["id"] for item in inbox["items"]] == ["media:" + wanted["id"]]
+    assert inbox["items"][0]["reason"] == "episode_mapping"
     from app.services.episode_identity.resource_view import resource_resolution_page
     context=resource_resolution_page(conn,resource).items[0].pendingDecision
     assert context is not None and context.id=="media:"+wanted["id"] and context.proposalToken==token

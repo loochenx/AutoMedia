@@ -147,7 +147,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
           {(resource.linkSummary || resource.permanentReason) && <p>{resource.linkSummary || resource.permanentReason}</p>}
         </section>
         {link && <div className="row-actions">
-          <button className="quiet" disabled={action.busy} onClick={() => copyResource(link)}><Copy size={16} />复制链接</button>
+          <button type="button" className="quiet" disabled={action.busy} onClick={() => copyResource(link)}><Copy size={16} />复制链接</button>
           {external && <a className="button-link quiet" href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a>}
         </div>}
         <ActionNotice feedback={action.feedback} />
@@ -277,7 +277,7 @@ function ResourceSources({ origins, busy, onCopy }: { origins: ResourceOrigin[];
           </div>
           <Status value={origin.linkState || "unchecked"} label={linkStateLabel(origin.linkState)} />
           {safeExternalUrl(origin.sourceURL) && <a href={safeExternalUrl(origin.sourceURL)!} target="_blank" rel="noreferrer">原消息</a>}
-          <button disabled={busy} onClick={() => onCopy(origin.shareURL)}>复制链接</button>
+          <button type="button" className="quiet" disabled={busy} onClick={() => onCopy(origin.shareURL)}><Copy size={16} />复制链接</button>
         </article>
       ))}
     </section>

@@ -146,6 +146,14 @@ describe("订阅列表", () => {
     expect(path()).toBe("/subscriptions/sub-1");
   });
 
+  it("从已归档列表进入订阅详情时保留归档来源与搜索词", async () => {
+    renderPage("/subscriptions/archived");
+    await screen.findByText("旧的那部");
+    fireEvent.change(screen.getByPlaceholderText("筛选归档订阅"), { target: { value: "旧的" } });
+    fireEvent.click(card("旧的那部"));
+    expect(path()).toBe("/subscriptions/sub-4?q=%E6%97%A7%E7%9A%84&fromArchived=1");
+  });
+
   it("电影显示未上映或待入库，未上映时附上映日期", async () => {
     const movies: SubscriptionFixture[] = [
       { id: "m-1", title: "待上映电影", kind: "movie", status: "not_in_library", releaseDate: "2099-12-15", activeTaskCount: 1 },

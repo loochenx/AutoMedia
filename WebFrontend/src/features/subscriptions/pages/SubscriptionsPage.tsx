@@ -147,7 +147,10 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
                     key={item.id}
                     type="button"
                     data-poster-id={item.id}
-                    onClick={() => wall.open(item.id, detailUrl("/subscriptions", item.id, params))}
+                    onClick={() => {
+                      const base = detailUrl("/subscriptions", item.id, params);
+                      wall.open(item.id, archivedRoute ? `${base}${base.includes("?") ? "&" : "?"}fromArchived=1` : base);
+                    }}
                   >
                     <div className="poster">
                       <PosterImage src={item.posterURL} title={item.title} variant="card" />

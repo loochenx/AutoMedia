@@ -47,7 +47,9 @@ export function SubscriptionDetailPage() {
 function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: string }) {
   const [params, setSearchParams] = useSearchParams();
   const compact = useCompactHeader();
-  useRetainPosterPages(listUrl("/subscriptions", params));
+  const fromArchived = params.get("fromArchived") === "1";
+  const subscriptionListPath = fromArchived ? "/subscriptions/archived" : "/subscriptions";
+  useRetainPosterPages(listUrl(subscriptionListPath, params));
   const location=useLocation();
   const { state: returnState }=location;
   const navigate=useNavigate();
@@ -82,8 +84,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   ) : gapOrigin ? (
     <DetailBackLink to={gapOrigin}>返回缺集管理</DetailBackLink>
   ) : (
-    <DetailBackLink to={mediaOrigin ?? listUrl("/subscriptions", params)}>
-      {mediaOrigin ? "返回媒体详情" : params.get("discover") === "1" ? "返回搜索结果" : "返回我的订阅"}
+    <DetailBackLink to={mediaOrigin ?? listUrl(subscriptionListPath, params)}>
+      {mediaOrigin ? "返回媒体详情" : params.get("discover") === "1" ? "返回搜索结果" : fromArchived ? "返回已归档" : "返回我的订阅"}
     </DetailBackLink>
   );
   const detail = useQuery({
