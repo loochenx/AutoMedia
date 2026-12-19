@@ -3,11 +3,22 @@ import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { posterReturnKey } from "../components/posterReturn";
 
-export function DetailBackLink({ to, children }: { to: string; children: ReactNode }) {
+export function DetailBackLink({
+  to,
+  children,
+  state: extraState,
+  replace,
+}: {
+  to: string;
+  children: ReactNode;
+  state?: Record<string, unknown>;
+  replace?: boolean;
+}) {
   const { state } = useLocation();
   const key = posterReturnKey(state, to);
+  const merged = key || extraState ? { ...(extraState || {}), ...(key ? { posterReturnKey: key } : {}) } : undefined;
   return (
-    <Link className="detail-back" to={to} state={key ? { posterReturnKey: key } : undefined}>
+    <Link className="detail-back" to={to} replace={replace} state={merged}>
       <ArrowLeft size={15} />{children}
     </Link>
   );

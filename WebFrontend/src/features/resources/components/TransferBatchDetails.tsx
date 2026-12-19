@@ -94,8 +94,11 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
               <ul className="storage-list">
                 {info.linked.map(item => (
                   <li className="list-row storage-row" key={item.id}>
-                    <strong>{item.episode > 0 ? `第 ${item.season} 季第 ${item.episode} 集` : "电影"}</strong>
-                    <span className="muted">{subscriptionState(item)}</span>
+                    <span>
+                      <strong>{item.episode > 0 ? `第 ${item.season} 季第 ${item.episode} 集` : "电影"}</strong>
+                      {" · "}
+                      {subscriptionState(item)}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -112,7 +115,7 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
               <ul className="storage-list">
                 {info.upgradeMembers.map(member => (
                   <li className="list-row storage-row" key={member.item_id}>
-                    <div>
+                    <span>
                       <strong>
                         <Link
                           to={"/library/upgrades?run=" + encodeURIComponent(member.run_id) + "&item=" + encodeURIComponent(member.item_id)}
@@ -121,19 +124,18 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
                           {title(member.asset_path)}
                         </Link>
                       </strong>
-                      <p>
-                        {member.receipt_id
-                          ? "已换版，有 STRM 回执"
-                          : member.outcome === "review"
-                            ? "身份待核对，未换版"
-                            : member.outcome === "candidate"
-                              ? "候选待选，未换版"
-                              : member.state === "observe_only"
-                                ? "正在核对原请求，不会重发"
-                                : "尚未取得候选"}
-                        {member.file_path ? ` · ${title(member.file_path)}` : ""}
-                      </p>
-                    </div>
+                      {" · "}
+                      {member.receipt_id
+                        ? "已换版，有 STRM 回执"
+                        : member.outcome === "review"
+                          ? "身份待核对，未换版"
+                          : member.outcome === "candidate"
+                            ? "候选待选，未换版"
+                            : member.state === "observe_only"
+                              ? "正在核对原请求，不会重发"
+                              : "尚未取得候选"}
+                      {member.file_path ? ` · ${title(member.file_path)}` : ""}
+                    </span>
                   </li>
                 ))}
               </ul>

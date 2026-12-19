@@ -120,7 +120,11 @@ function DecisionNext({
   };
   return (
     <div className={compact ? "row-actions" : "review-nav-bar"}>
-      {!compact && <DetailBackLink to={back}>返回待办</DetailBackLink>}
+      {compact ? (
+        <Link className="button-link quiet" to={back} replace state={{ reviewFocus: context.originId }}>返回待办</Link>
+      ) : (
+        <DetailBackLink to={back} state={{ reviewFocus: context.originId }}>返回待办</DetailBackLink>
+      )}
       {context.hasMore && status !== "done" && (
         <button type="button" className={compact ? "quiet" : undefined} disabled={status === "loading"} onClick={() => void next()}>
           {status === "loading" ? "正在查找…" : "下一项"}

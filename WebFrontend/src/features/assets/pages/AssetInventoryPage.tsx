@@ -222,7 +222,7 @@ export function AssetInventoryPage() {
             <OffsetPager label="资产文件分页" limit={PAGE_SIZE} total={assets.data.total} offset={assetOffset} onChange={(offset) => setAssetPage({ key: assetKey, offset })} />
           </>}
           {selectedAsset && <Dialog title="版本记录" onClose={() => setVersionChoice({ rootId: "", assetId: "" })}>
-            {versions.isLoading ? <Loading /> : versions.error ? <ErrorState error={versions.error} /> : !versions.data?.length ? <Empty>暂无版本记录</Empty> : <div className="list">{versions.data.map((version) => <div key={version.id} className="list-row asset-row">
+            {versions.isLoading ? <Loading /> : versions.error ? <ErrorState error={versions.error} /> : !versions.data?.length ? <Empty>暂无版本记录</Empty> : <div className="list asset-versions">{versions.data.map((version) => <div key={version.id} className="list-row asset-row">
               <div><p className="break-all"><strong>{version.observation.path}</strong></p><p>{dateTimeLabel(version.createdAt)} · {assetObservationLabels[version.observation.status] || "待核对"}</p><p className="muted">{identityLabel(version.observation)}</p><Provenance items={version.provenance} /></div>
               <code title={version.observation.sha256}>{version.observation.sha256.slice(0, 12)}</code>
             </div>)}</div>}
