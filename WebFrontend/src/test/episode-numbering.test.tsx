@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EpisodeNumberingPanel } from "../components/EpisodeNumberingPanel";
+import { EpisodeNumberingPanel } from "../features/episodes/components/EpisodeNumberingPanel";
 import type { EpisodeSourceResolution } from "../types";
 
 const row: EpisodeSourceResolution = {

@@ -3,9 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NavigationProvider } from "../contexts/NavigationContext";
-import { ConfigurationPage } from "../pages/ConfigurationPage";
-import { useFormDrafts } from "../components/useFormDrafts";
+import { NavigationProvider } from "../app/navigation/NavigationContext";
+import { ConfigurationPage } from "../features/system/pages/ConfigurationPage";
+import { useFormDrafts } from "../app/navigation/useFormDrafts";
 
 const initialSettings = {
   tempDir: "/old-temp", targetDir: "/old-library", localMediaRoot: "/old-local",
@@ -32,9 +32,10 @@ function mount() {
     return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter([{
-    path: "/config", element: <NavigationProvider><Layout /></NavigationProvider>,
-  }], { initialEntries: ["/config?tab=paths"] });
+  const router = createMemoryRouter([
+    { path: "/system/config/:tab?", element: <NavigationProvider><Layout /></NavigationProvider> },
+    { path: "/config", element: <NavigationProvider><Layout /></NavigationProvider> },
+  ], { initialEntries: ["/system/config/paths"] });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
   return { router, fetchMock, client };
@@ -80,7 +81,7 @@ describe("配置页草稿的真实导航", () => {
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH" && JSON.parse(String(init.body)).tempDir === "")).toBe(true);
     fireEvent.click(screen.getByRole("link", { name: "网络与代理" }));
     await screen.findByLabelText("HTTP 代理");
-    expect(router.state.location.search).toBe("?tab=network");
+    expect(router.state.location.pathname).toBe("/system/config/network");
     expect(screen.queryByRole("dialog", { name: "有尚未保存的修改" })).toBeNull();
     fireEvent.click(screen.getByRole("link", { name: "基础路径" }));
     expect(await screen.findByText("未选择")).toBeInTheDocument();

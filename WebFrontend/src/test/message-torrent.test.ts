@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoScope, filterMagnetPreview } from "../pages/messageTorrent";
+import { autoScope, filterMagnetPreview } from "../features/resources/model/messageTorrent";
 import type { MessageLinkRow as Row } from "../types";
 
 const hash = "aa".repeat(20);

@@ -3,13 +3,13 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { AppShell } from "../components/AppShell";
-import { Empty, PageHeader, Stat } from "../components/UI";
+import { AppShell } from "../app/shell/AppShell";
+import { Empty, PageHeader, Stat } from "../shared/ui";
 
-vi.mock("../contexts/AuthContext", () => ({
+vi.mock("../features/auth/AuthContext", () => ({
   useAuth: () => ({ logout: vi.fn() }),
 }));
-vi.mock("../components/ConnectionAlert", () => ({
+vi.mock("../app/shell/ConnectionAlert", () => ({
   ConnectionAlert: () => null,
 }));
 
@@ -112,7 +112,7 @@ describe("主导航", () => {
     const links = (navigation: HTMLElement) => within(navigation).getAllByRole("link").map(link => [link.textContent, link.getAttribute("href")]);
     expect(links(desktop)).toEqual([
       ["媒体库", "/library"], ["订阅", "/subscriptions"], ["资源", "/resources"],
-      ["任务", "/jobs"], ["系统", "/manage"],
+      ["任务", "/jobs"], ["系统", "/system/status"],
     ]);
     expect(links(mobile)).toEqual(links(desktop));
     expect(within(container.querySelector(".app-topbar") as HTMLElement).getByRole("button", { name: "通知" })).toBeInTheDocument();

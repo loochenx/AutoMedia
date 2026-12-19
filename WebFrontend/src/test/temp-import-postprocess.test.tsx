@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
-import { TempImportPage } from "../pages/TempImportPage";
+import { TempImportPage } from "../features/temp-import/pages/TempImportPage";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 

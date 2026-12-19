@@ -2,8 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MaintenancePage } from "../pages/MaintenancePage";
-import { AssetInventoryPage } from "../pages/AssetInventoryPage";
+import { MaintenancePage } from "../features/system/pages/MaintenancePage";
+import { AssetInventoryPage } from "../features/assets/pages/AssetInventoryPage";
 import type { AssetProvenance } from "../types";
 
 const scan = { id: "scan-new", status: "published", reason: "", startedAt: "2026-10-16T06:00:00Z", finishedAt: "2026-10-16T06:00:02Z" };
@@ -54,7 +54,7 @@ describe("本地资产索引", () => {
     expect(screen.getByText("疑似缺失", { selector: "span" })).toHaveTextContent("2");
     expect(screen.getByText("累计已确认缺失", { selector: "span" })).toHaveTextContent("3");
     expect(await screen.findByText("媒体身份冲突")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "定时扫描" })).toHaveAttribute("href", "/maintenance#inventory-schedule");
+    expect(screen.getByLabelText("定时扫描（已停用）")).toBeTruthy();
   });
   it("登记前确认挂载和标识写入，提交冻结配置", async () => {
     const calls = renderPage({ data: { ...overview, roots: [] } });

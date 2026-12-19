@@ -3,8 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AddSubscriptionPage } from "../pages/AddSubscriptionPage";
-import { TmdbDetailPage } from "../pages/TmdbDetailPage";
+import { AddSubscriptionPage } from "../features/subscriptions/pages/AddSubscriptionPage";
+import { TmdbDetailPage } from "../features/subscriptions/pages/TmdbDetailPage";
 
 function response(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {

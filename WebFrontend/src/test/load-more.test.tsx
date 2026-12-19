@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ResourcesPage } from "../pages/ResourcesPage";
+import { ResourcesPage } from "../features/resources/pages/ResourcesPage";
 
 function page(from: number, nextCursor: string | null) {
   return {

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OffsetPager } from "../components/UI";
+import { OffsetPager } from "../shared/ui";
 import { useVisiblePollInterval } from "../hooks";
 
 function PollProbe({ ms, enabled = true }: { ms: number; enabled?: boolean }) {

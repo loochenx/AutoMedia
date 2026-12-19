@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TmdbDetailPage } from "../pages/TmdbDetailPage";
+import { TmdbDetailPage } from "../features/subscriptions/pages/TmdbDetailPage";
 
 function response(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {

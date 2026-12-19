@@ -4,7 +4,7 @@ import { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TelegramChannels, jobStatusInterval } from "../pages/config/TelegramPanel";
+import { TelegramChannels, jobStatusInterval } from "../features/system/config/TelegramPanel";
 
 function response(payload: unknown) {
   return new Response(JSON.stringify(payload), {
@@ -97,7 +97,7 @@ describe("Telegram 频道面板", () => {
     details.open = true;
     fireEvent(details, new Event("toggle"));
     expect(screen.getByText("索引最近消息")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "计划与维护" }).getAttribute("href")).toBe("/maintenance");
+    expect(screen.getByRole("link", { name: "计划与维护" }).getAttribute("href")).toBe("/system/maintenance");
   });
 
   it("一个频道只列一行，进度贴在这一行上", async () => {
@@ -122,7 +122,7 @@ describe("Telegram 频道面板", () => {
     expect(screen.queryByRole("heading", { name: "索引进度" })).toBeNull();
     expect(screen.getByText("查看索引统计").closest("details")?.open).toBe(false);
     expect(screen.queryByText("正文命中")).toBeNull();
-    expect(screen.getByRole("link", {name:"查看索引诊断"})).toHaveAttribute("href","/manage?view=logs&diagnostic=telegram-index");
+    expect(screen.getByRole("link", {name:"查看索引诊断"})).toHaveAttribute("href","/system/logs?diagnostic=telegram-index");
   });
 
   it("没登录、零频道的时候，不说频道正常", async () => {

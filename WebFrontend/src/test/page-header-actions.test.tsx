@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { PageHeader, type HeaderAction } from "../components/UI";
+import { PageHeader, type HeaderAction } from "../shared/ui";
 
 function viewport(narrow: boolean) {
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({

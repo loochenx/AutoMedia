@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SubscriptionGapsPage } from "../pages/SubscriptionGapsPage";
+import { SubscriptionGapsPage } from "../features/subscriptions/pages/SubscriptionGapsPage";
 
 const first = {
   subscriptionId: "sub", title: "测试剧", season: 2, episode: 1, taskId: "task",

@@ -3,8 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { SubscriptionDetailPage } from "../pages/SubscriptionDetailPage";
-import { optionLabels } from "../pages/packParts";
+import { SubscriptionDetailPage } from "../features/subscriptions/pages/SubscriptionDetailPage";
+import { optionLabels } from "../features/subscriptions/components/packParts";
 
 function response(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -155,14 +155,14 @@ describe("手动补集", () => {
       return response(waitingDetail);
     }));
     renderPage("/subscriptions/sub-1?action=pack&packOp="+id);
-    expect(await screen.findByRole("link", { name: "查看获取批次" })).toHaveAttribute("href", "/resources?view=transfers&batch=pack-1");
+    expect(await screen.findByRole("link", { name: "查看获取批次" })).toHaveAttribute("href", "/resources/transfers/pack-1");
     expect(screen.queryByRole("button", { name: "开始扫描" })).not.toBeInTheDocument();
     expect(requests).toEqual([{ url: "/api/v1/subscriptions/sub-1/pack/operations/"+id, method: "GET" }]);
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     fireEvent.click(await screen.findByRole("button", { name: "核对上次补集" }));
     await screen.findByRole("link", { name: "查看获取批次" });
     fireEvent.click(screen.getByRole("button", { name: "完成" }));
-    expect(await screen.findByRole("link", { name: "查看本次获取批次" })).toHaveAttribute("href", "/resources?view=transfers&batch=pack-1");
+    expect(await screen.findByRole("link", { name: "查看本次获取批次" })).toHaveAttribute("href", "/resources/transfers/pack-1");
     expect(screen.getByTestId("address")).toHaveTextContent("packBatch=pack-1");
     expect(screen.getByTestId("address")).not.toHaveTextContent("packOp=");
     expect(requests.every(call=>call.method==="GET" && call.url.endsWith("/operations/"+id))).toBe(true);

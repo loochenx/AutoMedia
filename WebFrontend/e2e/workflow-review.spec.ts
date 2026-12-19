@@ -91,5 +91,5 @@ test("列表空态一键清筛选，不丢分类上下文或无关参数", async
   await page.goto("/jobs?view=logs&level=ERROR&category=search");
   await expect(page.getByRole("heading", { name: "运行日志" })).toBeVisible();
   await page.getByRole("button", { name: "清除筛选" }).click();
-  await expect(page).toHaveURL(/\/manage\?view=logs&level=all$/);
+  await expect(page).toHaveURL(/\/system\/logs\?level=all$/);
 });

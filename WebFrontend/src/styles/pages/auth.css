@@ -1,0 +1,48 @@
+/* 登录页 */
+.login-shell { display: grid; min-height: 100dvh; place-items: center; padding: 24px 16px; background: var(--bg); }
+
+.login-content { width: min(100%, 400px); }
+
+.login-brand { display: grid; justify-items: center; gap: var(--s-3); margin-bottom: var(--s-6); text-align: center; }
+
+.login-brand h1 { margin: 0; font-size: var(--fs-7); }
+
+.login-brand p { margin: 0; color: var(--muted); }
+
+.login-card { display: grid; gap: var(--s-4); padding: var(--s-6); border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); }
+
+.login-card .login-field { display: grid; gap: var(--s-3); color: var(--muted); font-size: var(--fs-2); }
+
+/* 报错那一行常驻，只是平时空着——不给它留位置的话，一出错整张卡就往上跳一格，
+   而卡是垂直居中的，跳的正好是刚打错密码的那个输入框。 */
+.login-card .form-error { min-height: 1.4em; margin: 0; line-height: 1.4; }
+
+.login-card > .primary { width: 100%; }
+
+.login-password { position: relative; display: grid; }
+
+.login-password input { padding-right: 60px; }
+
+/* 眼睛是输入框里的一个动作，不是贴在框上的另一个按钮——平时不给它自己的底和边。 */
+.login-password button { position: absolute; top: 50%; right: var(--s-2); translate: 0 -50%; padding: var(--s-2); border-color: transparent; background: transparent; color: var(--muted); }
+
+.login-password .quiet { width: 48px; height: 48px; }
+
+@media (hover: hover) and (pointer: fine) {
+  .login-password button:hover { background: var(--raised); color: var(--text); }
+}
+
+.resource-review-panel { display:grid; gap:var(--s-3); min-width:0; }
+.resource-review-list { list-style:none; padding:0; margin-block:var(--s-2) 0; }
+.resource-review-list > li {
+  display:flex; flex-wrap:wrap; gap:var(--s-2) var(--s-4); align-items:center; justify-content:space-between;
+  padding-block:var(--s-3); border-top:1px solid var(--line); overflow-wrap:anywhere;
+}
+
+/* Native disclosure remains keyboard and touch accessible. */
+.network-help > summary {
+  min-block-size: 44px;
+  align-content: center;
+  cursor: pointer;
+}
+.network-help > p { margin-block-start: var(--s-2); color: var(--muted); }

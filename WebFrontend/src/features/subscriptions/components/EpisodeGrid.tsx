@@ -1,0 +1,217 @@
+import { type RefObject } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { Empty, FilterBar, SegmentedFilter, Status } from "../../../shared/ui";
+import { episodeWorkActive, episodeWorkLabel } from "../../episodes/episodeWork";
+import { jobDetailUrl } from "../../jobs/presentation";
+import type { SubscriptionEpisode } from "../../../types";
+import { dateTimeLabel, episodeAliasLabel, episodeCode, episodeOutputLabel, episodeStatusLabel, pipelineStageLabel, resourceWaitLabels } from "../../../uiLabels";
+
+const EPISODE_BUCKETS: Array<[value: string, label: string]> = [
+  ["all", "全部"], ["attention", "需要处理"], ["waiting", "等待中"], ["running", "进行中"],
+  ["library", "已入库"], ["pending", "缺集"], ["upcoming", "待播出"],
+];
+
+const BUCKET_EMPTY: Record<string, string> = {
+  attention: "这一部没有等着人动手的分集",
+  waiting: "暂无等待中的分集",
+  running: "没有正在跑的分集",
+  library: "还没有入库的分集",
+  pending: "暂无已确认的缺集",
+  upcoming: "没有已排期的待播分集",
+};
+
+const LIBRARY_STATES = new Set(["completed", "adopted"]);
+const ATTENTION_STATES = new Set(["failed", "awaiting_selection", "waiting_user"]);
+const IDLE_STATES = new Set(["not_aired", "air_date_unknown", "not_in_library", "cancelled"]);
+
+export function episodeBucket(episode: SubscriptionEpisode): string {
+  if (episodeWorkActive(episode.episodeWork)) return "running";
+  if (episode.deliveryHeld || ATTENTION_STATES.has(episode.status)
+    || episode.canRetry || episode.canSelectCandidate || episode.resourceWait?.reason === "source_numbering") return "attention";
+  if (episode.status === "waiting_resource" || episode.resourceWait?.reason === "link_backoff") return "waiting";
+  if (LIBRARY_STATES.has(episode.status) || IDLE_STATES.has(episode.status) || !episode.taskId) return "pending";
+  return "running";
+}
+
+// Inventory, air schedule, and the current operation are separate axes. In
+// particular, a previous completed task is not proof the NAS still has the file.
+function episodeInventoryBucket(episode: SubscriptionEpisode) {
+  if (episode.inventoryState === "present") return "library";
+  if (episode.airState === "scheduled") return "upcoming";
+  if (episode.inventoryState !== "missing") return "unknown";
+  if (episode.airState === "due" || (episode.airState == null && episode.aired)) return "pending";
+  return null;
+}
+
+const inventoryLabels = { library: "已入库", upcoming: "待播出", pending: "缺集", unknown: "库存待核对" };
+
+function inEpisodeFilter(episode: SubscriptionEpisode, bucket: string) {
+  if (bucket === "library" || bucket === "pending" || bucket === "upcoming") {
+    return episodeInventoryBucket(episode) === bucket;
+  }
+  return episodeBucket(episode) === bucket;
+}
+
+type EpisodeTaskActions = {
+  onRetry: (taskId: string) => void;
+  onCancel: (taskId: string) => void;
+  onResearch: (taskId: string) => void;
+  onSelectSource: (episode: SubscriptionEpisode) => void;
+  onConfirmFile: (episode: SubscriptionEpisode) => void;
+  onReviewNumbering: (episode: SubscriptionEpisode) => void;
+  onRefreshResources?: () => void;
+};
+
+export function EpisodeSection({
+  episodes, bucket, onBucket, focusEpisode, gridRef, busy,
+  ...actions
+}: {
+  episodes: SubscriptionEpisode[];
+  bucket: string;
+  onBucket: (value: string) => void;
+  focusEpisode: string | null;
+  gridRef: RefObject<HTMLDivElement | null>;
+  busy: boolean;
+} & EpisodeTaskActions) {
+  const visible = bucket === "all"
+    ? episodes
+    : episodes.filter((episode) => inEpisodeFilter(episode, bucket));
+  const seasons = [...new Set(visible.map((episode) => Number(episode.season)))].sort((a, b) => a - b);
+  const focusSeason = Number((focusEpisode || "").split("x")[0]);
+  const opened = new Set(seasons.filter((season) => visible.some(
+    (episode) => Number(episode.season) === season && episodeBucket(episode) === "attention",
+  )));
+  if (focusSeason) opened.add(focusSeason);
+  if (!opened.size && seasons.length) opened.add(seasons[0]);
+
+  const grid = (rows: SubscriptionEpisode[]) => (
+    <div className="episode-grid">
+      {rows.map((episode) => (
+        <EpisodeCard
+          key={`${episode.season}-${episode.episode}`}
+          episode={episode}
+          focused={focusEpisode === `${episode.season}x${episode.episode}`}
+          busy={busy}
+          {...actions}
+        />
+      ))}
+    </div>
+  );
+
+  return (
+    <>
+      <FilterBar>
+        <SegmentedFilter label="分集筛选" value={bucket} options={EPISODE_BUCKETS} onChange={onBucket} />
+      </FilterBar>
+      <div ref={gridRef}>
+        {!visible.length ? (
+          <Empty hint="可切换筛选或查看全部。">
+            {BUCKET_EMPTY[bucket] || "还没有分集记录"}
+          </Empty>
+        ) : seasons.length < 2 ? grid(visible) : seasons.map((season) => {
+          const rows = visible.filter((episode) => Number(episode.season) === season);
+          const attention = rows.filter((episode) => episodeBucket(episode) === "attention").length;
+          return (
+            <details className="episode-season" key={season} open={opened.has(season)}>
+              <summary>
+                <strong>第 {season} 季</strong>
+                <span className="disclosure-meta">{rows.length} 集{attention ? ` · 需处理 ${attention}` : ""}</span>
+              </summary>
+              {grid(rows)}
+            </details>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+export function EpisodeCard({
+  episode, focused, busy, movie = false, onRetry, onCancel, onResearch, onSelectSource, onConfirmFile,
+  onReviewNumbering, onRefreshResources,
+}: {
+  episode: SubscriptionEpisode;
+  focused: boolean;
+  movie?: boolean;
+  busy: boolean;
+} & EpisodeTaskActions) {
+  const taskId = episode.taskId;
+  const { pathname, search } = useLocation();
+  const statusLabel = episodeStatusLabel(episode.deliveryHeld ? "delivery_held" : episode.status);
+  const stageLabel = episode.failureStage ? pipelineStageLabel(episode.failureStage) : "";
+  const failureMessage = episode.deliveryHeld ? episode.deliveryHoldReason : episode.failure?.message;
+  const resourceWait = episode.resourceWait;
+  const refreshResources = resourceWait?.reason === "no_verified_resource" ? onRefreshResources : undefined;
+  const reviewNumbering = resourceWait?.reason === "source_numbering";
+  const canCheckTransfer = episode.status === "failed" && episode.failure?.code === "transfer_timeout";
+  const canAct = episode.deliveryHeld || episode.canRetry || episode.canCancel || episode.canSelectCandidate
+    || episode.canResearch || episode.canConfirmFile || canCheckTransfer || reviewNumbering || refreshResources;
+  const aliasLabel = episodeAliasLabel(episode.aliases);
+  const inventoryBucket = episodeInventoryBucket(episode);
+  const inventoryLabel = inventoryBucket === "upcoming" && movie ? "未上映"
+    : inventoryBucket === "pending" && movie ? "待入库" : inventoryBucket && inventoryLabels[inventoryBucket];
+  const showWorkStatus = statusLabel !== inventoryLabel && (
+    episode.deliveryHeld || (episode.status === "air_date_unknown" && !inventoryLabel)
+    || (!LIBRARY_STATES.has(episode.status) && !IDLE_STATES.has(episode.status))
+  );
+  return (
+    <div
+      className={`episode${focused ? " is-focused" : ""}`}
+      data-episode={`${episode.season}x${episode.episode}`}
+    >
+      <div className="episode-head">
+        {!movie && <strong>{episodeCode(episode.season, episode.episode)}</strong>}
+        {inventoryLabel && <Status value={episode.inventoryState === "present" ? "succeeded" : "muted"} label={inventoryLabel} />}
+        {showWorkStatus && <Status value={episode.deliveryHeld ? "warning" : episode.status} label={statusLabel} />}
+      </div>
+      {!movie && episode.inventoryState === "present" && episode.deliveryReceipt && (
+        <p className="episode-alias">NAS 回执 · {dateTimeLabel(episode.deliveryReceipt.verifiedAt)}</p>
+      )}
+      {episode.episodeOutput && <p className="episode-alias">当前整理编号 {episodeOutputLabel(episode.episodeOutput)}</p>}
+      {aliasLabel && <p className="episode-alias">{aliasLabel}</p>}
+      {!movie && inventoryBucket === "upcoming" && episode.airDate && <p className="episode-alias">计划播出：{episode.airDate}</p>}
+      {!episode.deliveryHeld && episode.functionLabel && <p>{episode.functionLabel}{stageLabel && stageLabel !== episode.functionLabel ? ` · ${stageLabel}` : ""}</p>}
+      {failureMessage && <EpisodeFailure message={failureMessage} />}
+      {resourceWait && <p className="muted">{resourceWaitLabels[resourceWait.reason]}
+        {resourceWait.retryAt && ` · 重试时间 ${dateTimeLabel(resourceWait.retryAt)}`}</p>}
+      {!movie && episode.episodeWork && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
+      {!movie && taskId && episode.inventoryState !== "present" &&
+        <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search }}>查看任务</Link>}
+      {movie && taskId && canAct && (
+        <div className="episode-actions">
+          {episode.deliveryHeld && episode.canConfirmFile &&
+            <button className="primary" onClick={() => onConfirmFile(episode)}>核对原转存</button>}
+          {episode.deliveryHeld ? <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)}>查看任务</Link> : <>
+            {reviewNumbering && <button className="primary" onClick={() => onReviewNumbering(episode)}>核对资源编号</button>}
+            {refreshResources && <button disabled={busy} onClick={refreshResources}>资源刷新</button>}
+            {episode.canSelectCandidate && <button className="primary" onClick={() => onSelectSource(episode)}>选源</button>}
+            {episode.canConfirmFile && <button className="primary" onClick={() => onConfirmFile(episode)}>指认文件</button>}
+            {canCheckTransfer && <button onClick={() => onConfirmFile(episode)}>核对原文件</button>}
+            {episode.canRetry && <button disabled={busy} onClick={() => onRetry(taskId)}>重试</button>}
+            {episode.canCancel && <button disabled={busy} onClick={() => onCancel(taskId)}>取消本次任务</button>}
+            {episode.canResearch && <button disabled={busy} onClick={() => onResearch(taskId)}>重新匹配</button>}
+          </>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const FAILURE_SUMMARY = 30;
+
+function EpisodeFailure({ message }: { message: string }) {
+  const text = message.trim();
+  if (text.length <= FAILURE_SUMMARY) return <p className="form-error">{text}</p>;
+  const firstLine = text.split("\n", 1)[0];
+  const sentenceEnd = firstLine.search(/[。！？；]/);
+  const completeSentence = sentenceEnd >= 0 && sentenceEnd < FAILURE_SUMMARY;
+  const prefix = firstLine.slice(0, completeSentence ? sentenceEnd + 1 : FAILURE_SUMMARY);
+  return (
+    <details className="episode-failure">
+      <summary className="form-error">
+        <span>{prefix}{!completeSentence && prefix.length < firstLine.length && <span className="failure-ellipsis">…</span>}</span>
+      </summary>
+      <p className="form-error">{text.slice(prefix.length)}</p>
+    </details>
+  );
+}

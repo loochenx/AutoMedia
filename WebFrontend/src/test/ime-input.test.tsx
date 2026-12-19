@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ImeInput } from "../components/UI";
+import { ImeInput } from "../shared/ui";
 
 describe("中文输入法搜索输入框", () => {
   afterEach(() => {

@@ -1,0 +1,80 @@
+import { useQueries } from "@tanstack/react-query";
+import { api } from "../../../api";
+import { numberingCards,type NumberingPreview } from "../numberingDecisionGroups";
+import { useEffect,useRef } from "react";
+import { Link,useLocation,useNavigationType } from "react-router-dom";
+import { Empty, ErrorState, Loading } from "../../../shared/ui";
+import { decisionHref,decisionTarget, type Decision, type DecisionScope,useDecisionInbox } from "../decisionInbox";
+
+const listFocus=new Map<string,string>();
+type Inbox=ReturnType<typeof useDecisionInbox>;
+const kinds:Record<Decision["kind"],string>={media:"媒体任务",job:"作业",import:"人工入库",upgrade:"洗版",recycle:"回收"};
+
+const issues:Record<string,string>={
+  source_choice:"选择资源",episode_mapping:"季集编号待核对", original_transfer:"原下载结果待核对",original_file:"未确认对应文件",
+  ownership:"文件归属待确认", media_spec:"实际规格待核验",version_choice:"有待比较版本",
+  original_request:"原请求结果未确认", needs_identification:"作品待识别",recycle:"文件存在冲突",recycle_review:"文件待决定是否保留",
+};
+
+export function DecisionInbox({inbox,scope,search,canonical=false}:{inbox:Inbox;scope:DecisionScope;search:string;canonical?:boolean}){
+  const location=useLocation();
+  const mode=useNavigationType();
+  const panel=useRef<HTMLElement>(null);
+  const restored=useRef("");
+  const after=new URLSearchParams(search).get("after") || "";
+  const start=new URLSearchParams(search);
+  start.delete("after");
+  const firstPage="/jobs?"+start.toString();
+  const items=[...new Map(inbox.data?.pages.flatMap(page=>page.items).map(item=>[item.id,item])).values()];
+  // At most three visible, repeated shows. Preview reads only stored evidence,
+  // is shared with the native reviewer, and is not refreshed by inbox polling.
+  const frequencies=new Map<number,number>();
+  if(canonical) for(const row of items) if(row.reason==="episode_mapping" && row.numberingTmdbId && row.numberingEpisodeId)
+    frequencies.set(row.numberingTmdbId,1+(frequencies.get(row.numberingTmdbId)||0));
+  const works=[...frequencies].filter(([,count])=>count>=2).slice(0,3).map(([id])=>id);
+  const previews=useQueries({queries:works.map(id=>({queryKey:["source-numbering-review",id],
+    queryFn:({signal}:{signal:AbortSignal})=>api<NumberingPreview>("/api/v1/episode-identities/"+id+"/source-numbering-review",{signal}),
+    staleTime:60_000,retry:false,refetchOnWindowFocus:false}))});
+  const proof=new Map<number,NumberingPreview>();
+  previews.forEach((preview,i)=>{if(preview.data)proof.set(works[i],preview.data);});
+  const cards=numberingCards(items,proof);
+  const total=inbox.data?.pages[0]?.total;
+  const focus=typeof location.state?.reviewFocus==="string" ? location.state.reviewFocus : mode==="POP" ? listFocus.get(location.key) : undefined;
+  useEffect(()=>{
+    if(!focus || !inbox.data || restored.current===location.key || !panel.current) return;
+    const entries=Array.from(panel.current.querySelectorAll<HTMLAnchorElement>("a[data-decision-id]"));
+    const target=entries.find(link=>link.dataset.decisionId===focus) || entries[0] || panel.current;
+    target.focus({preventScroll:true});
+    target.scrollIntoView?.({block:"nearest"});
+    restored.current=location.key;
+  },[focus,inbox.data,location.key]);
+  if(inbox.isLoading) return <Loading/>;
+  if(!inbox.data && inbox.error) return <><ErrorState error={inbox.error}/>{after && <Link to={firstPage}>回到待办首页</Link>}</>;
+  return <section ref={panel} tabIndex={-1} className="resource-review-panel" aria-label="人工待办">
+    {after && <Link to={firstPage}>回到待办首页</Link>}
+    {total!=null && items.length<total && <p aria-live="polite">已显示 {items.length} 项 · 共 {total} 项</p>}
+    {!items.length ? <Empty>暂无待处理事项</Empty> :
+      <ul className="resource-review-list">{cards.map(({members,proposal},index)=>{
+        const item=members[0],last=members[members.length-1];
+        const target=decisionTarget(item,scope);
+        const issue=issues[item.reason||""]||kinds[item.kind];
+        const eps=members.map(r=>r.episode!);
+        const title=proposal ? item.title.replace(/ · S[0-9]+E[0-9]+$/,"")+` · 第 ${item.season} 季第 ${Math.min(...eps)}–${Math.max(...eps)} 集` : item.title;
+        return <li key={item.id}><span><strong>{title}</strong>{proposal ? " · "+proposal.releaseLabel+" · 确认编号不会转存"
+          : issue!==target.action || !canonical ? " · "+issue : ""}</span>
+          <Link className="button-link" to={canonical?decisionHref(item.id,item.updatedAt,proposal?.token):target.href} data-decision-id={item.id}
+            onClick={()=>{
+              if(listFocus.size>=40) listFocus.delete(listFocus.keys().next().value || "");
+              listFocus.set(location.key,item.id);
+            }} state={{jobSearch:search,decision:{
+            scope,canonical,cursor:last.cursor,originId:item.id,hasMore:index<cards.length-1||inbox.hasNextPage,
+          }}}>{target.action}</Link></li>;
+      })}</ul>}
+    {(inbox.hasNextPage || inbox.isFetchNextPageError) && <div className="load-more">
+      {inbox.isFetchNextPageError && <span role="alert">下一页加载失败，已加载的内容仍可查看。</span>}
+      {inbox.hasNextPage && <button type="button" disabled={inbox.isFetchingNextPage} onClick={()=>void inbox.fetchNextPage()}>
+        {inbox.isFetchingNextPage ? "加载中…" : inbox.isFetchNextPageError ? "重试加载" : "加载更多"}
+      </button>}
+    </div>}
+  </section>;
+}

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { SubscriptionDetailPage } from "../pages/SubscriptionDetailPage";
+import { SubscriptionDetailPage } from "../features/subscriptions/pages/SubscriptionDetailPage";
 
 function response(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {

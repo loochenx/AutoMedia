@@ -3,7 +3,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { GlobalProgress } from "../components/GlobalProgress";
+import { GlobalProgress } from "../app/shell/GlobalProgress";
 
 function Pending({ name }: { name: string }) {
   useQuery({ queryKey: [name], queryFn: () => new Promise(() => {}) });

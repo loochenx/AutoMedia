@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, useSearchParams } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { LibraryPage } from "../pages/LibraryPage";
+import { LibraryPage } from "../features/library/pages/LibraryPage";
 
 // 覆盖角标的各种组合：都不挂 / 两个都挂 / 只挂订阅中 / 只挂缺集 / 订阅完成。
 const items = [

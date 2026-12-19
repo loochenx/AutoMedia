@@ -1,0 +1,162 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { LogOut, QrCode } from "lucide-react";
+import { useState } from "react";
+import { patch, post } from "../../../../api";
+import { useActionFeedback } from "../../../../hooks";
+import { ActionNotice, ErrorState, Loading, Status } from "../../../../shared/ui";
+import { TELEGRAM_STATUS_LABELS, useTelegramAccount } from "./telegramShared";
+
+function TelegramCredentials({ onDone }: { onDone: () => void | Promise<void> }) {
+  const action = useActionFeedback();
+  const [apiId, setApiId] = useState("");
+  const [apiHash, setApiHash] = useState("");
+  return (
+    <form
+      className="settings-form stack-form"
+      onSubmit={event => {
+        event.preventDefault();
+        void action.run(
+          async () => {
+            const result = await patch("/api/v1/settings", { telegramAPIId: apiId, telegramAPIHash: apiHash });
+            setApiId("");
+            setApiHash("");
+            await onDone();
+            return result;
+          },
+          "已保存",
+          { commitDraft: true, target: event.currentTarget },
+        );
+      }}
+    >
+      <label>
+        Telegram API ID
+        <input inputMode="numeric" value={apiId} onChange={event => setApiId(event.target.value)} />
+      </label>
+      <label>
+        Telegram API Hash
+        <input type="password" value={apiHash} onChange={event => setApiHash(event.target.value)} />
+      </label>
+      <button disabled={action.busy || !apiId || !apiHash}>保存设置</button>
+      <ActionNotice feedback={action.feedback} />
+    </form>
+  );
+}
+
+function TwoFactor({ onDone }: { onDone: () => void | Promise<void> }) {
+  const action = useActionFeedback();
+  const [password, setPassword] = useState("");
+  return (
+    <form
+      className="settings-form stack-form"
+      onSubmit={event => {
+        event.preventDefault();
+        void action.run(
+          async () => {
+            const result = await post("/api/v1/telegram/auth/2fa", { password });
+            setPassword("");
+            await onDone();
+            return result;
+          },
+          "Telegram 账号已登录",
+          { commitDraft: true, target: event.currentTarget },
+        );
+      }}
+    >
+      <input
+        aria-label="Telegram 两步验证密码"
+        type="password"
+        value={password}
+        onChange={event => setPassword(event.target.value)}
+        placeholder="Telegram 两步验证密码"
+      />
+      <button disabled={action.busy || !password}>提交 2FA</button>
+      <ActionNotice feedback={action.feedback} />
+    </form>
+  );
+}
+
+export function TelegramAccount() {
+  const client = useQueryClient();
+  const action = useActionFeedback();
+  const { account, authorized } = useTelegramAccount();
+  const [qrNonce, setQrNonce] = useState(0);
+  const [qrImageError, setQrImageError] = useState("");
+
+  const startQr = () =>
+    void action.run(async () => {
+      const result = await post("/api/v1/telegram/auth/qr");
+      setQrImageError("");
+      setQrNonce(Date.now());
+      await account.refetch();
+      return result;
+    });
+
+  return (
+    <div className="panel-stack">
+      <section className="panel">
+        <div className="panel-head">
+          <h2>Telegram 资源账号</h2>
+          <Status
+            value={authorized ? "ok" : account.data?.status === "failed" ? "failed" : "warning"}
+            label={TELEGRAM_STATUS_LABELS[account.data?.status || ""] || (authorized ? "已登录" : "未知状态")}
+          />
+        </div>
+        {account.isLoading ? (
+          <Loading />
+        ) : account.error ? (
+          <ErrorState error={account.error} />
+        ) : authorized ? (
+          <div className="detail-stack">
+            <p className="form-hint">只读频道链接，不发消息。</p>
+            <div className="button-row">
+              <button
+                className="danger"
+                disabled={action.busy}
+                onClick={() =>
+                  void action.run(async () => {
+                    const result = await post("/api/v1/telegram/auth/logout");
+                    await Promise.all([account.refetch(), client.invalidateQueries({ queryKey: ["telegram-channels"] })]);
+                    return result;
+                  }, "已注销")
+                }
+              >
+                <LogOut size={16} />注销
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="qr-login">
+            {!account.data?.configured && (
+              <TelegramCredentials
+                onDone={() => {
+                  void account.refetch();
+                }}
+              />
+            )}
+            <button className="primary" disabled={!account.data?.configured || action.busy} onClick={startQr}>
+              <QrCode size={16} />
+              {action.busy ? "连接中…" : "生成二维码"}
+            </button>
+            {qrImageError && <ActionNotice feedback={{ tone: "error", message: qrImageError }} />}
+            {["pending", "waiting_scan", "waiting_confirm"].includes(account.data?.status || "") && (
+              <img
+                key={qrNonce}
+                src={`/api/v1/telegram/auth/qr/image?t=${qrNonce}`}
+                alt="Telegram 登录二维码"
+                onError={() => setQrImageError("二维码加载失败，请重新生成")}
+              />
+            )}
+            {["password_required", "needs_2fa"].includes(account.data?.status || "") && (
+              <TwoFactor
+                onDone={() => {
+                  void account.refetch();
+                }}
+              />
+            )}
+          </div>
+        )}
+        <ActionNotice feedback={action.feedback} />
+      </section>
+    </div>
+  );
+}

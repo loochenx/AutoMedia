@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { JobsPage } from "../pages/JobsPage";
+import { JobsPage } from "../features/jobs/pages/JobsPage";
 
 function response(payload: unknown) {
   return new Response(JSON.stringify(payload), {

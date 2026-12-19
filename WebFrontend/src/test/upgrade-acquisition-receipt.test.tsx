@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
-import { useUpgradeAcquisitionReceipt } from "../pages/upgradeAcquisitionReceipt";
+import { useUpgradeAcquisitionReceipt } from "../features/upgrades/model/upgradeAcquisitionReceipt";
 
 const ticket="11111111-1111-4111-8111-111111111111";
 const alternate="22222222-2222-4222-8222-222222222222";

@@ -1,0 +1,96 @@
+import { useMemo, useState } from "react";
+import { Empty, ErrorState, Loading } from "../../../../shared/ui";
+import { gapLabel, pickLabel, seasonLabel, useIntakeSubscriptions } from "./intakeShared";
+
+export function ComposeScreen({
+  text,
+  setText,
+  picked,
+  toggle,
+  onPreview,
+  busy,
+}: {
+  text: string;
+  setText: (value: string) => void;
+  picked: Set<string>;
+  toggle: (id: string) => void;
+  onPreview: () => void;
+  busy: boolean;
+}) {
+  const [query, setQuery] = useState("");
+  const subscriptions = useIntakeSubscriptions();
+
+  const options = useMemo(() => {
+    const all = subscriptions.data || [];
+    const wanted = query.trim().toLowerCase();
+    return all
+      .filter(
+        item =>
+          picked.has(item.id) ||
+          (wanted ? item.title.toLowerCase().includes(wanted) : Number(item.missingCount || 0) > 0),
+      )
+      .sort((left, right) => Number(right.missingCount || 0) - Number(left.missingCount || 0));
+  }, [subscriptions.data, query, picked]);
+
+  return (
+    <section className="pack-panel">
+      <label className="field-group">
+        <span>消息原文</span>
+        <textarea
+          id="message-text"
+          rows={6}
+          value={text}
+          disabled={busy}
+          placeholder="把频道里那段消息整段贴进来，链接、访问码、集数说明都留着"
+          onChange={event => setText(event.target.value)}
+        />
+      </label>
+      <p className="form-hint">可批量粘贴 115 分享、电驴或磁力链接，自动识别访问码。</p>
+      <label className="field-group">
+        <span>比对哪几部</span>
+        <input
+          id="message-subscription-search"
+          value={query}
+          placeholder="搜索订阅标题"
+          onChange={event => setQuery(event.target.value)}
+        />
+      </label>
+      <p className="form-hint">至少选一部，只比对所选订阅。</p>
+      {subscriptions.isLoading ? (
+        <Loading />
+      ) : subscriptions.error ? (
+        <ErrorState error={subscriptions.error} />
+      ) : !options.length ? (
+        <Empty hint={query ? "换个词再找找。" : "所有订阅都不缺东西，没什么可补的。"}>没有可选的订阅</Empty>
+      ) : (
+        <div className="pack-rows">
+          {options.map(item => (
+            <label className={`pack-row${picked.has(item.id) ? " is-picked" : ""}`} key={item.id}>
+              <span className="pack-pick">
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={picked.has(item.id)}
+                  aria-label={pickLabel(item)}
+                  onChange={() => toggle(item.id)}
+                />
+                <strong>{item.title}</strong>
+              </span>
+              <span className="pack-file">
+                <span className="muted">{item.kind === "movie" ? "电影" : `${seasonLabel(item.season)}`}</span>
+              </span>
+              <span className="pack-meta">
+                <span className="muted">{gapLabel(item)}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+      <div className="pack-foot">
+        <button className="primary" disabled={busy || !text.trim() || !picked.size} onClick={onPreview}>
+          看看能补什么
+        </button>
+      </div>
+    </section>
+  );
+}

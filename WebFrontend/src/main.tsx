@@ -2,8 +2,8 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
-import { App, PageFailure } from "./App";
-import { AuthProvider } from "./contexts/AuthContext";
+import { App, PageFailure } from "./app/App";
+import { AuthProvider } from "./features/auth/AuthContext";
 import "./styles.css";
 
 const queryClient = new QueryClient({

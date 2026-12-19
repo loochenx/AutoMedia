@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { Dialog, MoreMenu } from "../components/UI";
+import { Dialog, MoreMenu } from "../shared/ui";
 
 afterEach(cleanup);
 

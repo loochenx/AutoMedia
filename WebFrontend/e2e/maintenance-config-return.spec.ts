@@ -25,7 +25,7 @@ test("维护配置来回只查看原事项，按钮不被底栏或收缩视口�
   await expect(page.getByText("连接排查", {exact:true})).toHaveCount(0);
   expect((await key.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await page.getByRole("link", { name: "返回维护事项" }).click();
-  await expect(page).toHaveURL(/\/maintenance\?operation=telegram\.index\.recent$/);
+  await expect(page).toHaveURL(/\/system\/maintenance\?operation=telegram\.index\.recent$/);
   await expect(page.getByText("索引最近消息", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "立即运行" })).toBeDisabled();
   await expect(page.getByText("重建元数据", { exact: true })).toHaveCount(0);

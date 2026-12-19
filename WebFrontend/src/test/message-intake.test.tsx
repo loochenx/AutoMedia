@@ -3,8 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ResourcesPage } from "../pages/ResourcesPage";
-import { linkTail } from "../pages/messageIntake";
+import { ResourcesPage } from "../features/resources/pages/ResourcesPage";
+import { linkTail } from "../features/resources/components/messageIntake";
 
 function response(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -667,7 +667,7 @@ describe("批量补集", () => {
     params.append("packOp", a); // migrated old link for the active tab
     params.append("packOp", JSON.stringify(["sub-tv","job-2",b]));
     renderPage("/resources?"+params);
-    expect(await screen.findByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=batch-a");
+    expect(await screen.findByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources/transfers/batch-a");
     fireEvent.click(screen.getByRole("button",{name:"凡人修仙传 · 扫描 2"}));
     expect(await screen.findByRole("button",{name:"核对原授权"})).toBeInTheDocument();
     expect(screen.queryByRole("link",{name:"查看获取批次"})).not.toBeInTheDocument();
@@ -676,7 +676,7 @@ describe("批量补集", () => {
     renderPage(refreshed);
     expect(await screen.findByRole("button",{name:"核对原授权"})).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button",{name:"凡人修仙传 · 扫描 1"}));
-    expect(await screen.findByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=batch-a");
+    expect(await screen.findByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources/transfers/batch-a");
     expect(calls.filter(call=>call.url.includes("/pack/")).map(call=>call.url.split("/").pop())).toEqual([a,b,b,a]);
     expect(calls.every(call=>call.method==="GET")).toBe(true);
   });
@@ -693,7 +693,7 @@ describe("批量补集", () => {
       return response({items:[],total:0,nextCursor:null});
     }));
     renderPage("/resources?action=message&works=sub-tv,sub-movie&sub=sub-tv&scan=old-job&packOp="+id);
-    expect(await screen.findByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources?view=transfers&batch=old");
+    expect(await screen.findByRole("link",{name:"查看获取批次"})).toHaveAttribute("href","/resources/transfers/old");
     expect(screen.getByTestId("address")).toHaveTextContent("scan=old-job");
     expect(writes).toEqual([]);
   });

@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConnectionAlert } from "../components/ConnectionAlert";
+import { ConnectionAlert } from "../app/shell/ConnectionAlert";
 
 function response(payload: unknown) {
   return new Response(JSON.stringify(payload), {

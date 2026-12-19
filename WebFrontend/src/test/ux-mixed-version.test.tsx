@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
-import UpgradePage from "../pages/UpgradePage";
+import UpgradePage from "../features/upgrades/pages/UpgradePage";
 
 const asset = { id: "item", path: "旧电影.strm", ownership: "system", identity: { kind: "movie", tmdb_id: 901 } };
 const rule = { id: "original", enabled: 0, version: 3, policy: { kind: "movie", tmdbId: 901, hours: 24, resolution: 2160, autoReplace: true } };
