@@ -144,8 +144,15 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
 
   const navBar = (
     <div className="review-nav-bar">
-      {back && <DetailBackLink to={back}>返回原页面</DetailBackLink>}
+      {back && <DetailBackLink to={back} state={loc.state?.decisionReturnState}>返回原页面</DetailBackLink>}
       {loc.state?.decision ? <ReviewNextLink inline={modal} /> : !back && <DetailBackLink to="/jobs/inbox">返回待办</DetailBackLink>}
+    </div>
+  );
+
+  const modalActions = (
+    <div className="row-actions">
+      {back && <Link className="button-link quiet" to={back} replace state={loc.state?.decisionReturnState}>返回原页面</Link>}
+      {loc.state?.decision ? <ReviewNextLink inline compact /> : !back && <Link className="button-link quiet" to="/jobs/inbox" replace>返回待办</Link>}
     </div>
   );
 
@@ -155,7 +162,7 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
         <Dialog
           title={title}
           className="decision-dialog"
-          actions={loc.state?.decision ? <ReviewNextLink inline compact /> : undefined}
+          actions={modalActions}
           onClose={closeModal}
         >
           <div className="decision-workbench">{body}</div>
