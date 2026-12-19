@@ -121,7 +121,7 @@ def _state(task: dict | None, wait: dict, can_search: bool) -> tuple[GapGroup, s
     if task["episode_hold_reason"] == "scheduled":
         return "waiting", "等待计划播出"
     if task["episode_hold_reason"]:
-        return "review", "本集排期或编号待核对"
+        return "waiting", "等待确认本集播出时间"
     if requires_episode_source_review(task):
         return "review", "请先核对原转存文件，确认缺集后再换源"
     if DeliveryReservationService.requires_manual_reconciliation(task):
@@ -153,7 +153,7 @@ def _decision_label(task: dict | None, wait: dict) -> str | None:
         return "查看交付记录"
     if task_status_fields(task)["deliveryHeld"]:
         return "核对交付"
-    if task["episode_hold_reason"] or wait.get("reason") == "source_numbering":
+    if wait.get("reason") == "source_numbering":
         return "核对剧集编号"
     if requires_episode_source_review(task):
         return "核对原转存文件"

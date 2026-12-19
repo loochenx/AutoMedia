@@ -3,7 +3,7 @@ import { LogOut, QrCode } from "lucide-react";
 import { useState } from "react";
 import { patch, post } from "../../../../api";
 import { useActionFeedback } from "../../../../hooks";
-import { ActionNotice, ErrorState, Loading, Status } from "../../../../shared/ui";
+import { ActionNotice, ErrorState, Loading, Status, useConfirm } from "../../../../shared/ui";
 import { TELEGRAM_STATUS_LABELS, useTelegramAccount } from "./telegramShared";
 
 function TelegramCredentials({ onDone }: { onDone: () => void | Promise<void> }) {
@@ -78,6 +78,7 @@ function TwoFactor({ onDone }: { onDone: () => void | Promise<void> }) {
 export function TelegramAccount() {
   const client = useQueryClient();
   const action = useActionFeedback();
+  const confirmation = useConfirm();
   const { account, authorized } = useTelegramAccount();
   const [qrNonce, setQrNonce] = useState(0);
   const [qrImageError, setQrImageError] = useState("");
@@ -107,18 +108,23 @@ export function TelegramAccount() {
           <ErrorState error={account.error} />
         ) : authorized ? (
           <div className="detail-stack">
+            {confirmation.element}
             <p className="form-hint">只读频道链接，不发消息。</p>
             <div className="button-row">
               <button
                 className="danger"
                 disabled={action.busy}
-                onClick={() =>
-                  void action.run(async () => {
+                onClick={() => confirmation.ask({
+                  title: "注销 Telegram 账号？",
+                  message: "注销后将停止同步资源频道，重新登录后才能继续。",
+                  confirmLabel: "确认注销",
+                  danger: true,
+                  onConfirm: () => void action.run(async () => {
                     const result = await post("/api/v1/telegram/auth/logout");
                     await Promise.all([account.refetch(), client.invalidateQueries({ queryKey: ["telegram-channels"] })]);
                     return result;
-                  }, "已注销")
-                }
+                  }, "已注销"),
+                })}
               >
                 <LogOut size={16} />注销
               </button>

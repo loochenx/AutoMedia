@@ -175,7 +175,7 @@ export function JobDetailPage() {
         <div className="detail-hero">
           <Status value={job.state} label={stateLabelText} />
           {/* 媒体任务由步骤条展示阶段，避免重复。 */}
-          {job.kind !== "media_pipeline" && <strong>{pipelineStageLabel(job.stage)}</strong>}
+          {job.kind !== "media_pipeline" && !isFinishedJob(job.state) && <strong>{pipelineStageLabel(job.stage)}</strong>}
         </div>
         {currentReason && currentReason !== stateLabelText && !workPending && ((job.state === "failed" || job.error) && !job.episodeReviewResult
           ? <section className="failure-panel" role="alert"><p className="failure-message">{currentReason}</p></section>

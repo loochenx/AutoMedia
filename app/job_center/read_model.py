@@ -8,7 +8,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.domain import normalize_share_url
-from app.pipeline_store.resource_waits import NUMBERING_WAIT_EVENT_SQL, latest_task_event_sql
+from app.pipeline_store.resource_waits import actionable_numbering_task_ids, latest_task_event_sql
 
 from .operations import OPERATIONS, Operation
 from .constants import (
@@ -35,14 +35,7 @@ _MEDIA_EVENT_FIELDS_SQL = f"""
 CASE WHEN task.state='cancelled' THEN (
     {latest_task_event_sql('task.id', 'event.stage')}
 ) END AS last_event_stage,
-CASE WHEN task.state='waiting_resource'
-    AND COALESCE(task.delivery_hold_reason, '')=''
-    AND COALESCE(task.episode_hold_reason, '')=''
-    AND COALESCE(task.lease_until, '')=''
-    AND substr(COALESCE(task.completion_policy, ''), 1, 7)<>'legacy_'
-THEN (
-    {latest_task_event_sql('task.id', NUMBERING_WAIT_EVENT_SQL)}
-) END AS source_numbering_wait
+task.id IN (SELECT value FROM json_each(?)) AS source_numbering_wait
 """
 _MEDIA_JOB_STATE_SQL = f"CASE WHEN source_numbering_wait THEN 'waiting_user' ELSE {PIPELINE_STATE_SQL} END"
 
@@ -167,14 +160,19 @@ class JobReadModel:
                       FROM base
                 )
                 SELECT state_group, function_group, COUNT(*) AS n,
+                       SUM(state IN ('adopted','cancelled','completed')
+                           AND COALESCE(completed_at, updated_at) <= ?) AS clearable_count,
                        SUM(state = 'failed') AS failed_count, SUM({_HUMAN_MEDIA_SQL}) AS human_count,
                        SUM(state_group IN ('completed','adopted','succeeded','cancelled','failed')
                            AND NOT {_HUMAN_MEDIA_SQL}) AS history_count
                   FROM mapped mapped_task
-                 GROUP BY state_group, function_group"""
+                 GROUP BY state_group, function_group""",
+            (json.dumps(sorted(actionable_numbering_task_ids(self.conn))), iso()),
         ).fetchall()
         clearable_failed = 0
+        clearable_media = 0
         for row in pipeline_rows:
+            clearable_media += int(row["clearable_count"] or 0)
             clearable_failed += int(row["failed_count"])
             human[row["function_group"]] += int(row["human_count"] or 0)
             history[row["function_group"]] += int(row["history_count"] or 0)
@@ -218,13 +216,6 @@ class JobReadModel:
             history[function] += int(row["history_count"] or 0)
             if key in functions[function]:
                 functions[function][key] += visible
-        clearable_media = int(self.conn.execute(
-            f"""SELECT COUNT(*) FROM pipeline_task task
-               WHERE task.state IN ('adopted', 'cancelled', 'completed')
-                 AND {PIPELINE_VISIBLE_SQL}
-                 AND COALESCE(task.completed_at, task.updated_at) <= ?""",
-            (iso(),),
-        ).fetchone()[0])
         return {
             "modules": result,
             "functions": functions,
@@ -459,6 +450,10 @@ class JobReadModel:
                     )
                 )
             where = " WHERE " + " AND ".join(filters) if filters else ""
+            # Terminal-only feeds (including notifications) cannot contain numbering waits.
+            numbering = actionable_numbering_task_ids(self.conn) if (
+                not selected or {"waiting_resource", "waiting_user"}.intersection(selected)
+            ) else set()
             rows = self.conn.execute(
                 f"""WITH base AS (
                       SELECT {", ".join("task." + name for name in MediaJobProjection.LIST_COLUMNS)},
@@ -477,7 +472,7 @@ class JobReadModel:
                     SELECT * FROM ranked mapped_task{where}
                     ORDER BY state_rank, updated_at DESC, id
                     LIMIT ?""",
-                (*values, bounded_limit + 1),
+                (json.dumps(sorted(numbering)), *values, bounded_limit + 1),
             ).fetchall()
             items.extend(self.media.items([dict(row) for row in rows]))
 

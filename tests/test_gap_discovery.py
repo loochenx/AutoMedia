@@ -396,6 +396,7 @@ def test_gap_link_wait_and_scheduled_hold_are_not_manual_decisions():
 
     task = {"state": "pending_search", "episode_hold_reason": None, "gap_status": None}
     assert _state(task, {"reason": "link_backoff"}, True) == ("processing", "等待自动核对资源链接")
+    assert _state({**task, "episode_hold_reason": "unknown"}, {}, False)[0] == "waiting"
     assert _state({**task, "episode_hold_reason": "scheduled"}, {}, False) == ("waiting", "等待计划播出")
 
 

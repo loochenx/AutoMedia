@@ -22,6 +22,7 @@
 /* Keep the audit pagination clear of the floating task button on tablets. */
 .gap-outcomes .offset-pager { justify-content: flex-start; }
 .gap-outcomes p { font-size: var(--fs-2); color: var(--text-2); }
+.gap-row .gap-episode-link { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 .gap-row, .source-row { flex-wrap: wrap; gap: var(--s-3); overflow-wrap: anywhere; }
 .gap-row > div:first-child, .source-row > div:first-child { flex: 1 1 280px; }
 .gap-row details, .source-row details { flex: 1 0 100%; min-width: 0; border-top: 1px solid var(--line-soft); }

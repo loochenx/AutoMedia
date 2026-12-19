@@ -38,7 +38,7 @@ function ResourceSearchPage() {
   const { state: origin } = useLocation();
   const [params, setParams] = useSearchParams();
   useIgnoreDraftParams(["intakeOp", "packOp"], params.get("action") === "message");
-  const [filters, update, reset] = useFilters({ query: "", cloudType: "", transferType: "", provider: "", linkState: "" });
+  const [filters, update, reset, applyFilters] = useFilters({ query: "", cloudType: "", transferType: "", provider: "", linkState: "" });
   const hasFilters = Object.values(filters).some(Boolean);
   const legacyId = params.get("id");
   const keyword = useDebouncedValue(filters.query);
@@ -138,6 +138,7 @@ function ResourceSearchPage() {
         </aside>
       )}
       <FilterBar
+        onApplyFilters={applyFilters}
         search={{
           value: filters.query,
           placeholder: "标题或分享链接",

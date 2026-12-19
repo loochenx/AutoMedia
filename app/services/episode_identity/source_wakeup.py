@@ -5,7 +5,7 @@ import sqlite3
 
 from app.domain import TaskState
 from app.pipeline_store import PipelineStore, iso
-from app.pipeline_store.resource_waits import NUMBERING_WAIT_STAGE, resource_waits
+from app.pipeline_store.resource_waits import NUMBERING_WAIT_STAGE, recorded_resource_waits
 from app.repositories import SubscriptionRepo
 from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL
 from app.services.pipeline_search import NO_LOCAL_RESOURCE, SearchDependencies, SearchStage
@@ -38,7 +38,7 @@ def wake_source_targets(
         """, (series_id, iso())) if refresh_numbering or row["episode_id"] in target_ids]
     if not tasks:
         return 0
-    waits = resource_waits(conn, tasks)
+    waits = recorded_resource_waits(conn, tasks)
     store = PipelineStore(conn)
     subscriptions = SubscriptionRepo(conn)
 

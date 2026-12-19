@@ -22,6 +22,8 @@ export function usePosterListReturn(url: string, itemCount: number, queryKey?: Q
     // Let the route commit and the browser finish its history scroll first.
     const frame = requestAnimationFrame(() => {
       restored.current = location.key;
+      const group = card?.closest("details");
+      if (group) group.open = true;
       card?.focus({ preventScroll: true });
       window.scrollTo({ top: position.top, behavior: "instant" });
       const bounds = card?.getBoundingClientRect();
@@ -30,17 +32,21 @@ export function usePosterListReturn(url: string, itemCount: number, queryKey?: Q
     return () => cancelAnimationFrame(frame);
   }, [location.key, itemCount, position]);
 
-  function open(id: string, destination: string) {
+  function remember(id: string) {
     positions.delete(location.key);
     positions.set(location.key, { id, url, top: window.scrollY, queryKey });
     if (positions.size > maxPositions) {
       const oldest = positions.keys().next().value;
       if (oldest !== undefined) positions.delete(oldest);
     }
+  }
+
+  function open(id: string, destination: string) {
+    remember(id);
     navigate(destination, { state: { posterReturnKey: location.key } });
   }
 
-  return { grid, open };
+  return { grid, open, remember, returnKey: location.key };
 }
 
 export function posterListPosition(location: Location, url: string) {

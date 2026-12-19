@@ -115,6 +115,40 @@ def test_approval_parks_the_actual_bound_task_without_dispatch(tmp_path):
     inbox = decision_page(conn, "", "all", 50, None)
     assert [item["id"] for item in inbox["items"]] == ["media:" + wanted["id"]]
     assert inbox["items"][0]["reason"] == "episode_mapping"
+    from app.application.subscription_queries import SubscriptionQueries
+    from app.services.episode_gap_query import gap_page
+    from app.job_center.read_model import JobReadModel
+    from app.job_center.store import JobStore
+    from app.pipeline_store import iso
+    jobs = JobReadModel(conn, JobStore(conn), tasks=engine.store)
+    conn.executemany("""INSERT OR REPLACE INTO tmdb_episode_cache
+        (tmdb_id,season,episode,air_date,aired,fetched_at) VALUES (229192,1,?,'2025-01-01',1,?)""",
+        [(n, iso()) for n in (7, 31)])
+
+    def check_views(expected):
+        assert jobs.summary()["attentionCount"] == len(expected)
+        assert {row["episode"] for row in jobs.list(states=["waiting_user"])["items"]} == expected
+        page = gap_page(conn, engine.snapshots, limit=100, offset=0, group="all")
+        gaps = {row["episode"]: row for row in page["items"]}
+        detail = SubscriptionQueries(conn, lambda: engine.config).detail(
+            sub["id"], jobs=jobs, prewarm_state=lambda *_: {}, refresh_state=lambda *_: {})
+        episodes = {row["episode"]: row for row in detail["episodes"]}
+        for task in (wanted, unrelated):
+            number = task["episode"]
+            actionable = number in expected
+            key = "media:" + task["id"]
+            assert decision_page(conn, "", "all", 1, None, decision_id=key)["total"] == int(actionable)
+            assert gaps[number]["requiresDecision"] == actionable
+            assert gaps[number]["decisionLabel"] == ("核对剧集编号" if actionable else None)
+            reason = "source_numbering" if actionable else "no_verified_resource"
+            assert jobs.detail(key)["resourceWait"]["reason"] == episodes[number]["resourceWait"]["reason"] == reason
+
+    check_views({31})
+    conn.execute("SAVEPOINT expire_evidence")
+    conn.execute("UPDATE episode_provider_snapshot SET fetched_at='2000-01-01T00:00:00+00:00'")
+    check_views(set())
+    conn.execute("ROLLBACK TO expire_evidence")
+    conn.execute("RELEASE expire_evidence")
     from app.services.episode_identity.resource_view import resource_resolution_page
     context=resource_resolution_page(conn,resource).items[0].pendingDecision
     assert context is not None and context.id=="media:"+wanted["id"] and context.proposalToken==token
@@ -618,3 +652,55 @@ def test_additive_upgrade_keeps_confirmed_numbering_on_quiescent_source_review(t
     assert local.read_bytes()==b"https://invalid.example/keep-unchanged"
     assert Path(tmp_path/"strm-sign.key").read_bytes()==signing
     drive.assert_not_called()
+
+
+def test_six_unproven_episodes_do_not_mask_independent_actions(tmp_path):
+    from current_pipeline import engine_for, movie_subscription
+    from app.application.subscription_queries import SubscriptionQueries
+    from app.job_center.decision_inbox import decision_page
+    from app.job_center.read_model import JobReadModel
+    from app.job_center.store import JobStore
+    from app.pipeline_store import iso
+    from app.services.episode_gap_query import gap_page
+    from app.services.episode_identity.metadata_store import EpisodeMetadataStore
+    from app.services.episode_identity.publication import publish_observations
+
+    conn, engine = engine_for(tmp_path)
+    sub = {**movie_subscription("episode-review"), "title": "沧元图", "original_title": None,
+           "kind": "tv", "tmdb_id": 229192, "category": "动漫", "season": 1}
+    engine.subscription_repo.add(sub)
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        EpisodeMetadataStore(conn).save(observation(), expected_revision=0)
+        publish_observations(conn, 229192)
+    tasks = {n: engine.store.create_task(sub, 1, n)[0]["id"] for n in range(60, 69)}
+    with conn:
+        for n, task_id in tasks.items():
+            conn.execute("""INSERT OR REPLACE INTO tmdb_episode_cache
+                (tmdb_id,season,episode,air_date,aired,fetched_at) VALUES (229192,1,?,'2025-01-01',1,?)""", (n, iso()))
+            state = "waiting_resource" if n <= 65 else "failed" if n == 67 else "awaiting_selection"
+            conn.execute("UPDATE pipeline_task SET state=?, failure_code=? WHERE id=?",
+                         (state, "transfer_timeout" if n == 67 else None, task_id))
+            if n <= 65:
+                engine.store._add_event_locked(task_id, sub["id"], "resource_numbering", "searching", state, "需核对编号")
+        conn.execute("UPDATE pipeline_event SET created_at='2099-12-31' WHERE stage='resource_numbering'")
+    jobs = JobReadModel(conn, JobStore(conn), tasks=engine.store)
+    inbox = decision_page(conn, "", "all", 50, None)
+    assert {item["episode"]: item["reason"] for item in inbox["items"]} == {
+        66: "source_choice", 67: "original_transfer", 68: "source_choice",
+    }
+    assert jobs.summary()["attentionCount"] == inbox["total"] == 3
+    assert {item["episode"] for item in jobs.list(states=["waiting_user", "failed"])["items"]} == {66, 67, 68}
+    assert {item["episode"] for item in jobs.notifications()["items"]} == {67}
+    gaps = gap_page(conn, engine.snapshots, limit=100, offset=0, group="all")
+    detail = SubscriptionQueries(conn, lambda: engine.config).detail(
+        sub["id"], jobs=jobs, prewarm_state=lambda *_: {}, refresh_state=lambda *_: {})
+    by_episode = {item["episode"]: item for item in detail["episodes"]}
+    for n in range(60, 66):
+        row = next(item for item in gaps["items"] if item["episode"] == n)
+        assert not row["requiresDecision"] and not row["decisionLabel"] and row["group"] != "review"
+        assert by_episode[n]["resourceWait"] == {"reason": "no_verified_resource"}
+        assert not by_episode[n]["canRetry"] and not by_episode[n]["canSelectCandidate"]
+        assert not decision_page(conn, "", "all", 1, None, decision_id="media:" + tasks[n])["items"]
+    assert conn.execute("SELECT count(*) FROM transfer_job").fetchone()[0] == 0
+    conn.close()

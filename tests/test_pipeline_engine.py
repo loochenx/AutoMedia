@@ -432,7 +432,7 @@ def test_waiting_says_the_resources_are_there_but_unmapped(tmp_path):
     assert "1 条标着第 2 季的来源" in detail
     assert "剧集映射" in detail
     jobs = JobReadModel(conn, JobStore(conn), tasks=engine.store)
-    assert jobs.detail(f"media:{task['id']}")["resourceWait"] == {"reason": "source_numbering"}
+    assert jobs.detail(f"media:{task['id']}")["resourceWait"] == {"reason": "no_verified_resource"}
 
     # 这句仍走原来那条去重：一条任务只说一次，不重演 pipeline_event 被复读撑到
     # 99.5% 那件事。
@@ -441,7 +441,7 @@ def test_waiting_says_the_resources_are_there_but_unmapped(tmp_path):
     assert [event["detail"] for event in engine.store.events(task["id"])].count(detail) == 1
     with conn:
         conn.execute("UPDATE pipeline_event SET stage='search' WHERE task_id=? AND stage='resource_numbering'", (task["id"],))
-    assert jobs.detail(f"media:{task['id']}")["resourceWait"] == {"reason": "source_numbering"}
+    assert jobs.detail(f"media:{task['id']}")["resourceWait"] == {"reason": "no_verified_resource"}
     conn.close()
 
 

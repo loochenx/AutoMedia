@@ -190,32 +190,26 @@ def test_numbering_wait_agrees_across_job_filters_counts_details_and_audit(conn)
     before = tuple(conn.iterdump())
     model = JobReadModel(conn, JobStore(conn))
     attention = model.list(states=['waiting_user', 'failed'])
-    assert [item['id'] for item in attention['items']] == ['media:legacy-event', 'media:numbering']
-    for item in attention['items']:
-        assert item['state'] == model.detail(item['id'])['state'] == 'waiting_user'
-        assert item['pipelineState'] == 'waiting_resource'
-        assert item['resourceWait'] == {'reason': 'source_numbering'}
-    waiting = model.list(states=['waiting_resource', 'waiting_retry'])
-    assert [item['id'] for item in waiting['items']] == [
-        'media:link-backoff', 'media:empty', 'media:paused-task', 'media:scheduled',
-    ]
+    assert attention["items"] == []
+    for key in ("legacy-event", "numbering"):
+        item = model.detail("media:" + key)
+        assert item["state"] == item["pipelineState"] == "waiting_resource"
+        assert item["resourceWait"] == {"reason": "no_verified_resource"}
+    waiting = model.list(states=["waiting_resource", "waiting_retry"])
+    assert {item["id"] for item in waiting["items"]} == {
+        "media:link-backoff", "media:empty", "media:paused-task", "media:scheduled",
+        "media:legacy-event", "media:numbering",
+    }
     summary = model.summary()
-    assert summary['attentionCount'] == summary['functions']['search']['waitingUser'] == 2
-    assert summary['functions']['search']['waitingResource'] == 3
-    assert summary['functions']['search']['waitingRetry'] == 1
-
-    first = json.loads(asyncio.run(job_page_json(
-        conn, JobPageFilters(states=('waiting_user', 'failed'), attention='episode_mapping', limit=1),
+    assert summary["attentionCount"] == summary["functions"]["search"]["waitingUser"] == 0
+    assert summary["functions"]["search"]["waitingResource"] == 5
+    assert summary["functions"]["search"]["waitingRetry"] == 1
+    page = json.loads(asyncio.run(job_page_json(
+        conn, JobPageFilters(states=("waiting_user", "failed"), attention="episode_mapping", limit=1),
     )))
-    second = json.loads(asyncio.run(job_page_json(conn, JobPageFilters(
-        states=('waiting_user', 'failed'), attention='episode_mapping', limit=1, cursor=first['nextCursor'],
-    ))))
-    assert [item['id'] for item in first['items'] + second['items']] == ['media:legacy-event', 'media:numbering']
-    assert second['nextCursor'] is None
+    assert not page["items"] and page["nextCursor"] is None
     report = audit(conn)
-    assert [(item['id'], item['action']) for item in report['items']] == [
-        ('legacy-event', 'choose_source_or_mapping'), ('numbering', 'choose_source_or_mapping'),
-    ]
+    assert report["items"] == []
     waits = {item['id']: item for item in report['waiting']}
     assert waits['empty']['resourceWait'] == {'reason': 'no_verified_resource'}
     assert waits['link-backoff']['resourceWait'] == {'reason': 'link_backoff', 'retryAt': '2099-01-01T00:00:00+00:00'}

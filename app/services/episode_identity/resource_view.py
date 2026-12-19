@@ -68,7 +68,8 @@ def pending_numbering_links(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -
     A generic unmapped resource is not an instruction to create a task.
     """
     from app.job_center.constants import PIPELINE_VISIBLE_SQL
-    from app.job_center.read_model import _ATTENTION_SQL, _MEDIA_EVENT_FIELDS_SQL, _MEDIA_JOB_STATE_SQL
+    from app.pipeline_store.resource_waits import RAW_NUMBERING_SQL
+    from app.job_center.read_model import _ATTENTION_SQL, _MEDIA_JOB_STATE_SQL
     from .numbering_review import work_preview
 
     if not rows:
@@ -76,7 +77,7 @@ def pending_numbering_links(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -
     series=list({r["series_id"] for r in rows})
     active=conn.execute(f"""WITH media_base AS (
         SELECT task.*, b.episode_id AS bound_episode, b.output_tmdb_id AS bound_tmdb,
-               {_MEDIA_EVENT_FIELDS_SQL}
+               {RAW_NUMBERING_SQL} AS source_numbering_wait
           FROM pipeline_task task JOIN episode_task_binding b ON b.task_id=task.id
           JOIN episode_identity identity ON identity.id=b.episode_id
          WHERE identity.series_id IN (SELECT value FROM json_each(?))

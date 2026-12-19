@@ -184,7 +184,10 @@ function MoreFilters({ filters, onApply }: { filters: FilterSelect[]; onApply?: 
           <button
             type="button"
             disabled={!active.length}
-            onClick={() => active.forEach((filter) => filter.onChange(filter.options[0]?.[0] ?? ""))}
+            onClick={() => {
+              if (onApply) onApply(Object.fromEntries(active.map(filter => [filter.key, filter.options[0]?.[0] ?? ""])));
+              else active.forEach(filter => filter.onChange(filter.options[0]?.[0] ?? ""));
+            }}
           >
             清空筛选
           </button>

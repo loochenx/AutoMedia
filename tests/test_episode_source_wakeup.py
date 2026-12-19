@@ -146,7 +146,9 @@ def test_new_unmapped_source_updates_the_numbering_hint_without_dispatch(show):
     assert engine.classify_collected_resources()["woken"] == 0
     current = engine.store.get_task(task["id"])
     assert current["state"] == "waiting_resource"
-    assert resource_waits(conn, [current])[task["id"]]["reason"] == "source_numbering"
+    from app.pipeline_store.resource_waits import recorded_resource_waits
+    assert recorded_resource_waits(conn, [current])[task["id"]]["reason"] == "source_numbering"
+    assert resource_waits(conn, [current])[task["id"]]["reason"] == "no_verified_resource"
 
 
 def test_periodic_eligibility_repairs_waiters_left_by_a_previous_projection(show):

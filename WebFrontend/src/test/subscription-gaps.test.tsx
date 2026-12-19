@@ -50,6 +50,13 @@ function mount(items: ((typeof first | typeof review | typeof unknown) & { decis
 describe("缺集管理", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+  it("库存待核对时不将未知数量显示为零", async () => {
+    mount([]);
+    expect(await screen.findByText(/缺集统计尚不完整/)).toBeVisible();
+    expect(screen.queryByText("暂无已确认的缺集")).toBeNull();
+    expect(screen.getByRole("group", {name:"按处理进度筛选"})).not.toHaveTextContent("0");
+  });
+
   it("展示库存阻塞和缺集证据，不在单行提供提交动作", async () => {
     const { posts } = mount();
     const row = within(await screen.findByRole("article", { name: "测试剧 S02E01" }));

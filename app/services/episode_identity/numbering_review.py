@@ -192,16 +192,17 @@ def approve(conn,resource_id,statement_id,token, *, decision: tuple[str,str] | N
         # A task-scoped confirmation must still be a live numbering decision and
         # refer to a target in this exact evidence segment. The token alone is
         # intentionally sufficient only in the separate work-level admin editor.
-        from app.job_center.read_model import _ATTENTION_SQL, _MEDIA_EVENT_FIELDS_SQL, _MEDIA_JOB_STATE_SQL
+        from app.pipeline_store.resource_waits import RAW_NUMBERING_SQL
+        from app.job_center.read_model import _ATTENTION_SQL, _MEDIA_JOB_STATE_SQL
         from app.job_center.constants import PIPELINE_VISIBLE_SQL
         current=conn.execute(f"""WITH media_base AS (
-            SELECT task.*, {_MEDIA_EVENT_FIELDS_SQL} FROM pipeline_task task
+            SELECT task.*, {RAW_NUMBERING_SQL} AS source_numbering_wait FROM pipeline_task task
             WHERE task.id=? AND {PIPELINE_VISIBLE_SQL}
         ), mapped AS (SELECT *, {_MEDIA_JOB_STATE_SQL} AS state_group FROM media_base)
         SELECT m.season,m.episode,b.episode_id FROM mapped m JOIN episode_task_binding b ON b.task_id=m.id
         WHERE m.updated_at=? AND b.output_tmdb_id=? AND b.output_season=m.season AND b.output_episode=m.episode
           AND ({_ATTENTION_SQL})='episode_mapping'""",(task_id,revision,primary)).fetchone()
-        if not current or not any(p["episodeId"]==current["episode_id"] and p["targetSeason"]==current["season"]
+        if not current or not any(not p["alreadyConfirmed"] and p["episodeId"]==current["episode_id"] and p["targetSeason"]==current["season"]
                                   and p["targetEpisode"]==current["episode"] for p in proposal["pairs"]):
             raise EpisodeIdentityError("numbering_review_changed")
     # An existing manual confirmation must never be silently replaced.

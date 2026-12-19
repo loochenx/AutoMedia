@@ -82,6 +82,8 @@ function RouteScroll() {
     if (previousPath.current === location.pathname) return;
     previousPath.current = location.pathname;
     if (posterReturn) return; // The poster wall restores its position when its cards have mounted.
+    // A deep-linked episode owns the viewport once its grid is rendered.
+    if (/^\/subscriptions\/[^/]+$/.test(location.pathname) && /^\d+x\d+$/.test(new URLSearchParams(location.search).get("episode") ?? "")) return;
     const target = positions.get(key) || 0;
     let frame = 0;
     const restore = () => {
@@ -99,6 +101,6 @@ function RouteScroll() {
       observer.disconnect(); cancelAnimationFrame(frame); window.clearTimeout(timer);
       window.removeEventListener("pointerdown", stop); window.removeEventListener("wheel", stop);
     };
-  }, [key, location.pathname, posterReturn]);
+  }, [key, location.pathname, location.search, posterReturn]);
   return null;
 }
