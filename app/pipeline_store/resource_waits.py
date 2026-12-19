@@ -42,7 +42,19 @@ THEN (
 
 
 def actionable_numbering_task_ids(conn: sqlite3.Connection, candidates: list[str] | None = None) -> set[str]:
-    """Only source_numbering_wait tasks with an unconfirmed evidence proposal belong in the inbox."""
+    """Evaluate task bindings and numbering proposals against the same SQLite snapshot."""
+    if conn.in_transaction:
+        return _numbering_tasks_in_snapshot(conn, candidates)
+    # Plain GETs own a connection, not a transaction: SELECT alone does not
+    # open a snapshot across statements. Never finish a caller's transaction.
+    conn.execute("BEGIN")
+    try:
+        return _numbering_tasks_in_snapshot(conn, candidates)
+    finally:
+        conn.rollback()
+
+
+def _numbering_tasks_in_snapshot(conn: sqlite3.Connection, candidates: list[str] | None) -> set[str]:
     from app.job_center.constants import PIPELINE_VISIBLE_SQL
 
     scope = "AND task.id IN (SELECT value FROM json_each(?))" if candidates is not None else ""
