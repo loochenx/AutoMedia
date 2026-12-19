@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api } from "../../../api";
-import { Empty, ErrorState, FilterBar, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
+import { Dialog, Empty, ErrorState, FilterBar, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
 import { dateTimeLabel } from "../../../uiLabels";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
 import {
@@ -17,11 +17,9 @@ import {
   useStorageList,
 } from "../model/storageShared";
 
-function FileDetails({ item }: { item: StorageItem }) {
-  const [open, setOpen] = useState(false);
+function FileDetailDialog({ item, onClose }: { item: StorageItem; onClose: () => void }) {
   const query = useQuery({
     queryKey: ["resource-storage-file", item.id],
-    enabled: open,
     queryFn: ({ signal }) =>
       api<{ history: { path: string; observed_at: string }[] }>(
         "/api/v1/cloud-files/" + encodeURIComponent(item.id),
@@ -29,42 +27,58 @@ function FileDetails({ item }: { item: StorageItem }) {
       ),
   });
   return (
-    <details onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary>查看文件详情</summary>
-      <dl className="detail-grid">
-        <dt>当前位置</dt>
-        <dd>{item.path || "未知"}</dd>
-        {item.original_path && item.original_path !== item.path && (
-          <>
-            <dt>原路径</dt>
-            <dd>{item.original_path}</dd>
-          </>
+    <Dialog title={formatStorageDisplayName(item)} onClose={onClose}>
+      <div className="detail-stack">
+        <dl className="detail-grid">
+          <dt>状态</dt>
+          <dd>{storageStateLabel("files", item.state)}</dd>
+          <dt>当前位置</dt>
+          <dd className="break-all">{item.path || "未知"}</dd>
+          {item.original_path && item.original_path !== item.path && (
+            <>
+              <dt>原路径</dt>
+              <dd className="break-all">{item.original_path}</dd>
+            </>
+          )}
+          {item.ownership && (
+            <>
+              <dt>文件归属</dt>
+              <dd>{ownershipLabel(item.ownership)}</dd>
+            </>
+          )}
+          <dt>有效引用</dt>
+          <dd>{Number.isSafeInteger(item.references_count) && Number(item.references_count) >= 0 ? item.references_count + " 项" : "未知"}</dd>
+        </dl>
+        {item.transfer_id && (
+          <div className="button-row">
+            <Link className="button-link" to={`/resources/transfers/${encodeURIComponent(item.transfer_id)}`} onClick={onClose}>
+              查看原获取批次
+            </Link>
+          </div>
         )}
-        {item.ownership && (
-          <>
-            <dt>文件归属</dt>
-            <dd>{ownershipLabel(item.ownership)}</dd>
-          </>
+        {query.isLoading && <Loading />}
+        {query.error && <ErrorState error={query.error} />}
+        {!!query.data?.history?.length && (
+          <section className="panel">
+            <h3>文件核验记录</h3>
+            <ul className="storage-history-list" aria-label="文件核验记录">
+              {query.data.history.map((entry, index) => (
+                <li key={index}>
+                  <span className="muted">{dateTimeLabel(entry.observed_at)}</span>
+                  <span className="break-all">{entry.path}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
-        <dt>有效引用</dt>
-        <dd>{Number.isSafeInteger(item.references_count) && Number(item.references_count) >= 0 ? item.references_count + " 项" : "未知"}</dd>
-      </dl>
-      {item.transfer_id && <Link to={`/resources/transfers/${encodeURIComponent(item.transfer_id)}`}>查看原获取批次</Link>}
-      {query.isLoading && <Loading />}
-      {query.error && <ErrorState error={query.error} />}
-      {!!query.data?.history?.length && (
-        <ul aria-label="文件核验记录">
-          {query.data.history.map((entry, index) => (
-            <li key={index}>{dateTimeLabel(entry.observed_at)} · {entry.path}</li>
-          ))}
-        </ul>
-      )}
-    </details>
+      </div>
+    </Dialog>
   );
 }
 
 export function CloudFilesPage() {
   const { offset, keyword, state, listQuery, items, setFilter } = useStorageList("files");
+  const [selectedItem, setSelectedItem] = useState<StorageItem | null>(null);
   const isAttachment = (item: StorageItem) => item.state === "candidate" && isSidecarPath(item.path || "");
   const attachments = items.filter(isAttachment);
   const primaryItems = items.filter(item => !isAttachment(item));
@@ -97,9 +111,9 @@ export function CloudFilesPage() {
         <Empty>暂无符合条件的记录</Empty>
       ) : (
         <section aria-label={STORAGE_TITLES.files + "列表"} className="list">
-          <ul>
+          <ul className="storage-list">
             {primaryItems.map(item => (
-              <li className="upgrade-row" key={item.id}>
+              <li className="list-row storage-row" key={item.id}>
                 <div>
                   <strong>{formatStorageDisplayName(item)}</strong>
                   <p>
@@ -107,21 +121,21 @@ export function CloudFilesPage() {
                     {item.due_at && item.state === "protected" ? " · 保护至 " + dateTimeLabel(item.due_at) : ""}
                   </p>
                 </div>
-                <FileDetails item={item} />
+                <button type="button" className="quiet" onClick={() => setSelectedItem(item)}>查看文件详情</button>
               </li>
             ))}
           </ul>
           {attachments.length > 0 && (
-            <details>
+            <details className="secondary-details">
               <summary>其他文件（{attachments.length}）</summary>
-              <ul>
+              <ul className="storage-list">
                 {attachments.map(item => (
-                  <li className="upgrade-row" key={item.id}>
+                  <li className="list-row storage-row" key={item.id}>
                     <div>
                       <strong>{item.path?.split("/").at(-1)}</strong>
                       <p>随附文件</p>
                     </div>
-                    <FileDetails item={item} />
+                    <button type="button" className="quiet" onClick={() => setSelectedItem(item)}>查看文件详情</button>
                   </li>
                 ))}
               </ul>
@@ -137,6 +151,7 @@ export function CloudFilesPage() {
           />
         </section>
       )}
+      {selectedItem && <FileDetailDialog item={selectedItem} onClose={() => setSelectedItem(null)} />}
     </div>
   );
 }

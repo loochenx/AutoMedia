@@ -32,13 +32,6 @@
   .login-password button:hover { background: var(--raised); color: var(--text); }
 }
 
-.resource-review-panel { display:grid; gap:var(--s-3); min-width:0; }
-.resource-review-list { list-style:none; padding:0; margin-block:var(--s-2) 0; }
-.resource-review-list > li {
-  display:flex; flex-wrap:wrap; gap:var(--s-2) var(--s-4); align-items:center; justify-content:space-between;
-  padding-block:var(--s-3); border-top:1px solid var(--line); overflow-wrap:anywhere;
-}
-
 /* Native disclosure remains keyboard and touch accessible. */
 .network-help > summary {
   min-block-size: 44px;

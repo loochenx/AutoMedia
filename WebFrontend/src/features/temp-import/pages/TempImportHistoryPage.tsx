@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../../../api";
-import { ErrorState, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
+import { DetailBackLink, ErrorState, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
 import { stateLabel } from "../../../uiLabels";
 import type { HistoricalPreview } from "../model/tempImportModel";
 
@@ -22,28 +22,33 @@ function TempImportHistoryPageContent({ previewId }: { previewId: string }) {
 
   return (
     <>
+      <DetailBackLink to="/library/import">返回人工入库</DetailBackLink>
       <PageHeader title="旧预演记录" />
       {history.isLoading ? (
         <Loading />
       ) : history.error ? (
         <ErrorState error={history.error} />
       ) : (
-        <section className="temp-import-list">
+        <section className="panel-stack">
           <p className="muted">
             {stateLabel(history.data?.state)} · 共 {history.data?.total || 0} 个视频
           </p>
-          {history.data?.items.map(item => (
-            <article className="temp-import-row" key={item.fileId}>
-              <strong>{item.source.path}</strong>
-              <p className="muted">{stateLabel(item.result?.status || item.status)}</p>
-              {item.plan?.cloudPath && <p>目标：{item.plan.cloudPath}</p>}
-              {item.recycle?.map(path => (
-                <p className="op-failed" key={path}>
-                  回收站：{path}
-                </p>
-              ))}
-            </article>
-          ))}
+          <div className="list">
+            {history.data?.items.map(item => (
+              <article className="list-row" key={item.fileId}>
+                <div>
+                  <strong className="break-all">{item.source.path}</strong>
+                  <p>{stateLabel(item.result?.status || item.status)}</p>
+                  {item.plan?.cloudPath && <p className="break-all">目标：{item.plan.cloudPath}</p>}
+                  {item.recycle?.map(path => (
+                    <p className="op-failed break-all" key={path}>
+                      回收站：{path}
+                    </p>
+                  ))}
+                </div>
+              </article>
+            ))}
+          </div>
           <OffsetPager label="旧预演分页" limit={50} offset={offset} total={history.data?.total} onChange={setOffset} />
         </section>
       )}

@@ -131,7 +131,7 @@ export function RecyclePage() {
         <Empty>暂无符合条件的记录</Empty>
       ) : (
         <section aria-label={STORAGE_TITLES.recycle + "列表"} className="list">
-          <ul>
+          <ul className="storage-list">
             {items.map(item => {
               const needsReview =
                 canonical &&
@@ -139,7 +139,7 @@ export function RecyclePage() {
                 canDecideRecycle(item, "keep") &&
                 params.get("pending") !== "recycle:" + item.id;
               return (
-                <li className="upgrade-row" key={item.id}>
+                <li className="list-row storage-row" key={item.id}>
                   <div>
                     <strong>{formatStorageDisplayName(item)}</strong>
                     <p>
@@ -148,21 +148,23 @@ export function RecyclePage() {
                       {item.due_at && item.state === "protected" ? " · 保护至 " + dateTimeLabel(item.due_at) : ""}
                     </p>
                   </div>
-                  {needsReview && (
-                    <Link to={decisionHref("recycle:" + item.id)} state={{ decisionReturn: location.pathname + location.search }}>
-                      处理待办
-                    </Link>
-                  )}
-                  {!needsReview && canDecideRecycle(item, "keep") && !(hasReceipt && entry === item.id) && (
-                    <button className="quiet" disabled={action.busy} onClick={() => recycleAction(item, "keep")}>
-                      保留文件
-                    </button>
-                  )}
-                  {!needsReview && canDecideRecycle(item, "restore") && !(hasReceipt && entry === item.id) && (
-                    <button className="quiet" disabled={action.busy} onClick={() => recycleAction(item, "restore")}>
-                      恢复旧版
-                    </button>
-                  )}
+                  <div className="row-actions">
+                    {needsReview && (
+                      <Link className="button-link primary" to={decisionHref("recycle:" + item.id)} state={{ decisionReturn: location.pathname + location.search }}>
+                        处理待办
+                      </Link>
+                    )}
+                    {!needsReview && canDecideRecycle(item, "keep") && !(hasReceipt && entry === item.id) && (
+                      <button type="button" className="quiet" disabled={action.busy} onClick={() => recycleAction(item, "keep")}>
+                        保留文件
+                      </button>
+                    )}
+                    {!needsReview && canDecideRecycle(item, "restore") && !(hasReceipt && entry === item.id) && (
+                      <button type="button" className="quiet" disabled={action.busy} onClick={() => recycleAction(item, "restore")}>
+                        恢复旧版
+                      </button>
+                    )}
+                  </div>
                 </li>
               );
             })}

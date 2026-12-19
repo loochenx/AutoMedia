@@ -37,9 +37,9 @@ export function fileReviewSuccessMessage(result?: ReviewResult) {
 }
 
 export function TransferFileDialog({
-  taskId, episode, verify, onClose, onDone, onConfirmed,single=false,
+  taskId, episode, verify, onClose, onDone, onConfirmed, single = false,
 }: {
-  taskId: string;single?:boolean;
+  taskId: string; single?: boolean;
   episode: string | null;
   verify: boolean;
   onClose: () => void;
@@ -54,7 +54,7 @@ export function TransferFileDialog({
   const title = verify ? "核对原下载目录" : filesDialogTitle(coordinate);
   return (
     <Dialog title={activeTask ? `${activeTask.title} · ${title}` : title} onClose={onClose}>
-      {notice && <p role="status">{notice}</p>}
+      {notice && <p className="action-notice success" role="status">{notice}</p>}
       <TransferFilePicker
         key={activeTaskId}
         taskId={activeTaskId} single={single}
@@ -78,7 +78,7 @@ export function TransferFileDialog({
   );
 }
 
-function TransferFilePicker({
+export function TransferFilePicker({
   taskId,
   onDone,
   onSelectTask,
@@ -181,49 +181,57 @@ function TransferFilePicker({
   const next = otherTask && transferId ? { task: otherTask, transferId } : undefined;
   if (verify) {
     const remote = files.data?.remoteCheck;
-    return <section>
-      <p>{remote?.reason || recovery?.reason || "暂未取得原目录核对结果"}</p>
-      {remote && <p>已核对 {remote.directoryCount} 个目录、{remote.fileCount} 个文件。</p>}
-      {remote?.matchedFileName && <p>候选文件：{remote.matchedFileName}</p>}
-      <p>本次仅核对原目录，不会重新提交转存。</p>
+    return <section className="decision-panel-body">
+      <div className="decision-callout">
+        <p>{remote?.reason || recovery?.reason || "暂未取得原目录核对结果"}</p>
+        {remote && <p className="muted">已核对 {remote.directoryCount} 个目录、{remote.fileCount} 个文件。</p>}
+        {remote?.matchedFileName && <p className="break-all">候选文件：{remote.matchedFileName}</p>}
+        <p className="muted">本次仅核对原目录，不会重新提交转存。</p>
+      </div>
       {remote?.reuseToken && remote.status === "matched" && recovery?.reasonCode === "identity_prior_acquisition_requires_reconciliation" && <>
-        <p>确认后用这个旧文件补齐本集。不会重新下载，也不会替换已有媒体。</p>
-        <button className="primary" disabled={busy} onClick={() => void (async () => {
-          const token = remote.reuseToken;
-          if (!token) return;
-          if (reuseOperation.current?.token !== token) {
-            reuseOperation.current = { token, id: createRequestId() };
-          }
-          const operationId = reuseOperation.current.id;
-          const accepted = await action.run(async () => {
-            await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/confirm-prior-file`, { operationId, reuseToken: token });
-            // An accepted command must never appear to have failed just
-            // because a follow-up UI query couldn't refresh.
-            await onDone().catch(() => undefined);
-            return true;
-          }, "已排队复用原下载，等待整理入库");
-          if (accepted) onConfirmed("prior_reused");
-        })()}>{action.busy ? "正在确认…" : "确认复用这个文件"}</button>
+        <p className="muted">确认后用这个旧文件补齐本集。不会重新下载，也不会替换已有媒体。</p>
+        <div className="button-row">
+          <button className="primary" disabled={busy} onClick={() => void (async () => {
+            const token = remote.reuseToken;
+            if (!token) return;
+            if (reuseOperation.current?.token !== token) {
+              reuseOperation.current = { token, id: createRequestId() };
+            }
+            const operationId = reuseOperation.current.id;
+            const accepted = await action.run(async () => {
+              await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/confirm-prior-file`, { operationId, reuseToken: token });
+              // An accepted command must never appear to have failed just
+              // because a follow-up UI query couldn't refresh.
+              await onDone().catch(() => undefined);
+              return true;
+            }, "已排队复用原下载，等待整理入库");
+            if (accepted) onConfirmed("prior_reused");
+          })()}>{action.busy ? "正在确认…" : "确认复用这个文件"}</button>
+        </div>
         <ActionNotice feedback={action.feedback} />
       </>}
     </section>;
   }
   if (recovery?.status === "adopt_existing") {
-    return <section>
+    return <section className="decision-panel-body">
       {reviewContext}
-      <p>{recovery.reason}</p>
-      <button className="primary" disabled={busy} onClick={() => void (async () => {
-        const outcome = await action.run(async () => {
-          await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/adopt-existing`, {
-            fileId: recovery.suggestedFileId, taskVersion: recovery.taskVersion,
-            transferVersion: recovery.transferVersion, assetId: recovery.localAssetId,
-            assetVersionId: recovery.localAssetVersionId,
+      <div className="decision-callout">
+        <p>{recovery.reason}</p>
+      </div>
+      <div className="button-row">
+        <button className="primary" disabled={busy} onClick={() => void (async () => {
+          const outcome = await action.run(async () => {
+            await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/adopt-existing`, {
+              fileId: recovery.suggestedFileId, taskVersion: recovery.taskVersion,
+              transferVersion: recovery.transferVersion, assetId: recovery.localAssetId,
+              assetVersionId: recovery.localAssetVersionId,
+            });
+            await onDone();
+            return true;
           });
-          await onDone();
-          return true;
-        });
-        if (outcome) onConfirmed("adopted", next);
-      })()}>核验并收编已有文件</button>
+          if (outcome) onConfirmed("adopted", next);
+        })()}>核验并收编已有文件</button>
+      </div>
       <ActionNotice feedback={action.feedback} />
     </section>;
   }
@@ -379,16 +387,18 @@ export function SubscriptionCandidates({
             : select(item)}
         />
       ))}
-      {confirming && <Dialog title={confirming.requiresNumberingConfirmation ? "确认转存本集" : "确认获取所选资源"} onClose={() => setConfirming(null)}>
+      {confirming && <Dialog title={confirming.requiresNumberingConfirmation ? "确认转存本集" : "确认获取所选资源"} presentation="sheet" onClose={() => setConfirming(null)}>
         <p>{confirming.requiresNumberingConfirmation ? "将使用这条已核对编号的资源提交 115 转存。转存后仍会核验文件，未确认的文件不会入库。" : "将使用所选资源继续获取。其他候选不会提交。"}</p>
         {(confirming.coverageKind === "season_pack" || (confirming.coveredEpisodeCount || 0) > 1) &&
-          <p>115 可能转入整包；此次选择只针对当前集。</p>}
-        <button onClick={() => setConfirming(null)}>取消</button>
-        <button className="primary" onClick={() => {
-          const item = confirming;
-          setConfirming(null);
-          select(item, Boolean(item.requiresNumberingConfirmation));
-        }}>{confirming.requiresNumberingConfirmation ? "确认提交 115" : "确认获取"}</button>
+          <p className="muted">115 可能转入整包；此次选择只针对当前集。</p>}
+        <div className="button-row dialog-footer">
+          <button type="button" onClick={() => setConfirming(null)}>取消</button>
+          <button type="button" className="primary" onClick={() => {
+            const item = confirming;
+            setConfirming(null);
+            select(item, Boolean(item.requiresNumberingConfirmation));
+          }}>{confirming.requiresNumberingConfirmation ? "确认提交 115" : "确认获取"}</button>
+        </div>
       </Dialog>}
       <ActionNotice feedback={action.feedback} />
     </section>

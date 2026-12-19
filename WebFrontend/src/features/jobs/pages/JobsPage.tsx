@@ -341,14 +341,21 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
               </select>
             </div>
           )}
-          {canonical && bucket.key === "attention" && (attention || activeFunction) && <button className="quiet" onClick={() => selectFilters("", "")}>清除筛选 · 查看所有待办</button>}
-          {canonical && bucket.key === "attention" && !attention && !activeFunction && <label className="field-group">待办范围
-            <select value={inboxScope} onChange={event => setParams({
-              ...(!isInboxSection ? { state: "attention" } : {}),
-              ...(event.target.value === "resources" ? { scope: "resources" } : {}),
-            })}>
-              <option value="all">所有待办</option><option value="resources">资源相关</option>
-            </select></label>}
+          {canonical && bucket.key === "attention" && (attention || activeFunction) && <div className="inbox-toolbar"><button className="quiet" onClick={() => selectFilters("", "")}>清除筛选 · 查看所有待办</button></div>}
+          {canonical && bucket.key === "attention" && !attention && !activeFunction && (
+            <div className="inbox-toolbar">
+              <label className="inbox-scope-field">
+                <span>待办范围</span>
+                <select value={inboxScope} onChange={event => setParams({
+                  ...(!isInboxSection ? { state: "attention" } : {}),
+                  ...(event.target.value === "resources" ? { scope: "resources" } : {}),
+                })}>
+                  <option value="all">所有待办</option>
+                  <option value="resources">资源相关</option>
+                </select>
+              </label>
+            </div>
+          )}
           {backlog.map((queue) => (
             <p className="queue-alert" role="status" key={queue.label}>
               <AlertTriangle size={15} />
@@ -373,7 +380,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
                 return (
                   <article className="job-card" key={job.id}>
                     <div className="job-card-body">
-                      <button type="button" className="job-card-main job-title" onClick={() => navigate(canonical && bucket.key === "attention" ? decisionHref(job.id) : jobDetailUrl(job.id), { state: { jobSearch: params.toString(), decisionReturn: currentReturn } })}>
+                      <button type="button" className="job-card-main job-title" onClick={() => navigate(canonical && bucket.key === "attention" ? decisionHref(job.id) : jobDetailUrl(job.id), { state: { jobSearch: params.toString(), decisionReturn: currentReturn, ...(canonical && bucket.key === "attention" ? { backgroundLocation: location } : {}) } })}>
                         <strong>{job.title}</strong><Status value={job.state} label={state} />
                       </button>
                       {metadata && <p className="job-metadata">{metadata}</p>}

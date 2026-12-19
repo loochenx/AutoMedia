@@ -63,6 +63,7 @@ for (const empty of [false, true]) {
       await expect(page.locator(".asset-versions").getByText("文件编号 S02E01 · TMDB 987654", { exact: true })).toBeVisible();
       await expect(page.getByText("当前整理编号 S01E54 · TMDB 229192")).toHaveCount(1);
       await expect(page.getByText("abc123abc123", { exact: true })).toBeVisible();
+      await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
       await page.getByRole("button", { name: "扫描目录", exact: true }).click();
       await expect(page.getByRole("button", { name: "扫描目录", exact: true })).toBeDisabled();
       await expect(page.getByText(/仍显示上次完整结果/)).toBeVisible();

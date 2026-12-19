@@ -144,7 +144,7 @@ export function JobDetailPage() {
         waitAction?.code === "numbering" || job.canSelectCandidate) &&
       new URLSearchParams(returnQuery).get("pending") !== job.id ?
     navigate(decisionHref("media:" + job.domainTaskId, undefined, undefined, decisionReturn), {
-      state: { decisionReturn, decisionReturnState: returnState },
+      state: { backgroundLocation: location, decisionReturn, decisionReturnState: returnState },
     }) : navigate(href, {
     state: { ...returnState, episodeActionBack: `${jobDetailUrl(job.id)}${returnQuery}`, jobReturnState: returnState },
   });
@@ -225,7 +225,7 @@ export function JobDetailPage() {
                   detail.refetch({ throwOnError: true }),
                   queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
                 ]), "已读取原转存记录，未重新发起核查")}>读取最新记录</button>}
-              {job.subscriptionId && <Link to={subscriptionUrl(job)}>查看订阅</Link>}
+              {job.subscriptionId && <Link className="button-link quiet" to={subscriptionUrl(job)}>查看订阅</Link>}
               {canResume && <button disabled={action.busy}
                 onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
                 {jobRetryLabel(job)}

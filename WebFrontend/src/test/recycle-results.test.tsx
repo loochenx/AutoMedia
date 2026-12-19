@@ -29,7 +29,7 @@ it("旧接口的空、字符串、非整数许可不展示操作，缺失引用�
   expect(screen.queryByRole("button",{name:"保留文件"})).toBeNull();
   expect(screen.queryByRole("button",{name:"恢复旧版"})).toBeNull();
   first.unmount();mount("files");
-  await screen.findByText("查看文件详情");
+  fireEvent.click(await screen.findByRole("button",{name:"查看文件详情"}));
   expect(screen.getByText("未知")).toBeInTheDocument();
   expect(screen.queryByText("0 项")).toBeNull();
 });

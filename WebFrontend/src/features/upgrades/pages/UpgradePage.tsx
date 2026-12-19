@@ -264,10 +264,12 @@ function UpgradeWorkspace() {
 
   return (
     <div className="upgrade-center">
-      <PageHeader title="洗版中心" />
+      <PageHeader
+        title="洗版中心"
+        extra={tab === "upgrade-runs" ? <Link className="button-link quiet" to="/resources/transfers">查看获取记录</Link> : undefined}
+      />
       {confirmation.element}
-      {!canonical && params.get("from") === "reviews" && !state?.decision && <Link to={"/jobs?" + reviewSearch.toString()}>返回资源待确认</Link>}
-      {tab === "upgrade-runs" && <Link to="/resources/transfers">查看获取记录</Link>}
+      {!canonical && params.get("from") === "reviews" && !state?.decision && <Link className="button-link quiet" to={"/jobs?" + reviewSearch.toString()}>返回资源待确认</Link>}
       <ReviewNextLink />
       <SegmentedFilter
         label="洗版视图"
