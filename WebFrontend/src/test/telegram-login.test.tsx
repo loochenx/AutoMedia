@@ -88,8 +88,15 @@ describe("Telegram 登录交互", () => {
     );
 
     expect(await screen.findByText("已登录")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "注销" }),
-    ).toBeInTheDocument();
+    const logout = screen.getByRole("button", { name: "注销" });
+    const requests = () => vi.mocked(fetch).mock.calls.filter(([url, init]) =>
+      String(url).endsWith("/telegram/auth/logout") && init?.method === "POST");
+    fireEvent.click(logout);
+    expect(screen.getByText(/停止同步资源频道/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(requests()).toHaveLength(0);
+    fireEvent.click(logout);
+    fireEvent.click(screen.getByRole("button", { name: "确认注销" }));
+    await waitFor(() => expect(requests()).toHaveLength(1));
   });
 });

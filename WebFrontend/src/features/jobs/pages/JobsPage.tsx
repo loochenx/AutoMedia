@@ -10,13 +10,13 @@ import type { components } from "../../../generated/api";
 import { readStored, writeStored } from "../../../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../../../types";
 import { dateTimeLabel, jobAttentionLabels, pipelineStageLabel, resourceWaitLabels, sourceLabel } from "../../../uiLabels";
-import { jobDetailUrl, taskStateLabel } from "../presentation";
+import { isFinishedJob, jobDetailUrl, taskStateLabel } from "../presentation";
 import { DecisionInbox } from "../components/DecisionInbox";
 import { decisionHref, useDecisionInbox } from "../decisionInbox";
 import { ResourceReviewPanel } from "../../resources/components/ResourceReviewPanel";
 
 function jobMetadata(job: JobSummary, state: string) {
-  const labels = [job.functionLabel, job.stage && pipelineStageLabel(job.stage),
+  const labels = [job.functionLabel, !isFinishedJob(job.state) && job.stage && pipelineStageLabel(job.stage),
     job.source && sourceLabel(job.source)];
   return [...new Set(labels.filter(label => label && label !== state))].join(" · ");
 }

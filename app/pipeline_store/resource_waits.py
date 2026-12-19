@@ -29,7 +29,80 @@ def latest_task_event_sql(task_id: str, columns: str = "event.id") -> str:
                ORDER BY event.created_at DESC, event.id DESC LIMIT 1"""
 
 
+RAW_NUMBERING_SQL = f"""
+CASE WHEN task.state='waiting_resource'
+    AND COALESCE(task.delivery_hold_reason, '')=''
+    AND COALESCE(task.episode_hold_reason, '')=''
+    AND COALESCE(task.lease_until, '')=''
+    AND substr(COALESCE(task.completion_policy, ''), 1, 7)<>'legacy_'
+THEN (
+    {latest_task_event_sql('task.id', NUMBERING_WAIT_EVENT_SQL)}
+) END
+"""
+
+
+def actionable_numbering_task_ids(conn: sqlite3.Connection, candidates: list[str] | None = None) -> set[str]:
+    """Only source_numbering_wait tasks with an unconfirmed evidence proposal belong in the inbox."""
+    from app.job_center.constants import PIPELINE_VISIBLE_SQL
+
+    scope = "AND task.id IN (SELECT value FROM json_each(?))" if candidates is not None else ""
+    rows = conn.execute(
+        f"""WITH media_base AS (
+              SELECT task.id, task.season, task.episode, {RAW_NUMBERING_SQL} AS source_numbering_wait
+                FROM pipeline_task task
+               WHERE task.state='waiting_resource' AND {PIPELINE_VISIBLE_SQL} {scope}
+            )
+            SELECT m.id, m.season, m.episode, b.episode_id, s.primary_tmdb_id
+              FROM media_base m
+              JOIN episode_task_binding b
+                ON b.task_id = m.id AND b.output_season = m.season AND b.output_episode = m.episode
+              JOIN episode_identity e ON e.id = b.episode_id
+              JOIN episode_series s ON s.id = e.series_id
+             WHERE m.source_numbering_wait
+               AND s.primary_tmdb_id=b.output_tmdb_id""",
+        (json.dumps(candidates),) if candidates is not None else (),
+    ).fetchall()
+    if not rows:
+        return set()
+    from app.services.episode_identity.numbering_review import work_preview
+
+    by_tmdb: dict[int, list[sqlite3.Row]] = {}
+    for row in rows:
+        by_tmdb.setdefault(int(row["primary_tmdb_id"]), []).append(row)
+    actionable: set[str] = set()
+    for tmdb_id, tasks in by_tmdb.items():
+        proposals = work_preview(conn, tmdb_id).get("proposals") or []
+        covered = {
+            (pair["targetSeason"], pair["targetEpisode"], pair["episodeId"])
+            for proposal in proposals
+            for pair in proposal.get("pairs") or ()
+            if not pair.get("alreadyConfirmed")
+        }
+        if not covered:
+            continue
+        for row in tasks:
+            if (row["season"], row["episode"], row["episode_id"]) in covered:
+                actionable.add(row["id"])
+    return actionable
+
+
 def resource_waits(conn: sqlite3.Connection, tasks: Sequence[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    """Expose a manual review only when the exact bound episode has live evidence."""
+    waits = recorded_resource_waits(conn, tasks)
+    candidates = [key for key, wait in waits.items() if wait["reason"] == "source_numbering"]
+    if candidates:
+        # Job list rows already carry the same evidence result used for SQL pagination.
+        if all("source_numbering_wait" in task for task in tasks):
+            actionable = {task["id"] for task in tasks if task["source_numbering_wait"]}
+        else:
+            actionable = actionable_numbering_task_ids(conn, candidates)
+        for key in candidates:
+            if key not in actionable:
+                waits[key] = {"reason": "no_verified_resource"}
+    return waits
+
+
+def recorded_resource_waits(conn: sqlite3.Connection, tasks: Sequence[dict[str, Any]]) -> dict[str, dict[str, str]]:
     waiting = {
         task["id"]: task for task in tasks
         if not (task.get("delivery_hold_reason") or task.get("episode_hold_reason")

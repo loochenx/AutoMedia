@@ -10,6 +10,7 @@ import { episodeWorkActive, episodeWorkLabel, queueEpisodeSearch, refreshEpisode
 import type { components } from "../../../generated/api";
 import { useActionFeedback } from "../../../hooks";
 import { dateTimeLabel, episodeCoordinateLabel, gapGroupLabels, linkKindLabel, sourceLabel } from "../../../uiLabels";
+import { usePosterListReturn } from "../../../shared/components/posterReturn";
 import { withGapOrigin } from "../../../shared/lib/detailNav";
 
 type Gap = components["schemas"]["GapItem"];
@@ -78,6 +79,8 @@ export function SubscriptionGapsPage() {
     (checkedScope?.season ?? null)!==(season===null?null:Number(season)) ||
     (checkedScope?.episode ?? null)!==(episode===null?null:Number(episode)));
   const data = wrongScope ? undefined : list.data;
+  const query = params.toString();
+  const gapList = usePosterListReturn(location.pathname + (query ? "?" + query : ""), data?.items.length ?? 0);
   const batchIds = filter === "waiting" ? (data?.items ?? []).flatMap(
     item => item.taskId && item.canSearch && !episodeWorkActive(item.episodeWork) ? [item.taskId] : [],
   ) : [];
@@ -119,14 +122,14 @@ export function SubscriptionGapsPage() {
         <Link className="button-link quiet" to="/library/assets">查看库存</Link>
       </aside>}
       <SegmentedFilter label="按处理进度筛选" value={filter} disabled={action.busy}
-        options={filters.map(key => [key, `${gapGroupLabels[key]} ${data.counts[key]}`])}
+        options={filters.map(key => [key, `${gapGroupLabels[key]} ${data.inventoryBlocked && !data.counts[key] ? "—" : data.counts[key]}`])}
         onChange={value => setPage(value === "all" ? {} : { filter: value })} />
       <ActionNotice feedback={submittedScope === scopeKey ? action.feedback : null} />
       <JobReceipt jobId={receipt.jobId} href={withGapOrigin(jobDetailUrl(receipt.jobId), params)} label="查看本轮补搜" />
       {!data.items.length ? <Empty action={!offset && filter !== "all" && <button type="button" onClick={() => setPage({})}>清除筛选</button>}>
-        {offset ? "本页已无缺集" : filter === "all" ? "暂无已确认的缺集" : "此状态下暂无缺集"}
+        {data.inventoryBlocked ? "库存核对中，缺集统计尚不完整" : offset ? "本页已无缺集" : filter === "all" ? "暂无已确认的缺集" : "此状态下暂无缺集"}
       </Empty> :
-        <div className="list">
+        <section className="list" ref={gapList.grid}>
           {groupRepeatedReasons(data.items).map(([first, ...others]) => {
             const renderGap = (gap: Gap, grouped = false) => {
               const submitting = !!gap.taskId && pendingIds.includes(gap.taskId);
@@ -136,7 +139,12 @@ export function SubscriptionGapsPage() {
                 aria-label={`${gap.title} ${episodeCoordinateLabel(gap.season, gap.episode)}`} key={gapId(gap)}>
                 <div>
                   <div className="row-actions">
-                    <strong><Link to={withGapOrigin(subscriptionUrl(gap), params)} state={returnState}>
+                    <strong><Link className="gap-episode-link" data-poster-id={gapId(gap)}
+                      onClick={event => {
+                        if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey)
+                          gapList.remember(gapId(gap));
+                      }}
+                      to={withGapOrigin(subscriptionUrl(gap), params)} state={{ ...returnState, posterReturnKey: gapList.returnKey }}>
                       {!grouped && `${gap.title} · `}{episodeCoordinateLabel(gap.season, gap.episode)}
                     </Link></strong>
                     {!grouped && <Status value={gap.group === "review" ? "warning" : gap.group === "processing" ? "running" : "muted"}
@@ -166,7 +174,7 @@ export function SubscriptionGapsPage() {
               <div className="list">{[first, ...others].map(gap => renderGap(gap, true))}</div>
             </details>;
           })}
-        </div>}
+        </section>}
       <OffsetPager offset={offset} limit={limit} total={data.total} label="缺集分页" disabled={action.busy || list.isFetching}
         onChange={next => setPage({ filter, offset: String(next) })} />
       {!!data.outcomes?.length && <details className="gap-outcomes">

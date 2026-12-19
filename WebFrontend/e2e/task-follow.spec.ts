@@ -19,7 +19,8 @@ test("跟进任务在导航提示，不占正文；重试确认与解除跟进�
   const tasks = nav.getByRole("link",{name:"任务",exact:true});
   await expect(tasks.locator(".task-follow-count")).toHaveText("1");
   await expect(tasks).toHaveAttribute("href","/jobs");
-  await expect(tasks).toHaveAccessibleDescription(/1 项待处理/);
+  await expect(tasks).toContainText("跟进 1");
+  await expect(tasks).toHaveAccessibleDescription(/我的 1 项跟进，1 项待处理/);
   await expect(page.locator(".job-float")).toHaveCount(0);
   await expect(main.getByText("跟进失败示例")).toHaveCount(0);
   await tasks.click();

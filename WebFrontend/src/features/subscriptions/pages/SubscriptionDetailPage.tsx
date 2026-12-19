@@ -94,7 +94,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     enabled: Boolean(subscriptionId),
     refetchInterval: query => query.state.data?.inventoryState === "unavailable"
       || ["queued", "running", "waiting_retry"].includes(query.state.data?.initialReconcileState ?? "")
-      || query.state.data?.episodes?.some(episode => episodeWorkActive(episode.episodeWork)) ? visibleInventoryPoll : false,
+      || query.state.data?.episodes?.some(episode => episodeWorkActive(episode.episodeWork)
+        || episode.resourceWait?.reason === "source_numbering") ? visibleInventoryPoll : false,
   });
   const history = useQuery({
     queryKey: ["subscription-history", subscriptionId, historyOffset],
@@ -111,14 +112,16 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   });
   const grid = useRef<HTMLDivElement | null>(null);
   const scrolledTo = useRef<string | null>(null);
-  const episodesLoaded = Boolean(detail.data);
+  const episodesLoaded = detail.data?.episodes;
   useEffect(() => {
-    if (!focusEpisode || !episodesLoaded) return;
+    if (!focusEpisode) { scrolledTo.current = null; return; }
+    if (!episodesLoaded) return;
     if (scrolledTo.current === focusEpisode) return;
-    const card = grid.current?.querySelector(`[data-episode="${CSS.escape(focusEpisode)}"]`);
+    const card = grid.current?.querySelector<HTMLElement>(`[data-episode="${CSS.escape(focusEpisode)}"]`);
     if (!card) return;
     scrolledTo.current = focusEpisode;
-    card.scrollIntoView({ block: "center", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    card.focus({ preventScroll: true });
+    card.scrollIntoView({ block: "center", behavior: "instant" });
   }, [focusEpisode, episodesLoaded]);
   const refresh = async (fileTask?: components["schemas"]["TransferFileReviewTask"]) => {
     const updatedSubscriptionId = fileTask?.subscriptionId ?? subscriptionId;

@@ -97,7 +97,11 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
   }, {replace:true, preventScrollReset:true});
   const waitingInventory = list.data?.find(item => item.inventoryState === "unavailable");
 
-  if (legacyId) return <Navigate replace to={legacyDetailUrl("/subscriptions", params)} />;
+  if (legacyId) {
+    const legacy = new URLSearchParams(params);
+    if (archivedRoute) legacy.set("fromArchived", "1");
+    return <Navigate replace to={legacyDetailUrl("/subscriptions", legacy)} />;
+  }
   if (discover) return <Navigate replace to={addSubscriptionUrl(params)} />;
 
   return (

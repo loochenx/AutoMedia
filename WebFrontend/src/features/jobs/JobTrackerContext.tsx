@@ -12,7 +12,7 @@ import { useNavigate } from "react-router-dom";
 import { configureApi, post, timedApi } from "../../api";
 import { ActionNotice, Empty, Loading, useConfirm } from "../../shared/ui";
 import type { AsyncJobResponse, JobSummary } from "../../types";
-import { episodeReviewAction, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "./presentation";
+import { isFinishedJob, episodeReviewAction, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "./presentation";
 import { pipelineStageLabel, stateLabel as localizedStateLabel } from "../../uiLabels";
 import { useAuth } from "../auth/AuthContext";
 import { useActionFeedback } from "../../hooks";
@@ -254,7 +254,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     { states: ["cancelled"], label: "已取消" },
   ];
   const summary = [
-    trackedIds.length ? `${trackedIds.length} 项跟进` : "",
+    trackedIds.length ? `我的 ${trackedIds.length} 项跟进` : "",
     ...groups.flatMap(group => {
       const count = sorted.filter(item => group.states.includes(item.state)).length;
       return count ? [`${count} 项${group.label}`] : [];
@@ -269,7 +269,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
         {sorted.map(item => <article className="mini-job list-row" key={item.id}>
           <button className="mini-job-main" onClick={() => open(item)}>
             <strong>{item.title}</strong>
-            <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{item.kind === "media_pipeline" || !item.stage ? taskStateLabel(item) : pipelineStageLabel(item.stage)}</span>
+            <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{isFinishedJob(item.state) || item.kind === "media_pipeline" || !item.stage ? taskStateLabel(item) : pipelineStageLabel(item.stage)}</span>
             {item.state === "running" && <progress aria-label="任务进度" max={100} value={item.progress?.percent ?? undefined} />}
           </button>
           {item.canRetry && !episodeReviewAction(item) && (

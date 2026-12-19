@@ -32,7 +32,7 @@ function NavigationLinks() {
     return <Link key={to} to={to} title={showFollow ? `${label} · ${follow.summary}` : label}
       aria-label={label} aria-describedby={showFollow ? "job-follow-status" : undefined} className={classes}
       aria-current={active ? "page" : undefined}><Icon size={20} aria-hidden="true" /><span>{label}</span>
-      {showFollow && <b className="task-follow-count pill" aria-hidden="true">{follow.count}</b>}
+      {showFollow && <b className="task-follow-label pill" aria-hidden="true">跟进 <span className="task-follow-count" aria-hidden="true">{follow.count}</span></b>}
     </Link>;
   });
 }

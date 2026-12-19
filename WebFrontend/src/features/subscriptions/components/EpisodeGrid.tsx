@@ -157,6 +157,7 @@ export function EpisodeCard({
   return (
     <div
       className={`episode${focused ? " is-focused" : ""}`}
+      tabIndex={focused ? -1 : undefined}
       data-episode={`${episode.season}x${episode.episode}`}
     >
       <div className="episode-head">
