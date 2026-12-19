@@ -60,14 +60,14 @@ test("服务查询失败仍可进入配置，修改未保存时可选择继续�
   if (page.viewportSize()!.width < 1024) await expect(picker).toHaveValue("network");
   await switchConfig("paths", "基础路径");
   await page.getByRole("button", { name: "放弃修改并离开" }).click();
-  await expect(page).toHaveURL(/\/config\?tab=paths$/);
+  await expect(page).toHaveURL(/\/system\/config\/paths$/);
   await expect(page.getByText("115 网盘目录", { exact: true })).toBeVisible();
 });
 
 test("各模块从主导航进入，旧地址保留参数和锚点", async ({ page }) => {
   await installMobileFixtures(page);
   await page.goto("/dashboard?source=bookmark#recent-imported-heading");
-  await expect(page).toHaveURL(/\/manage\?source=bookmark#recent-imported-heading$/);
+  await expect(page).toHaveURL(/\/system\/status\?source=bookmark#recent-imported-heading$/);
   await expect(page.getByRole("heading", { name: "系统状态", exact: true })).toBeVisible();
   const navigation = page.getByRole("navigation", { name: page.viewportSize()!.width < 768 ? "底部导航" : "主导航" });
   await expect(navigation.getByRole("link", { name: "系统" })).toHaveAttribute("aria-current", "page");
@@ -79,17 +79,16 @@ test("各模块从主导航进入，旧地址保留参数和锚点", async ({ pa
   await expect(taskNavigation.getByRole("link", { name: "运行日志" })).toHaveCount(0);
   await navigation.getByRole("link", { name: "系统" }).click();
   await page.getByRole("link", { name: "查看运行日志" }).click();
-  await expect(page).toHaveURL(/\/manage\?view=logs$/);
+  await expect(page).toHaveURL(/\/system\/logs$/);
   await expect(page.getByRole("heading", { name: "运行日志", exact: true })).toBeVisible();
   await page.goto("/logs?level=WARNING&category=job_center#log-marker");
-  await expect(page).toHaveURL(url => url.pathname === "/manage"
-    && url.searchParams.get("view") === "logs"
+  await expect(page).toHaveURL(url => url.pathname === "/system/logs"
     && url.searchParams.get("level") === "WARNING"
     && url.searchParams.get("category") === "job_center" && url.hash === "#log-marker");
   await expect(page.getByRole("textbox", { name: "日志分类" })).toHaveValue("job_center");
   await navigation.getByRole("link", { name: "订阅" }).click();
   await page.getByRole("navigation", { name: "订阅分区" }).getByRole("link", { name: "已归档" }).click();
-  await expect(page).toHaveURL(/\/subscriptions\?status=archived$/);
+  await expect(page).toHaveURL(/\/subscriptions\/archived$/);
   await navigation.getByRole("link", { name: "媒体库" }).click();
   const library = page.getByRole("navigation", { name: "媒体库分区" });
   await library.getByRole("link", { name: "媒体目录" }).click();
@@ -119,7 +118,7 @@ test("跟进只在任务导航提示，任务中心可查；顶栏通知可直�
   await expect(page.getByRole("heading", {name:"我触发的任务"})).toBeVisible();
   await expect(page.locator(".mini-job")).toHaveCount(1);
   await page.getByRole("link", {name:"查看全部任务"}).click();
-  await expect(page.getByRole("heading", {name:"任务中心"})).toBeVisible();
+  await expect(page.getByRole("heading", {name:"作业队列"})).toBeVisible();
 });
 
 test("通知面板适配窄屏，清空后即时更新列表和未读数", async ({ page }) => {

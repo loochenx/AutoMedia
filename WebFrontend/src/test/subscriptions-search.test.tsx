@@ -3,8 +3,9 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { MediaSearch } from "../pages/MediaSearch";
-import { SubscriptionsPage } from "../pages/SubscriptionsPage";
+import { ModuleSections } from "../app/shell/ModuleSections";
+import { MediaSearch } from "../features/subscriptions/components/MediaSearch";
+import { SubscriptionsPage } from "../features/subscriptions/pages/SubscriptionsPage";
 import type { SubscriptionListItem } from "../types";
 
 type SubscriptionFixture = Omit<Partial<SubscriptionListItem>, "status"> & { id: string; title: string; status: string };
@@ -46,7 +47,10 @@ function renderPage(initialEntry = "/subscriptions", items = subscriptions) {
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
-          <Route path="/subscriptions" element={<SubscriptionsPage />} />
+          <Route element={<ModuleSections module="subscriptions" />}>
+            <Route path="/subscriptions" element={<SubscriptionsPage />} />
+            <Route path="/subscriptions/archived" element={<SubscriptionsPage archived />} />
+          </Route>
           <Route path="/subscriptions/add" element={<p>添加页</p>} />
           <Route path="/subscriptions/:subscriptionId" element={<p>订阅详情</p>} />
         </Routes>

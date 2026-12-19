@@ -3,10 +3,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AppShell } from "../components/AppShell";
+import { AppShell } from "../app/shell/AppShell";
 
-vi.mock("../contexts/AuthContext", () => ({ useAuth: () => ({ logout: vi.fn() }) }));
-vi.mock("../components/ConnectionAlert", () => ({ ConnectionAlert: () => null }));
+vi.mock("../features/auth/AuthContext", () => ({ useAuth: () => ({ logout: vi.fn() }) }));
+vi.mock("../app/shell/ConnectionAlert", () => ({ ConnectionAlert: () => null }));
 
 const failure = {
   id: "job:abc",

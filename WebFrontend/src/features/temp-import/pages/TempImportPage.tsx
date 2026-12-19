@@ -1,0 +1,327 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { api, post } from "../../../api";
+import { useUnsavedChanges } from "../../../app/navigation/NavigationContext";
+import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
+import { ActionNotice, ErrorState, Loading, OffsetPager, PageHeader, SegmentedFilter, useConfirm } from "../../../shared/ui";
+import type { TempImportGroupPage as Page, TempImportRunView as Summary } from "../../../types";
+import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
+import { decisionHref, useDecisionLinks } from "../../jobs/decisionInbox";
+import { GroupEditor } from "../components/GroupEditor";
+import {
+  groupActionLabel,
+  type GroupConflict,
+  type GroupDraft,
+  hasLiveWork,
+  type HistoricalPreview,
+  previousPreviewId,
+  TEMP_IMPORT_FILTER_OPTIONS,
+  TEMP_IMPORT_STATUSES,
+} from "../model/tempImportModel";
+
+export { TempImportHistoryPage } from "./TempImportHistoryPage";
+
+export function TempImportPage() {
+  const canonical = useDecisionLinks();
+  const client = useQueryClient();
+  const visiblePoll = useVisiblePollInterval(3000);
+  const settings = useQuery({
+    queryKey: ["settings"],
+    queryFn: ({ signal }) => api<{ tempDir?: string }>("/api/v1/settings", { signal }),
+  });
+  const tempDir = settings.data?.tempDir?.trim() || "";
+  const manualPath = tempDir ? `${tempDir.replace(/\/+$/, "")}/人工入库` : "";
+  const action = useActionFeedback();
+  const confirmation = useConfirm();
+  const [params, setParams] = useSearchParams();
+  const selectedRun = params.get("run");
+  const requestedFilter = params.get("status") || "";
+  const filter = TEMP_IMPORT_FILTER_OPTIONS.some(([key]) => key === requestedFilter) ? requestedFilter : "attention";
+  const requestedOffset = Number(params.get("offset"));
+  const offset = Number.isSafeInteger(requestedOffset) && requestedOffset >= 0 ? requestedOffset : 0;
+  const selectedGroup = params.get("group");
+
+  const updateLocation = (changes: Record<string, string | null>) =>
+    setParams(
+      previous => {
+        const next = new URLSearchParams(previous);
+        for (const [key, value] of Object.entries(changes)) {
+          if (value) next.set(key, value);
+          else next.delete(key);
+        }
+        return next;
+      },
+      { replace: true },
+    );
+
+  const [conflicts, setConflicts] = useState(new Map<string, GroupConflict>());
+  const conflictChanged = (key: string, value: GroupConflict | null) =>
+    setConflicts(previous => {
+      if (!value && !previous.has(key)) return previous;
+      const next = new Map(previous);
+      if (value) next.set(key, value);
+      else next.delete(key);
+      return next;
+    });
+
+  const [drafts, setDrafts] = useState(new Map<string, GroupDraft>());
+  const hasUnsaved = drafts.size > 0 || conflicts.size > 0;
+  const { markSaved } = useUnsavedChanges(hasUnsaved, { ignoreParams: ["run", "group", "status", "offset"] });
+  const [previousId] = useState(previousPreviewId);
+
+  // The old local bookmark can outlive the database after a migration or restore.
+  const previous = useQuery({
+    queryKey: ["temp-import-previous", previousId],
+    enabled: !!previousId,
+    retry: false,
+    staleTime: 60000,
+    queryFn: ({ signal }) =>
+      api<HistoricalPreview>(`/api/v1/temp-import/previews/${encodeURIComponent(previousId)}?offset=0&limit=1`, { signal }),
+  });
+
+  const summary = useQuery({
+    queryKey: ["temp-import-latest"],
+    queryFn: ({ signal }) => api<Summary>("/api/v1/temp-import/runs/latest", { signal }),
+    refetchOnWindowFocus: !hasUnsaved && !selectedRun,
+  });
+
+  const runId = selectedRun ?? summary.data?.runId;
+  const active = useQuery({
+    queryKey: ["temp-import-run", runId],
+    queryFn: ({ signal }) => api<Summary>(`/api/v1/temp-import/runs/${encodeURIComponent(runId ?? "")}`, { signal }),
+    enabled: !!runId,
+    initialData: () => (summary.data?.runId === runId ? summary.data : undefined),
+    initialDataUpdatedAt: summary.dataUpdatedAt,
+    refetchInterval: query => (hasLiveWork(query.state.data) ? visiblePoll : false),
+  });
+
+  const current = active.data;
+  const live = hasLiveWork(current);
+  const groups = useQuery({
+    queryKey: ["temp-import-groups", runId, filter, offset],
+    queryFn: ({ signal }) =>
+      api<Page>(`/api/v1/temp-import/runs/${encodeURIComponent(runId ?? "")}/groups?status=${filter}&offset=${offset}&limit=30`, {
+        signal,
+      }),
+    enabled: !!runId,
+    staleTime: 0,
+    refetchInterval: live ? visiblePoll : false,
+  });
+
+  const needsAttention = (current?.counts?.needs_identification ?? 0) + (current?.counts?.recycle ?? 0);
+  const openGroup =
+    selectedGroup === "-"
+      ? null
+      : selectedGroup || (!canonical && filter === "attention" ? groups.data?.items[0]?.groupId : null);
+
+  const pollingRun = useRef<string | null>(null);
+  useEffect(() => {
+    if (runId && !live && pollingRun.current === runId) {
+      void client.invalidateQueries({ queryKey: ["temp-import-groups", runId] });
+      void client.invalidateQueries({ queryKey: ["temp-import-group", runId] });
+    }
+    pollingRun.current = live ? runId ?? null : null;
+  }, [client, live, runId]);
+
+  const updateDraft = (key: string, next: GroupDraft | undefined, saved?: GroupDraft) =>
+    setDrafts(currentDrafts => {
+      if (saved && currentDrafts.get(key) !== saved) return currentDrafts;
+      const updated = new Map(currentDrafts);
+      if (next) updated.set(key, next);
+      else updated.delete(key);
+      return updated;
+    });
+
+  const refresh = async (groupId: string) => {
+    await Promise.all([
+      client.invalidateQueries({ queryKey: ["temp-import-run", runId], exact: true }),
+      client.invalidateQueries({ queryKey: ["decision-inbox"] }),
+      client.invalidateQueries({ queryKey: ["temp-import-groups", runId] }),
+      client.invalidateQueries({ queryKey: ["temp-import-group", runId, groupId], exact: true }),
+    ]);
+  };
+
+  const start = () =>
+    void action.run(async () => {
+      const result = await post<{ jobId: string }>("/api/v1/temp-import/runs");
+      client.setQueryData<Summary>(["temp-import-run", result.jobId], previousRun => previousRun ?? { runId: result.jobId, state: "queued" });
+      markSaved();
+      updateLocation({ run: result.jobId, group: null, status: null, offset: null });
+      setDrafts(new Map());
+      setConflicts(new Map());
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["temp-import-run", result.jobId], exact: true }),
+        client.invalidateQueries({ queryKey: ["temp-import-latest"] }),
+      ]);
+      return result;
+    }, "扫描已排队");
+
+  const requestStart = () =>
+    confirmation.ask({
+      title: "扫描并入库",
+      message: `扫描 ${manualPath}。作品、季集明确且无冲突的文件会自动入库；其余请在待办确认。不会覆盖或回收文件。${hasUnsaved ? " 开始新扫描会放弃当前未保存的修改。" : ""}`,
+      confirmLabel: hasUnsaved ? "放弃修改，扫描并入库" : "开始扫描并入库",
+      onConfirm: start,
+    });
+
+  const groupEditor = (groupId: string) => (
+    <GroupEditor
+      key={`${runId}:${groupId}`}
+      runId={runId!}
+      groupId={groupId}
+      requireDecision={!!canonical && params.get("pending") !== `import:${runId}:${groupId}`}
+      savedDraft={drafts.get(`${runId}:${groupId}`)}
+      onDraftChange={(next, saved) => updateDraft(`${runId}:${groupId}`, next, saved)}
+      conflict={conflicts.get(`${runId}:${groupId}`) ?? null}
+      onConflictChange={value => conflictChanged(`${runId}:${groupId}`, value)}
+      onChanged={() => refresh(groupId)}
+    />
+  );
+
+  return (
+    <>
+      <PageHeader
+        title="人工入库"
+        actions={[{
+          key: "start",
+          label: "扫描并入库",
+          primary: true,
+          disabled: action.busy || !manualPath || !!settings.error || live,
+          onSelect: requestStart,
+        }]}
+      />
+      <ReviewNextLink />
+      {confirmation.element}
+      <ActionNotice feedback={action.feedback} />
+      <div className="temp-import-bar">
+        <span className="muted">扫描目录：</span>
+        <span className="break-all">
+          {settings.isPending ? "读取配置中…" : settings.error ? "无法读取目录配置" : manualPath || "尚未配置临时目录"}
+        </span>
+        {!manualPath && !settings.isPending && <Link to="/config?tab=paths&return=manual-import">设置目录</Link>}
+      </div>
+      {(active.error || summary.error) && <ErrorState error={active.error || summary.error} />}
+      {current?.runId && (
+        <>
+          <section className="panel">
+            <strong>
+              {current.state === "succeeded"
+                ? "扫描完成"
+                : current.state === "failed"
+                  ? "扫描失败"
+                  : current.state === "cancelled"
+                    ? "扫描已取消"
+                    : "扫描处理中"}
+            </strong>
+            {["queued", "running", "waiting_retry"].includes(current.state || "") && !!current.directories?.total && (
+              <p className="muted">
+                目录 {current.directories.done || 0}/{current.directories.total}
+              </p>
+            )}
+            {current.error && <p className="op-failed">{current.error}</p>}
+            <p role="status">
+              已入库 {current.counts?.imported ?? 0} 组 · 待处理 {needsAttention} 组 · 失败 {current.counts?.failed ?? 0} 组
+              {!!current.counts?.queued && ` · ${current.counts.queued} 组入库中`}
+            </p>
+            {(["discovered", "auto_ready", "recycle", "unsupported"] as const).some(key => (current.counts?.[key] ?? 0) > 0) && (
+              <details>
+                <summary>其他分组</summary>
+                <div className="temp-import-counts">
+                  {(["discovered", "auto_ready", "recycle", "unsupported"] as const)
+                    .filter(key => (current.counts?.[key] ?? 0) > 0)
+                    .map(key => (
+                      <span key={key}>
+                        {TEMP_IMPORT_STATUSES[key]} {current.counts?.[key]}
+                      </span>
+                    ))}
+                </div>
+              </details>
+            )}
+          </section>
+          <div className="temp-import-filters">
+            <SegmentedFilter
+              label="分组状态筛选"
+              value={filter}
+              options={TEMP_IMPORT_FILTER_OPTIONS}
+              onChange={key => updateLocation({ status: key, offset: null, group: null })}
+            />
+          </div>
+          {groups.isLoading ? (
+            <Loading />
+          ) : groups.error ? (
+            <ErrorState error={groups.error} />
+          ) : (
+            <section className="temp-import-list">
+              {!groups.data?.items.length && (
+                <p className="muted">
+                  {["running", "queued", "waiting_retry"].includes(current.state || "") ? "扫描完成后显示待处理项目。" : "暂无项目。"}
+                </p>
+              )}
+              {groups.data?.items.map(group => (
+                <article className="temp-import-row" key={group.groupId}>
+                  <div className="temp-import-row-head">
+                    <div>
+                      <strong>{group.folder}</strong>
+                      <p className="muted">
+                        {TEMP_IMPORT_STATUSES[group.status] || group.status} · {group.fileCount} 个视频
+                        {group.reason ? ` · ${group.reason}` : ""}
+                      </p>
+                    </div>
+                    {canonical &&
+                    ["needs_identification", "recycle"].includes(group.status) &&
+                    params.get("pending") !== `import:${runId}:${group.groupId}` ? (
+                      <Link
+                        className="button-link"
+                        to={decisionHref(`import:${runId}:${group.groupId}`)}
+                        state={{ decisionReturn: "/library/import?" + params }}
+                      >
+                        处理待办
+                      </Link>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-expanded={openGroup === group.groupId}
+                        onClick={() => updateLocation({ run: runId!, group: openGroup === group.groupId ? "-" : group.groupId })}
+                      >
+                        {openGroup === group.groupId ? "收起" : groupActionLabel(group.status)}
+                      </button>
+                    )}
+                  </div>
+                  {openGroup === group.groupId &&
+                    (!canonical ||
+                      !["needs_identification", "recycle"].includes(group.status) ||
+                      params.get("pending") === `import:${runId}:${group.groupId}`) &&
+                    groupEditor(group.groupId)}
+                </article>
+              ))}
+              {selectedGroup && selectedGroup !== "-" && groups.data && !groups.data.items.some(group => group.groupId === selectedGroup) && (
+                <article className="temp-import-row">
+                  <div className="temp-import-row-head">
+                    <strong>已打开的分组</strong>
+                    <button type="button" onClick={() => updateLocation({ group: "-" })}>
+                      收起
+                    </button>
+                  </div>
+                  {groupEditor(selectedGroup)}
+                </article>
+              )}
+              <OffsetPager
+                label="入库分组分页"
+                limit={30}
+                offset={offset}
+                total={groups.data?.total}
+                onChange={next => updateLocation({ offset: next ? String(next) : null, group: null })}
+              />
+            </section>
+          )}
+        </>
+      )}
+      {previousId && previous.data?.jobId === previousId && (
+        <p className="muted">
+          <Link to={`/library/import/history/${encodeURIComponent(previousId)}`}>查看旧预演记录</Link>
+        </p>
+      )}
+    </>
+  );
+}

@@ -1,0 +1,156 @@
+import { useQuery } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
+import { api } from "../../../api";
+import { useDebouncedValue } from "../../../hooks";
+import { upgradeLabels } from "../../../uiLabels";
+import type { RecycleDecision } from "../components/RecycleOperationReceipt";
+
+export type StorageView = "files" | "recycle" | "transfers";
+
+export type StorageItem = {
+  id: string;
+  path: string | null;
+  original_path?: string;
+  ownership?: string;
+  state: string;
+  version?: number;
+  transfer_id?: string;
+  work_title?: string;
+  single_season?: number;
+  single_episode?: number;
+  delivered?: number;
+  references_count?: number;
+  size?: number;
+  due_at?: string;
+  files?: number;
+  tasks?: number;
+  asset_path?: string;
+  canKeep?: boolean;
+  canRestore?: boolean;
+  failure_code?: string | null;
+};
+
+export type StoragePageData = { items: StorageItem[]; total: number };
+
+export const STORAGE_PAGE_LIMIT = 50;
+
+export const STORAGE_TITLES: Record<StorageView, string> = {
+  files: "云端文件",
+  recycle: "回收",
+  transfers: "获取记录",
+};
+
+export const STORAGE_STATES: Record<StorageView, Array<[string, string]>> = {
+  files: [["candidate", "候选"], ["delivered", "已入库"], ["protected", "保护中"], ["recycled", "已回收"]],
+  recycle: [
+    ["protected", "保护中"],
+    ["review", "待确认"],
+    ["kept", "已保留"],
+    ["restoring", "恢复中"],
+    ["restored", "已恢复"],
+    ["uncertain", "待核对结果"],
+    ["recycled", "已回收"],
+  ],
+  transfers: [["pending", "等待处理"], ["unconfirmed", "待核对结果"], ["submitted", "已提交"], ["completed", "已完成"], ["failed", "失败"]],
+};
+
+export const RECYCLE_GROUPS: Array<[string, string]> = [
+  ["needs_decision", "需我处理"],
+  ["protected", "受保护"],
+  ["finished", "历史"],
+];
+
+export const OWNERSHIP_LABELS: Record<string, string> = {
+  system: "系统管理",
+  user: "个人文件",
+  external: "外部管理",
+};
+
+export function ownershipLabel(ownership?: string): string {
+  if (!ownership) return "";
+  return OWNERSHIP_LABELS[ownership] || "归属待核对";
+}
+
+export function storageStateLabel(view: StorageView, state: string): string {
+  return STORAGE_STATES[view].find(([key]) => key === state)?.[1] ?? upgradeLabels[state] ?? state;
+}
+
+export function isSidecarPath(path: string): boolean {
+  const name = path.split("/").at(-1) || "";
+  return (
+    /\.(?:nfo|url|srt|vtt|ass|ssa|jpg|jpeg|png|txt|torrent)$/i.test(name) ||
+    /^(?:sample|trailer|预告片|样片)(?:\s*[-_.]?\s*\d+)?\.(?:mkv|avi|mp4|mov|m4v|ts|webm)$/i.test(name) ||
+    /(?:^|[/\\])(?:sample|samples|trailers)(?:[/\\])/i.test(path)
+  );
+}
+
+export function canDecideRecycle(item: StorageItem, verb: RecycleDecision): boolean {
+  return (
+    Number.isSafeInteger(item.version) &&
+    Number(item.version) > 0 &&
+    (verb === "keep" ? item.canKeep : item.canRestore) === true
+  );
+}
+
+export function formatStorageDisplayName(item: StorageItem): string {
+  return item.path?.split("/").filter(Boolean).at(-1) || "批次未记录目录";
+}
+
+export function formatTransferBatchTitle(item: StorageItem): string {
+  const display = formatStorageDisplayName(item);
+  if (item.work_title) {
+    const ep = item.single_episode
+      ? " · S" + String(item.single_season ?? 0).padStart(2, "0") + "E" + String(item.single_episode).padStart(2, "0")
+      : "";
+    return item.work_title + ep;
+  }
+  return /^[a-f0-9-]{32,36}$/i.test(display) || !item.path ? "获取批次" : display;
+}
+
+export function useStorageList(view: StorageView, options?: { entry?: string; enabled?: boolean }) {
+  const [params, setParams] = useSearchParams();
+  const rawOffset = Number(params.get("offset"));
+  const offset = Number.isSafeInteger(rawOffset) && rawOffset > 0 && rawOffset <= 100000 ? rawOffset : 0;
+  const keyword = params.get("query") || "";
+  const state = params.get("state") || "";
+  const entry = options?.entry ?? "";
+  const query = useDebouncedValue(keyword, 220);
+
+  const listQuery = useQuery({
+    queryKey: ["resource-storage", view, query, state, offset, entry],
+    queryFn: ({ signal }) =>
+      api<StoragePageData>(
+        "/api/v1/storage/resources?" +
+          new URLSearchParams({
+            view,
+            query,
+            state,
+            offset: String(entry ? 0 : offset),
+            limit: String(STORAGE_PAGE_LIMIT),
+            ...(entry ? { entry } : {}),
+          }),
+        { signal },
+      ),
+    enabled: options?.enabled ?? true,
+  });
+
+  const setFilter = (name: string, value: string) =>
+    setParams(previous => {
+      const next = new URLSearchParams(previous);
+      if (name !== "offset") next.delete("offset");
+      if (value) next.set(name, value);
+      else next.delete(name);
+      return next;
+    });
+
+  return {
+    params,
+    setParams,
+    offset,
+    keyword,
+    state,
+    listQuery,
+    items: listQuery.data?.items ?? [],
+    setFilter,
+  };
+}

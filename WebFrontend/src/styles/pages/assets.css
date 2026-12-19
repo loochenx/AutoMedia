@@ -1,0 +1,69 @@
+/* 本地资产 */
+.asset-counts { display: flex; flex-wrap: wrap; gap: var(--s-4); margin: var(--s-4) 0; }
+
+.asset-counts span { color: var(--muted); }
+
+.asset-counts strong { color: var(--text); margin-left: var(--s-2); }
+
+.asset-report .panel-head { flex-wrap: wrap; }
+
+.asset-report select { max-width: 100%; min-width: 0; }
+
+.asset-row { justify-content: space-between; gap: var(--s-4); flex-wrap: wrap; }
+
+.asset-row > div, .asset-row > span:first-child { flex: 1 1 220px; }
+
+.asset-row > div, .asset-row > span { min-width: 0; }
+
+.asset-row button, .asset-row code { flex-shrink: 0; }
+
+
+.asset-versions { border-top: 1px solid var(--line); margin-top: var(--s-5); padding-top: var(--s-4); }
+
+/* 人工入库 */
+.temp-import-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); margin-bottom: var(--s-4); font-size: 14px; }
+
+.temp-import-bar > a { display: inline-flex; align-items: center; min-height: 44px; }
+
+.temp-import-row-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); }
+
+.temp-import-counts { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+
+.temp-import-counts span { padding: var(--s-2) var(--s-3); border-radius: var(--r-1); background: var(--surface-2); }
+
+.temp-import-filters { margin: var(--s-4) 0; }
+
+.temp-import-row { padding: var(--s-4) 0; border-top: 1px solid var(--line); }
+
+.temp-import-row:first-child { border-top: 0; }
+
+.temp-import-row-head p { margin: var(--s-2) 0 0; }
+
+.temp-import-detail { display: grid; gap: var(--s-4); padding-top: var(--s-4); }
+
+.temp-import-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: var(--s-3); }
+
+.temp-import-fields label, .temp-import-file-controls label { display: grid; gap: var(--s-2); font-size: var(--fs-1); }
+
+.temp-import-fields input, .temp-import-fields select, .temp-import-file-controls input { width: 100%; min-width: 0; }
+
+.temp-import-files { display: grid; gap: var(--s-2); }
+
+.temp-import-file { padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-1); overflow-wrap: anywhere; }
+
+.temp-import-file p { margin: var(--s-2) 0; }
+
+.temp-import-file-controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s-3); }
+
+.temp-import-file-controls input:not([type="checkbox"]) { max-width: 90px; }
+
+.temp-import-conflict { padding: var(--s-4); border: 1px solid var(--warning); border-radius: var(--r-1); overflow-wrap: anywhere; }
+
+@media (max-width: 767px) {
+  .temp-import-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 600px) {
+  .temp-import-row-head { align-items: stretch; flex-direction: column; }
+}
+

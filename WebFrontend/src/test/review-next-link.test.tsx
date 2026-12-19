@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import "@testing-library/jest-dom/vitest";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect,it,vi } from "vitest";
-import { ReviewNextLink } from "../components/ReviewNextLink";
+import { ReviewNextLink } from "../features/jobs/components/ReviewNextLink";
 
 function Route(){
   const location=useLocation();

@@ -2,10 +2,10 @@ import { useRef, useState } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, Link, Outlet, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NavigationProvider } from "../contexts/NavigationContext";
-import { useFormDrafts } from "../components/useFormDrafts";
+import { NavigationProvider } from "../app/navigation/NavigationContext";
+import { useFormDrafts } from "../app/navigation/useFormDrafts";
 import { useActionFeedback } from "../hooks";
-import { Dialog } from "../components/UI";
+import { Dialog } from "../shared/ui";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 function Layout() {

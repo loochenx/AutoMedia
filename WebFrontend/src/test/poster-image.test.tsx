@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { PosterImage } from "../components/PosterImage";
+import { PosterImage } from "../shared/components/PosterImage";
 
 describe("PosterImage", () => {
   afterEach(cleanup);

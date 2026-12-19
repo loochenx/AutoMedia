@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach,expect,it,vi } from "vitest";
-import UpgradePage from "../pages/UpgradePage";
+import UpgradePage from "../features/upgrades/pages/UpgradePage";
 
 const assets=[{id:"asset",path:"剧集/测试剧/Season 1/测试.strm",ownership:"system",
   identity:{kind:"tv",tmdb_id:13,season:1}}];

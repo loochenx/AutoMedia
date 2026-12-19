@@ -2,8 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConfigurationPage } from "../pages/ConfigurationPage";
-import { ResourcesPage } from "../pages/ResourcesPage";
+import { ConfigurationPage } from "../features/system/pages/ConfigurationPage";
+import { ResourcesPage } from "../features/resources/pages/ResourcesPage";
 
 const source = {
   id: "feed", name: "追更", kind: "rss", enabled: true, address: "https://example.org", tokenConfigured: true,

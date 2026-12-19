@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AuthProvider, LoginPage } from "../contexts/AuthContext";
+import { AuthProvider, LoginPage } from "../features/auth/AuthContext";
 
 function response(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {

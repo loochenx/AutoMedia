@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EpisodeIdentityPanel } from "../components/EpisodeIdentityPanel";
+import { EpisodeIdentityPanel } from "../features/episodes/components/EpisodeIdentityPanel";
 import type { EpisodeWorkView, NativeEpisodeItem, NativeEpisodePage } from "../types";
 
 function response(body: unknown, status = 200) {

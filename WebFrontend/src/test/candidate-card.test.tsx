@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CandidateCard } from "../pages/candidateParts";
+import { CandidateCard } from "../features/resources/components/candidateParts";
 import type { TaskCandidate } from "../types";
 
 const rawTitle = [

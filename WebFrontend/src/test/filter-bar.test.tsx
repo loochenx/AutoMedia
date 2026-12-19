@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { useFilters } from "../hooks";
-import { FilterBar } from "../components/UI";
+import { FilterBar } from "../shared/ui";
 
 type Change = [key: string, value: string];
 

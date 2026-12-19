@@ -1,0 +1,118 @@
+import { useQuery } from "@tanstack/react-query";
+import { X } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
+import { useDebouncedValue } from "../../../hooks";
+import { api } from "../../../api";
+import { Empty, ErrorState, FilterBar, ImeInput, Loading, Status } from "../../../shared/ui";
+import type { LogPage } from "../../../types";
+import { logLevelLabels } from "../../../uiLabels";
+
+const DAY = { month: "numeric", day: "numeric" } as const;
+const CLOCK = { hour: "2-digit", minute: "2-digit" } as const;
+
+function moment(value: string): string {
+  if (!Number.isFinite(Date.parse(value))) return "时间未知";
+  return new Date(value).toLocaleString("zh-CN", { ...DAY, ...CLOCK });
+}
+
+/** 同一天的窗口不必把日期说两遍——作业几乎都在同一天内跑完。 */
+function windowLabel(since: string, until: string): string {
+  if (!since) return `${moment(until)} 之前`;
+  if (!until) return `${moment(since)} 之后`;
+  const start = new Date(since);
+  const end = new Date(until);
+  if (!Number.isFinite(+start) || !Number.isFinite(+end)) return "时间未知";
+  return start.toDateString() === end.toDateString()
+    ? `${moment(since)} – ${end.toLocaleTimeString("zh-CN", CLOCK)}`
+    : `${moment(since)} – ${moment(until)}`;
+}
+
+// The endpoint reads a local index snapshot, not Telegram. Only request it after
+// deliberate navigation; these totals are neither a log filter nor a job trace.
+function TelegramIndexSnapshot() {
+  const state = useQuery({
+    queryKey: ["telegram-recent-index"],
+    queryFn: ({ signal }) => api<{ jobId?: string; bodyLinkCount?: number; entityLinkCount?: number;
+      buttonLinkCount?: number; unresolved115Count?: number }>("/api/v1/telegram/index/status", { signal }),
+    retry: false,
+  });
+  const fields = [["正文命中", state.data?.bodyLinkCount], ["实体命中", state.data?.entityLinkCount],
+    ["按钮命中", state.data?.buttonLinkCount], ["未解析 115 引用", state.data?.unresolved115Count]] as const;
+  return <section className="panel field-group" aria-labelledby="index-diagnostic-title">
+    <h2 id="index-diagnostic-title">最近一次频道索引</h2>
+    {state.isPending ? <Loading /> : state.isError ? <p>索引统计暂不可用。</p> : !state.data?.jobId ? <p>尚无索引记录。</p> :
+      <><dl className="stat-grid compact">{fields.map(([label, value]) => <div className="detail-grid" key={label}><dt>{label}</dt><dd>{typeof value === "number" ? value.toLocaleString("zh-CN") : "—"}</dd></div>)}</dl>
+        <p>下方为全站日志。</p></>}
+    <Link to="/config?tab=channels">返回资源频道</Link>
+  </section>;
+}
+
+export function LogsPanel() {
+  const [params, setParams] = useSearchParams();
+  const level = params.get("level") || (params.get("since") || params.get("until") ? "all" : "problems");
+  const category = params.get("category") || "";
+  const since = params.get("since") || "";
+  const until = params.get("until") || "";
+  // 清掉时间窗要一次动两个参数，所以这里直接改 search params：useFilters 的
+  // update 一次只认一个键，连着调两次会互相覆盖。
+  const patch = (changes: Record<string, string>) => setParams((current) => {
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) current.set(key, value);
+      else current.delete(key);
+    }
+    return current;
+  });
+
+  const debouncedCategory = useDebouncedValue(category);
+  const query = new URLSearchParams({ level: level === "all" ? "" : level, category: debouncedCategory, limit: "200" });
+  if (since) query.set("since", since);
+  if (until) query.set("until", until);
+  const logs = useQuery({
+    queryKey: ["logs", query.toString()],
+    queryFn: () => api<LogPage>(`/api/v1/logs?${query}`),
+    refetchInterval: () => document.hidden ? false : 5000,
+  });
+
+  return (
+    <>
+      {params.get("diagnostic") === "telegram-index" && <TelegramIndexSnapshot />}
+      {(since || until) && (
+        <p className="log-window" role="status">
+          {/* 作业还在跑时没有终点，说「起点之后」比编一个「到现在」诚实。 */}
+          只看 {windowLabel(since, until)} 这段时间的全站日志
+          <button type="button" onClick={() => patch({ since: "", until: "", level })}>
+            <X size={14} />看全部
+          </button>
+        </p>
+      )}
+      <FilterBar
+        filters={[{
+          key: "level", segmented: true,
+          label: "日志级别",
+          value: level,
+          onChange: (value) => patch({ level: value }),
+          options: [["problems", "异常"], ["all", "全部级别"], ["ERROR", "错误"], ["WARNING", "警告"], ["INFO", "信息"]],
+        }]}
+      >
+        <ImeInput aria-label="日志分类" value={category} onChange={(event) => patch({ category: event.target.value })} placeholder="分类" />
+      </FilterBar>
+      {logs.isLoading ? <Loading /> : logs.error ? <ErrorState error={logs.error} /> : !logs.data?.items.length ? (
+        <Empty action={level === "problems" && !category && !since && !until ? <button onClick={() => patch({ level: "all" })}>查看全部日志</button> : (level !== "all" || category || since || until) &&
+          <button type="button" onClick={() => patch({ level: "all", category: "", since: "", until: "" })}>清除筛选</button>}>
+          {level === "problems" && !category && !since && !until ? "暂无异常日志" : level !== "all" || category || since || until ? "没有匹配的日志" : "暂无日志"}
+        </Empty>
+      ) : (
+        <section className="log-view">
+          {logs.data.items.map((item, index) => (
+            <article key={`${item.timestamp}-${index}`}>
+              <time>{moment(item.timestamp)}</time>
+              <Status value={item.level.toLowerCase()} label={logLevelLabels[item.level] || item.level} />
+              <code>{item.category}</code>
+              <p>{item.message}</p>
+            </article>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}

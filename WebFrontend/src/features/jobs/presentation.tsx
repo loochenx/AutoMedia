@@ -1,4 +1,4 @@
-import type { ConfirmRequest } from "../../components/UI";
+import type { ConfirmRequest } from "../../shared/ui";
 import type { JobSummary } from "../../types";
 import { pipelineStageLabel, stateLabel } from "../../uiLabels";
 

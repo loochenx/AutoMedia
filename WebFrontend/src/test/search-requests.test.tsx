@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ResourcesPage } from '../pages/ResourcesPage';
+import { ResourcesPage } from '../features/resources/pages/ResourcesPage';
 let client: QueryClient;
 afterEach(() => { cleanup(); client.clear(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 it('连续输入合并为一次查询，新搜索中止旧请求', async () => {

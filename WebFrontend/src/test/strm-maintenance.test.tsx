@@ -3,9 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { JobsPage } from "../pages/JobsPage";
-import { MaintenancePage } from "../pages/MaintenancePage";
-import { RuntimeSettings } from "../pages/config/RuntimePanels";
+import { JobsPage } from "../features/jobs/pages/JobsPage";
+import { MaintenancePage } from "../features/system/pages/MaintenancePage";
+import { RuntimeSettings } from "../features/system/config/RuntimePanels";
 
 type Call = { path: string; method: string; body: string | null };
 

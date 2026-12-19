@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { JobDetailPage } from "../pages/JobDetailPage";
+import { JobDetailPage } from "../features/jobs/pages/JobDetailPage";
 import { PipelineSteps } from "../features/jobs/presentation";
 
 afterEach(() => {

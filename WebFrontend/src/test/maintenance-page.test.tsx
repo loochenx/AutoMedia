@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { MaintenancePage } from "../pages/MaintenancePage";
+import { MaintenancePage } from "../features/system/pages/MaintenancePage";
 
 const operations = {
   items: [
@@ -80,7 +80,7 @@ describe("计划与维护", () => {
     expect(screen.getAllByRole("button", { name: "立即运行" })).toHaveLength(1);
     expect(screen.getByRole("button", { name: "立即运行" })).toBeDisabled();
     expect(screen.queryByText("整理 115 临时目录")).toBeNull();
-    expect(screen.getByRole("link", { name: "查看全部计划" })).toHaveAttribute("href", "/maintenance");
+    expect(screen.getByRole("link", { name: "查看全部计划" })).toHaveAttribute("href", "/system/maintenance");
     expect(calls.every(call => call.startsWith("GET "))).toBe(true);
     cleanup();
     renderPage("/maintenance?operation=deleted.job");
@@ -224,7 +224,7 @@ describe("计划与维护", () => {
     expect(telegram.getByText("Telegram 未登录")).toBeTruthy();
     expect(telegram.getByRole("button", { name: "立即运行" })).toBeDisabled();
     expect(telegram.getByRole("link", { name: "去登录" }).getAttribute("href"))
-      .toBe("/config?tab=telegram&return=maintenance&operation=telegram.index.recent");
+      .toBe("/system/config/telegram?return=maintenance&operation=telegram.index.recent");
   });
 
   // 孤儿清单是报表不是作业，以前混在任务中心的作业菜单里。

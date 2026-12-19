@@ -3,8 +3,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ResourceDetailPage } from "../pages/ResourceDetailPage";
-import { ResourcesPage } from "../pages/ResourcesPage";
+import { ResourceDetailPage } from "../features/resources/pages/ResourceDetailPage";
+import { ResourcesPage } from "../features/resources/pages/ResourcesPage";
 
 function response(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {

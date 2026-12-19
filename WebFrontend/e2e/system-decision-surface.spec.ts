@@ -38,11 +38,11 @@ test("11 个配置分区可直接进入；诊断按需读取，浏览不触发�
   await expect(page.getByText("正文命中")).toHaveCount(0);
   expect(requests.filter(path => path.startsWith("/api/v1/telegram/access-codes"))).toEqual([]);
   await diagnostics.click();
-  await expect(page).toHaveURL(/\/manage\?view=logs&diagnostic=telegram-index/);
+  await expect(page).toHaveURL(/\/system\/logs\?diagnostic=telegram-index/);
   await expect(page.getByRole("region",{name:"最近一次频道索引"}).getByText("281")).toBeVisible();
   await expect(page.getByText(/sensitive\.invalid/)).toHaveCount(0);
   await page.getByRole("link",{name:"返回资源频道"}).click();
-  await expect(page).toHaveURL(/tab=channels/);
+  await expect(page).toHaveURL(/\/system\/config\/channels/);
   expect(mutations).toEqual([]);
 });
 
@@ -68,7 +68,7 @@ for (const width of [1680, 390]) test(`系统页面不渲染重复内容，风�
   await expect(organize.getByText(/淘汰版本移入 115 回收站/)).toBeVisible();
   await expect(page.getByText(/核对库存，检索缺集|补全缺失访问码|会改动文件/)).toHaveCount(0);
   await expect(page.locator(".op-panel .list-row").first()).toHaveCSS("border-top-width","0px");
-  await expect(page.getByRole("link", {name:"去登录"})).toHaveAttribute("href", /tab=telegram/);
+  await expect(page.getByRole("link", {name:"去登录"})).toHaveAttribute("href", /\/system\/config\/telegram/);
   const apply = organize.getByRole("button", {name:"整理并移入回收站"});
   expect((await apply.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await apply.click();

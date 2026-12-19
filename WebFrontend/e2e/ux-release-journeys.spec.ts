@@ -139,8 +139,11 @@ test("待办旧入口与主入口指向相同决定，原页面不放第二个�
     const item = page.locator("[data-decision-id]").filter({ visible: true });
     await expect(item).toHaveCount(1);
     await expect(item).toHaveAttribute("data-decision-id", id);
-    await expect(page).toHaveURL(u => u.pathname === "/jobs" && u.searchParams.get("state") === "attention"
-      && (url.includes("reviews") ? u.searchParams.get("scope") === "resources" : true));
+    await expect(page).toHaveURL(u =>
+      url.includes("reviews")
+        ? u.pathname === "/jobs/inbox" && u.searchParams.get("scope") === "resources"
+        : u.pathname === "/jobs" && u.searchParams.get("state") === "attention"
+    );
     const href = await item.getAttribute("href");
     expect(href).toBeTruthy();
     if (!canonical) canonical = href!;

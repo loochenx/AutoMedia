@@ -40,7 +40,7 @@ export function useDecisionLinks(needCapabilities=false){
 export function decisionOrigin(raw:unknown):string|null{
   if(typeof raw!=="string" || raw.length>1600 || !raw.startsWith("/") || raw.startsWith("//") || /[\\#]/.test(raw))return null;
   const u=new URL(raw,"https://return.invalid");
-  if(u.origin!=="https://return.invalid" || !/^\/(?:subscriptions(?:\/(?:gaps|[\w-]+))?|library\/(?:import|upgrades)|resources(?:\/[\w-]+)?|jobs(?:\/[\w%:-]+)?)$/.test(u.pathname))return null;
+  if(u.origin!=="https://return.invalid" || !/^\/(?:subscriptions(?:\/(?:gaps|archived|[\w-]+))?|library\/(?:import|upgrades)|resources(?:\/(?:files|transfers|recycle|[\w-]+))?|jobs(?:\/(?:inbox|queue|follow|[\w%:-]+))?)$/.test(u.pathname))return null;
   const params=new URLSearchParams();
   for(const key of ["subscriptionId","season","episode","filter","offset","receipt","ep","query","kind","state","scope","after","view","status","run","group","item","entry","function","attention"]){
     const value=u.searchParams.get(key);if(value!==null && value.length<=768)params.set(key,value);
@@ -84,8 +84,8 @@ export function decisionTarget(item:Decision,scope:DecisionScope){
     return {href:"/library/import?"+p,action:item.reason==="recycle"?"核对冲突":"选择作品"};
   }
   if(item.kind==="recycle"){
-    p.set("view","recycle");p.set("entry",item.ownerId);
-    return {href:"/resources?"+p,action:"核对回收文件"};
+    p.set("entry",item.ownerId);
+    return {href:"/resources/recycle?"+p,action:"核对回收文件"};
   }
   if(item.kind==="media" && item.subscriptionId && item.episode && item.itemId==null){
     const ref={subscriptionId:item.subscriptionId,domainTaskId:item.ownerId,episode:item.episode,season:item.season};

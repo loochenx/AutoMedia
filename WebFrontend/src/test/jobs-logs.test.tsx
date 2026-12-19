@@ -3,8 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { JobsPage } from "../pages/JobsPage";
-import { ManagePage } from "../pages/ManagePage";
+import { ModuleSections } from "../app/shell/ModuleSections";
+import { JobsPage } from "../features/jobs/pages/JobsPage";
+import { ManagePage, SystemLogsPage, SystemStatusPage } from "../features/system/pages/ManagePage";
 
 function mount(entry = "/jobs") {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -30,6 +31,10 @@ function mount(entry = "/jobs") {
         <Routes>
           <Route path="/jobs" element={<JobsPage />} />
           <Route path="/manage" element={<ManagePage />} />
+          <Route element={<ModuleSections module="system" />}>
+            <Route path="/system/status" element={<SystemStatusPage />} />
+            <Route path="/system/logs" element={<SystemLogsPage />} />
+          </Route>
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -63,7 +68,7 @@ describe("系统的运行日志", () => {
     expect(called(fetchMock, "/api/v1/logs")).toBe(false);
     fireEvent.click(screen.getByRole("link", { name: "查看运行日志" }));
     expect(await screen.findByText("转存失败")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("link", { name: "返回系统状态" }));
+    fireEvent.click(screen.getByRole("link", { name: "状态" }));
     expect(await screen.findByRole("heading", { name: "系统状态" })).toBeInTheDocument();
   });
 

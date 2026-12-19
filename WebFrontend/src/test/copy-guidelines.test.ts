@@ -3,17 +3,14 @@
 import { createElement } from "react";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { PageHeader } from "../components/UI";
+import { PageHeader } from "../shared/ui";
 import { episodeStatusLabels, pipelineStageLabels, stateLabels } from "../uiLabels";
 
 const visibleSource = Object.values(
   import.meta.glob<string>(
     [
-      "../components/AppShell.tsx",
-      "../components/UI.tsx",
-      "../contexts/AuthContext.tsx",
-      "../contexts/JobTrackerContext.tsx",
-      "../pages/**/*.tsx",
+      "../app/**/*.{ts,tsx}",
+      "../shared/**/*.{ts,tsx}",
       "../features/**/*.{ts,tsx}",
     ],
     { eager: true, query: "?raw", import: "default" },

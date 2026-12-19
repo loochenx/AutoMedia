@@ -22,9 +22,9 @@ def test_no_unsafe_html_or_inline_event_handlers():
 
 
 def test_active_job_tracker_bounds_storage_and_scopes_rendering():
-    tracker = (FRONTEND / "src/contexts/JobTrackerContext.tsx").read_text(encoding="utf-8")
-    shell = (FRONTEND / "src/components/AppShell.tsx").read_text(encoding="utf-8")
-    jobs = (FRONTEND / "src/pages/JobsPage.tsx").read_text(encoding="utf-8")
+    tracker = (FRONTEND / "src/features/jobs/JobTrackerContext.tsx").read_text(encoding="utf-8")
+    shell = (FRONTEND / "src/app/shell/AppShell.tsx").read_text(encoding="utf-8")
+    jobs = (FRONTEND / "src/features/jobs/pages/JobsPage.tsx").read_text(encoding="utf-8")
     source = frontend_source()
     styles = "\n".join(path.read_text() for path in sorted((FRONTEND / "src").rglob("*.css")))
 
@@ -42,7 +42,7 @@ def test_active_job_tracker_bounds_storage_and_scopes_rendering():
 
 
 def test_resource_library_displays_access_code_without_persisting_it_locally():
-    resource = (FRONTEND / "src/pages/ResourceDetailPage.tsx").read_text(encoding="utf-8")
+    resource = (FRONTEND / "src/features/resources/pages/ResourceDetailPage.tsx").read_text(encoding="utf-8")
     source = frontend_source()
 
     assert "/api/v1/resources/recheck-permanent" in resource

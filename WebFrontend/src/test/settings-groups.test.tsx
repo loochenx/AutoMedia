@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { RuntimeSettings, RuntimeTab } from "../pages/config/RuntimePanels";
+import { RuntimeSettings, RuntimeTab } from "../features/system/config/RuntimePanels";
 
 const baseSettings = {
   tempDir: "/temp",

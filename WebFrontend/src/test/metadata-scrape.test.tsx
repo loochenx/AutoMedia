@@ -3,8 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ConfigurationPage } from "../pages/ConfigurationPage";
-import { MediaDetailPage } from "../pages/MediaDetailPage";
+import { ConfigurationPage } from "../features/system/pages/ConfigurationPage";
+import { MediaDetailPage } from "../features/library/pages/MediaDetailPage";
 
 function response(payload: unknown) {
   return new Response(JSON.stringify(payload), {

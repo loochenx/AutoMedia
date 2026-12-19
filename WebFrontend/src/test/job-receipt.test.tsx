@@ -3,7 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
-import { JobReceipt, useJobReceipt } from "../components/JobReceipt";
+import { JobReceipt, useJobReceipt } from "../features/jobs/components/JobReceipt";
 
 type FixtureOptions = { response?: Promise<{jobId: string}>; next?: string; scopeKeys?: string[] };
 
