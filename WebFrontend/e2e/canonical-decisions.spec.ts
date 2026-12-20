@@ -50,6 +50,7 @@ test("同一个待办从两个范围进入；刷新不写入；过期和已解�
 
 test("原下载旧书签先核对订阅与集；不自动访问云盘或原下载目录",async({page})=>{
   await installMobileFixtures(page);
+  await page.clock.install();
   const providerReads:string[]=[];
   const row={id:"media:one",kind:"media",ownerId:"one",itemId:null,title:"测试 · S01E03",
     subscriptionId:"sub-a",season:1,episode:3,reason:"original_transfer",updatedAt:"r1",cursor:"c1"};
@@ -67,6 +68,17 @@ test("原下载旧书签先核对订阅与集；不自动访问云盘或原下�
   await page.reload();
   await expect(page.getByRole("button",{name:"核对原下载目录"})).toBeVisible();
   expect(providerReads).toEqual([]);
+  await page.getByRole("button",{name:"核对原下载目录"}).click();
+  await expect(page.getByText(/本次仅核对原目录/)).toBeVisible();
+  await page.clock.fastForward(17000);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("offline"));
+    window.dispatchEvent(new Event("online"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await page.clock.runFor(500);
+  expect(providerReads).toHaveLength(1);
+  expect(providerReads[0]).toContain("verify=true");
 });
 
 test("复制原生工作台链接不能改换分组或用过期快照打开编辑器",async({page})=>{

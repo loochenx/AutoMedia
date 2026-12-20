@@ -1,7 +1,9 @@
+import { useLatestMutation } from "../../../shared/useLatestMutation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Info } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { episodeCode } from "../../../uiLabels";
 import { api } from "../../../api";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { SourceNumberingReview } from "../../episodes/components/SourceNumberingReview";
@@ -121,6 +123,13 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
   const [params] = useSearchParams();
   const client = useQueryClient();
   const [receipt, setReceipt] = useState("");
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const choiceKey = ["select-candidate", id.startsWith("media:") ? id.slice(6) : null];
+  const submitting = !!useLatestMutation({ mutationKey: choiceKey, status: "pending" });
   const back = decisionOrigin(loc.state?.decisionReturn) || decisionOrigin(params.get("returnTo"));
   const result = useQuery({
     queryKey: ["current-decision", id],
@@ -142,19 +151,17 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
     });
   };
 
-  const navBar = (
-    <div className="review-nav-bar">
-      {back && <DetailBackLink to={back} state={loc.state?.decisionReturnState}>返回原页面</DetailBackLink>}
-      {loc.state?.decision ? <ReviewNextLink inline={modal} /> : !back && <DetailBackLink to="/jobs/inbox">返回待办</DetailBackLink>}
-    </div>
-  );
-
-  const modalActions = (
-    <div className="row-actions">
-      {back && <Link className="button-link quiet" to={back} replace state={loc.state?.decisionReturnState}>返回原页面</Link>}
-      {loc.state?.decision ? <ReviewNextLink inline compact /> : !back && <Link className="button-link quiet" to="/jobs/inbox" replace>返回待办</Link>}
-    </div>
-  );
+  const returnLabel = back?.startsWith("/subscriptions/gaps") ? "返回缺集"
+    : back?.startsWith("/subscriptions") ? "返回订阅" : back && !back.startsWith("/jobs") ? "返回原页面" : "返回待办";
+  const navigation = !submitting && (loc.state?.decision ? <ReviewNextLink inline={modal} compact={modal} /> : modal ? (
+    <Link className="button-link quiet" to={back || "/jobs/inbox"} replace state={loc.state?.decisionReturnState}>{returnLabel}</Link>
+  ) : (
+    <DetailBackLink to={back || "/jobs/inbox"} state={loc.state?.decisionReturnState}>{returnLabel}</DetailBackLink>
+  ));
+  const navBar = <div className="review-nav-bar">{navigation}</div>;
+  const modalActions = <div className="row-actions">{navigation}</div>;
+  const version = params.get("at") || result.data?.items.find(row => row.id === id)?.updatedAt;
+  const selected = useLatestMutation({ mutationKey: [...choiceKey, version], exact: true })?.status === "success";
 
   const wrap = (title: string, body: ReactNode, showHeader = true) => {
     if (modal) {
@@ -178,25 +185,21 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
     );
   };
 
-  if (receipt) {
+  if (receipt || selected) {
     return wrap("处理完成", (
       <div className="decision-status-card is-success">
         <div className="decision-status-head">
           <CheckCircle2 size={20} aria-hidden="true" />
-          <p role="status">{receipt}</p>
+          <p role="status">{receipt || "已选择资源，后续结果可在任务中查看。"}</p>
         </div>
         <div className="button-row">
           {id.startsWith("media:") && <Link className="button-link" to={jobDetailUrl(id)}>查看任务结果</Link>}
-          {modal ? (
-            <button type="button" className="primary" onClick={closeModal}>返回待办列表</button>
-          ) : (
-            <Link className="button-link primary" to={back || "/jobs/inbox"}>返回待办</Link>
-          )}
         </div>
       </div>
     ));
   }
 
+  if (submitting) return wrap("选择资源", <p role="status">正在提交选源，请等待结果…</p>);
   if (result.isPaused) {
     return wrap("核对待办", <Empty>网络未连接，暂时无法核对这项待办</Empty>);
   }
@@ -257,8 +260,29 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
       ));
     }
     if (item.reason === "source_choice") {
+      const code = item.season != null && item.episode ? episodeCode(item.season, item.episode) : "";
+      const recheck = async (expected?: string) => {
+        const page = await readDecision(id);
+        const current = page.items.find(row => row.id === id);
+        const sameTask = current && current.kind === item.kind && current.reason === item.reason &&
+          current.ownerId === item.ownerId && current.subscriptionId === item.subscriptionId &&
+          current.season === item.season && current.episode === item.episode;
+        if (!sameTask || (expected && current.updatedAt !== expected)) {
+          client.setQueryData(["current-decision", id], page);
+          throw new Error("待办已有变化，请重新核对");
+        }
+        if (!mounted.current) return current.updatedAt;
+        if (params.has("at") && current.updatedAt !== item.updatedAt) {
+          navigate(decisionHref(id, current.updatedAt, undefined, back || undefined), { replace: true, state: loc.state });
+        }
+        client.setQueryData(["current-decision", id], page);
+        return current.updatedAt;
+      };
       return wrap(heading, (
         <SubscriptionCandidates
+          key={item.updatedAt}
+          episodeTitle={code && !item.title.includes(code) ? item.title + " · " + code : item.title}
+          recheck={recheck}
           taskId={item.ownerId}
           expectedDecisionAt={item.updatedAt}
           onDone={refresh}

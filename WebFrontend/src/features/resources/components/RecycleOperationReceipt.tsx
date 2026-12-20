@@ -1,19 +1,26 @@
+import { useLatestMutation } from "../../../shared/useLatestMutation";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { api } from "../../../api";
+import { ApiError, api } from "../../../api";
 import { ErrorState, Loading } from "../../../shared/ui";
 import { upgradeLabels } from "../../../uiLabels";
 
 export type RecycleDecision = "keep" | "restore";
 type Receipt = {entry:{id:string;state:string;asset_path?:string;mediaId?:string|null};result:{id:string;version:number}|null};
 
-export function RecycleOperationReceipt({entry,operation,decision,version,busy}:{
-  entry:string;operation:string;decision:RecycleDecision;version:number;busy:boolean;
+export function RecycleOperationReceipt({entry,operation,decision,version}:{
+  entry:string;operation:string;decision:RecycleDecision;version:number;
 }) {
+  const submission = useLatestMutation({
+    mutationKey: ["recycle-decision"],
+    predicate: mutation => (mutation.state.variables as { operation?: string } | undefined)?.operation === operation,
+  });
+  const busy = submission?.status === "pending";
+  const rejected = submission?.error instanceof ApiError && submission.error.status >= 400 && submission.error.status < 500;
   const [params] = useSearchParams();
   const location = useLocation();
   const back = new URLSearchParams(params);
-  for(const key of ["op","decision","rev","entry"]) back.delete(key);
+  for(const key of ["op","decision","rev","entry","pending","decisionAt"]) back.delete(key);
   const result = useQuery({
     queryKey:["recycle-receipt",entry,operation,decision,version],
     queryFn:({signal})=>api<Receipt>("/api/v1/recycle-entries/"+encodeURIComponent(entry)+"/operations/"+
@@ -30,7 +37,7 @@ export function RecycleOperationReceipt({entry,operation,decision,version,busy}:
           {" · "+(upgradeLabels[receipt.entry.state] || "待核对")}</p>
         {decision==="restore" && <Link to={"/library/upgrades?view=upgrade-runs&run="+encodeURIComponent(receipt.result.id)}>查看这次恢复记录</Link>}
         {receipt.entry.mediaId && <Link to={"/library/"+encodeURIComponent(receipt.entry.mediaId)}>返回作品</Link>}
-      </> : <p>暂未查到这次操作的回执。请核对原请求，不要重复提交。</p>}
+      </> : rejected ? <ErrorState error={submission.error}/> : <p>暂未查到这次操作的回执。请核对原请求，不要重复提交。</p>}
     <button disabled={busy || result.isFetching} onClick={()=>void result.refetch()}>核对本次结果</button>
     <Link to={{search:back.toString()}} state={location.state}>返回回收列表</Link>
   </section>;

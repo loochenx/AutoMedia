@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, post } from "../../../api";
-import { useActionFeedback } from "../../../hooks";
+import { useActionFeedback, useDebouncedValue } from "../../../hooks";
 import { ActionNotice, ErrorState, Loading, SegmentedFilter } from "../../../shared/ui";
-import type { TempImportConflict as Conflict, TempImportGroupDetail as Detail } from "../../../types";
+import type { DiscoveryDetail, TempImportConflict as Conflict, TempImportGroupDetail as Detail } from "../../../types";
 import { fileSizeLabel } from "../../../uiLabels";
 import { decisionHref } from "../../jobs/decisionInbox";
 import { type GroupConflict, type GroupDraft, initialDraft, optionalInteger } from "../model/tempImportModel";
@@ -34,12 +34,34 @@ export function GroupEditor({
       api<Detail>(`/api/v1/temp-import/runs/${encodeURIComponent(runId)}/groups/${encodeURIComponent(groupId)}`, { signal }),
   });
 
+  const group = detail.data;
+  const initial = group && initialDraft(group);
+  const draft = savedDraft ?? initial;
+  const kind = draft?.kind;
+  const tmdbId = draft?.tmdbId.trim() || "";
+  const id = Number(tmdbId);
+  const valid = /^[1-9]\d*$/.test(tmdbId) && Number.isSafeInteger(id);
+  const match = group?.candidates.find(item => item.kind === kind && item.id === id);
+  const selected = group?.selection;
+  const original = selected && selected.kind === kind && selected.tmdbId === id ? selected : null;
+  const restricted = requireDecision && group && ["needs_identification", "recycle"].includes(group.status);
+  const settled = useDebouncedValue(tmdbId);
+  const lookup = useQuery({
+    queryKey: ["discover-detail", kind, tmdbId],
+    enabled: !!group && valid && settled === tmdbId && !match && !original && !restricted,
+    queryFn: ({ signal }) => api<DiscoveryDetail>(`/api/v1/discovery/${kind}/${tmdbId}`, { signal }),
+    retry: false,
+  });
+  const work = lookup.data;
+  const verified = work?.id === id && (!work.mediaType || work.mediaType === kind) ? work : null;
+  const title = match?.title || original?.title || verified?.title || verified?.name;
+  const year = match?.year || (original?.releaseDate || verified?.releaseDate || verified?.firstAirDate)?.slice(0, 4);
+
   if (detail.isLoading) return <Loading />;
   if (detail.error) return <ErrorState error={detail.error} />;
-  const group = detail.data;
-  if (!group) return null;
+  if (!group || !draft || !kind) return null;
 
-  if (requireDecision && ["needs_identification", "recycle"].includes(group.status)) {
+  if (restricted) {
     return (
       <Link
         className="button-link"
@@ -55,9 +77,9 @@ export function GroupEditor({
     );
   }
 
-  const initial = initialDraft(group);
-  const draft = savedDraft ?? initial;
-  const { candidate, tmdbId, kind, category, season, offset, overrides } = draft;
+  const { candidate, category, season, offset, overrides } = draft;
+  const count = group.files.filter(file => !overrides[file.fileId]?.skip).length;
+  const ready = valid && !!title && (!candidate || candidate === `${kind}:${id}`) && count > 0;
 
   const edit = (changes: Partial<GroupDraft>) => {
     const next = { ...draft, ...changes };
@@ -67,7 +89,7 @@ export function GroupEditor({
 
   const choose = (value: string) => {
     const [nextKind, id] = value.split(":");
-    edit(id ? { candidate: value, kind: nextKind, tmdbId: id, category: nextKind === "movie" ? "电影" : "剧集" } : { candidate: value });
+    edit(id ? { candidate: value, kind: nextKind, tmdbId: id, category: nextKind === "movie" ? "电影" : "剧集" } : { candidate: "", tmdbId: "" });
   };
 
   const editFile = (fileId: string, changes: GroupDraft["overrides"][string]) => {
@@ -79,8 +101,7 @@ export function GroupEditor({
   const submit = (confirmToken?: string) =>
     void action.run(
       async () => {
-        const id = Number(tmdbId);
-        if (!Number.isSafeInteger(id) || id <= 0) throw new Error("请输入有效的 TMDB ID");
+        if (!ready) throw new Error("请核对作品和文件");
         const payload = {
           revision: group.revision,
           tmdbId: id,
@@ -124,7 +145,7 @@ export function GroupEditor({
 
   return (
     <div className="temp-import-detail">
-      {group.selection && (
+      {group.selection && !editable && (
         <p>
           识别结果：{group.selection.title} · {group.selection.category}
         </p>
@@ -154,8 +175,8 @@ export function GroupEditor({
             <input
               inputMode="numeric"
               disabled={action.busy}
-              value={tmdbId}
-              onChange={event => edit({ tmdbId: event.target.value })}
+              value={draft.tmdbId}
+              onChange={event => edit({ candidate: "", tmdbId: event.target.value })}
             />
           </label>
           <SegmentedFilter
@@ -164,7 +185,11 @@ export function GroupEditor({
             disabled={action.busy}
             value={kind}
             options={[["tv", "剧集"], ["movie", "电影"]]}
-            onChange={nextKind => edit({ kind: nextKind })}
+            onChange={nextKind => edit({
+              candidate: "",
+              kind: nextKind,
+              category: category === "电影" || category === "剧集" ? (nextKind === "movie" ? "电影" : "剧集") : category,
+            })}
           />
           <SegmentedFilter
             label="分类"
@@ -252,6 +277,16 @@ export function GroupEditor({
           </div>
         ))}
       </div>
+      {editable && (
+        <div role="status" className="temp-import-summary break-all">
+          {valid && title ? (
+            <strong>{title}{year ? `（${year}）` : ""} · {kind === "movie" ? "电影" : "剧集"} · TMDB {id}</strong>
+          ) : !valid ? "请输入有效的 TMDB ID" : lookup.isPending ? "正在核对作品…" : (
+            <>未能核对作品，请检查类型和 ID。<button type="button" disabled={lookup.isFetching} onClick={() => void lookup.refetch()}>重新核对</button></>
+          )}
+          <p>{count ? `将入库 ${count} 个文件 · ${category}` : "请至少保留一个文件"}</p>
+        </div>
+      )}
       {conflict && (
         <div className="temp-import-conflict" role="alert">
           <strong>{conflict.detail.recycle ? "库中已有文件，不会覆盖或回收" : "核对作品后再入库"}</strong>
@@ -279,7 +314,7 @@ export function GroupEditor({
             <p>跳过冲突项或修正季集后，再提交其余文件。</p>
           ) : (
             conflict.token && (
-              <button className="primary" type="button" disabled={action.busy} onClick={() => submit(conflict.token)}>
+              <button className="primary" type="button" disabled={action.busy || !ready} onClick={() => submit(conflict.token)}>
                 确认作品并入库
               </button>
             )
@@ -287,7 +322,7 @@ export function GroupEditor({
         </div>
       )}
       {!conflict && editable && (
-        <button className="primary" type="button" disabled={action.busy} onClick={() => submit()}>
+        <button className="primary" type="button" disabled={action.busy || !ready} onClick={() => submit()}>
           本组入库
         </button>
       )}

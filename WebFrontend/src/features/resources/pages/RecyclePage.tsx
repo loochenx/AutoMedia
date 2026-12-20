@@ -1,9 +1,9 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { ApiError, post } from "../../../api";
-import { useActionFeedback } from "../../../hooks";
+import { post } from "../../../api";
+import { recycleReceipt } from "../model/recycleReceipt";
 import { createRequestId } from "../../../requestId";
-import { ActionNotice, DetailBackLink, ErrorState, FilterBar, Loading, OffsetPager, PageHeader, useConfirm } from "../../../shared/ui";
+import { DetailBackLink, ErrorState, FilterBar, Loading, OffsetPager, PageHeader, useConfirm } from "../../../shared/ui";
 import { dateTimeLabel } from "../../../uiLabels";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
 import { decisionHref, useDecisionLinks } from "../../jobs/decisionInbox";
@@ -27,21 +27,22 @@ export function RecyclePage() {
   const location = useLocation();
   const canonical = useDecisionLinks();
   const entry = params.get("entry") || "";
-  const decision = params.get("decision");
-  const request = params.get("op");
-  const revision = params.get("rev");
-  const hasReceipt =
-    (decision === "keep" || decision === "restore") &&
-    !!entry &&
-    !!request &&
-    revision !== null &&
-    /^[1-9]\d*$/.test(revision) &&
-    Number.isSafeInteger(Number(revision));
-
+  const receipt = recycleReceipt(params);
   const client = useQueryClient();
   const confirmation = useConfirm();
-  const action = useActionFeedback();
-  const list = useStorageList("recycle", { entry });
+  const action = useMutation({
+    mutationKey: ["recycle-decision"],
+    retry: false,
+    networkMode: "always",
+    mutationFn: ({ entry, verb, operation, version }: { entry: string; verb: RecycleDecision; operation: string; version: number }) =>
+      post("/api/v1/recycle-entries/" + encodeURIComponent(entry) + "/" + verb, { operationId: operation, version }),
+    onSettled: (_result, _error, { entry }) => {
+      void client.invalidateQueries({ queryKey: ["resource-storage"] });
+      void client.invalidateQueries({ queryKey: ["decision-inbox"] });
+      void client.invalidateQueries({ queryKey: ["resource-storage-file", entry] });
+    },
+  });
+  const list = useStorageList("recycle", { entry, enabled: !receipt });
   const { offset, keyword, state, listQuery, items, setFilter } = list;
 
   const stateOptions: Array<[string, string]> = [
@@ -51,7 +52,7 @@ export function RecyclePage() {
   ];
 
   const recycleAction = (item: StorageItem, verb: RecycleDecision) => {
-    if (!canDecideRecycle(item, verb) || (hasReceipt && entry === item.id)) return;
+    if (!canDecideRecycle(item, verb) || receipt || action.isPending) return;
     const title = verb === "keep" ? "保留原文件" : "恢复旧版";
     confirmation.ask({
       title,
@@ -62,54 +63,34 @@ export function RecyclePage() {
           : "只恢复「" + (item.asset_path || item.path || "当前文件") + "」；恢复完成后暂停这部作品的洗版规则，不删除文件。",
       confirmLabel: title,
       onConfirm: () => {
-        void action.run(async () => {
-          const operation = createRequestId();
-          setParams(
-            previous => {
-              const next = new URLSearchParams(previous);
-              next.set("entry", item.id);
-              next.set("op", operation);
-              next.set("decision", verb);
-              next.set("rev", String(item.version));
-              return next;
-            },
-            { state: location.state },
-          );
-          try {
-            return await post("/api/v1/recycle-entries/" + encodeURIComponent(item.id) + "/" + verb, {
-              operationId: operation,
-              version: item.version,
-            });
-          } catch (error) {
-            if (error instanceof ApiError && error.status >= 400 && error.status < 500) throw error;
-          } finally {
-            await Promise.all([
-              client.invalidateQueries({ queryKey: ["resource-storage"] }),
-              client.invalidateQueries({ queryKey: ["decision-inbox"] }),
-              client.invalidateQueries({ queryKey: ["resource-storage-file", item.id] }),
-            ]);
-          }
-        });
+        const operation = createRequestId();
+        action.mutate({ entry: item.id, verb, operation, version: item.version! });
+        const next = new URLSearchParams(params);
+        next.delete("pending");
+        next.delete("decisionAt");
+        next.set("entry", item.id);
+        next.set("op", operation);
+        next.set("decision", verb);
+        next.set("rev", String(item.version));
+        setParams(next, { replace: params.has("pending"), state: location.state });
       },
     });
   };
 
+  if (receipt) return (
+    <div className="resource-storage">
+      <ReviewNextLink />
+      <PageHeader title={STORAGE_TITLES.recycle} />
+      <RecycleOperationReceipt {...receipt} />
+    </div>
+  );
+
   return (
     <div className="resource-storage">
       <ReviewNextLink />
-      {entry && !hasReceipt && <DetailBackLink to="/resources/recycle">查看全部回收记录</DetailBackLink>}
+      {entry && <DetailBackLink to="/resources/recycle">查看全部回收记录</DetailBackLink>}
       <PageHeader title={STORAGE_TITLES.recycle} />
       {confirmation.element}
-      <ActionNotice feedback={action.feedback} />
-      {hasReceipt && (
-        <RecycleOperationReceipt
-          entry={entry}
-          operation={request}
-          decision={decision}
-          version={Number(revision)}
-          busy={action.busy}
-        />
-      )}
       <FilterBar
         search={{
           value: keyword,
@@ -156,13 +137,13 @@ export function RecyclePage() {
                         处理待办
                       </Link>
                     )}
-                    {!needsReview && canDecideRecycle(item, "keep") && !(hasReceipt && entry === item.id) && (
-                      <button type="button" className="quiet" disabled={action.busy} onClick={() => recycleAction(item, "keep")}>
+                    {!needsReview && canDecideRecycle(item, "keep") && (
+                      <button type="button" className="quiet" disabled={action.isPending} onClick={() => recycleAction(item, "keep")}>
                         保留文件
                       </button>
                     )}
-                    {!needsReview && canDecideRecycle(item, "restore") && !(hasReceipt && entry === item.id) && (
-                      <button type="button" className="quiet" disabled={action.busy} onClick={() => recycleAction(item, "restore")}>
+                    {!needsReview && canDecideRecycle(item, "restore") && (
+                      <button type="button" className="quiet" disabled={action.isPending} onClick={() => recycleAction(item, "restore")}>
                         恢复旧版
                       </button>
                     )}

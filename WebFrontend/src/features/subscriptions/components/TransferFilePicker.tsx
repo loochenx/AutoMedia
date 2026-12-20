@@ -1,4 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
+import { useLatestMutation } from "../../../shared/useLatestMutation";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { useRef, useState } from "react";
 import { api, post } from "../../../api";
@@ -7,8 +8,8 @@ import { useActionFeedback } from "../../../hooks";
 import { createRequestId } from "../../../requestId";
 import type { components } from "../../../generated/api";
 import type { TaskCandidate } from "../../../types";
-import { dateTimeLabel, episodeCode, episodeOutputLabel, fileSizeLabel } from "../../../uiLabels";
-import { CandidateCard } from "../../resources/components/candidateParts";
+import { dateTimeLabel, linkStateLabel, sourceLabel, episodeCode, episodeOutputLabel, fileSizeLabel } from "../../../uiLabels";
+import { CandidateCard, candidateTitle } from "../../resources/components/candidateParts";
 
 export function candidateDialogTitle(episode: string | null) {
   const [season, number] = (episode || "").split("x");
@@ -101,6 +102,8 @@ export function TransferFilePicker({
     ),
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
+    refetchOnReconnect: !verify,
+    networkMode: verify ? "always" : "online",
     retry: false,
   });
   const action = useActionFeedback();
@@ -115,6 +118,10 @@ export function TransferFilePicker({
   };
   if (files.isLoading) return <Loading />;
   if (files.error) {
+    if (verify) return <section>
+      <ErrorState error={files.error} />
+      <button disabled={files.isFetching} onClick={() => void files.refetch()}>重新核对原下载目录</button>
+    </section>;
     if (!pendingRecheckRead) return <ErrorState error={files.error} />;
     return <section>
       <p role="status">{pendingRecheckRead.manifestSaved
@@ -341,63 +348,120 @@ export function TransferFilePicker({
   );
 }
 
+function needsForce(item: TaskCandidate) {
+  return item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState || "");
+}
+
 export function SubscriptionCandidates({
-  taskId,
-  onDone,
-  onSelected,expectedDecisionAt,
+  taskId, onDone, onSelected, expectedDecisionAt, episodeTitle, recheck,
 }: {
   taskId: string;
   onDone: () => Promise<void>;
-  onSelected: () => void;expectedDecisionAt?:string;
+  onSelected: () => void;
+  expectedDecisionAt?: string;
+  episodeTitle?: string;
+  recheck?: (expectedVersion?: string) => Promise<string>;
 }) {
+  const client = useQueryClient();
+  const path = `/api/v1/tasks/${encodeURIComponent(taskId)}`;
   const candidates = useQuery({
-    queryKey: ["candidates", taskId],
-    queryFn: ({ signal }) => api<TaskCandidate[]>(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates`, { signal }),
+    queryKey: ["candidates", taskId, expectedDecisionAt],
+    queryFn: ({ signal }) => api<TaskCandidate[]>(path + "/candidates", { signal }),
+    staleTime: 0,
+    refetchOnMount: "always",
   });
   const action = useActionFeedback();
   const [confirming, setConfirming] = useState<TaskCandidate | null>(null);
-  const select = (item: TaskCandidate, confirmReviewedNumbering = false) => void (async () => {
-    const outcome = await action.run(async () => {
-      await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/select-candidate`, {
+  const [checkedAfter, setCheckedAfter] = useState<number | null>(null);
+  const [needsCheck, setNeedsCheck] = useState(false);
+  const taskKey = ["select-candidate", taskId];
+  const mutationKey = [...taskKey, expectedDecisionAt];
+  const submitting = !!useLatestMutation({ mutationKey: taskKey, status: "pending" });
+  const last = useLatestMutation({ mutationKey, exact: true });
+  const selection = useMutation({
+    mutationKey,
+    retry: false,
+    networkMode: "always",
+    mutationFn: async (item: TaskCandidate) => {
+      await recheck?.(expectedDecisionAt);
+      await post(path + "/select-candidate", {
         candidateId: item.id,
-        force: item.transferType === "share" && ["locked", "uncertain", "unsupported"].includes(item.linkState || ""),
-        confirmReviewedNumbering,expectedDecisionAt,
+        force: needsForce(item),
+        confirmReviewedNumbering: Boolean(item.requiresNumberingConfirmation),
+        expectedDecisionAt,
       });
-      await onDone();
-      return true;
-    });
-    if (outcome) onSelected();
-  })();
+    },
+    onSuccess: () => { void onDone(); },
+  });
+  const select = (item: TaskCandidate) => {
+    if (client.isMutating({ mutationKey: taskKey })) return;
+    setConfirming(null);
+    if (!candidates.data?.includes(item)) {
+      setNeedsCheck(true);
+      return;
+    }
+    selection.mutate(item, { onSuccess: onSelected });
+  };
+  const reload = (refresh: boolean) => {
+    setConfirming(null);
+    setNeedsCheck(true);
+    void action.run(async () => {
+      const result = refresh ? await post<{ task?: { id?: string; updatedAt?: string } }>(path + "/candidates/refresh") : null;
+      if (result?.task?.id && result.task.id !== taskId) throw new Error("任务已变化，请重新核对");
+      const version = await recheck?.(result?.task?.updatedAt);
+      // A new version mounts its own candidate query. Never put new rows under the previous version.
+      if (version === expectedDecisionAt) await candidates.refetch({ throwOnError: true });
+      setCheckedAfter(last?.submittedAt ?? null);
+      setNeedsCheck(false);
+      if (refresh) await onDone();
+    }, refresh ? "候选已刷新" : "已重新核对");
+  };
+  if (submitting) return <p role="status">正在提交选源，请等待结果…</p>;
+  if (last?.status === "success" && expectedDecisionAt) return <p role="status">已选择资源，请查看任务结果。</p>;
+  if (needsCheck || (last?.status === "error" && checkedAfter !== last.submittedAt)) return (
+    <section className="candidate-section">
+      <p role="status">{action.busy ? "正在核对候选和待办…" : "暂时无法确认选源结果，请先核对待办和任务记录。"}</p>
+      <ActionNotice feedback={action.feedback} />
+      {last?.error && <ErrorState error={last.error} />}
+      <button type="button" disabled={action.busy} onClick={() => reload(false)}>重新核对待办</button>
+    </section>
+  );
   if (candidates.isLoading) return <Loading />;
   if (candidates.error) return <ErrorState error={candidates.error} />;
+  const busy = action.busy || candidates.isFetching;
   const hasCheckable = (candidates.data || []).some((item) => item.linkCheckApplicable !== false && item.transferType !== "ed2k" && item.transferType !== "magnet");
   return (
     <section className="candidate-section">
       <div className="candidate-tools">
-        <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates/refresh`); await candidates.refetch(); await onDone(); return result; }, "候选已刷新")}><RefreshCw size={15} />从资源库刷新</button>
-        {hasCheckable && <button disabled={action.busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测链接有效性</button>}
+        <button disabled={busy} onClick={() => reload(true)}><RefreshCw size={15} />从资源库刷新</button>
+        {hasCheckable && <button disabled={busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测链接有效性</button>}
       </div>
       {!candidates.data?.length ? <Empty hint="可重新检索或添加来源。">暂无候选资源</Empty> : candidates.data.map((item) => (
         <CandidateCard
           key={item.id}
           item={item}
-          busy={action.busy}
+          busy={busy}
           onSelect={() => item.requiresNumberingConfirmation || expectedDecisionAt
             ? setConfirming(item)
             : select(item)}
         />
       ))}
       {confirming && <Dialog title={confirming.requiresNumberingConfirmation ? "确认转存本集" : "确认获取所选资源"} presentation="sheet" onClose={() => setConfirming(null)}>
+        {episodeTitle && <p>{episodeTitle}</p>}
+        <strong className="break-all">{candidateTitle(confirming)}</strong>
+        <p>
+          {sourceLabel(confirming.source)} · {confirming.transferLabel || (
+            confirming.transferType === "share" ? "分享链接" : confirming.transferType === "magnet" ? "磁力链接" :
+            confirming.transferType === "ed2k" ? "电驴链接" : "传输方式未知"
+          )} · {linkStateLabel(confirming.linkState || (confirming.transferType === "share" ? "unchecked" : "not_applicable"))}
+        </p>
+        {needsForce(confirming) && <p className="op-failed">链接尚未通过核验，继续获取可能失败。</p>}
         <p>{confirming.requiresNumberingConfirmation ? "将使用这条已核对编号的资源提交 115 转存。转存后仍会核验文件，未确认的文件不会入库。" : "将使用所选资源继续获取。其他候选不会提交。"}</p>
         {(confirming.coverageKind === "season_pack" || (confirming.coveredEpisodeCount || 0) > 1) &&
-          <p className="muted">115 可能转入整包；此次选择只针对当前集。</p>}
+          <p className="muted">{confirming.coveredEpisodeCount ? `覆盖 ${confirming.coveredEpisodeCount} 集。` : "合集资源。"}115 可能转入整包，此次选择只针对当前集。</p>}
         <div className="button-row dialog-footer">
           <button type="button" onClick={() => setConfirming(null)}>取消</button>
-          <button type="button" className="primary" onClick={() => {
-            const item = confirming;
-            setConfirming(null);
-            select(item, Boolean(item.requiresNumberingConfirmation));
-          }}>{confirming.requiresNumberingConfirmation ? "确认提交 115" : "确认获取"}</button>
+          <button type="button" className="primary" disabled={busy} onClick={() => select(confirming)}>{confirming.requiresNumberingConfirmation ? "确认提交 115" : "确认获取"}</button>
         </div>
       </Dialog>}
       <ActionNotice feedback={action.feedback} />

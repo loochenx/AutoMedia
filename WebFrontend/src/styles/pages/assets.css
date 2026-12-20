@@ -39,7 +39,10 @@
 
 .temp-import-row-head p { margin: var(--s-2) 0 0; }
 
-.temp-import-detail { display: grid; gap: var(--s-4); padding-top: var(--s-4); }
+.temp-import-summary { padding: var(--s-3); border-radius: var(--r-1); background: var(--surface-2); }
+.temp-import-summary p { margin: var(--s-2) 0 0; color: var(--muted); }
+
+.temp-import-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-4); padding-top: var(--s-4); }
 
 .temp-import-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: var(--s-3); }
 

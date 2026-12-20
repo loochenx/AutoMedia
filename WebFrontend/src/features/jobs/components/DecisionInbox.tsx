@@ -41,7 +41,8 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
   const after = new URLSearchParams(search).get("after") || "";
   const start = new URLSearchParams(search);
   start.delete("after");
-  const firstPage = "/jobs?" + start.toString();
+  const inboxPath = location.pathname === "/jobs/inbox" ? "/jobs/inbox" : "/jobs";
+  const firstPage = inboxPath + "?" + start.toString();
   const items = [...new Map(inbox.data?.pages.flatMap(page => page.items).map(item => [item.id, item])).values()];
   // At most three visible, repeated shows. Preview reads only stored evidence,
   // is shared with the native reviewer, and is not refreshed by inbox polling.
@@ -130,6 +131,7 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
                     jobSearch: search,
                     ...(useModal ? { backgroundLocation: location } : {}),
                     decision: {
+                      inboxPath,
                       scope,
                       canonical,
                       cursor: last.cursor,
