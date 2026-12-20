@@ -63,12 +63,12 @@ test("原下载旧书签先核对订阅与集；不自动访问云盘或原下�
   await page.goto("/subscriptions/sub-a?episode=1x8&action=check-transfer&task=one");
   await expect(page.getByText("这项待办已结束或无法对应到本集")).toBeVisible();
   await page.goto("/subscriptions/sub-a?episode=1x3&action=check-transfer&task=one");
-  await expect(page.getByRole("button",{name:"核对原下载目录"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"查询 115 目录"})).toBeVisible();
   await expect(page).toHaveURL(/jobs\/decisions\//);
   await page.reload();
-  await expect(page.getByRole("button",{name:"核对原下载目录"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"查询 115 目录"})).toBeVisible();
   expect(providerReads).toEqual([]);
-  await page.getByRole("button",{name:"核对原下载目录"}).click();
+  await page.getByRole("button",{name:"查询 115 目录"}).click();
   await expect(page.getByText(/本次仅核对原目录/)).toBeVisible();
   await page.clock.fastForward(17000);
   await page.evaluate(() => {
@@ -96,4 +96,69 @@ test("复制原生工作台链接不能改换分组或用过期快照打开编�
   await page.reload();
   await expect(page.getByText("这项待办已结束或不再需要处理")).toBeVisible();
   expect(domainReads).toEqual([]);
+});
+
+test("待办区分本地记录、115 目录和本集文件，读取记录不访问云盘", async ({ page }) => {
+  await installMobileFixtures(page);
+  const rows = ["record", "prior_download", "files"].map((mode, i) => ({
+    id: "media:" + mode, kind: "media", itemId: null, ownerId: mode,
+    title: "示例剧集 · S01E0" + (i + 1), subscriptionId: "sub", season: 1, episode: i + 1,
+    reason: i === 2 ? "original_file" : "original_transfer", transferReview: i === 2 ? null : mode,
+    updatedAt: "version", cursor: "cursor-" + i,
+  }));
+  const unexpected: string[] = [];
+  page.on("request", req => {
+    if (req.url().includes("/api/v1/") && (req.method() !== "GET" || req.url().includes("/transfer-files"))) {
+      unexpected.push(req.url());
+    }
+  });
+  const flags = { decisionInbox: true, decisionDeepLinks: true };
+  await page.route("**/api/v1/jobs/summary", r => r.fulfill({ json: { ...flags, functions: {}, modules: {}, queue: {} } }));
+  await page.route("**/api/v1/notifications", r => r.fulfill({ json: { ...flags, unread: 0, items: [], conditions: [] } }));
+  await page.route("**/api/v1/reviews/inbox?*", r => {
+    const key = new URL(r.request().url()).searchParams.get("decisionId");
+    const items = rows.filter(row => !key || row.id === key);
+    return r.fulfill({ json: { items, total: items.length, nextCursor: null, asOf: "now" } });
+  });
+  let received = false;
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (value: string) => { document.body.dataset.copiedPath = value; } },
+    });
+  });
+  const path = "/下载/示例剧集/" + "S01-".repeat(16);
+  await page.route(/\/api\/v1\/jobs\/media(?::|%3A)(record|prior_download)$/i, r => {
+    const prior = r.request().url().endsWith("prior_download");
+    const item = rows[prior ? 1 : 0];
+    return r.fulfill({ json: { ...item, kind: "media_pipeline", domainTaskId: item.ownerId, state: "failed",
+      error: { code: prior ? "identity_prior_acquisition_requires_reconciliation" : "provider_unconfirmed" },
+      targetDir: path, transferType: "share", providerReceiveId: received ? "receipt-7" : null, events: [] } });
+  });
+  await page.goto("/jobs/inbox");
+  const card = page.locator("li.decision-item-card").first();
+  await expect(card.getByText("结果未确认，需到 115 核对")).toBeVisible();
+  await expect(page.getByRole("link", { name: "核对本集文件" })).toBeVisible();
+  expect(await card.evaluate(el => el.getBoundingClientRect().height)).toBeLessThan(220);
+  await card.getByRole("link", { name: "查看转存记录" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(path)).toBeVisible();
+  await expect(dialog.getByText("本地暂无记录")).toBeVisible();
+  await expect(dialog.getByText(/刷新只读取本地记录/)).toBeVisible();
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect(dialog.getByRole("button", { name: "查询 115 目录" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "复制目标目录" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied-path", path);
+  received = true;
+  await dialog.getByRole("button", { name: "刷新本地记录" }).click();
+  await expect(dialog.getByText("receipt-7")).toBeVisible();
+  await dialog.getByRole("link", { name: "查看任务详情" }).click();
+  await expect(page).toHaveURL(/\/jobs\/media%3Arecord$/i);
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(path)).toBeVisible();
+  await page.getByRole("link", { name: "返回待办" }).click();
+  await page.getByRole("link", { name: "查找已有文件" }).click();
+  await expect(dialog.getByText(/找到匹配文件后/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "查询 115 目录" })).toBeVisible();
+  expect(unexpected).toEqual([]);
 });

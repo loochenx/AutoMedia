@@ -956,6 +956,7 @@ def test_historical_uncertain_reservation_hides_retry_in_list_and_detail(tmp_pat
     assert JobStore(connection).clear_failed()["hiddenMediaTasks"] == 0
     decision = decision_page(connection, "", "resources", 1, None, decision_id=detail["id"])
     assert decision["items"][0]["reason"] == "original_transfer"
+    assert decision["items"][0]["transferReview"] == "record"
 
 
 def test_unknown_policy_hold_hides_candidate_selection_and_machine_code(tmp_path):
@@ -4642,6 +4643,10 @@ def test_unresolved_review_survives_history_clear_and_old_dismissal(tmp_path, co
             exact = decision_page(conn, "", scope, 1, None, decision_id=key)
             assert page["items"] == exact["items"]
             assert exact["items"][0]["reason"] == reason
+            assert exact["items"][0].get("transferReview") == {
+                "identity_prior_acquisition_requires_reconciliation": "prior_download",
+                "transfer_timeout": "timeout",
+            }.get(code)
         assert pipeline.get_task(task["id"]) == before
         with conn:
             conn.execute("UPDATE subscription SET enabled=0 WHERE id=?", (sub["id"],))

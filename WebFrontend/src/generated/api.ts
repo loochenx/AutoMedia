@@ -4302,6 +4302,8 @@ export interface components {
             subscriptionId?: string | null;
             /** Title */
             title: string;
+            /** Transferreview */
+            transferReview?: ("prior_download" | "timeout" | "record" | "files") | null;
             /** Updatedat */
             updatedAt: string;
         };

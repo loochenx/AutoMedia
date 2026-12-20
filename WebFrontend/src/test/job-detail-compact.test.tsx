@@ -80,7 +80,7 @@ describe("任务详情", () => {
       domainTaskId: "failed", episodeWork: { ...partialSearch, state: "queued", result: null }, events: [],
       error: { code: "file_target_conflict", message: "原转存文件与本集不匹配" },
     });
-    expect(await screen.findByRole("button", { name: "前往指认文件" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "核对本集文件" })).toBeVisible();
     expect(screen.getByRole("alert")).toHaveTextContent("原转存文件与本集不匹配");
     expect(screen.queryByText("补搜已排队")).not.toBeInTheDocument();
   });
@@ -207,7 +207,7 @@ describe("任务详情", () => {
     expect(await screen.findByText("原转存文件与本集不匹配")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
     expect(screen.queryByRole("button", { name: "安全取消" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "前往指认文件" }));
+    fireEvent.click(screen.getByRole("button", { name: "核对本集文件" }));
     expect(await screen.findByText("?episode=1x8&task=task-8&action=files")).toBeInTheDocument();
   });
 
@@ -237,11 +237,11 @@ describe("任务详情", () => {
     mountDetail({ id: "media:unknown", kind: "media_pipeline", module: "media", title: "回执未到",
       state: "failed", season: 1, episode: 8, subscriptionId: "sub", domainTaskId: "unknown",
       error: { code: "provider_unconfirmed" }, events: [] });
-    const read = await screen.findByRole("button", { name: "读取最新记录" });
+    const read = await screen.findByRole("button", { name: "刷新本地记录" });
     expect(read).toBeVisible();
-    expect(screen.queryByRole("button", { name: /重试|核对原转存/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /重试|检查下载目录|查询 115 目录/ })).toBeNull();
     fireEvent.click(read);
-    expect(await screen.findByText("已读取原转存记录，未重新发起核查")).toBeVisible();
+    expect(await screen.findByText("已刷新本地记录，未查询 115")).toBeVisible();
     expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
 
@@ -259,12 +259,12 @@ describe("任务详情", () => {
     fireEvent.click(await screen.findByText("原转存核对记录"));
     expect(await screen.findByText("已取得提交许可")).toBeInTheDocument();
     receiptArrived = true;
-    fireEvent.click(screen.getByRole("button", { name: "读取最新记录", hidden: true }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新本地记录", hidden: true }));
     expect(await screen.findByText("115 回执")).toBeInTheDocument();
     expect(screen.getByText("original-115")).toBeInTheDocument();
     expect(fetcher.mock.calls.every(([url, init]) => !init?.method || init.method === "GET"
       ? !String(url).includes("verify=true") : false)).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "核对原转存" }));
+    fireEvent.click(screen.getByRole("button", { name: "检查下载目录" }));
     expect(await screen.findByText("?episode=2x1&task=task-late&action=check-transfer")).toBeInTheDocument();
   });
 
@@ -275,9 +275,9 @@ describe("任务详情", () => {
       domainTaskId: "task-old-download", canRetry: true,
       error: { code: "identity_prior_acquisition_requires_reconciliation" }, events: [],
     });
-    await screen.findByRole("button", { name: "核对历史下载" });
+    await screen.findByRole("button", { name: "查找已有文件" });
     expect(screen.queryByRole("button", { name: "重试" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "核对历史下载" }));
+    fireEvent.click(screen.getByRole("button", { name: "查找已有文件" }));
     expect(await screen.findByText("?episode=1x42&task=task-old-download&action=check-transfer")).toBeInTheDocument();
     expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });

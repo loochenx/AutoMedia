@@ -145,6 +145,14 @@ const linkStateLabels: Record<string, string> = {
   not_applicable: "无需检测",
 };
 
+export const transferReviewLabels = {
+  prior_download: { action: "查找已有文件", reason: "同一资源有过下载记录，可检查能否复用" },
+  timeout: { action: "检查下载目录", reason: "等待转存超时，需要确认文件是否已到达" },
+  record: { action: "查看转存记录", reason: "结果未确认，需到 115 核对" },
+  files: { action: "核对本集文件", reason: "已转存的文件可能不包含本集" },
+  unknown: { action: "查看转存情况", reason: "需要核对上次转存的结果" },
+} as const;
+
 const transferStateLabels: Record<string, string> = {
   submitted: "提交成功",
   waiting_confirmation: "待 115 确认",

@@ -1,6 +1,6 @@
 import type { ConfirmRequest } from "../../shared/ui";
 import type { JobSummary } from "../../types";
-import { pipelineStageLabel, pipelineStageLabels, stateLabel } from "../../uiLabels";
+import { pipelineStageLabel, pipelineStageLabels, stateLabel, transferReviewLabels } from "../../uiLabels";
 
 // 将待办与执行状态合并为五个业务阶段。
 const phases: { stage: string; states: string[] }[] = [
@@ -139,24 +139,24 @@ type ReviewJob = Pick<JobSummary, "canReviewHeldTransfer" | "kind" | "state" | "
 export function episodeReviewAction(job: ReviewJob) {
   if (job.kind !== "media_pipeline") return null;
   if (job.canReviewHeldTransfer && job.deliveryHeld && job.subscriptionId && job.domainTaskId) {
-    return { code: "original_request" as const, label: "核对原转存", href: subscriptionUrl(job, "files"), record: false };
+    return { code: "original_request" as const, label: transferReviewLabels.files.action, href: subscriptionUrl(job, "files"), record: false };
   }
   const code = (job.deliveryHeld ? job.deliveryHoldCode : job.error?.code) || job.error?.code || "";
   if ((job.deliveryHeld || job.state === "failed" || job.state === "cancelled") && originalTransferReviewCodes.has(code)) {
-    return { code: "original_request" as const, label: "核对原转存", href: jobDetailUrl(job.id), record: true };
+    return { code: "original_request" as const, label: transferReviewLabels.record.action, href: jobDetailUrl(job.id), record: true };
   }
   if (job.subscriptionId && job.episode && (job.deliveryHeld ? mappingReviewCodes.has(code) : job.state === "failed" && code === "season_unknown")) {
     return { code: "numbering" as const, label: "核对编号", href: subscriptionUrl(job, "mapping"), record: false };
   }
   if (job.state === "failed" && !job.deliveryHeld && job.subscriptionId && job.domainTaskId) {
     if (code === "identity_prior_acquisition_requires_reconciliation") {
-      return { code: "original_request" as const, label: "核对历史下载", href: subscriptionUrl(job, "check-transfer"), record: false };
+      return { code: "original_request" as const, label: transferReviewLabels.prior_download.action, href: subscriptionUrl(job, "check-transfer"), record: false };
     }
     if (code === "transfer_timeout") {
-      return { code: "original_request" as const, label: "核对原转存", href: subscriptionUrl(job, "check-transfer"), record: false };
+      return { code: "original_request" as const, label: transferReviewLabels.timeout.action, href: subscriptionUrl(job, "check-transfer"), record: false };
     }
     if (["file_not_matched", "file_identity_unconfirmed", "file_target_conflict"].includes(code)) {
-      return { code: "file_selection" as const, label: "前往指认文件", href: subscriptionUrl(job, "files"), record: false };
+      return { code: "file_selection" as const, label: transferReviewLabels.files.action, href: subscriptionUrl(job, "files"), record: false };
     }
   }
   return null;

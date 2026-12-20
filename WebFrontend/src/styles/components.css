@@ -620,8 +620,6 @@
   .notification-panel .dialog-close, .notification-action { min-height: 44px; }
   .notification-panel .dialog-close { width: 44px; }
   .job-card { grid-template-columns: minmax(0, 1fr); }
-  .decision-item-card { flex-direction: column; align-items: stretch; }
-  .decision-item-card > .button-link { width: 100%; }
   .inbox-scope-field { width: 100%; }
   .inbox-scope-field select { flex: 1; }
 }
@@ -749,4 +747,38 @@
 
 @media (max-width: 374px) {
   .module-tabs button { flex-basis: 45%; }
+}
+
+.transfer-record {
+  display: grid;
+  gap: var(--s-2);
+  min-width: 0;
+  padding: var(--s-4);
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  overflow-wrap: anywhere;
+}
+.transfer-record p, .transfer-record dd { margin: 0; }
+.transfer-record dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--s-2) var(--s-3);
+  margin: var(--s-1) 0;
+  font-size: var(--fs-2);
+}
+.transfer-record dt { color: var(--muted); }
+.transfer-record dd { user-select: text; }
+.transfer-record > button { justify-self: start; min-height: 44px; }
+.transfer-record .muted { font-size: var(--fs-2); }
+.decision-callout.file-check-result { display: grid; gap: var(--s-1); overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .decision-dialog > .dialog-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-2); }
+  .decision-dialog > .dialog-head > .dialog-head-actions { display: contents; }
+  .decision-dialog > .dialog-head .dialog-close { grid-column: 2; grid-row: 1; }
+  .decision-dialog > .dialog-head .dialog-head-actions > .row-actions { grid-column: 1 / -1; justify-content: space-between; }
+  .decision-dialog > .dialog-head .dialog-head-actions > .row-actions:empty { display: none; }
+  .decision-item-card { flex-direction: column; align-items: stretch; gap: var(--s-3); padding: var(--s-4); }
+  .decision-item-main { flex: 0 1 auto; }
+  .decision-dialog .button-row > :is(button, .button-link) { min-height: 44px; }
 }

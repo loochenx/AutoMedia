@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from app.application.held_transfer import held_file_review
 from app.application.recycle_review import CAN_KEEP_SQL
 from app.pipeline_store.resource_waits import actionable_numbering_task_ids
 
@@ -26,6 +27,8 @@ class DecisionItem(BaseModel):
     subscriptionId: str | None = None
     season: int | None = None
     episode: int | None = None
+    # Presentation hint only. The detail and command endpoints recheck the live task.
+    transferReview: Literal["prior_download", "timeout", "record", "files"] | None = None
     numberingEpisodeId: str | None = None
     numberingTmdbId: int | None = None
 
@@ -112,7 +115,9 @@ def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int
     if media_ids:
         marks = ",".join("?" for _ in media_ids)
         coordinates = {r["id"]: r for r in conn.execute(
-            f"""SELECT t.id,t.subscription_id,t.season,t.episode,b.episode_id,b.output_tmdb_id
+            f"""SELECT t.id,t.subscription_id,t.season,t.episode,b.episode_id,b.output_tmdb_id,
+                      t.failure_code,t.failure_stage,t.delivery_hold_reason,t.completion_policy,t.media_kind,
+                      t.state,t.delivery_reservation_id,t.transfer_job_id
                 FROM pipeline_task t LEFT JOIN episode_task_binding b ON b.task_id=t.id
                   AND b.output_season=t.season AND b.output_episode=t.episode
                 WHERE t.id IN ({marks})""", media_ids,
@@ -121,6 +126,16 @@ def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int
             if row["kind"] == "media" and row["ownerId"] in coordinates:
                 ref = coordinates[row["ownerId"]]
                 row.update(subscriptionId=ref["subscription_id"], season=ref["season"], episode=ref["episode"])
+                if row["reason"] == "original_transfer":
+                    mode = "record"
+                    if held_file_review(dict(ref)):
+                        mode = "files"
+                    elif not ref["delivery_hold_reason"] and ref["subscription_id"]:
+                        mode = {
+                            "identity_prior_acquisition_requires_reconciliation": "prior_download",
+                            "transfer_timeout": "timeout",
+                        }.get(ref["failure_code"], "record")
+                    row["transferReview"] = mode
                 if row["reason"]=="episode_mapping" and ref["episode_id"]:
                     row.update(numberingEpisodeId=ref["episode_id"], numberingTmdbId=ref["output_tmdb_id"])
     return {"items": page, "total": records[0]["total"],

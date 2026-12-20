@@ -1903,6 +1903,23 @@
             "title": "Title",
             "type": "string"
           },
+          "transferReview": {
+            "anyOf": [
+              {
+                "enum": [
+                  "prior_download",
+                  "timeout",
+                  "record",
+                  "files"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transferreview"
+          },
           "updatedAt": {
             "title": "Updatedat",
             "type": "string"

@@ -1,4 +1,5 @@
 import { decisionHref,useDecisionLinks } from "../decisionInbox";
+import { TransferRecord } from "../components/TransferRecord";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DiagnosticDetails } from "../../../shared/components/DiagnosticDetails";
@@ -152,13 +153,16 @@ export function JobDetailPage() {
   // 用任务起止时间定位日志；运行中的任务仅限定起点。
   const canCancel = job.canCancel && !workPending && !review;
   const canResume = review && job.deliveryHeld && job.canRetry && !workPending;
-  const showMore = canCancel || job.subscriptionId || canResume || (originalTransferReview && !review?.record);
+  const showRecord = review?.record && !workPending;
+  const showReason = currentReason && currentReason !== stateLabelText && !workPending &&
+    !(showRecord && ["provider_unconfirmed", "offline_unconfirmed", "identity_original_transfer_review"].includes(job.error?.code || ""));
+  const showMore = canCancel || canResume || (originalTransferReview && !review?.record);
   const readRecord = originalTransferReview && (
     <button className={review?.record ? "primary" : undefined} disabled={action.busy}
       onClick={() => void action.run(() => Promise.all([
         detail.refetch({ throwOnError: true }),
         queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
-      ]), "已读取原转存记录，未重新发起核查")}>读取最新记录</button>
+      ]), "已刷新本地记录，未查询 115")}>刷新本地记录</button>
   );
   const showNext = (inSearch && checkOnly) || (!workPending && !waitsAutomatically && (
     review || (waitAction && job.resourceWait?.reason === "source_numbering") ||
@@ -185,9 +189,10 @@ export function JobDetailPage() {
           {/* 媒体任务由步骤条展示阶段，避免重复。 */}
           {job.kind !== "media_pipeline" && !isFinishedJob(job.state) && <strong>{pipelineStageLabel(job.stage)}</strong>}
         </div>
-        {currentReason && currentReason !== stateLabelText && !workPending && ((job.state === "failed" || job.error) && !job.episodeReviewResult
+        {showReason && ((job.state === "failed" || job.error) && !job.episodeReviewResult
           ? <section className="failure-panel" role="alert"><p className="failure-message">{currentReason}</p></section>
           : <p className="job-current-reason">{currentReason}</p>)}
+        {showRecord && <TransferRecord key={job.id} job={job} />}
         {providerIsProcessing && <p role="status">
           115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
         </p>}
@@ -195,7 +200,13 @@ export function JobDetailPage() {
           {episodeWorkLabel(work)}{work.nextRunAt ? ` · ${dateTimeLabel(work.nextRunAt)}` : ""}
         </p> : workPending && <p role="status">补搜已排队</p>}
         {job.resourceWait?.retryAt && <p className="job-next-step">重试时间 {dateTimeLabel(job.resourceWait.retryAt)}</p>}
-        {!stale && (showNext || showMore) && <div className="row-actions" role="group" aria-label="下一步操作">
+        {!stale && !workPending && !waitsAutomatically && !review && !waitAction && !checkOnly &&
+          (job.canSelectCandidate ? <p className="job-next-step">选择本集的下载来源，确认后才会提交。</p>
+            : job.canSearchGap && job.domainTaskId ? <p className="job-next-step">补搜会重新查找本集资源。找到后按订阅规则处理。</p>
+            : job.canRetry && !job.canResubmit && <p className="job-next-step">{job.deliveryHeld
+              ? "恢复后将继续处理这次交付，请先确认暂停原因已解除。"
+              : "重试会把这项任务重新加入队列。"}</p>)}
+        {!stale && (showNext || showMore || job.subscriptionId) && <div className="row-actions" role="group" aria-label="下一步操作">
           {inSearch && checkOnly ? <button disabled={action.busy} onClick={() => void action.run(async () => {
             if (!job.domainTaskId) return null;
             const current = await checkEpisodeSearch([job.domainTaskId]);
@@ -224,6 +235,7 @@ export function JobDetailPage() {
               onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
               {action.busy ? "正在提交…" : jobRetryLabel(job)}
             </button> : null}
+          {!showMore && job.subscriptionId && <Link className="button-link quiet" to={subscriptionUrl(job)}>查看订阅</Link>}
           {showMore && <details className="secondary-details">
             <summary>更多操作</summary>
             <div className="button-row">
@@ -241,18 +253,18 @@ export function JobDetailPage() {
         {job.transferState && <details className="transfer-status panel secondary-details">
           <summary>{job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")}详情<span className="disclosure-meta">{transferStateLabel(job.transferState)}</span></summary>
           <div className="detail-grid">
-            <span>115 状态</span><strong>{providerStateLabel(job.providerState)}</strong>
+            <span>{review?.record ? "上次记录的 115 状态" : "115 状态"}</span><strong>{providerStateLabel(job.providerState)}</strong>
             {job.providerCode && <><span>115 返回码</span><strong>{job.providerCode}</strong></>}
-            {job.providerReceiveId && <><span>接收任务</span><strong>{job.providerReceiveId}</strong></>}
+            {job.providerReceiveId && !showRecord && <><span>接收任务</span><strong>{job.providerReceiveId}</strong></>}
             {job.providerProgress != null && <><span>处理进度</span><strong>{job.providerProgress}%</strong></>}
             {(job.transferUrl || job.shareUrl) && <><span>{job.transferType === "ed2k" ? "电驴地址" : job.transferType === "magnet" ? "磁力地址" : "转存地址"}</span><strong className="break-all">{job.transferUrl || job.shareUrl}</strong></>}
             {job.transferType === "share" && job.accessCode && <><span>访问码</span><strong>{job.accessCode}</strong></>}
             {/* 这几项都可能没有值，写成「未选择 / — / 单集转存」只是把空行占满，
                 读的人还得先分辨哪几行是真的。没有就不占地方。 */}
-            {job.targetDir && <><span>临时目录</span><strong>{job.targetDir}</strong></>}
+            {job.targetDir && !showRecord && <><span>临时目录</span><strong>{job.targetDir}</strong></>}
             {job.elapsedSeconds != null && <><span>已等待</span><strong>{formatDuration(job.elapsedSeconds)}</strong></>}
             {job.nextCheckAt && !providerIsProcessing && <><span>下次检查</span><strong>{dateTimeLabel(job.nextCheckAt)}</strong></>}
-            {job.lastReceiveCheckedAt && <><span>上次核对</span><strong>{dateTimeLabel(job.lastReceiveCheckedAt)}</strong></>}
+            {job.lastReceiveCheckedAt && !showRecord && <><span>上次核对</span><strong>{dateTimeLabel(job.lastReceiveCheckedAt)}</strong></>}
             {job.sharedTransfer && <><span>共享季包</span><strong>{`${job.relatedEpisodeCount || 0} 集共用一次转存`}</strong></>}
           </div>
         </details>}
