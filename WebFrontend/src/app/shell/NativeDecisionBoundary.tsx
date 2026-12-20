@@ -1,13 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Link,useLocation } from "react-router-dom";
+import { Link,Navigate,useLocation } from "react-router-dom";
 import { decisionHref,decisionOrigin,decisionTarget,readDecision } from "../../features/jobs/decisionInbox";
+import { recycleReceipt } from "../../features/resources/model/recycleReceipt";
 import { Empty,ErrorState,Loading } from "../../shared/ui";
 
 export function NativeDecisionBoundary({children}:{children:ReactNode}){
   const loc=useLocation();
   const params=new URLSearchParams(loc.search);
   const id=params.get("pending");
+  // Older receipt bookmarks still carry a decision that may already be closed.
+  const receipt = id && loc.pathname === "/resources/recycle" && recycleReceipt(params);
+  if (receipt && id === "recycle:" + receipt.entry) {
+    params.delete("pending");
+    params.delete("decisionAt");
+    return <Navigate replace to={{ pathname: loc.pathname, search: params.toString() }} state={loc.state} />;
+  }
   return id ? <Checked key={loc.pathname+loc.search} id={id}>{children}</Checked> : children;
 }
 function Checked({id,children}:{id:string;children:ReactNode}){

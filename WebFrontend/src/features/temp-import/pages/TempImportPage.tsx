@@ -41,6 +41,8 @@ export function TempImportPage() {
   const requestedOffset = Number(params.get("offset"));
   const offset = Number.isSafeInteger(requestedOffset) && requestedOffset >= 0 ? requestedOffset : 0;
   const selectedGroup = params.get("group");
+  const pending = !!params.get("pending");
+  const [collapsed, setCollapsed] = useState(false);
 
   const updateLocation = (changes: Record<string, string | null>) =>
     setParams(
@@ -67,7 +69,7 @@ export function TempImportPage() {
 
   const [drafts, setDrafts] = useState(new Map<string, GroupDraft>());
   const hasUnsaved = drafts.size > 0 || conflicts.size > 0;
-  const { markSaved } = useUnsavedChanges(hasUnsaved, { ignoreParams: ["run", "group", "status", "offset"] });
+  const { markSaved } = useUnsavedChanges(hasUnsaved, { ignoreParams: pending ? [] : ["run", "group", "status", "offset"] });
   const [previousId] = useState(previousPreviewId);
 
   // The old local bookmark can outlive the database after a migration or restore.
@@ -178,6 +180,25 @@ export function TempImportPage() {
       onChanged={() => refresh(groupId)}
     />
   );
+
+  if (pending && selectedGroup && runId) {
+    const group = groups.data?.items.find(row => row.groupId === selectedGroup);
+    return (
+      <>
+        <PageHeader title="人工入库" />
+        <ReviewNextLink />
+        <article className="temp-import-row">
+          <div className="temp-import-row-head">
+            <strong className="break-all">{group?.folder || "待处理分组"}</strong>
+            <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}>
+              {collapsed ? "展开" : "收起"}
+            </button>
+          </div>
+          <div hidden={collapsed}>{groupEditor(selectedGroup)}</div>
+        </article>
+      </>
+    );
+  }
 
   return (
     <>

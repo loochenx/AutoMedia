@@ -1,5 +1,5 @@
 import { Clapperboard, Library, ListTodo, LogOut, PanelLeftClose, PanelLeftOpen, ScanSearch, Settings2 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, matchPath, useLocation } from "react-router-dom";
 import { useAuth } from "../../features/auth/AuthContext";
 import { useJobFollow } from "../../features/jobs/JobTrackerContext";
@@ -44,6 +44,36 @@ export function AppShell({ children }: { children: ReactNode }) {
   const signOut = () => void sessionAction.run(logout);
   const main = useRef<HTMLElement | null>(null);
   useFormDrafts(main);
+  useEffect(() => {
+    const root = main.current;
+    if (!root) return;
+    const viewport = window.visualViewport;
+    let frame = 0;
+    const revealField = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const field = document.activeElement;
+        if (window.innerWidth > 767 || !field?.matches("input, select, textarea") ||
+            !root.contains(field) || field.closest("dialog")) return;
+        const bounds = field.getBoundingClientRect();
+        const top = Math.max(viewport?.offsetTop || 0, document.querySelector(".app-topbar")?.getBoundingClientRect().bottom || 0);
+        let bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+        for (const bar of document.querySelectorAll(".mobile-nav, .subscription-create-footer, .form-footer")) {
+          if (bar.contains(field) || bar.closest("dialog")) continue;
+          const rect = bar.getBoundingClientRect();
+          if (rect.height && rect.bottom > top && (bar.matches(".mobile-nav, .subscription-create-footer") || rect.bottom > bounds.top)) bottom = Math.min(bottom, rect.top);
+        }
+        if (bounds.top < top || bounds.bottom > bottom) field.scrollIntoView({ block: "center", behavior: "instant" });
+      });
+    };
+    root.addEventListener("focusin", revealField);
+    viewport?.addEventListener("resize", revealField);
+    return () => {
+      cancelAnimationFrame(frame);
+      root.removeEventListener("focusin", revealField);
+      viewport?.removeEventListener("resize", revealField);
+    };
+  }, []);
   const [notifications, setNotifications] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const toggle = () => setCollapsed(current => {

@@ -521,6 +521,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         <Dialog title={candidateDialogTitle(isSeries ? focusEpisode : null)} onClose={closeCandidates}>
           <SubscriptionCandidates
             taskId={candidateTaskId}
+            episodeTitle={[detail.data.title, isSeries && focusEpisode].filter(Boolean).join(" · ")}
             onDone={refresh}
             onSelected={() => {
               closeCandidates();

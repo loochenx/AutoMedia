@@ -135,7 +135,11 @@ summary:has(> .disclosure-meta)::after { margin-inline-start: 0; }
 .pill { color: var(--muted); font-size: var(--fs-1); font-variant-numeric: tabular-nums; }
 
 @media (max-width: 767px) {
-  html { scrollbar-gutter: auto; scroll-padding-top: calc(var(--topbar-height) + env(safe-area-inset-top, 0px)); }
+  html {
+    scrollbar-gutter: auto;
+    scroll-padding-top: calc(var(--topbar-height) + env(safe-area-inset-top, 0px));
+    scroll-padding-bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px) + var(--s-4));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

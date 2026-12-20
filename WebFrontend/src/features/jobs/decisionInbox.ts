@@ -6,7 +6,7 @@ import { useVisiblePollInterval } from "../../hooks";
 
 export type Decision = components["schemas"]["DecisionItem"];
 export type DecisionScope = "all" | "resources";
-export type DecisionContext = {scope:DecisionScope;cursor:string;hasMore:boolean;originId?:string;previousCursor?:string;canonical?:boolean};
+export type DecisionContext = {inboxPath?: "/jobs" | "/jobs/inbox";scope:DecisionScope;cursor:string;hasMore:boolean;originId?:string;previousCursor?:string;canonical?:boolean};
 type Page = components["schemas"]["DecisionPage"];
 
 export function decisionPage(scope:DecisionScope,cursor:string,limit:number,signal?:AbortSignal) {
@@ -67,7 +67,7 @@ export function decisionHref(id:string, stamp?:string, proposal?:string, origin?
   return params.size ? base+"?"+params : base;
 }
 
-export function readDecision(id:string,signal:AbortSignal){
+export function readDecision(id:string,signal?:AbortSignal){
   return api<Page>("/api/v1/reviews/inbox?"+new URLSearchParams({scope:"all",limit:"1",decisionId:id}),{signal});
 }
 

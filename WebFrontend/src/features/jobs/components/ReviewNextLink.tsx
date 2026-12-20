@@ -77,7 +77,12 @@ function DecisionNext({
   useEffect(() => () => request.current?.abort(), []);
   const backParams = new URLSearchParams(search || (context.scope === "resources" ? "state=attention&scope=resources" : "state=attention"));
   if (context.previousCursor) backParams.set("after", context.previousCursor);
-  const back = "/jobs?" + backParams.toString();
+  const path = context.inboxPath === "/jobs/inbox" ? "/jobs/inbox" : "/jobs";
+  if (context.scope === "resources") {
+    backParams.set("scope", "resources");
+    if (path === "/jobs") backParams.set("state", "attention");
+  }
+  const back = path + "?" + backParams.toString();
   const next = async () => {
     if (request.current) return;
     const controller = new AbortController();
@@ -103,6 +108,7 @@ function DecisionNext({
             ...(keepModal ? { backgroundLocation } : {}),
             decision: {
               canonical: context.canonical,
+              inboxPath: context.inboxPath,
               scope: context.scope,
               cursor: item.cursor,
               originId: item.id,
