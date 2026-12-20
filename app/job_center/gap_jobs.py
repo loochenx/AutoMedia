@@ -28,6 +28,27 @@ if TYPE_CHECKING:
     from .center import JobCenter
 
 
+_SKIPPED = "库存或任务条件已变化，本轮未检索"
+_UNCONFIGURED = "未配置可用来源"
+_PARTIAL = "部分渠道未完成检索，等待重试"
+_HITS = "检索到资源，待核对匹配"
+_EMPTY = "本轮未找到资源"
+
+
+def _search_summary(results: set[str | None]) -> tuple[str, str]:
+    if not results or results <= {_SKIPPED, None}:
+        return "gap_skipped", "本轮未检索"
+    if results == {_UNCONFIGURED}:
+        return "gap_unconfigured", _UNCONFIGURED
+    if results.intersection({None, _PARTIAL, "部分渠道未完成检索", _UNCONFIGURED, _SKIPPED}):
+        return "gap_partial", "部分检索未完成"
+    if results == {_EMPTY}:
+        return "gap_empty", _EMPTY
+    if _HITS in results:
+        return "gap_hits", _HITS
+    return "gap_finished", "本轮检索已结束"
+
+
 def due_feeds(conn: sqlite3.Connection, now: datetime) -> list[dict]:
     return [s for s in enabled_sources(conn, "rss") if not s["next_run_at"] or s["next_run_at"] <= iso(now)]
 
@@ -127,8 +148,18 @@ class GapJobs:
                 return Evidence("PanSou", title, scope, 0, "查询仍在排队", False)
         row = catalog.query("pansou", title, "tv", season)
         if not row or row["error_code"]:
-            return Evidence("PanSou", title, scope, 0, "查询失败，等待重试", False, row["expires_at"] if row else None)
-        return Evidence("PanSou", title, scope, row["result_count"], "缓存有效" if result["cached"] else "已检索")
+            code = row["error_code"] if row else None
+            reason = {
+                "invalid_response": "返回格式异常，稍后重试",
+                "provider_error": "服务返回错误，稍后重试",
+                "rate_limited": "限流，稍后重试",
+            }.get(code or "", "查询失败，等待重试")
+            return Evidence("PanSou", title, scope, 0, reason, False, row["expires_at"] if row else None,
+                            queried=not result["cached"] and code != "rate_limited")
+        label = "缓存有效" if result["cached"] else "已检索"
+        if not row["result_count"]:
+            label = "缓存无结果" if result["cached"] else "未找到资源"
+        return Evidence("PanSou", title, scope, row["result_count"], label, queried=not result["cached"])
 
     async def discover(self, job: dict, sub: dict, task: dict, deep: bool) -> list[Evidence]:
         attempt = task["gap_attempts"] or 0
@@ -142,9 +173,9 @@ class GapJobs:
         title = titles[index]
         facts = []
         if self.pipeline.config.pansouAPIAddress:
-            queries = titles if deep else [title]
+            queries = titles[index:] + titles[:index] if deep else [title]
             if deep and (numbers := alternate_numbers(self.conn, task)):
-                queries = [*(titles[index:] + titles[:index])[:7], f"{title} {numbers[attempt % len(numbers)]}"]
+                queries = [*queries[:7], f"{title} {numbers[attempt % len(numbers)]}"]
             for query in queries:
                 facts.append(await self.pansou(job, query, sub.get("season") or 0, deep))
                 if not facts[-1].complete:
@@ -194,6 +225,7 @@ class GapJobs:
                     self.center.store.update_metadata(job["id"], {**meta, "taskIds": remaining})
                     self.center.store.finish(job["id"], "waiting_retry", "下一批订阅等待补搜",
                                              next_run_at=iso(utcnow() + timedelta(seconds=5)))
+                    return
                 break
             if not manual and not self.automatic():
                 break
@@ -226,14 +258,22 @@ class GapJobs:
             skipped = set(t["id"] for t in group) - {t["id"] for t in selected}
             if manual and skipped:
                 with write_transaction(self.conn):
-                    record_search_result(self.conn, job["id"], sorted(skipped), "库存或任务条件已变化，本轮未检索")
+                    record_search_result(self.conn, job["id"], sorted(skipped), _SKIPPED)
             if selected:
                 index = (selected[0]["gap_attempts"] or 0) % len(selected)
                 facts = await self.discover(job, sub, selected[index], meta["deep"])
                 self.center._checkpoint(job["id"])
-                outcome = ("未配置可用来源" if not facts else
-                           "部分渠道未完成检索" if not all(f.complete for f in facts) else "已完成本轮渠道检索")
+                outcome = (_UNCONFIGURED if not facts else _PARTIAL if not all(f.complete for f in facts)
+                           else _HITS if any(f.hits for f in facts) else _EMPTY)
                 with write_transaction(self.conn):
                     save_round(self.conn, selected, facts)
                     record_search_result(self.conn, job["id"], [t["id"] for t in selected], outcome)
             self.center.store.progress(job["id"], "search", f"已检查 {i} 个订阅", i, min(2, len(groups)))
+        # A manual job can span multiple leases. Summarize all its saved batches,
+        # not just the last two subscriptions. Completion does not imply a match.
+        results = {row[0] for row in self.conn.execute(
+            "SELECT DISTINCT title FROM job_relation WHERE job_id=? AND relation_type='gap_search'",
+            (job["id"],),
+        )}
+        stage, detail = _search_summary(results)
+        self.center.store.finish(job["id"], "succeeded", detail, stage=stage)

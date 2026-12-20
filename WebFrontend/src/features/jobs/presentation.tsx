@@ -1,6 +1,6 @@
 import type { ConfirmRequest } from "../../shared/ui";
 import type { JobSummary } from "../../types";
-import { pipelineStageLabel, stateLabel } from "../../uiLabels";
+import { pipelineStageLabel, pipelineStageLabels, stateLabel } from "../../uiLabels";
 
 // 将待办与执行状态合并为五个业务阶段。
 const phases: { stage: string; states: string[] }[] = [
@@ -98,7 +98,13 @@ function deliveryLabel(job: DeliverySummary) {
   return null;
 }
 
-export function taskStateLabel(job: DeliverySummary) {
+export function taskStateLabel(job: DeliverySummary & { stage?: string | null }) {
+  if (job.kind === "episode_source_projection" && job.state === "succeeded" && job.stage === "source_issues") {
+    return pipelineStageLabels.source_issues;
+  }
+  if (job.kind === "episode_gap_search" && job.state === "succeeded") {
+    return (job.stage?.startsWith("gap_") && pipelineStageLabels[job.stage]) || "本轮检索已结束";
+  }
   const state = completionState(job);
   return deliveryLabel(job)
     || (job.kind === "media_pipeline" && ["completed", "adopted"].includes(state) ? "已入库" : stateLabel(job.state));
@@ -120,6 +126,9 @@ const mappingReviewCodes = new Set([
   "original_file_target_unconfirmed", "original_file_interpretation_withdrawn", "original_file_mapping_changed",
 ]);
 const originalTransferReviewCodes = new Set([
+  "provider_unconfirmed", "offline_unconfirmed", "share_unavailable_uncertain", "duplicate_unresolved",
+  "provider_receive_failed", "provider_target_mismatch", "provider_completed_no_files",
+  "reservation_reconciliation_required", "identity_equivalent_reservation_requires_reconciliation",
   "identity_original_transfer_review", "identity_mapping_changed", "resource_evidence_changed",
   "original_transfer_failed", "original_file_content_changed",
 ]);

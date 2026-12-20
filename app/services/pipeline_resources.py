@@ -385,7 +385,7 @@ class ResourceSupply:
             self.resources.finish_fetch(
                 job,
                 "failed",
-                error_code="rate_limited" if exc.status_code == 429 else "unavailable",
+                error_code=exc.error_code,
                 retry_after=exc.retry_after,
             )
             return

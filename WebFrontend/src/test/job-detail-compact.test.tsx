@@ -222,6 +222,29 @@ describe("任务详情", () => {
     expect(await screen.findByText("?episode=1x54&action=mapping")).toBeInTheDocument();
   });
 
+  it.each([
+    ["gap_empty", "本轮未找到资源"],
+    ["gap_partial", "部分检索未完成"],
+    ["gap_hits", "检索到资源，待核对匹配"],
+    ["succeeded", "本轮检索已结束"],
+  ])("补搜任务按实际检索结果显示 %s", async (stage, label) => {
+    mountDetail({ id: "search", kind: "episode_gap_search", title: "缺集补搜", module: "resources",
+      state: "succeeded", stage, events: [] });
+    expect((await screen.findAllByText(label)).some(element => element.closest("details") === null)).toBe(true);
+  });
+
+  it("115 结果未确认时直接读取记录，不提供重新提交", async () => {
+    mountDetail({ id: "media:unknown", kind: "media_pipeline", module: "media", title: "回执未到",
+      state: "failed", season: 1, episode: 8, subscriptionId: "sub", domainTaskId: "unknown",
+      error: { code: "provider_unconfirmed" }, events: [] });
+    const read = await screen.findByRole("button", { name: "读取最新记录" });
+    expect(read).toBeVisible();
+    expect(screen.queryByRole("button", { name: /重试|核对原转存/ })).toBeNull();
+    fireEvent.click(read);
+    expect(await screen.findByText("已读取原转存记录，未重新发起核查")).toBeVisible();
+    expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+  });
+
   it("通过只读刷新显示原转存晚到的回执", async () => {
     const job = { id: "media:task-late", kind: "media_pipeline", module: "media", title: "转存超时",
       state: "failed", season: 2, episode: 1, subscriptionId: "sub-1", domainTaskId: "task-late",

@@ -12,6 +12,7 @@ from app.pipeline_store import iso, utcnow
 from app.repositories import require_drive_for_binding, write_transaction
 
 from .constants import (
+    DISMISSIBLE_FAILURE_SQL,
     JOB_HISTORY_VISIBLE_SQL,
     JOB_RETAIN_RECOVERY_PROOF_SQL,
     LANE_KINDS,
@@ -603,7 +604,7 @@ class JobStore:
             return self._clear_history(("succeeded", "cancelled"), cutoff)
 
     def clear_failed(self) -> Dict[str, Any]:
-        """Clear failed jobs and dismiss the current failed media task version.
+        """Clear history but retain unresolved transfer and file decisions.
 
         Keep media task rows, events and delivery/retry facts unchanged. Only
         task-center visibility is cleared; a later update makes it visible again.
@@ -613,7 +614,7 @@ class JobStore:
             hidden = self.conn.execute(
                 f"""INSERT INTO job_center_media_dismissal(task_id, task_updated_at, cleared_at)
                     SELECT task.id, task.updated_at, ? FROM pipeline_task task
-                     WHERE task.state = 'failed' AND {PIPELINE_VISIBLE_SQL}
+                     WHERE {DISMISSIBLE_FAILURE_SQL} AND {PIPELINE_VISIBLE_SQL}
                     ON CONFLICT(task_id) DO UPDATE SET
                       task_updated_at=excluded.task_updated_at, cleared_at=excluded.cleared_at""",
                 (iso(),),

@@ -107,3 +107,24 @@ def test_withdrawn_index_defers_existing_projection_without_publishing_partial_s
     assert jobs.get(identifier)['failure_code']=='episode_index_not_ready'
     assert not conn.in_transaction
     assert conn.execute('SELECT count(*) FROM episode_source_projection').fetchone()[0]==0
+
+
+def test_job_reports_missing_and_stale_sources_across_pages(published, monkeypatch):
+    from app.services.episode_identity import source_projection as module
+
+    monkeypatch.setattr(module, 'SOURCE_PAGE_SIZE', 1)
+    conn, series, _, _ = published
+    bind(conn, '沧元图', 'https://115.com/s/no-number')
+    expired = bind(conn, '沧元图 S01E01', 'https://115.com/s/stale')
+    with conn:
+        conn.execute('UPDATE resource_origin SET stale_at=? WHERE id=?', (iso(utcnow()-timedelta(days=1)), expired))
+    jobs = JobStore(conn)
+    handler = EpisodeIdentityJobs(EpisodeIdentityJobDependencies(conn, jobs, lambda _: None, None))
+    identifier = handler.enqueue_source_projection(series)
+    with pytest.raises(_JobDeferred):
+        asyncio.run(handler.project_sources(jobs.get(identifier)))
+    asyncio.run(handler.project_sources(jobs.get(identifier)))
+    assert jobs.get(identifier)['stage'] == 'source_issues'
+    assert jobs.events(identifier)[-1]['detail'] == '已核对 2 条来源，跳过 2 条（缺少集号 1 条，来源不可用 1 条）'
+    assert not conn.execute('SELECT 1 FROM episode_source_statement_head WHERE active=1').fetchone()
+    assert not conn.execute('SELECT 1 FROM transfer_job').fetchone()

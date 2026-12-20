@@ -104,3 +104,44 @@ def test_prewarm_joins_existing_query_and_reuses_its_completion_after_restart(tm
         center.store.recover()
     search.assert_awaited_once()
     conn.close()
+
+
+def test_pansou_omitted_empty_groups_are_cached_as_success(tmp_path, monkeypatch):
+    wire = b'{"code":0,"message":"success","data":{"total":0}}'
+    assert len(wire) == 49
+    conn, engine = engine_for(tmp_path)
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, content=wire)
+
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(engine, "_pansou", lambda: PansouSearchEngine("http://pansou.test", transport=transport))
+    catalog = engine.resources
+    try:
+        catalog.schedule_fetch("pansou", "沙丘3", "movie", 0, priority=5, reason="subscription_refresh")
+        asyncio.run(engine.process_resource_fetch())
+        row = catalog.query("pansou", "沙丘3", "movie", 0)
+        assert (row["state"], row["result_count"], row["error_code"]) == ("success", 0, None)
+        result = catalog.schedule_fetch("pansou", "沙丘3", "movie", 0, priority=5, reason="subscription_refresh")
+        assert result["cached"] and not result["jobId"]
+        assert len(requests) == 1
+        assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("change", [
+    {"code": 429}, {"code": False}, {"partial": True}, {"message": "failure"}, {"success": False},
+    {"data": {"total": False}}, {"data": {"total": "0"}}, {"data": {"total": 1}},
+    {"data": {"total": 0, "merged_by_type": None}}, {"data": {"total": 0, "error": "SECRET"}},
+])
+def test_ambiguous_results_are_never_cached_as_empty(change, caplog):
+    payload = {"code": 0, "message": "success", "data": {"total": 0}, **change}
+    engine = PansouSearchEngine("http://pansou.test", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json=payload)))
+    with pytest.raises(PansouSearchError):
+        asyncio.run(engine.search("SECRET"))
+    assert "SECRET" not in caplog.text
+    assert "bytes=" in caplog.text

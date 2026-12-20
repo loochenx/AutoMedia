@@ -44,11 +44,12 @@ class PansouSearchError(RuntimeError):
 
     def __init__(
         self, message: str, status_code: Optional[int] = None,
-        retry_after: Optional[int] = None,
+        retry_after: Optional[int] = None, *, error_code: str = "unavailable",
     ):
         super().__init__(message)
         self.status_code = status_code
         self.retry_after = retry_after
+        self.error_code = "rate_limited" if status_code == 429 else error_code
 
 
 @dataclass
@@ -126,7 +127,7 @@ class PansouSearchEngine:
             try:
                 response = await client.post(f"{self.base_url}/api/search", json=payload)
                 response.raise_for_status()
-                return self._parse(response.json())
+                return self._parse_search_response(response)
             except httpx.HTTPStatusError as exc:
                 retry_after = exc.response.headers.get("Retry-After")
                 raise PansouSearchError(
@@ -136,6 +137,28 @@ class PansouSearchEngine:
             except (httpx.HTTPError, ValueError) as exc:
                 logger.warning("PanSou search failed: %s", type(exc).__name__)
                 raise PansouSearchError("盘搜服务暂时不可用") from exc
+
+    def _parse_search_response(self, response: httpx.Response) -> list[ResourceHit]:
+        try:
+            document = response.json()
+        except ValueError as exc:
+            logger.warning("PanSou 响应无法解析 HTTP=%d bytes=%d", response.status_code, len(response.content))
+            raise PansouSearchError("盘搜查询结果格式异常", error_code="invalid_response") from exc
+        try:
+            return self._parse(document)
+        except PansouSearchError as exc:
+            # Never log captions, links, passwords, query text or arbitrary provider messages.
+            data = document.get("data", document) if isinstance(document, dict) else document
+            fields = ("total", "merged_by_type", "mergedByType", "results")
+            shape = [key for key in fields if isinstance(data, dict) and key in data]
+            total = data.get("total") if isinstance(data, dict) else None
+            code = document.get("code") if isinstance(document, dict) else None
+            logger.warning(
+                "PanSou 查询异常 %s HTTP=%d bytes=%d code=%s fields=%s total=%s",
+                exc.error_code, response.status_code, len(response.content),
+                code if type(code) is int else "-", shape, total if type(total) is int else "-",
+            )
+            raise
 
     async def health(self) -> Dict[str, Any]:
         async with self._client() as client:
@@ -242,26 +265,31 @@ class PansouSearchEngine:
 
     @staticmethod
     def _search_rows(payload: Any) -> list:
-        # Proxies may unwrap the API envelope. Only an explicit result container
-        # proves a successful empty search, even if HTTP returned 200.
+        # PanSou omits empty merged_by_type/results. Only accept its explicit
+        # success envelope with a numeric zero. A missing result alone proves nothing.
         data = payload
         if isinstance(payload, dict):
             code = str(payload.get("code", 0))
             if code not in {"0", "200"} or payload.get("success") is False or payload.get("error"):
-                raise PansouSearchError("盘搜查询失败", 429 if code == "429" else None)
+                raise PansouSearchError("盘搜查询失败", 429 if code == "429" else None, error_code="provider_error")
             data = payload.get("data", payload)
+            if (type(payload.get("code")) is int and payload["code"] == 0
+                    and payload.get("message") == "success" and payload.keys() == {"code", "message", "data"}
+                    and isinstance(data, dict) and data.keys() == {"total"}
+                    and type(data["total"]) is int and data["total"] == 0):
+                return []
         if isinstance(data, list):
             return data
         if not isinstance(data, dict):
-            raise PansouSearchError("盘搜查询结果格式异常")
+            raise PansouSearchError("盘搜查询结果格式异常", error_code="invalid_response")
         grouped = data.get("merged_by_type", data.get("mergedByType"))
         if not isinstance(grouped, dict):
-            raise PansouSearchError("盘搜查询结果格式异常")
+            raise PansouSearchError("盘搜查询结果格式异常", error_code="invalid_response")
         rows = []
         for cloud_type in SEARCH_CLOUD_TYPES:
             items = grouped.get(cloud_type, [])
             if not isinstance(items, list):
-                raise PansouSearchError("盘搜查询结果格式异常")
+                raise PansouSearchError("盘搜查询结果格式异常", error_code="invalid_response")
             rows.extend(items)
         return rows
 
@@ -293,5 +321,5 @@ class PansouSearchEngine:
                 password=password or None,
             ))
         if rows and not hits:
-            raise PansouSearchError("盘搜查询结果缺少可识别的链接")
+            raise PansouSearchError("盘搜查询结果缺少可识别的链接", error_code="invalid_response")
         return hits

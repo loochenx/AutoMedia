@@ -289,7 +289,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
             disabled: action.busy || !summary.data?.clearableFailedCount,
             onSelect: () => confirmation.ask({
               title: "清除失败记录",
-              message: `清除 ${summary.data?.clearableFailedCount || 0} 条失败记录？媒体历史和重试保留；系统作业记录删除后不可重试。`,
+              message: `清除 ${summary.data?.clearableFailedCount || 0} 条失败记录？待核对的转存、媒体历史和重试能力会保留。系统作业记录删除后不可重试。`,
               confirmLabel: "确认清除",
               onConfirm: clearFailed,
             }),

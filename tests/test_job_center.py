@@ -951,6 +951,11 @@ def test_historical_uncertain_reservation_hides_retry_in_list_and_detail(tmp_pat
 
     assert listed["canRetry"] is False
     assert detail["canRetry"] is False
+    from app.job_center.decision_inbox import decision_page
+
+    assert JobStore(connection).clear_failed()["hiddenMediaTasks"] == 0
+    decision = decision_page(connection, "", "resources", 1, None, decision_id=detail["id"])
+    assert decision["items"][0]["reason"] == "original_transfer"
 
 
 def test_unknown_policy_hold_hides_candidate_selection_and_machine_code(tmp_path):
@@ -4607,3 +4612,76 @@ def test_reconcile_cancel_during_network_failure_does_not_queue_retry(tmp_path):
     assert center.store.get(job_id)['state'] == 'cancelled'
     assert center.store.get(job_id)['next_run_at'] is None
     connection.close()
+
+
+@pytest.mark.parametrize("code,reason", [
+    ("identity_prior_acquisition_requires_reconciliation", "original_transfer"),
+    ("file_not_matched", "original_file"),
+    ("file_identity_unconfirmed", "original_file"),
+    ("file_target_conflict", "original_file"),
+    ("transfer_timeout", "original_transfer"),
+])
+def test_unresolved_review_survives_history_clear_and_old_dismissal(tmp_path, code, reason):
+    from app.job_center.decision_inbox import decision_page
+
+    conn, pipeline, store, read = _notification_fixture(tmp_path)
+    sub = SubscriptionRepo(conn).fetch_all()[0]
+    task, _ = pipeline.create_task(sub, 1, 42)
+    pipeline.set_fields(task["id"], state="failed", failure_code=code, retryable=False)
+    before = pipeline.get_task(task["id"])
+    key = "media:" + task["id"]
+    try:
+        assert store.clear_failed()["hiddenMediaTasks"] == 0
+        with conn:
+            conn.execute("INSERT INTO job_center_media_dismissal VALUES(?,?,?)",
+                         (task["id"], before["updated_at"], before["updated_at"]))
+        assert read.summary()["clearableFailedCount"] == 0
+        assert sum(read.summary()["humanFunctions"].values()) == 1
+        for scope in ("all", "resources"):
+            page = decision_page(conn, "", scope, 10, None)
+            exact = decision_page(conn, "", scope, 1, None, decision_id=key)
+            assert page["items"] == exact["items"]
+            assert exact["items"][0]["reason"] == reason
+        assert pipeline.get_task(task["id"]) == before
+        with conn:
+            conn.execute("UPDATE subscription SET enabled=0 WHERE id=?", (sub["id"],))
+        assert not decision_page(conn, "", "all", 1, None, decision_id=key)["items"]
+    finally:
+        conn.close()
+
+
+def test_dismissed_file_review_stays_hidden_only_for_current_inventory(tmp_path):
+    from app.job_center.decision_inbox import decision_page
+
+    conn, pipeline, store, read = _notification_fixture(tmp_path)
+    sub = SubscriptionRepo(conn).fetch_all()[0]
+    task, _ = pipeline.create_task(sub, 1, 42)
+    with conn:
+        conn.execute("""INSERT INTO asset_root
+            (id,path,marker_sha256,device,inode,health,registered_at,updated_at)
+            VALUES ('root','/media',?,1,2,'healthy','now','now')""", ("a" * 64,))
+        conn.execute("""INSERT INTO asset_scan(id,root_id,binding_version,base_change_seq,status,started_at,lease_until)
+            VALUES ('scan','root',1,0,'published','now','now')""")
+        conn.execute("UPDATE asset_root SET published_scan_id='scan' WHERE id='root'")
+        conn.execute("UPDATE pipeline_task SET state='pending_transfer' WHERE id=?", (task["id"],))
+    DeliveryReservationService(conn).reserve(ReservationRequest(
+        task_id=task["id"], root_id="root", binding_version=1, drive_id="drive-a",
+        media_kind="tv", tmdb_id=sub["tmdb_id"], season=1, episode=42,
+        source_sha256=resource_share_hash("https://115cdn.com/s/filled"),
+    ))
+    pipeline.set_fields(task["id"], state="failed", failure_code="file_identity_unconfirmed", retryable=False)
+    with conn:
+        conn.execute("INSERT INTO job_center_media_dismissal SELECT id,updated_at,updated_at FROM pipeline_task")
+        conn.execute("""INSERT INTO media_asset(id,root_id,path,first_seen_scan_id,last_seen_scan_id)
+            VALUES ('asset','root','e42.strm','scan','scan')""")
+        conn.execute("""INSERT INTO asset_version(id,asset_id,fingerprint,observation_json,scan_id,created_at)
+            VALUES ('v','asset','fingerprint','{}','scan','now')""")
+        conn.execute("UPDATE media_asset SET current_version_id='v' WHERE id='asset'")
+        conn.execute("INSERT INTO episode_inventory_asset VALUES('v',1,'scan',?,1,42,?)", (sub["tmdb_id"], "b"*64))
+    assert not decision_page(conn, "", "all", 1, None)["items"]
+    with conn:
+        conn.execute("UPDATE media_asset SET state='missing' WHERE id='asset'")
+    assert decision_page(conn, "", "all", 1, None)["items"][0]["reason"] == "original_file"
+    assert read.summary()["clearableFailedCount"] == 0
+    assert store.clear_failed()["hiddenMediaTasks"] == 0
+    conn.close()

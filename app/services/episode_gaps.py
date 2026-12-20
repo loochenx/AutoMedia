@@ -64,6 +64,8 @@ class Evidence:
     status: str
     complete: bool = True
     retry_at: str | None = None
+    # Only a live PanSou query advances the rotation on an incomplete round.
+    queried: bool = False
 
 
 def age_days(task: dict, now: datetime) -> int:
@@ -91,6 +93,7 @@ def save_round(conn: sqlite3.Connection, tasks: list[dict], evidence: list[Evide
         status = "unconfigured"
     else:
         status = "unavailable" if all(e.complete for e in evidence) else "partial"
+    advance = status == "unavailable" or (status == "partial" and any(e.queried for e in evidence))
     with write_transaction(conn):
         for task in tasks:
             tid = task["id"]
@@ -102,7 +105,7 @@ def save_round(conn: sqlite3.Connection, tasks: list[dict], evidence: list[Evide
                 VALUES(?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET
                 next_search_at=excluded.next_search_at, last_search_at=COALESCE(excluded.last_search_at,last_search_at),
                 attempts=attempts+excluded.attempts, status=excluded.status""",
-                (tid, iso(deadline), iso(now) if evidence else None, int(status == "unavailable"), status))
+                (tid, iso(deadline), iso(now) if evidence else None, int(advance), status))
             conn.executemany("""INSERT INTO episode_gap_search(task_id,source,query,scope,checked_at,hits,status)
                                 VALUES(?,?,?,?,?,?,?)""",
                              [(tid, e.source, e.query, e.scope, iso(now), e.hits, e.status) for e in evidence])

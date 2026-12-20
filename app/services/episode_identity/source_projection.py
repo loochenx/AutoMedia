@@ -20,6 +20,8 @@ class SourceProjectionPage:
     issues: int
     remaining: bool
     woken: int
+    missing: int = 0
+    unavailable: int = 0
 
 
 def due_origins_sql(series: str, since: str) -> str:
@@ -80,7 +82,7 @@ def project_source_page(conn: sqlite3.Connection,series_id: str, *, checkpoint: 
             WHERE id>:after AND first_seen_at<=:started ORDER BY id LIMIT :page_limit""",
             {"series": series_id, "since": state["since_at"], "after": state["after_origin_id"] or "",
              "started": state["started_at"], "page_limit": SOURCE_PAGE_SIZE + 1}).fetchall()
-        statements=issues=0
+        statements=issues=missing=unavailable=0
         targets: set[str] = set()
         sources=EpisodeSourceStore(conn)
         for row in origins[:SOURCE_PAGE_SIZE]:
@@ -108,6 +110,8 @@ def project_source_page(conn: sqlite3.Connection,series_id: str, *, checkpoint: 
                 conn.execute('''UPDATE episode_source_statement_head SET active=0,revision=revision+1,updated_at=?
                     WHERE origin_id=? AND series_id=? AND active=1''',(now,row['id'],series_id))
                 issues+=1
+                missing += int(code == 'source_declaration_missing')
+                unavailable += int(code == 'source_not_available')
         remaining=len(origins)>SOURCE_PAGE_SIZE
         after=origins[SOURCE_PAGE_SIZE-1]['id'] if remaining else None
         conn.execute('UPDATE episode_source_projection SET after_origin_id=?,completed_at=?,updated_at=? WHERE series_id=?',
@@ -115,4 +119,4 @@ def project_source_page(conn: sqlite3.Connection,series_id: str, *, checkpoint: 
         woken = wake_source_targets(
             conn, series_id, targets, checkpoint=checkpoint, refresh_numbering=True,
         ) if origins else 0
-        return SourceProjectionPage(min(len(origins),SOURCE_PAGE_SIZE),statements,issues,remaining,woken)
+        return SourceProjectionPage(min(len(origins),SOURCE_PAGE_SIZE),statements,issues,remaining,woken,missing,unavailable)

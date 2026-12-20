@@ -40,6 +40,13 @@ const episodePipelineLabels = {
 };
 
 export const pipelineStageLabels: Record<string, string> = {
+  source_issues: "已跳过部分来源",
+  gap_partial: "部分检索未完成",
+  gap_unconfigured: "未配置可用来源",
+  gap_empty: "本轮未找到资源",
+  gap_hits: "检索到资源，待核对匹配",
+  gap_skipped: "本轮未检索",
+  gap_finished: "本轮检索已结束",
   asset_register: "目录登记",
   asset_scan: "资产扫描",
   asset_publish: "索引更新",

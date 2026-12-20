@@ -27,6 +27,7 @@ const publicFailureReasons: Record<string, string> = {
   connecttimeout: "连接超时，任务未完成。",
   readtimeout: "等待响应超时，任务未完成。",
   transfer_timeout: "下载超时，请先核对原转存，勿重复提交。",
+  provider_unconfirmed: "转存结果尚未确认，请核对 115 回执和目标目录。",
   offline_unconfirmed: "下载结果未确认，请先核对原转存，勿重复提交。",
   share_receive_rejected: "115 未接受这次转存，请检查云盘目录和登录状态。",
   file_not_matched: "未匹配到本集视频，请核对文件或换源。",
@@ -151,9 +152,16 @@ export function JobDetailPage() {
   // 用任务起止时间定位日志；运行中的任务仅限定起点。
   const canCancel = job.canCancel && !workPending && !review;
   const canResume = review && job.deliveryHeld && job.canRetry && !workPending;
-  const showMore = canCancel || originalTransferReview || job.subscriptionId || canResume;
+  const showMore = canCancel || job.subscriptionId || canResume || (originalTransferReview && !review?.record);
+  const readRecord = originalTransferReview && (
+    <button className={review?.record ? "primary" : undefined} disabled={action.busy}
+      onClick={() => void action.run(() => Promise.all([
+        detail.refetch({ throwOnError: true }),
+        queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
+      ]), "已读取原转存记录，未重新发起核查")}>读取最新记录</button>
+  );
   const showNext = (inSearch && checkOnly) || (!workPending && !waitsAutomatically && (
-    (review && !review.record) || (waitAction && job.resourceWait?.reason === "source_numbering") ||
+    review || (waitAction && job.resourceWait?.reason === "source_numbering") ||
     (job.subscriptionId && job.canSelectCandidate) || (job.canSearchGap && job.domainTaskId) ||
     (job.canRetry && !review)
   ));
@@ -198,6 +206,7 @@ export function JobDetailPage() {
           }, result => result ? "已确认补搜接单" : "尚未找到接单记录，可用同一请求再次确认提交")}>查看提交结果</button>
             : workPending || waitsAutomatically ? null
             : review && !review.record ? <button className="primary" onClick={() => openEpisodeAction(review.href)}>{review.label}</button>
+            : review?.record ? readRecord
             : waitAction && job.resourceWait?.reason === "source_numbering" ? <button className="primary" onClick={() => openEpisodeAction(waitAction.href)}>{waitAction.label}</button>
             : job.subscriptionId && job.canSelectCandidate ? <button className="primary" onClick={() => openEpisodeAction(subscriptionUrl(job, "candidates"))}>选择资源</button>
             : job.canSearchGap && job.domainTaskId ? <button className="primary" disabled={action.busy} onClick={() => void action.run(async () => {
@@ -218,13 +227,9 @@ export function JobDetailPage() {
           {showMore && <details className="secondary-details">
             <summary>更多操作</summary>
             <div className="button-row">
+              {!review?.record && readRecord}
               {canCancel && <button disabled={action.busy}
                 onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}>安全取消</button>}
-              {originalTransferReview && <button disabled={action.busy}
-                onClick={() => void action.run(() => Promise.all([
-                  detail.refetch({ throwOnError: true }),
-                  queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
-                ]), "已读取原转存记录，未重新发起核查")}>读取最新记录</button>}
               {job.subscriptionId && <Link className="button-link quiet" to={subscriptionUrl(job)}>查看订阅</Link>}
               {canResume && <button disabled={action.busy}
                 onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
