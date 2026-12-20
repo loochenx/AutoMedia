@@ -55,7 +55,7 @@ test("处理原因筛选直达原任务、编号和文件核对", async ({ page 
   await page.getByText("原转存核对记录").click();
   await expect(page.getByText("已取得提交许可")).toBeVisible();
   receipt = true;
-  await page.locator("summary").filter({ hasText: "更多操作" }).click();
+  await expect(page.getByRole("button", { name: "读取最新记录" })).toBeVisible();
   await page.getByRole("button", { name: "读取最新记录" }).click();
   await expect(page.getByText("115 回执")).toBeVisible();
   expect(writes).toEqual([]);

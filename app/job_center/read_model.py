@@ -13,6 +13,8 @@ from app.pipeline_store.resource_waits import actionable_numbering_task_ids, lat
 from .operations import OPERATIONS, Operation
 from .constants import (
     ACTIVE_STATES,
+    DISMISSIBLE_FAILURE_SQL,
+    TRANSFER_REVIEW_SQL,
     FUNCTIONS,
     FUNCTION_LABELS,
     JOB_HISTORY_VISIBLE_SQL,
@@ -40,7 +42,7 @@ task.id IN (SELECT value FROM json_each(?)) AS source_numbering_wait
 _MEDIA_JOB_STATE_SQL = f"CASE WHEN source_numbering_wait THEN 'waiting_user' ELSE {PIPELINE_STATE_SQL} END"
 
 # Keep the three filter options aligned with the console's recovery links.
-_ATTENTION_SQL = """
+_ATTENTION_SQL = f"""
 CASE
   WHEN source_numbering_wait THEN 'episode_mapping'
   WHEN state_group='waiting_user' AND delivery_hold_reason='delivery_binding_changed'
@@ -56,6 +58,7 @@ CASE
           'original_file_target_unconfirmed', 'original_file_interpretation_withdrawn', 'original_file_mapping_changed'
       ) THEN 'episode_mapping'
   WHEN state_group='failed' THEN CASE
+      WHEN {TRANSFER_REVIEW_SQL} THEN 'original_transfer'
       WHEN failure_code IN (
           'identity_original_transfer_review', 'identity_mapping_changed', 'resource_evidence_changed',
           'original_transfer_failed', 'original_file_content_changed'
@@ -150,7 +153,7 @@ class JobReadModel:
         history = dict.fromkeys(FUNCTIONS, 0)
         pipeline_rows = self.conn.execute(
             f"""WITH base AS (
-                    SELECT task.*, {_MEDIA_EVENT_FIELDS_SQL}
+                    SELECT task.*, {_MEDIA_EVENT_FIELDS_SQL}, ({DISMISSIBLE_FAILURE_SQL}) AS dismissible
                       FROM pipeline_task task
                      WHERE {PIPELINE_VISIBLE_SQL}
                 ), mapped AS (
@@ -162,7 +165,7 @@ class JobReadModel:
                 SELECT state_group, function_group, COUNT(*) AS n,
                        SUM(state IN ('adopted','cancelled','completed')
                            AND COALESCE(completed_at, updated_at) <= ?) AS clearable_count,
-                       SUM(state = 'failed') AS failed_count, SUM({_HUMAN_MEDIA_SQL}) AS human_count,
+                       SUM(dismissible) AS failed_count, SUM({_HUMAN_MEDIA_SQL}) AS human_count,
                        SUM(state_group IN ('completed','adopted','succeeded','cancelled','failed')
                            AND NOT {_HUMAN_MEDIA_SQL}) AS history_count
                   FROM mapped mapped_task

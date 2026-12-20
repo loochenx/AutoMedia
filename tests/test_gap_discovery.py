@@ -326,6 +326,8 @@ def test_manual_batch_resumes_only_unfinished_subscriptions(setup, monkeypatch):
     async def discover(self, job, subscription, current, deep):
         assert deep
         checked.append(current["id"])
+        if len(checked) == 1:
+            return [Evidence("PanSou", subscription["title"], "深度搜索", 0, "限流", False)]
         return [Evidence("PanSou", subscription["title"], "深度搜索", 0, "已检索")]
 
     monkeypatch.setattr(type(center.gap_jobs), "discover", discover)
@@ -343,6 +345,7 @@ def test_manual_batch_resumes_only_unfinished_subscriptions(setup, monkeypatch):
         conn.execute("UPDATE job_run SET next_run_at=NULL WHERE id=?", (jid,))
     asyncio.run(center._worker_step(None))
     assert center.store.get(jid)["state"] == "succeeded"
+    assert center.store.get(jid)["stage"] == "gap_partial"
     assert len(checked) == 2 and set(checked) == {task["id"], other["id"]}
 
 
@@ -385,7 +388,7 @@ def test_episode_work_persists_across_views_and_deduplicates_replayed_request(se
         assert client.post(base, json=payload).json() == first
         row = client.get("/subscriptions/gaps?filter=all").json()["items"][0]
         assert row["group"] == "unavailable"
-        assert row["episodeWork"]["result"] == "已完成本轮渠道检索"
+        assert row["episodeWork"]["result"] == "本轮未找到资源"
         assert row["episodeWork"] == MediaJobProjection(conn, engine.store).detail(task["id"])["episodeWork"]
         assert conn.execute("SELECT count(*) FROM job_run WHERE kind='episode_gap_search'").fetchone()[0] == 1
         assert conn.execute("SELECT count(*) FROM transfer_job").fetchone()[0] == 0
@@ -441,3 +444,39 @@ def test_scoped_gap_closes_after_independent_local_delivery_without_requeue(setu
         assert empty["scope"] == scope and empty["items"] == [] and empty["counts"]["all"] == 0
         assert conn.execute("SELECT COUNT(*) FROM job_run").fetchone()[0] == before
         assert not conn.execute("SELECT 1 FROM transfer_job").fetchone() and target.is_file()
+
+
+@pytest.mark.parametrize("payload,stage,status,attempts", [
+    ({"code": 0, "message": "success", "data": {"total": 0}}, "gap_empty", "unavailable", 1),
+    ({"code": 0, "data": {"total": 4}}, "gap_partial", "partial", 1),
+    ({"code": 429}, "gap_partial", "partial", 0),
+])
+def test_gap_result_distinguishes_empty_incomplete_and_rate_limit(setup, monkeypatch, payload, stage, status, attempts):
+    from app.services.pansou import PansouSearchEngine
+
+    conn, engine, center, task = setup
+    provider = PansouSearchEngine("http://pansou.test", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json=payload)))
+    monkeypatch.setattr(engine, "_pansou", lambda: provider)
+    job_id = center.enqueue_gap_search([task["id"]], False)
+    asyncio.run(center._worker_step(None))
+    job = center.store.get(job_id)
+    assert (job["state"], job["stage"]) == ("succeeded", stage)
+    plan = conn.execute("SELECT status, attempts FROM episode_gap_plan WHERE task_id=?", (task["id"],)).fetchone()
+    assert tuple(plan) == (status, attempts)
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+
+
+def test_partial_deep_search_rotates_alias_without_alternate_numbers(setup, monkeypatch):
+    from app.services.episode_gaps import Evidence
+
+    _, engine, center, task = setup
+    monkeypatch.setattr("app.job_center.gap_jobs.subscription_titles", lambda _: ["剧名", "别名"])
+    monkeypatch.setattr("app.job_center.gap_jobs.alternate_numbers", lambda *_: [])
+    search = AsyncMock(return_value=Evidence("PanSou", "剧名", "深度搜索", 0, "查询失败", False, queried=True))
+    gaps = center.gap_jobs
+    monkeypatch.setattr(gaps, "pansou", search)
+    sub = engine.subscription_repo.get(task["subscription_id"])
+    for attempt in (0, 1):
+        asyncio.run(gaps.discover({"mode": "deep"}, sub, {**task, "gap_attempts": attempt}, True))
+    assert [call.args[1] for call in search.await_args_list] == ["剧名", "别名"]

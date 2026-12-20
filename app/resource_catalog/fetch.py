@@ -124,6 +124,9 @@ class ResourceCatalogFetch:
         now = utcnow()
         if state == "success":
             ttl = timedelta(hours=6) if count else timedelta(hours=2)
+        elif error_code == "invalid_response":
+            # Repeating a malformed response every 15 minutes will not repair its schema.
+            ttl = timedelta(hours=1)
         elif error_code == "rate_limited":
             # Honor the provider's explicit Retry-After.  Without one, leave
             # a full 30-minute quiet period before the next automatic attempt.

@@ -168,12 +168,27 @@ class EpisodeIdentityJobs:
                 raise
             self._defer(job,'episode_index_not_ready')
             return
-        deps.jobs.update_metadata(job['id'],{'processed':result.processed,'statements':result.statements,
-                                             'issues':result.issues,'woken':result.woken})
+        previous = _json(job['metadata_json'])
+        totals = {
+            key: int(previous.get(key, 0)) + getattr(result, key)
+            for key in ('processed', 'statements', 'issues', 'woken', 'missing', 'unavailable')
+        }
+        deps.jobs.update_metadata(job['id'], totals)
         if result.remaining:
             deps.jobs.finish(job['id'],'waiting_retry','本页核对完成，继续下一页',next_run_at=iso(utcnow()+timedelta(seconds=1)))
             raise _JobDeferred
-        deps.jobs.finish(job['id'],'succeeded','资源剧集身份核对完成')
+        if not totals['issues']:
+            deps.jobs.finish(job['id'], 'succeeded', '资源剧集身份核对完成')
+            return
+        counts = (
+            ('缺少集号', totals['missing']),
+            ('来源不可用', totals['unavailable']),
+            ('其他编号问题', totals['issues'] - totals['missing'] - totals['unavailable']),
+        )
+        reasons = '，'.join(f'{label} {count} 条' for label, count in counts if count)
+        deps.jobs.finish(job['id'], 'succeeded',
+                         f"已核对 {totals['processed']} 条来源，跳过 {totals['issues']} 条（{reasons}）",
+                         stage='source_issues')
 
     def _defer(self, job: dict, code: str) -> None:
         delay=min(21600,60*2**min(9,max(0,int(job.get('attempt_count') or 1)-1)))

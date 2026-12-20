@@ -77,7 +77,7 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
   if (action.record) {
     return (
       <div className="decision-status-card">
-        <p role="status">原请求已有记录，不会重复提交。</p>
+        <p role="status">{data.error?.code === "provider_unconfirmed" ? "转存结果尚未确认，请核对 115 回执和目标目录。" : "原请求已有记录，不会重复提交。"}</p>
         <div className="button-row">{record}</div>
       </div>
     );

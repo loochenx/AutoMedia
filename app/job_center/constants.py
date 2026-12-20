@@ -10,6 +10,7 @@ import logging
 import sqlite3
 from typing import Any, Dict, Mapping, Optional
 
+from app.application.delivery_reservation import TRANSFER_RECONCILIATION_CODES
 from app.security import redact_sensitive
 
 
@@ -151,7 +152,41 @@ MEDIA_STATE_ALIASES = {"succeeded": ("succeeded", "completed", "adopted")}
 
 # Task-center visibility is separate from subscription history and recovery.
 # A new task update invalidates a dismissal, so subsequent failures reappear.
-PIPELINE_VISIBLE_SQL = """
+# Clearing history must not remove the only route to an unresolved transfer.
+# Re-evaluate old dismissals too, without deleting receipts or updating the task version.
+# Match DeliveryReservationService.requires_manual_reconciliation, including
+# non-share downloads. Empty codes must not turn the dismissal predicate NULL.
+TRANSFER_REVIEW_SQL = f"""
+delivery_reservation_id IS NOT NULL AND failure_stage IS 'transfer'
+AND COALESCE(failure_code,'') IN ({", ".join(repr(code) for code in sorted(TRANSFER_RECONCILIATION_CODES))})
+"""
+DISMISSIBLE_FAILURE_SQL = f"""
+task.state = 'failed' AND NOT (
+  (COALESCE(task.delivery_hold_reason,'')='identity_original_transfer_review'
+   OR COALESCE(task.failure_code,'') IN (
+     'identity_prior_acquisition_requires_reconciliation','transfer_timeout',
+     'file_identity_unconfirmed','file_not_matched','file_target_conflict'
+   )
+   OR ({TRANSFER_REVIEW_SQL}))
+  AND substr(COALESCE(task.completion_policy,''),1,7)<>'legacy_'
+  AND EXISTS (SELECT 1 FROM subscription sub WHERE sub.id=task.subscription_id
+              AND sub.enabled=1 AND sub.archived_at IS NULL
+              AND (task.media_kind='movie' OR (
+                (sub.season=task.season OR (sub.season IS NULL AND task.season>0))
+                AND task.episode>=COALESCE(sub.start_episode,1))))
+  AND NOT EXISTS (
+    SELECT 1 FROM delivery_reservation d
+    JOIN asset_root r ON r.id=d.root_id AND r.binding_version=d.binding_version
+    JOIN media_asset a ON a.root_id=r.id AND a.state='present' AND a.last_seen_scan_id=r.published_scan_id
+    JOIN episode_inventory_asset i ON i.asset_version_id=a.current_version_id AND i.binding_version=r.binding_version
+    WHERE d.id=task.delivery_reservation_id AND task.media_kind='tv'
+      AND i.tmdb_id=task.tmdb_id AND i.season=task.season AND i.episode=task.episode
+      AND NOT EXISTS (SELECT 1 FROM asset_scan_issue issue
+                      WHERE issue.scan_id=a.last_seen_scan_id AND issue.path=a.path)
+  )
+)
+"""
+PIPELINE_VISIBLE_SQL = f"""
 task.history_hidden_at IS NULL
 AND NOT (
   task.state IN ('adopted', 'cancelled', 'completed')
@@ -160,7 +195,7 @@ AND NOT (
   )
 )
 AND NOT (
-  task.state = 'failed' AND EXISTS (
+  {DISMISSIBLE_FAILURE_SQL} AND EXISTS (
     SELECT 1 FROM job_center_media_dismissal dismissed
      WHERE dismissed.task_id = task.id
        AND dismissed.task_updated_at = task.updated_at
