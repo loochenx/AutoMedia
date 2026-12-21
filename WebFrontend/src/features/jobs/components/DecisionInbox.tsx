@@ -1,6 +1,7 @@
 import { useQueries } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { Link, useLocation, useNavigationType } from "react-router-dom";
+import { transferReviewLabels } from "../../../uiLabels";
 import { api } from "../../../api";
 import { Empty, ErrorState, Loading, Status } from "../../../shared/ui";
 import { numberingCards, type NumberingPreview } from "../numberingDecisionGroups";
@@ -11,10 +12,10 @@ type Inbox = ReturnType<typeof useDecisionInbox>;
 const kinds: Record<Decision["kind"], string> = { media: "媒体任务", job: "作业", import: "人工入库", upgrade: "洗版", recycle: "回收" };
 
 const issues: Record<string, string> = {
-  source_choice: "选择资源",
+  source_choice: "需要选择本集的下载来源",
   episode_mapping: "季集编号待核对",
-  original_transfer: "原下载结果待核对",
-  original_file: "未确认对应文件",
+  original_transfer: transferReviewLabels.unknown.reason,
+  original_file: "已转存，需要确认哪个文件是本集",
   ownership: "文件归属待确认",
   media_spec: "实际规格待核验",
   version_choice: "有待比较版本",
@@ -99,7 +100,9 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
             const item = members[0];
             const last = members[members.length - 1];
             const target = decisionTarget(item, scope);
-            const issue = issues[item.reason || ""] || kinds[item.kind];
+            const issue = item.reason === "original_transfer" && item.transferReview
+              ? transferReviewLabels[item.transferReview]?.reason ?? issues.original_transfer
+              : issues[item.reason || ""] || kinds[item.kind];
             const eps = members.map(r => r.episode!);
             const title = proposal
               ? item.title.replace(/ · S[0-9]+E[0-9]+$/, "") + ` · 第 ${item.season} 季第 ${Math.min(...eps)}–${Math.max(...eps)} 集`

@@ -100,6 +100,12 @@ class MediaJobProjection:
             transfer = self.tasks.get_transfer(transfer_id)
         except KeyError:
             return None
+        from app.application.acquisition import physical_root
+
+        try:
+            receive_directory = physical_root(self.conn, transfer)
+        except (KeyError, TypeError, ValueError):
+            receive_directory = None
         submitted_at = transfer.get("submitted_at")
         elapsed = None
         if submitted_at:
@@ -166,9 +172,10 @@ class MediaJobProjection:
             "providerProgress": transfer.get("provider_progress"),
             "providerMessage": transfer.get("provider_message"),
             "targetDir": transfer.get("target_dir"),
+            "receiveDirectory": receive_directory,
             "elapsedSeconds": elapsed,
             "nextCheckAt": transfer.get("provider_next_check_at") or task.get("next_run_at"),
-            "lastReceiveCheckedAt": transfer.get("last_receive_checked_at"),
+            "lastReceiveCheckedAt": transfer.get("last_checked_at") or transfer.get("last_receive_checked_at"),
             "receiveCheckCount": int(transfer.get("receive_check_count") or 0),
             "unconfirmedChecks": int(transfer.get("provider_unconfirmed_checks") or 0),
             "sharedTransfer": related_count > 1,
@@ -318,6 +325,11 @@ class MediaJobProjection:
             result["canReviewHeldTransfer"] = True
             result["canRetry"] = False
             result["error"]["message"] = "旧任务的目录绑定已变，请核对原转存后换源"
+        if include_transfer or task.get("watch_reason"):
+            from app.application.subscription_attention import watch_reasons
+            reason = task.get("watch_reason") or watch_reasons(self.conn, [task["id"]]).get(task["id"])
+            if reason:
+                result.update(watchReason=reason, canCancel=False, canRetry=False)
         if include_transfer:
             transfer = self._transfer_summary(task)
             if transfer:

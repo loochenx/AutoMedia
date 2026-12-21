@@ -230,7 +230,8 @@ def test_http_replacement_keeps_receipt_and_retries_are_idempotent(mismatch):
     path = f"/api/v1/tasks/{r.task['id']}"
     with TestClient(app) as client:
         review = client.get(path + "/transfer-files").json()["recovery"]
-        assert review["status"] == "choose_file" and review["canReplaceSource"]
+        assert review["status"] == "blocked" and review["canReplaceSource"]
+        assert review["confirmableFileIds"] == [] and review["reasonCode"] == "no_matching_file"
         payload = {key: review[key] for key in ("taskVersion", "transferVersion")}
         assert client.post(path + "/replace-source", json={**payload, "transferVersion": "stale"}).status_code == 409
         response = client.post(path + "/replace-source", json=payload)

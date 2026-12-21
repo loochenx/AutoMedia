@@ -29,7 +29,7 @@ type ReviewResult = "adopted" | "replaced" | "pack_replaced" | "pack_reused" | "
 const manifestSavedMessage = "已保存原下载清单";
 
 export function fileReviewSuccessMessage(result?: ReviewResult) {
-  if (result === "adopted") return "已核验并收编";
+  if (result === "adopted") return "已核验并使用已有文件";
   if (result === "replaced") return "已排队重新找源";
   if (result === "prior_reused") return "已排队复用原下载，等待整理入库";
   if (result === "pack_reused") return "已排队复用已有转存";
@@ -163,10 +163,11 @@ export function TransferFilePicker({
     {group}
     {output && <p className="muted">整理编号 {episodeOutputLabel(output)}</p>}
     {recovery?.fileCheckOutcome && <p role="status">
-      {recovery.fileCheckOutcome.finished ? "核查已结束：" : "最近一次核查："}
+      {recovery.fileCheckOutcome.finished ? (recovery.canRecheckFiles ? "自动核查已停止，可手动重查。" : "核查已结束：") : "最近一次核查："}
       {recovery.fileCheckOutcome.reason} · {dateTimeLabel(recovery.fileCheckOutcome.checkedAt)}
     </p>}
-    {recovery?.canRecheckFiles && recovery.transferVersion && (
+    {recovery?.canRecheckFiles && recovery.transferVersion && <>
+      <p>从 115 重新读取这次下载的文件清单，保存核对结果，不会重新下载。</p>
       <button className="primary" disabled={busy} onClick={() => void action.run(async () => {
         let result: RecheckResult;
         try {
@@ -181,19 +182,23 @@ export function TransferFilePicker({
         }
         setPendingRecheckRead(result);
         await readRecheckResult(result);
-      }, manifestSavedMessage)}>核对原下载文件</button>
-    )}
+      }, manifestSavedMessage)}>从 115 核对文件</button>
+    </>}
   </>;
   const held = recovery?.reasonCode === "held_transfer_missing" || recovery?.reasonCode === "held_transfer_unverified";
   const next = otherTask && transferId ? { task: otherTask, transferId } : undefined;
   if (verify) {
     const remote = files.data?.remoteCheck;
     return <section className="decision-panel-body">
-      <div className="decision-callout">
+      <div className="decision-callout file-check-result">
         <p>{remote?.reason || recovery?.reason || "暂未取得原目录核对结果"}</p>
         {remote && <p className="muted">已核对 {remote.directoryCount} 个目录、{remote.fileCount} 个文件。</p>}
         {remote?.matchedFileName && <p className="break-all">候选文件：{remote.matchedFileName}</p>}
-        <p className="muted">本次仅核对原目录，不会重新提交转存。</p>
+        <p className="muted">{remote?.status === "unmatched" && !remote.directoryCount && !remote.fileCount
+          ? "未向 115 发起查询。"
+          : remote?.reuseToken && remote.status === "matched" && recovery?.reasonCode === "identity_prior_acquisition_requires_reconciliation"
+          ? "仅查询了 115 目录，尚未使用任何文件。"
+          : "本次仅核对原目录，未重新转存。请在 115 查看下载记录，确认结果前不要重复提交。"}</p>
       </div>
       {remote?.reuseToken && remote.status === "matched" && recovery?.reasonCode === "identity_prior_acquisition_requires_reconciliation" && <>
         <p className="muted">确认后用这个旧文件补齐本集。不会重新下载，也不会替换已有媒体。</p>
@@ -223,7 +228,10 @@ export function TransferFilePicker({
     return <section className="decision-panel-body">
       {reviewContext}
       <div className="decision-callout">
-        <p>{recovery.reason}</p>
+        <div>
+          <p>{recovery.reason}</p>
+          <p>核验通过后，将已有文件计入本集，无需重新下载。</p>
+        </div>
       </div>
       <div className="button-row">
         <button className="primary" disabled={busy} onClick={() => void (async () => {
@@ -237,7 +245,7 @@ export function TransferFilePicker({
             return true;
           });
           if (outcome) onConfirmed("adopted", next);
-        })()}>核验并收编已有文件</button>
+        })()}>核验并使用已有文件</button>
       </div>
       <ActionNotice feedback={action.feedback} />
     </section>;
@@ -300,7 +308,8 @@ export function TransferFilePicker({
   return (
     <section className="candidate-section">
       {reviewContext}
-      {!held && rows.length > 0 && <p>指认后按这一集的季集重命名入库，原文件名不参与命名。</p>}
+      {!held && rows.length > 0 && (!recovery || ["ready", "choose_file"].includes(recovery.status)) &&
+        <p>请核对文件名和集号。确认后会按本集编号重命名并入库。没有对应文件时，请勿选择。</p>}
       {recovery && rows.length > 0 && <p>{recovery.reason}</p>}
       {rows.map((file) => (
         <article className="candidate" key={file.fileId}>
@@ -309,7 +318,9 @@ export function TransferFilePicker({
             {recovery?.suggestedFileId === file.fileId && <p>与本集匹配</p>}
             <p>{fileSizeLabel(file.size)}</p>
           </div>
-          {!held && <button
+          {!held && recovery?.confirmableFileIds && !recovery.confirmableFileIds.includes(file.fileId)
+            ? <span className="muted">与本集不匹配</span>
+            : !held && <button
             className="primary"
             disabled={busy || (recovery != null && !["ready", "choose_file"].includes(recovery.status))}
             onClick={() => void (async () => {
@@ -325,12 +336,12 @@ export function TransferFilePicker({
               if (outcome) onConfirmed(undefined, next);
             })()}
           >
-            就是这个
+            确认用于本集
           </button>}
         </article>
       ))}
       {recovery?.canReplaceSource && recovery.transferVersion && <>
-        <p>{held ? "将按当前目录为本集创建新任务，可能触发 115 转存。原文件和记录会保留。" : "换源会为本集重新找资源，并保留原转存记录。"}</p>
+        <p>{held ? "将按当前目录为本集创建新任务，可能触发 115 转存。原文件和记录会保留。" : "为本集重新找资源，可能发起新的 115 转存。原记录会保留。"}</p>
         <button disabled={busy} onClick={() => void (async () => {
           const outcome = await action.run(async () => {
             await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/replace-source`, {
@@ -432,6 +443,8 @@ export function SubscriptionCandidates({
   const hasCheckable = (candidates.data || []).some((item) => item.linkCheckApplicable !== false && item.transferType !== "ed2k" && item.transferType !== "magnet");
   return (
     <section className="candidate-section">
+      {expectedDecisionAt && !!candidates.data?.length &&
+        <p>请选择本集的下载来源。下一步可核对资源和覆盖集数，确认后才会提交给 115。</p>}
       <div className="candidate-tools">
         <button disabled={busy} onClick={() => reload(true)}><RefreshCw size={15} />从资源库刷新</button>
         {hasCheckable && <button disabled={busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测链接有效性</button>}

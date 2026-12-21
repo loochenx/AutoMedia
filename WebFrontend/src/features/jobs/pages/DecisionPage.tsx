@@ -7,7 +7,9 @@ import { episodeCode } from "../../../uiLabels";
 import { api } from "../../../api";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { SourceNumberingReview } from "../../episodes/components/SourceNumberingReview";
-import { DetailBackLink, Dialog, Empty, ErrorState, Loading, PageHeader } from "../../../shared/ui";
+import { TransferRecord } from "../components/TransferRecord";
+import { useActionFeedback } from "../../../hooks";
+import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, Loading, PageHeader } from "../../../shared/ui";
 import { decisionHref, decisionOrigin, decisionTarget, readDecision, type Decision } from "../decisionInbox";
 import { episodeReviewAction, jobDetailUrl } from "../presentation";
 import type { EpisodeWorkView, JobDetail, SubscriptionDetail } from "../../../types";
@@ -57,6 +59,8 @@ function Numbering({ item, done, proposalToken }: { item: Decision; done: () => 
 // silently make a provider verification request.
 function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh: () => Promise<void>; complete: (s: string) => void }) {
   const [verify, setVerify] = useState(false);
+  const feedback = useActionFeedback();
+  const location = useLocation();
   const job = useQuery({
     queryKey: ["job", item.id],
     queryFn: ({ signal }) => api<JobDetail>("/api/v1/jobs/" + encodeURIComponent(item.id), { signal }),
@@ -65,7 +69,10 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
   if (job.error) return <ErrorState error={job.error} />;
   const data = job.data;
   const action = episodeReviewAction(data);
-  const record = <Link className="button-link quiet" to={jobDetailUrl(item.id)}>查看原任务记录</Link>;
+  const record = <Link className="button-link quiet" to={jobDetailUrl(item.id)}
+    state={{ jobSearch: location.state?.jobSearch, decision: location.state?.decision,
+      decisionReturn: location.state?.decisionReturn || decisionOrigin(new URLSearchParams(location.search).get("returnTo")),
+      decisionReturnState: location.state?.decisionReturnState }}>查看任务详情</Link>;
   if (data.domainTaskId !== item.ownerId || data.subscriptionId !== item.subscriptionId || action?.code !== "original_request") {
     return (
       <div className="decision-status-card">
@@ -76,25 +83,36 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
   }
   if (action.record) {
     return (
-      <div className="decision-status-card">
-        <p role="status">{data.error?.code === "provider_unconfirmed" ? "转存结果尚未确认，请核对 115 回执和目标目录。" : "原请求已有记录，不会重复提交。"}</p>
-        <div className="button-row">{record}</div>
+      <div className="decision-panel-body">
+        <TransferRecord job={data} />
+        <div className="button-row">
+          <button type="button" disabled={job.isFetching || feedback.busy}
+            onClick={() => void feedback.run(() => job.refetch({ throwOnError: true }), "已刷新本地记录")}>
+            刷新本地记录
+          </button>
+          {record}
+        </div>
+        <ActionNotice feedback={feedback.feedback} />
       </div>
     );
   }
   const check = new URL(action.href, "https://local.invalid").searchParams.get("action") === "check-transfer";
   if (check && !verify) {
+    const prior = data.error?.code === "identity_prior_acquisition_requires_reconciliation";
     return (
       <div className="decision-panel-body">
         <div className="decision-callout">
           <Info size={18} aria-hidden="true" />
           <div>
-            <strong>核对原下载目录</strong>
-            <p>核对所选任务的原下载目录，不会重新转存。</p>
+            <strong>{prior ? "同一来源已有下载记录" : "等待 115 返回结果已超时"}</strong>
+            <p>{prior
+              ? "先查本地清单，再向 115 核验匹配的文件。通过后由你确认是否用于本集。"
+              : "检查 115 原下载目录里有没有本集文件。检查结果仅供核对。"}</p>
+            <p className="muted">只读取文件列表，不会重新转存或修改文件。</p>
           </div>
         </div>
         <div className="button-row">
-          <button type="button" className="primary" onClick={() => setVerify(true)}>核对原下载目录</button>
+          <button type="button" className="primary" onClick={() => setVerify(true)}>{prior ? "核验历史文件" : "查询 115 目录"}</button>
           {record}
         </div>
       </div>

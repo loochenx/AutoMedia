@@ -1,5 +1,6 @@
 import { useInfiniteQuery,useQuery } from "@tanstack/react-query";
 import { subscriptionUrl } from "./presentation";
+import { transferReviewLabels } from "../../uiLabels";
 import { api } from "../../api";
 import type { components } from "../../generated/api";
 import { useVisiblePollInterval } from "../../hooks";
@@ -91,8 +92,14 @@ export function decisionTarget(item:Decision,scope:DecisionScope){
     const ref={subscriptionId:item.subscriptionId,domainTaskId:item.ownerId,episode:item.episode,season:item.season};
     if(item.reason==="episode_mapping") return {href:subscriptionUrl(ref,"mapping"),action:"核对编号"};
     if(item.reason==="source_choice") return {href:subscriptionUrl(ref,"candidates"),action:"选择资源"};
-    if(item.reason==="original_file") return {href:subscriptionUrl(ref,"files"),action:"指认文件"};
+    if(item.reason==="original_file") return {href:subscriptionUrl(ref,"files"),action:transferReviewLabels.files.action};
   }
-  const action:Record<string,string>={source_choice:"选择资源",episode_mapping:"核对编号",original_transfer:"核对原请求",original_file:"指认文件",file_target_conflict:"核对文件身份"};
+  const action: Record<string, string> = {
+    source_choice: "选择资源",
+    episode_mapping: "核对编号",
+    original_transfer: transferReviewLabels[item.transferReview ?? "unknown"]?.action ?? transferReviewLabels.unknown.action,
+    original_file: transferReviewLabels.files.action,
+    file_target_conflict: "核对文件身份",
+  };
   return {href:"/jobs/"+encodeURIComponent(item.id),action:action[item.reason||""]||"查看任务"};
 }

@@ -50,7 +50,7 @@ def replacement_context(store: PipelineStore, task: dict) -> tuple[FrozenDeliver
 
 
 def verify_inherited_absence(conn: sqlite3.Connection, task: dict, transfer: dict) -> None:
-    """A completed cutover request has no V2 caption proof. Only original names can prove absence."""
+    """Revalidate the immutable cutover request before retiring any demand."""
     original = original_received_transfer(conn, task)
     request = _request(original)
     record = conn.execute("""
@@ -61,7 +61,7 @@ def verify_inherited_absence(conn: sqlite3.Connection, task: dict, transfer: dic
         JOIN delivery_reservation r ON r.id=:reservation AND r.owner_task_id=o.task_id
         JOIN delivery_reservation_claim c ON c.reservation_id=r.id AND c.task_id=o.task_id
         JOIN delivery_transfer_submit_guard g ON g.transfer_job_id=o.transfer_id AND g.leader_reservation_id=r.id
-        WHERE o.task_id=:task AND o.transfer_id=:transfer AND o.source_json IS NULL
+        WHERE o.task_id=:task AND o.transfer_id=:transfer AND (o.source_json IS NULL OR :with_source)
           AND r.phase='completed' AND r.transfer_job_id=o.transfer_id AND c.state='active'
           AND r.chosen_source_sha256=saved.source_hash AND c.source_sha256=saved.source_hash
           AND NOT EXISTS(SELECT 1 FROM episode_transfer_submission WHERE transfer_job_id=o.transfer_id)
@@ -71,13 +71,19 @@ def verify_inherited_absence(conn: sqlite3.Connection, task: dict, transfer: dic
           AND NOT EXISTS(SELECT 1 FROM episode_identity_review WHERE task_id=o.task_id)
           AND NOT EXISTS(SELECT 1 FROM completed_transfer_recovery WHERE task_id=o.task_id)
           AND NOT EXISTS(SELECT 1 FROM asset_delivery_receipt WHERE task_id=o.task_id)
-    """, {"reservation": task["delivery_reservation_id"], "task": task["id"], "transfer": transfer["id"]}).fetchone()
+    """, {"with_source": task.get("failure_code") == "file_target_conflict", "reservation": task["delivery_reservation_id"], "task": task["id"], "transfer": transfer["id"]}).fetchone()
     if (not record or original["updated_at"] != transfer["updated_at"] or not original["submitted_at"]
             or record["request_sha256"] != digest(asdict(request)) or record["drive_id"] != request.drive_id
             or record["source_hash"] != resource_share_hash(request.url) or record["source_hash"] != original["share_hash"]
             or record["files_json"] != "[]" or not _complete_manifest(original, request.selected_file_ids)
             or any(task.get(key) for key in ("organizer_proof_json", "cloud_path", "pickcode"))):
         raise ValueError("原转存回执或完整清单无法核实，请保留原任务")
+    if task.get("failure_code") == "file_target_conflict":
+        from app.services.episode_identity.execution_files import received_files_exclude_target
+
+        if not received_files_exclude_target(conn, task, transfer):
+            raise ValueError("原清单包含本集或编号不明确，暂不能换源")
+        return
     observed = capture_original_files(_received_manifest(original), original["target_dir"])
     matches = resolve_file_coordinates(conn, record["series_id"], observed, work_titles(conn, record["series_id"]))
     videos = [m for m in matches if m.reason != "not_a_video"]

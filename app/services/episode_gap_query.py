@@ -106,6 +106,10 @@ def _gap_tasks(conn: sqlite3.Connection, subscription_ids: list[str]) -> dict[tu
         key = row["subscription_id"], row["season"], row["episode"]
         if key not in tasks:
             tasks[key] = dict(row)
+    from app.application.subscription_attention import watch_reasons
+    reasons = watch_reasons(conn, [t["id"] for t in tasks.values() if t["state"] == "failed" or t["delivery_hold_reason"]])
+    for task in tasks.values():
+        task["watch_reason"] = reasons.get(task["id"])
     return tasks
 
 
@@ -115,6 +119,12 @@ def _state(task: dict | None, wait: dict, can_search: bool) -> tuple[GapGroup, s
     state = task["state"]
     if state in ("completed", "adopted"):
         return "review", "原任务已完成，库存未找到本集，请核对交付记录"
+    if task.get("watch_reason") == "incomplete_history":
+        return "waiting", "历史下载清单不完整，无法核验本集，未重新下载"
+    if task.get("watch_reason"):
+        return "waiting", "原转存待核实，请查看记录，勿重复提交"
+    if task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation":
+        return "review", "同一资源有下载记录，可先核验历史文件"
     status = task_status_fields(task)
     if status["deliveryHeld"]:
         return "review", status["deliveryHoldReason"]
@@ -151,6 +161,8 @@ def _decision_label(task: dict | None, wait: dict) -> str | None:
     state = task["state"]
     if state in {"completed", "adopted"}:
         return "查看交付记录"
+    if task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation":
+        return "核验历史文件"
     if task_status_fields(task)["deliveryHeld"]:
         return "核对交付"
     if wait.get("reason") == "source_numbering":
@@ -219,6 +231,7 @@ def gap_page(
                         continue
                     items.append({
                         "subscriptionId": sub["id"], "title": sub["title"], "season": season, "episode": episode,
+                        "watchReason": task.get("watch_reason") if task else None,
                         "episodeWork": operation, "requiresDecision": label is not None, "decisionLabel": label,
                         "taskId": task_id, "group": category, "reason": reason, "canSearch": can_search,
                         "firstSeenAt": task["created_at"] if task else None,

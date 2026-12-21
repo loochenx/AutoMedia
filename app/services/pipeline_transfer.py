@@ -1854,13 +1854,26 @@ class TransferStage:
             return False
         self._delivery_context(current)
         deadline = parse_iso(transfer.get("deadline_at"))
-        if state in {"conflict","failed"} or (deadline and utcnow()>=deadline):
-            self.store.update_transfer(transfer["id"],state="failed",failure_code="provider_unconfirmed")
-            self.store.fail(task["id"],"transfer","provider_unconfirmed","原请求或文件未确认，请核对 115 记录，未重复提交",False,TaskState.PENDING_TRANSFER)
-            return False
         evidence = dict(transfer["submit_result"])
-        complete = bool(files and evidence.get("verifiedSample") and files == transfer.get("discovered_files"))
-        evidence.update(verifiedSample=bool(files),snapshotTruncated=False,observation=state)
+        # A poll already in flight can deliver the second verified sample at the deadline.
+        verified = state == "verified" and bool(files)
+        complete = verified and bool(evidence.get("verifiedSample")) and files == transfer.get("discovered_files")
+        evidence.update(verifiedSample=verified, snapshotTruncated=False, observation=state)
+        if state in {"conflict", "failed"} or (not complete and deadline and utcnow() >= deadline):
+            message = {"conflict": "原请求与接收记录不一致", "failed": "115 返回原请求失败"}.get(
+                state, "核查超时，尚未确认原请求或文件")
+            now = iso()
+            with self.conn:
+                saved = self.conn.execute("""UPDATE transfer_job SET state='failed',receive_phase='failed',
+                    failure_code='provider_unconfirmed',last_checked_at=?,updated_at=?,
+                    receive_check_count=coalesce(receive_check_count,0)+1,submit_result_json=?,
+                    discovered_files_json=CASE WHEN ? THEN ? ELSE discovered_files_json END
+                    WHERE id=? AND state='transferring' AND updated_at=?""",
+                    (now, now, json.dumps(evidence), verified, json.dumps(files), transfer["id"], transfer["updated_at"]))
+            if saved.rowcount:
+                self.store.fail(task["id"], "transfer", "provider_unconfirmed",
+                                message + "，未重复提交", False, TaskState.PENDING_TRANSFER)
+            return False
         now=iso()
         with self.conn:
             updated=self.conn.execute("""UPDATE transfer_job SET state=?,receive_phase=?,last_checked_at=?,

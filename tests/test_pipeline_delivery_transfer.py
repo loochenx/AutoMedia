@@ -620,6 +620,9 @@ def test_batch_binding_and_two_independent_observations(monkeypatch,tmp_path):
     binding=conn.execute("SELECT * FROM transfer_target_binding WHERE transfer_id=?",(transfer_id,)).fetchone()
     assert binding["path"]==f"/incoming/自动获取/Test {{tmdb-901}}/{transfer_id}"
     assert client.offload.await_args.args[1]==binding["path"]
+    from app.job_center.media_projection import MediaJobProjection
+    summary = MediaJobProjection(conn,engine.store).detail(task["id"])
+    assert summary["receiveDirectory"] == binding["path"] != summary["targetDir"]
     client.list_bound_directory.return_value=[CloudFile("f","测试电影.mkv",binding["path"]+"/测试电影.mkv",101,False,pickcode="pc",parent_id="incoming")]
     for state in ("pending","completed","completed"):
         client.share_receive_status.return_value["state"]=state

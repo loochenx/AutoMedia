@@ -318,7 +318,7 @@ def create_router(services: Any) -> APIRouter:
     async def restore_subscription(subscription_id: str):
         try:
             job_id = services.subscription_application().restore(subscription_id)
-        except SubscriptionAlreadyExists as exc:
+        except (SubscriptionAlreadyExists, SubscriptionConflict) as exc:
             raise redacted_http_error(409, exc) from exc
         except SubscriptionNotFound as exc:
             raise redacted_http_error(404, exc) from exc

@@ -38,6 +38,7 @@ const buckets = [
   { key: "attention", label: "待我处理", states: "waiting_user,failed", counts: ["waitingUser", "failed"] },
   { key: "running", label: "进行中", states: "running,queued", counts: ["running", "queued"] },
   { key: "waiting", label: "等待中", states: "waiting_resource,waiting_retry", counts: ["waitingResource", "waitingRetry"] },
+  { key: "watch", label: "待核实", states: "waiting_user,failed", counts: [] },
   { key: "done", label: "处理记录", states: "succeeded,cancelled,failed", counts: ["succeeded", "cancelled", "failed"] },
 ] as const;
 
@@ -73,6 +74,7 @@ function JobProgress({ job }: { job: JobSummary }) {
 }
 
 function jobReason(job: JobSummary): string {
+  if (job.watchReason === "incomplete_history") return "历史清单不完整，无法核验原文件";
   return job.error?.message || job.error?.code || job.deliveryHoldReason
     || (job.resourceWait ? resourceWaitLabels[job.resourceWait.reason] : "")
     || job.providerMessage || job.assetDeliveryReason || "";
@@ -135,6 +137,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
   };
   const countBucket = (name: typeof functions[number][0], key: typeof buckets[number]["key"]) => {
     const group = buckets.find(row => row.key === key)!;
+    if (key === "watch") return summary.data?.watchFunctions?.[name] || 0;
     const human = summary.data?.humanFunctions?.[name];
     if (key === "attention" && human != null) return human;
     const history = summary.data?.historyFunctions?.[name];
@@ -144,7 +147,8 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
   const bucketTotal = (key: typeof buckets[number]["key"]) =>
     functions.reduce((total, [name]) => total + countBucket(name, key), 0);
   const hasAttention = (canReadInbox ? inboxTotal || 0 : bucketTotal("attention")) > 0;
-  const visibleBuckets = isQueueSection ? buckets.slice(1) : buckets;
+  const visibleBuckets = (isQueueSection ? buckets.slice(1) : buckets)
+    .filter(item => item.key !== "watch" || bucketTotal("watch") > 0 || requestedBucket === "watch");
   const explicitBucket = visibleBuckets.find(item => item.key === requestedBucket);
   const fallbackBucket = visibleBuckets.find(item => item.key === storedBucket) || visibleBuckets[0];
   const implicitBucket = !isQueueSection && hasAttention ? buckets[0] : fallbackBucket;
@@ -170,7 +174,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
     initialPageParam: "",
     queryFn: ({ pageParam, signal }) => api<CursorPage<JobSummary>>(
       `/api/v1/jobs?states=${bucket.states}&limit=100`
-      + (bucket.key === "attention" ? "&disposition=human" : bucket.key === "done" ? "&disposition=history" : "")
+      + (bucket.key === "attention" ? "&disposition=human" : bucket.key === "watch" ? "&disposition=watch" : bucket.key === "done" ? "&disposition=history" : "")
       + (activeFunction ? `&function=${encodeURIComponent(activeFunction)}` : "")
       + (attention ? `&attention=${encodeURIComponent(attention)}` : "")
       + (pageParam ? `&cursor=${encodeURIComponent(pageParam)}` : ""),
@@ -311,6 +315,10 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
               </button>
             ))}
           </div>}
+          {bucket.key === "watch" && <p className="muted">原请求或文件记录尚未核实，暂不能重试。查看记录不会重新下载。</p>}
+          {isInboxSection && bucketTotal("watch") > 0 && <Link className="button-link quiet" to="/jobs/queue?state=watch">
+            查看待核实记录 · {bucketTotal("watch")}
+          </Link>}
           {(!canonical || bucket.key !== "attention") && (chips.length > 1 || activeFunction) && (
             <div className="job-chips" aria-label="按功能筛选">
               <button
@@ -377,7 +385,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
           ) : (
             <section className="job-list">
               {jobs.map((job) => {
-                const state = taskStateLabel(job);
+                const state = job.watchReason ? "待核实" : taskStateLabel(job);
                 const metadata = jobMetadata(job, state);
                 return (
                   <article className="job-card" key={job.id}>

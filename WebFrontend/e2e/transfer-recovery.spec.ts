@@ -48,16 +48,16 @@ for (const mode of ["resume", "timeout", "adopt"] as const) {
     await page.goto(`/subscriptions/sub-recovery?episode=1x3&task=task-recovery&action=${timeout ? "check-transfer" : "files"}`);
     if (timeout) {
       await expect(page.getByRole("dialog")).toContainText("原远端提交结果仍需核实");
-      await expect(page.getByRole("button", { name: "就是这个" })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "确认用于本集" })).toHaveCount(0);
       expect(confirms).toBe(0);
     } else if (adoption) {
-      await page.getByRole("button", { name: "核验并收编已有文件", exact: true }).click();
-      await expect(page.getByText("已核验并收编")).toBeVisible();
+      await page.getByRole("button", { name: "核验并使用已有文件", exact: true }).click();
+      await expect(page.getByText("已核验并使用已有文件")).toBeVisible();
       expect(adoptions).toBe(1);
       expect(confirms).toBe(0);
     } else {
       await expect(page.getByRole("dialog")).toContainText("与本集匹配");
-      await page.getByRole("button", { name: "就是这个" }).click();
+      await page.getByRole("button", { name: "确认用于本集" }).click();
       await expect(page.getByText("文件已确认，整理中")).toBeVisible();
       expect(confirms).toBe(1);
     }
@@ -127,9 +127,9 @@ for (const mode of ["normal", "changed", "recheck"] as const) {
     await expect(group).toHaveValue("task-a");
     await expect(group.getByRole("option")).toHaveText(["主订阅 · S01E03", "另一订阅 · S02E01"]);
     if (recheck) {
-      await dialog.getByRole("button", { name: "核对原下载文件" }).click();
+      await dialog.getByRole("button", { name: "从 115 核对文件" }).click();
       await expect(dialog).toContainText("file-a.mkv");
-      await expect(dialog.getByRole("button", { name: "核对原下载文件" })).toHaveCount(0);
+      await expect(dialog.getByRole("button", { name: "从 115 核对文件" })).toHaveCount(0);
       expect(confirmed).toEqual([]);
     }
     if (!changed) {
@@ -139,17 +139,17 @@ for (const mode of ["normal", "changed", "recheck"] as const) {
       await expect(dialog).toContainText("file-a.mkv");
       expect(confirmed).toEqual([]);
     }
-    await dialog.getByRole("button", { name: "就是这个" }).click();
+    await dialog.getByRole("button", { name: "确认用于本集" }).click();
     await expect(dialog).toHaveAccessibleName("另一订阅 · 为 S02E01 指认文件");
     expect(confirmed).toEqual(["task-a"]);
     if (changed) {
       await expect(dialog).toContainText("本集的原转存已变化");
-      await expect(dialog.getByRole("button", { name: "就是这个" })).toHaveCount(0);
+      await expect(dialog.getByRole("button", { name: "确认用于本集" })).toHaveCount(0);
       expect(confirmed).toEqual(["task-a"]);
     } else {
       await expect(dialog).toContainText("整理编号 S01E04");
       await expect(dialog).toContainText("file-b.mkv");
-      await dialog.getByRole("button", { name: "就是这个" }).click();
+      await dialog.getByRole("button", { name: "确认用于本集" }).click();
       await expect(dialog).toHaveCount(0);
       expect(confirmed).toEqual(["task-a", "task-b"]);
     }
@@ -187,7 +187,7 @@ test("旧交付暂停时核对错集，只允许逐集换源", async ({ page }) 
   });
   await page.goto("/subscriptions/held?episode=1x195&task=original&action=files");
   await expect(page.getByText("历史交付.S01E194.mkv")).toBeVisible();
-  await expect(page.getByRole("button", { name: "就是这个" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "确认用于本集" })).toHaveCount(0);
   expect(writes).toEqual([]);
   await page.getByRole("button", { name: "换源补集" }).click();
   await expect(page.getByText("已排队重新找源")).toBeVisible();
@@ -220,8 +220,8 @@ test("原下载未确认时即时展示已保存的核查结论，只读取不�
   });
   await page.goto("/subscriptions/sub-review?episode=1x47&task=task-review&action=files");
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "核对原下载文件" }).click();
-  await expect(dialog.getByText("核查已结束：115 没有返回唯一的原下载记录", { exact: false })).toBeVisible();
+  await dialog.getByRole("button", { name: "从 115 核对文件" }).click();
+  await expect(dialog.getByText("自动核查已停止，可手动重查。115 没有返回唯一的原下载记录", { exact: false })).toBeVisible();
   await expect(dialog.getByText("未能确认原下载文件")).toBeVisible();
   await expect(dialog.getByText("已保存原下载清单")).toHaveCount(0);
   expect(writes).toEqual(["/api/v1/tasks/task-review/recheck-transfer-files"]);
