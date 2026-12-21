@@ -942,6 +942,7 @@ class TaskCandidateItem(TransportModel):
     sources: list[TaskCandidateSource | str]
     matchReasons: list[str]
     requiresNumberingConfirmation: bool = False
+    priorDownloadWarning: str | None = None
     autoExcluded: bool
     sourceCount: int
     coverageKind: str | None = None

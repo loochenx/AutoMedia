@@ -106,13 +106,13 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
           <div>
             <strong>{prior ? "同一来源已有下载记录" : "等待 115 返回结果已超时"}</strong>
             <p>{prior
-              ? "检查 115 原下载目录。找到匹配文件后，由你确认是否用它补齐本集。"
+              ? "先查本地清单，再向 115 核验匹配的文件。通过后由你确认是否用于本集。"
               : "检查 115 原下载目录里有没有本集文件。检查结果仅供核对。"}</p>
             <p className="muted">只读取文件列表，不会重新转存或修改文件。</p>
           </div>
         </div>
         <div className="button-row">
-          <button type="button" className="primary" onClick={() => setVerify(true)}>查询 115 目录</button>
+          <button type="button" className="primary" onClick={() => setVerify(true)}>{prior ? "核验历史文件" : "查询 115 目录"}</button>
           {record}
         </div>
       </div>

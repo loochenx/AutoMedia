@@ -407,7 +407,7 @@ describe("订阅详情的分集定位", () => {
       expect(screen.queryByRole("button", { name: "从 115 核对文件" })).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "刷新清单" }));
     }
-    expect(await screen.findByText(/核查已结束：115 没有返回唯一的原下载记录/)).toBeVisible();
+    expect(await screen.findByText(/自动核查已停止，可手动重查。115 没有返回唯一的原下载记录/)).toBeVisible();
     expect(screen.getByText("未能确认原下载文件")).toBeVisible();
     expect(screen.queryByText("文件清单待核对")).not.toBeInTheDocument();
     expect(screen.queryByText("已保存原下载清单")).not.toBeInTheDocument();
@@ -441,7 +441,8 @@ describe("订阅详情的分集定位", () => {
     }] };
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
       if (String(input).includes("/transfer-files")) return response({
-        files: [], recovery: { status: "choose_file", reason: "未收到本集",
+        files: [{fileId: "other", name: "S02E08.mkv", size: 123}], recovery: {
+          status: "blocked", reasonCode: "no_matching_file", reason: "未收到本集", confirmableFileIds: [],
           canReplaceSource: true, taskVersion: "task-v1", transferVersion: "transfer-v1" },
       });
       if (String(input).includes("/replace-source")) return response({ id: "task-new", state: "pending_search" });
@@ -449,6 +450,8 @@ describe("订阅详情的分集定位", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     renderPage("/subscriptions/sub-1?episode=2x9&task=task-9&action=files");
+    await screen.findByText("与本集不匹配");
+    expect(screen.queryByRole("button", { name: "确认用于本集" })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "换源补集" }));
     await screen.findByText("已排队重新找源");
     const submitted = fetchMock.mock.calls.find(([input]) => String(input).endsWith("/tasks/task-9/replace-source"));

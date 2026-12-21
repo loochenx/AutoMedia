@@ -163,7 +163,7 @@ export function TransferFilePicker({
     {group}
     {output && <p className="muted">整理编号 {episodeOutputLabel(output)}</p>}
     {recovery?.fileCheckOutcome && <p role="status">
-      {recovery.fileCheckOutcome.finished ? "核查已结束：" : "最近一次核查："}
+      {recovery.fileCheckOutcome.finished ? (recovery.canRecheckFiles ? "自动核查已停止，可手动重查。" : "核查已结束：") : "最近一次核查："}
       {recovery.fileCheckOutcome.reason} · {dateTimeLabel(recovery.fileCheckOutcome.checkedAt)}
     </p>}
     {recovery?.canRecheckFiles && recovery.transferVersion && <>
@@ -194,7 +194,9 @@ export function TransferFilePicker({
         <p>{remote?.reason || recovery?.reason || "暂未取得原目录核对结果"}</p>
         {remote && <p className="muted">已核对 {remote.directoryCount} 个目录、{remote.fileCount} 个文件。</p>}
         {remote?.matchedFileName && <p className="break-all">候选文件：{remote.matchedFileName}</p>}
-        <p className="muted">{remote?.reuseToken && remote.status === "matched" && recovery?.reasonCode === "identity_prior_acquisition_requires_reconciliation"
+        <p className="muted">{remote?.status === "unmatched" && !remote.directoryCount && !remote.fileCount
+          ? "未向 115 发起查询。"
+          : remote?.reuseToken && remote.status === "matched" && recovery?.reasonCode === "identity_prior_acquisition_requires_reconciliation"
           ? "仅查询了 115 目录，尚未使用任何文件。"
           : "本次仅核对原目录，未重新转存。请在 115 查看下载记录，确认结果前不要重复提交。"}</p>
       </div>
@@ -316,7 +318,9 @@ export function TransferFilePicker({
             {recovery?.suggestedFileId === file.fileId && <p>与本集匹配</p>}
             <p>{fileSizeLabel(file.size)}</p>
           </div>
-          {!held && <button
+          {!held && recovery?.confirmableFileIds && !recovery.confirmableFileIds.includes(file.fileId)
+            ? <span className="muted">与本集不匹配</span>
+            : !held && <button
             className="primary"
             disabled={busy || (recovery != null && !["ready", "choose_file"].includes(recovery.status))}
             onClick={() => void (async () => {

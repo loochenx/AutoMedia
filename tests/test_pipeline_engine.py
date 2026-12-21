@@ -4410,3 +4410,26 @@ def test_a_fault_in_the_worker_loop_itself_does_not_stop_the_pipeline(monkeypatc
     asyncio.run(engine._worker_loop())
     assert calls["count"] == 2
     conn.close()
+
+
+@pytest.mark.parametrize("state,stable", [("verified", True), ("verified", False), ("unknown", False), ("conflict", False)])
+def test_last_batch_observation_at_deadline_is_saved(monkeypatch, state, stable):
+    from unittest.mock import MagicMock, AsyncMock
+    from app.services.pipeline_transfer import TransferStage, utcnow
+
+    stage = MagicMock()
+    task = {"id": "owner", "state": "transferring", "transfer_job_id": "batch"}
+    files = [{"id": "file"}] if state == "verified" else []
+    transfer = {"id": "batch", "submit_result": {"verifiedSample": stable}, "discovered_files": files,
+                "deadline_at": utcnow().isoformat(), "updated_at": "v1"}
+    stage.store.get_task.return_value = task
+    stage.conn.execute.return_value.rowcount = 1
+    monkeypatch.setattr("app.services.pipeline_transfer.acquisition.observe", AsyncMock(return_value=(state, files)))
+    registered = MagicMock()
+    monkeypatch.setattr("app.services.pipeline_transfer.acquisition.register_files", registered)
+    assert asyncio.run(TransferStage._confirm_batch(stage, task, transfer, None, {"transfer_id": "batch"})) is stable
+    assert registered.called == stable
+    assert stage.store.fail.called != stable
+    args = stage.conn.execute.call_args.args
+    assert "last_checked_at" in args[0] and "receive_check_count" in args[0]
+    assert any(f'"observation": "{state}"' in str(value) for value in args[1])

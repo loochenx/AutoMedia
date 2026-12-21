@@ -330,3 +330,18 @@ def test_selection_preferences_can_be_reset_without_work_or_ownership_change(dat
         assert client.put(url, json={"preferredSource": "unknown"}).status_code == 422
     assert counts(conn) == before
     assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 0
+
+
+def test_edit_or_restore_must_not_overlap_whole_series(database):
+    conn, _ = database
+    commands = SubscriptionCommands(conn)
+    for season in (1, 2):
+        commands.create(SubscriptionCommand(title="分季", tmdb_id=12345, kind="tv", season=season), create_only=True)
+    first, second = [row[0] for row in conn.execute("SELECT id FROM subscription ORDER BY season")]
+    with pytest.raises(SubscriptionConflict, match="重叠"):
+        commands.update_native(first, {"wholeSeries": True})
+    commands.archive(second)
+    commands.update_native(first, {"wholeSeries": True})
+    with pytest.raises(SubscriptionConflict, match="重叠"):
+        commands.restore(second)
+    assert conn.execute("SELECT count(*) FROM subscription WHERE archived_at IS NULL").fetchone()[0] == 1

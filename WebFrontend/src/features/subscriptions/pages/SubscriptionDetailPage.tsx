@@ -213,6 +213,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const subscriptionRange = isSeries
     ? [season == null ? "整剧" : `第 ${season} 季`, `从第 ${detail.data.startEpisode || 1} 集开始`].join(" · ")
     : (upcomingRelease || detail.data.releaseDate || "电影");
+  const warnings = (detail.data.episodes || []).filter(episode => episode.numberingWarning);
   const attentionCount = (detail.data.episodes || []).filter(
     (episode) => episodeBucket(episode) === "attention",
   ).length;
@@ -400,6 +401,13 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         </details>}
         {isSeries ? <section className="subscription-episodes">
           <h2>分集状态</h2>
+          {warnings.length > 0 && <details className="secondary-details">
+            <summary>跨季编号需核对 · {warnings.length} 集</summary>
+            <p>请对照原文件和入库编号。已有文件会保留，请勿按集号批量覆盖。</p>
+            {warnings.map(row => <p className="break-all" key={row.season + "-" + row.episode}>
+              <strong>已入库 {episodeCode(row.season, row.episode)}</strong> · {row.numberingWarning}
+            </p>)}
+          </details>}
           {inventoryAvailable && detail.data.episodes.some((episode) => episode.deliveryReceipt) && (
             <details className="secondary-details" aria-label="NAS 入库回执"><summary>入库回执</summary>
               <p>回执只确认 STRM 已写入 NAS，不代表播放器已收录。</p>

@@ -4994,6 +4994,8 @@ export interface components {
             taskId: string | null;
             /** Title */
             title: string;
+            /** Watchreason */
+            watchReason?: string | null;
         };
         /** GapJob */
         GapJob: {
@@ -5409,6 +5411,8 @@ export interface components {
             providerState?: string | null;
             /** Receivecheckcount */
             receiveCheckCount?: number | null;
+            /** Receivedirectory */
+            receiveDirectory?: string | null;
             /** Relatedepisodecount */
             relatedEpisodeCount?: number | null;
             /** Relatedtasks */
@@ -5454,6 +5458,8 @@ export interface components {
             unconfirmedChecks?: number | null;
             /** Updatedat */
             updatedAt: string;
+            /** Watchreason */
+            watchReason?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -5640,6 +5646,8 @@ export interface components {
             providerState?: string | null;
             /** Receivecheckcount */
             receiveCheckCount?: number | null;
+            /** Receivedirectory */
+            receiveDirectory?: string | null;
             /** Relatedepisodecount */
             relatedEpisodeCount?: number | null;
             /** Resourceid */
@@ -5683,6 +5691,8 @@ export interface components {
             unconfirmedChecks?: number | null;
             /** Updatedat */
             updatedAt: string;
+            /** Watchreason */
+            watchReason?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -5718,6 +5728,10 @@ export interface components {
             queue: {
                 [key: string]: components["schemas"]["JobQueueBucket"];
             };
+            /** Watchfunctions */
+            watchFunctions?: {
+                [key: string]: number;
+            } | null;
         } & {
             [key: string]: unknown;
         };
@@ -8110,6 +8124,8 @@ export interface components {
              * @enum {string}
              */
             inventoryState?: "present" | "missing" | "unknown";
+            /** Numberingwarning */
+            numberingWarning?: string | null;
             pipelineState?: components["schemas"]["TaskState"] | null;
             resourceWait?: components["schemas"]["ResourceWait"] | null;
             /** Retryable */
@@ -8122,6 +8138,8 @@ export interface components {
             taskId?: string | null;
             /** Title */
             title?: string | null;
+            /** Watchreason */
+            watchReason?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -8441,6 +8459,8 @@ export interface components {
             matchReasons: string[];
             /** Originid */
             originId?: string | null;
+            /** Priordownloadwarning */
+            priorDownloadWarning?: string | null;
             /** Publishedat */
             publishedAt?: string | null;
             /** Qualityscore */
@@ -9200,6 +9220,8 @@ export interface components {
              * @default false
              */
             canReplaceSource?: boolean;
+            /** Confirmablefileids */
+            confirmableFileIds?: string[] | null;
             /** Confirmedpacks */
             confirmedPacks?: components["schemas"]["ConfirmedTransferPack"][];
             fileCheckOutcome?: components["schemas"]["TransferFileCheckOutcome"] | null;
@@ -11251,7 +11273,7 @@ export interface operations {
                 cursor?: string | null;
                 limit?: number;
                 attention?: ("episode_mapping" | "original_transfer" | "original_file") | null;
-                disposition?: ("human" | "history") | null;
+                disposition?: ("human" | "history" | "watch") | null;
             };
             header?: never;
             path?: never;

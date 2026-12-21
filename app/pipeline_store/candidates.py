@@ -137,6 +137,22 @@ class PipelineStoreCandidates:
         # 99.5%（43.5 万行里的 43.4 万行）。
         return changed
 
+    def _prior_download_warning(self, task_id: str, url: str) -> str | None:
+        prior = self.conn.execute("""
+            SELECT old.season, old.episode FROM pipeline_task task
+            JOIN episode_transfer_submission s ON s.drive_id=json_extract(task.delivery_context_json,'$.drive_id')
+            JOIN pipeline_task old ON old.id=s.task_id AND old.tmdb_id=task.tmdb_id
+            JOIN transfer_job j ON j.id=s.transfer_job_id
+            WHERE task.id=? AND s.source_sha256=? AND s.no_effect_at IS NULL AND s.whole_pack=1
+              AND task.media_kind='tv' AND (old.season,old.episode)<>(task.season,task.episode)
+              AND j.state='completed' AND json_valid(j.submit_result_json)
+              AND json_type(j.submit_result_json,'$.snapshotTruncated')='true'
+            ORDER BY j.updated_at DESC LIMIT 1""", (task_id, resource_share_hash(url))).fetchone()
+        if prior:
+            return (f"同一资源已用于 S{prior[0]:02d}E{prior[1]:02d}，历史清单不完整。"
+                    "请先核对跨季编号或选择其他来源，不会重复下载。")
+        return None
+
     def candidates(self, task_id: str, internal: bool = False) -> List[Dict[str, Any]]:
         rows = self.conn.execute(
             """SELECT candidate.*, health.state AS link_state, health.summary AS link_summary,
@@ -179,6 +195,8 @@ class PipelineStoreCandidates:
             item["requires_numbering_confirmation"] = (
                 "已核对来源编号，转存需另行确认" in item["match_reasons"]
             )
+            if not internal and item["requires_numbering_confirmation"]:
+                item["prior_download_warning"] = self._prior_download_warning(task_id, item["url"])
             item["access_code_configured"] = bool(item.get("_access_code"))
             item["access_code"] = str(item.get("_access_code") or "") or None
             item["share_url"] = canonical_share_url(
@@ -474,6 +492,9 @@ class PipelineStoreCandidates:
             if not self.conn.in_transaction:
                 self.conn.execute("BEGIN IMMEDIATE")
             task = self.dependencies.get_task(task_id)
+            from app.services.episode_eligibility import subscription_wants_task
+            if task.get("subscription_id") and not subscription_wants_task(self.conn, task_id):
+                raise ValueError("订阅已暂停、归档或范围已变化，请刷新订阅后再选源")
             # An inbox decision belongs to this pending snapshot. A second browser
             # must not select a different candidate after the first has queued transfer.
             if expected_decision_at is not None and (
@@ -518,6 +539,8 @@ class PipelineStoreCandidates:
                 raise ValueError('资源编号尚未对应当前剧集，请先核对该来源编号') from None
             if reviewed and not confirm_reviewed_numbering:
                 raise ValueError("来源编号已确认，请单独确认提交 115 转存")
+        if reviewed and (warning := self._prior_download_warning(task_id, candidate["url"])):
+            raise ValueError(warning)
         transfer_type = candidate["transfer_type"] or transfer_type_for_url(candidate["url"])
         health = (
             None

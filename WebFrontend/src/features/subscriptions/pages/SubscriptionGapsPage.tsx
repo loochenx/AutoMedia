@@ -20,7 +20,7 @@ const endpoint = "/api/v1/subscriptions/gaps";
 const limit = 30;
 // Gap row labels also include read-only history. Canonical decision routes are
 // only for known inbox reasons; unclassifiable holds stay on exact job details.
-const inboxDecisions = new Set(["核对剧集编号", "选择资源"]);
+const inboxDecisions = new Set(["核对剧集编号", "选择资源", "核验历史文件"]);
 
 function groupRepeatedReasons(rows: Gap[]): Gap[][] {
   const groups = new Map<string, Gap[]>();
@@ -163,6 +163,9 @@ export function SubscriptionGapsPage() {
                     : withGapOrigin(jobDetailUrl(`media:${gap.taskId}`), params)}
                   state={openDecision ? { backgroundLocation: location, decisionReturn: "/subscriptions/gaps?" + params.toString(), decisionReturnState: returnState } : returnState}>
                   {gap.decisionLabel || "处理缺集"}</Link>}
+                {gap.taskId && gap.watchReason && !gap.canSearch && !gap.requiresDecision && !workActive &&
+                  <Link className="button-link quiet" to={withGapOrigin(jobDetailUrl(`media:${gap.taskId}`), params)}
+                    state={returnState}>查看任务记录</Link>}
                 <SearchHistory gap={gap} />
               </article>;
             };

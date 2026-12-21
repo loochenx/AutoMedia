@@ -221,7 +221,7 @@ test("原下载未确认时即时展示已保存的核查结论，只读取不�
   await page.goto("/subscriptions/sub-review?episode=1x47&task=task-review&action=files");
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "从 115 核对文件" }).click();
-  await expect(dialog.getByText("核查已结束：115 没有返回唯一的原下载记录", { exact: false })).toBeVisible();
+  await expect(dialog.getByText("自动核查已停止，可手动重查。115 没有返回唯一的原下载记录", { exact: false })).toBeVisible();
   await expect(dialog.getByText("未能确认原下载文件")).toBeVisible();
   await expect(dialog.getByText("已保存原下载清单")).toHaveCount(0);
   expect(writes).toEqual(["/api/v1/tasks/task-review/recheck-transfer-files"]);

@@ -54,6 +54,7 @@ export function CandidateCard({ item, busy, onSelect }: { item: TaskCandidate; b
           <span className="candidate-meta">{meta.join(" · ")}</span>
           {originUrl && <a href={originUrl} target="_blank" rel="noreferrer">原消息</a>}
         </p>
+        {item.priorDownloadWarning && <p className="op-failed">{item.priorDownloadWarning}</p>}
         {Boolean(item.matchReasons?.length) && (
           <p className="candidate-reasons">
             {item.matchReasons.map((reason: string) => <span key={reason}>{reason}</span>)}
@@ -70,7 +71,7 @@ export function CandidateCard({ item, busy, onSelect }: { item: TaskCandidate; b
       </div>
       <button
         className="primary"
-        disabled={busy || (item.transferType === "share" && item.linkState === "bad")}
+        disabled={busy || !!item.priorDownloadWarning || (item.transferType === "share" && item.linkState === "bad")}
         onClick={onSelect}
       >
         选择资源

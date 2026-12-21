@@ -955,8 +955,11 @@ def test_historical_uncertain_reservation_hides_retry_in_list_and_detail(tmp_pat
 
     assert JobStore(connection).clear_failed()["hiddenMediaTasks"] == 0
     decision = decision_page(connection, "", "resources", 1, None, decision_id=detail["id"])
-    assert decision["items"][0]["reason"] == "original_transfer"
-    assert decision["items"][0]["transferReview"] == "record"
+    assert not decision["items"]
+    assert detail["watchReason"] == "record"
+    assert read.summary()["watchFunctions"]["transfer"] == 1
+    assert read.list(disposition="watch")["items"][0]["id"] == detail["id"]
+    assert not read.list(disposition="human")["items"]
 
 
 def test_unknown_policy_hold_hides_candidate_selection_and_machine_code(tmp_path):
@@ -4676,13 +4679,15 @@ def test_dismissed_file_review_stays_hidden_only_for_current_inventory(tmp_path)
     ))
     pipeline.set_fields(task["id"], state="failed", failure_code="file_identity_unconfirmed", retryable=False)
     with conn:
-        conn.execute("INSERT INTO job_center_media_dismissal SELECT id,updated_at,updated_at FROM pipeline_task")
         conn.execute("""INSERT INTO media_asset(id,root_id,path,first_seen_scan_id,last_seen_scan_id)
             VALUES ('asset','root','e42.strm','scan','scan')""")
         conn.execute("""INSERT INTO asset_version(id,asset_id,fingerprint,observation_json,scan_id,created_at)
             VALUES ('v','asset','fingerprint','{}','scan','now')""")
         conn.execute("UPDATE media_asset SET current_version_id='v' WHERE id='asset'")
         conn.execute("INSERT INTO episode_inventory_asset VALUES('v',1,'scan',?,1,42,?)", (sub["tmdb_id"], "b"*64))
+    assert not decision_page(conn, "", "all", 1, None)["items"]
+    with conn:
+        conn.execute("INSERT INTO job_center_media_dismissal SELECT id,updated_at,updated_at FROM pipeline_task")
     assert not decision_page(conn, "", "all", 1, None)["items"]
     with conn:
         conn.execute("UPDATE media_asset SET state='missing' WHERE id='asset'")

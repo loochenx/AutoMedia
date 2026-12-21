@@ -174,7 +174,8 @@ def test_approval_parks_the_actual_bound_task_without_dispatch(tmp_path):
     assert not engine.store.candidates(wanted["id"])
 
 
-def test_explicit_selection_authorizes_only_the_current_reviewed_source(tmp_path):
+@pytest.mark.parametrize("inactive", [None, "pause", "scope", "archive"])
+def test_explicit_selection_authorizes_only_the_current_reviewed_source(tmp_path, inactive):
     from current_pipeline import engine_for, movie_subscription
     from app.services.episode_identity.candidates import candidate_proof
     from app.services.episode_identity.metadata_store import EpisodeMetadataStore
@@ -201,6 +202,23 @@ def test_explicit_selection_authorizes_only_the_current_reviewed_source(tmp_path
     candidate, = engine.store.candidates(task_id)
     candidate_id = candidate["id"]
     assert candidate["requires_numbering_confirmation"]
+    if inactive:
+        from app.application.subscription_commands import SubscriptionCommands
+        from app.job_center.decision_inbox import decision_page
+        revision = engine.store.get_task(task_id)["updated_at"]
+        commands = SubscriptionCommands(conn)
+        if inactive == "archive":
+            commands.archive(sub["id"])
+        else:
+            commands.update_native(sub["id"], {"enabled": False} if inactive == "pause" else {"startEpisode": 40})
+        assert not decision_page(conn, "", "all", 10, None)["items"]
+        for expected in [revision, None]:
+            with pytest.raises(ValueError, match="订阅已暂停"):
+                engine.store.select_candidate(task_id, candidate_id, confirm_reviewed_numbering=True,
+                                              expected_decision_at=expected)
+        assert engine.store.get_task(task_id)["updated_at"] != revision
+        assert engine.store.selected_candidate(task_id) is None
+        return
     for force in (False, True):
         with pytest.raises(ValueError, match="请单独确认提交"):
             engine.store.select_candidate(task_id, candidate_id, force=force)
@@ -315,7 +333,15 @@ def test_original_acquisition_preview_uses_current_numbering_without_writes(
         token = preview(conn, resource, statement)["proposals"][0]["token"]
         assert approve(conn, resource, statement, token)["rematched"] == 1
     candidate, = engine.store.candidates(task_id)
+    if scenario == "partial":
+        assert "S01E01" in candidate["prior_download_warning"]
+        with pytest.raises(ValueError, match="历史清单不完整"):
+            engine.store.select_candidate(task_id, candidate["id"], confirm_reviewed_numbering=True)
+        # Simulate a complete manifest at selection, later truncated during recovery.
+        engine.store.update_transfer(transfer["id"], submit_result={"snapshotTruncated": False})
     selected = engine.store.select_candidate(task_id, candidate["id"], confirm_reviewed_numbering=True)
+    if scenario == "partial":
+        engine.store.update_transfer(transfer["id"], submit_result={"snapshotTruncated": True})
     with conn:
         conn.execute("BEGIN")
         needed = candidate_proof(conn, selected, engine.store.selected_candidate(task_id))

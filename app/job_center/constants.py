@@ -160,16 +160,7 @@ TRANSFER_REVIEW_SQL = f"""
 delivery_reservation_id IS NOT NULL AND failure_stage IS 'transfer'
 AND COALESCE(failure_code,'') IN ({", ".join(repr(code) for code in sorted(TRANSFER_RECONCILIATION_CODES))})
 """
-DISMISSIBLE_FAILURE_SQL = f"""
-task.state = 'failed' AND NOT (
-  (COALESCE(task.delivery_hold_reason,'')='identity_original_transfer_review'
-   OR COALESCE(task.failure_code,'') IN (
-     'identity_prior_acquisition_requires_reconciliation','transfer_timeout',
-     'file_identity_unconfirmed','file_not_matched','file_target_conflict'
-   )
-   OR ({TRANSFER_REVIEW_SQL}))
-  AND substr(COALESCE(task.completion_policy,''),1,7)<>'legacy_'
-  AND EXISTS (SELECT 1 FROM subscription sub WHERE sub.id=task.subscription_id
+CURRENT_DEMAND_SQL = """EXISTS (SELECT 1 FROM subscription sub WHERE sub.id=task.subscription_id
               AND sub.enabled=1 AND sub.archived_at IS NULL
               AND (task.media_kind='movie' OR (
                 (sub.season=task.season OR (sub.season IS NULL AND task.season>0))
@@ -183,7 +174,17 @@ task.state = 'failed' AND NOT (
       AND i.tmdb_id=task.tmdb_id AND i.season=task.season AND i.episode=task.episode
       AND NOT EXISTS (SELECT 1 FROM asset_scan_issue issue
                       WHERE issue.scan_id=a.last_seen_scan_id AND issue.path=a.path)
-  )
+  )"""
+DISMISSIBLE_FAILURE_SQL = f"""
+task.state = 'failed' AND NOT (
+  (COALESCE(task.delivery_hold_reason,'')='identity_original_transfer_review'
+   OR COALESCE(task.failure_code,'') IN (
+     'identity_prior_acquisition_requires_reconciliation','transfer_timeout',
+     'file_identity_unconfirmed','file_not_matched','file_target_conflict'
+   )
+   OR ({TRANSFER_REVIEW_SQL}))
+  AND substr(COALESCE(task.completion_policy,''),1,7)<>'legacy_'
+  AND ({CURRENT_DEMAND_SQL})
 )
 """
 PIPELINE_VISIBLE_SQL = f"""

@@ -26,6 +26,8 @@ const IDLE_STATES = new Set(["not_aired", "air_date_unknown", "not_in_library", 
 
 export function episodeBucket(episode: SubscriptionEpisode): string {
   if (episodeWorkActive(episode.episodeWork)) return "running";
+  if (episode.inventoryState === "present") return "pending";
+  if (episode.watchReason) return "waiting";
   if (episode.deliveryHeld || ATTENTION_STATES.has(episode.status)
     || episode.canRetry || episode.canSelectCandidate || episode.resourceWait?.reason === "source_numbering") return "attention";
   if (episode.status === "waiting_resource" || episode.resourceWait?.reason === "link_backoff") return "waiting";
@@ -140,9 +142,9 @@ export function EpisodeCard({
 } & EpisodeTaskActions) {
   const taskId = episode.taskId;
   const { pathname, search } = useLocation();
-  const statusLabel = episodeStatusLabel(episode.deliveryHeld ? "delivery_held" : episode.status);
+  const statusLabel = episode.watchReason === "inactive" ? "暂不可处理" : episode.watchReason ? "待核实" : episodeStatusLabel(episode.deliveryHeld ? "delivery_held" : episode.status);
   const stageLabel = episode.failureStage ? pipelineStageLabel(episode.failureStage) : "";
-  const failureMessage = episode.deliveryHeld ? episode.deliveryHoldReason : episode.failure?.message;
+  const failureMessage = episode.watchReason === "incomplete_history" ? "历史清单不完整，未重新下载" : episode.deliveryHeld ? episode.deliveryHoldReason : episode.failure?.message;
   const resourceWait = episode.resourceWait;
   const refreshResources = resourceWait?.reason === "no_verified_resource" ? onRefreshResources : undefined;
   const reviewNumbering = resourceWait?.reason === "source_numbering";
@@ -180,7 +182,7 @@ export function EpisodeCard({
         {resourceWait.retryAt && ` · 重试时间 ${dateTimeLabel(resourceWait.retryAt)}`}</p>}
       {!movie && episode.episodeWork && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
       {!movie && taskId && episode.inventoryState !== "present" &&
-        <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search }}>查看任务</Link>}
+        <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search }}>{episode.watchReason && episode.watchReason !== "inactive" ? "查看转存记录" : "查看任务"}</Link>}
       {movie && taskId && canAct && (
         <div className="episode-actions">
           {episode.deliveryHeld && episode.canConfirmFile &&

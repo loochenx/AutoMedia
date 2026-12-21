@@ -66,6 +66,7 @@ class RecoveryReview:
     local_asset_version_id: str | None = None
     can_replace_source: bool = False
     can_recheck_files: bool = False
+    confirmable_file_ids: list[str] | None = None
     confirmed_packs: list[dict[str, str | bool]] = field(default_factory=list)
     file_check_outcome: dict | None = None
 
@@ -238,6 +239,8 @@ class CompletedTransferRecovery:
         ).fetchone()
         if subscription is None or not subscription["enabled"] or subscription["archived_at"]:
             raise ValueError("订阅已暂停或归档，请先恢复订阅")
+        if not subscription_wants_task(self.conn, task_id):
+            raise ValueError("本集已不在当前订阅范围内或正在重新核对")
         context = held or self.context(task)
         if task.get('failure_code') == 'file_target_conflict' and not isinstance(context, FrozenDeliveryContextV2):
             raise ValueError('该任务缺少可核对的原始剧集身份')
@@ -359,12 +362,26 @@ class CompletedTransferRecovery:
                         return RecoveryReview(*common, "blocked", NUMBERING_WARNING, CROSS_SEASON,
                             confirmed_packs=self._confirmed_pack_options(task, transfer, context))
                 replaceable = self._can_replace_source(task, transfer, context)
+                eligible = None
+                if isinstance(context, FrozenDeliveryContextV2):
+                    from app.services.episode_identity.execution_files import _preview_received_files
+
+                    preview = _preview_received_files(self.conn, task, transfer, files=transfer.get("discovered_files") or [])
+                    if preview is not None:
+                        eligible = [m.file.file_id for m in preview[1]
+                                    if m.state == "resolved" and m.episode_ids == (preview[0],)]
+                    if eligible == []:
+                        return RecoveryReview(
+                            *common, "blocked",
+                            "本批没有本集，可保留原记录并换源补集" if replaceable else "没有可确认的本集文件，请核对原始清单和集号",
+                            "no_matching_file", can_replace_source=replaceable, confirmable_file_ids=[],
+                        )
                 if replaceable and self._cutover_owner(task_id):
                     return RecoveryReview(*common, "blocked", "原转存清单不含本集，可保留原记录并换源补集",
                                           "held_transfer_missing", can_replace_source=True)
                 return RecoveryReview(
                     *common, "choose_file", "未找到唯一对应本集的文件，请核对原转存", "file_ambiguous",
-                    can_replace_source=replaceable,
+                    can_replace_source=replaceable, confirmable_file_ids=eligible,
                 )
             _proof(chosen)
             candidate = self.local_adoption.candidate(task,context)
@@ -372,7 +389,8 @@ class CompletedTransferRecovery:
                 return RecoveryReview(*common,'adopt_existing',
                     '库存已有对应文件，可核验原转存身份并收编，不再移动或交付文件','local_asset_present',
                     chosen['id'],candidate['asset_id'],candidate['asset_version_id'])
-            return RecoveryReview(*common, "ready", "可复用原转存文件；恢复前会重新核对文件", "matched", chosen["id"])
+            return RecoveryReview(*common, "ready", "可复用原转存文件；恢复前会重新核对文件", "matched", chosen["id"],
+                                  confirmable_file_ids=[chosen["id"]] if isinstance(context, FrozenDeliveryContextV2) else None)
         except (ValueError, KeyError) as exc:
             code = exc.code if isinstance(exc, DeliveryContextError) else "recovery_blocked"
             reason = "冻结目录、账号或密钥已变化，请先核对" if isinstance(exc, DeliveryContextError) else str(exc)
@@ -395,6 +413,14 @@ class CompletedTransferRecovery:
             from app.services.episode_identity.execution_files import received_numbering_conflict
             if received_numbering_conflict(self.conn, task, transfer, file_id=file_id):
                 raise ValueError(NUMBERING_WARNING)
+            from app.services.episode_identity.execution_files import _preview_received_files
+            preview = _preview_received_files(self.conn, task, transfer, files=transfer.get("discovered_files") or [])
+            if preview is not None and not any(
+                m.file.file_id == file_id and m.state == "resolved" and m.episode_ids == (preview[0],)
+                for m in preview[1]
+            ):
+                from app.contracts.episode_identity import EpisodeIdentityError
+                raise EpisodeIdentityError("original_file_target_unconfirmed")
         return task, transfer, context
 
     def _can_recheck_manifest(self, task: Row, transfer: Row, context: FrozenDeliveryContext) -> bool:
@@ -520,7 +546,7 @@ class CompletedTransferRecovery:
         if inherited:
             if not held_file_review(task) and (
                 task["state"] != "failed" or task.get("failure_stage") != "transfer"
-                or task.get("failure_code") != "file_identity_unconfirmed"
+                or task.get("failure_code") not in {"file_identity_unconfirmed", "file_target_conflict"}
                 or task.get("completion_policy") != "asset_delivery_v1"
             ):
                 raise ValueError("请在原转存任务中核对已接收文件")
@@ -930,7 +956,7 @@ class CompletedTransferRecovery:
         proposal = self._prior_file_snapshot(task_id)
         if proposal is None:
             return RecoveryRemoteCheck(
-                "unmatched", "没有能唯一核验的历史文件；没有重新提交或入库。", 0, 0, False,
+                "unmatched", "本地记录不足，未查询 115，也未重新提交或入库。", 0, 0, False,
             )
         placeholder = self._unused_placeholder(task_id, proposal)
         _, client = self.drive(proposal.drive_id)

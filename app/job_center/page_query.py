@@ -8,7 +8,7 @@ from typing import Literal
 from app.contracts.api_responses import JobPage
 from app.file_work import READ_QUERY_PROGRESS_OPCODES, filesystem_work
 
-JobDisposition = Literal["human", "history"]
+JobDisposition = Literal["human", "history", "watch"]
 JobAttention = Literal["episode_mapping", "original_transfer", "original_file"]
 
 

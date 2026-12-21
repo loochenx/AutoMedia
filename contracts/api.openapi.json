@@ -4374,6 +4374,17 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "watchReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watchreason"
           }
         },
         "required": [
@@ -5748,6 +5759,17 @@
             ],
             "title": "Receivecheckcount"
           },
+          "receiveDirectory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receivedirectory"
+          },
           "relatedEpisodeCount": {
             "anyOf": [
               {
@@ -5940,6 +5962,17 @@
           "updatedAt": {
             "title": "Updatedat",
             "type": "string"
+          },
+          "watchReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watchreason"
           }
         },
         "required": [
@@ -6658,6 +6691,17 @@
             ],
             "title": "Receivecheckcount"
           },
+          "receiveDirectory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receivedirectory"
+          },
           "relatedEpisodeCount": {
             "anyOf": [
               {
@@ -6843,6 +6887,17 @@
           "updatedAt": {
             "title": "Updatedat",
             "type": "string"
+          },
+          "watchReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watchreason"
           }
         },
         "required": [
@@ -6998,6 +7053,31 @@
             },
             "title": "Queue",
             "type": "object"
+          },
+          "watchFunctions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "search",
+                    "transfer",
+                    "organize",
+                    "strm",
+                    "delivery",
+                    "sync",
+                    "system"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watchfunctions"
           }
         },
         "required": [
@@ -15091,6 +15171,17 @@
             "title": "Inventorystate",
             "type": "string"
           },
+          "numberingWarning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numberingwarning"
+          },
           "pipelineState": {
             "anyOf": [
               {
@@ -15156,6 +15247,17 @@
               }
             ],
             "title": "Title"
+          },
+          "watchReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watchreason"
           }
         },
         "required": [
@@ -16439,6 +16541,17 @@
               }
             ],
             "title": "Originid"
+          },
+          "priorDownloadWarning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priordownloadwarning"
           },
           "publishedAt": {
             "anyOf": [
@@ -19258,6 +19371,20 @@
             "title": "Canreplacesource",
             "type": "boolean"
           },
+          "confirmableFileIds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmablefileids"
+          },
           "confirmedPacks": {
             "items": {
               "$ref": "#/components/schemas/ConfirmedTransferPack"
@@ -20236,7 +20363,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.3.8"
+    "version": "6.3.9"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -23097,7 +23224,8 @@
                 {
                   "enum": [
                     "human",
-                    "history"
+                    "history",
+                    "watch"
                   ],
                   "type": "string"
                 },

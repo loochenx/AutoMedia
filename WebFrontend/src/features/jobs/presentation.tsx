@@ -133,11 +133,12 @@ const originalTransferReviewCodes = new Set([
   "original_transfer_failed", "original_file_content_changed",
 ]);
 
-type ReviewJob = Pick<JobSummary, "canReviewHeldTransfer" | "kind" | "state" | "error" | "deliveryHeld" | "deliveryHoldCode" |
+type ReviewJob = Pick<JobSummary, "watchReason" | "canReviewHeldTransfer" | "kind" | "state" | "error" | "deliveryHeld" | "deliveryHoldCode" |
   "subscriptionId" | "season" | "episode" | "domainTaskId" | "id">;
 
 export function episodeReviewAction(job: ReviewJob) {
   if (job.kind !== "media_pipeline") return null;
+  if (job.watchReason) return { code: "original_request" as const, label: "查看转存记录", href: jobDetailUrl(job.id), record: true };
   if (job.canReviewHeldTransfer && job.deliveryHeld && job.subscriptionId && job.domainTaskId) {
     return { code: "original_request" as const, label: transferReviewLabels.files.action, href: subscriptionUrl(job, "files"), record: false };
   }

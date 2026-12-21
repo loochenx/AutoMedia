@@ -198,9 +198,10 @@ def test_conflict_recovery_requires_original_file_positive_proof_and_keeps_the_p
     remote=SimpleNamespace(list=AsyncMock(return_value=[SimpleNamespace(**files[0],is_directory=False)]),offload=AsyncMock())
     monkeypatch.setattr(engine,'_drive',lambda drive_id: ({'id':drive_id},remote))
     recovery=engine.transfer_recovery
-    assert recovery.review(task['id']).status=='choose_file'
+    assert recovery.review(task['id']).status=='blocked'
     with pytest.raises(EpisodeIdentityError,match='original_file_target_unconfirmed'):
         asyncio.run(recovery.confirm(task['id'],files[0]['id']))
+    remote.list.assert_not_awaited()
     assert conn.execute('SELECT count(*) FROM completed_transfer_recovery').fetchone()[0]==0
 
     publish(target)

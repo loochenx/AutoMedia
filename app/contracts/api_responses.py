@@ -108,6 +108,7 @@ class TransferFileCheckOutcome(TransportModel):
 
 
 class TransferRecoveryReview(TransportModel):
+    confirmableFileIds: list[str] | None = None
     taskId: str
     taskVersion: str
     transferId: str | None
@@ -170,6 +171,7 @@ class EpisodeWork(BaseModel):
 
 
 class JobSummary(TaskStatus):
+    watchReason: str | None = None
     canReviewHeldTransfer: bool | None = None
     id: str
     module: JobModule
@@ -204,6 +206,7 @@ class JobSummary(TaskStatus):
     providerProgress: int | float | None = None
     providerMessage: str | None = None
     targetDir: str | None = None
+    receiveDirectory: str | None = None
     elapsedSeconds: int | float | None = None
     nextCheckAt: str | None = None
     lastReceiveCheckedAt: str | None = None
@@ -293,6 +296,7 @@ class JobSummaryResponse(TransportModel):
     modules: dict[JobModule, JobCounts]
     functions: dict[JobFunction, JobCounts]
     queue: dict[JobFunction, JobQueueBucket]
+    watchFunctions: dict[JobFunction, int] | None = None
     humanFunctions: dict[JobFunction, int] | None = None
     historyFunctions: dict[JobFunction, int] | None = None
     attentionCount: int
@@ -360,6 +364,8 @@ class SubscriptionDeliveryBatch(BaseModel):
 
 
 class SubscriptionEpisode(TransportModel):
+    watchReason: str | None = None
+    numberingWarning: str | None = None
     episodeWork: EpisodeWork | None = None
     season: int
     episode: int

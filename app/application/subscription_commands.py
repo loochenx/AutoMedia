@@ -88,14 +88,28 @@ class SubscriptionCommands:
             ).fetchone()
             if create_only and stored:
                 raise SubscriptionAlreadyExists("该范围已有归档订阅，请查看原记录后恢复")
-            if create_only and command.kind == "tv" and self.conn.execute(
+            if command.kind == "tv" and self.conn.execute(
                 """SELECT 1 FROM subscription WHERE kind='tv' AND tmdb_id=? AND archived_at IS NULL
-                   AND (season IS NULL OR ? IS NULL)""", (command.tmdb_id, command.season),
+                   AND (season IS NULL OR ? IS NULL) AND (season IS NOT ? OR ?)""",
+                (command.tmdb_id, command.season, command.season, create_only),
             ).fetchone():
                 raise SubscriptionAlreadyExists("整剧与分季订阅的范围重叠，请查看原订阅")
             if stored:
                 self._require_reconcile(stored["id"])
             return self._rules().create(command)
+
+    def _check_scope(self, row: sqlite3.Row, season: int | None) -> None:
+        if row["kind"] == "tv" and self.conn.execute(
+            """SELECT 1 FROM subscription WHERE id<>? AND kind='tv' AND tmdb_id=?
+               AND archived_at IS NULL AND (season IS NULL OR ? IS NULL OR season=?)""",
+            (row["id"], row["tmdb_id"], season, season),
+        ).fetchone():
+            raise SubscriptionConflict("整剧或分季范围与已有订阅重叠，请查看原订阅")
+
+    def _expire_selection(self, subscription_id: str) -> None:
+        # Invalidate forms opened before a pause, including after a later restore.
+        self.conn.execute("""UPDATE pipeline_task SET updated_at=?
+            WHERE subscription_id=? AND state='awaiting_selection'""", (iso(), subscription_id))
 
     def update_native(self, subscription_id: str, changes: dict[str, Any]) -> None:
         """Apply management preferences atomically, preserving player identity."""
@@ -130,6 +144,10 @@ class SubscriptionCommands:
                     raise SubscriptionConflict("归档订阅请先恢复")
                 if current["kind"] == "movie" and "season" in values:
                     values["season"] = None
+                if "season" in values and current["archived_at"] is None:
+                    self._check_scope(current, values["season"])
+                if any(k in values and current[columns[k]] != values[k] for k in ("season", "enabled", "startEpisode")):
+                    self._expire_selection(subscription_id)
                 for key, value in values.items():
                     if key == "enabled":
                         value = int(value)
@@ -152,6 +170,7 @@ class SubscriptionCommands:
     def archive(self, subscription_id: str) -> None:
         with command_transaction(self.conn):
             self._rules().archive(subscription_id)
+            self._expire_selection(subscription_id)
             self._cancel_unstarted(subscription_id, strict=False)
             self.conn.execute("UPDATE subscription SET player_cancelled_at=NULL WHERE id=?", (subscription_id,))
             self._source(subscription_id, "native", False)
@@ -159,6 +178,9 @@ class SubscriptionCommands:
     def restore(self, subscription_id: str) -> str:
         with command_transaction(self.conn):
             self._require_reconcile(subscription_id)
+            current = self.conn.execute("SELECT * FROM subscription WHERE id=?", (subscription_id,)).fetchone()
+            if current is not None:
+                self._check_scope(current, current["season"])
             job_id = self._rules().restore(subscription_id)
             self._source(subscription_id, "native", True)
             return job_id

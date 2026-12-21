@@ -133,7 +133,7 @@ test("待办区分本地记录、115 目录和本集文件，读取记录不访�
     const item = rows[prior ? 1 : 0];
     return r.fulfill({ json: { ...item, kind: "media_pipeline", domainTaskId: item.ownerId, state: "failed",
       error: { code: prior ? "identity_prior_acquisition_requires_reconciliation" : "provider_unconfirmed" },
-      targetDir: path, transferType: "share", providerReceiveId: received ? "receipt-7" : null, events: [] } });
+      targetDir: "/工作目录", receiveDirectory: path, transferType: "share", providerReceiveId: received ? "receipt-7" : null, events: [] } });
   });
   await page.goto("/jobs/inbox");
   const card = page.locator("li.decision-item-card").first();
@@ -158,7 +158,27 @@ test("待办区分本地记录、115 目录和本集文件，读取记录不访�
   await expect(page.getByText(path)).toBeVisible();
   await page.getByRole("link", { name: "返回待办" }).click();
   await page.getByRole("link", { name: "查找已有文件" }).click();
-  await expect(dialog.getByText(/找到匹配文件后/)).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "查询 115 目录" })).toBeVisible();
+  await expect(dialog.getByText(/先查本地清单/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "核验历史文件" })).toBeVisible();
   expect(unexpected).toEqual([]);
+});
+
+
+test("待核实记录单独计数并可从空待办打开", async ({page}) => {
+  await installMobileFixtures(page);
+  const flags = {decisionInbox: true, decisionDeepLinks: true};
+  await page.route("**/api/v1/jobs/summary", r => r.fulfill({json: {
+    ...flags, functions: {}, modules: {}, queue: {}, watchFunctions: {transfer: 1},
+  }}));
+  await page.route("**/api/v1/reviews/inbox?*", r => r.fulfill({json: {items: [], total: 0, nextCursor: null, asOf: "now"}}));
+  await page.route("**/api/v1/jobs?*", r => {
+    const watch = new URL(r.request().url()).searchParams.get("disposition") === "watch";
+    return r.fulfill({json: {items: watch ? [{id: "media:old", kind: "media_pipeline", title: "待核实剧集",
+      state: "failed", watchReason: "record", error: {code: "provider_unconfirmed", message: "未核实"}}] : [], nextCursor: null}});
+  });
+  await page.goto("/jobs/inbox");
+  await page.getByRole("link", {name: "查看待核实记录 · 1"}).click();
+  await expect(page.getByText("待核实剧集")).toBeVisible();
+  await expect(page.getByText(/原请求或文件记录尚未核实/)).toBeVisible();
+  await expect(page.getByRole("button", {name: "重试"})).toHaveCount(0);
 });

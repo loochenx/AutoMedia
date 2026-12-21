@@ -213,14 +213,19 @@ class SubscriptionQueries:
             }
         movie_task = None
         episode_actions = episode_activity(self.conn, {t["id"]: t.get("transfer_job_id") for t in tasks}) if is_series else {}
+        from app.application.subscription_attention import delivery_numbering_warnings, watch_reasons
+        reasons = watch_reasons(self.conn, [t["id"] for t in tasks if t["state"] == "failed" or t.get("delivery_hold_reason")])
         for task in reversed(tasks):
             key = (int(task["season"]), int(task["episode"]))
             fields = task_episode_fields(jobs, task)
+            if task["id"] in reasons:
+                fields.update(watchReason=reasons[task["id"]], canCancel=False, canRetry=False, canConfirmFile=False)
             if work := episode_actions.get(task["id"]):
                 fields["episodeWork"] = work
             wait = waits.get(task["id"])
-            if not active_subscription and task["state"] in PRE_TRANSFER:
-                fields.update(canResearch=False, canSelectCandidate=False)
+            if not active_subscription and (task["state"] in PRE_TRANSFER or task["state"] == "failed"):
+                fields.update(canResearch=False, canSelectCandidate=False, canConfirmFile=False, canRetry=False,
+                              canCancel=False, watchReason="inactive")
             if not is_series:
                 air_state = schedule_state(subscription.get("release_date"))
                 movie_task = {
@@ -255,6 +260,9 @@ class SubscriptionQueries:
                         fields["resourceWait"] = wait
                     row.update({"status": task["state"], **fields})
         if by_key:
+            for key, warning in delivery_numbering_warnings(self.conn, tmdb_id).items():
+                if key in by_key and key in present:
+                    by_key[key]["numberingWarning"] = warning
             outputs = catalog_coordinates(self.conn, requested_tmdb_id=tmdb_id)
             for (season, episode), row in by_key.items():
                 coordinate = tmdb_id, season, episode

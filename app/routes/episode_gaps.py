@@ -51,6 +51,7 @@ class GapItem(BaseModel):
     searches: list[GapSearch]
     alternatives: list[GapAlternative] | None = None
     episodeWork: EpisodeWork | None = None
+    watchReason: str | None = None
     requiresDecision: bool = False
     decisionLabel: str | None = None
 

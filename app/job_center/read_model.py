@@ -8,12 +8,14 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.domain import normalize_share_url
+from app.application.subscription_attention import WATCH_REASON_SQL
 from app.pipeline_store.resource_waits import actionable_numbering_task_ids, latest_task_event_sql
 
 from .operations import OPERATIONS, Operation
 from .constants import (
     ACTIVE_STATES,
     DISMISSIBLE_FAILURE_SQL,
+    CURRENT_DEMAND_SQL,
     TRANSFER_REVIEW_SQL,
     FUNCTIONS,
     FUNCTION_LABELS,
@@ -37,7 +39,10 @@ _MEDIA_EVENT_FIELDS_SQL = f"""
 CASE WHEN task.state='cancelled' THEN (
     {latest_task_event_sql('task.id', 'event.stage')}
 ) END AS last_event_stage,
-task.id IN (SELECT value FROM json_each(?)) AS source_numbering_wait
+task.id IN (SELECT value FROM json_each(?)) AS source_numbering_wait,
+({WATCH_REASON_SQL}) AS watch_reason,
+CASE WHEN task.state NOT IN ('failed','awaiting_selection','waiting_resource') AND task.delivery_hold_reason IS NULL
+     THEN 1 WHEN task.subscription_id IS NULL THEN 1 ELSE ({CURRENT_DEMAND_SQL}) END AS current_demand
 """
 _MEDIA_JOB_STATE_SQL = f"CASE WHEN source_numbering_wait THEN 'waiting_user' ELSE {PIPELINE_STATE_SQL} END"
 
@@ -75,7 +80,7 @@ END
 
 # A failed task needs a person only when a supported next step exists. A
 # completed receive being checked by the scheduler does not ask for a second action.
-_HUMAN_MEDIA_SQL = f"""(
+_HUMAN_MEDIA_SQL = f"""(current_demand AND watch_reason IS NULL AND (
     state_group='waiting_user' OR (
         state_group='failed' AND (
             ({_ATTENTION_SQL}) IS NOT NULL OR
@@ -88,7 +93,7 @@ _HUMAN_MEDIA_SQL = f"""(
                AND mapped_task.delivery_hold_reason IS NULL AND mapped_task.episode_hold_reason IS NULL
         )
     )
-)"""
+))"""
 _HUMAN_JOB_SQL = """(state='waiting_user' OR (
     state='failed' AND source='manual' AND retired_at IS NULL
     AND kind NOT IN ('emby_sync','presentation_observe','episode_gap_search','episode_gap_review')
@@ -149,6 +154,7 @@ class JobReadModel:
         functions = {
             function: dict.fromkeys(self.STATE_KEYS, 0) for function in FUNCTIONS
         }
+        watch = dict.fromkeys(FUNCTIONS, 0)
         human = dict.fromkeys(FUNCTIONS, 0)
         history = dict.fromkeys(FUNCTIONS, 0)
         pipeline_rows = self.conn.execute(
@@ -165,8 +171,10 @@ class JobReadModel:
                 SELECT state_group, function_group, COUNT(*) AS n,
                        SUM(state IN ('adopted','cancelled','completed')
                            AND COALESCE(completed_at, updated_at) <= ?) AS clearable_count,
+                       SUM(current_demand AND watch_reason IS NOT NULL) AS watch_count,
                        SUM(dismissible) AS failed_count, SUM({_HUMAN_MEDIA_SQL}) AS human_count,
-                       SUM(state_group IN ('completed','adopted','succeeded','cancelled','failed')
+                       SUM((state_group IN ('completed','adopted','succeeded','cancelled','failed') OR (state_group='waiting_user' AND NOT current_demand))
+                           AND NOT (current_demand AND watch_reason IS NOT NULL)
                            AND NOT {_HUMAN_MEDIA_SQL}) AS history_count
                   FROM mapped mapped_task
                  GROUP BY state_group, function_group""",
@@ -177,6 +185,7 @@ class JobReadModel:
         for row in pipeline_rows:
             clearable_media += int(row["clearable_count"] or 0)
             clearable_failed += int(row["failed_count"])
+            watch[row["function_group"]] += int(row["watch_count"] or 0)
             human[row["function_group"]] += int(row["human_count"] or 0)
             history[row["function_group"]] += int(row["history_count"] or 0)
             key = self.STATE_KEY_ALIASES.get(
@@ -223,6 +232,7 @@ class JobReadModel:
             "modules": result,
             "functions": functions,
             "humanFunctions": human,
+            "watchFunctions": watch,
             "historyFunctions": history,
             "queue": self._queue_summary_rows(job_rows),
             "attentionCount": sum(
@@ -429,7 +439,9 @@ class JobReadModel:
                 filters.append(f"({_ATTENTION_SQL}) = ?")
                 values.append(attention)
             if disposition:
-                filters.append(_HUMAN_MEDIA_SQL if disposition == "human" else f"NOT {_HUMAN_MEDIA_SQL}")
+                watch = "(current_demand AND watch_reason IS NOT NULL)"
+                filters.append({"human": _HUMAN_MEDIA_SQL, "watch": watch,
+                                "history": f"NOT {_HUMAN_MEDIA_SQL} AND NOT {watch}"}[disposition])
             if updated_after:
                 filters.append("updated_at > ?")
                 values.append(updated_after)
@@ -486,7 +498,7 @@ class JobReadModel:
             job_function = function
         else:
             include_jobs = module != "media"
-        if include_jobs and attention is None:
+        if include_jobs and attention is None and disposition != "watch":
             clauses: List[str] = [JOB_HISTORY_VISIBLE_SQL]
             params: List[Any] = []
             if module:

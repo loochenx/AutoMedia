@@ -136,7 +136,7 @@ export function JobDetailPage() {
     && (job.providerState === "pending" || job.providerState === "processing" || job.providerState === "queued");
   const waitsAutomatically = job.resourceWait?.reason === "link_backoff";
   const currentReason = publicJobReason(job);
-  const stateLabelText = taskStateLabel(job);
+  const stateLabelText = job.watchReason ? "待核实" : taskStateLabel(job);
   const deliveryNote = semantics?.deliveryReason !== currentReason && semantics?.deliveryReason !== stateLabelText
     ? semantics?.deliveryReason : undefined;
   const decisionReturn = gapOriginUrl(new URLSearchParams(returnQuery), returnState?.gapSearch)
@@ -263,7 +263,7 @@ export function JobDetailPage() {
                 读的人还得先分辨哪几行是真的。没有就不占地方。 */}
             {job.targetDir && !showRecord && <><span>临时目录</span><strong>{job.targetDir}</strong></>}
             {job.elapsedSeconds != null && <><span>已等待</span><strong>{formatDuration(job.elapsedSeconds)}</strong></>}
-            {job.nextCheckAt && !providerIsProcessing && <><span>下次检查</span><strong>{dateTimeLabel(job.nextCheckAt)}</strong></>}
+            {job.nextCheckAt && !providerIsProcessing && !showRecord && <><span>下次检查</span><strong>{dateTimeLabel(job.nextCheckAt)}</strong></>}
             {job.lastReceiveCheckedAt && !showRecord && <><span>上次核对</span><strong>{dateTimeLabel(job.lastReceiveCheckedAt)}</strong></>}
             {job.sharedTransfer && <><span>共享季包</span><strong>{`${job.relatedEpisodeCount || 0} 集共用一次转存`}</strong></>}
           </div>

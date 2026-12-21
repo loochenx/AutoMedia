@@ -240,3 +240,28 @@ def test_progress_share_checked_before_replacement_receive(inherited_failure, mo
         assert current["state"] == "failed"
         if case != "changed":
             assert not current["delivery_reservation_id"] and not current["transfer_job_id"]
+
+
+def test_migrated_caption_can_prove_wrong_target_without_unlocking_other_files(mismatch):
+    r = mismatch
+    r.engine.store.delivery_context_factory = r.engine._capture_delivery_context
+    original = r.conn.execute("SELECT * FROM transfer_job WHERE id=?", (r.transfer["id"],)).fetchone()
+    with r.conn:
+        source = r.conn.execute("SELECT json_extract(proof_json,'$.claim') FROM episode_transfer_submission "
+                                "WHERE transfer_job_id=?", (original["id"],)).fetchone()[0]
+        r.conn.execute("DELETE FROM episode_transfer_submission WHERE transfer_job_id=?", (original["id"],))
+        r.conn.execute("INSERT INTO episode_cutover_request VALUES(?,?,?,'[]',?)", (
+            original["id"], original["drive_id"], original["share_hash"], digest(asdict(_request(original))),
+        ))
+        r.conn.execute("INSERT INTO episode_cutover_owner VALUES(?,?,?)", (r.task["id"], original["id"], source))
+        r.conn.execute("UPDATE pipeline_task SET failure_code='file_target_conflict',retryable=0 WHERE id=?", (r.task["id"],))
+    r.task = r.engine.store.get_task(r.task["id"])
+    recovery = r.engine.transfer_recovery
+    review = recovery.review(r.task["id"])
+    assert review.can_replace_source and review.confirmable_file_ids == []
+    with pytest.raises(ValueError, match="original_file_target_unconfirmed"):
+        recovery._file_confirmation_state(r.task["id"], file_id="earlier-episode")
+    child = recovery.replace_source(r.task["id"], **versions(r))
+    assert child["replaces_task_id"] == r.task["id"]
+    assert r.engine.store.get_transfer(r.transfer["id"]) == r.transfer
+    r.drive.assert_not_called()
