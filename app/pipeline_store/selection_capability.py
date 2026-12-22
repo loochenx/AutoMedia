@@ -1,0 +1,108 @@
+"""Local, snapshot-based projection of source-choice blockers (never contacts the provider)."""
+from contextlib import contextmanager
+import json
+import sqlite3
+from dataclasses import dataclass
+from itertools import chain
+from typing import Literal
+
+from app.domain import resource_share_hash, resource_url_hash, resource_url_with_access, transfer_type_for_url
+from app.pipeline_store.common import iso
+
+
+@contextmanager
+def selection_snapshot(conn: sqlite3.Connection):
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN")
+    try:
+        yield
+    finally:
+        if own:
+            conn.rollback()
+
+
+def prior_download_warning(conn: sqlite3.Connection, task_id: str, url: str) -> str | None:
+    prior = conn.execute("""
+        SELECT old.season, old.episode FROM pipeline_task task
+        JOIN episode_transfer_submission s ON s.drive_id=json_extract(task.delivery_context_json,'$.drive_id')
+        JOIN pipeline_task old ON old.id=s.task_id AND old.tmdb_id=task.tmdb_id
+        JOIN transfer_job j ON j.id=s.transfer_job_id
+        WHERE task.id=? AND s.source_sha256=? AND s.no_effect_at IS NULL AND s.whole_pack=1
+          AND task.media_kind='tv' AND (old.season,old.episode)<>(task.season,task.episode)
+          AND j.state='completed' AND json_valid(j.submit_result_json)
+          AND json_type(j.submit_result_json,'$.snapshotTruncated')='true'
+        ORDER BY j.updated_at DESC LIMIT 1""", (task_id, resource_share_hash(url))).fetchone()
+    if prior:
+        return (f"同一资源已用于 S{prior[0]:02d}E{prior[1]:02d}，历史清单不完整。"
+                "无法确认原文件，未重新下载。")
+    return None
+
+
+def bad_share(conn, candidate):
+    if (candidate["transfer_type"] or transfer_type_for_url(candidate["url"])) != "share":
+        return False
+    url = resource_url_with_access(candidate["url"], candidate["_access_code"])
+    return conn.execute("""SELECT 1 FROM resource_link_health WHERE url_hash=? AND state='bad'
+                           AND (expires_at IS NULL OR expires_at>?)""", (resource_url_hash(url), iso())).fetchone() is not None
+
+
+@dataclass(frozen=True)
+class SourceChoice:
+    reviewed: bool | None
+    block: Literal["numbering", "confirmation", "prior_download", "bad_link"] | None = None
+    reason: str | None = None
+
+
+def manual_gate(conn, task, candidate, confirm_reviewed_numbering: bool) -> SourceChoice:
+    """The same factual guards are evaluated again inside the selection write transaction."""
+    reviewed = False
+    if task['media_kind'] == 'tv':
+        from app.services.episode_identity.candidates import candidate_proof
+        from app.contracts.episode_identity import EpisodeIdentityError
+        from app.application.pipeline_delivery_context import DeliveryContextError
+        from app.services.episode_identity.numbering_review import PREFIX
+        try:
+            proof = candidate_proof(
+                conn, task, dict(candidate), confirming_reviewed_numbering=confirm_reviewed_numbering,
+            )
+            reviewed = (proof.claim.variant_id or '').startswith(PREFIX)
+        except (EpisodeIdentityError, DeliveryContextError) as exc:
+            if str(exc) == "reviewed_numbering_transfer_requires_explicit_source":
+                return SourceChoice(True, "confirmation", "来源编号已确认，请单独确认提交 115 转存")
+            return SourceChoice(None, "numbering", "资源编号尚未对应当前剧集，请先核对该来源编号")
+        except (json.JSONDecodeError, KeyError, TypeError):
+            # A malformed historical envelope must not disable the whole queue;
+            # it is not authority to submit either.
+            return SourceChoice(None, "numbering", "来源记录不完整，无法确认本集")
+        if reviewed and not confirm_reviewed_numbering:
+            return SourceChoice(True, "confirmation", "来源编号已确认，请单独确认提交 115 转存")
+    if reviewed and (warning := prior_download_warning(conn, task['id'], candidate["url"])):
+        return SourceChoice(True, "prior_download", warning)
+    if bad_share(conn, candidate):
+        return SourceChoice(reviewed, "bad_link", "已确认失效的分享链接不能转存")
+    return SourceChoice(reviewed)
+
+
+def blocked_source_ids(conn, ids=None):
+    """Classify before count/page/next. Empty and independent review states retain existing semantics."""
+    from app.services.episode_eligibility import ACTIVE_SUBSCRIPTION_SQL
+
+    with selection_snapshot(conn):
+        scope = " AND id IN (SELECT value FROM json_each(?))" if ids is not None else ""
+        tasks = conn.execute(f"""SELECT * FROM pipeline_task WHERE state='awaiting_selection'
+             AND delivery_hold_reason IS NULL AND episode_hold_reason IS NULL
+             AND substr(COALESCE(completion_policy,''),1,7)<>'legacy_'
+             AND (subscription_id IS NULL OR {ACTIVE_SUBSCRIPTION_SQL})""" + scope,
+             (json.dumps(ids),) if ids is not None else ())
+        blocked = []
+        for task_row in tasks:
+            task = dict(task_row)
+            candidates = conn.execute("""SELECT c.*,o.access_code AS _access_code FROM resource_candidate c
+                LEFT JOIN resource_origin o ON o.id=c.origin_id WHERE c.task_id=?""", (task["id"],))
+            first = next(candidates, None)
+            if first is not None and all(
+                manual_gate(conn, task, item, True).block for item in chain((first,), candidates)
+            ):
+                blocked.append(task["id"])
+        return json.dumps(blocked)

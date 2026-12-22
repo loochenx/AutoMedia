@@ -328,7 +328,9 @@ class MediaJobProjection:
         if include_transfer or task.get("watch_reason"):
             from app.application.subscription_attention import watch_reasons
             reason = task.get("watch_reason") or watch_reasons(self.conn, [task["id"]]).get(task["id"])
-            if reason:
+            if reason == "no_selectable_source":
+                result.update(watchReason=reason, canSelectCandidate=False)
+            elif reason:
                 result.update(watchReason=reason, canCancel=False, canRetry=False)
         if include_transfer:
             transfer = self._transfer_summary(task)

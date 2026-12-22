@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.domain import normalize_share_url
 from app.application.subscription_attention import WATCH_REASON_SQL
+from app.pipeline_store.selection_capability import blocked_source_ids, selection_snapshot
 from app.pipeline_store.resource_waits import actionable_numbering_task_ids, latest_task_event_sql
 
 from .operations import OPERATIONS, Operation
@@ -148,6 +149,10 @@ class JobReadModel:
     }
 
     def summary(self) -> Dict[str, Any]:
+        with selection_snapshot(self.conn):
+            return self._summary_snapshot()
+
+    def _summary_snapshot(self) -> Dict[str, Any]:
         result = {
             module: dict.fromkeys(self.STATE_KEYS, 0) for module in MODULES
         }
@@ -172,17 +177,20 @@ class JobReadModel:
                        SUM(state IN ('adopted','cancelled','completed')
                            AND COALESCE(completed_at, updated_at) <= ?) AS clearable_count,
                        SUM(current_demand AND watch_reason IS NOT NULL) AS watch_count,
+                       SUM(current_demand AND watch_reason='no_selectable_source') AS blocked_choices,
                        SUM(dismissible) AS failed_count, SUM({_HUMAN_MEDIA_SQL}) AS human_count,
                        SUM((state_group IN ('completed','adopted','succeeded','cancelled','failed') OR (state_group='waiting_user' AND NOT current_demand))
                            AND NOT (current_demand AND watch_reason IS NOT NULL)
                            AND NOT {_HUMAN_MEDIA_SQL}) AS history_count
                   FROM mapped mapped_task
                  GROUP BY state_group, function_group""",
-            (json.dumps(sorted(actionable_numbering_task_ids(self.conn))), iso()),
+            (json.dumps(sorted(actionable_numbering_task_ids(self.conn))), blocked_source_ids(self.conn), iso()),
         ).fetchall()
+        blocked_choices = 0
         clearable_failed = 0
         clearable_media = 0
         for row in pipeline_rows:
+            blocked_choices += int(row["blocked_choices"] or 0)
             clearable_media += int(row["clearable_count"] or 0)
             clearable_failed += int(row["failed_count"])
             watch[row["function_group"]] += int(row["watch_count"] or 0)
@@ -238,7 +246,7 @@ class JobReadModel:
             "attentionCount": sum(
                 values["waitingUser"] + values["failed"]
                 for values in result.values()
-            ),
+            ) - blocked_choices,
             "clearableCount": clearable_jobs + clearable_media,
             "clearableFailedCount": clearable_failed,
         }
@@ -487,7 +495,7 @@ class JobReadModel:
                     SELECT * FROM ranked mapped_task{where}
                     ORDER BY state_rank, updated_at DESC, id
                     LIMIT ?""",
-                (json.dumps(sorted(numbering)), *values, bounded_limit + 1),
+                (json.dumps(sorted(numbering)), blocked_source_ids(self.conn) if not selected or "waiting_user" in selected else "[]", *values, bounded_limit + 1),
             ).fetchall()
             items.extend(self.media.items([dict(row) for row in rows]))
 

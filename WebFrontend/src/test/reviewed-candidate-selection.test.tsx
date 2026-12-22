@@ -36,3 +36,28 @@ it("never posts a reviewed source until the user separately confirms its transfe
     candidateId: "reviewed-source", force: false, confirmReviewedNumbering: true,
   }]]);
 });
+
+it.each([true, false])("只按手动能力展示选源，所有被拦截=%s", async allBlocked => {
+  const rows = [{id:"old",title:"旧来源",transferType:"share",selectionBlockReason:"历史清单不完整"}];
+  const manual = {id:"manual",title:"另一来源",transferType:"share",linkState:"bad",autoExcluded:true,
+    selectionBlockReason:null,requiresNumberingConfirmation:true};
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "POST") calls.push(String(url));
+    return Response.json(allBlocked ? rows : [...rows, manual]);
+  }));
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  render(<QueryClientProvider client={client}><SubscriptionCandidates expectedDecisionAt="current" taskId="task"
+    onDone={async()=>{}} onSelected={()=>{}} /></QueryClientProvider>);
+  const choices = await screen.findAllByRole("button", {name:"选择资源"});
+  expect(choices[0]).toBeDisabled();
+  if (allBlocked) {
+    expect(screen.queryByText(/请选择本集的下载来源/)).toBeNull();
+    expect(screen.getByText(/当前没有可选来源/)).toBeVisible();
+  } else {
+    expect(choices[1]).toBeEnabled();
+    fireEvent.click(choices[1]);
+    expect(screen.getByRole("dialog", {name:"确认转存本集"})).toBeVisible();
+  }
+  expect(calls).toEqual([]);
+});

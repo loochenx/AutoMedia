@@ -74,6 +74,7 @@ function JobProgress({ job }: { job: JobSummary }) {
 }
 
 function jobReason(job: JobSummary): string {
+  if (job.watchReason === "no_selectable_source") return "当前来源均不可选，未重新下载";
   if (job.watchReason === "incomplete_history") return "历史清单不完整，无法核验原文件";
   return job.error?.message || job.error?.code || job.deliveryHoldReason
     || (job.resourceWait ? resourceWaitLabels[job.resourceWait.reason] : "")
@@ -315,7 +316,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
               </button>
             ))}
           </div>}
-          {bucket.key === "watch" && <p className="muted">原请求或文件记录尚未核实，暂不能重试。查看记录不会重新下载。</p>}
+          {bucket.key === "watch" && <p className="muted">查看记录不会重新下载。</p>}
           {isInboxSection && bucketTotal("watch") > 0 && <Link className="button-link quiet" to="/jobs/queue?state=watch">
             查看待核实记录 · {bucketTotal("watch")}
           </Link>}

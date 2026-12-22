@@ -16610,6 +16610,17 @@
             "title": "Selected",
             "type": "boolean"
           },
+          "selectionBlockReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selectionblockreason"
+          },
           "shareHash": {
             "anyOf": [
               {

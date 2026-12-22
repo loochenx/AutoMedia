@@ -1,4 +1,5 @@
 import { decisionHref,useDecisionLinks } from "../decisionInbox";
+import { BlockedSources } from "../components/BlockedSources";
 import { TransferRecord } from "../components/TransferRecord";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -44,6 +45,7 @@ const providerOutcomes: Record<string, string> = {
 };
 
 function publicJobReason(job: JobDetail) {
+  if (job.watchReason === "no_selectable_source") return "当前来源均不可选，未重新下载。";
   const message = job.error?.message;
   const businessError = message !== job.providerMessage && message !== job.error?.code ? message : "";
   const known = job.episodeReviewResult || job.deliveryHoldReason || businessError
@@ -68,6 +70,7 @@ export function JobDetailPage() {
   const confirmation = useConfirm();
   const [uncertainJob, setUncertainJob] = useState<string | null>(null);
   const [accepted, setAccepted] = useState<{ owner: string; id: string } | null>(null);
+  const [sourcesFor, setSourcesFor] = useState("");
   const checkOnly = uncertainJob === jobId;
   const acceptedSearch = accepted?.owner === jobId ? accepted.id : null;
   const poll = useVisiblePollInterval(3000);
@@ -192,6 +195,14 @@ export function JobDetailPage() {
         {showReason && ((job.state === "failed" || job.error) && !job.episodeReviewResult
           ? <section className="failure-panel" role="alert"><p className="failure-message">{currentReason}</p></section>
           : <p className="job-current-reason">{currentReason}</p>)}
+        {job.watchReason === "no_selectable_source" && job.domainTaskId && !stale && <details
+          open={sourcesFor === job.id} onToggle={(event) => setSourcesFor(event.currentTarget.open ? job.id : "")}>
+          <summary>查看候选来源</summary>
+          {sourcesFor === job.id && <BlockedSources taskId={job.domainTaskId} reloadTask={async () => {
+            await Promise.all([detail.refetch({ throwOnError: true }), refreshEpisodeViews(queryClient),
+              queryClient.invalidateQueries({queryKey: ["decision-inbox"]})]);
+          }} />}
+        </details>}
         {showRecord && <TransferRecord key={job.id} job={job} />}
         {providerIsProcessing && <p role="status">
           115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}

@@ -214,11 +214,13 @@ class SubscriptionQueries:
         movie_task = None
         episode_actions = episode_activity(self.conn, {t["id"]: t.get("transfer_job_id") for t in tasks}) if is_series else {}
         from app.application.subscription_attention import delivery_numbering_warnings, watch_reasons
-        reasons = watch_reasons(self.conn, [t["id"] for t in tasks if t["state"] == "failed" or t.get("delivery_hold_reason")])
+        reasons = watch_reasons(self.conn, [t["id"] for t in tasks if t["state"] in {"failed", "awaiting_selection"} or t.get("delivery_hold_reason")])
         for task in reversed(tasks):
             key = (int(task["season"]), int(task["episode"]))
             fields = task_episode_fields(jobs, task)
-            if task["id"] in reasons:
+            if reasons.get(task["id"]) == "no_selectable_source":
+                fields.update(watchReason="no_selectable_source", canSelectCandidate=False)
+            elif task["id"] in reasons:
                 fields.update(watchReason=reasons[task["id"]], canCancel=False, canRetry=False, canConfirmFile=False)
             if work := episode_actions.get(task["id"]):
                 fields["episodeWork"] = work

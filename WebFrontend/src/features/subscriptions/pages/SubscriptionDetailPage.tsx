@@ -21,6 +21,7 @@ import { subscriptionPresentation } from "../model/subscriptionParts";
 import { EpisodeCard, EpisodeSection, episodeBucket } from "../components/EpisodeGrid";
 import { SubscriptionInventoryNotice } from "../components/SubscriptionInventoryNotice";
 import { SubscriptionPreferences, type PreferenceChanges } from "../components/SubscriptionPreferences";
+import { jobDetailUrl } from "../../jobs/presentation";
 import { candidateDialogTitle, fileReviewSuccessMessage, SubscriptionCandidates, TransferFileDialog } from "../components/TransferFilePicker";
 
 const refreshResultLabels: Record<string, string> = {
@@ -184,6 +185,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     const to=location.pathname+(origin.size?"?"+origin:"");
     if(candidates.length!==1 || (!candidateTaskId && !focusEpisode))
       return <>{back}<Empty>这项待办已结束或无法对应到本集</Empty><Link to={to}>查看订阅</Link></>;
+    if (urlAction === "candidates" && candidates[0].watchReason === "no_selectable_source")
+      return <Navigate replace to={jobDetailUrl("media:" + candidates[0].taskId)} state={{ subscriptionBack: to }} />;
     return <Navigate replace to={decisionHref("media:"+candidates[0].taskId,undefined,undefined,to)} state={{
       ...returnState,decisionReturn:to,decisionReturnState:returnState,
     }}/>;

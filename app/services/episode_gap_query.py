@@ -107,7 +107,7 @@ def _gap_tasks(conn: sqlite3.Connection, subscription_ids: list[str]) -> dict[tu
         if key not in tasks:
             tasks[key] = dict(row)
     from app.application.subscription_attention import watch_reasons
-    reasons = watch_reasons(conn, [t["id"] for t in tasks.values() if t["state"] == "failed" or t["delivery_hold_reason"]])
+    reasons = watch_reasons(conn, [t["id"] for t in tasks.values() if t["state"] in {"failed", "awaiting_selection"} or t["delivery_hold_reason"]])
     for task in tasks.values():
         task["watch_reason"] = reasons.get(task["id"])
     return tasks
@@ -119,6 +119,8 @@ def _state(task: dict | None, wait: dict, can_search: bool) -> tuple[GapGroup, s
     state = task["state"]
     if state in ("completed", "adopted"):
         return "review", "原任务已完成，库存未找到本集，请核对交付记录"
+    if task.get("watch_reason") == "no_selectable_source":
+        return "waiting", "当前来源均不可选，尚未重新下载"
     if task.get("watch_reason") == "incomplete_history":
         return "waiting", "历史下载清单不完整，无法核验本集，未重新下载"
     if task.get("watch_reason"):
@@ -159,6 +161,8 @@ def _decision_label(task: dict | None, wait: dict) -> str | None:
     if not task:
         return None
     state = task["state"]
+    if task.get("watch_reason") == "no_selectable_source":
+        return None
     if state in {"completed", "adopted"}:
         return "查看交付记录"
     if task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation":

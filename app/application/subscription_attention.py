@@ -2,6 +2,7 @@
 import json
 import sqlite3
 
+from app.pipeline_store.selection_capability import blocked_source_ids, selection_snapshot
 from app.application.delivery_reservation import TRANSFER_RECONCILIATION_CODES
 
 _RECORD_CODES = (TRANSFER_RECONCILIATION_CODES - {"transfer_timeout", "identity_prior_acquisition_requires_reconciliation"}) | {
@@ -11,6 +12,7 @@ _RECORD_CODES = (TRANSFER_RECONCILIATION_CODES - {"transfer_timeout", "identity_
 # A historical record without a complete manifest cannot reach verify_source.
 WATCH_REASON_SQL = f"""
 CASE WHEN task.state IN ('completed','cancelled','adopted') THEN NULL
+ WHEN task.state='awaiting_selection' AND task.id IN (SELECT value FROM json_each(?)) THEN 'no_selectable_source'
  WHEN COALESCE(task.delivery_hold_reason, CASE WHEN task.state='failed' THEN task.failure_code END)
       IN ({",".join(repr(code) for code in sorted(_RECORD_CODES))}) THEN 'record'
  WHEN task.state='failed' AND task.failure_code='identity_prior_acquisition_requires_reconciliation'
@@ -28,10 +30,11 @@ END
 def watch_reasons(conn: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
     if not ids:
         return {}
-    return {row[0]: row[1] for row in conn.execute(
-        f"SELECT task.id, {WATCH_REASON_SQL} FROM pipeline_task task WHERE task.id IN (SELECT value FROM json_each(?))",
-        (json.dumps(ids),),
-    ) if row[1]}
+    with selection_snapshot(conn):
+        return {row[0]: row[1] for row in conn.execute(
+            f"SELECT task.id, {WATCH_REASON_SQL} FROM pipeline_task task WHERE task.id IN (SELECT value FROM json_each(?))",
+            (blocked_source_ids(conn, ids), json.dumps(ids)),
+        ) if row[1]}
 
 
 def delivery_numbering_warnings(conn: sqlite3.Connection, tmdb_id: int) -> dict[tuple[int, int], str]:

@@ -943,6 +943,7 @@ class TaskCandidateItem(TransportModel):
     matchReasons: list[str]
     requiresNumberingConfirmation: bool = False
     priorDownloadWarning: str | None = None
+    selectionBlockReason: str | None = None
     autoExcluded: bool
     sourceCount: int
     coverageKind: str | None = None
