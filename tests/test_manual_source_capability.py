@@ -91,9 +91,51 @@ def test_corrupt_legacy_envelope_cannot_take_down_healthy_choices(tmp_path, enve
     assert [i["id"] for i in read.list(disposition="watch")["items"]] == ["media:"+ids["broken"]]
     assert not decision_page(conn, "", "all", 1, None, decision_id="media:"+ids["broken"])["items"]
     block = engine.store.candidates(ids["broken"])[0]["selection_block_reason"]
-    assert block
+    assert engine.store.candidates(ids["broken"])[0]["selection_block_code"] == "invalid_context"
+    with pytest.raises(ValueError, match="任务记录不完整"):
+        engine.refresh_task_candidates(ids["broken"])
     with pytest.raises(ValueError) as error:
         engine.store.select_candidate(ids["broken"], "broken", confirm_reviewed_numbering=True)
     assert str(error.value) == block
+    if envelope == "[]":
+        from types import SimpleNamespace
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.routes.tasks import create_router
+        api = FastAPI()
+        api.include_router(create_router(SimpleNamespace(api_pipeline=engine)))
+        with TestClient(api) as client:
+            response = client.post(f"/tasks/{ids['broken']}/candidates/refresh")
+            assert response.status_code == 409 and "任务记录不完整" in response.text
     assert engine.store.selected_candidate(ids["broken"]) is None
     assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+
+
+def test_known_bad_shares_before_proofs_are_bounded_and_expiry_reenables_evaluation(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from app.services.episode_identity import candidates as identity
+    conn, engine = engine_for(tmp_path)
+    sub = movie_subscription("lots")
+    engine.subscription_repo.add(sub)
+    task, _ = engine.store.create_task(sub, 0, 0)
+    key = task["id"]
+    rows = [dict(id=f"source-{n}", title="候选来源", url=f"https://115.com/s/fixture-{n}") for n in range(100)]
+    engine.store.replace_candidates(key, rows)
+    engine.store.cache_link_health([dict(url=r["url"], state="bad") for r in rows])
+    with conn:
+        conn.execute("UPDATE subscription SET kind='tv',season=1 WHERE id='lots'")
+        conn.execute("UPDATE pipeline_task SET media_kind='tv',season=1,episode=1,state='awaiting_selection' WHERE id=?", (key,))
+    spy = Mock(wraps=identity.candidate_proof)
+    monkeypatch.setattr(identity, "candidate_proof", spy)
+    statements = []
+    conn.set_trace_callback(statements.append)
+    try:
+        assert decision_page(conn, "", "all", 1, None)["total"] == 0
+    finally:
+        conn.set_trace_callback(None)
+    assert spy.call_count == 0
+    assert len(statements) <= 20
+    # A stale negative cannot short-circuit numbering validation of this source.
+    engine.store.cache_link_health([dict(url=rows[0]["url"], state="bad", expires_at="2000-01-01")])
+    assert not decision_page(conn,"","all",1,None)["items"]
+    assert spy.call_count == 1

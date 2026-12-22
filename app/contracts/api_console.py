@@ -944,6 +944,7 @@ class TaskCandidateItem(TransportModel):
     requiresNumberingConfirmation: bool = False
     priorDownloadWarning: str | None = None
     selectionBlockReason: str | None = None
+    selectionBlockCode: Literal["invalid_context","numbering","confirmation","prior_download","bad_link"] | None = None
     autoExcluded: bool
     sourceCount: int
     coverageKind: str | None = None

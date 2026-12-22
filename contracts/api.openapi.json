@@ -16610,6 +16610,24 @@
             "title": "Selected",
             "type": "boolean"
           },
+          "selectionBlockCode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "invalid_context",
+                  "numbering",
+                  "confirmation",
+                  "prior_download",
+                  "bad_link"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selectionblockcode"
+          },
           "selectionBlockReason": {
             "anyOf": [
               {

@@ -33,3 +33,23 @@ test("待核实记录和旧选源入口显示确切拦截原因，只能刷新�
   await expect(page).toHaveURL(/\/jobs\/media(?:%3A|:)case/i);
   await expect(page.getByText("查看候选来源",{exact:true})).toBeVisible();
 });
+
+test("损坏的旧任务保留只读原因，不提供必败的刷新或选源操作", async ({page}) => {
+  await installMobileFixtures(page);
+  const writes: string[] = [];
+  await page.route(/\/api\/v1\/jobs\/media(?::|%3A)broken$/i, r => r.fulfill({json:{
+    id:"media:broken", domainTaskId:"broken", subscriptionId:"sub-1", title:"旧任务", state:"waiting_user",
+    kind:"media_pipeline", pipelineState:"awaiting_selection", season:1, episode:2,
+    watchReason:"no_selectable_source", events:[], children:[], relatedTasks:[],
+  }}));
+  await page.route("**/api/v1/tasks/broken/candidates", r => r.fulfill({json:[{
+    id:"old",title:"旧来源",selectionBlockReason:"任务记录不完整，无法刷新本地来源",selectionBlockCode:"invalid_context",
+  }]}));
+  page.on("request", r=>{if(r.method()!=="GET" && r.url().includes("/api/v1/")) writes.push(r.url());});
+  await page.goto("/jobs/media%3Abroken");
+  await page.getByText("查看候选来源", {exact:true}).click();
+  await expect(page.getByText("任务记录不完整，无法刷新本地来源")).toBeVisible();
+  await expect(page.getByRole("button",{name:"从本地资源库刷新"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"选择资源"})).toHaveCount(0);
+  expect(writes).toEqual([]);
+});

@@ -8478,6 +8478,8 @@ export interface components {
             seasonMatched: boolean;
             /** Selected */
             selected: boolean;
+            /** Selectionblockcode */
+            selectionBlockCode?: ("invalid_context" | "numbering" | "confirmation" | "prior_download" | "bad_link") | null;
             /** Selectionblockreason */
             selectionBlockReason?: string | null;
             /** Sharehash */

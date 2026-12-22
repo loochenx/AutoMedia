@@ -653,6 +653,13 @@ class PipelineEngine:
 
         task = self.store.get_task(task_id)
         from app.services.episode_eligibility import EpisodeEligibility
+        if task["media_kind"] == "tv":
+            from app.contracts.episode_identity import EpisodeIdentityError
+            from app.services.episode_identity.candidates import candidate_context
+            try:
+                candidate_context(task)
+            except EpisodeIdentityError:
+                raise ValueError("任务记录不完整，无法刷新本地来源") from None
         if not EpisodeEligibility(self.conn).allow(task):
             raise ValueError("尚未到播出日期或日期未知，请先核对排期")
         allowed = {

@@ -3,7 +3,6 @@ from contextlib import contextmanager
 import json
 import sqlite3
 from dataclasses import dataclass
-from itertools import chain
 from typing import Literal
 
 from app.domain import resource_share_hash, resource_url_hash, resource_url_with_access, transfer_type_for_url
@@ -39,18 +38,27 @@ def prior_download_warning(conn: sqlite3.Connection, task_id: str, url: str) -> 
     return None
 
 
-def bad_share(conn, candidate):
+_LIVE_BAD_SQL = "state='bad' AND (expires_at IS NULL OR expires_at>?)"
+
+
+def _share_health_key(candidate) -> str | None:
     if (candidate["transfer_type"] or transfer_type_for_url(candidate["url"])) != "share":
-        return False
-    url = resource_url_with_access(candidate["url"], candidate["_access_code"])
-    return conn.execute("""SELECT 1 FROM resource_link_health WHERE url_hash=? AND state='bad'
-                           AND (expires_at IS NULL OR expires_at>?)""", (resource_url_hash(url), iso())).fetchone() is not None
+        return None
+    # Candidate.url_hash may be an old link-check snapshot or use a different code.
+    return resource_url_hash(resource_url_with_access(candidate["url"], candidate["_access_code"]))
+
+
+def bad_share(conn, candidate):
+    key = _share_health_key(candidate)
+    return key is not None and conn.execute(
+        f"SELECT 1 FROM resource_link_health WHERE url_hash=? AND {_LIVE_BAD_SQL}", (key, iso())
+    ).fetchone() is not None
 
 
 @dataclass(frozen=True)
 class SourceChoice:
     reviewed: bool | None
-    block: Literal["numbering", "confirmation", "prior_download", "bad_link"] | None = None
+    block: Literal["invalid_context", "numbering", "confirmation", "prior_download", "bad_link"] | None = None
     reason: str | None = None
 
 
@@ -69,7 +77,7 @@ def manual_gate(conn, task, candidate, confirm_reviewed_numbering: bool) -> Sour
             reviewed = (proof.claim.variant_id or '').startswith(PREFIX)
         except (EpisodeIdentityError, DeliveryContextError) as exc:
             if str(exc) == "identity_candidate_context_invalid":
-                return SourceChoice(None, "numbering", "来源记录不完整，无法确认本集")
+                return SourceChoice(None, "invalid_context", "任务记录不完整，无法刷新本地来源")
             if str(exc) == "reviewed_numbering_transfer_requires_explicit_source":
                 return SourceChoice(True, "confirmation", "来源编号已确认，请单独确认提交 115 转存")
             return SourceChoice(None, "numbering", "资源编号尚未对应当前剧集，请先核对该来源编号")
@@ -84,6 +92,25 @@ def manual_gate(conn, task, candidate, confirm_reviewed_numbering: bool) -> Sour
     if bad_share(conn, candidate):
         return SourceChoice(reviewed, "bad_link", "已确认失效的分享链接不能转存")
     return SourceChoice(reviewed)
+
+
+def _all_blocked(conn, task, rows) -> bool:
+    # This is only a boolean projection. Live negative verdicts alone suffice to
+    # prove a source is not selectable. Details and submit retain the full gate's
+    # original reason precedence. Chunk reads and stop on the first valid source.
+    found = False
+    while batch := rows.fetchmany(64):
+        found = True
+        keys = [_share_health_key(row) for row in batch]
+        unique = list({key for key in keys if key is not None})
+        bad = {r[0] for r in conn.execute(
+            f"SELECT url_hash FROM resource_link_health WHERE url_hash IN "
+            f"(SELECT value FROM json_each(?)) AND {_LIVE_BAD_SQL}", (json.dumps(unique), iso())
+        )} if unique else set()
+        if any(key not in bad and manual_gate(conn, task, row, True).block is None
+               for key, row in zip(keys, batch, strict=True)):
+            return False
+    return found
 
 
 def blocked_source_ids(conn, ids=None):
@@ -102,9 +129,6 @@ def blocked_source_ids(conn, ids=None):
             task = dict(task_row)
             candidates = conn.execute("""SELECT c.*,o.access_code AS _access_code FROM resource_candidate c
                 LEFT JOIN resource_origin o ON o.id=c.origin_id WHERE c.task_id=?""", (task["id"],))
-            first = next(candidates, None)
-            if first is not None and all(
-                manual_gate(conn, task, item, True).block for item in chain((first,), candidates)
-            ):
+            if _all_blocked(conn, task, candidates):
                 blocked.append(task["id"])
         return json.dumps(blocked)

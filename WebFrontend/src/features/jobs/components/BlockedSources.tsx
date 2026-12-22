@@ -16,12 +16,13 @@ export function BlockedSources({taskId, reloadTask}: {taskId: string; reloadTask
     {rows.isLoading ? <Loading /> : rows.error ? <ErrorState error={rows.error} /> :
       <ul>{rows.data?.map(item => <li key={item.id}><strong>{candidateTitle(item)}</strong>
         <p>{candidateBlockReason(item) || "来源状态已更新，请刷新任务"}</p></li>)}</ul>}
-    <button disabled={action.busy} onClick={() => void action.run(async () => {
+    {rows.data && !rows.error && !rows.data.some(item => item.selectionBlockCode === "invalid_context") &&
+      <button disabled={action.busy} onClick={() => void action.run(async () => {
       await post(path + "/refresh");
       const result = await rows.refetch({throwOnError:true});
       await reloadTask();
       return result.data?.some(item => !candidateBlockReason(item));
-    }, available => available ? "已找到可选来源" : "仍无可选来源，未重新下载")}>从本地资源库刷新</button>
+    }, available => available ? "已找到可选来源" : "仍无可选来源，未重新下载")}>从本地资源库刷新</button>}
     <ActionNotice feedback={action.feedback} />
   </section>;
 }

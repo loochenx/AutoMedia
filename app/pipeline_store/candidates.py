@@ -188,6 +188,7 @@ class PipelineStoreCandidates:
             if task and task["state"] == "awaiting_selection":
                 choice = manual_gate(self.conn, task, row, True)
                 item["selection_block_reason"] = choice.reason
+                item["selection_block_code"] = choice.block
                 if not choice.block and item["link_state"] == "bad":
                     # A stale bad verdict (including one for the wrong access code)
                     # is not the current command verdict. Do not render it as live.

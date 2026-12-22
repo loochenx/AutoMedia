@@ -35,21 +35,36 @@ def proofs_for_target(conn: sqlite3.Connection,episode_id: str, *, origin_id: st
         and proof.dependency_sha256==payload['dependency_sha256']]
 
 
+def candidate_context(task: dict) -> FrozenDeliveryContextV2 | None:
+    """Decode old records without letting malformed shapes reach a query or refresh."""
+    try:
+        value = json.loads(task.get("delivery_context_json") or "{}")
+        if not isinstance(value, dict):
+            raise ValueError
+        if value.get("schema") != 2:
+            if "episode_identity_id" in value:
+                raise ValueError
+            return None
+        envelope = FrozenDeliveryContextV2(**value)
+        if not isinstance(envelope.episode_identity_id, str) or not all(
+            type(coordinate) is int for coordinate in (envelope.output_tmdb_id, envelope.output_season, envelope.output_episode)
+        ):
+            raise ValueError
+        return envelope
+    except (ValueError, TypeError):
+        raise EpisodeIdentityError("identity_candidate_context_invalid") from None
+
+
 def candidate_proof(conn: sqlite3.Connection,task: dict,candidate: dict, *,
                     confirming_reviewed_numbering: bool = False) -> Resolution:
-    try:
-        context = json.loads(task.get('delivery_context_json') or '{}')
-    except (json.JSONDecodeError, TypeError, UnicodeDecodeError):
-        raise EpisodeIdentityError('identity_candidate_context_invalid') from None
-    if not isinstance(context, dict):
-        raise EpisodeIdentityError('identity_candidate_context_invalid')
-    if context.get('schema')!=2 or not candidate.get('origin_id'):
+    context = candidate_context(task)
+    if context is None or not candidate.get("origin_id"):
         raise EpisodeIdentityError('identity_candidate_proof_required')
-    validate_episode_binding(conn,task,FrozenDeliveryContextV2(**context))
+    validate_episode_binding(conn, task, context)
     origin=conn.execute('SELECT resource_id FROM resource_origin WHERE id=?',(candidate['origin_id'],)).fetchone()
     if not origin or origin['resource_id']!=candidate.get('resource_id'):
         raise EpisodeIdentityError('identity_candidate_source_changed')
-    proofs=proofs_for_target(conn,context['episode_identity_id'],origin_id=candidate['origin_id'],task_id=task['id'])
+    proofs=proofs_for_target(conn,context.episode_identity_id,origin_id=candidate['origin_id'],task_id=task['id'])
     if not proofs:
         raise EpisodeIdentityError('identity_candidate_not_resolved')
     from .numbering_review import PREFIX
@@ -68,7 +83,7 @@ def candidate_proof(conn: sqlite3.Connection,task: dict,candidate: dict, *,
         pinned.verify_url(candidate.get("transfer_url") or candidate["url"], exact=True)
     if task.get("replaces_task_id"):
         from .confirmed_pack import check_pin
-        check_pin(conn, task, candidate, context["episode_identity_id"], proofs[0].claim)
+        check_pin(conn, task, candidate, context.episode_identity_id, proofs[0].claim)
     return proofs[0]
 
 
