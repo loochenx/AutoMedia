@@ -37,7 +37,12 @@ def proofs_for_target(conn: sqlite3.Connection,episode_id: str, *, origin_id: st
 
 def candidate_proof(conn: sqlite3.Connection,task: dict,candidate: dict, *,
                     confirming_reviewed_numbering: bool = False) -> Resolution:
-    context=json.loads(task.get('delivery_context_json') or '{}')
+    try:
+        context = json.loads(task.get('delivery_context_json') or '{}')
+    except (json.JSONDecodeError, TypeError, UnicodeDecodeError):
+        raise EpisodeIdentityError('identity_candidate_context_invalid') from None
+    if not isinstance(context, dict):
+        raise EpisodeIdentityError('identity_candidate_context_invalid')
     if context.get('schema')!=2 or not candidate.get('origin_id'):
         raise EpisodeIdentityError('identity_candidate_proof_required')
     validate_episode_binding(conn,task,FrozenDeliveryContextV2(**context))

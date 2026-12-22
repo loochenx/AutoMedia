@@ -68,6 +68,8 @@ def manual_gate(conn, task, candidate, confirm_reviewed_numbering: bool) -> Sour
             )
             reviewed = (proof.claim.variant_id or '').startswith(PREFIX)
         except (EpisodeIdentityError, DeliveryContextError) as exc:
+            if str(exc) == "identity_candidate_context_invalid":
+                return SourceChoice(None, "numbering", "来源记录不完整，无法确认本集")
             if str(exc) == "reviewed_numbering_transfer_requires_explicit_source":
                 return SourceChoice(True, "confirmation", "来源编号已确认，请单独确认提交 115 转存")
             return SourceChoice(None, "numbering", "资源编号尚未对应当前剧集，请先核对该来源编号")

@@ -64,3 +64,36 @@ def test_blocked_mixed_manual_temporary_and_stale_selection(tmp_path):
     assert engine.store.select_candidate(tasks["mixed"], "mixed1")["state"] == "pending_transfer"
     assert conn.execute("SELECT COUNT(*) FROM episode_transfer_submission").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("envelope", ["[]", "null", '"text"', "not-json", '{"schema":2}'])
+def test_corrupt_legacy_envelope_cannot_take_down_healthy_choices(tmp_path, envelope):
+    conn, engine = engine_for(tmp_path)
+    read = JobReadModel(conn, JobStore(conn), tasks=engine.store)
+    ids = {}
+    for i, case in enumerate(("broken", "healthy")):
+        sub = {**movie_subscription(case), "tmdb_id": 9800+i}
+        engine.subscription_repo.add(sub)
+        task, _ = engine.store.create_task(sub, 0, 0)
+        ids[case] = key = task["id"]
+        engine.store.replace_candidates(key, [dict(id=case, title=case, url="https://115.com/s/example-"+case)])
+        engine.store.set_fields(key, state="awaiting_selection")
+    # Simulate a persisted pre-validation TV task, without executing a real provider command.
+    with conn:
+        conn.execute("UPDATE subscription SET kind='tv',season=1 WHERE id='broken'")
+        conn.execute("""UPDATE pipeline_task SET media_kind='tv',season=1,episode=1,
+                        delivery_context_json=? WHERE id=?""", (envelope, ids["broken"]))
+    assert read.summary()["attentionCount"] == 1
+    assert sum(read.summary()["watchFunctions"].values()) == 1
+    page = decision_page(conn, "", "all", 1, None)
+    assert page["total"] == 1 and page["items"][0]["ownerId"] == ids["healthy"]
+    assert read.detail("media:"+ids["broken"])["watchReason"] == "no_selectable_source"
+    assert [i["id"] for i in read.list(disposition="watch")["items"]] == ["media:"+ids["broken"]]
+    assert not decision_page(conn, "", "all", 1, None, decision_id="media:"+ids["broken"])["items"]
+    block = engine.store.candidates(ids["broken"])[0]["selection_block_reason"]
+    assert block
+    with pytest.raises(ValueError) as error:
+        engine.store.select_candidate(ids["broken"], "broken", confirm_reviewed_numbering=True)
+    assert str(error.value) == block
+    assert engine.store.selected_candidate(ids["broken"]) is None
+    assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
