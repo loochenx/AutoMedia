@@ -5401,6 +5401,8 @@ export interface components {
             module: "media" | "resources" | "sync" | "system";
             /** Nextcheckat */
             nextCheckAt?: string | null;
+            /** Nextoperationat */
+            nextOperationAt?: string | null;
             /** Nextrunat */
             nextRunAt?: string | null;
             pipelineState?: components["schemas"]["TaskState"] | null;

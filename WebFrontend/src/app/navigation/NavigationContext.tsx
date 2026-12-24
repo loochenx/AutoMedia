@@ -90,6 +90,8 @@ function RouteScroll() {
     // An explicit main-navigation visit is a fresh start; browser Back restores
     // the saved viewport. List/detail links retain their existing restoration.
     const target = freshSection ? 0 : positions.get(key) || 0;
+    // A redirect or query normalization can cancel the pending animation frame.
+    if (freshSection) window.scrollTo({ top: 0, behavior: "instant" });
     let frame = 0;
     const restore = () => {
       cancelAnimationFrame(frame);
@@ -98,7 +100,7 @@ function RouteScroll() {
     restore();
     const observer = new ResizeObserver(restore);
     observer.observe(document.body);
-    const stop = () => observer.disconnect();
+    const stop = () => { observer.disconnect(); cancelAnimationFrame(frame); };
     const timer = window.setTimeout(stop, 2500);
     window.addEventListener("pointerdown", stop, { once: true });
     window.addEventListener("wheel", stop, { once: true });

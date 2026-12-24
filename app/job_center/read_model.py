@@ -649,10 +649,13 @@ class JobReadModel:
         item = self._job_item(job)
         # A later completed *same-scope scheduled operation* contextualizes
         # the old failure; it never changes that record or proves media delivery.
-        if job["state"] == "failed" and job.get("completed_at") and any(
-            op.schedulable and not op.danger and (job["kind"], job["mode"], job["target_id"])
-            == (op.kind, op.mode, op.target_id) for op in OPERATIONS
-        ):
+        operation = next((op for op in OPERATIONS if op.schedulable and not op.danger
+                          and (job["kind"], job["mode"], job["target_id"]) == (op.kind, op.mode, op.target_id)), None)
+        if operation and job["state"] == "failed" and job.get("completed_at"):
+            upcoming = self.conn.execute("SELECT next_run_at FROM automation_schedule WHERE id=? AND enabled=1",
+                                         (operation.id,)).fetchone()
+            if upcoming and upcoming["next_run_at"]:
+                item["nextOperationAt"] = upcoming["next_run_at"]
             latest = self.conn.execute("""
                 SELECT id, state, completed_at FROM job_run
                  WHERE dedupe_key=? AND module=? AND kind=? AND target_type IS ?

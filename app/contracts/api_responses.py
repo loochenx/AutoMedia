@@ -256,6 +256,7 @@ class LaterOperationRun(TransportModel):
 
 class JobDetail(JobSummary):
     laterSuccess: LaterOperationRun | None = None
+    nextOperationAt: str | None = None
     episodeWork: EpisodeWork | None = None
     canSearchGap: bool = False
     episodeReviewResult: str | None = None

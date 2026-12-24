@@ -222,6 +222,11 @@ def test_global_reconcile_history_requires_latest_same_scope_success(tmp_path):
                          (state,stamp,stamp,stamp,job["id"]))
             return job["id"]
         failed = run("all","failed",10)
+        later = "2026-12-25T10:00:00+00:00"
+        conn.execute("UPDATE automation_schedule SET enabled=1, next_run_at=? WHERE id='subscription.reconcile'", (later,))
+        assert read.detail(failed)["nextOperationAt"] == later
+        conn.execute("UPDATE automation_schedule SET enabled=0 WHERE id='subscription.reconcile'")
+        assert "nextOperationAt" not in read.detail(failed)
         run("one","succeeded",11)
         assert "laterSuccess" not in read.detail(failed)
         success = run("all","succeeded",12)

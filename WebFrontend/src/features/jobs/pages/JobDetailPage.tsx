@@ -220,6 +220,7 @@ export function JobDetailPage() {
         {providerIsProcessing && <p role="status">
           115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
         </p>}
+        {job.nextOperationAt && <p className="muted">同一计划下次执行 · {dateTimeLabel(job.nextOperationAt)}</p>}
         {job.laterSuccess && <p role="status">同一范围的后续执行已成功 · {dateTimeLabel(job.laterSuccess.completedAt)}{" "}
           <Link to={jobDetailUrl(job.laterSuccess.jobId)}>查看后续结果</Link></p>}
         {work ? <p role="status">

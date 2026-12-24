@@ -49,3 +49,24 @@ test("历史先看失败，全部执行可切换；没有修改和重试", async
   await expect.poll(()=>requests.includes("succeeded,cancelled,failed")).toBe(true);
   expect(writes).toEqual([]);
 });
+
+test("跨模块重新进入从顶部开始，浏览器返回保留原滚动位置", async ({ page }) => {
+  await installMobileFixtures(page);
+  await page.goto("/resources");
+  await page.getByRole("heading", {name:"资源检索"}).waitFor();
+  // Ensure a scrollable viewport even when all fixture lists are empty.
+  await page.addStyleTag({content:"body { min-height: 2500px !important; }"});
+  const nav = page.getByRole("navigation", {name:page.viewportSize()!.width < 768 ? "底部导航" : "主导航"});
+  await page.evaluate(() => window.scrollTo(0, 450));
+  await expect.poll(()=>page.evaluate(()=>window.scrollY)).toBeGreaterThan(300);
+  await nav.getByRole("link", {name:"任务"}).click();
+  await expect(page).toHaveURL(/\/jobs/);
+  await expect.poll(()=>page.evaluate(()=>window.scrollY)).toBe(0);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/resources$/);
+  await expect.poll(()=>page.evaluate(()=>window.scrollY)).toBeGreaterThan(300);
+  await nav.getByRole("link", {name:"任务"}).click();
+  await nav.getByRole("link", {name:"资源"}).click();
+  await expect(page).toHaveURL(/\/resources$/);
+  await expect.poll(()=>page.evaluate(()=>window.scrollY)).toBe(0);
+});

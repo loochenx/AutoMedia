@@ -5675,6 +5675,17 @@
             ],
             "title": "Nextcheckat"
           },
+          "nextOperationAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextoperationat"
+          },
           "nextRunAt": {
             "anyOf": [
               {
