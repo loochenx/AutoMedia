@@ -29,13 +29,40 @@ from app.domain import extract_resource_references
 from app.job_center.read_model import JobReadModel
 from app.job_center.store import JobStore
 from app.security import redact_sensitive
-from app.services.notify import season_line
+from app.services.notify import retry_after_seconds, season_line, telegram_retry_after_seconds
 
 logger = logging.getLogger("telegram.bot")
 
-# 长轮询失败后的起步退避。同时当「这是一串失败里的头一条」的判据：
-# 只要还是这个值，上一次取更新就是成功的。
+# 长轮询失败后的起步退避；服务方给出的更长等待时间优先。
 _POLL_BACKOFF_MIN = 5.0
+
+
+class PollRetryDeferred(RuntimeError):
+    def __init__(self, seconds: int, reason: str):
+        self.seconds = seconds
+        super().__init__(f"getUpdates {reason}，至少等待 {seconds} 秒")
+
+
+class PollRateLimited(PollRetryDeferred):
+    def __init__(self, seconds: int):
+        super().__init__(seconds, "限流")
+
+
+class PollServiceUnavailable(PollRetryDeferred):
+    def __init__(self, seconds: int):
+        super().__init__(seconds, "服务暂不可用（HTTP 503）")
+
+
+def _poll_retry_error(response: httpx.Response, body: Any) -> Optional[PollRetryDeferred]:
+    retry_after = telegram_retry_after_seconds(response, body)
+    if retry_after is not None:
+        return PollRateLimited(retry_after)
+    # HTTP 503 也可通过 Retry-After 声明等待期（RFC 9110）。普通网关故障不变。
+    if response.status_code == 503:
+        retry_after = retry_after_seconds(response.headers.get("Retry-After"))
+        if retry_after:
+            return PollServiceUnavailable(retry_after)
+    return None
 
 
 class ConflictError(RuntimeError):
@@ -373,7 +400,17 @@ class TelegramBotInbox:
         except ValueError as exc:
             # 代理或网关插进来的错误页不是 JSON。带上状态码，别让调用方只拿到
             # 一句「Expecting value: line 1 column 1」。
+            if method == "getUpdates":
+                retry_error = _poll_retry_error(response, None)
+                if retry_error is not None:
+                    raise retry_error from None
             raise RuntimeError(f"{method} 返回了非 JSON 响应（HTTP {response.status_code}）") from exc
+        if method == "getUpdates":
+            retry_error = _poll_retry_error(response, body)
+            if retry_error is not None:
+                raise retry_error
+        if not isinstance(body, dict):
+            raise RuntimeError(f"{method} 返回了无效的响应结构（HTTP {response.status_code}）")
         if not body.get("ok"):
             # ``description`` 缺席时从前抛的是 ``RuntimeError("")``，轮询循环把它
             # 原样打进日志，于是留下 95 条「Telegram 收消息轮询失败：」——后面
@@ -383,7 +420,13 @@ class TelegramBotInbox:
             raise RuntimeError(
                 reason or f"{method} 被 Telegram 回绝（error_code={code or response.status_code}）"
             )
-        return body.get("result")
+        result = body.get("result")
+        if method == "getUpdates" and not (
+            response.is_success and body["ok"] is True and isinstance(result, list)
+            and all(isinstance(u, dict) and type(u.get("update_id")) is int for u in result)
+        ):
+            raise RuntimeError(f"getUpdates 返回了无效的更新列表（HTTP {response.status_code}）")
+        return result
 
     async def _send(self, chat_id: str, text: str, markup: Any = None) -> Optional[int]:
         payload: Dict[str, Any] = {"chat_id": chat_id, "text": text}
@@ -412,6 +455,7 @@ class TelegramBotInbox:
     async def _update_loop(self) -> None:
         offset: Optional[int] = None
         backoff = _POLL_BACKOFF_MIN
+        failures = 0
         try:
             while True:
                 try:
@@ -421,26 +465,32 @@ class TelegramBotInbox:
                         "getUpdates",
                         {"offset": offset, "timeout": timeout, "allowed_updates":
                             ["message", "callback_query"]},
-                    ) or []
+                    )
+                    if failures:
+                        # 只表示取更新恢复；不代表消息分发或通知送达。
+                        logger.info("Telegram Bot 收消息轮询恢复（此前连续失败 %d 次）", failures)
+                        failures = 0
                     backoff = _POLL_BACKOFF_MIN
                 except asyncio.CancelledError:
                     raise
                 except ConflictError as exc:
+                    failures += 1
                     logger.error("%s", exc)
                     await asyncio.sleep(60)
                     continue
                 except Exception as exc:
                     # 类型名一定要有：``str(exc)`` 在 httpx 的超时类异常上本来就是
-                    # 空的，只打它等于什么都没记。堆栈只给一串失败里的头一条——
-                    # 这个循环失败时每 5–120 秒重试一次，每次都摊一份堆栈会把日志
-                    # 淹掉，而同一串里后面那些和第一条是同一个原因。
+                    # 空的，只打它等于什么都没记。每次失败保留原因，连续失败
+                    # 只给头一条打堆栈；没有服务端等待提示时按 5–120 秒退避。
+                    failures += 1
                     detail = redact_sensitive(str(exc)).strip()
                     logger.warning(
                         "Telegram 收消息轮询失败：%s",
                         f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__,
-                        exc_info=backoff == _POLL_BACKOFF_MIN,
+                        exc_info=failures == 1,
                     )
-                    await asyncio.sleep(backoff)
+                    delay = max(backoff, exc.seconds) if isinstance(exc, PollRetryDeferred) else backoff
+                    await asyncio.sleep(delay)
                     backoff = min(backoff * 2, 120)
                     continue
                 for update in updates:

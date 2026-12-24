@@ -8,7 +8,8 @@ import asyncio
 import sqlite3
 import threading
 
-from app.contracts.episode_identity import EpisodeIdentityError
+from app.contracts.episode_identity import EpisodeIdentityError, digest
+from app.contracts.episode_metadata import MAX_METADATA_AGE, ProviderSnapshot
 from app.file_work import filesystem_work
 from app.pipeline_store import iso, utcnow
 from app.services.episode_identity.inventory_backfill import InventoryBackfillPage, backfill_inventory_page
@@ -19,6 +20,45 @@ from app.services.episode_identity.rematch import due_rematches
 from .constants import _JobDeferred, _CancelledAtCheckpoint, _json
 from .store import JobStore
 from app.services.episode_identity.source_projection import SourceProjectionPage, due_origins_sql, project_source_page
+
+
+def _season_count_drift(value: ProviderSnapshot) -> tuple[str, str] | None:
+    """Diagnose a count-only disagreement; never alter provider facts or publication."""
+    if (not value.seasons_known or not any(s.season > 0 for s in value.seasons)
+            or value.groups_error or not all(g.complete for g in value.groups)):
+        return None
+    identifiers: set[int] = set()
+    mismatch = []
+    for season in sorted(value.seasons, key=lambda s: s.season):
+        actual = len(season.episodes)
+        if not season.rows_observed or season.raw_count != actual or season.expected_count is None:
+            return None
+        for episode in season.episodes:
+            if not episode.provider_id or episode.provider_id in identifiers:
+                return None
+            identifiers.add(episode.provider_id)
+        if season.expected_count != actual:
+            # Compare stable coordinates/IDs, not retrieval timestamps or translated titles.
+            mismatch.append((season.season, season.expected_count, actual,
+                             sorted((e.native.episode, e.provider_id) for e in season.episodes)))
+    if not mismatch:
+        return None
+    number, expected, actual, _ = mismatch[0]
+    extra = f'（共 {len(mismatch)} 季不一致）' if len(mismatch) > 1 else ''
+    return digest(mismatch), f'TMDB 第 {number} 季总表为 {expected} 集，分季明细为 {actual} 集{extra}'
+
+
+def _count_drift_retry(job: dict, signature: str) -> tuple[int, timedelta]:
+    # The job can already have hundreds of attempts for other reasons. Its
+    # lifetime attempt_count is not evidence about a newly observed mismatch.
+    previous = (_json(job.get('metadata_json'))
+                if job.get('failure_code') == 'episode_metadata_count_mismatch' else {})
+    if previous.get('countDriftSignature') == signature:
+        return 0, MAX_METADATA_AGE
+    prior = previous.get('countDriftShortChecks', 0)
+    count = 1 + (prior if type(prior) is int and 0 <= prior <= 5 else 0)
+    # Even an oscillating upstream should not trigger a full fetch every minute.
+    return min(count, 5), timedelta(minutes=min(15, 2**(count - 1)))
 
 
 def enqueue_metadata_job(jobs: JobStore,tmdb_id: int,source: str='scheduled') -> dict:
@@ -190,10 +230,14 @@ class EpisodeIdentityJobs:
                          f"已核对 {totals['processed']} 条来源，跳过 {totals['issues']} 条（{reasons}）",
                          stage='source_issues')
 
-    def _defer(self, job: dict, code: str) -> None:
-        delay=min(21600,60*2**min(9,max(0,int(job.get('attempt_count') or 1)-1)))
-        self.dependencies.jobs.finish(job['id'],'waiting_retry','编号资料尚未补齐，稍后继续',
-                                      failure_code=code,next_run_at=iso(utcnow()+timedelta(seconds=delay)))
+    def _defer(self, job: dict, code: str, *, detail: str | None = None,
+               interval: timedelta | None = None) -> None:
+        attempt = max(0, int(job.get('attempt_count') or 1) - 1)
+        delay = interval or timedelta(seconds=min(21600, 60 * 2**min(9, attempt)))
+        self.dependencies.jobs.finish(
+            job['id'], 'waiting_retry', detail or '编号资料尚未补齐，稍后继续',
+            failure_code=code, failure_detail=detail, next_run_at=iso(utcnow() + delay),
+        )
         raise _JobDeferred
 
     async def execute(self, job: dict) -> None:
@@ -240,10 +284,20 @@ class EpisodeIdentityJobs:
             self._defer(job,'episode_metadata_revision_changed')
             return
         deps.checkpoint(job['id'])
-        deps.jobs.update_metadata(job['id'],{'tmdbId':tmdb_id,'observationId':identifier,'complete':value.complete})
+        complete = value.complete
+        drift = None if complete else _season_count_drift(value)
+        metadata: dict[str, object] = {'tmdbId': tmdb_id, 'observationId': identifier, 'complete': complete}
+        interval = None
+        if drift:
+            short_checks, interval = _count_drift_retry(job, drift[0])
+            metadata.update(countDriftSignature=drift[0], countDriftShortChecks=short_checks)
+        deps.jobs.update_metadata(job['id'], metadata)
         series=deps.conn.execute('SELECT series_id FROM episode_external_series WHERE tmdb_id=?',(tmdb_id,)).fetchone()
         if series:
             self.enqueue_source_projection(series['series_id'])
-        if not value.complete:
+        if drift:
+            self._defer(job, 'episode_metadata_count_mismatch', detail=drift[1] + '，稍后自动复核',
+                        interval=interval)
+        if not complete:
             self._defer(job,'episode_metadata_incomplete')
         deps.jobs.finish(job['id'],'succeeded','已保存编号资料并发布逐集索引')
