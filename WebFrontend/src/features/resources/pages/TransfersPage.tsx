@@ -10,7 +10,7 @@ import {
   formatTransferBatchTitle,
   ownershipLabel,
   STORAGE_PAGE_LIMIT,
-  STORAGE_STATES,
+  storageFilterOptions,
   STORAGE_TITLES,
   storageStateLabel,
   useStorageList,
@@ -24,7 +24,7 @@ function transferListSearch(params: URLSearchParams, view: "transfers" | "files"
   const query = params.get("query")?.slice(0, 128);
   if (query) next.set("query", query);
   const state = params.get("state");
-  if (STORAGE_STATES[view].some(([value]) => value === state) && state) next.set("state", state);
+  if (storageFilterOptions(view, state).some(([value]) => value === state) && state) next.set("state", state);
   const offset = Number(params.get("offset"));
   if (Number.isSafeInteger(offset) && offset > 0 && offset <= 100000) next.set("offset", String(offset));
   return next.size ? "?" + next.toString() : "";
@@ -55,7 +55,7 @@ export function TransfersPage() {
     });
     return () => cancelAnimationFrame(frame);
   }, [key, ready, restoreId]);
-  const stateOptions: Array<[string, string]> = [["", "全部状态"], ...STORAGE_STATES.transfers];
+  const stateOptions: Array<[string, string]> = [["", "全部状态"], ...storageFilterOptions("transfers", list.state)];
 
   return (
     <div className="resource-storage">
