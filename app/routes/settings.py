@@ -13,6 +13,7 @@ from app.contracts.api_console import (
     SettingsResponse,
     SettingsSaveResult,
 )
+from app.services.notify import valid_bot_token
 from app.services.pansou import PansouSearchEngine, PansouSearchError
 from app.services.settings import SettingsApplicationService
 from app.services.tmdb import TMDBClient
@@ -194,9 +195,16 @@ def create_router(services: Any) -> APIRouter:
 
     @router.post("/test/telegram", response_model=ServiceTestResult, response_model_exclude_unset=True)
     async def test_telegram(payload: TelegramTest):
-        token = (payload.tgBotToken or CredentialStore.get("telegram.bot.token") or "").strip()
-        if not token or not payload.tgChatId.strip(): raise HTTPException(400, "Bot Token 和 Chat ID 不能为空")
         proxy = (payload.httpProxy or "").strip() or None
+        token = payload.tgBotToken
+        if not token:
+            if proxy and proxy != (services.http_proxy or "").strip():
+                raise HTTPException(400, "更换代理后，请重新填写 Bot Token")
+            token = CredentialStore.get("telegram.bot.token")
+        if not token or not payload.tgChatId.strip():
+            raise HTTPException(400, "Bot Token 和 Chat ID 不能为空")
+        if not valid_bot_token(token):
+            raise HTTPException(400, "Bot Token 格式无效")
         try:
             async with asyncio.timeout(10), httpx.AsyncClient(proxy=proxy, timeout=10.0) as client:
                 response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json={"chat_id": payload.tgChatId.strip(), "text": "AutoMedia 通知测试"})

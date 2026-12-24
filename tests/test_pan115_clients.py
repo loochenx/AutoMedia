@@ -1351,3 +1351,25 @@ def test_original_offline_receive_uses_hash_time_and_destination(monkeypatch):
     assert (read()["state"],read()["providerTargetCid"])==("completed","4455")
     rows.append(dict(original))
     assert read()["reason"]=="original_request_ambiguous"
+
+
+@pytest.mark.parametrize("body", [b"<html>blocked</html>", b"", b"[]", b"null"])
+def test_bad_115_responses_are_typed_and_writes_are_not_replayed(monkeypatch, body):
+    client = Pan115Client("bad-provider-body", "115", {})
+    request = AsyncMock(return_value=httpx.Response(200, content=body))
+    monkeypatch.setattr(client, "_request", request)
+
+    async def scenario():
+        for operation, args, error in (
+            (client.search, ("show",), Pan115DirectoryResponseError),
+            (client.direct_link, ("pick", "/file"), Pan115DirectLinkError),
+            (client.mkdir, ("0", "new"), Pan115DirectoryResponseError),
+            (client.rename_file, ("17", "new"), Pan115DirectoryResponseError),
+            (client.share, ("/dir",), Pan115ShareUncertainError),
+        ):
+            request.reset_mock()
+            with pytest.raises(error):
+                await operation(*args)
+            request.assert_awaited_once()
+
+    asyncio.run(scenario())

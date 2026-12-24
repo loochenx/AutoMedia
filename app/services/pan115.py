@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Callable, List, Dict, Any, Optional, Sequence, Tuple
 from urllib.parse import parse_qs
 from app.domain import download_link_hash, safe_urlsplit
+from app.retry_after import MAX_RETRY_AFTER, bounded_seconds
 from app.services import pan115_cipher
 from app.services.pan115_guard import (
     Pan115CircuitOpenError,
@@ -584,11 +585,17 @@ def _provider_next_check_at(nodes: Sequence[Dict[str, Any]]) -> Optional[str]:
     try:
         number = float(value)
         # Retry-After is a duration; Unix timestamps are much larger.
-        when = datetime.fromtimestamp(number, timezone.utc) if number > 1_000_000_000 else now + timedelta(seconds=max(0, number))
-        return when.isoformat()
+        if number > 1_000_000_000:
+            when = datetime.fromtimestamp(number, timezone.utc)
+        else:
+            delay = bounded_seconds(number)
+            return (now + timedelta(seconds=delay)).isoformat() if delay is not None else None
     except (TypeError, ValueError, OverflowError, OSError):
         parsed = _parse_provider_timestamp(value)
-        return parsed.isoformat() if parsed is not None else None
+        if parsed is None:
+            return None
+        when = parsed
+    return min(when, now + timedelta(seconds=MAX_RETRY_AFTER)).isoformat()
 
 
 def parse_share_receive_response(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -800,19 +807,18 @@ class Pan115Client:
         return self._apply_cookie(headers)
 
     @staticmethod
-    def _safe_json(response: httpx.Response, operation: str) -> Dict[str, Any]:
-        """Parse a provider response without leaking JSON decoder errors."""
+    def _json_object(response: httpx.Response, error: RuntimeError) -> Dict[str, Any]:
         try:
             payload = response.json()
         except (ValueError, TypeError) as exc:
-            raise Pan115ShareUncertainError(
-                f"115 {operation}返回格式异常，可重新提交"
-            ) from exc
+            raise error from exc
         if not isinstance(payload, dict):
-            raise Pan115ShareUncertainError(
-                f"115 {operation}返回格式异常，可重新提交"
-            )
+            raise error
         return payload
+
+    @staticmethod
+    def _safe_json(response: httpx.Response, operation: str) -> Dict[str, Any]:
+        return Pan115Client._json_object(response, Pan115ShareUncertainError(f"115 {operation}返回格式异常"))
 
     async def _request(
         self,
@@ -829,7 +835,10 @@ class Pan115Client:
     ) -> httpx.Response:
         """The only network entry point for authenticated 115 requests."""
         async def operation() -> httpx.Response:
-            async with get_httpx_client(self.proxy, direct=self.direct) as client:
+            proxy = (self.proxy or "").strip() or None
+            async with self.guard.http.borrow(
+                (proxy, self.direct), lambda: get_httpx_client(proxy, direct=self.direct),
+            ) as client:
                 return await client.request(method, url, **kwargs)
 
         return await self.guard.execute(
@@ -910,12 +919,7 @@ class Pan115Client:
                 cache_predicate=self._cacheable_business_response,
                 bypass_cache=fresh,
             )
-            try:
-                r = resp.json()
-            except (ValueError, TypeError) as exc:
-                raise Pan115DirectoryResponseError() from exc
-            if not isinstance(r, dict):
-                raise Pan115DirectoryResponseError()
+            r = self._json_object(resp, Pan115DirectoryResponseError())
             if r.get("state") not in (True, 1):
                 logger.error(f"115 list error for {path}: {r.get('error') or r.get('message')}")
                 # A page that fails halfway would otherwise look like a shorter
@@ -1044,12 +1048,7 @@ class Pan115Client:
             cache_ttl=120,
             cache_predicate=self._cacheable_business_response,
         )
-        try:
-            payload = resp.json()
-        except (ValueError, TypeError) as exc:
-            raise Pan115DirectoryResponseError() from exc
-        if not isinstance(payload, dict):
-            raise Pan115DirectoryResponseError()
+        payload = self._json_object(resp, Pan115DirectoryResponseError())
         if not payload.get("state"):
             raise RuntimeError("115 获取文件夹失败")
         folders = []
@@ -1109,9 +1108,7 @@ class Pan115Client:
             cache_ttl=60,
             cache_predicate=self._cacheable_business_response,
         )
-        payload = resp.json()
-        if not isinstance(payload, dict):
-            return []
+        payload = self._json_object(resp, Pan115DirectoryResponseError())
         if not payload.get("state"):
             logger.error("115 search returned an unsuccessful state")
             return []
@@ -1177,7 +1174,7 @@ class Pan115Client:
             headers=self._browser_headers({"User-Agent": agent}),
             priority=0,
         )
-        r = resp.json()
+        r = self._json_object(resp, Pan115DirectLinkError("115 直链响应格式异常"))
         if not r.get("state") or not isinstance(r.get("data"), str):
             message = str(r.get("error") or r.get("msg") or "").strip()
             if _file_is_gone(message):
@@ -1196,8 +1193,9 @@ class Pan115Client:
             raise Pan115DirectLinkError("115 返回的直链无法解密") from exc
         # The response is keyed by file id and holds exactly the one file asked for.
         entry = next(iter(payload.values()), None) if isinstance(payload, dict) else None
-        url = entry.get("url", {}).get("url") if isinstance(entry, dict) else None
-        if not url:
+        location = entry.get("url") if isinstance(entry, dict) else None
+        url = location.get("url") if isinstance(location, dict) else None
+        if not isinstance(url, str) or not url:
             raise Pan115DirectLinkError("115 的响应里没有直链地址")
         _store_direct_link(self.instance_id, pickcode, agent, url)
         return url
@@ -1284,12 +1282,7 @@ class Pan115Client:
             cache_predicate=self._cacheable_directory_response,
             bypass_cache=fresh,
         )
-        try:
-            r = resp.json()
-        except (ValueError, TypeError) as exc:
-            raise Pan115DirectoryResponseError() from exc
-        if not isinstance(r, dict):
-            raise Pan115DirectoryResponseError()
+        r = self._json_object(resp, Pan115DirectoryResponseError())
         if r.get("state") in (True, 1):
             directory_id = self._directory_id(r)
             # A missing directory comes back as state true, an empty error and
@@ -1313,7 +1306,7 @@ class Pan115Client:
             "POST", "https://webapi.115.com/files/add", data=data, headers=headers,
             kind="write", priority=30,
         )
-        r = resp.json()
+        r = self._json_object(resp, Pan115DirectoryResponseError())
         if r.get("state"):
             directory_id = self._directory_id(r)
             if not directory_id:
@@ -1369,8 +1362,8 @@ class Pan115Client:
 
     @staticmethod
     def _confirm_file_write(response: httpx.Response) -> None:
-        payload = response.json()
-        if not isinstance(payload, dict) or payload.get("state") not in (True, 1):
+        payload = Pan115Client._json_object(response, Pan115DirectoryResponseError())
+        if payload.get("state") not in (True, 1):
             raise RuntimeError("115 未确认文件操作成功")
 
     async def rename_file(self, fid: str, new_name: str):
@@ -2195,10 +2188,11 @@ class Pan115Client:
             "POST", "https://proapi.115.com/share/send", json={"path": path}, headers=headers,
             kind="write", priority=30,
         )
-        r = resp.json()
-        share_url = r.get("data", {}).get("share_url")
-        if not share_url:
-            raise Exception(f"115 share failed: errno={r.get('errno', '?')}")
+        r = self._safe_json(resp, "创建分享")
+        data = r.get("data")
+        share_url = data.get("share_url") if isinstance(data, dict) else None
+        if not isinstance(share_url, str) or not share_url:
+            raise Pan115ShareUncertainError("115 未确认创建分享")
         return share_url
 
     @staticmethod

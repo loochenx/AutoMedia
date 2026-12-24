@@ -199,6 +199,9 @@ class PipelineStore:
     def claim_ingest_notice(self, ids: Sequence[str]) -> None:
         self._events.claim_ingest_notice(ids)
 
+    def bound_notice_backoff(self) -> None:
+        self._events.bound_notice_backoff()
+
     def defer_ingest_notice(self, ids: Sequence[str], seconds: int) -> None:
         self._events.defer_ingest_notice(ids, seconds)
 

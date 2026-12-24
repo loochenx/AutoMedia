@@ -3343,6 +3343,14 @@ def test_notice_retry_survives_restart_and_unknown_delivery_is_not_reposted(tmp_
     assert retry_at >= iso(utcnow() + timedelta(seconds=115))
     restart = PipelineStore(conn)
     assert restart.ingest_notices_due() == []
+    restart.defer_ingest_notice([task["id"]], 10**12)
+    limit = conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0]
+    assert iso(utcnow() + timedelta(seconds=3595)) <= limit <= iso(utcnow() + timedelta(hours=1))
+    with conn:
+        conn.execute("UPDATE telegram_notice_backoff SET retry_at='9999-01-01'")
+    restart.bound_notice_backoff()
+    repaired = conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0]
+    assert limit <= repaired <= iso(utcnow() + timedelta(hours=1))
     with conn:
         conn.execute("UPDATE telegram_notice_backoff SET retry_at=?", (iso(),))
     engine.notify.send.side_effect = NoticeUnconfirmed()

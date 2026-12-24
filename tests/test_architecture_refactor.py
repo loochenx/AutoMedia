@@ -462,3 +462,28 @@ def test_pipeline_enqueue_callbacks_share_owner_and_roll_back_with_task(monkeypa
     finally:
         runtime.job_conn.set_trace_callback(None)
         client.__exit__(None, None, None)
+
+
+def test_no_suspension_inside_sqlite_transactions():
+    """Job lanes may interleave only outside a shared connection's transaction."""
+    import ast
+    from pathlib import Path
+
+    def transaction(expr):
+        if isinstance(expr, ast.Call):
+            return ast.unparse(expr.func).split(".")[-1] in {"write_transaction", "local_write_transaction"}
+        if isinstance(expr, (ast.Name, ast.Attribute)):
+            name = ast.unparse(expr).split(".")[-1]
+            return name == "conn" or name.endswith("_conn")
+        return False
+
+    violations = []
+    for path in (Path(__file__).resolve().parents[1] / "app").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.With) or not any(transaction(item.context_expr) for item in node.items):
+                continue
+            for child in ast.walk(node):
+                if isinstance(child, (ast.Await, ast.AsyncFor, ast.AsyncWith)):
+                    violations.append(f"{path.name}:{child.lineno}")
+    assert not violations, violations

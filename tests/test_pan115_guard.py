@@ -418,8 +418,9 @@ def test_circuit_duration_takes_the_longer_of_ours_and_115s(tmp_path):
         await coordinator.close()
         return caught.value.retry_after
 
-    # 115 要求 2 小时，比我们默认的 30 分钟长：按 115 的来。
-    assert asyncio.run(scenario("7200", "drive-longer")) >= 7200
+    # 外部提示至多延长到一小时，重复风控仍由本地策略决定。
+    assert asyncio.run(scenario("7200", "drive-longer")) == 3600
+    assert asyncio.run(scenario("2400", "drive-middle")) == 2400
     # 115 只要求 60 秒：熔断下限是我们对账号安全的判断，不让它调低。
     assert 1700 <= asyncio.run(scenario("60", "drive-shorter")) <= 1800
 
@@ -631,5 +632,106 @@ def test_queued_read_stops_after_provider_invalidates_credentials(tmp_path, monk
         finally:
             await coordinator.close()
             conn.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("value", ["inf", "-inf", "NaN", "1e999", "-5", "1e99"])
+def test_bad_retry_after_cannot_strand_guard_or_lower_local_protection(tmp_path, monkeypatch, value):
+    slept = _fake_sleep_patch(monkeypatch)
+
+    async def scenario():
+        guard = Pan115RequestCoordinator("limits", database(tmp_path))
+        guard.READ_INTERVAL = 0
+        try:
+            async def unavailable():
+                return httpx.Response(503, headers={"Retry-After": value})
+
+            async def limited():
+                return httpx.Response(429, headers={"Retry-After": value})
+
+            async with asyncio.timeout(2):
+                with pytest.raises(Pan115TransientError):
+                    await guard.execute(unavailable)
+                assert len(slept) == 2
+                assert all(0 < delay <= (3600 if value == "1e99" else 16) for delay in slept)
+                with pytest.raises(Pan115CircuitOpenError) as caught:
+                    await guard.execute(limited)
+                assert caught.value.retry_after == (3600 if value == "1e99" else 1800)
+                guard.circuit_until = None
+                with pytest.raises(Pan115CircuitOpenError) as repeated:
+                    await guard.execute(limited)
+                assert repeated.value.retry_after == 7200
+                assert not guard.worker_task.done()
+        finally:
+            await guard.close()
+    asyncio.run(scenario())
+
+
+def test_guard_reuses_connections_but_never_cookies_across_requests(tmp_path, monkeypatch):
+    from app.services import pan115
+
+    opened, seen = [], []
+
+    def respond(request):
+        seen.append(request.headers.get("cookie"))
+        return httpx.Response(200, json={"state": True}, headers={"Set-Cookie": "remote=unexpected"})
+
+    def factory(proxy, *, direct):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        opened.append((proxy, direct, client))
+        return client
+
+    monkeypatch.setattr(pan115, "get_httpx_client", factory)
+
+    async def scenario():
+        guard = Pan115RequestCoordinator("pooled", database(tmp_path))
+        guard.READ_INTERVAL = 0
+        monkeypatch.setattr(pan115.Pan115GuardRegistry, "get", lambda *a, **kw: guard)
+        first = Pan115Client("pooled", "115", {})
+        second = Pan115Client("pooled", "115", {})
+        url = "https://webapi.115.com/files"
+        try:
+            await first._request("GET", url, headers={"Cookie": "account=first"})
+            await second._request("GET", url)
+            assert len(opened) == 1 and seen == ["account=first", None]
+            second.proxy = "http://proxy.test"
+            await second._request("GET", url)
+            assert opened[0][2].is_closed
+            second.proxy, second.direct = None, True
+            await second._request("GET", url)
+            assert [(proxy, direct) for proxy, direct, _ in opened] == [
+                (None, False), ("http://proxy.test", False), (None, True),
+            ]
+        finally:
+            await guard.close()
+        assert all(client.is_closed for _, _, client in opened)
+    asyncio.run(scenario())
+
+
+def test_guard_persistence_error_does_not_lose_write_result_or_risk(tmp_path, monkeypatch):
+    async def scenario():
+        guard = Pan115RequestCoordinator("busy", database(tmp_path))
+        guard.READ_INTERVAL = 0
+
+        def locked():
+            raise sqlite3.OperationalError("locked")
+
+        monkeypatch.setattr(guard, "_persist_state", locked)
+        calls = []
+
+        async def write():
+            calls.append(1)
+            return "accepted"
+
+        try:
+            async with asyncio.timeout(2):
+                assert await guard.execute(write, kind="write") == "accepted"
+                assert calls == [1]
+                with pytest.raises(Pan115CircuitOpenError):
+                    await guard.execute(lambda: asyncio.sleep(0, result=httpx.Response(429)))
+                assert not guard.worker_task.done() and guard.retry_after() > 0
+        finally:
+            await guard.close()
 
     asyncio.run(scenario())

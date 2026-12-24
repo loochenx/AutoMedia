@@ -891,3 +891,30 @@ def test_settings_probes_return_actionable_errors_without_credentials(monkeypatc
         assert "403" in result.json()["detail"] and "fixture-secret" not in result.text
     finally:
         client.__exit__(None, None, None)
+
+
+def test_telegram_probe_requires_explicit_token_for_new_proxy(monkeypatch):
+    client, csrf = authenticated_client(monkeypatch)
+    CredentialStore.set("telegram.bot.token", "123:saved")
+    monkeypatch.setattr(main.services, "http_proxy", "http://saved.test")
+    sent = AsyncMock(return_value=httpx.Response(200))
+    monkeypatch.setattr(httpx.AsyncClient, "post", sent)
+
+    def probe(**fields):
+        return client.post("/api/v1/settings/test/telegram", headers={"X-CSRF-Token": csrf},
+                           json={"tgChatId": "chat", **fields})
+
+    try:
+        assert probe(httpProxy="http://other.test").status_code == 400
+        for value in ("/", "?", "#", "@", " ", "\n", "%2f", "\\"):
+            result = probe(tgBotToken=f"123:{value}hidden")
+            assert result.status_code == 400 and "hidden" not in result.text
+        sent.assert_not_awaited()
+        assert probe().status_code == 200
+        assert probe(httpProxy=" http://saved.test ").status_code == 200
+        assert probe(httpProxy="http://other.test", tgBotToken="123:new").status_code == 200
+        assert [call.args[0].split("/bot")[1] for call in sent.await_args_list] == [
+            "123:saved/sendMessage", "123:saved/sendMessage", "123:new/sendMessage",
+        ]
+    finally:
+        client.__exit__(None, None, None)

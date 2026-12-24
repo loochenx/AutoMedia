@@ -1,5 +1,5 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useCallback, useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../../../../api";
 import { useVisiblePollInterval } from "../../../../hooks";
@@ -174,11 +174,12 @@ export function PickScreen({
   const current = open.find(work => work.id === sub) || open[0] || null;
   const loading = scans.some(item => item.isLoading);
 
-  const go = (next: { id: string; jobId: string } | null) =>
+  const scan = marked.jobId;
+  const go = useCallback((next: { id: string; jobId: string } | null) =>
     setParams(
       value => {
         const query = new URLSearchParams(value);
-        bindLegacyPackOperation(query, marked);
+        bindLegacyPackOperation(query, { subscriptionId: sub, jobId: scan });
         if (!next) {
           query.delete("sub");
           query.delete("scan");
@@ -189,17 +190,18 @@ export function PickScreen({
         return query;
       },
       { replace: true },
-    );
+    ), [setParams, sub, scan]);
 
+  const id = current?.id;
+  const jobId = current?.jobId;
   useEffect(() => {
     if (loading) return;
-    if (current) {
-      if (current.id !== sub || params.get("scan") !== current.jobId) go(current);
-    } else if (sub || params.get("scan")) {
+    if (id && jobId) {
+      if (id !== sub || scan !== jobId) go({ id, jobId });
+    } else if (sub || scan) {
       go(null);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, current?.id, current?.jobId, sub, params]);
+  }, [loading, id, jobId, sub, scan, go]);
 
   const advance = () => {
     const next = open.find(work => work.id !== current?.id);

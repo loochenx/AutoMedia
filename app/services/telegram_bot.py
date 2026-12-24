@@ -29,7 +29,7 @@ from app.domain import extract_resource_references
 from app.job_center.read_model import JobReadModel
 from app.job_center.store import JobStore
 from app.security import redact_sensitive
-from app.services.notify import retry_after_seconds, season_line, telegram_retry_after_seconds
+from app.services.notify import retry_after_seconds, season_line, telegram_retry_after_seconds, valid_bot_token
 
 logger = logging.getLogger("telegram.bot")
 
@@ -369,6 +369,8 @@ class TelegramBotInbox:
         token = CredentialStore.get("telegram.bot.token")
         if not token:
             raise RuntimeError("Telegram Bot Token 未配置")
+        if not valid_bot_token(token):
+            raise RuntimeError("Telegram Bot Token 格式无效")
         if method == "getUpdates":
             proxy = (self.services.http_proxy or "").strip()
             if self._poll_client is None or self._poll_proxy != proxy:
