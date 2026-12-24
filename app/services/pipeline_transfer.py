@@ -6,7 +6,7 @@
 import logging
 import json
 import os
-from app.retry_after import not_before
+from app.retry_after import bounded_seconds, not_before
 from app.repositories import write_transaction
 from app.application import acquisition
 from app.pipeline_store.common import TransferAlreadySubmittedError
@@ -385,8 +385,12 @@ class TransferStage:
                     }
                     checks = await self.dependencies.check_links([checked_candidate])
                     health = checks.get(resource_url_hash(candidate["transfer_url"]))
-                except PansouSearchError:
-                    self._delay_link_recheck(task, "PanSou 链接检测暂时不可用", None)
+                except PansouSearchError as exc:
+                    delay = bounded_seconds(exc.retry_after)
+                    # The existing 30-minute quiet period is a floor, not
+                    # permission to recheck before a provider's longer wait.
+                    retry_at = iso(not_before(utcnow(), max(1800, delay))) if delay else None
+                    self._delay_link_recheck(task, "PanSou 链接检测暂时不可用", retry_at)
                     return None
             if health and health.get("state") == "bad":
                 alternatives = [

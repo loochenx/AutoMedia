@@ -4468,3 +4468,56 @@ def test_provider_not_before_precedes_directory_or_history_calls(tmp_path, monke
         assert after["next_run_at"] == iso(deadline)
         assert after["state"] == "transferring"
     conn.close()
+
+
+@pytest.mark.parametrize("status,header,seconds", [
+    (429, "7200", 7200), (503, "7200", 7200), (503, "86400", 86400),
+    (503, "60", 1800), (429, "0", 1800), (503, "not-a-delay", 1800),
+    (503, None, 1800),
+])
+def test_link_check_worker_honors_provider_not_before(monkeypatch, tmp_path, status, header, seconds):
+    import httpx
+    from app.pipeline_store import common, lifecycle
+    from app.services import pipeline_transfer
+
+    conn, engine = engine_for(tmp_path)
+    task, candidate = ready_for_submit(monkeypatch, engine, "link-check-retry-after")
+    now = [utcnow()]
+    for module in (common, lifecycle, pipeline_transfer):
+        monkeypatch.setattr(module, "utcnow", lambda: now[0])
+    requests = []
+    def respond(request):
+        requests.append(request.url.path)
+        return httpx.Response(status, headers={"Retry-After": header} if header is not None else {})
+
+    provider = PansouSearchEngine("http://pansou.test", transport=httpx.MockTransport(respond))
+    async def check(_items):
+        # Exercise the real HTTP parser on the real worker's selected candidate.
+        return await provider.check_links([{"url": candidate["transfer_url"]}])
+
+    monkeypatch.setattr(engine, "_pansou_check", check)
+    drive = Mock(side_effect=AssertionError("115 request must not occur during link backoff"))
+    monkeypatch.setattr(engine, "_drive", drive)
+    initial = engine.store.get_task(task["id"])
+    asyncio.run(engine._worker_step())
+    saved = engine.store.get_task(task["id"])
+    due = now[0] + timedelta(seconds=seconds)
+    assert saved["state"] == TaskState.PENDING_TRANSFER.value
+    assert saved["selected_candidate_id"] == initial["selected_candidate_id"]
+    assert saved["delivery_context_json"] == initial["delivery_context_json"]
+    assert saved["next_run_at"] == iso(due)
+    assert saved["lease_until"] is None and not saved["transfer_job_id"]
+    assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 0
+    assert requests == ["/api/check/links"]
+
+    now[0] = due - timedelta(microseconds=1)
+    assert engine.store.acquire_next() is None
+    assert requests == ["/api/check/links"]
+
+    now[0] = due
+    asyncio.run(engine._worker_step())
+    assert requests == ["/api/check/links"] * 2
+    assert engine.store.get_task(task["id"])["next_run_at"] == iso(due + timedelta(seconds=seconds))
+    drive.assert_not_called()
+    assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 0
+    conn.close()
