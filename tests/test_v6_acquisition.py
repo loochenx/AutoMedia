@@ -129,7 +129,8 @@ def test_share_without_provider_ack_requires_its_own_frozen_batch(binding_kind, 
             "1", "video.mkv", path + "/video.mkv", 10, False, pickcode="p", parent_id="42",
         ),
     ])
-    state, files = asyncio.run(observe(drive, transfer, binding))
+    state, files, due = asyncio.run(observe(drive, transfer, binding))
+    assert due is None
     assert state == expected_state
     assert bool(files) == (expected_state == "verified")
     assert drive.list_bound_directory.await_count == (1 if files else 0)
@@ -209,7 +210,7 @@ def test_same_name_and_size_cannot_override_conflicting_receipt(source, ref):
     ])
     transfer = {"id": "transfer", "submitted_at": "2026-12-17T00:00:00Z", "submit_result": {"result": result}}
     binding = {"path": "/batch", "cid": "42", "expected_json": '[["video.mkv",10]]'}
-    assert asyncio.run(observe(drive, transfer, binding)) == ("conflict", [])
+    assert asyncio.run(observe(drive, transfer, binding)) == ("conflict", [], None)
 
 
 def test_receipt_id_with_name_is_not_a_file_or_terminal_state():

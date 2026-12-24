@@ -1958,3 +1958,39 @@ def test_personal_file_review_only_explicit_same_version_unreferenced(library,mo
     assert client.post(path,json=command).json()==accepted.json()
     assert conn.execute("SELECT state FROM recycle_entry").fetchone()[0]=="authorized"
     assert drive.calls==before  # not a provider call; no recycle worker run
+
+
+@pytest.mark.parametrize("from_submission", [False, True])
+def test_upgrade_provider_wait_is_durable_after_submission_or_confirmation(acquisition_scope, from_submission):
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import AsyncMock
+    from app.application import upgrade_acquisition as upgrade
+    (conn, engine_or_root, _, path, client), scope = acquisition_scope
+    selected = upgrade.ShareFile("123", "测试电影.2020.2160p.mkv", 200)
+    due = (datetime.now(timezone.utc) + timedelta(hours=20)).isoformat()
+    evidence = dict(type="share", target_cid="42", provider_receive_id="receipt")
+    if from_submission:
+        evidence["provider_next_check_at"] = due
+    provider = SimpleNamespace(
+        walk_share=AsyncMock(return_value={"files": [{"fileId": selected.fid, "name": selected.name,
+                                                       "size": selected.size, "parents": []}], "truncated": None}),
+        ensure_dir_id=AsyncMock(return_value="42"),
+        list_bound_directory=AsyncMock(return_value=[]),
+        offload=AsyncMock(return_value=evidence),
+        share_receive_status=AsyncMock(return_value={"state":"pending","providerNextCheckAt":due}),
+    )
+    key = upgrade.authorize(conn, *scope, selected, upgrade.preview(conn, *scope, selected), "/temp")
+    assert asyncio.run(upgrade.advance(conn, key, provider)) == "observe_only"
+    if not from_submission:
+        assert asyncio.run(upgrade.advance(conn, key, provider)) == "observe_only"
+    transfer = conn.execute("SELECT * FROM transfer_job WHERE id=?", (key,)).fetchone()
+    assert transfer["provider_next_check_at"] == due
+    assert conn.execute("SELECT next_check_at FROM upgrade_acquisition WHERE id=?", (key,)).fetchone()[0] == due
+    calls = provider.share_receive_status.await_count
+    listings = provider.list_bound_directory.await_count
+    assert asyncio.run(upgrade.advance(conn, key, provider)) == "observe_only"
+    assert provider.offload.await_count == 1
+    assert provider.share_receive_status.await_count == calls
+    assert provider.list_bound_directory.await_count == listings
+    assert conn.execute("SELECT submit_result_json FROM transfer_job WHERE id=?", (key,)).fetchone()[0] == transfer["submit_result_json"]
+    assert conn.execute("SELECT count(*) FROM cloud_file WHERE transfer_id=?", (key,)).fetchone()[0] == 0

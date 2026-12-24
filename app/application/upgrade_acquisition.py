@@ -637,6 +637,18 @@ def authorize_group(
         return identifier
 
 
+def _defer_observation(conn: sqlite3.Connection, key: str, row: Any, due: str) -> None:
+    with write_transaction(conn):
+        current = conn.execute("SELECT state,next_check_at FROM upgrade_acquisition WHERE id=?", (key,)).fetchone()
+        if not current or current["state"] != "observe_only":
+            return
+        if acquisition.preserve_provider_deadline(conn, row, due):
+            saved = conn.execute("SELECT provider_next_check_at FROM transfer_job WHERE id=?", (key,)).fetchone()
+            latest = acquisition.future_provider_deadline(saved[0], current["next_check_at"])
+            if latest:
+                conn.execute("UPDATE upgrade_acquisition SET next_check_at=? WHERE id=? AND state='observe_only'", (latest, key))
+
+
 async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
     """Process one persisted permission with the existing account's 115 client."""
     from app.services.pan115 import Pan115DirectoryError, Pan115DirectoryPendingError
@@ -650,6 +662,9 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
         raise ValueError("获取记录不存在")
     state = row["acquisition_state"]
     if not enabled() or state not in {"authorized", "observe_only"}:
+        return state
+    if state == "observe_only" and (due := acquisition.future_provider_deadline(row["provider_next_check_at"])):
+        _defer_observation(conn, key, row, due)
         return state
     members = _members(json.loads(row["scope_json"]))
     selection = [ShareFile(**member["file"]) for member in members]
@@ -723,6 +738,10 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
                         key,
                     ),
                 )
+            if due := acquisition.future_provider_deadline(result.get("provider_next_check_at")):
+                saved = conn.execute("SELECT * FROM transfer_job WHERE id=?", (key,)).fetchone()
+                if saved["state"] == "submitting":
+                    _defer_observation(conn, key, saved, due)
         return "observe_only"
 
     binding = conn.execute(
@@ -733,11 +752,14 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
     submitted = json.loads(row["submit_result_json"])
     if submitted.get("result", {}).get("accepted") is False and not row["provider_receive_id"]:
         return "observe_only"  # An explicit rejection cannot use a file-list-only fallback.
-    remote_state, files = await acquisition.observe(
+    remote_state, files, due = await acquisition.observe(
         client,
         {**dict(row), "submit_result": submitted},
         binding,
     )
+    if due:
+        _defer_observation(conn, key, row, due)
+        return "observe_only"
     by_name = {(f["name"], f["size"]): f for f in files}
     valid = (
         remote_state == "verified"
@@ -842,8 +864,9 @@ async def step(engine: Any) -> bool:
                JOIN transfer_job t ON t.id=a.transfer_id
                WHERE a.state IN ('authorized','observe_only')
                  AND (a.next_check_at IS NULL OR a.next_check_at<=?)
+                 AND (t.provider_next_check_at IS NULL OR t.provider_next_check_at<=?)
                ORDER BY COALESCE(a.next_check_at,a.created_at),a.id LIMIT 1""",
-            (now.isoformat(),),
+            (now.isoformat(), now.isoformat()),
         ).fetchone()
         if not row:
             return False
@@ -872,8 +895,8 @@ async def step(engine: Any) -> bool:
         if isinstance(delay, (int, float)) and delay > 120:
             with write_transaction(conn):
                 conn.execute(
-                    "UPDATE upgrade_acquisition SET next_check_at=? WHERE id=?",
-                    (not_before(now, delay).isoformat(), row["id"]),
+                    "UPDATE upgrade_acquisition SET next_check_at=MAX(COALESCE(next_check_at,''),?) WHERE id=?",
+                    (not_before(datetime.now(timezone.utc), delay).isoformat(), row["id"]),
                 )
     return True
 

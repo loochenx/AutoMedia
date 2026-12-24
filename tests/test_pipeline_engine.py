@@ -4432,7 +4432,7 @@ def test_last_batch_observation_at_deadline_is_saved(monkeypatch, state, stable)
                 "deadline_at": utcnow().isoformat(), "updated_at": "v1"}
     stage.store.get_task.return_value = task
     stage.conn.execute.return_value.rowcount = 1
-    monkeypatch.setattr("app.services.pipeline_transfer.acquisition.observe", AsyncMock(return_value=(state, files)))
+    monkeypatch.setattr("app.services.pipeline_transfer.acquisition.observe", AsyncMock(return_value=(state, files, None)))
     registered = MagicMock()
     monkeypatch.setattr("app.services.pipeline_transfer.acquisition.register_files", registered)
     assert asyncio.run(TransferStage._confirm_batch(stage, task, transfer, None, {"transfer_id": "batch"})) is stable

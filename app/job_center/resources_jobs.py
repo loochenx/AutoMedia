@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import sqlite3
+from math import ceil
 from datetime import timedelta
 from typing import Callable, Awaitable, TYPE_CHECKING
 from app.retry_after import not_before
@@ -157,7 +158,7 @@ class ResourceJobs:
                         self.record_resource_refresh(
                             subscription["id"], result="deferred", job_id=job["id"],
                             error_code=cached["error_code"], evaluated=True,
-                            next_eligible_at=utcnow() + timedelta(seconds=(
+                            next_eligible_at=not_before(utcnow(), (
                                 self.query_retry_after(cached.get("expires_at")) or 300
                             )),
                         )
@@ -205,7 +206,7 @@ class ResourceJobs:
                             self.record_resource_refresh(
                                 subscription["id"], result="deferred", job_id=job["id"],
                                 error_code=row["error_code"], evaluated=True,
-                                next_eligible_at=utcnow() + timedelta(seconds=(
+                                next_eligible_at=not_before(utcnow(), (
                                     self.query_retry_after(
                                         cached_error.get("expires_at") if cached_error else None
                                     ) or 300
@@ -258,7 +259,7 @@ class ResourceJobs:
             now = utcnow()
             if expires.tzinfo is None:
                 expires = expires.replace(tzinfo=now.tzinfo)
-            return max(60, int((expires - now).total_seconds()))
+            return max(60, ceil((expires - now).total_seconds()))
         except ValueError:
             return None
 

@@ -7,6 +7,7 @@ import logging
 import json
 import os
 from app.retry_after import not_before
+from app.repositories import write_transaction
 from app.application import acquisition
 from app.pipeline_store.common import TransferAlreadySubmittedError
 from datetime import datetime, timedelta
@@ -1257,7 +1258,6 @@ class TransferStage:
         transfer_id = transfer["id"]
         task_id = task["id"]
         from app.contracts.episode_identity import EpisodeIdentityError
-        from app.repositories import write_transaction
 
         def active() -> bool:
             current = self.store.get_task(task_id)
@@ -1321,6 +1321,20 @@ class TransferStage:
                     content_hash, original_target=target, submitted_at=since
                 )
             self._delivery_context(self.store.get_task(task_id))
+            observed_due = acquisition.future_provider_deadline(
+                transfer.get("provider_next_check_at"), status.get("providerNextCheckAt"))
+            if observed_due and status.get("state") != "failed":
+                with write_transaction(self.conn):
+                    if not active() or self._delivery_context(self.store.get_task(task_id)) != context:
+                        return
+                    acquisition.preserve_provider_deadline(self.conn, transfer, observed_due)
+                current = self.store.get_transfer(transfer_id)
+                if self._defer_provider_poll(task, current, on_timeout=lambda: hold("identity_original_transfer_review")):
+                    return
+                # A changed row must be evaluated anew. No additional provider IO.
+                if current["state"] not in {"completed", "failed", "cancelled"}:
+                    self.store.release(task_id, parse_iso(observed_due))
+                return
             if status.get("reason") == "original_request_ambiguous":
                 hold("identity_original_transfer_review")
                 return
@@ -1533,7 +1547,9 @@ class TransferStage:
         """
         now = utcnow()
         due = parse_iso(transfer.get("provider_next_check_at"))
-        if transfer["state"] != "transferring" or due is None or due <= now:
+        pending = (transfer["state"] == "transferring" or
+                   (on_timeout is not None and transfer["state"] not in {"completed", "failed", "cancelled"}))
+        if not pending or due is None or due <= now:
             return False
         current = self.store.get_task(task["id"])
         if (current["state"] != "transferring" or current["transfer_job_id"] != transfer["id"]
@@ -1669,6 +1685,8 @@ class TransferStage:
                     TaskState.PENDING_TRANSFER,
                 )
                 return None
+            if self._defer_provider_poll(task, transfer):
+                return None
             if offline_state == "pending":
                 transfer = self.store.update_transfer(
                     transfer["id"],
@@ -1790,6 +1808,8 @@ class TransferStage:
                         False,
                         TaskState.PENDING_TRANSFER,
                     )
+                    return None
+                if self._defer_provider_poll(task, transfer):
                     return None
                 if status in {"pending", "duplicate", "already_received"} and status_id:
                     transfer = self.store.update_transfer(
@@ -1928,13 +1948,20 @@ class TransferStage:
             self.store.release(task["id"],last+timedelta(seconds=delay))
             return False
         try:
-            state, files = await acquisition.observe(client, transfer, binding)
+            state, files, due = await acquisition.observe(client, transfer, binding)
         except (ValueError, FileNotFoundError):
-            state, files = "incomplete", []
+            state, files, due = "incomplete", [], None
         current=self.store.get_task(task["id"])
         if current["state"]!="transferring" or current.get("delivery_hold_reason") or current["transfer_job_id"]!=transfer["id"]:
             return False
         self._delivery_context(current)
+        if due:
+            with write_transaction(self.conn):
+                acquisition.preserve_provider_deadline(self.conn, transfer, due)
+            latest = self.store.get_transfer(transfer["id"])
+            if not self._defer_provider_poll(current, latest):
+                self.store.release(task["id"], parse_iso(due))
+            return False
         deadline = parse_iso(transfer.get("deadline_at"))
         evidence = dict(transfer["submit_result"])
         # A poll already in flight can deliver the second verified sample at the deadline.

@@ -373,7 +373,7 @@ def create_router(services: Any) -> APIRouter:
         )
         try:
             _, client = engine.drive(item["drive_id"])
-            state, files = await acquisition.observe(
+            state, files, due = await acquisition.observe(
                 client,
                 item,
                 binding
@@ -385,6 +385,10 @@ def create_router(services: Any) -> APIRouter:
             )
         except (ValueError, RuntimeError, OSError):
             raise HTTPException(409, "暂时无法核对原请求") from None
+        if due:
+            # Record only a scheduling hint from the original request sample.
+            with write_transaction(db()):
+                acquisition.preserve_provider_deadline(db(), item, due)
         return {"state": state, "count": len(files)}
 
     @router.get("/cloud-files")
