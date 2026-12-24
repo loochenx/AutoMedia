@@ -165,7 +165,12 @@ export function SubscriptionGapsPage() {
                   {gap.decisionLabel || "处理缺集"}</Link>}
                 {gap.taskId && gap.watchReason && !gap.canSearch && !gap.requiresDecision && !workActive &&
                   <Link className="button-link quiet" to={withGapOrigin(jobDetailUrl(`media:${gap.taskId}`), params)}
-                    state={returnState}>查看任务记录</Link>}
+                    data-poster-id={`record:${gapId(gap)}:${gap.taskId}`}
+                    onClick={event => {
+                      if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey)
+                        gapList.remember(`record:${gapId(gap)}:${gap.taskId}`);
+                    }}
+                    state={{ ...returnState, posterReturnKey: gapList.returnKey }}>查看任务记录</Link>}
                 <SearchHistory gap={gap} />
               </article>;
             };

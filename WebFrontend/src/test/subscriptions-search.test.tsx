@@ -77,7 +77,7 @@ describe("订阅列表", () => {
       { id: "sample", title: "测试剧", kind: "tv", status: "partial", inventoryState: "previous",
         presentCount: 1, missingCount: 5, expectedCount: 6, inventoryBlock: {reason: "scan_in_progress"} },
     ]);
-    expect(await screen.findByText(/目标已入库 1\/6/)).toBeInTheDocument();
+    expect(await screen.findByText(/上次已入库 1\/6/)).toBeInTheDocument();
     expect(screen.getByText(/数量取自上次核对/)).toBeInTheDocument();
   });
 

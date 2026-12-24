@@ -6,11 +6,12 @@ from app.api_utils import to_camel
 from app.contracts.api_console import (
     AsyncJobAccepted,
     LibraryDetailResponse,
+    LibraryInventoryPending,
     LibraryOptionItem,
     LibraryPage,
 )
 from app.contracts.episodes import AirState, schedule_state
-from app.services.library_inventory import _media_cursor
+from app.services.library_inventory import InventoryUnavailable, _media_cursor
 from app.domain import (
     FINISHED_STATE_VALUES, library_snapshot_status,
 )
@@ -212,21 +213,29 @@ def create_router(services: Any) -> APIRouter:
         return to_camel(services.library().library_options())
 
 
-    @router.get("/library/{item_id}", response_model=LibraryDetailResponse, response_model_exclude_unset=True)
+    @router.get("/library/{item_id}", response_model=LibraryDetailResponse | LibraryInventoryPending, response_model_exclude_unset=True)
     def library_detail(item_id: str):
         library = services.library()
         with library.catalog.snapshot():
-            item = library.media_item(item_id)
-            if not item:
-                raise HTTPException(404, "媒体项目不存在")
-            context = _library_context(services, item)
-            public_context = {key: value for key, value in context.items() if key not in {"expected", "tasks", "cached"}}
-            return {
-                **to_camel(item),
-                **public_context,
-                "episodes": _episode_rows(services, item, context),
-                "prewarm": _prewarm_for_media(services, item),
-            }
+            try:
+                item = library.media_item(item_id)
+                if not item:
+                    raise HTTPException(404, "媒体项目不存在")
+                context = _library_context(services, item)
+                public_context = {key: value for key, value in context.items() if key not in {"expected", "tasks", "cached"}}
+                return {
+                    **to_camel(item),
+                    **public_context,
+                    "episodes": _episode_rows(services, item, context),
+                    "prewarm": _prewarm_for_media(services, item),
+                }
+            except InventoryUnavailable as exc:
+                if exc.reason not in {"scan_in_progress", "identity_backfill_pending"}:
+                    raise
+                pending = library.pending_media_display(item_id, exc)
+                if pending is None:
+                    raise HTTPException(404, "媒体项目不存在") from None
+                return pending
 
     @router.post("/library/{item_id}/prewarm", response_model=AsyncJobAccepted, response_model_exclude_unset=True)
     async def prewarm_library(item_id: str, response: Response):

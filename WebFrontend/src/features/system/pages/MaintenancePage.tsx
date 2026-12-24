@@ -1,13 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListX, Play } from "lucide-react";
 import { useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { configTabUrl } from "../config/configPaths";
 import { jobDetailUrl } from "../../jobs/presentation";
 import { JobReceipt, useJobReceipt } from "../../jobs/components/JobReceipt";
 import { api, post } from "../../../api";
 import { StrmOrphanDialog } from "../components/StrmOrphanDialog";
-import { ActionNotice, ErrorState, Loading, PageHeader, Status, useConfirm } from "../../../shared/ui";
+import { ActionNotice, DetailBackLink, ErrorState, Loading, PageHeader, Status, useConfirm } from "../../../shared/ui";
 import { useActionFeedback } from "../../../hooks";
 import type { AsyncJobResponse, InventoryOverview, OperationItem as Operation } from "../../../types";
 import {
@@ -58,16 +58,16 @@ function LastRun({ operation }: { operation: Operation }) {
 
 import { InventoryScheduleToggle } from "../../assets/components/InventoryScheduleControl";
 
-function InventoryScanSchedule() {
+function InventoryScanSchedule({ rootId }: { rootId?: string }) {
   const inventory = useQuery({
     queryKey: ["asset-inventory", "overview"],
     queryFn: ({ signal }) => api<InventoryOverview>("/api/v1/assets/overview", { signal }),
   });
-  const roots = inventory.data?.roots ?? [];
+  const roots = (inventory.data?.roots ?? []).filter(root => rootId === undefined || root.id === rootId);
   return <section className="panel" id="inventory-schedule">
     <h2>媒体目录定时扫描</h2>
     {inventory.isLoading ? <Loading /> : inventory.error ? <ErrorState error={inventory.error} /> : !roots.length
-      ? <div className="row-actions"><span className="muted">暂无已登记目录</span><Link className="button-link" to="/library/assets">查看媒体目录</Link></div>
+      ? <div className="row-actions"><span className="muted">{rootId === undefined ? "暂无已登记目录" : "此目录已不在计划中"}</span><Link className="button-link" to="/library/assets">查看媒体目录</Link></div>
       : roots.map(root => <InventoryScheduleToggle key={root.id} root={root} />)}
   </section>;
 }
@@ -78,10 +78,12 @@ export function MaintenancePage() {
   const receipt = useJobReceipt("operation");
   const [params] = useSearchParams();
   const scope = params.get("operation");
+  const inventoryRoot = params.get("inventoryRoot");
+  const origin = useLocation().state?.inventoryOrigin;
   const confirmation = useConfirm();
   const [orphansOpen, setOrphansOpen] = useState(false);
   const operations = useQuery({
-    queryKey: ["operations"],
+    queryKey: ["operations"], enabled: inventoryRoot === null,
     queryFn: () => api<{ items: Operation[] }>("/api/v1/operations"),
   });
   const refresh = () => client.invalidateQueries({ queryKey: ["operations"] });
@@ -133,6 +135,15 @@ export function MaintenancePage() {
     });
   };
 
+  if (inventoryRoot !== null) {
+    const back = typeof origin === "string" && /^\/library\/assets(?:\?|$)/.test(origin) ? origin
+      : "/library/assets?root=" + encodeURIComponent(inventoryRoot);
+    return <>
+      <DetailBackLink to={back}>返回媒体目录</DetailBackLink>
+      <PageHeader title="计划与维护" />
+      <InventoryScanSchedule rootId={inventoryRoot} />
+    </>;
+  }
   return (
     <>
       <PageHeader title="计划与维护" extra={scope !== null && <Link to="/system/maintenance" className="button-link">查看全部计划</Link>} />

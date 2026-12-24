@@ -9,6 +9,7 @@ import re
 import sqlite3
 
 from app.contracts.episode_identity import EpisodeIdentityError, utc_stamp
+from app.services.episode_identity.display_evidence import remember_verified
 from app.services.filesystem_catalog.binding import verify_binding
 from app.services.filesystem_catalog.reader import RootReader
 
@@ -100,4 +101,6 @@ def _backfill_locked(conn: sqlite3.Connection, root: sqlite3.Row, scan_id: str,
     conn.execute('''INSERT INTO episode_inventory_backfill VALUES(?,?,?,?) ON CONFLICT(root_id) DO UPDATE SET
         scan_id=excluded.scan_id,after_path=excluded.after_path,completed_at=excluded.completed_at''',
         (root['id'], scan_id, rows[PAGE_SIZE-1]['path'] if remaining else None, None if remaining else utc_stamp()))
+    if not remaining:
+        remember_verified(conn, root["id"], scan_id)
     return InventoryBackfillPage(min(len(rows), PAGE_SIZE), recorded, remaining)

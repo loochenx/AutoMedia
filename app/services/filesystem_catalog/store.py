@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from uuid import uuid4
 
 from app.contracts.assets import FilesystemInventory
+from app.services.episode_identity.display_evidence import bridge_publication
 from app.services.filesystem_catalog.binding import PERSISTENT_BINDING_FIELDS, RootBinding
 
 
@@ -371,4 +372,5 @@ class CatalogStore:
                 updated_at = ? WHERE id = ? AND binding_version = ? AND change_seq = ?""",
             (scan_id, now.isoformat(), root["id"], scan["binding_version"], scan["base_change_seq"]),
         )
+        bridge_publication(self.conn, root["id"], root["published_scan_id"], scan_id)
         return True

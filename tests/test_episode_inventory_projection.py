@@ -316,26 +316,151 @@ def test_untouched_alias_task_reuses_only_one_verified_current_version(bound, mo
     assert conn.execute('SELECT count(*) FROM asset_delivery_receipt').fetchone()[0] == 0
 
 
-def test_previous_subscription_summary_resolves_live_aliases_and_rejects_incomplete_numbering(bound, monkeypatch):
+def test_previous_subscription_summary_rejects_changed_aliases_and_incomplete_numbering(bound, monkeypatch):
     from app.application.asset_inventory import catalog_transaction
     from app.services.filesystem_catalog.store import CatalogStore
 
     conn, engine, _, _, _ = enable(bound, monkeypatch)
     _file(engine, 987654, 2, 1)
+    _file(engine, 229192, 1, 53)
     library = engine.snapshots.local_reader()
     first = _scan(conn, library)
     backfill_inventory_page(conn, library.root_id, first, checkpoint=lambda: None)
+    alias_url = f"asset:{library.root_id}:tv:987654"
+    current = library.media_item(alias_url)
+    assert library.present_episodes(current["tmdb_id"]) == {(1, 53), (1, 54)}
     with catalog_transaction(conn):
         CatalogStore(conn).begin(library.root_id)
     keys = {("tv", 229192), ("tv", 987654)}
-    _, present, _ = library.previous_subscription_presence(keys)
-    assert present[("tv", 229192)] == {(1, 54)} and present[("tv", 987654)] == {(2, 1)}
+    _, _, present, _ = library.previous_subscription_presence(keys)
+    assert present[("tv", 229192)] == {(1, 53), (1, 54)} and present[("tv", 987654)] == {(2, 1)}
+    blocked = InventoryUnavailable("inventory_not_current", reason="scan_in_progress", root_id=library.root_id)
+    pending = library.pending_media_display(alias_url, blocked)
+    assert pending["inventoryState"] == "previous" and pending["previousPresentCount"] == 2
+    assert (pending["id"], pending["title"]) == (current["id"], current["title"])
+    assert library.pending_media_display(f"asset:{library.root_id}:tv:785432", blocked) is None
     with conn:
         conn.execute("UPDATE episode_external_alias SET state='withdrawn' WHERE tmdb_id=987654")
-    _, revised, _ = library.previous_subscription_presence(keys)
-    assert ("tv", 229192) not in revised and revised[("tv", 987654)] == {(2, 1)}
+    with pytest.raises(InventoryUnavailable) as changed:
+        library.previous_subscription_presence(keys)
+    assert changed.value.reason == "identity_backfill_pending"
     with conn:
         conn.execute("UPDATE episode_inventory_backfill SET completed_at=NULL WHERE root_id=?", (library.root_id,))
     with pytest.raises(InventoryUnavailable) as blocked:
         library.previous_subscription_presence(keys)
     assert blocked.value.reason == "identity_backfill_pending"
+
+
+@pytest.mark.parametrize("canonical_only_episode", [False, True])
+def test_postpublish_display_is_previous_until_actual_backfill_then_recovers(bound, monkeypatch, canonical_only_episode):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes import library as media_api, subscriptions as sub_api
+
+    conn, engine, _, sub, _ = enable(bound, monkeypatch)
+    _file(engine, 987654, 2, 1)
+    if canonical_only_episode:
+        _file(engine, 229192, 1, 53)
+    library = engine.snapshots.local_reader()
+    EpisodeCache(conn).replace_tmdb_episodes(987654, [
+        {"season": 2, "episode": n, "air_date": "2000-01-01"} for n in range(1, 7)
+    ])
+    first = _scan(conn, library)
+    backfill_inventory_page(conn, library.root_id, first, checkpoint=lambda: None)
+    queries = SubscriptionQueries(conn, lambda: engine.config)
+    jobs = JobReadModel(conn, JobStore(conn))
+    api = FastAPI()
+    services = SimpleNamespace(subscription_queries=lambda: queries, library=lambda: library,
+        db_subscription_repo=engine.subscription_repo, api_pipeline=engine, subscription_detail=lambda id:
+        queries.detail(id, jobs=jobs, prewarm_state=lambda *_: {}, refresh_state=lambda *_: {}))
+    api.include_router(sub_api.create_router(services)); api.include_router(media_api.create_router(services))
+    item = f"/library/asset:{library.root_id}:tv:987654"
+    canonical = f"/library/asset:{library.root_id}:tv:229192"
+    absent = f"/library/asset:{library.root_id}:tv:785432"
+    expected_count = 2 if canonical_only_episode else 1
+
+    def summaries(client, state):
+        card = next(x for x in client.get("/subscriptions").json() if x["id"] == sub["id"])
+        details = client.get(f"/subscriptions/{sub['id']}").json()
+        for row in [card, details]:
+            assert (row["inventoryState"], row["presentCount"], row["expectedCount"], row["missingCount"]) == (state, 1, 6, 5)
+        return card, details
+
+    with TestClient(api) as client:
+        summaries(client, "current")
+        current = client.get(item).json()
+        assert current["presentEpisodeCount"] == expected_count
+        assert current["id"] == canonical.removeprefix("/library/")
+        assert client.get(canonical).json()["presentEpisodeCount"] == expected_count
+        assert client.get(absent).status_code == 404
+        second = _scan(conn, library)
+        assert first != second
+        card, details = summaries(client, "previous")
+        assert card["inventoryScanId"] == first
+        assert details["inventoryBlock"]["lastCompleteAt"] == conn.execute(
+            "SELECT finished_at FROM asset_scan WHERE id=?", (first,)).fetchone()[0]
+        assert details["inventoryBlock"]["reason"] == "identity_backfill_pending"
+        assert [e["previousInventoryState"] for e in details["episodes"]] == ["present"] + ["missing"] * 5
+        assert all(e["inventoryState"] == "unknown" and "deliveryReceipt" not in e for e in details["episodes"])
+        pending = client.get(item).json()
+        assert pending["id"] == current["id"] and pending["title"] == current["title"]
+        assert pending["previousPresentCount"] == expected_count
+        assert pending["inventoryState"] == "previous" and "presentEpisodeCount" not in pending and "episodes" not in pending
+        assert client.get(canonical).json()["previousPresentCount"] == expected_count
+        assert client.get(absent).status_code == 404
+        for guard in [lambda: missing_plan(conn, library, sub), lambda: adopt_local_assets(conn, engine.store, library, sub)]:
+            with pytest.raises(InventoryUnavailable, match="编号"):
+                guard()
+        # Simulate resumable, incomplete work (the completed predecessor head
+        # no longer exists). The separate display certificate must survive.
+        with conn:
+            conn.execute("UPDATE episode_inventory_backfill SET scan_id=?,completed_at=NULL", (second,))
+        summaries(client, "previous")
+        assert backfill_inventory_page(conn, library.root_id, second, checkpoint=lambda: None).recorded == 0
+        summaries(client, "current")
+        recovered = client.get(item).json()
+        assert (recovered["id"], recovered["title"], recovered["presentEpisodeCount"]) == (
+            current["id"], current["title"], expected_count)
+        assert client.get(absent).status_code == 404
+        assert conn.execute("SELECT COUNT(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("change", ["physical", "version", "alias", "root_version", "cold", "extra_generation", "identity_revision", "zero_authority", "asset_scan_id", "absent_head"])
+def test_postpublish_change_or_absent_proof_denies_previous_display(bound, monkeypatch, change):
+    conn, engine, _, sub, _ = enable(bound, monkeypatch)
+    path = _file(engine, 987654, 2, 1)
+    library = engine.snapshots.local_reader()
+    first = _scan(conn, library)
+    if change != "cold":
+        backfill_inventory_page(conn, library.root_id, first, checkpoint=lambda: None)
+    if change == "physical":
+        # A metadata-only change keeps the STRM version and path count identical.
+        nfo = path.parents[1] / "tvshow.nfo"
+        nfo.write_text(nfo.read_text().replace("沧元图", "新标题"))
+    second = _scan(conn, library)
+    if change == "extra_generation":
+        _scan(conn, library)
+    with conn:
+        if change == "version":
+            conn.execute("UPDATE media_asset SET current_version_id=NULL")
+        elif change == "alias":
+            conn.execute("UPDATE episode_external_alias SET state='withdrawn' WHERE tmdb_id=987654")
+        elif change == "root_version":
+            conn.execute("UPDATE asset_root SET change_seq=change_seq+1")
+        elif change == "identity_revision":
+            conn.execute("UPDATE episode_series SET revision=revision+1")
+        elif change == "asset_scan_id":
+            conn.execute("UPDATE media_asset SET last_seen_scan_id=?", (first,))
+        elif change == "absent_head":
+            conn.execute("DELETE FROM episode_inventory_backfill")
+        elif change == "zero_authority":
+            conn.execute("DELETE FROM inventory_display_evidence")
+    blocked = InventoryUnavailable("identity_inventory_backfill_pending", root_id=library.root_id)
+    pending = library.pending_media_display(f"asset:{library.root_id}:tv:987654", blocked)
+    assert pending["inventoryState"] == "unavailable"
+    assert pending["title"] == "剧集详情" and "previousPresentCount" not in pending
+    unknown = library.pending_media_display(f"asset:{library.root_id}:tv:785432", blocked)
+    assert unknown["inventoryState"] == "unavailable" and "previousPresentCount" not in unknown
+    with pytest.raises(InventoryUnavailable):
+        library.previous_subscription_presence({("tv", 987654)})
+    assert first != second and conn.execute("SELECT COUNT(*) FROM asset_delivery_receipt").fetchone()[0] == 0

@@ -7561,6 +7561,58 @@
         "title": "LibraryGapScope",
         "type": "object"
       },
+      "LibraryInventoryPending": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "inventoryBlock": {
+            "$ref": "#/components/schemas/SubscriptionInventoryBlock"
+          },
+          "inventoryState": {
+            "enum": [
+              "previous",
+              "unavailable"
+            ],
+            "title": "Inventorystate",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "previousPresentCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previouspresentcount"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "kind",
+          "inventoryState",
+          "inventoryBlock"
+        ],
+        "title": "LibraryInventoryPending",
+        "type": "object"
+      },
       "LibraryItem": {
         "additionalProperties": true,
         "properties": {
@@ -15297,6 +15349,21 @@
               }
             ]
           },
+          "previousInventoryState": {
+            "anyOf": [
+              {
+                "enum": [
+                  "present",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previousinventorystate"
+          },
           "resourceWait": {
             "anyOf": [
               {
@@ -20545,7 +20612,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.3.12"
+    "version": "6.3.13"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -23888,7 +23955,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LibraryDetailResponse"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LibraryDetailResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LibraryInventoryPending"
+                    }
+                  ],
+                  "title": "Response Library Detail Api V1 Library  Item Id  Get"
                 }
               }
             },

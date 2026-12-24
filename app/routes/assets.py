@@ -100,12 +100,14 @@ def create_router(services: Any) -> APIRouter:
             CatalogStore(services.db_conn.connection()).root(root_id)
         except CatalogStateError as exc:
             raise redacted_http_error(404, exc) from None
+        now = iso()
         with services.db_conn:
             services.db_conn.execute(
                 """INSERT INTO asset_scan_schedule (root_id, enabled, interval_seconds, next_scan_at, updated_at)
                     VALUES (?, ?, 900, ?, ?) ON CONFLICT(root_id) DO UPDATE SET
-                    enabled = excluded.enabled, next_scan_at = excluded.next_scan_at, updated_at = excluded.updated_at""",
-                (root_id, int(payload.enabled), iso() if payload.enabled else None, iso()),
+                    enabled = excluded.enabled, next_scan_at = excluded.next_scan_at, updated_at = excluded.updated_at
+                    WHERE asset_scan_schedule.enabled != excluded.enabled""",
+                (root_id, int(payload.enabled), now if payload.enabled else None, now),
             )
         return read("root", root_id)
 

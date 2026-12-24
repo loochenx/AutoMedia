@@ -4,7 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, post } from "../../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading, OffsetPager, PageHeader, Status, useConfirm, SegmentedFilter } from "../../../shared/ui";
 import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
-import { InventoryScheduleToggle } from "../components/InventoryScheduleControl";
+import { InventoryScheduleSummary } from "../components/InventoryScheduleControl";
 import {
   assetInventoryLabels, assetIssueLabel, assetObservationLabels, assetPresenceLabels,
   assetRootHealthLabels, assetScanLabels, dateTimeLabel, episodeCode, episodeOutputLabel, stateLabel,
@@ -49,7 +49,7 @@ export function AssetInventoryPage() {
   const [issuePage, setIssuePage] = useState({ scanId: "", offset: 0 });
   const [assetPage, setAssetPage] = useState({ key: "", offset: 0 });
   const [filter, setFilter] = useState("all");
-  const [versionChoice, setVersionChoice] = useState({ rootId: "", assetId: "" });
+  const [versionChoice, setVersionChoice] = useState({ rootId: "", assetId: "", opening: 0 });
   const visiblePoll = useVisiblePollInterval(3000);
   const overview = useQuery({
     queryKey: ["asset-inventory", "overview"],
@@ -175,7 +175,7 @@ export function AssetInventoryPage() {
             <button className="quiet" type="button" aria-expanded={historyOpen} aria-controls={historyOpen || showScanIssues ? "inventory-scan-issues" : undefined}
               onClick={()=>setHistoryRoot(historyOpen ? "" : root.id)}>扫描历史</button>
           </div>
-          <InventoryScheduleToggle root={root} compact />
+          <InventoryScheduleSummary root={root} />
         </section>
         {(showScanIssues || historyOpen) && <section id="inventory-scan-issues">
           {showScanIssues && <h2>扫描问题</h2>}
@@ -215,13 +215,18 @@ export function AssetInventoryPage() {
                 <Provenance items={asset.provenance} /></details></div>
               <div className="button-row">
                 {mediaUrl && <Link className="button-link quiet" to={mediaUrl}>查看媒体</Link>}
-                <button type="button" className="quiet" onClick={() => setVersionChoice({ rootId: root.id, assetId: asset.id })}>查看版本</button>
+                <button type="button" className="quiet" onClick={() => setVersionChoice(previous => ({ rootId: root.id, assetId: asset.id, opening: previous.opening + 1 }))}>查看版本</button>
               </div>
             </article>;
             })}</div>
             <OffsetPager label="资产文件分页" limit={PAGE_SIZE} total={assets.data.total} offset={assetOffset} onChange={(offset) => setAssetPage({ key: assetKey, offset })} />
           </>}
-          {selectedAsset && <Dialog title="版本记录" onClose={() => setVersionChoice({ rootId: "", assetId: "" })}>
+          {selectedAsset && <Dialog key={versionChoice.opening} title="版本记录" onClose={() => {
+            // Native close is queued. A late event from the previous opening
+            // must not dismiss the same asset when it has already been reopened.
+            setVersionChoice(current => current.opening === versionChoice.opening
+              ? { ...current, assetId: "" } : current);
+          }}>
             {versions.isLoading ? <Loading /> : versions.error ? <ErrorState error={versions.error} /> : !versions.data?.length ? <Empty>暂无版本记录</Empty> : <div className="list asset-versions">{versions.data.map((version) => <div key={version.id} className="list-row asset-row">
               <div><p className="break-all"><strong>{version.observation.path}</strong></p><p>{dateTimeLabel(version.createdAt)} · {assetObservationLabels[version.observation.status] || "待核对"}</p><p className="muted">{identityLabel(version.observation)}</p><Provenance items={version.provenance} /></div>
               <code title={version.observation.sha256}>{version.observation.sha256.slice(0, 12)}</code>

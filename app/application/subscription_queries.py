@@ -176,10 +176,11 @@ class SubscriptionQueries:
             inventory_block = exc.public_block()
             present.clear()
             delivery_receipts.clear()
-            if library and exc.reason == "scan_in_progress":
+            if library and exc.reason in {"scan_in_progress", "identity_backfill_pending"}:
                 try:
                     key = (subscription["kind"], tmdb_id)
-                    _, presence, posters = library.previous_subscription_presence({key})
+                    _, checked_at, presence, posters = library.previous_subscription_presence({key})
+                    inventory_block["lastCompleteAt"] = checked_at
                     previous_present = presence.get(key, set())
                     poster = poster or posters.get(key)
                 except InventoryUnavailable as previous_error:
@@ -290,6 +291,9 @@ class SubscriptionQueries:
                     if wait:
                         fields["resourceWait"] = wait
                     row.update({"status": task["state"], **fields})
+        if previous_present is not None:
+            for key, row in by_key.items():
+                row["previousInventoryState"] = "present" if key in previous_present else "missing"
         if by_key:
             for key, warning in delivery_numbering_warnings(self.conn, tmdb_id).items():
                 if key in by_key and key in present:

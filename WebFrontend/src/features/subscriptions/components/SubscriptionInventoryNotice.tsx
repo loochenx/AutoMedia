@@ -5,7 +5,7 @@ import { dateTimeLabel, subscriptionInventoryBlockLabels } from "../../../uiLabe
 type Block = components["schemas"]["SubscriptionInventoryBlock"];
 
 export function SubscriptionInventoryNotice({ block, previous = false }: { block?: Block | null; previous?: boolean }) {
-  if (previous) return <p className="muted" role="status">正在扫描，数量取自上次核对{block?.lastCompleteAt ? "（" + dateTimeLabel(block.lastCompleteAt) + "）" : ""}。</p>;
+  if (previous) return <p className="muted" role="status">{block?.reason === "identity_backfill_pending" ? "正在核对剧集编号" : "正在扫描"}，数量取自上次核对{block?.lastCompleteAt ? "（" + dateTimeLabel(block.lastCompleteAt) + "）" : ""}。</p>;
   const assetUrl = block?.rootId ? `/library/assets?root=${encodeURIComponent(block.rootId)}` : "/library/assets";
   return <section className="panel" aria-label="库存核对">
     <p role="status">{block ? subscriptionInventoryBlockLabels[block.reason] : "库存暂不可用"}</p>
