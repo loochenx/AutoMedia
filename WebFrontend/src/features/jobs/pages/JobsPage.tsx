@@ -170,9 +170,12 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
   }, [chooseDefault, loadingDefault, implicitBucket.key, setParams]);
   const attention = bucket.key === "attention" && Object.hasOwn(jobAttentionLabels, reason) ? reason : "";
   const showInbox = canReadInbox && bucket.key === "attention" && !activeFunction && !attention;
-  // New queue history starts with failures, keeping older links or an explicitly
-  // selected function compatible; the all-runs view remains one click away.
-  const failuresOnly = bucket.key === "done" && isQueueSection && params.get("history") !== "all" && !activeFunction;
+  // A scope-less old function link meant all executions; modern selections
+  // carry an explicit scope so changing one filter never clears the other.
+  const queueHistory = bucket.key === "done" && isQueueSection;
+  const historyScope = params.get("history");
+  const failuresOnly = queueHistory && (historyScope === "failed"
+    || (historyScope !== "all" && !activeFunction));
   const poll = useVisiblePollInterval(3000);
   const list = useInfiniteQuery({
     queryKey: ["jobs", bucket.key, activeFunction, attention, failuresOnly],
@@ -194,7 +197,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
   const jobs = [...new Map(list.data?.pages.flatMap(page => page.items).map(job => [job.id, job])).values()];
   // 只列这一段里真有任务的功能。空的功能给不出任何信息，却要占一个可点的位置。
   const chips = functions
-    .map(([name, label]) => ({ name, label, count: countBucket(name, bucket.key) }))
+    .map(([name, label]) => ({ name, label, count: failuresOnly ? countOf(name, ["failed"]) : countBucket(name, bucket.key) }))
     .filter((chip) => chip.count > 0 || chip.name === activeFunction);
   // 积压告警和下面的筛选条用同一套功能名：告警里写的「检索」，点一下就能在
   // 筛选条里找到同名的那一格。lane 是后端调度的实现细节，界面上不该出现。
@@ -206,6 +209,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
     .filter((queue) => (queue.queued || 0) > 0
       && (queue.oldestWaitSeconds || 0) >= BACKLOG_SECONDS);
   const selectBucket = (key: string) => {
+    if (key === bucket.key) return;
     writeStored("automedia.jobs.state", key);
     if (section && key === "attention") {
       navigate("/jobs/inbox");
@@ -213,11 +217,16 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
     }
     setParams({ state: key });
   };
+  const selectHistoryScope = (scope: "failed" | "all") => {
+    if ((scope === "failed") === failuresOnly) return;
+    setParams({ state: "done", ...(activeFunction ? { function: activeFunction } : {}), history: scope });
+  };
   const selectFilters = (functionName: string, selectedAttention: string) => {
+    if (functionName === activeFunction && selectedAttention === attention) return;
     setParams({
       ...(!isInboxSection ? { state: bucket.key } : {}),
       ...(functionName ? { function: functionName } : {}),
-      ...(bucket.key === "done" && isQueueSection ? { history:"all" } : {}),
+      ...(queueHistory ? { history: failuresOnly ? "failed" : "all" } : {}),
       ...(selectedAttention ? { attention: selectedAttention } : {}),
     });
   };
@@ -333,15 +342,15 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
               </button>
             ))}
           </div>}
-          {isQueueSection && bucket.key === "done" && <div className="module-tabs" role="group" aria-label="作业记录范围">
-            <button aria-pressed={failuresOnly} className={failuresOnly ? "active" : ""} onClick={()=>setParams({state:"done"})}>失败记录</button>
-            <button aria-pressed={!failuresOnly} className={!failuresOnly ? "active" : ""} onClick={()=>setParams({state:"done",history:"all"})}>全部执行</button>
+          {queueHistory && <div className="module-tabs" role="group" aria-label="作业记录范围">
+            <button aria-pressed={failuresOnly} className={failuresOnly ? "active" : ""} onClick={() => selectHistoryScope("failed")}>失败记录</button>
+            <button aria-pressed={!failuresOnly} className={!failuresOnly ? "active" : ""} onClick={() => selectHistoryScope("all")}>全部执行</button>
           </div>}
           {bucket.key === "watch" && <p className="muted">查看记录不会重新下载。</p>}
           {isInboxSection && bucketTotal("watch") > 0 && <Link className="button-link quiet" to="/jobs/queue?state=watch">
             查看待核实记录 · {bucketTotal("watch")}
           </Link>}
-          {!failuresOnly && (!canonical || bucket.key !== "attention") && (chips.length > 1 || activeFunction) && (
+          {(!canonical || bucket.key !== "attention") && (chips.length > 1 || activeFunction) && (
             <div className="job-chips" aria-label="按功能筛选">
               <button
                 aria-pressed={!activeFunction}
@@ -357,7 +366,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
                   className={activeFunction === chip.name ? "active" : ""}
                   onClick={() => selectFilters(chip.name, attention)}
                 >
-                  {chip.label} {chip.count}
+                  {chip.label}{!failuresOnly && ` ${chip.count}`}
                 </button>
               ))}
             </div>
