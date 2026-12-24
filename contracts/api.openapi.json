@@ -14135,6 +14135,26 @@
         "title": "StartPreview",
         "type": "object"
       },
+      "StartRun": {
+        "properties": {
+          "scopeToken": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Scopetoken",
+            "type": "string"
+          },
+          "startFresh": {
+            "default": false,
+            "title": "Startfresh",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "scopeToken"
+        ],
+        "title": "StartRun",
+        "type": "object"
+      },
       "StatusResult": {
         "additionalProperties": true,
         "properties": {
@@ -19125,26 +19145,56 @@
       "TempImportSourcesResponse": {
         "additionalProperties": true,
         "properties": {
-          "folders": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Folders",
-            "type": "array"
+          "partial": {
+            "title": "Partial",
+            "type": "boolean"
           },
           "root": {
             "title": "Root",
             "type": "string"
           },
-          "rootFiles": {
-            "title": "Rootfiles",
+          "sampleFiles": {
+            "title": "Samplefiles",
             "type": "integer"
+          },
+          "sampleFolders": {
+            "title": "Samplefolders",
+            "type": "integer"
+          },
+          "scopeToken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scopetoken"
+          },
+          "startFresh": {
+            "title": "Startfresh",
+            "type": "boolean"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
           }
         },
         "required": [
           "root",
-          "folders",
-          "rootFiles"
+          "sampleFolders",
+          "sampleFiles",
+          "total",
+          "partial",
+          "startFresh"
         ],
         "title": "TempImportSourcesResponse",
         "type": "object"
@@ -29435,6 +29485,16 @@
     "/api/v1/temp-import/runs": {
       "post": {
         "operationId": "start_run_api_v1_temp_import_runs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartRun"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "202": {
             "content": {
@@ -29445,6 +29505,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Start Run"

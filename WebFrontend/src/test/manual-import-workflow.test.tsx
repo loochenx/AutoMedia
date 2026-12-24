@@ -31,6 +31,7 @@ it("先明确扫描和自动入库影响，确认后从原地址查这次作业"
   const calls = setup("/library/import", (url) => {
     if (url.endsWith("/settings")) return { tempDir: "/TempTest" };
     if (url.endsWith("/runs/latest")) return null;
+    if (url.endsWith("/sources")) return {root:"/TempTest/人工入库",sampleFolders:1,sampleFiles:0,total:1,partial:false,startFresh:false,scopeToken:"signed-test"};
     if (url.endsWith("/runs")) return { jobId: "new-run" };
     if (url.endsWith("/runs/new-run")) return { runId: "new-run", state: "succeeded",
       directories: { done: 5, total: 5 }, counts: { queued: 2, imported: 1, failed: 1 } };
@@ -42,11 +43,14 @@ it("先明确扫描和自动入库影响，确认后从原地址查这次作业"
   expect(dialog.getByText(/扫描 \/TempTest\/人工入库/)).toBeTruthy();
   expect(dialog.getByText(/无冲突的文件会自动入库/)).toBeTruthy();
   expect(calls.filter(({method}) => method === "POST")).toEqual([]);
+  expect(dialog.getByRole("button", { name: "开始扫描并入库" })).toBeDisabled();
+  fireEvent.click(dialog.getByRole("button",{name:"仅读取一级目录"}));
+  await waitFor(() => expect(dialog.getByRole("button",{name:"开始扫描并入库"})).toBeEnabled());
   fireEvent.click(dialog.getByRole("button", { name: "开始扫描并入库" }));
   await waitFor(() => expect(screen.getByTestId("search").textContent).toContain("run=new-run"));
   expect(await screen.findByText("扫描完成", { exact: true })).toBeTruthy();
   expect(screen.getByText(/已入库 1 组.*失败 1 组.*2 组入库中/)).toBeTruthy();
-  expect(calls.filter(({method}) => method === "POST")).toHaveLength(1);
+  expect(calls.filter(({method}) => method === "POST")).toEqual([expect.objectContaining({body:{scopeToken:"signed-test",startFresh:false}})]);
 });
 
 it("深链接恢复原分组，遇到文件冲突不给确认替换的入口", async () => {
@@ -88,7 +92,7 @@ it.each([true,false])("仅在上次旧预演仍存在时显示历史入口：%s"
 
 it("手动查看目录只读取一次；空目录或取消不提交入库", async () => {
   const calls = setup("/library/import",url=>url.endsWith("/settings") ? {tempDir:"/fixture"} :
-    url.endsWith("/sources") ? {root:"/fixture/人工入库",folders:[],rootFiles:0} : null);
+    url.endsWith("/sources") ? {root:"/fixture/人工入库",sampleFolders:0,sampleFiles:0,total:0,partial:false,startFresh:false} : null);
   await screen.findByText("/fixture/人工入库");
   fireEvent.click(screen.getByRole("button",{name:"检查入库范围"}));
   const dialog = within(await screen.findByRole("dialog"));

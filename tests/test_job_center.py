@@ -1759,6 +1759,13 @@ class _TempDrive:
             raise RuntimeError("115 目录读取失败")
         return list(self.tree.get(path, []))
 
+    async def directory_sample(self, path):
+        entries = self.tree.get(path, [])
+        sample = entries[:1000]
+        folders = sum(item.is_directory for item in sample)
+        return {"sampleFolders": folders, "sampleFiles": len(sample) - folders,
+                "total": len(entries), "partial": len(entries) > len(sample)}
+
     async def delete_file_id(self, fid, parent_cid=None):
         self.deleted.append(fid)
         self.tree.pop(fid, None)
@@ -1799,6 +1806,8 @@ class _TempPipeline:
             tempDir=temp_dir, targetDir="/Media",
             localMediaRoot=str(media_root or ""), organizeDedupeRule=rule,
         )
+        CloudDriveRepo(connection).add({"id": "drive-a", "name": "115 fixture", "kind": "pan115", "is_default": True})
+        self._connection = connection
         self.store = configured_store(connection)
         self.subscription_repo = SubscriptionRepo(connection)
         self.organizer = AutoOrganizer()
@@ -1808,11 +1817,10 @@ class _TempPipeline:
             Path(media_root).mkdir(parents=True, exist_ok=True)
             root = register_root(connection, Path(media_root), initialize_marker=True, mount_confirmed=True)
             self.config.inventory = {"source":"filesystem", "rootId":root["id"], "bindingVersion":1}
-        CloudDriveRepo(connection).add({"id": "drive-a", "name": "115 fixture", "kind": "pan115"})
         self._drive = drive
 
     def default_drive(self):
-        return {"id": "drive-a"}, self._drive
+        return next(drive for drive in CloudDriveRepo(self._connection).fetch_all() if drive["is_default"]), self._drive
 
 
 def _cleanup_center(
@@ -1950,7 +1958,8 @@ def test_manual_preview_batches_large_collections_without_splitting_works(tmp_pa
     center.pipeline.tmdb = None
 
     sources = asyncio.run(center.temp_import_sources())
-    assert sources["folders"] == ["动画电影"]
+    assert sources["sampleFolders"] == 1 and sources["sampleFiles"] == 0
+    assert sources["total"] == 1 and not sources["partial"] and sources["scopeToken"]
     first_id = center.enqueue_temp_import_preview("动画电影")["jobId"]
     asyncio.run(center._temp_import_preview(center.store.get(first_id)))
     first = center.temp_import_view(first_id, limit=100)

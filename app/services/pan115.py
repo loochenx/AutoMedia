@@ -856,6 +856,43 @@ class Pan115Client:
             bypass_cache=bypass_cache,
         )
 
+    async def directory_sample(self, path: str) -> dict:
+        """Count one directory page only; never enumerate names or subsequent pages."""
+        cid = await self._get_dir_id(path, fresh=True)
+        response = await self._request(
+            "GET", "https://webapi.115.com/files",
+            params={"aid": "1", "cid": cid, "show_dir": "1",
+                    "limit": str(self.LIST_PAGE_SIZE), "offset": "0"},
+            headers=self._browser_headers(), bypass_cache=True,
+        )
+        result = self._json_object(response, Pan115DirectoryResponseError())
+        rows = result.get("data")
+        total = _nonnegative_provider_int(result.get("count"))
+        if (result.get("state") not in (True, 1) or not isinstance(rows, list)
+                or len(rows) > self.LIST_PAGE_SIZE
+                or (result.get("cid") not in (None, "") and str(result["cid"]) != cid)
+                or (result.get("offset") is not None and _nonnegative_provider_int(result["offset"]) != 0)
+                or (total is not None and (total < len(rows) or total > 0 and not rows))):
+            raise Pan115DirectoryResponseError()
+        folders = 0
+        seen: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise Pan115DirectoryResponseError()
+            file_id = row.get("fid") or row.get("file_id")
+            directory = row.get("file_type") in (0, "0") or (
+                row.get("file_type") not in (1, "1") and not file_id)
+            identifier = row.get("cid") if directory else file_id
+            parent = row.get("pid") if directory else row.get("cid")
+            if (not isinstance(identifier, (str, int)) or isinstance(identifier, bool)
+                    or not str(identifier) or str(identifier) in seen
+                    or (parent not in (None, "") and str(parent) != cid)):
+                raise Pan115DirectoryResponseError()
+            seen.add(str(identifier))
+            folders += int(directory)
+        return {"sampleFolders": folders, "sampleFiles": len(rows) - folders,
+                "total": total, "partial": total is None or total != len(rows)}
+
     async def list(
         self, path: str, *, strict: bool = False, fresh: bool = False,
         max_items: int | None = None,

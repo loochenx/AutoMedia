@@ -1186,8 +1186,12 @@ class TempImportGroupRetryResult(TransportModel):
 
 class TempImportSourcesResponse(TransportModel):
     root: str
-    folders: list[str]
-    rootFiles: int
+    sampleFolders: int
+    sampleFiles: int
+    total: int | None
+    partial: bool
+    startFresh: bool
+    scopeToken: str | None = None
 
 
 # Operations, Notifications, System STRM orphans

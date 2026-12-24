@@ -1,6 +1,7 @@
 """Resumable, conservative manual Temp import. Cloud writes only follow a click."""
 
 import hashlib
+import hmac
 import json
 import re
 import uuid
@@ -18,6 +19,8 @@ from app.services.temp_import import TempPan115Client
 from app.domain import normalize_title
 from app.job_center.constants import _JobDeferred, _json
 from app.pipeline_store import iso, utcnow
+from app.repositories import CloudDriveRepo, write_transaction
+from app.services.strm import signing_key
 from app.services.organizer import AutoOrganizer, VIDEO_EXTENSIONS, is_movie_extra
 from app.services.scraper import tmdb_id_from_folder
 from app.services.season_alias import translate
@@ -62,45 +65,128 @@ class TempImportRun:
         self.dependencies = dependencies
         self.conn = dependencies.execution.conn
 
-    def start(self) -> Dict[str, Any]:
-        if not str(self.dependencies.execution.config().tempDir or "").strip():
-            raise ValueError("请先配置 115 临时目录")
-        latest = self.conn.execute(
-            "SELECT id,metadata_json FROM job_run WHERE kind='temp_import_run' AND state='failed' "
-            "ORDER BY created_at DESC LIMIT 1"
+    SCOPE_TTL_SECONDS = 300
+
+    def _scope(self) -> dict:
+        # Resolve the user's saved scope locally (no cloud request). Settings
+        # publication and start both execute synchronously on the API event loop.
+        raw = str(self.dependencies.execution.config().tempDir or "").strip()
+        parts = raw.strip("/").split("/")
+        if (not raw.startswith("/") or raw.startswith("//") or raw == "/"
+                or any(part in {".", ".."} for part in parts)
+                or "\\" in raw or "\x00" in raw or not any(parts)):
+            raise ValueError("请先配置有效的 115 临时目录")
+        normalized = "/" + "/".join(part for part in parts if part)
+        drives = [drive for drive in CloudDriveRepo(self.conn).fetch_all() if drive["kind"] == "pan115"]
+        drive = next((item for item in drives if item.get("is_default")), None) or (drives[0] if drives else None)
+        if not drive:
+            raise ValueError("请先配置 115 云盘")
+        # Bind the account configuration without returning credentials or even
+        # their raw digest; credential replacement requires a fresh confirmation.
+        revision = self._sign("account", drive.get("configs", {}))
+        return {"root": manual_root(normalized), "driveId": drive["id"],
+                "accountRevision": revision}
+
+    def _scope_client(self, scope: dict) -> TempPan115Client:
+        drive, client = self.dependencies.temp_drive()
+        if drive["id"] != scope["driveId"] or self._sign("account", drive.get("configs", {})) != scope["accountRevision"]:
+            raise ValueError("入库账号已变化，请重新核对")
+        return client
+
+    @staticmethod
+    def _sign(purpose: str, value: Any) -> str:
+        body = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return hmac.new(signing_key(), ("temp-import:" + purpose + ":" + body).encode(), hashlib.sha256).hexdigest()
+
+    def _latest_run(self):
+        return self.conn.execute(
+            "SELECT id,state,metadata_json FROM job_run WHERE kind='temp_import_run' "
+            "ORDER BY created_at DESC,id DESC LIMIT 1"
         ).fetchone()
-        if latest and _json(latest["metadata_json"]).get("phase") != "done":
-            newer = self.conn.execute(
-                "SELECT 1 FROM job_run WHERE kind='temp_import_run' AND created_at > "
-                "(SELECT created_at FROM job_run WHERE id=?) LIMIT 1",
-                (latest["id"],),
-            ).fetchone()
-            if not newer:
-                return self.dependencies.execution.public(
-                    {
-                        "job": self.dependencies.execution.jobs.retry(latest["id"]),
-                        "deduplicated": True,
-                    }
-                )
-        result = self.dependencies.execution.jobs.enqueue(
-            module="system",
-            kind="temp_import_run",
-            title="人工视频入库",
-            source="manual",
-            target_type="cloud_temp_manual",
-            target_id="all",
-            priority=20,
-            metadata={"phase": "scan", "sidecars": 0},
-            progress_unit="目录",
-            indeterminate=True,
-        )
-        run_id = result["job"]["id"]
-        with self.conn:
+
+    def _scope_conflict(self, scope: dict, latest) -> str | None:
+        if latest and latest["state"] in {"failed", "queued", "running", "waiting_retry", "waiting_user"}:
+            metadata = _json(latest["metadata_json"])
+            if (latest["state"] != "failed" or metadata.get("phase") != "done") and metadata.get("sourceScope") != scope:
+                return str(latest["id"])
+        return None
+
+    def _token(self, scope: dict, conflict: str | None, until: int) -> str:
+        return f"{until}." + self._sign("confirmation", [scope, conflict, until])
+
+    def _check_token(self, token: str, scope: dict, conflict: str | None) -> None:
+        try:
+            until = int(token.split(".", 1)[0])
+        except ValueError:
+            raise ValueError("入库范围确认已失效，请重新核对") from None
+        now = int(utcnow().timestamp())
+        if not token.isascii() or not now <= until <= now + self.SCOPE_TTL_SECONDS or not hmac.compare_digest(
+            token, self._token(scope, conflict, until)
+        ):
+            raise ValueError("入库范围或账号已变化，请重新核对")
+
+    async def preview_sources(self) -> Dict[str, Any]:
+        scope = self._scope()
+        client = self._scope_client(scope)
+        try:
+            sample = await client.directory_sample(scope["root"])
+        except FileNotFoundError:
+            sample = {"sampleFolders": 0, "sampleFiles": 0, "total": 0, "partial": False}
+        # No open transaction spans the remote read. Reject a result if settings
+        # or drive credentials changed while the listing response was in flight.
+        current = self._scope()
+        if current != scope:
+            raise ValueError("入库范围或账号已变化，请重新核对")
+        latest = self._latest_run()
+        conflict = self._scope_conflict(scope, latest)
+        fresh = bool(conflict and latest["state"] == "failed")
+        response = {"root": scope["root"], **sample, "startFresh": fresh}
+        if conflict and not fresh:
+            raise ValueError("另一入库范围仍有作业进行中，请等待完成")
+        if sample["sampleFolders"] or sample["sampleFiles"]:
+            until = int(utcnow().timestamp()) + self.SCOPE_TTL_SECONDS
+            response["scopeToken"] = self._token(scope, conflict, until)
+        return response
+
+    def start(self, scope_token: str | None = None, *, start_fresh: bool = False) -> Dict[str, Any]:
+        with write_transaction(self.conn):
+            scope = self._scope()
+            latest = self._latest_run()
+            conflict = self._scope_conflict(scope, latest)
+            # Internal invocations can use the current local scope; the public
+            # HTTP command always requires a recently confirmed preview token.
+            if scope_token is not None:
+                self._check_token(scope_token, scope, conflict)
+            if conflict and (latest["state"] != "failed" or not start_fresh or scope_token is None):
+                raise ValueError("原入库作业的目录或账号不同，请重新核对后选择新扫描")
+            if start_fresh and not conflict:
+                raise ValueError("入库作业状态已变化，请重新核对")
+            if latest and not conflict and latest["state"] == "failed" and _json(latest["metadata_json"]).get("phase") != "done":
+                return self.dependencies.execution.public({
+                    "job": self.dependencies.execution.jobs.retry(latest["id"]),
+                    "deduplicated": True,
+                })
+            result = self.dependencies.execution.jobs.enqueue(
+                module="system", kind="temp_import_run", title="人工视频入库",
+                source="manual", target_type="cloud_temp_manual", target_id="all",
+                priority=20, metadata={"phase": "scan", "sidecars": 0, "sourceScope": scope},
+                progress_unit="目录", indeterminate=True,
+            )
+            persisted = _json(result["job"]["metadata_json"]).get("sourceScope")
+            if persisted != scope:
+                raise ValueError("原入库作业的目录或账号不同，请重新核对")
             self.conn.execute(
                 "INSERT OR IGNORE INTO temp_import_directory(run_id,path) VALUES(?,?)",
-                (run_id, manual_root(str(self.dependencies.execution.config().tempDir))),
+                (result["job"]["id"], scope["root"]),
             )
-        return self.dependencies.execution.public(result)
+            return self.dependencies.execution.public(result)
+
+    def require_scope(self, run_id: str, *, legacy_allowed: bool = False) -> dict:
+        scope = _json(self.dependencies.execution.jobs.get(run_id)["metadata_json"]).get("sourceScope")
+        current = self._scope()
+        if not (scope == current or scope is None and legacy_allowed):
+            raise ValueError("原入库作业的目录或账号已变化，请重新核对")
+        return current
 
     def latest(self) -> Dict[str, Any]:
         row = self.conn.execute(
@@ -302,6 +388,7 @@ class TempImportRun:
     async def execute(self, job: Dict[str, Any]) -> None:
         run_id = job["id"]
         data = _json(self.dependencies.execution.jobs.get(run_id)["metadata_json"])
+        self.require_scope(run_id)
         phase = data.get("phase", "scan")
         if phase == "scan":
             await self._scan(run_id, data)
@@ -332,8 +419,9 @@ class TempImportRun:
         return parts[0]
 
     async def _scan(self, run_id: str, data: Dict[str, Any]) -> None:
-        root = manual_root(str(self.dependencies.execution.config().tempDir))
-        _, client = self.dependencies.temp_drive()
+        scope = self.require_scope(run_id)
+        client = self._scope_client(scope)
+        root = scope["root"]
         pending = self.conn.execute(
             "SELECT path FROM temp_import_directory WHERE run_id=? AND state='pending' ORDER BY path LIMIT ?",
             (run_id, self.SCAN_CHUNK),
@@ -345,10 +433,14 @@ class TempImportRun:
         for row in pending:
             self.dependencies.execution.checkpoint(run_id)
             path = row["path"]
+            self.require_scope(run_id)
+            if path != root and not path.startswith(root + "/"):
+                raise ValueError("原入库作业的目录已变化，请重新核对")
             try:
                 entries = await client.list(path, strict=True)
             except FileNotFoundError:
                 entries = []
+            self.require_scope(run_id)
             folders = [item for item in entries if item.is_directory]
             videos = [
                 item
@@ -617,7 +709,7 @@ class TempImportRun:
         selection: Dict[str, Any],
         overrides: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
-        _, client = self.dependencies.temp_drive()
+        client = self._scope_client(self.require_scope(run_id, legacy_allowed=True))
         rows = self.conn.execute(
             "SELECT * FROM temp_import_file WHERE run_id=? AND group_id=? ORDER BY file_id",
             (run_id, group_row["group_id"]),
@@ -843,6 +935,7 @@ class TempImportRun:
             return self._enqueue_apply_locked(run_id, group_ids, mode)
 
     def _enqueue_apply_locked(self, run_id: str, group_ids: List[str], mode: str) -> Dict[str, Any]:
+        self.require_scope(run_id, legacy_allowed=True)
         groups = []
         files: List[Dict[str, Any]] = []
         for group_id in group_ids:

@@ -7843,6 +7843,16 @@ export interface components {
              */
             sourceFolder?: string;
         };
+        /** StartRun */
+        StartRun: {
+            /** Scopetoken */
+            scopeToken: string;
+            /**
+             * Startfresh
+             * @default false
+             */
+            startFresh?: boolean;
+        };
         /** StatusResult */
         StatusResult: {
             /** Message */
@@ -9118,12 +9128,20 @@ export interface components {
         };
         /** TempImportSourcesResponse */
         TempImportSourcesResponse: {
-            /** Folders */
-            folders: string[];
+            /** Partial */
+            partial: boolean;
             /** Root */
             root: string;
-            /** Rootfiles */
-            rootFiles: number;
+            /** Samplefiles */
+            sampleFiles: number;
+            /** Samplefolders */
+            sampleFolders: number;
+            /** Scopetoken */
+            scopeToken?: string | null;
+            /** Startfresh */
+            startFresh: boolean;
+            /** Total */
+            total: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -15615,7 +15633,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRun"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {
@@ -15624,6 +15646,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AsyncJobAccepted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

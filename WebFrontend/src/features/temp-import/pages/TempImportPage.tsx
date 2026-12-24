@@ -34,11 +34,12 @@ export function TempImportPage() {
   const manualPath = tempDir ? `${tempDir.replace(/\/+$/, "")}/人工入库` : "";
   const action = useActionFeedback();
   const [preflight, setPreflight] = useState(false);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
   // Never list a provider on mount, re-focus, or polling. Only the explicit
   // read-only button in the scope dialog can request one directory listing.
   const sources = useQuery({
-    queryKey: ["temp-import-source-scope", manualPath], enabled: false, retry:false,
-    queryFn: ({signal}) => api<{ root:string; folders:string[]; rootFiles:number }>("/api/v1/temp-import/sources",{signal}),
+    queryKey: ["temp-import-source-scope", manualPath, previewAttempt], enabled: false, retry:false,
+    queryFn: ({signal}) => api<{ root:string; sampleFolders:number; sampleFiles:number; total:number | null; partial:boolean; startFresh:boolean; scopeToken?:string | null }>("/api/v1/temp-import/sources",{signal}),
   });
   const [params, setParams] = useSearchParams();
   const selectedRun = params.get("run");
@@ -150,9 +151,9 @@ export function TempImportPage() {
     ]);
   };
 
-  const start = () =>
+  const start = (scopeToken: string, startFresh: boolean) =>
     void action.run(async () => {
-      const result = await post<{ jobId: string }>("/api/v1/temp-import/runs");
+      const result = await post<{ jobId: string }>("/api/v1/temp-import/runs",{scopeToken,startFresh});
       client.setQueryData<Summary>(["temp-import-run", result.jobId], previousRun => previousRun ?? { runId: result.jobId, state: "queued" });
       markSaved();
       updateLocation({ run: result.jobId, group: null, status: null, offset: null });
@@ -207,7 +208,7 @@ export function TempImportPage() {
           label: "检查入库范围",
           primary: true,
           disabled: action.busy || !manualPath || !!settings.error || live,
-          onSelect: () => setPreflight(true),
+          onSelect: () => { setPreviewAttempt(value => value + 1); setPreflight(true); },
         }]}
       />
       <ReviewNextLink />
@@ -217,15 +218,21 @@ export function TempImportPage() {
           {sources.isFetching ? "正在读取目录…" : "仅读取一级目录"}
         </button>
         {sources.error ? <ErrorState error={sources.error} /> : sources.data?.root === manualPath && <p role="status">
-          {sources.data.folders.length || sources.data.rootFiles
-            ? `包含 ${sources.data.folders.length} 个文件夹、${sources.data.rootFiles} 个直属文件。尚未识别或入库。` : "此目录为空，没有待入库文件。"}
+          {sources.data.partial
+            ? `首批：${sources.data.sampleFolders} 个文件夹、${sources.data.sampleFiles} 个直属文件；${sources.data.total === null ? "总数未知" : `共 ${sources.data.total} 项`}。尚未识别或入库。`
+            : sources.data.total
+              ? `包含 ${sources.data.sampleFolders} 个文件夹、${sources.data.sampleFiles} 个直属文件。尚未识别或入库。`
+              : "此目录为空，没有待入库文件。"}
         </p>}
+        {sources.data?.startFresh && sources.data.root === manualPath && <p role="status">原失败作业属于其他目录或账号，将保留原作业并开始新扫描。</p>}
         {hasUnsaved && <p>开始新扫描会放弃当前未保存的修改。</p>}
         <div className="button-row dialog-footer">
           <button type="button" onClick={() => setPreflight(false)}>取消</button>
           <button type="button" className="primary" disabled={action.busy || live || !manualPath || sources.isFetching ||
-            !!sources.error || !!sources.data && (sources.data.root !== manualPath || !sources.data.folders.length && !sources.data.rootFiles)}
-            onClick={() => { setPreflight(false); start(); }}>{hasUnsaved ? "放弃修改，扫描并入库" : "开始扫描并入库"}</button>
+            !!sources.error || !sources.data?.scopeToken || sources.data.root !== manualPath}
+            onClick={() => { if (!sources.data?.scopeToken || sources.data.root !== manualPath) return;
+              setPreflight(false); start(sources.data.scopeToken,sources.data.startFresh); }}>
+            {hasUnsaved ? "放弃修改，扫描并入库" : sources.data?.startFresh ? "开始新扫描并入库" : "开始扫描并入库"}</button>
         </div>
       </Dialog>}
       <ActionNotice feedback={action.feedback} />

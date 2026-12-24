@@ -183,14 +183,29 @@ function ResourceSearchPage() {
 function ResourceResults({ items, onOpen }: { items: ResourceListItem[]; onOpen: (id: string) => void }) {
   const sameName = new Map<string, number>();
   for (const item of items) sameName.set(resourceName(item), (sameName.get(resourceName(item)) || 0) + 1);
-  const ordinal = new Map<string, number>();
   const names = items.map(item => {
     const name = resourceName(item);
-    if ((sameName.get(name) || 0) < 2) return name;
-    const n = (ordinal.get(name) || 0) + 1; ordinal.set(name, n);
-    const raw = item.title?.trim() || item.displayName;
-    return raw && raw !== name ? raw : name + " · 来源条目 " + n;
+    return (sameName.get(name) || 0) > 1 ? item.title?.trim() || item.displayName || name : name;
   });
+  const group = (labels: string[]) => {
+    const rows = new Map<string, number[]>();
+    items.forEach((item, index) => {
+      const signature = JSON.stringify([labels[index], item.transferLabel || transferLabel(item.transferType),
+        resourceKind(item.structuredKind), sourceSummary(item), linkStateLabel(item.linkState), resourceDate(item.latestPublishedAt)]);
+      rows.set(signature, [...rows.get(signature) || [], index]);
+    });
+    return rows.values();
+  };
+  // Prefer actual title/source/time evidence. Only visually indistinguishable
+  // records receive an ordinal, tied to ordered IDs instead of response order.
+  for (const indexes of group(names)) if (indexes.length > 1) {
+    const moments = indexes.map(index => items[index].latestPublishedAt ? shortDateTime(items[index].latestPublishedAt!) : "");
+    if (new Set(moments).size > 1) indexes.forEach((index, i) => { if (moments[i]) names[index] += ` · ${moments[i]}`; });
+  }
+  for (const indexes of group(names)) if (indexes.length > 1) {
+    indexes.sort((first, second) => items[first].id < items[second].id ? -1 : items[first].id > items[second].id ? 1 : 0)
+      .forEach((index, rank) => { names[index] += ` · 来源条目 ${rank + 1}`; });
+  }
   return (
     <div className="resource-list">
       {/* 列头只对看得见的人有意义。每一行的内容自己会说话——转存、剧集、可用、

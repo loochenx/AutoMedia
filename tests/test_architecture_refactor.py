@@ -375,7 +375,13 @@ def test_http_job_commands_temp_import_and_projection_use_each_request_connectio
         assert requests == []
         rebuilt = client.post("/api/v1/system/strm/rebuild", headers=headers)
         assert rebuilt.status_code == 202, rebuilt.text
-        started = client.post("/api/v1/temp-import/runs", headers=headers)
+        monkeypatch.setattr("app.services.pan115.Pan115GuardRegistry.get", lambda *_args, **_kwargs: object())
+        monkeypatch.setattr("app.services.temp_import.TempPan115Client.directory_sample", AsyncMock(return_value={
+            "sampleFolders": 1, "sampleFiles": 0, "total": 1, "partial": False,
+        }))
+        scope = client.get("/api/v1/temp-import/sources")
+        assert scope.status_code == 200, scope.text
+        started = client.post("/api/v1/temp-import/runs", headers=headers, json={"scopeToken": scope.json()["scopeToken"]})
         assert started.status_code == 202, started.text
         latest = client.get("/api/v1/temp-import/runs/latest")
         assert latest.status_code == 200
@@ -385,15 +391,17 @@ def test_http_job_commands_temp_import_and_projection_use_each_request_connectio
         retried = client.post(f"/api/v1/jobs/job:{failed['id']}/retry", headers=headers)
         assert retried.status_code == 409
         assert retried.json()["detail"] == "展示识别功能已停用"
-        assert len(requests) == 5
-        assert len({id(connection) for connection, _ in requests}) == 5
+        assert len(requests) == 6
+        assert len({id(connection) for connection, _ in requests}) == 6
         assert not owner_sql
         assert any("INSERT INTO job_run" in sql for sql in requests[0][1])
-        assert any("INSERT OR IGNORE INTO temp_import_directory" in sql for sql in requests[1][1])
-        assert any("temp_import_directory" in sql and "SELECT" in sql for sql in requests[2][1])
-        assert any("FROM job_run" in sql for sql in requests[3][1])
+        assert any("cloud_drive_instance" in sql and "SELECT" in sql for sql in requests[1][1])
+        assert not any("INSERT INTO job_run" in sql for sql in requests[1][1])
+        assert any("INSERT OR IGNORE INTO temp_import_directory" in sql for sql in requests[2][1])
+        assert any("temp_import_directory" in sql and "SELECT" in sql for sql in requests[3][1])
         assert any("FROM job_run" in sql for sql in requests[4][1])
-        assert not any("UPDATE job_run" in sql for sql in requests[4][1])
+        assert any("FROM job_run" in sql for sql in requests[5][1])
+        assert not any("UPDATE job_run" in sql for sql in requests[5][1])
         for connection, _ in requests:
             with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
                 connection.execute("SELECT 1")

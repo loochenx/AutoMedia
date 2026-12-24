@@ -70,3 +70,33 @@ test("跨模块重新进入从顶部开始，浏览器返回保留原滚动位�
   await expect(page).toHaveURL(/\/resources$/);
   await expect.poll(()=>page.evaluate(()=>window.scrollY)).toBe(0);
 });
+
+test("同名原始资源在可见证据完全相同时仍有独立、稳定的来源条目", async ({page})=>{
+  await installMobileFixtures(page);
+  const row = {
+    title:"同一原始发布标题", compactDisplayName:"同一作品", displayName:"同一作品",
+    providers:["telegram"], sourceCount:1, linkState:"unchecked", transferType:"share",
+    structuredKind:"tv", latestPublishedAt:"2026-12-24T08:00:00Z",
+  };
+  const a = {...row,id:"id-a",shareURL:"https://115.example.invalid/s/a"};
+  const b = {...row,id:"id-b",shareURL:"https://115.example.invalid/s/b"};
+  let reverse = true;
+  await page.route("**/api/v1/resources?*", route=>route.fulfill({json:{
+    items:reverse?[b,a]:[a,b], nextCursor:null,total:2
+  }}));
+  await page.route("**/api/v1/resources/id-a",route=>route.fulfill({json:{...a,origins:[],mediaBindings:[],validationEvents:[]}}));
+  await page.route("**/api/v1/resources/id-b",route=>route.fulfill({json:{...b,origins:[],mediaBindings:[],validationEvents:[]}}));
+  await page.goto("/resources");
+  for (const [id, rank] of [["id-a",1],["id-b",2]] as const) {
+    await expect(page.locator(`[data-poster-id="${id}"]`)).toContainText(`同一原始发布标题 · 来源条目 ${rank}`);
+  }
+  reverse = false;
+  await page.reload();
+  await expect(page.locator('[data-poster-id="id-a"]')).toContainText("来源条目 1");
+  await expect(page.locator('[data-poster-id="id-b"]')).toContainText("来源条目 2");
+  await page.locator('[data-poster-id="id-b"]').click();
+  await expect(page).toHaveURL(/\/resources\/id-b(?:\?|$)/);
+  await page.getByRole("link",{name:"返回资源检索"}).click();
+  await page.locator('[data-poster-id="id-a"]').click();
+  await expect(page).toHaveURL(/\/resources\/id-a(?:\?|$)/);
+});
