@@ -28,13 +28,17 @@ class ProviderSeason:
     raw_count: int | None = None
 
     @property
-    def observed(self) -> bool:
-        """A fetched list can be complete even when an identity is unknown."""
-        return bool(self.error is None and self.synced_at and self.expected_count is not None
-                    and len(self.episodes) == self.expected_count
+    def rows_observed(self) -> bool:
+        """Validate the season endpoint independently of the series endpoint's count."""
+        return bool(self.error is None and self.synced_at
                     and (self.raw_count is None or self.raw_count == len(self.episodes))
                     and all(e.native.season == self.season for e in self.episodes)
                     and len({e.native for e in self.episodes}) == len(self.episodes))
+
+    @property
+    def observed(self) -> bool:
+        """A fetched list can be complete even when an identity is unknown."""
+        return self.rows_observed and self.expected_count == len(self.episodes)
 
     @property
     def complete(self) -> bool:
