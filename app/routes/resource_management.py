@@ -17,7 +17,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.application import acquisition, recycle_review, historical_assets, upgrades, replacement, upgrade_acquisition, upgrade_track_probe
 from app.application.upgrade_history import CheckReceipt, RunPage, history as upgrade_history
 from app.application.transfer_recovery import verify_source
-from app.file_work import read_snapshot
+from app.contracts.manual_wash import (
+    WashWorkspace, WashWorkspaceRequest, WashPreviewRequest, WashPreview,
+    WashConsent, WashBatchReceipt, WashBatchPage, WashCancel, WashCancelReceipt, WashScope,
+    WashCatalogSources, WashManifestRequest, WashManifestResult,
+    WashDecision, WashDecisionCommand, WashDecisionReceipt, WashUndoPreview,
+)
+from app.application import manual_wash_batches as wash_batches, manual_wash_followups as followups
+from app.application.manual_wash import workspace as wash_workspace
+from app.file_work import read_snapshot, filesystem_work
 from app.job_center.decision_inbox import UPGRADE_REVIEWS, DecisionPage, decision_page
 from app.repositories import write_transaction
 from app.services.filesystem_catalog.query import CatalogQuery
@@ -451,6 +459,148 @@ def create_router(services: Any) -> APIRouter:
             )
         return {"state": "verified"}
 
+    @router.post("/wash/workspace", response_model=WashWorkspace)
+    async def manual_wash_workspace(cmd: WashWorkspaceRequest):
+        config, path, _ = wash_context()
+        try:
+            return await read_snapshot(db(), lambda conn: wash_workspace(conn, cmd, config, path))
+        except ValueError as exc:
+            if str(exc) == "所选资源已变化，请重新选择":
+                raise HTTPException(409, "所选资源已变化，请重新选择") from None
+            raise
+
+    def wash_context():
+        engine = services.api_pipeline
+        from app.application.manual_wash_acquisition import context
+        return (*context(engine), getattr(engine, "manual_wash_worker_ready", False) is True)
+
+    def wash_http_error(exc):
+        if isinstance(exc, wash_batches.WashMissing):
+            return HTTPException(404, "暂未找到本次换版记录")
+        return HTTPException(409, "方案、授权或版本已变化，请重新核对")
+
+    @router.post("/wash/catalog-sources", response_model=WashCatalogSources)
+    async def wash_catalog_sources(cmd: WashWorkspaceRequest):
+        from app.application.manual_wash_discovery import catalog
+        cfg,folder,ready = wash_context()
+        try:
+            return await read_snapshot(db(),lambda conn: catalog(conn,cfg,folder,cmd,ready)[0])
+        except (ValueError, RuntimeError, OSError):
+            raise HTTPException(409,"未能核对当前媒体库") from None
+
+    @router.post("/wash/source-manifest", response_model=WashManifestResult)
+    async def wash_source_manifest(cmd: WashManifestRequest):
+        from app.application.manual_wash_discovery import inspect_one, SourceCheckNotStarted
+        try:
+            return await inspect_one(services.api_pipeline,cmd)
+        except SourceCheckNotStarted:
+            raise HTTPException(409,"本次核实未发起，请重新查看资源") from None
+        except (ValueError, RuntimeError, OSError, httpx.HTTPError, sqlite3.IntegrityError):
+            raise HTTPException(409,"清单未核实或账号需等待，未提交获取") from None
+
+    @router.post("/wash/preview", response_model=WashPreview)
+    async def preview_wash(cmd: WashPreviewRequest):
+        cfg, folder, ready = wash_context()
+        try:
+            return await read_snapshot(db(), lambda conn: wash_batches.prepare(conn, cmd, cfg, folder, ready))
+        except (ValueError, sqlite3.IntegrityError):
+            raise HTTPException(409, "方案已变化，请重新预览") from None
+
+    @router.post("/wash/batches", response_model=WashBatchReceipt, status_code=202)
+    async def confirm_wash(cmd: WashConsent):
+        cfg, folder, ready = wash_context()
+        try:
+            return await filesystem_work(db(), lambda: None,
+                lambda conn, _stop: wash_batches.authorize(conn, cmd, cfg, folder, ready))
+        except (ValueError, wash_batches.WashMissing, sqlite3.IntegrityError) as exc:
+            raise wash_http_error(exc) from None
+
+    @router.get("/wash/batches/operations/{operation_id}", response_model=WashBatchReceipt)
+    async def wash_operation(operation_id: str = Path(min_length=8,max_length=100)):
+        cfg, _, _ = wash_context()
+        try:
+            return await read_snapshot(db(), lambda conn: wash_batches.by_operation(conn, cfg, operation_id))
+        except (wash_batches.WashMissing, ValueError) as exc:
+            raise wash_http_error(exc) from None
+
+    @router.get("/wash/batches", response_model=WashBatchPage)
+    async def wash_history(kind: Literal["movie","tv"] | None = None, tmdbId: int | None = Query(default=None,gt=0),
+                           scope: WashScope | None = None, season: int | None = Query(default=None,ge=0),
+                           limit: int = Query(default=30,ge=1,le=100)):
+        cfg, _, _ = wash_context()
+        try:
+            return await read_snapshot(db(), lambda conn: wash_batches.history(conn,cfg,kind,tmdbId,scope,season,limit))
+        except ValueError as exc:
+            raise wash_http_error(exc) from None
+
+    @router.get("/wash/batches/{key}", response_model=WashBatchReceipt)
+    async def wash_batch(key: str = Path(min_length=1,max_length=100)):
+        cfg, _, _ = wash_context()
+        try:
+            return await read_snapshot(db(), lambda conn: wash_batches.get(conn,cfg,key))
+        except (wash_batches.WashMissing, ValueError) as exc:
+            raise wash_http_error(exc) from None
+
+    @router.post("/wash/batches/{key}/cancel", response_model=WashBatchReceipt)
+    async def cancel_wash(cmd: WashCancel, key: str = Path(min_length=1,max_length=100)):
+        cfg, _, _ = wash_context()
+        try:
+            return await filesystem_work(db(), lambda: None,
+                lambda conn, _stop: wash_batches.cancel(conn,cfg,key,cmd))
+        except (wash_batches.WashMissing, ValueError, sqlite3.IntegrityError) as exc:
+            raise wash_http_error(exc) from None
+
+    @router.get("/wash/batches/{key}/cancel-operations/{operation_id}", response_model=WashCancelReceipt)
+    async def wash_cancel_operation(key: str = Path(min_length=1,max_length=100),
+                                    operation_id: str = Path(min_length=8,max_length=100)):
+        cfg,_,_=wash_context()
+        try:
+            return await read_snapshot(db(),lambda conn:wash_batches.cancel_operation(conn,cfg,key,operation_id))
+        except (wash_batches.WashMissing,ValueError) as exc:
+            raise wash_http_error(exc) from None
+
+    @router.get("/wash/batches/{key}/decisions/{member}", response_model=WashDecision)
+    async def wash_decision(key: str, member: str):
+        cfg,folder,ready=wash_context()
+        try:
+            return await read_snapshot(db(), lambda conn: followups.decision(conn,cfg,folder,key,member,ready))
+        except (ValueError,wash_batches.WashMissing) as exc:
+            raise wash_http_error(exc) from None
+
+    @router.post("/wash/batches/{key}/decisions/{member}", response_model=WashDecisionReceipt)
+    async def confirm_wash_decision(key: str, member: str, cmd: WashDecisionCommand):
+        cfg,folder,ready=wash_context()
+        try:
+            return await filesystem_work(db(),lambda:None,
+                lambda conn,_stop:followups.confirm_decision(conn,cfg,folder,key,member,cmd,ready))
+        except (ValueError,wash_batches.WashMissing,sqlite3.IntegrityError) as exc:
+            raise wash_http_error(exc) from None
+
+    @router.get("/wash/batches/{key}/decisions/{member}/operations/{operation_id}", response_model=WashDecisionReceipt)
+    async def wash_decision_operation(key: str, member: str, operation_id: str):
+        cfg,_,_=wash_context()
+        try:
+            return await read_snapshot(db(),lambda conn:followups.review_receipt(conn,cfg,key,member,operation_id))
+        except (ValueError,wash_batches.WashMissing) as exc:
+            raise wash_http_error(exc) from None
+
+    @router.post("/wash/batches/{key}/undo-preview", response_model=WashUndoPreview)
+    async def preview_wash_undo(key: str):
+        cfg,folder,ready=wash_context()
+        try:
+            return await read_snapshot(db(),lambda conn:followups.undo_preview(conn,cfg,folder,key,ready))
+        except (ValueError,wash_batches.WashMissing) as exc:
+            raise wash_http_error(exc) from None
+
+    @router.post("/wash/batches/{key}/undo", response_model=WashBatchReceipt,status_code=202)
+    async def confirm_wash_undo(key: str,cmd:WashConsent):
+        cfg,folder,ready=wash_context()
+        try:
+            return await filesystem_work(db(),lambda:None,
+                lambda conn,_stop:followups.authorize_undo(conn,cfg,folder,key,cmd,ready))
+        except (ValueError,wash_batches.WashMissing,sqlite3.IntegrityError) as exc:
+            raise wash_http_error(exc) from None
+
     @router.get("/upgrade-assets")
     async def inventory():
         result = []
@@ -814,8 +964,14 @@ def create_router(services: Any) -> APIRouter:
         anchor = decode_review_cursor(binding, cursor) if cursor else None
         if decisionId is not None and cursor:
             raise HTTPException(400, "不能同时指定待办和分页位置")
-        result = await read_snapshot(db(), lambda conn: decision_page(conn, root_id, scope, limit, anchor,
-                                                                     decision_id=decisionId))
+        cfg,folder,ready=wash_context()
+        def project(conn):
+            try:
+                wash_ids=followups.actionable_ids(conn,cfg,folder,ready)
+            except (ValueError,sqlite3.OperationalError):
+                wash_ids=[]
+            return decision_page(conn,root_id,scope,limit,anchor,decision_id=decisionId,wash_ids=wash_ids)
+        result = await read_snapshot(db(),project)
         for row in result["items"]:
             row["cursor"] = review_cursor(binding, row["updatedAt"], row["id"])
         if result["nextCursor"]:

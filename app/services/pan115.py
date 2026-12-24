@@ -835,14 +835,28 @@ class Pan115Client:
         cache_ttl: float = 0,
         cache_predicate: Optional[Callable[[httpx.Response], bool]] = None,
         bypass_cache: bool = False,
+        authorize_send: Optional[Callable[[],None]] = None,
         **kwargs: Any,
     ) -> httpx.Response:
         """The only network entry point for authenticated 115 requests."""
+        # Capture from the caller *before* the account coordinator queues
+        # the operation on its independent, persistent worker. A worker's
+        # inherited ContextVar state is neither this request's authority nor
+        # permission to apply that context to ordinary requests.
+        from app.services.wash_request_fence import capture_wash_request, capture_read_budget
+        check_wash=capture_wash_request(self.instance_id,method,url,kwargs)
+        check_reads=capture_read_budget(method)
         async def operation() -> httpx.Response:
             proxy = (self.proxy or "").strip() or None
             async with self.guard.http.borrow(
                 (proxy, self.direct), lambda: get_httpx_client(proxy, direct=self.direct),
             ) as client:
+                if check_wash is not None:
+                    check_wash()
+                if check_reads is not None:
+                    check_reads()
+                if authorize_send is not None:
+                    authorize_send()
                 return await client.request(method, url, **kwargs)
 
         return await self.guard.execute(
@@ -911,9 +925,12 @@ class Pan115Client:
 
     async def list_bound_directory(self, path: str, directory_id: str, *, max_items: int) -> List[CloudFile]:
         """Read fresh pages and verify the directory ID and complete page counts."""
-        return await self._list_directory(
-            path, strict=True, fresh=True, max_items=max_items, expected_directory_id=directory_id,
-        )
+        from app.services.wash_request_fence import bound_directory
+
+        with bound_directory(path, directory_id):
+            return await self._list_directory(
+                path, strict=True, fresh=True, max_items=max_items, expected_directory_id=directory_id,
+            )
 
     async def _list_directory(
         self, path: str, *, strict: bool, fresh: bool, max_items: int | None,
@@ -933,6 +950,10 @@ class Pan115Client:
         if expected_directory_id is not None and cid != expected_directory_id:
             raise Pan115DirectoryError("原转存目录身份已变化")
 
+        from app.services.wash_request_fence import strict_selection
+
+        wash_read = strict_selection()
+        page_limit = min(50, max_items or 50) if wash_read else min(self.LIST_PAGE_SIZE, max_items or self.LIST_PAGE_SIZE)
         files: List[CloudFile] = []
         offset = 0
         expected_total = None
@@ -949,7 +970,7 @@ class Pan115Client:
                     "aid": "1",
                     "cid": cid,
                     "show_dir": "1",
-                    "limit": str(self.LIST_PAGE_SIZE),
+                    "limit": str(page_limit),
                     "offset": str(offset),
                 },
                 headers=headers,
@@ -976,7 +997,8 @@ class Pan115Client:
                 count = _nonnegative_provider_int(r.get("count"))
                 response_offset = r.get("offset")
                 response_cid = r.get("cid")
-                if (count is None or expected_total not in (None, count)
+                if (count is None or (wash_read and (len(rows) > page_limit or count > page_limit))
+                        or expected_total not in (None, count)
                         or (response_offset is not None and _nonnegative_provider_int(response_offset) != offset)
                         or (response_cid not in (None, "") and str(response_cid) != cid)
                         or offset + len(rows) > count
@@ -1407,12 +1429,14 @@ class Pan115Client:
         if payload.get("state") not in (True, 1):
             raise RuntimeError("115 未确认文件操作成功")
 
-    async def rename_file(self, fid: str, new_name: str):
+    wash_fence_supported = True
+
+    async def rename_file(self, fid: str, new_name: str, *, authorize_send: Optional[Callable[[],None]] = None):
         headers = self._apply_cookie({"Content-Type": "application/x-www-form-urlencoded"})
         data = {"fid": fid, "file_name": new_name}
         response = await self._request(
             "POST", "https://webapi.115.com/files/edit", data=data, headers=headers,
-            kind="write", priority=30,
+            kind="write", priority=30,authorize_send=authorize_send,
         )
         self._confirm_file_write(response)
         self.guard.invalidate_cache_prefix("list:")
@@ -1431,10 +1455,13 @@ class Pan115Client:
             if clean_p:
                 self.guard.invalidate_cache(f"dir-id:{clean_p}")
 
-    async def move_file_id(self, fid: str, to_cid: str):
-        await self.move_file_ids([fid], to_cid)
+    async def move_file_id(self, fid: str, to_cid: str, *, authorize_send: Optional[Callable[[],None]] = None):
+        if authorize_send is None:
+            await self.move_file_ids([fid], to_cid)
+        else:
+            await self.move_file_ids([fid], to_cid, authorize_send=authorize_send)
 
-    async def move_file_ids(self, fids: Sequence[str], to_cid: str):
+    async def move_file_ids(self, fids: Sequence[str], to_cid: str, *, authorize_send: Optional[Callable[[],None]] = None):
         """把若干个文件搬进同一个目录，一次请求。
 
         写请求之间要隔 3 秒（``Pan115RequestCoordinator.WRITE_INTERVAL``），
@@ -1454,7 +1481,7 @@ class Pan115Client:
             data[f"fid[{index}]"] = fid
         response = await self._request(
             "POST", "https://webapi.115.com/files/move", data=data, headers=headers,
-            kind="write", priority=30,
+            kind="write", priority=30,authorize_send=authorize_send,
         )
         self._confirm_file_write(response)
         self.guard.invalidate_cache_prefix("list:")
@@ -1484,6 +1511,8 @@ class Pan115Client:
         one reader means a new failure code is understood by both.
         """
 
+        from app.services.wash_request_fence import strict_selection
+        strict = strict_selection()
         cache_key = "share-snap:" + hashlib.sha256(
             f"{share_code}\0{receive_code}\0{cid}\0{offset}\0{limit}".encode("utf-8")
         ).hexdigest()
@@ -1501,7 +1530,7 @@ class Pan115Client:
             kind="read",
             priority=12,
             cache_key=f"{endpoint}:{cache_key}",
-            cache_ttl=60,
+            cache_ttl=60, bypass_cache=strict,
             cache_predicate=self._cacheable_business_response,
         )
         payload = self._safe_json(response, "分享内容")
@@ -1528,6 +1557,19 @@ class Pan115Client:
             except (TypeError, ValueError):
                 continue
 
+        if strict:
+            data = payload.get("data")
+            strict_rows = data if isinstance(data,list) else next(
+                (d[k] for d in (data,payload) if isinstance(d,dict)
+                 for k in ("list","items","data") if isinstance(d.get(k),list)),None)
+            if (payload.get("state") not in (True,1) or total is None or not isinstance(strict_rows,list)
+                or len(strict_rows)>limit or any(not isinstance(r,dict) for r in strict_rows)
+                or any((("offset" in d and _nonnegative_provider_int(d["offset"])!=offset)
+                        or any(k in d and (_nonnegative_provider_int(d[k])!=total or total is None)
+                               for k in ("count","total","total_count","totalCount")))
+                       for d in (data,payload) if isinstance(d,dict))):
+                raise Pan115ShareUncertainError("单来源清单格式或页数不明确")
+            return strict_rows,total
         rows: Any = payload.get("data")
         if isinstance(rows, dict):
             rows = rows.get("list") or rows.get("data") or rows.get("items")
@@ -1635,6 +1677,10 @@ class Pan115Client:
         stack: List[Tuple[str, Tuple[str, ...], bool, int]] = [("0", (), False, 0)]
         seen_cids: set[str] = {"0"}
 
+        from app.services.wash_request_fence import strict_selection
+        strict=strict_selection()
+        seen_ids=set()
+        pages = 0
         while stack:
             if visited >= directory_budget:
                 truncated = "directory_limit"
@@ -1645,13 +1691,43 @@ class Pan115Client:
             cid, names, matched, depth = stack.pop()
             visited += 1
             offset = 0
+            previous_total = None
             while True:
-                rows, _ = await self._share_snap_page(
+                if strict and (time.monotonic() > deadline or pages >= 8):
+                    truncated = "page_limit"
+                    stack.clear()
+                    break
+                pages += 1
+                rows, total = await self._share_snap_page(
                     endpoint, share_code, receive_code, cid, offset,
                 )
+                if strict and ((previous_total is not None and total!=previous_total) or
+                         (total is not None and (offset+len(rows)>total or
+                          (len(rows)<100 and offset+len(rows)!=total)))):
+                    truncated="incomplete_page"
+                    stack.clear()
+                    break
+                previous_total=total
                 for row in rows:
                     name = _share_row_name(row)
                     row_id = _share_row_id(row)
+                    if strict:
+                        folder=_share_row_is_directory(row)
+                        exact=row.get("cid") if folder else row.get("fid")
+                        raw_size=next((row.get(k) for k in ("s","size","file_size","fileSize") if k in row),None)
+                        aliases = ("cid","category_id") if folder else ("fid","file_id","fileId")
+                        parent = row.get("pid") if folder else row.get("cid")
+                        if ((parent not in (None,"") and str(parent)!=str(cid))
+                            or any(str(row[k]) != str(exact) for k in aliases if row.get(k) not in (None,""))
+                            or any(str(row[k]) != name for k in ("n","name","fileName","file_name") if row.get(k) not in (None,""))
+                            or (not folder and any(str(row[k]) != str(raw_size) for k in ("s","size","fileSize","file_size") if row.get(k) not in (None,"")))
+                            or not re.fullmatch(r"[1-9][0-9]{0,19}",str(exact)) or str(exact)!=row_id or row_id in seen_ids
+                            or name in {".",".."} or re.search(r"[\x00-\x1f/\\]",name)
+                            or (not folder and (not re.fullmatch(r"[1-9][0-9]{0,15}",str(raw_size))
+                                                or _share_row_size(row)!=int(str(raw_size))))):
+                            truncated="ambiguous_file"
+                            continue
+                        seen_ids.add(row_id)
                     if not name or not row_id:
                         truncated = "invalid_row"
                         continue
@@ -1743,6 +1819,7 @@ class Pan115Client:
         )
         r = self._safe_json(resp, "转存")
         normalized = parse_share_receive_response(r)
+        from app.services.wash_request_fence import strict_selection
         duplicate_before_fallback = False
         # Match the web client: only send is_check=0 for the bounded
         # duplicate fallback.  Sending it on the initial CDN-folder request
@@ -1751,6 +1828,7 @@ class Pan115Client:
             not r.get("state")
             and normalized.get("providerCode") in DUPLICATE_SHARE_ERRNOS
             and selected_ids
+            and not strict_selection()
         ):
             duplicate_before_fallback = True
             fallback = dict(data)
@@ -1818,15 +1896,19 @@ class Pan115Client:
         response is never returned or persisted.
         """
 
+        from app.services.wash_request_fence import strict_selection
+
+        wash_read = strict_selection()
         headers = self._browser_headers()
         response = await self._request(
             "GET",
             "https://webapi.115.com/history/receive_list",
-            params={"offset": "0", "limit": "1150"},
+            params={"offset": "0", "limit": "100" if wash_read else "1150"},
             headers=headers,
             kind="read",
             priority=10,
-            cache_key="receive-history",
+            cache_key="wash-receive-history" if wash_read else "receive-history",
+            bypass_cache=wash_read,
             cache_ttl=30,
             cache_predicate=self._cacheable_business_response,
         )
@@ -1855,7 +1937,9 @@ class Pan115Client:
                 or any(("offset" in obj and _nonnegative_provider_int(obj["offset"]) != 0)
                        for obj in envelopes)):
             return {"found": False, "state": "unknown", "reason": "provider_response_invalid"}
-        partial = len(rows) >= 1150 or any(
+        if wash_read and len(rows) > 100:
+            return {"found": False, "state": "unknown", "reason": "provider_response_invalid"}
+        partial = len(rows) >= (100 if wash_read else 1150) or any(
             (field in obj and _nonnegative_provider_int(obj[field]) != len(rows))
             for obj in envelopes for field in ("count", "total", "total_count")
         )

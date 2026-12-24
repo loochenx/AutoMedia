@@ -52,6 +52,8 @@ def reserve(conn: sqlite3.Connection, item_id: str, source_hash: str, now: datet
         if len(row) != 1 or row[0]["ownership"] != "system":
             raise ValueError("规则、资产或文件归属已变化")
         current = row[0]
+        from app.application.manual_wash_acquisition import assert_permission_owner
+        assert_permission_owner(conn, [dict(item_id=item_id, drive_id=current["drive_id"], share_hash=source_hash)])
         if conn.execute(
             """SELECT 1 FROM pipeline_task WHERE state IN ('pending_transfer','transferring')
                AND (cloud_drive_id=? OR cloud_drive_id IS NULL)

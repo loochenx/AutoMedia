@@ -86,8 +86,9 @@ def authorize_automatic(conn, item_id):
         )
 
 
-def authorize(conn, run, version, items, root, *, restore=None, automatic=None):
+def authorize(conn, run, version, items, root, *, restore=None, automatic=None, manual_wash=None):
     require(enabled() and items)
+    require(not manual_wash or (automatic is None and len(items)==1 and bool(restore)==bool(manual_wash.get("undo"))))
     require(not conn.execute(
         """SELECT 1 FROM upgrade_acquisition a LEFT JOIN upgrade_acquisition_member m ON m.acquisition_id=a.id
            JOIN upgrade_item active ON active.id=COALESCE(m.item_id,a.item_id)
@@ -107,6 +108,13 @@ def authorize(conn, run, version, items, root, *, restore=None, automatic=None):
             from app.application.upgrades import select_frozen_option
             select_frozen_option(conn, run, key, selected["fileId"], selected["versionId"])
         data = snapshot(conn, key)
+        from app.application.wash_reservations import require_asset_unreserved
+        owner=manual_wash or {}
+        require_asset_unreserved(conn,data["asset_id"],data["version_id"],
+            candidate_id=data["file_id"],owner_member_id=owner.get("member_id"),
+            owner_batch_id=owner.get("batch_id"),owner_lease=owner.get("lease_token"))
+        if manual_wash:
+            require(data["old"]["ownership"]=="system")
         require(
             data["run_id"] == run
             and data["file_id"] == selected["fileId"]
@@ -143,11 +151,13 @@ def authorize(conn, run, version, items, root, *, restore=None, automatic=None):
         data.update(dest=dest, restore=restore)
         if automatic:
             data['automatic'] = automatic
+        if manual_wash:
+            data["manual_wash"]={k:v for k,v in manual_wash.items() if k!="lease_token"}
         conn.execute(
             "INSERT INTO organize_plan VALUES(?,?,?,1,'authorized',?,?,?)",
             (
                 key,
-                "automatic_upgrade" if automatic else ("recovery" if restore else "manual_upgrade"),
+                "manual_wash" if manual_wash else ("automatic_upgrade" if automatic else ("recovery" if restore else "manual_upgrade")),
                 run,
                 data["asset_id"],
                 json.dumps(data),
@@ -190,6 +200,9 @@ def require_write_authority(conn, data, intent_id=None):
         from app.application.automatic_replacement import check
 
         require(check(conn, data["id"], executing=True, intent_id=intent_id) == data["automatic"])
+    if data.get("manual_wash"):
+        from app.application.manual_wash_dispatch import require_authority
+        require_authority(conn,data,intent_id=intent_id)
 
 
 async def mutate(conn, client, data, action, source, target, *, observe_only=False):
@@ -251,6 +264,9 @@ def publish(conn, config, data, *, preflight=False):
             return reader.read(path, 65536)
 
     current = read()
+    if data.get("manual_wash"):
+        from app.application.manual_wash_dispatch import validate_local
+        validate_local(conn,data,current,payload)
     if current.data != payload.encode():
         require(sha256(current.data).hexdigest() == json.loads(data["observation_json"])["sha256"])
         require(
@@ -260,7 +276,7 @@ def publish(conn, config, data, *, preflight=False):
         if preflight:
             return
         require_write_authority(conn, data)
-        if data.get("automatic"):
+        if data.get("automatic") or data.get("manual_wash"):
             owner.write_text(
                 Path(root["path"]) / path, payload, expected=current,
                 authorize=lambda intent: require_write_authority(conn, data, intent),
@@ -272,6 +288,10 @@ def publish(conn, config, data, *, preflight=False):
     with write_transaction(conn):
         validate(conn, data)
         actual = read()
+        if data.get("manual_wash"):
+            from app.application.manual_wash_dispatch import validate_local, require_receipt_authority
+            validate_local(conn,data,actual,payload)
+            require_receipt_authority(conn,data)
         require(
             actual.data == payload.encode()
             and parse_signed_redirect_url(actual.data.decode())
@@ -342,9 +362,10 @@ def commit(conn, data, actual, now):
         (new["id"], data["dest"], json.dumps({"upgrade": key}), at),
     )
     conn.execute("UPDATE cloud_file SET state='protected' WHERE id=?", (old["id"],))
+    evidence={k:v for k,v in data.items() if k!="washLease"}
     conn.execute(
         "INSERT INTO upgrade_receipt VALUES(?,?,?,?,?,?)",
-        (key, key, data["version_id"], version, json.dumps(data), at),
+        (key, key, data["version_id"], version, json.dumps(evidence), at),
     )
     conn.execute(
         "INSERT INTO recycle_entry VALUES(?,?,?,?,1,?)",
@@ -363,17 +384,21 @@ def commit(conn, data, actual, now):
         AND NOT EXISTS(SELECT 1 FROM upgrade_item WHERE run_id=? AND state IN ('authorized','executing','uncertain'))""",
         (data["run_id"], data["run_id"]),
     )
+    if data.get("manual_wash"):
+        from app.application.manual_wash_dispatch import finish_member
+        finish_member(conn,data,version,at)
     if data["restore"]:
         conn.execute(
             "UPDATE recycle_entry SET state='restored',version=version+1 WHERE id=?",
             (data["restore"],),
         )
-        identity = obs["identity"]
-        conn.execute(
-            """UPDATE upgrade_rule SET enabled=0,version=version+1 WHERE root_id=? AND deleted_at IS NULL
-            AND json_extract(policy_json,'$.tmdbId')=? AND json_extract(policy_json,'$.kind')=?""",
-            (data["root_id"], identity["tmdb_id"], identity["kind"]),
-        )
+        if not data.get("manual_wash"):
+            identity = obs["identity"]
+            conn.execute(
+                """UPDATE upgrade_rule SET enabled=0,version=version+1 WHERE root_id=? AND deleted_at IS NULL
+                AND json_extract(policy_json,'$.tmdbId')=? AND json_extract(policy_json,'$.kind')=?""",
+                (data["root_id"], identity["tmdb_id"], identity["kind"]),
+            )
 
 
 def claim_automatic_observation(conn, now):
@@ -499,6 +524,9 @@ def restore(conn, key, version, root):
             (key, version, root),
         ).fetchone()
     )
+    # Batch receipts require the dedicated latest-eligible undo workflow;
+    # the legacy one-off restore may otherwise pause unrelated old rules.
+    require(not conn.execute("SELECT 1 FROM wash_member WHERE receipt_id=?",(entry["receipt_id"],)).fetchone())
     run, item = str(uuid4()), str(uuid4())
     conn.execute(
         "INSERT INTO upgrade_run VALUES(?,?,NULL,NULL,?,'preview',1,?)",

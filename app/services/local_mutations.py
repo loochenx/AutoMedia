@@ -212,6 +212,10 @@ def _owner_has_live_lease(conn: sqlite3.Connection, intent: dict) -> bool:
     if not owner:
         return False
     now = _stamp()
+    if has_table(conn,"wash_member") and "lease_until" in {r[1] for r in conn.execute("PRAGMA table_info(wash_member)")}:
+        if conn.execute("""SELECT 1 FROM wash_member WHERE legacy_item_id=? AND state='running'
+            AND lease_token IS NOT NULL AND lease_until>?""",(owner,now)).fetchone():
+            return True
     for table in ('job_run', 'pipeline_task'):
         if has_table(conn, table):
             row = conn.execute(f"SELECT state,lease_until FROM {table} WHERE id=?", (owner,)).fetchone()

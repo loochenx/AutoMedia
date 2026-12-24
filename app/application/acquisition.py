@@ -107,10 +107,10 @@ async def bind_empty(
     return path, cid
 
 
-async def read_tree(client: Any, path: str, cid: str) -> list[dict]:
+async def read_tree(client: Any, path: str, cid: str, *, flat_count: int | None = None) -> list[dict]:
     queue = deque([(path, cid)])
     seen = {cid}
-    files = []
+    files: list[dict] = []
     count = 0
     while queue:
         parent, directory = queue.popleft()
@@ -118,10 +118,11 @@ async def read_tree(client: Any, path: str, cid: str) -> list[dict]:
         if count > 32:
             raise Pan115DirectoryError("目录超过核对范围")
         for item in await client.list_bound_directory(
-            parent, directory, max_items=10002 - len(seen)
+            parent, directory, max_items=flat_count + 1 if flat_count is not None else 10002 - len(seen)
         ):
             if (
-                item.id in seen
+                (flat_count is not None and (item.is_directory or len(files)>=flat_count))
+                or item.id in seen
                 or item.parent_id != directory
                 or len(seen) > 10000
                 or item.name in {".", ".."}
@@ -191,7 +192,8 @@ def preserve_provider_deadline(conn: sqlite3.Connection, transfer: Any, deadline
     return False
 
 
-async def observe(client: Any, transfer: dict, binding: Any) -> Observation:
+async def observe(client: Any, transfer: dict, binding: Any, *, exact_selection: bool = False,
+                  exact_receipt: dict | None = None) -> Observation:
     result = (transfer.get("submit_result") or {}).get("result", {})
     provider = transfer.get("provider_receive_id") or result.get("provider_receive_id")
     path, cid = binding["path"], binding["cid"]
@@ -253,6 +255,11 @@ async def observe(client: Any, transfer: dict, binding: Any) -> Observation:
             and datetime.fromisoformat(binding["created_at"])
             <= datetime.fromisoformat(transfer["submitted_at"])
         )
+        if exact_selection and (not frozen_batch or not expected or len(expected)>40
+                or row["state"] != "completed" or not row.get("found") or not row.get("providerReceiveId")):
+            # A matching name/size in an empty-when-bound directory alone
+            # cannot complete a manual wash after a lost write response.
+            return Observation("unknown", [])
         if row["state"] != "completed" and not (
             not provider
             and frozen_batch
@@ -262,7 +269,7 @@ async def observe(client: Any, transfer: dict, binding: Any) -> Observation:
             and not result.get("duplicate")
         ):
             return Observation(row["state"], [])
-        files = await read_tree(client, path, cid)
+        files = await read_tree(client, path, cid, flat_count=len(expected) if exact_selection else None)
         by_id = {f["id"]: f for f in files}
         confirmed = set()
         # Compare both independent provider responses. A later partial receipt
@@ -288,6 +295,8 @@ async def observe(client: Any, transfer: dict, binding: Any) -> Observation:
         return Observation("unknown", [])
     if not files or any(not f["pickcode"] or not f["id"] or f["size"] <= 0 for f in files):
         return Observation("incomplete", [])
+    if exact_selection and exact_receipt is not None and result.get("type") == "share":
+        exact_receipt["id"] = row["providerReceiveId"]
     return Observation("verified", files)
 
 

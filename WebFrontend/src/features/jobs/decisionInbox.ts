@@ -41,10 +41,17 @@ export function useDecisionLinks(needCapabilities=false){
 export function decisionOrigin(raw:unknown):string|null{
   if(typeof raw!=="string" || raw.length>1600 || !raw.startsWith("/") || raw.startsWith("//") || /[\\#]/.test(raw))return null;
   const u=new URL(raw,"https://return.invalid");
-  if(u.origin!=="https://return.invalid" || !/^\/(?:subscriptions(?:\/(?:gaps|archived|[\w-]+))?|library\/(?:import|upgrades)|resources(?:\/(?:files|transfers|recycle|[\w-]+))?|jobs(?:\/(?:inbox|queue|follow|[\w%:-]+))?)$/.test(u.pathname))return null;
+  if(u.origin!=="https://return.invalid" || !/^\/(?:subscriptions(?:\/(?:gaps|archived|[\w-]+))?|library\/(?:import|upgrades|[\w-]+\/wash)|resources(?:\/(?:files|transfers|recycle|[\w-]+))?|jobs(?:\/(?:inbox|queue|follow|[\w%:-]+))?)$/.test(u.pathname))return null;
   const params=new URLSearchParams();
   for(const key of ["subscriptionId","season","episode","filter","offset","receipt","ep","query","kind","state","scope","after","view","status","run","group","item","entry","function","attention"]){
     const value=u.searchParams.get(key);if(value!==null && value.length<=768)params.set(key,value);
+  }
+  if(/^\/library\/[\w-]+\/wash$/.test(u.pathname)){
+    const allowed=new URLSearchParams();
+    for(const key of ["query","kind","libraryId","status","season","washPreview","view","run","ep"]){
+      const value=u.searchParams.get(key);if(value!==null&&value.length<=768)allowed.set(key,value);
+    }
+    return u.pathname+(allowed.size?"?"+allowed:"");
   }
   if(u.pathname==="/resources"){
     const filters={cloudType:["115"],transferType:["share","ed2k","magnet"],provider:["pansou","telegram","torznab","rss"],
@@ -59,11 +66,12 @@ export function decisionOrigin(raw:unknown):string|null{
   return u.pathname+(params.size?"?"+params:"");
 }
 
-export function decisionHref(id:string, stamp?:string, proposal?:string, origin?:string){
+export function decisionHref(id:string, stamp?:string, proposal?:string, origin?:string, washBatch?:string){
   const base="/jobs/decisions/"+encodeURIComponent(id);
   const params=new URLSearchParams();
   if(stamp) params.set("at",stamp);
   if(proposal) params.set("proposal",proposal);
+  if(id.startsWith("wash:")&&washBatch&&/^[\w-]{1,100}$/.test(washBatch))params.set("batch",washBatch);
   const back=decisionOrigin(origin);if(back)params.set("returnTo",back);
   return params.size ? base+"?"+params : base;
 }
@@ -76,6 +84,7 @@ export function readDecision(id:string,signal?:AbortSignal){
 // Resolving a decision is metadata-only; never auto-submit or verify a remote file here.
 export function decisionTarget(item:Decision,scope:DecisionScope){
   const p=new URLSearchParams();
+  if(item.kind==="wash"&&item.itemId){return {href:decisionHref(item.id,item.updatedAt,undefined,undefined,item.ownerId),action:"核对版本"};}
   if(item.kind==="upgrade" && item.itemId){
     p.set("run",item.ownerId);p.set("item",item.itemId);p.set("from",scope==="all"?"inbox":"reviews");
     return {href:"/library/upgrades?"+p,action:item.reason==="original_request"?"核对原请求":item.reason==="ownership"?"确认文件归属":item.reason==="media_spec"?"核对实际规格":"比较版本"};

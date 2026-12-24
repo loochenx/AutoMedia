@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from app.application.held_transfer import held_file_review
 from app.application.recycle_review import CAN_KEEP_SQL
+from app.application.wash_reservations import reservation_predicate
 from app.pipeline_store.selection_capability import blocked_source_ids, selection_snapshot
 from app.pipeline_store.resource_waits import actionable_numbering_task_ids
 
@@ -18,7 +19,7 @@ from .read_model import _ATTENTION_SQL, _HUMAN_JOB_SQL, _HUMAN_MEDIA_SQL, _MEDIA
 
 class DecisionItem(BaseModel):
     id: str
-    kind: Literal["job", "media", "upgrade", "import", "recycle"]
+    kind: Literal["job", "media", "upgrade", "import", "recycle", "wash"]
     title: str
     reason: str | None
     ownerId: str
@@ -41,7 +42,7 @@ class DecisionPage(BaseModel):
     asOf: str
 
 
-UPGRADE_REVIEWS = """SELECT COALESCE(alert.id,i.id) AS id,r.id AS run_id,a.path, i.id AS item_id,
+UPGRADE_REVIEWS = f"""SELECT COALESCE(alert.id,i.id) AS id,r.id AS run_id,a.path, i.id AS item_id,
        COALESCE(alert.updated_at,r.created_at) AS sort_at,
        CASE WHEN alert.id IS NOT NULL THEN 'provider_unconfirmed' ELSE i.reason END AS reason,
        CASE WHEN alert.id IS NOT NULL THEN 'original_request'
@@ -55,7 +56,10 @@ LEFT JOIN upgrade_acquisition alert ON alert.id=(
     AND julianday(open.updated_at) <= julianday('now','-1 day')
   ORDER BY open.updated_at DESC,open.id DESC LIMIT 1
 )
-WHERE r.root_id=? AND (alert.id IS NOT NULL OR (
+WHERE r.root_id=?
+AND NOT EXISTS(SELECT 1 FROM wash_member w WHERE w.asset_id=i.asset_id AND {reservation_predicate("w")})
+AND NOT EXISTS(SELECT 1 FROM wash_group g WHERE alert.id IS NOT NULL AND g.transfer_id=alert.transfer_id)
+AND (alert.id IS NOT NULL OR (
     r.state='preview' AND i.state='review' AND a.state='present' AND a.current_version_id=i.version_id
     AND NOT EXISTS(SELECT 1 FROM upgrade_acquisition held
       WHERE held.state IN ('authorized','observe_only') AND (
@@ -66,13 +70,13 @@ WHERE r.root_id=? AND (alert.id IS NOT NULL OR (
 
 
 def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int,
-                  anchor: tuple[str, str] | None, *, decision_id: str | None = None) -> dict[str, Any]:
+                  anchor: tuple[str, str] | None, *, decision_id: str | None = None, wash_ids: list[str] | None=None) -> dict[str, Any]:
     with selection_snapshot(conn):
-        return _decision_page_snapshot(conn, root_id, scope, limit, anchor, decision_id=decision_id)
+        return _decision_page_snapshot(conn, root_id, scope, limit, anchor, decision_id=decision_id,wash_ids=wash_ids)
 
 
 def _decision_page_snapshot(conn: sqlite3.Connection, root_id: str, scope: str, limit: int,
-                            anchor: tuple[str, str] | None, *, decision_id: str | None) -> dict[str, Any]:
+                            anchor: tuple[str, str] | None, *, decision_id: str | None, wash_ids: list[str] | None=None) -> dict[str, Any]:
     # Reuse job-center visibility and disposition predicates, not failure totals.
     # The latest completed manual scan owns import decisions. Never turn every
     # historical file, unrequested ownership check or automatically recovering job into a todo.
@@ -100,6 +104,10 @@ def _decision_page_snapshot(conn: sqlite3.Connection, root_id: str, scope: str, 
               AND j.retired_at IS NULL AND j.id=(SELECT id FROM job_run WHERE kind='temp_import_run'
                         ORDER BY created_at DESC,id DESC LIMIT 1)
           UNION ALL
+          SELECT 'wash:'||m.id,'wash',COALESCE((SELECT title FROM catalog_media cm WHERE cm.tmdb_id=b.tmdb_id AND cm.media_kind=b.kind LIMIT 1),'洗版')||CASE WHEN b.kind='movie' THEN '' ELSE ' · '||m.episode_key END,'acquired_specs_mismatch',m.batch_id,m.id,m.updated_at
+            FROM wash_member m JOIN wash_batch b ON b.id=m.batch_id WHERE b.root_id=? AND m.state='review' AND ?='all'
+            AND m.id IN (SELECT value FROM json_each(?))
+          UNION ALL
           SELECT 'recycle:'||e.id,'recycle',f.path,'recycle_review',e.id,NULL,receipt.committed_at
             FROM recycle_entry e JOIN cloud_file f ON f.id=e.file_id
             JOIN upgrade_receipt receipt ON receipt.id=e.receipt_id
@@ -112,7 +120,7 @@ def _decision_page_snapshot(conn: sqlite3.Connection, root_id: str, scope: str, 
             ORDER BY updatedAt DESC,id DESC LIMIT ?
         ) p ON 1=1 ORDER BY p.updatedAt DESC,p.id DESC
     """
-    records = [dict(row) for row in conn.execute(query, (actionable_numbering, blocked_source_ids(conn), root_id, scope, scope, scope, root_id, *((decision_id,) if decision_id is not None else ()), *(anchor or ()), limit+1))]
+    records = [dict(row) for row in conn.execute(query, (actionable_numbering, blocked_source_ids(conn), root_id, scope, scope, scope, root_id, scope, json.dumps(wash_ids or []), root_id, *((decision_id,) if decision_id is not None else ()), *(anchor or ()), limit+1))]
     items = [{k: v for k,v in row.items() if k!="total"} for row in records if row["id"] is not None]
     # Read the page's coordinates in one local query, never per row. The
     # destination is a read-only decision screen; the action endpoint still

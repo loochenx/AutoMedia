@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from app.application import replacement
+from app.application.wash_reservations import reservation_predicate
 
 # Entry and receipt must refer to the same asset and current library. A restore
 # replaces exactly one current version; retaining a file never replaces one.
@@ -27,6 +28,8 @@ ROWS = f"""SELECT e.id,e.version,e.state,e.due_at,f.path,f.ownership,e.due_at AS
         AND NOT EXISTS(SELECT 1 FROM pipeline_task t WHERE t.cloud_drive_id=f.drive_id AND t.cloud_file_id=f.fid
                        AND t.state NOT IN ('completed','cancelled'))
         AND NOT EXISTS(SELECT 1 FROM organize_plan p WHERE p.target=a.id AND p.state IN ('authorized','executing','uncertain'))
+        AND NOT EXISTS(SELECT 1 FROM wash_member w WHERE w.receipt_id=u.id)
+        AND NOT EXISTS(SELECT 1 FROM wash_member w WHERE w.asset_id=a.id AND {reservation_predicate("w")})
         AND EXISTS(SELECT 1 FROM cloud_file_reference ref JOIN cloud_file cur ON cur.id=ref.file_id
                    WHERE ref.kind='asset' AND ref.owner=u.new_version AND ref.active=1 AND cur.ownership='system'
                    AND cur.state='delivered' AND cur.drive_id=f.drive_id

@@ -8,6 +8,7 @@ import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, S
 import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
 import { episodeCode } from "../../../uiLabels";
 import { detailUrl, libraryOrigin, listUrl, tmdbDetailUrl } from "../../../shared/lib/detailNav";
+import { washWorkspaceHref } from "../../upgrades/workspace/workspaceModel";
 import { mediaStatus } from "../model/libraryParts";
 import type { components } from "../../../generated/api";
 import type { AsyncJobResponse, LibraryDetail } from "../../../types";
@@ -83,6 +84,8 @@ export function MediaDetailPage() {
   };
   const gapScopes = media.gapScopes ?? [];
   const subscriptionScopes = media.subscriptionScopes ?? gapScopes;
+  // Opt-in review only. The normal entry remains on the stable wash implementation.
+  const washPreview = params.get("washPreview") === "1";
   const libraryEpisodes = media.episodes ?? [];
   const present = libraryEpisodes.filter(e => e.status === "completed").length;
   const inSubscription = (season: number, episode: number) => subscriptionScopes.some(s =>
@@ -137,14 +140,14 @@ export function MediaDetailPage() {
               return seasonNumbers.length === 1 ? <div key={season}>{episodes}</div> : (
                 <details className="episode-season" key={season} open={season === seasonNumbers[0]}>
                   <summary><strong>{season === 0 ? "特别篇" : `第 ${season} 季`}</strong><span className="disclosure-meta">{rows.length} 集</span></summary>
-                  {seasonLink}{episodes}
+                  {seasonLink}{washPreview && media.tmdbId && <Link to={washWorkspaceHref(mediaId, season, params)}>洗版本季</Link>}{episodes}
                 </details>
               );
             })}
           </section>
         )}
         <div className="button-row">
-          {media.tmdbId && <Link className="button-link" to={`/library/upgrades?work=${media.kind}-${media.tmdbId}`}>洗版</Link>}
+          {media.tmdbId && <Link className="button-link" to={washPreview ? washWorkspaceHref(mediaId, seasonNumbers.length === 1 ? seasonNumbers[0] : null, params) : `/library/upgrades?work=${media.kind}-${media.tmdbId}`}>洗版</Link>}
           {media.kind === "tv" && media.subscriptionTracked && (
             <ScopeLink scopes={media.subscriptionScopes ?? gapScopes} label="查看订阅" url={scope => detailUrl("/subscriptions", scope.subscriptionId, origin)} />
           )}

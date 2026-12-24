@@ -9,7 +9,7 @@ import { decisionHref, decisionTarget, type Decision, type DecisionScope, useDec
 
 const listFocus = new Map<string, string>();
 type Inbox = ReturnType<typeof useDecisionInbox>;
-const kinds: Record<Decision["kind"], string> = { media: "媒体任务", job: "作业", import: "人工入库", upgrade: "洗版", recycle: "回收" };
+const kinds: Record<Decision["kind"], string> = { media: "媒体任务", job: "作业", import: "人工入库", upgrade: "洗版", wash:"洗版", recycle: "回收" };
 
 const issues: Record<string, string> = {
   source_choice: "需要选择本集的下载来源",
@@ -18,6 +18,7 @@ const issues: Record<string, string> = {
   original_file: "已转存，需要确认哪个文件是本集",
   ownership: "文件归属待确认",
   media_spec: "实际规格待核验",
+  acquired_specs_mismatch:"规格不符，原版未换",
   version_choice: "有待比较版本",
   original_request: "原请求结果未确认",
   needs_identification: "作品待识别",
@@ -124,7 +125,7 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
                 </div>
                 <Link
                   className="button-link primary"
-                  to={canonical ? decisionHref(item.id, item.updatedAt, proposal?.token) : target.href}
+                  to={item.kind==="wash"?decisionHref(item.id,item.updatedAt,undefined,location.pathname+location.search,item.ownerId):canonical ? decisionHref(item.id, item.updatedAt, proposal?.token) : target.href}
                   data-decision-id={item.id}
                   onClick={() => {
                     if (listFocus.size >= 40) listFocus.delete(listFocus.keys().next().value || "");

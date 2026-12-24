@@ -260,11 +260,20 @@ class PipelineEngine:
                 logger.exception("Pipeline worker loop fault; continuing")
                 await asyncio.sleep(self.WORKER_FAULT_BACKOFF_SECONDS)
 
+    @property
+    def manual_wash_worker_ready(self) -> bool:
+        from app.application.manual_wash_dispatch import available
+        return available(self.conn)
+
     async def _worker_step(self) -> None:
         task = self.store.acquire_next(lease_seconds=180)
         if not task:
             from app.application.replacement import step
-            from app.application import recycling, upgrade_acquisition
+            from app.application import recycling, upgrade_acquisition, manual_wash_dispatch, manual_wash_acquisition
+            # One worker lanes both the group acquisition and exact member
+            # switches; both independently require the dormant feature gate.
+            if await manual_wash_dispatch.step(self) or await manual_wash_acquisition.step(self):
+                return
             if (await step(self) or await recycling.step(self) or await upgrade_acquisition.step(self)
                     or await upgrade_acquisition.step_automatic(self)):
                 return
