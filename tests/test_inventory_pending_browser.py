@@ -19,7 +19,8 @@ from test_episode_inventory_projection import _file, _scan, bound as bound, deli
 
 
 @pytest.mark.skipif(os.environ.get("AUTOMEDIA_INVENTORY_BROWSER") != "1", reason="requires built frontend + Chromium")
-def test_visible_pages_poll_real_pending_generation(bound, monkeypatch, tmp_path):
+@pytest.mark.parametrize("story", ["initial_pending", "warm_entry"])
+def test_visible_pages_poll_real_pending_generation(bound, monkeypatch, tmp_path, story):
     root = Path(__file__).resolve().parents[1]
     assert (root / "WebFrontend/dist/index.html").is_file(), "build frontend before running this test"
     conn, engine, _, _, _ = enable(bound, monkeypatch)
@@ -31,7 +32,7 @@ def test_visible_pages_poll_real_pending_generation(bound, monkeypatch, tmp_path
     _file(engine, 229192, 1, 53)
     first = _scan(conn, library)
     backfill_inventory_page(conn, library.root_id, first, checkpoint=lambda: None)
-    second = _scan(conn, library)
+    second = _scan(conn, library) if story == "initial_pending" else None
     engine.config.save()
     # Reserve the listening socket until the child owns it; no exposed WAN listener.
     with socket.socket() as sock:
@@ -61,14 +62,29 @@ uvicorn.run(app,fd=int(sys.argv[1]),lifespan='off',log_level='warning')
                 except OSError:
                     time.sleep(.05)
             marker = tmp_path / "ui-saw-pending"
-            tester = subprocess.Popen(["node", "e2e/support/inventory-real-browser.mjs", url, library.root_id, str(marker)],
+            harness = "inventory-real-browser.mjs" if story == "initial_pending" else "wash-warm-entry-real-browser.mjs"
+            tester = subprocess.Popen(["node", f"e2e/support/{harness}", url, library.root_id, str(marker)],
                                       cwd=root/"WebFrontend", env=env)
             try:
-                deadline = time.monotonic() + 45
-                while not marker.exists() and tester.poll() is None and time.monotonic() < deadline:
-                    time.sleep(.1)
-                assert marker.exists(), "subscription, media and wash pages did not display the pending generation"
-                assert backfill_inventory_page(conn, library.root_id, second, checkpoint=lambda: None).recorded == 0
+                def wait_for(path, timeout=55):
+                    deadline = time.monotonic() + timeout
+                    while not path.exists() and tester.poll() is None and time.monotonic() < deadline:
+                        time.sleep(.1)
+                    assert path.exists(), f"browser did not reach {path.name}"
+
+                wait_for(marker)
+                if story == "warm_entry":
+                    for round_no in (1, 2):
+                        if round_no == 2:
+                            wait_for(Path(str(marker) + ".returned"))
+                        second = _scan(conn, library)
+                        assert second != first
+                        Path(f"{marker}.pending{round_no}").write_text("ready")
+                        wait_for(Path(f"{marker}.seen{round_no}"))
+                        assert backfill_inventory_page(conn, library.root_id, second, checkpoint=lambda: None).recorded == 0
+                else:
+                    assert second is not None
+                    assert backfill_inventory_page(conn, library.root_id, second, checkpoint=lambda: None).recorded == 0
                 assert tester.wait(timeout=40) == 0
             finally:
                 if tester.poll() is None:

@@ -26,15 +26,25 @@ function useRead(request: ReadRequest, enabled = true) {
 }
 export default function WashWorkspacePage() {
   const { mediaId = "" } = useParams();
+  // A different URL identity is a new entry, not a continuation of the
+  // previous canonical check (including parameter-only route changes).
+  return <WashWorkspaceEntry key={mediaId} mediaId={mediaId} />;
+}
+function WashWorkspaceEntry({ mediaId }: { mediaId: string }) {
+  const entryId = useId();
   const [params, setParams] = useSearchParams();
   const visiblePoll=useVisiblePollInterval(15000);
-  const media = useQuery({ queryKey: ["library-item", mediaId], enabled: !!mediaId,
-    queryFn: ({ signal }) => api<LibraryDetail | InventoryPending>("/api/v1/library/" + encodeURIComponent(mediaId), { signal }),
+  // Never promote the shared detail page's cached inventory into a wash
+  // read. Each entry (even a return to the same work) must get a new
+  // canonical response. Keep the prefix for library invalidations.
+  const media = useQuery({ queryKey: ["library-item", mediaId, "wash-entry", entryId], enabled: !!mediaId,
+    queryFn: ({ signal }) => api<LibraryDetail | InventoryPending>("/api/v1/library/" + encodeURIComponent(mediaId), { signal, cache: "no-store" }),
+    refetchOnMount: "always",
     refetchInterval: query => query.state.data && isInventoryPending(query.state.data) ? visiblePoll : false });
   const origin = washReturnParams(params);
   const back = <DetailBackLink to={"/library/" + encodeURIComponent(mediaId) + (origin.size ? "?" + origin : "")}>返回作品详情</DetailBackLink>;
-  if (media.isPending) return <>{back}<Loading /></>;
   if (media.error) return <>{back}<ErrorState error={media.error} /></>;
+  if (media.isPending || !media.isFetchedAfterMount) return <>{back}<Loading /></>;
   const m = media.data;
   // v6.3.13 may expose a previous display-only inventory shell while episode
   // backfill is pending. It is not a current work/episode authorization.
@@ -44,6 +54,9 @@ export default function WashWorkspacePage() {
     <p role="status">{m.inventoryBlock.reason === "identity_backfill_pending" ? "正在核对剧集编号" : "正在扫描媒体目录"}</p>
     <p className="muted">核对完成后可继续洗版。</p>
   </>;
+  // A previous successful canonical response cannot authorize child
+  // queries while a new check is fetching (or paused offline).
+  if (media.fetchStatus !== "idle") return <>{back}<Loading /></>;
   if (!m || !m.tmdbId || (m.kind !== "movie" && m.kind !== "tv")) return <>{back}<Empty>作品身份未核实</Empty></>;
   const seasons = [...new Set((m.episodes ?? []).map(e => e.season).filter(validSeason))].sort((a,b)=>a-b);
   // On a detail page with multiple seasons but no season context, never silently widen to the series.
