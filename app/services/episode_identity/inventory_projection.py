@@ -21,7 +21,22 @@ def _ready_sql(display_previous: bool) -> str:
     # loosen the authority check used by dispatch, reconciliation or adoption.
     health = ("r.health='incomplete' AND r.reason='scan_running' AND s.id=:display_scan"
               if display_previous else "r.health='healthy'")
-    return _READY.format(health=health)
+    strict = _READY.format(health=health)
+    if not display_previous:
+        return strict
+    # This UNION is unreachable from all authoritative readers. It only authorizes
+    # generation-bound UI facts while the new strict projection is still pending.
+    return strict + """ UNION ALL SELECT r.binding_version,r.published_scan_id FROM asset_root r
+        JOIN inventory_display_evidence d ON d.root_id=r.id AND d.display_scan=r.published_scan_id
+        JOIN asset_scan s ON s.id=d.display_scan AND s.root_id=r.id AND s.status='published'
+        JOIN episode_inventory_backfill b ON b.root_id=r.id AND
+            ((b.scan_id=d.verified_scan AND b.completed_at IS NOT NULL) OR
+             (b.scan_id=d.display_scan AND b.completed_at IS NULL))
+        WHERE r.id=:root AND r.health='healthy' AND d.display_scan=:display_scan
+        AND NOT EXISTS (SELECT 1 FROM media_asset a WHERE a.root_id=r.id AND a.state='present'
+                        AND a.last_seen_scan_id IS NOT d.display_scan)
+        AND d.verified_scan!=d.display_scan AND d.binding_version=r.binding_version AND d.change_seq=r.change_seq
+        AND s.binding_version=r.binding_version AND s.base_change_seq=r.change_seq"""
 
 
 def projection_ready(conn: sqlite3.Connection, root_id: str) -> bool:

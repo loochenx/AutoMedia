@@ -386,6 +386,7 @@ class SubscriptionEpisode(TransportModel):
     airState: Literal["unknown", "scheduled", "due"] = "unknown"
     airEvidence: Literal["tmdb_schedule"] = "tmdb_schedule"
     inventoryState: Literal["present", "missing", "unknown"] = "missing"
+    previousInventoryState: Literal["present", "missing"] | None = None
     status: TaskState | Literal["not_in_library", "not_aired", "air_date_unknown"]
     taskId: str | None = None
     pipelineState: TaskState | None = None

@@ -49,6 +49,10 @@ const inventoryLabels = { library: "已入库", upcoming: "待播出", pending: 
 
 function inEpisodeFilter(episode: SubscriptionEpisode, bucket: string) {
   if (bucket === "library" || bucket === "pending" || bucket === "upcoming") {
+    if (episode.inventoryState === "unknown" && episode.previousInventoryState) {
+      // A filter may display explicitly historical rows; it cannot create a receipt or action.
+      return episodeInventoryBucket({...episode, inventoryState: episode.previousInventoryState}) === bucket;
+    }
     return episodeInventoryBucket(episode) === bucket;
   }
   return episodeBucket(episode) === bucket;
@@ -75,6 +79,9 @@ export function EpisodeSection({
   gridRef: RefObject<HTMLDivElement | null>;
   busy: boolean;
 } & EpisodeTaskActions) {
+  const previous = episodes.some(ep => ep.inventoryState === "unknown" && ep.previousInventoryState);
+  const options = previous ? EPISODE_BUCKETS.map(([value,label]): [string,string] =>
+    [value, value === "library" ? "上次已入库" : value === "pending" ? "上次缺集" : label]) : EPISODE_BUCKETS;
   const visible = bucket === "all"
     ? episodes
     : episodes.filter((episode) => inEpisodeFilter(episode, bucket));
@@ -104,14 +111,14 @@ export function EpisodeSection({
   return (
     <>
       <FilterBar>
-        <SegmentedFilter label="分集筛选" value={bucket} options={EPISODE_BUCKETS} onChange={onBucket} />
+        <SegmentedFilter label="分集筛选" value={bucket} options={options} onChange={onBucket} />
       </FilterBar>
       <div ref={gridRef}>
         {!visible.length ? (
           <Empty action={bucket !== "all" && episodes.length > 0 && (
             <button type="button" onClick={() => onBucket("all")}>查看全部分集</button>
           )}>
-            {BUCKET_EMPTY[bucket] || "还没有分集记录"}
+            {previous && bucket === "pending" ? "上次核对没有缺集" : previous && bucket === "library" ? "上次核对没有已入库的分集" : BUCKET_EMPTY[bucket] || "还没有分集记录"}
           </Empty>
         ) : seasons.length < 2 ? grid(visible) : seasons.map((season) => {
           const rows = visible.filter((episode) => Number(episode.season) === season);
@@ -159,7 +166,9 @@ export function EpisodeCard({
     || episode.canResearch || episode.canConfirmFile || canCheckTransfer || reviewNumbering || refreshResources;
   const aliasLabel = episodeAliasLabel(episode.aliases);
   const inventoryBucket = episodeInventoryBucket(episode);
-  const inventoryLabel = inventoryBucket === "upcoming" && movie ? "未上映"
+  const inventoryLabel = episode.inventoryState === "unknown" && episode.previousInventoryState === "present" ? "上次已入库"
+    : inventoryBucket === "unknown" && episode.previousInventoryState === "missing" ? "上次未入库"
+    : inventoryBucket === "upcoming" && movie ? "未上映"
     : inventoryBucket === "pending" && movie ? "待入库" : inventoryBucket && inventoryLabels[inventoryBucket];
   const showWorkStatus = !waitingForSource && statusLabel !== inventoryLabel && (
     episode.deliveryHeld || (episode.status === "air_date_unknown" && !inventoryLabel)

@@ -5874,6 +5874,28 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** LibraryInventoryPending */
+        LibraryInventoryPending: {
+            /** Id */
+            id: string;
+            inventoryBlock: components["schemas"]["SubscriptionInventoryBlock"];
+            /**
+             * Inventorystate
+             * @enum {string}
+             */
+            inventoryState: "previous" | "unavailable";
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "movie" | "tv";
+            /** Previouspresentcount */
+            previousPresentCount?: number | null;
+            /** Title */
+            title: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** LibraryItem */
         LibraryItem: {
             /** Activetaskcount */
@@ -8165,6 +8187,8 @@ export interface components {
             /** Numberingwarning */
             numberingWarning?: string | null;
             pipelineState?: components["schemas"]["TaskState"] | null;
+            /** Previousinventorystate */
+            previousInventoryState?: ("present" | "missing") | null;
             resourceWait?: components["schemas"]["ResourceWait"] | null;
             /** Retryable */
             retryable: boolean;
@@ -11665,7 +11689,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["LibraryDetailResponse"];
+                    "application/json": components["schemas"]["LibraryDetailResponse"] | components["schemas"]["LibraryInventoryPending"];
                 };
             };
             /** @description Validation Error */

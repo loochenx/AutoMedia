@@ -5,11 +5,17 @@ import { api, post } from "../../../api";
 import { MediaOverview } from "../../../shared/components/MediaOverview";
 import { useRetainPosterPages } from "../../../shared/components/posterReturn";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status } from "../../../shared/ui";
-import { useActionFeedback } from "../../../hooks";
+import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
 import { episodeCode } from "../../../uiLabels";
 import { detailUrl, libraryOrigin, listUrl, tmdbDetailUrl } from "../../../shared/lib/detailNav";
 import { mediaStatus } from "../model/libraryParts";
+import type { components } from "../../../generated/api";
 import type { AsyncJobResponse, LibraryDetail } from "../../../types";
+
+type Pending = components["schemas"]["LibraryInventoryPending"];
+function isPending(media: LibraryDetail | Pending): media is Pending {
+  return media.inventoryState === "previous" || media.inventoryState === "unavailable";
+}
 
 type Scope = NonNullable<LibraryDetail["gapScopes"]>[number];
 const seasonName = (season?: number | null) => season == null ? "整剧" : season === 0 ? "特别篇" : `第 ${season} 季`;
@@ -45,9 +51,11 @@ export function MediaDetailPage() {
   const action = useActionFeedback();
   const receipt = useJobReceipt();
   const back = <DetailBackLink to={returnUrl}>返回媒体库</DetailBackLink>;
+  const visiblePoll = useVisiblePollInterval(15000);
   const detail = useQuery({
     queryKey: ["library-item", mediaId],
-    queryFn: () => api<LibraryDetail>(`/api/v1/library/${encodeURIComponent(mediaId)}`),
+    queryFn: ({ signal }) => api<LibraryDetail | Pending>(`/api/v1/library/${encodeURIComponent(mediaId)}`, { signal }),
+    refetchInterval: query => query.state.data && isPending(query.state.data) ? visiblePoll : false,
     enabled: Boolean(mediaId),
   });
 
@@ -56,6 +64,11 @@ export function MediaDetailPage() {
   if (!detail.data) return <>{back}<Empty>媒体不存在或已被移除</Empty></>;
 
   const media = detail.data;
+  if (isPending(media)) return <>
+    {back}<PageHeader title={media.title} />
+    <p role="status">{media.inventoryBlock.reason === "identity_backfill_pending" ? "正在核对剧集编号" : "正在扫描媒体目录"}</p>
+    {media.previousPresentCount != null && <p>上次核对：{media.kind === "tv" ? `库中 ${media.previousPresentCount} 集` : media.previousPresentCount ? "已入库" : "未入库"}</p>}
+  </>;
   const seasons = new Map<number, NonNullable<LibraryDetail["episodes"]>>();
   for (const episode of media.episodes || []) {
     if (!seasons.has(episode.season)) seasons.set(episode.season, []);

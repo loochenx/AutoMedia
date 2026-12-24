@@ -25,7 +25,8 @@ function subscriptionSummary(item: SubscriptionListItem, upcomingRelease: string
   return [
     item.kind === "movie" ? "电影" : (item.season == null ? "整剧" : `第 ${item.season} 季`),
     item.archivedAt ? item.archivedAt.slice(0,10) + " 归档"
-      : known ? `目标已入库 ${item.presentCount}/${item.expectedCount}` : active > 0 ? `${active} 个任务` : null,
+      : known ? `${item.inventoryState === "previous" ? "上次已入库" : "目标已入库"} ${item.presentCount}/${item.expectedCount}`
+      : item.inventoryBlock?.reason === "identity_backfill_pending" ? "库存待核对" : active > 0 ? `${active} 个任务` : null,
   ].filter(Boolean).join(" · ");
 }
 
@@ -65,7 +66,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
         `/api/v1/subscriptions${archived ? "?archivedOnly=true" : ""}`,
       ),
     enabled: !discover,
-    refetchInterval: query => query.state.data?.some(item => item.inventoryBlock?.reason === "scan_in_progress") ? visibleInventoryPoll : false,
+    refetchInterval: query => query.state.data?.some(item => ["scan_in_progress", "identity_backfill_pending"].includes(item.inventoryBlock?.reason ?? "")) ? visibleInventoryPoll : false,
   });
 
   const statusFilter = filters.status === "missing" ? "" : filters.status;

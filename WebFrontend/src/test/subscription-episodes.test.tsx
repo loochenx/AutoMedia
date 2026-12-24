@@ -75,6 +75,20 @@ describe("分集网格", () => {
     expect(screen.queryByText("入库回执")).not.toBeInTheDocument();
   });
 
+  it("核对编号时仍可筛选上次已知分集，不冒充当前入库", async () => {
+    renderPage("/subscriptions/sub-1?ep=library", {
+      ...detail, inventoryState: "previous", presentCount: 1, missingCount: 1, expectedCount: 2,
+      inventoryBlock: {reason: "identity_backfill_pending"},
+      episodes: [1, 2].map(n => ({season: 1, episode: n, status: "not_in_library", airState: "due",
+        inventoryState: "unknown", previousInventoryState: n === 1 ? "present" : "missing"})),
+    });
+    expect(await screen.findByText(/正在核对剧集编号，数量取自上次核对/)).toBeInTheDocument();
+    expect(shown()).toEqual(["1x1"]);
+    filter("上次缺集");
+    expect(shown()).toEqual(["1x2"]);
+    expect(screen.queryByText("入库回执")).not.toBeInTheDocument();
+  });
+
   it("库存未知时显示具体原因、对应目录和等待中的核对作业", async () => {
     renderPage("/subscriptions/sub-1", {
       ...detail, inventoryState: "unavailable", missingCount: null, presentCount: null,

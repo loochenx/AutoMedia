@@ -15,6 +15,7 @@ from app.contracts.api_responses import (
     Failure,
     JobProgress,
     JobState,
+    SubscriptionInventoryBlock,
     TaskResponse,
     TransportModel,
 )
@@ -640,6 +641,15 @@ class LibraryGapScope(TransportModel):
     title: str
     season: int | None = None
     startEpisode: int
+
+
+class LibraryInventoryPending(TransportModel):
+    id: str
+    title: str
+    kind: Literal["movie", "tv"]
+    inventoryState: Literal["previous", "unavailable"]
+    inventoryBlock: SubscriptionInventoryBlock
+    previousPresentCount: int | None = None
 
 
 class LibraryDetailResponse(LibraryItem):

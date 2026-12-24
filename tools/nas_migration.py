@@ -134,7 +134,7 @@ def _check_idle(live: sqlite3.Connection, report: NasMigrationReport) -> None:
     report.stage = "idle"
     additive = bool(report.pendingMigrations) and set(report.pendingMigrations) <= {
         retirement_version, "v119_external_sources", "v120_telegram_history", "v121_episode_gap_search",
-        "v122_transfer_file_review_outcome", "v123_subscription_source_preference", "v124_source_numbering_review", "v125_resource_management", "v126_prior_download_reuse", "v127_upgrade_preview_options", "v128_upgrade_acquisition", "v129_media_specs_evidence", "v130_automatic_upgrade_budget", "v131_upgrade_acquisition_members", "v132_cloud_directory_intent", "v133_upgrade_rule_checks", "v134_external_atom_manifest", "v135_external_enclosure_manifest",
+        "v122_transfer_file_review_outcome", "v123_subscription_source_preference", "v124_source_numbering_review", "v125_resource_management", "v126_prior_download_reuse", "v127_upgrade_preview_options", "v128_upgrade_acquisition", "v129_media_specs_evidence", "v130_automatic_upgrade_budget", "v131_upgrade_acquisition_members", "v132_cloud_directory_intent", "v133_upgrade_rule_checks", "v134_external_atom_manifest", "v135_external_enclosure_manifest", "v136_inventory_display_evidence",
     }
     require_idle(
         live, migrating_episode_tasks=cutover_version in report.pendingMigrations,

@@ -393,8 +393,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
           </div>
           {isSeries && (
             <dl className="subscription-counts">
-              {(inventoryAvailable || previousInventory) && <><div><dt>已入库</dt><dd>{importedEpisodes} 集</dd></div>
-              <div><dt>缺少</dt><dd>{missingEpisodes} 集</dd></div></>}
+              {(inventoryAvailable || previousInventory) && <><div><dt>{previousInventory ? "上次已入库" : "已入库"}</dt><dd>{importedEpisodes} 集</dd></div>
+              <div><dt>{previousInventory ? "上次缺少" : "缺少"}</dt><dd>{missingEpisodes} 集</dd></div></>}
               <div><dt>已播范围</dt><dd>{expectedEpisodes} 集</dd></div>
             </dl>
           )}

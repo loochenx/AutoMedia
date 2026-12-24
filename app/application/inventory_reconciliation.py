@@ -53,9 +53,10 @@ def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary | N
                 freshness = "current"
         except InventoryUnavailable as exc:
             inventory_block = exc.public_block()
-            if library and exc.reason == "scan_in_progress":
+            if library and exc.reason in {"scan_in_progress", "identity_backfill_pending"}:
                 try:
-                    scan_id, presence, posters = library.previous_subscription_presence(keys)
+                    scan_id, checked_at, presence, posters = library.previous_subscription_presence(keys)
+                    inventory_block["lastCompleteAt"] = checked_at
                     states, freshness = {"published_scan_id": scan_id}, "previous"
                 except InventoryUnavailable as previous_error:
                     inventory_block = previous_error.public_block()
