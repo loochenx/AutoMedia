@@ -28,7 +28,7 @@ function availability(components: Component[]) {
     ? updateAvailabilityLabels.latest : updateAvailabilityLabels.unchecked;
 }
 
-type CheckEvidence = { checking: boolean; checkedAt: string | null };
+type CheckEvidence = { checking: boolean; checkedAt: string | null; previousOnly: boolean };
 
 function AvailabilityBadge({ label, evidence }: { label: string; evidence: CheckEvidence }) {
   if (label === updateAvailabilityLabels.latest && evidence.checking) {
@@ -36,6 +36,9 @@ function AvailabilityBadge({ label, evidence }: { label: string; evidence: Check
   }
   if (label === updateAvailabilityLabels.latest && !evidence.checkedAt) {
     return <Status value="warning" label={updateAvailabilityLabels.unchecked} />;
+  }
+  if (label === updateAvailabilityLabels.latest && evidence.previousOnly) {
+    return <Status value="warning" label="上次未发现更新" />;
   }
   return <Status value={label === updateAvailabilityLabels.latest ? "ok" : "warning"} label={label} />;
 }
@@ -272,7 +275,10 @@ export function SystemUpdatesPage() {
   // HTTP response time, policy change or mounting this page.
   const checkedAt = value?.checkedAt && Number.isFinite(Date.parse(value.checkedAt)) ? value.checkedAt : null;
   const finishedWithoutTime = !checkedAt && !disconnected && run?.phase === "succeeded" && operation === "check";
-  const checkEvidence = { checkedAt, checking: submitting === "check" || (running && operation === "check") };
+  const checkEvidence = {
+    checkedAt, checking: submitting === "check" || (running && operation === "check"),
+    previousOnly: disconnected || (run?.phase === "failed" && operation === "check"),
+  };
   const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
   const migration = value?.nasMigration;
   const installButton = <button key="install" type="button" className="primary"

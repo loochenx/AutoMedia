@@ -634,4 +634,12 @@ describe("更新检查结果以 registry 实际核对时间为准", () => {
     expect(screen.queryByText("未发现更新")).toBeNull();
     expect(screen.getByText("上次检查").querySelector("time")).toHaveAttribute("dateTime", base.checkedAt);
   });
+  it.each(["disconnected", "failed"])("%s 不把之前未发现更新显示为本次成功", async reason => {
+    mount({ ...base, connected: reason !== "disconnected", available: reason !== "disconnected", suiteVersion: native.currentVersion, components: [native],
+      run: reason === "failed" ? { id, services: [], startedAt: base.checkedAt, phase: "failed" } : null,
+      runDetails: reason === "failed" ? { runId: id, phase: "failed", operation: "check", updatedAt: base.checkedAt } : null });
+    expect(await screen.findByText("上次未发现更新")).toHaveClass("status-warning");
+    expect(screen.queryByText("未发现更新")).toBeNull();
+    expect(screen.getByText("上次检查").querySelector("time")).toHaveAttribute("dateTime", base.checkedAt);
+  });
 });
