@@ -513,7 +513,7 @@ export function updateStageLabel(value?: string | null): string {
 }
 
 export const updateAvailabilityLabels = {
-  latest: "最新", unchecked: "待检查", available: "有更新", unavailable: "不可更新", nas: "需在飞牛更新",
+  latest: "未发现更新", unchecked: "待检查", available: "有更新", unavailable: "不可更新", nas: "需在飞牛更新",
 };
 
 export const nasMigrationStateLabels = {
