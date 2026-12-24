@@ -51,7 +51,7 @@ test("HTTP NAS 页面可检查更新、保存策略和安装组件更新", async
   expect(await page.evaluate(() => isSecureContext)).toBe(false);
   expect(await page.evaluate(() => typeof crypto.randomUUID)).toBe("undefined");
   await page.getByRole("button", { name: "检查更新" }).click();
-  await expect(page.getByText("检查完成", { exact: true })).toBeVisible();
+  await expect(page.getByText("检查已结束，结果时间未知")).toBeVisible();
   await expect(page.getByRole("button", { name: "检查更新" })).toHaveAttribute("aria-busy", "false");
   await page.getByText("更新设置", { exact: true }).click();
   await expect(page.getByRole("heading", { name: "自动更新" })).toBeVisible();
@@ -330,7 +330,8 @@ test("检查更新发现镜像新版时，提供飞牛步骤和对应的正式�
       : { items: [] } });
   });
   await page.goto("/manage/updates");
-  await expect(page.getByText("最新", { exact: true })).toBeVisible();
+  await expect(page.getByText("未发现更新", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status").locator("time")).toHaveAttribute("datetime", checkedAt);
   const receipt = page.getByText("已核对 1 项迁移。");
   await expect(receipt).toBeHidden();
   const settings = page.getByText("更新设置", { exact: true });
@@ -382,4 +383,47 @@ test("预览从网页更新变为后台重启时，须再次手动提交", async
   expect(submissions).toEqual([web]);
   await install.click();
   await expect.poll(() => submissions).toEqual([web, backend]);
+});
+
+test("旧检查注明实际时间，主动重查前不声称实时最新，再次进入不重提", async ({ page }) => {
+  const previous = "2026-12-24T13:25:39Z";
+  const recent = "2026-12-24T14:43:11Z";
+  let requested: string | null = null;
+  let phase = "queued";
+  const posts: string[] = [];
+  await page.route("**/api/v1/**", async route => {
+    const r = route.request(), path = new URL(r.url()).pathname;
+    if (r.method() === "POST") {
+      posts.push(path);
+      expect(path).toBe("/api/v1/system/updates/check");
+      requested = r.headers()["x-update-request-id"];
+      return route.fulfill({ status: 202, json: { requestId: requested } });
+    }
+    if (path.endsWith("/auth/session")) return route.fulfill({ json: { authenticated: true, csrfToken: "test" } });
+    if (!path.endsWith("/system/updates")) return route.fulfill({ json: { items: [] } });
+    const done = !!requested && phase === "succeeded";
+    const id = requested || "10000000-0000-0000-0000-000000000019";
+    const current = "v6.3.13", target = done ? "v6.4.0" : current, at = done ? recent : previous;
+    return route.fulfill({ json: { available: true, connected: true, checkedAt: at, suiteVersion: current, targetVersion: target,
+      nativeImageVersion: current, components: [{ id: "automedia", name: "AutoMedia", method: "nas", currentVersion: current,
+        latestVersion: target, canUpdate: false, updateAvailable: false }],
+      run: { id, phase: requested ? phase : "succeeded", services: [], startedAt: at },
+      runDetails: { runId: id, operation: "check", phase: requested ? phase : "succeeded", updatedAt: at } } });
+  });
+  await page.goto("/system/updates");
+  const stamp = page.getByRole("status").locator("time");
+  await expect(stamp).toHaveAttribute("datetime", previous);
+  await expect(page.getByText("未发现更新", { exact: true })).toBeVisible();
+  expect(posts).toEqual([]);
+  await page.getByRole("button", { name: "检查更新" }).click();
+  await expect(page.getByText("检查中", { exact: true })).toBeVisible();
+  await expect(page.getByText("未发现更新", { exact: true })).toHaveCount(0);
+  await expect(stamp).toHaveAttribute("datetime", previous);
+  phase = "succeeded";
+  await expect(page.getByText("需在飞牛更新", { exact: true })).toBeVisible();
+  await expect(stamp).toHaveAttribute("datetime", recent);
+  await page.reload();
+  await expect(stamp).toHaveAttribute("datetime", recent);
+  await expect(page.getByText("需在飞牛更新", { exact: true })).toBeVisible();
+  expect(posts).toEqual(["/api/v1/system/updates/check"]);
 });

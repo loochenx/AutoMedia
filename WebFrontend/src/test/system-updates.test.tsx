@@ -187,7 +187,7 @@ it("没有可安装版本时只提供检查，旧按钮不在 DOM", async () => 
   const fetcher = mount({ ...base, components: base.components.map(component => ({
     ...component, currentVersion: "v6.2.0", latestVersion: "v6.2.0", updateAvailable: false,
   })) });
-  await screen.findByText("最新");
+  await screen.findByText("未发现更新");
   expect(screen.queryByRole("button", { name: "安装组件更新" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
   await waitFor(() => expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => String(url)))
@@ -279,7 +279,7 @@ it("正确展示并缓存历史预览版本号，最新版显示最新而非待�
     ],
   });
   expect(await screen.findByText(beta)).toBeInTheDocument();
-  expect(screen.getByText("最新")).toHaveClass("status-ok");
+  expect(screen.getByText("未发现更新")).toHaveClass("status-ok");
   expect(screen.queryByText("待检查")).toBeNull();
   expect(screen.queryByText("未知版本")).toBeNull();
 });
@@ -302,7 +302,7 @@ it("未知版本或不可更新时不显示最新", async () => {
   ] });
   expect(await screen.findByText("待检查")).toHaveClass("status-warning");
   expect(screen.getByText("不可更新")).toHaveClass("status-warning");
-  expect(screen.queryByText("最新")).toBeNull();
+  expect(screen.queryByText("未发现更新")).toBeNull();
   expect(screen.queryByRole("button", { name: "安装组件更新" })).toBeNull();
 });
 
@@ -359,7 +359,7 @@ it("刷新时离线仍保留批次，重连只读状态而不重复提交", asyn
 it("检查与更新分开显示，检查完成不要求刷新页面", async () => {
   const id = "10000000-0000-0000-0000-000000000004";
   mount({ ...base, run: { id, phase: "succeeded", services: [], startedAt: base.checkedAt }, runDetails: { runId: id, operation: "check", phase: "succeeded", updatedAt: base.checkedAt } });
-  expect(await screen.findByText("检查完成")).toBeInTheDocument();
+  expect((await screen.findByText("上次检查")).querySelector("time")).toHaveAttribute("dateTime", base.checkedAt);
   expect(screen.queryByRole("button", { name: "刷新页面" })).toBeNull();
 });
 
@@ -492,7 +492,8 @@ it("未观察到原批次时通过回执恢复完成状态，不永久停在排�
   const button = await screen.findByRole('button', { name: '安装组件更新' });
   await waitFor(() => expect(button).toBeEnabled()); fireEvent.click(button);
   await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/resolve'))).toBe(true));
-  await screen.findByText('检查完成');
+  await waitFor(() => expect(screen.queryByRole('heading', { name: '已排队' })).toBeNull());
+  expect(await screen.findByText('上次检查')).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: '更新完成' })).toBeNull();
   expect(screen.queryByRole('heading', { name: '已排队' })).toBeNull();
   expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/run'))).toHaveLength(1);
@@ -611,4 +612,26 @@ it("已有安装预览时仍可只刷新版本，不同意安装也不改策略"
   fireEvent.click(screen.getByRole("button",{name:"重新检查版本"}));
   await waitFor(() => expect(req.mock.calls.filter(([,init]) => init?.method === "POST").map(([url])=>String(url)))
     .toEqual(["/api/v1/system/updates/check"]));
+});
+
+describe("更新检查结果以 registry 实际核对时间为准", () => {
+  const id = "10000000-0000-0000-0000-000000000019";
+  const native = { id: "automedia", name: "AutoMedia", method: "nas", currentVersion: "v6.3.13", latestVersion: "v6.3.13", updateAvailable: false, canUpdate: false };
+  it("已有版本相同但无检查证据，不显示最新结果，也不自动提交", async () => {
+    const calls = mount({ ...base, checkedAt: null, suiteVersion: native.currentVersion, components: [native],
+      run: { id, services: [], startedAt: base.checkedAt, phase: "succeeded" },
+      runDetails: { runId: id, phase: "succeeded", operation: "check", updatedAt: base.checkedAt } });
+    expect(await screen.findByText("待检查")).toBeVisible();
+    expect(screen.queryByText("未发现更新")).toBeNull();
+    expect(screen.queryByText("上次检查")).toBeNull();
+    expect(calls.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
+  it("排队重查时不拿旧结果当本次结论，旧的实际检查时间保留", async () => {
+    mount({ ...base, suiteVersion: native.currentVersion, components: [native],
+      run: { id, services: [], startedAt: base.checkedAt, phase: "queued" },
+      runDetails: { runId: id, phase: "queued", operation: "check", updatedAt: base.checkedAt } });
+    expect(await screen.findByText("检查中")).toBeVisible();
+    expect(screen.queryByText("未发现更新")).toBeNull();
+    expect(screen.getByText("上次检查").querySelector("time")).toHaveAttribute("dateTime", base.checkedAt);
+  });
 });

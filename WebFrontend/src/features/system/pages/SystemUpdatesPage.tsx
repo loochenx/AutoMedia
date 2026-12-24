@@ -28,11 +28,23 @@ function availability(components: Component[]) {
     ? updateAvailabilityLabels.latest : updateAvailabilityLabels.unchecked;
 }
 
-function VersionRow({ component }: { component: Component }) {
+type CheckEvidence = { checking: boolean; checkedAt: string | null };
+
+function AvailabilityBadge({ label, evidence }: { label: string; evidence: CheckEvidence }) {
+  if (label === updateAvailabilityLabels.latest && evidence.checking) {
+    return <Status value="pending" label="检查中" />;
+  }
+  if (label === updateAvailabilityLabels.latest && !evidence.checkedAt) {
+    return <Status value="warning" label={updateAvailabilityLabels.unchecked} />;
+  }
+  return <Status value={label === updateAvailabilityLabels.latest ? "ok" : "warning"} label={label} />;
+}
+
+function VersionRow({ component, evidence }: { component: Component; evidence: CheckEvidence }) {
   const label = availability([component]);
   return <article className="list-row update-component">
     <div><strong>{component.name}</strong><p>{versionRange(component.currentVersion, component.latestVersion)}</p>{component.reason && <p>{component.reason}</p>}</div>
-    <Status value={label === updateAvailabilityLabels.latest ? "ok" : "warning"} label={label} />
+    <AvailabilityBadge label={label} evidence={evidence} />
   </article>;
 }
 
@@ -256,7 +268,11 @@ export function SystemUpdatesPage() {
     || (running && operation === "update") || (!!unconfirmedAt && intent?.operation === "update"));
   const reconnecting = disconnected || !!unconfirmedAt;
   const installed = run?.phase === "succeeded" && operation === "update" && run.services.length > 0;
-  const finishedCheck = run?.phase === "succeeded" && (operation === "check" || operation === "update" && !installed);
+  // checkedAt refers to the registry observation, not the controller heartbeat,
+  // HTTP response time, policy change or mounting this page.
+  const checkedAt = value?.checkedAt && Number.isFinite(Date.parse(value.checkedAt)) ? value.checkedAt : null;
+  const finishedWithoutTime = !checkedAt && !disconnected && run?.phase === "succeeded" && operation === "check";
+  const checkEvidence = { checkedAt, checking: submitting === "check" || (running && operation === "check") };
   const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
   const migration = value?.nasMigration;
   const installButton = <button key="install" type="button" className="primary"
@@ -308,17 +324,17 @@ export function SystemUpdatesPage() {
         {installed && <button type="button" onClick={() => window.location.reload()}>刷新页面</button>}
       </section>}
       <section className="panel update-versions">
-        <div className="section-heading"><h2>组件版本</h2>{(finishedCheck || value.checkedAt) && <span className="muted" role="status">{finishedCheck ? "检查完成" : `检查于 ${dateTimeLabel(value.checkedAt)}`}</span>}</div>
+        <div className="section-heading"><h2>组件版本</h2>{checkedAt ? <span className="muted" role="status">上次检查 <time dateTime={checkedAt}>{dateTimeLabel(checkedAt)}</time></span> : finishedWithoutTime && <span className="muted" role="status">检查已结束，结果时间未知</span>}</div>
         {!!suite.length && <div className="update-suite">
           <div className="system-status-list"><div className="list-row suite-version">
             <div><h3>{method ? "AutoMedia" : "自建套件"}</h3><p>{method && "运行代码 "}{mixed ? "版本未统一" : versionRange(suiteCurrent, suiteTarget)}</p></div>
-            <Status value={suiteLabel === updateAvailabilityLabels.latest ? "ok" : "warning"} label={suiteLabel} />
+            <AvailabilityBadge label={suiteLabel} evidence={checkEvidence} />
           </div></div>
           {method && <p className="muted">飞牛镜像 {value.nativeImageVersion || "版本未核实"}</p>}
-          {mixed && suite.map(component => <VersionRow key={component.id} component={component} />)}
+          {mixed && suite.map(component => <VersionRow key={component.id} component={component} evidence={checkEvidence} />)}
           {[...new Set(suite.map(component => component.reason).filter(reason => reason && !(method === "nas" && reason === "此版本需到飞牛更新镜像")))].map(reason => <p className="muted" key={reason}>{reason}</p>)}
         </div>}
-        {officials.length > 0 && <div className="system-status-list">{officials.map(component => <VersionRow key={component.id} component={component} />)}</div>}
+        {officials.length > 0 && <div className="system-status-list">{officials.map(component => <VersionRow key={component.id} component={component} evidence={checkEvidence} />)}</div>}
         {nasRequired && <section className="update-path" aria-label="飞牛镜像升级">
           <div className="row-actions"><a className="button-link" href={`${updateGuide}#飞牛镜像升级`} target="_blank" rel="noreferrer">查看飞牛升级步骤</a></div>
           <p>新镜像启动时会自动核对数据库并执行所需迁移。</p>
