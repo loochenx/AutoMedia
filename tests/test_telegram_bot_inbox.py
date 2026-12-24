@@ -767,3 +767,90 @@ def test_a_poll_failure_without_a_message_still_names_the_exception(
     assert line.getMessage().rstrip().endswith("Silent")
     # 一串失败里的头一条带堆栈，好让人查得下去。
     assert line.exc_info is not None
+
+
+def test_poll_recovery_uses_only_regular_requests_and_preserves_dispatch_and_offset(
+    tmp_path, monkeypatch, caplog,
+):
+    responses = iter((
+        ok([]),  # healthy startup: no recovery event
+        httpx.Response(429, headers={"Retry-After": "149"}, json={
+            "ok": False, "error_code": 429, "parameters": {"retry_after": 180},
+            "description": "sensitive provider text",
+        }),
+        httpx.Response(502, text="bad gateway"),
+        ok([]),  # even an empty successful poll proves the receive endpoint responded
+        ok([{"update_id": 71}]),
+        httpx.ReadTimeout(""),
+        ok([{"update_id": 72}, {"update_id": 73}]),
+        asyncio.CancelledError(),
+    ))
+
+    def respond(method, payload):
+        result = next(responses)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    bot, client = inbox_for(tmp_path, monkeypatch, respond)
+    sleep = AsyncMock()
+    dispatch = AsyncMock(side_effect=[None, RuntimeError("dispatch failed"), None])
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(bot, "_dispatch", dispatch)
+    with caplog.at_level("INFO", logger="telegram.bot"), pytest.raises(asyncio.CancelledError):
+        asyncio.run(bot._update_loop())
+
+    assert [call.args[0] for call in sleep.await_args_list] == [180, 10, 5]
+    assert [method for method, _ in client.requests] == ["getUpdates"] * 8
+    assert [payload["offset"] for _, payload in client.requests] == [None] * 5 + [72, 72, 74]
+    assert [call.args[0]["update_id"] for call in dispatch.await_args_list] == [71, 72, 73]
+    recovery = [r for r in caplog.records if "收消息轮询恢复" in r.getMessage()]
+    assert [r.getMessage() for r in recovery] == [
+        "Telegram Bot 收消息轮询恢复（此前连续失败 2 次）",
+        "Telegram Bot 收消息轮询恢复（此前连续失败 1 次）",
+    ]
+    assert "Telegram 更新处理失败" in caplog.text
+    assert "sensitive provider text" not in caplog.text
+    assert client.closed
+
+
+@pytest.mark.parametrize(("response", "seconds"), [
+    (httpx.Response(429, text="limited", headers={"Retry-After": "150"}), 150),
+    (httpx.Response(200, headers={"Retry-After": "160"}, json={
+        "ok": False, "error_code": 429, "parameters": {"retry_after": 17},
+    }), 160),
+    (httpx.Response(429, json={"ok": False, "parameters": {"retry_after": -1}}), 60),
+    (httpx.Response(429, json=None), 60),
+])
+def test_poll_rate_limit_uses_longest_hint_even_without_json(tmp_path, monkeypatch, response, seconds):
+    from app.services.telegram_bot import PollRateLimited
+
+    bot, _ = inbox_for(tmp_path, monkeypatch, lambda *_: response)
+    with pytest.raises(PollRateLimited) as caught:
+        asyncio.run(bot._call("getUpdates", {}))
+    assert caught.value.seconds == seconds
+
+
+@pytest.mark.parametrize("bad", [
+    ok(None), ok("not an update list"), ok([{"update_id": True}]),
+    httpx.Response(503, json={"ok": True, "result": []}),
+])
+def test_invalid_poll_reply_or_cancellation_never_claims_recovery(tmp_path, monkeypatch, caplog, bad):
+    replies = iter([httpx.Response(409), bad])
+
+    def respond(*_):
+        response = next(replies, None)
+        if response is None:
+            raise asyncio.CancelledError
+        return response
+
+    bot, client = inbox_for(tmp_path, monkeypatch, respond)
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with caplog.at_level("INFO", logger="telegram.bot"), pytest.raises(asyncio.CancelledError):
+        asyncio.run(bot._update_loop())
+    assert [call.args[0] for call in sleep.await_args_list] == [60, 5]
+    assert "无效的更新列表" in caplog.text
+    assert "收消息轮询恢复" not in caplog.text
+    assert len(client.requests) == 3
+    assert client.closed
