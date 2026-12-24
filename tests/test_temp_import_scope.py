@@ -166,6 +166,19 @@ def test_scope_account_revision_invalidates_preview_without_queuing(scope_setup,
     assert not conn.execute("SELECT 1 FROM job_run WHERE kind='temp_import_run'").fetchone()
 
 
+def test_client_selection_cannot_cross_account_revision_after_scope_read(scope_setup):
+    conn, _, _, cloud, run, _ = scope_setup
+    captured = run._scope()
+    # Simulate a database writer changing credentials between the local scope
+    # read and construction of the client used by the pending apply.
+    CloudDriveRepo(conn).add({"id":"one","name":"test","kind":"pan115",
+                              "configs":{"cookie":"synthetic-replaced"}})
+    with pytest.raises(ValueError, match="入库账号已变化"):
+        run.bound_drive(captured)
+    cloud.directory_sample.assert_not_awaited()
+    cloud.list.assert_not_awaited()
+
+
 def test_worker_refuses_changed_scope_before_provider_call(scope_setup):
     _, _, config, cloud, run, http = scope_setup
     scope = http.get("/temp-import/sources").json()

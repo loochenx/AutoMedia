@@ -87,11 +87,11 @@ class TempImportRun:
         return {"root": manual_root(normalized), "driveId": drive["id"],
                 "accountRevision": revision}
 
-    def _scope_client(self, scope: dict) -> TempPan115Client:
+    def bound_drive(self, scope: dict) -> tuple[dict, TempPan115Client]:
         drive, client = self.dependencies.temp_drive()
         if drive["id"] != scope["driveId"] or self._sign("account", drive.get("configs", {})) != scope["accountRevision"]:
             raise ValueError("入库账号已变化，请重新核对")
-        return client
+        return drive, client
 
     @staticmethod
     def _sign(purpose: str, value: Any) -> str:
@@ -127,7 +127,7 @@ class TempImportRun:
 
     async def preview_sources(self) -> Dict[str, Any]:
         scope = self._scope()
-        client = self._scope_client(scope)
+        _, client = self.bound_drive(scope)
         try:
             sample = await client.directory_sample(scope["root"])
         except FileNotFoundError:
@@ -422,7 +422,7 @@ class TempImportRun:
 
     async def _scan(self, run_id: str, data: Dict[str, Any]) -> None:
         scope = self.require_scope(run_id)
-        client = self._scope_client(scope)
+        _, client = self.bound_drive(scope)
         root = scope["root"]
         pending = self.conn.execute(
             "SELECT path FROM temp_import_directory WHERE run_id=? AND state='pending' ORDER BY path LIMIT ?",
@@ -711,7 +711,7 @@ class TempImportRun:
         selection: Dict[str, Any],
         overrides: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
-        client = self._scope_client(self.require_scope(run_id, legacy_allowed=True))
+        _, client = self.bound_drive(self.require_scope(run_id, legacy_allowed=True))
         rows = self.conn.execute(
             "SELECT * FROM temp_import_file WHERE run_id=? AND group_id=? ORDER BY file_id",
             (run_id, group_row["group_id"]),
