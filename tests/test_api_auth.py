@@ -507,7 +507,7 @@ def test_media_task_commands_include_tracker_job_id(monkeypatch):
 
 def test_public_redirect_resolves_with_the_players_user_agent(monkeypatch):
     monkeypatch.setattr(main.services, "bootstrap", AsyncMock())
-    monkeypatch.setattr(main.services, "http_proxy", "http://proxy.invalid:6152")
+    monkeypatch.setattr(main.services.initialize(), "http_proxy", "http://proxy.invalid:6152")
 
     async def no_redirect_server():
         return None
