@@ -57,6 +57,27 @@ def authenticated_client(monkeypatch):
     return client, login.json()["csrfToken"]
 
 
+def test_bootstrap_callback_uses_current_runtime_after_restart(monkeypatch):
+    from app.runtime import ServiceProxy
+
+    async def scenario():
+        service = ServiceProxy()
+        first = service.initialize()
+        start = service.bootstrap
+        await service.close()
+        second = service.initialize()
+        try:
+            assert second is not first
+            boot = AsyncMock()
+            monkeypatch.setattr(second, "bootstrap", boot)
+            await start()
+            boot.assert_awaited_once_with()
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
 def test_runtime_owners_use_distinct_sqlite_connections():
     owners = [
         main.services.db_conn,

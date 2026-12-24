@@ -896,7 +896,7 @@ def test_settings_probes_return_actionable_errors_without_credentials(monkeypatc
 def test_telegram_probe_requires_explicit_token_for_new_proxy(monkeypatch):
     client, csrf = authenticated_client(monkeypatch)
     CredentialStore.set("telegram.bot.token", "123:saved")
-    monkeypatch.setattr(main.services, "http_proxy", "http://saved.test")
+    monkeypatch.setattr(main.services.initialize(), "http_proxy", "http://saved.test")
     sent = AsyncMock(return_value=httpx.Response(200))
     monkeypatch.setattr(httpx.AsyncClient, "post", sent)
 
