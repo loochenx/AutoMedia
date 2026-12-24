@@ -45,11 +45,20 @@ def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary | N
         states: dict[str, Any] = {}
         presence: dict[tuple[str, int], set[tuple[int, int]]] = {}
         posters: dict[tuple[str, int], str] = {}
+        freshness = "unavailable"
+        keys = {(sub["kind"], sub["tmdb_id"]) for sub in subscriptions}
         try:
             if library:
-                states, presence, posters = library.presence_snapshot({(sub["kind"], sub["tmdb_id"]) for sub in subscriptions})
+                states, presence, posters = library.presence_snapshot(keys)
+                freshness = "current"
         except InventoryUnavailable as exc:
             inventory_block = exc.public_block()
+            if library and exc.reason == "scan_in_progress":
+                try:
+                    scan_id, presence, posters = library.previous_subscription_presence(keys)
+                    states, freshness = {"published_scan_id": scan_id}, "previous"
+                except InventoryUnavailable as previous_error:
+                    inventory_block = previous_error.public_block()
         tasks = {
             row["subscription_id"]: (row["total"], row["active"])
             for row in conn.execute(
@@ -93,7 +102,7 @@ def subscription_counts(conn: sqlite3.Connection, library: FilesystemLibrary | N
                 "movie_present": int(bool(present)) if kind == "movie" else 0,
                 "progress_status": progress_status(kind, progress) if states else None,
                 "inventory_poster_url": posters.get((kind, tmdb_id)),
-                "inventory_state": "current" if states else "unavailable",
+                "inventory_state": freshness,
                 "inventory_source": "filesystem", "inventory_scan_id": states.get("published_scan_id"),
                 "inventory_series_status": statuses.get(tmdb_id)})
         return result

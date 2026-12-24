@@ -93,7 +93,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     queryKey: ["subscription", subscriptionId],
     queryFn: ({ signal }) => api<SubscriptionDetail>(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { signal }),
     enabled: Boolean(subscriptionId),
-    refetchInterval: query => query.state.data?.inventoryState === "unavailable"
+    refetchInterval: query => query.state.data?.inventoryState === "unavailable" || query.state.data?.inventoryState === "previous"
       || ["queued", "running", "waiting_retry"].includes(query.state.data?.initialReconcileState ?? "")
       || query.state.data?.episodes?.some(episode => episodeWorkActive(episode.episodeWork)
         || episode.resourceWait?.reason === "source_numbering") ? visibleInventoryPoll : false,
@@ -194,7 +194,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const archived = Boolean(detail.data.archivedAt);
   const active = !archived && detail.data.enabled !== false && detail.data.enabled !== 0;
   const canEdit = !archived;
-  const inventoryAvailable = detail.data.inventoryState !== "unavailable";
+  const previousInventory = detail.data.inventoryState === "previous";
+  const inventoryAvailable = detail.data.inventoryState !== "unavailable" && !previousInventory;
   const updateSubscription = async (changes: { enabled?: boolean; season?: number; wholeSeries?: boolean; startEpisode?: number } | PreferenceChanges) => {
     await api(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { method: "PUT", body: JSON.stringify(changes) });
     await refresh();
@@ -375,7 +376,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         ? <button onClick={openPack}>核对上次补集</button>
         : params.get("packBatch") && <Link to={"/resources/transfers/"+encodeURIComponent(params.get("packBatch")!)}>查看本次获取批次</Link>)}
       <div className="detail-stack">
-        {!inventoryAvailable && <SubscriptionInventoryNotice block={detail.data.inventoryBlock} />}
+        {!inventoryAvailable && <SubscriptionInventoryNotice block={detail.data.inventoryBlock} previous={previousInventory} />}
         {isSeries && initial && initial !== "succeeded" && !detail.data.archivedAt && (
           <p className="muted" role="status">
             {initial === "queued" ? "首次核对已排队。"
@@ -392,7 +393,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
           </div>
           {isSeries && (
             <dl className="subscription-counts">
-              {inventoryAvailable && <><div><dt>已入库</dt><dd>{importedEpisodes} 集</dd></div>
+              {(inventoryAvailable || previousInventory) && <><div><dt>已入库</dt><dd>{importedEpisodes} 集</dd></div>
               <div><dt>缺少</dt><dd>{missingEpisodes} 集</dd></div></>}
               <div><dt>已播范围</dt><dd>{expectedEpisodes} 集</dd></div>
             </dl>

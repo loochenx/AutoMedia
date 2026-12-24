@@ -24,6 +24,7 @@ from app.pipeline_store.common import _task_dict
 from app.pipeline_store.resource_waits import resource_waits
 from app.repositories import SubscriptionRepo
 from app.security import redact_sensitive
+from app.services.filesystem_catalog.query import CatalogQuery
 from app.services.gap_activity import episode_activity
 from app.services.episode_eligibility import PRE_TRANSFER
 from app.services.episode_identity.inventory_projection import catalog_coordinates
@@ -93,6 +94,10 @@ class SubscriptionQueries:
     def list(
         self, include_archived: bool = False, *, archived_only: bool = False,
     ) -> list[dict[str, Any]]:
+        with CatalogQuery(self.conn).snapshot():
+            return self._list(include_archived, archived_only)
+
+    def _list(self, include_archived: bool, archived_only: bool) -> list[dict[str, Any]]:
         subscriptions = SubscriptionRepo(self.conn).fetch_all(
             include_archived, archived_only=archived_only,
         )
@@ -126,6 +131,14 @@ class SubscriptionQueries:
         prewarm_state: Callable[[Sequence[str], str, int], dict],
         refresh_state: Callable[[str], dict],
     ) -> dict | None:
+        with CatalogQuery(self.conn).snapshot():
+            return self._detail(subscription_id, jobs=jobs, prewarm_state=prewarm_state, refresh_state=refresh_state)
+
+    def _detail(
+        self, subscription_id: str, *, jobs: JobReadModel,
+        prewarm_state: Callable[[Sequence[str], str, int], dict],
+        refresh_state: Callable[[str], dict],
+    ) -> dict | None:
         subscription = SubscriptionRepo(self.conn).get(subscription_id)
         if not subscription:
             return None
@@ -140,14 +153,16 @@ class SubscriptionQueries:
         cached = episode_cache.cached_episodes(tmdb_id) if is_series else []
         series_status = episode_cache.series_status(tmdb_id) if is_series else None
         inventory_block = None
+        previous_present: set[tuple[int, int]] | None = None
         poster = public_poster_url(subscription.get("poster_path"))
         present: set[tuple[int, int]] = set()
         delivery_receipts: dict[tuple[int, int], dict] = {}
+        library = None
         try:
-            library = LibraryInventory(self.conn, self.config)
+            library = LibraryInventory(self.conn, self.config).local_reader()
             if is_series:
                 present, delivery_receipts = current_episode_deliveries(
-                    self.conn, library.local_reader(), subscription_id, tmdb_id,
+                    self.conn, library, subscription_id, tmdb_id,
                 )
             else:
                 movie = library.media_by_tmdb(tmdb_id, "movie")
@@ -159,6 +174,16 @@ class SubscriptionQueries:
                 poster = public_poster_url((media or {}).get("poster_url"))
         except InventoryUnavailable as exc:
             inventory_block = exc.public_block()
+            present.clear()
+            delivery_receipts.clear()
+            if library and exc.reason == "scan_in_progress":
+                try:
+                    key = (subscription["kind"], tmdb_id)
+                    _, presence, posters = library.previous_subscription_presence({key})
+                    previous_present = presence.get(key, set())
+                    poster = poster or posters.get(key)
+                except InventoryUnavailable as previous_error:
+                    inventory_block = previous_error.public_block()
             pending = self.conn.execute(
                 """SELECT id FROM job_run WHERE kind='subscription_reconcile' AND target_id=?
                    AND stage='inventory' AND state='waiting_retry' ORDER BY updated_at DESC LIMIT 1""",
@@ -167,7 +192,11 @@ class SubscriptionQueries:
             if pending:
                 inventory_block["reconcileJobId"] = f"job:{pending['id']}"
         usable_inventory = inventory_block is None
-        progress = subscription_progress(subscription, cached, present, manifest, series_status)
+        has_summary = usable_inventory or previous_present is not None
+        # Last-scan counts are descriptive; episodes, receipts and action state
+        # below still require the current catalog, not the prior display evidence.
+        progress = subscription_progress(subscription, cached, present if previous_present is None else previous_present,
+                                         manifest, series_status)
         active_subscription = subscription["enabled"] and subscription["archived_at"] is None and subscription["reconcile_token"] is None
         waits = resource_waits(self.conn, tasks, automatic_search=self.config().resourcePrewarmScope != "disabled") if active_subscription else {}
         seasons = schedule_seasons(manifest)
@@ -287,8 +316,8 @@ class SubscriptionQueries:
         subscription.pop("reconcile_token", None)
         return {
             **to_camel(subscription), "posterURL": poster,
-            "status": progress_status(subscription["kind"], progress) if usable_inventory else None,
-            "inventoryState": "current" if usable_inventory else "unavailable",
+            "status": progress_status(subscription["kind"], progress) if has_summary else None,
+            "inventoryState": "current" if usable_inventory else "previous" if previous_present is not None else "unavailable",
             **({"inventoryBlock": inventory_block} if inventory_block else {}),
             "tasks": to_camel(tasks), "movieTask": movie_task,
             "episodes": [by_key[key] for key in sorted(by_key)],
@@ -296,8 +325,8 @@ class SubscriptionQueries:
             "activeTaskCount": len(active),
             **({"initialReconcileState": initial_reconcile["state"]} if initial_reconcile else {}),
             "expectedCount": len(progress.expected),
-            "presentCount": len(progress.expected & progress.present) if usable_inventory else None,
-            "missingCount": len(progress.missing) if usable_inventory else None,
+            "presentCount": len(progress.expected & progress.present) if has_summary else None,
+            "missingCount": len(progress.missing) if has_summary else None,
             "prewarm": prewarm_state(
                 subscription_titles(subscription),
                 subscription["kind"], int(subscription.get("season") or 0),

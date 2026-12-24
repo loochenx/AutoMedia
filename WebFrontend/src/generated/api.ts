@@ -8050,7 +8050,7 @@ export interface components {
             initialReconcileState?: ("queued" | "running" | "waiting_user" | "waiting_resource" | "waiting_retry" | "succeeded" | "completed" | "adopted" | "failed" | "cancelled") | null;
             inventoryBlock?: components["schemas"]["SubscriptionInventoryBlock"] | null;
             /** Inventorystate */
-            inventoryState?: ("current" | "unavailable") | null;
+            inventoryState?: ("current" | "previous" | "unavailable") | null;
             /**
              * Kind
              * @enum {string}
@@ -8223,7 +8223,7 @@ export interface components {
             id: string;
             inventoryBlock?: components["schemas"]["SubscriptionInventoryBlock"] | null;
             /** Inventorystate */
-            inventoryState?: ("current" | "unavailable") | null;
+            inventoryState?: ("current" | "previous" | "unavailable") | null;
             /**
              * Kind
              * @enum {string}

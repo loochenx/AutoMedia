@@ -4,7 +4,7 @@ import { api } from "../../../api";
 import { PosterImage } from "../../../shared/components/PosterImage";
 import { usePosterListReturn } from "../../../shared/components/posterReturn";
 import { Empty, ErrorState, FilterBar, LoadMore, Loading, PageHeader, SegmentedFilter, Status } from "../../../shared/ui";
-import { useFilters } from "../../../hooks";
+import { useFilters, useVisiblePollInterval } from "../../../hooks";
 import type { SubscriptionListItem } from "../../../types";
 import { subscriptionStatusLabels } from "../../../uiLabels";
 import { detailUrl, legacyDetailUrl, listUrl } from "../../../shared/lib/detailNav";
@@ -57,6 +57,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
   const discover = params.get("discover") === "1";
   const legacyId = params.get("id");
   const archived = archivedRoute || filters.status === "archived";
+  const visibleInventoryPoll = useVisiblePollInterval(15000);
   const list = useQuery({
     queryKey: ["subscriptions", archived],
     queryFn: () =>
@@ -64,6 +65,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
         `/api/v1/subscriptions${archived ? "?archivedOnly=true" : ""}`,
       ),
     enabled: !discover,
+    refetchInterval: query => query.state.data?.some(item => item.inventoryBlock?.reason === "scan_in_progress") ? visibleInventoryPoll : false,
   });
 
   const statusFilter = filters.status === "missing" ? "" : filters.status;
@@ -95,7 +97,8 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
     next.set("cursor", "wall-" + String(page + 1));
     return next;
   }, {replace:true, preventScrollReset:true});
-  const waitingInventory = list.data?.find(item => item.inventoryState === "unavailable");
+  const waitingInventory = list.data?.find(item => item.inventoryState === "unavailable")
+    || list.data?.find(item => item.inventoryState === "previous");
 
   if (legacyId) {
     const legacy = new URLSearchParams(params);
@@ -138,7 +141,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
           }}
         />}
       </FilterBar>
-      {!archived && waitingInventory && <SubscriptionInventoryNotice block={waitingInventory.inventoryBlock} />}
+      {!archived && waitingInventory && <SubscriptionInventoryNotice block={waitingInventory.inventoryBlock} previous={waitingInventory.inventoryState === "previous"} />}
       {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
         <>
           {items.length ? (

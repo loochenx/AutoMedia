@@ -72,6 +72,15 @@ const path = () => screen.getByRole("status").textContent;
 describe("订阅列表", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+  it("扫描中的订阅保留目标进度及缺集筛选，同时注明数量来自上次核对", async () => {
+    renderPage("/subscriptions?gaps=1", [
+      { id: "sample", title: "测试剧", kind: "tv", status: "partial", inventoryState: "previous",
+        presentCount: 1, missingCount: 5, expectedCount: 6, inventoryBlock: {reason: "scan_in_progress"} },
+    ]);
+    expect(await screen.findByText(/目标已入库 1\/6/)).toBeInTheDocument();
+    expect(screen.getByText(/数量取自上次核对/)).toBeInTheDocument();
+  });
+
   it("搜索只过滤自己的订阅，原名也能匹配", async () => {
     const calls = renderPage();
     expect(await screen.findByText("剑来")).toBeInTheDocument();

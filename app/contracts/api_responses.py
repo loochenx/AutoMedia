@@ -349,7 +349,7 @@ class SubscriptionListItem(SubscriptionResponse):
     missingCount: int | None = None
     expectedCount: int | None = None
     presentCount: int | None = None
-    inventoryState: Literal["current", "unavailable"] | None = None
+    inventoryState: Literal["current", "previous", "unavailable"] | None = None
     inventoryBlock: SubscriptionInventoryBlock | None = None
 
 
@@ -426,7 +426,7 @@ class SubscriptionDetail(SubscriptionResponse):
     expectedCount: int | None = None
     presentCount: int | None = None
     missingCount: int | None = None
-    inventoryState: Literal["current", "unavailable"] | None = None
+    inventoryState: Literal["current", "previous", "unavailable"] | None = None
     inventoryBlock: SubscriptionInventoryBlock | None = None
     movieTask: SubscriptionEpisode | None = None
     initialReconcileState: JobState | None = None
