@@ -4974,7 +4974,7 @@ export interface components {
              * Group
              * @enum {string}
              */
-            group: "waiting" | "unavailable" | "review" | "processing";
+            group: "waiting" | "unavailable" | "review" | "protected" | "processing";
             /** Nextsearchat */
             nextSearchAt: string | null;
             /** Reason */
@@ -5382,6 +5382,11 @@ export interface components {
             function?: ("search" | "transfer" | "organize" | "strm" | "delivery" | "sync" | "system") | null;
             /** Functionlabel */
             functionLabel?: string | null;
+            /**
+             * Historicaltransfer
+             * @default false
+             */
+            historicalTransfer?: boolean;
             /** Id */
             id: string;
             /** Kind */
@@ -5617,6 +5622,11 @@ export interface components {
             function?: ("search" | "transfer" | "organize" | "strm" | "delivery" | "sync" | "system") | null;
             /** Functionlabel */
             functionLabel?: string | null;
+            /**
+             * Historicaltransfer
+             * @default false
+             */
+            historicalTransfer?: boolean;
             /** Id */
             id: string;
             /** Kind */
@@ -7355,6 +7365,8 @@ export interface components {
         };
         /** ResourceWait */
         ResourceWait: {
+            /** Nextsearchat */
+            nextSearchAt?: string | null;
             /**
              * Reason
              * @enum {string}
@@ -13266,7 +13278,7 @@ export interface operations {
             query?: {
                 limit?: number;
                 offset?: number;
-                filter?: "all" | "waiting" | "unavailable" | "review" | "processing";
+                filter?: "all" | "waiting" | "unavailable" | "review" | "protected" | "processing";
                 subscriptionId?: string | null;
                 season?: number | null;
                 episode?: number | null;

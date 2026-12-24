@@ -49,6 +49,7 @@ class Failure(TransportModel):
 
 class ResourceWait(TransportModel):
     reason: Literal["no_verified_resource", "source_numbering", "link_backoff"]
+    nextSearchAt: str | None = None
     retryAt: str | None = None
 
 
@@ -207,6 +208,7 @@ class JobSummary(TaskStatus):
     providerMessage: str | None = None
     targetDir: str | None = None
     receiveDirectory: str | None = None
+    historicalTransfer: bool = False
     elapsedSeconds: int | float | None = None
     nextCheckAt: str | None = None
     lastReceiveCheckedAt: str | None = None

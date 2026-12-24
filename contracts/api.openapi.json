@@ -4320,6 +4320,7 @@
               "waiting",
               "unavailable",
               "review",
+              "protected",
               "processing"
             ],
             "title": "Group",
@@ -5619,6 +5620,11 @@
             ],
             "title": "Functionlabel"
           },
+          "historicalTransfer": {
+            "default": false,
+            "title": "Historicaltransfer",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -6550,6 +6556,11 @@
               }
             ],
             "title": "Functionlabel"
+          },
+          "historicalTransfer": {
+            "default": false,
+            "title": "Historicaltransfer",
+            "type": "boolean"
           },
           "id": {
             "title": "Id",
@@ -12624,6 +12635,17 @@
       "ResourceWait": {
         "additionalProperties": true,
         "properties": {
+          "nextSearchAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextsearchat"
+          },
           "reason": {
             "enum": [
               "no_verified_resource",
@@ -26266,6 +26288,7 @@
                 "waiting",
                 "unavailable",
                 "review",
+                "protected",
                 "processing"
               ],
               "title": "Filter",

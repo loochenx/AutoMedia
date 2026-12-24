@@ -169,7 +169,7 @@ class SubscriptionQueries:
         usable_inventory = inventory_block is None
         progress = subscription_progress(subscription, cached, present, manifest, series_status)
         active_subscription = subscription["enabled"] and subscription["archived_at"] is None and subscription["reconcile_token"] is None
-        waits = resource_waits(self.conn, tasks) if active_subscription else {}
+        waits = resource_waits(self.conn, tasks, automatic_search=self.config().resourcePrewarmScope != "disabled") if active_subscription else {}
         seasons = schedule_seasons(manifest)
 
         def in_scope(key: tuple[int, int]) -> bool:

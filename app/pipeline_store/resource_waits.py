@@ -98,7 +98,7 @@ def _numbering_tasks_in_snapshot(conn: sqlite3.Connection, candidates: list[str]
     return actionable
 
 
-def resource_waits(conn: sqlite3.Connection, tasks: Sequence[dict[str, Any]]) -> dict[str, dict[str, str]]:
+def resource_waits(conn: sqlite3.Connection, tasks: Sequence[dict[str, Any]], *, automatic_search: bool = True) -> dict[str, dict[str, str]]:
     """Expose a manual review only when the exact bound episode has live evidence."""
     waits = recorded_resource_waits(conn, tasks)
     candidates = [key for key, wait in waits.items() if wait["reason"] == "source_numbering"]
@@ -111,6 +111,13 @@ def resource_waits(conn: sqlite3.Connection, tasks: Sequence[dict[str, Any]]) ->
         for key in candidates:
             if key not in actionable:
                 waits[key] = {"reason": "no_verified_resource"}
+    # Only project dates belonging to the *current* persisted search plan. A link
+    # Retry-After is not an ETA and must not be conflated with a plan deadline.
+    no_source = [key for key, wait in waits.items() if wait["reason"] == "no_verified_resource"]
+    if automatic_search and no_source:
+        from app.services.episode_gaps import planned_search_times
+        for key, when in planned_search_times(conn, no_source).items():
+            waits[key]["nextSearchAt"] = when
     return waits
 
 

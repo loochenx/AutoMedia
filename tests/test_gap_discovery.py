@@ -48,6 +48,18 @@ def test_discovery_round_and_replay(setup, monkeypatch):
     assert not center.store.acquire()
     gap = page()["items"][0]
     assert gap["group"] == "unavailable" and gap["nextSearchAt"]
+    from app.pipeline_store.resource_waits import resource_waits
+    from app.job_center.read_model import JobReadModel
+    from app.job_center.store import JobStore
+    read = JobReadModel(conn, JobStore(conn), tasks=engine.store)
+    wait = read.detail("media:" + task["id"])["resourceWait"]
+    assert wait["nextSearchAt"] == gap["nextSearchAt"]
+    assert resource_waits(conn, [dict(conn.execute("SELECT * FROM pipeline_task WHERE id=?", (task["id"],)).fetchone())])[task["id"]] == wait
+    engine.config.resourcePrewarmScope = "disabled"
+    assert page()["items"][0]["nextSearchAt"] is None
+    paused = JobReadModel(conn, JobStore(conn), tasks=engine.store, automatic_search=lambda: False)
+    assert not paused.detail("media:" + task["id"])["resourceWait"].get("nextSearchAt")
+    engine.config.resourcePrewarmScope = "missing"
     assert gap["searches"][0]["source"] == "PanSou"
     center.enqueue_gap_search([task["id"]], True)
     asyncio.run(center._execute(center.store.acquire()))
@@ -480,3 +492,29 @@ def test_partial_deep_search_rotates_alias_without_alternate_numbers(setup, monk
     for attempt in (0, 1):
         asyncio.run(gaps.discover({"mode": "deep"}, sub, {**task, "gap_attempts": attempt}, True))
     assert [call.args[1] for call in search.await_args_list] == ["剧名", "别名"]
+
+
+@pytest.mark.parametrize("failure", ["original_transfer_failed", "provider_unconfirmed"])
+def test_protected_gap_is_neither_a_decision_nor_scheduled_search(setup, failure):
+    conn, engine, _, task = setup
+    engine.store.set_fields(task["id"], state="failed", failure_code=failure)
+    page = gap_page(conn, engine.snapshots, limit=30, offset=0, group="protected")
+    assert page["counts"]["waiting"] == 0 and page["counts"]["protected"] == 1
+    gap, = page["items"]
+    assert gap["watchReason"] and not gap["requiresDecision"] and not gap["canSearch"]
+    assert not gap["nextSearchAt"] and not gap["decisionLabel"]
+
+
+def test_historical_transfer_does_not_advertise_current_wait_or_next_check(setup):
+    from app.job_center.media_projection import MediaJobProjection
+    conn, engine, _, task = setup
+    with conn:
+        conn.execute("""INSERT INTO transfer_job(id,url,url_hash,drive_id,target_dir,state,
+            receive_phase,provider_receive_state,submitted_at,provider_next_check_at,created_at,updated_at)
+            VALUES ('receipt','https://example.invalid/test','u','d','/x','completed',
+               'completed','pending','2026-12-05T00:00:00Z','2026-12-06T00:00:00Z','2026-12-05','2026-12-06')""")
+    projection = MediaJobProjection(conn, engine.store)
+    info = projection._transfer_summary(dict(task, state="failed", transfer_job_id="receipt"))
+    assert info["historicalTransfer"] and info["providerState"] == "pending"
+    assert info["elapsedSeconds"] is None and info["nextCheckAt"] is None
+    assert conn.execute("SELECT state,provider_receive_state FROM transfer_job").fetchone()[:] == ("completed", "pending")

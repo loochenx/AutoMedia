@@ -3,6 +3,7 @@ import { BlockedSources } from "../components/BlockedSources";
 import { TransferRecord } from "../components/TransferRecord";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRetainPosterPages } from "../../../shared/components/posterReturn";
 import { DiagnosticDetails } from "../../../shared/components/DiagnosticDetails";
 import { useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -15,6 +16,12 @@ import { PipelineSteps, childTypeLabel, episodeReviewAction, formatDuration, isF
 import { gapOriginUrl, listUrl } from "../../../shared/lib/detailNav";
 import type { JobDetail } from "../../../types";
 import { dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, resourceWaitLabels, transferStateLabel } from "../../../uiLabels";
+
+function jobReturnUrl(state?: {jobListPath?: string; jobSearch?: string} | null) {
+  const path = state?.jobListPath;
+  return listUrl(path === "/jobs/queue" || path === "/jobs/inbox" ? path : "/jobs",
+    new URLSearchParams(typeof state?.jobSearch === "string" ? state.jobSearch : ""));
+}
 
 function searchIsCurrent(job: JobDetail) {
   return job.kind === "media_pipeline"
@@ -54,7 +61,7 @@ function publicJobReason(job: JobDetail) {
   if (known) return known;
   const code = job.error?.code;
   if (code && Object.hasOwn(publicFailureReasons, code)) return publicFailureReasons[code];
-  const outcome = job.providerState;
+  const outcome = job.historicalTransfer ? null : job.providerState;
   if (outcome && Object.hasOwn(providerOutcomes, outcome)) return providerOutcomes[outcome];
   return job.state === "failed" ? "任务未完成，暂无可核实的失败原因。" : "";
 }
@@ -64,6 +71,7 @@ export function JobDetailPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { state: returnState, search: returnQuery } = location;
+  useRetainPosterPages(jobReturnUrl(returnState));
   const canonical = useDecisionLinks();
   const queryClient = useQueryClient();
   const action = useActionFeedback();
@@ -135,7 +143,11 @@ export function JobDetailPage() {
   const work = hiddenSearchWork ? null : job.episodeWork;
   const lastSearch = hiddenSearchWork && !episodeWorkActive(job.episodeWork) ? job.episodeWork : null;
   const workPending = episodeWorkActive(work) || Boolean(inSearch && acceptedSearch && work?.jobId !== acceptedSearch);
-  const providerIsProcessing = job.pipelineState === "transferring" && job.state === "running"
+  const historicalTransfer = job.historicalTransfer ?? (
+    Boolean(job.transferState) && (["failed", "cancelled", "succeeded"].includes(job.state)
+      || ["completed", "failed", "cancelled", "timed_out"].includes(job.transferState || ""))
+  );
+  const providerIsProcessing = !historicalTransfer && job.pipelineState === "transferring" && job.state === "running"
     && (job.providerState === "pending" || job.providerState === "processing" || job.providerState === "queued");
   const waitsAutomatically = job.resourceWait?.reason === "link_backoff";
   const currentReason = publicJobReason(job);
@@ -210,6 +222,7 @@ export function JobDetailPage() {
         {work ? <p role="status">
           {episodeWorkLabel(work)}{work.nextRunAt ? ` · ${dateTimeLabel(work.nextRunAt)}` : ""}
         </p> : workPending && <p role="status">补搜已排队</p>}
+        {job.resourceWait?.nextSearchAt && !workPending && <p className="job-next-step">下次补搜计划 {dateTimeLabel(job.resourceWait.nextSearchAt)}</p>}
         {job.resourceWait?.retryAt && <p className="job-next-step">重试时间 {dateTimeLabel(job.resourceWait.retryAt)}</p>}
         {!stale && !workPending && !waitsAutomatically && !review && !waitAction && !checkOnly &&
           (job.canSelectCandidate ? <p className="job-next-step">选择本集的下载来源，确认后才会提交。</p>
@@ -231,7 +244,7 @@ export function JobDetailPage() {
             : review?.record ? readRecord
             : waitAction && job.resourceWait?.reason === "source_numbering" ? <button className="primary" onClick={() => openEpisodeAction(waitAction.href)}>{waitAction.label}</button>
             : job.subscriptionId && job.canSelectCandidate ? <button className="primary" onClick={() => openEpisodeAction(subscriptionUrl(job, "candidates"))}>选择资源</button>
-            : job.canSearchGap && job.domainTaskId ? <button className="primary" disabled={action.busy} onClick={() => void action.run(async () => {
+            : job.canSearchGap && job.domainTaskId ? <button className={job.resourceWait?.nextSearchAt ? "quiet" : "primary"} disabled={action.busy} onClick={() => void action.run(async () => {
               try {
                 const accepted = await queueEpisodeSearch([job.domainTaskId!]);
                 setAccepted({ owner: jobId, id: accepted.jobId });
@@ -262,19 +275,20 @@ export function JobDetailPage() {
           </details>}
         </div>}
         {job.transferState && <details className="transfer-status panel secondary-details">
-          <summary>{job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")}详情<span className="disclosure-meta">{transferStateLabel(job.transferState)}</span></summary>
+          <summary>{historicalTransfer ? "历史转存记录" : (job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")) + "详情"}<span className="disclosure-meta">{!historicalTransfer && transferStateLabel(job.transferState)}</span></summary>
           <div className="detail-grid">
-            <span>{review?.record ? "上次记录的 115 状态" : "115 状态"}</span><strong>{providerStateLabel(job.providerState)}</strong>
+            {historicalTransfer && <><span>历史转存结果</span><strong>{transferStateLabel(job.transferState)}</strong></>}
+            <span>{historicalTransfer || review?.record ? "上次记录的 115 状态" : "115 状态"}</span><strong>{providerStateLabel(job.providerState)}</strong>
             {job.providerCode && <><span>115 返回码</span><strong>{job.providerCode}</strong></>}
-            {job.providerReceiveId && !showRecord && <><span>接收任务</span><strong>{job.providerReceiveId}</strong></>}
-            {job.providerProgress != null && <><span>处理进度</span><strong>{job.providerProgress}%</strong></>}
-            {(job.transferUrl || job.shareUrl) && <><span>{job.transferType === "ed2k" ? "电驴地址" : job.transferType === "magnet" ? "磁力地址" : "转存地址"}</span><strong className="break-all">{job.transferUrl || job.shareUrl}</strong></>}
-            {job.transferType === "share" && job.accessCode && <><span>访问码</span><strong>{job.accessCode}</strong></>}
+            {!historicalTransfer && job.providerReceiveId && !showRecord && <><span>接收任务</span><strong>{job.providerReceiveId}</strong></>}
+            {!historicalTransfer && job.providerProgress != null && <><span>处理进度</span><strong>{job.providerProgress}%</strong></>}
+            {!historicalTransfer && (job.transferUrl || job.shareUrl) && <><span>{job.transferType === "ed2k" ? "电驴地址" : job.transferType === "magnet" ? "磁力地址" : "转存地址"}</span><strong className="break-all">{job.transferUrl || job.shareUrl}</strong></>}
+            {!historicalTransfer && job.transferType === "share" && job.accessCode && <><span>访问码</span><strong>{job.accessCode}</strong></>}
             {/* 这几项都可能没有值，写成「未选择 / — / 单集转存」只是把空行占满，
                 读的人还得先分辨哪几行是真的。没有就不占地方。 */}
-            {job.targetDir && !showRecord && <><span>临时目录</span><strong>{job.targetDir}</strong></>}
-            {job.elapsedSeconds != null && <><span>已等待</span><strong>{formatDuration(job.elapsedSeconds)}</strong></>}
-            {job.nextCheckAt && !providerIsProcessing && !showRecord && <><span>下次检查</span><strong>{dateTimeLabel(job.nextCheckAt)}</strong></>}
+            {!historicalTransfer && job.targetDir && !showRecord && <><span>临时目录</span><strong>{job.targetDir}</strong></>}
+            {!historicalTransfer && job.elapsedSeconds != null && <><span>已等待</span><strong>{formatDuration(job.elapsedSeconds)}</strong></>}
+            {!historicalTransfer && job.nextCheckAt && !providerIsProcessing && !showRecord && <><span>下次检查</span><strong>{dateTimeLabel(job.nextCheckAt)}</strong></>}
             {job.lastReceiveCheckedAt && !showRecord && <><span>上次核对</span><strong>{dateTimeLabel(job.lastReceiveCheckedAt)}</strong></>}
             {job.sharedTransfer && <><span>共享季包</span><strong>{`${job.relatedEpisodeCount || 0} 集共用一次转存`}</strong></>}
           </div>
@@ -329,6 +343,5 @@ function BackLink() {
   if (typeof state?.subscriptionBack === "string" && /^\/subscriptions\/[^/]/.test(state.subscriptionBack)) {
     return <DetailBackLink to={state.subscriptionBack}>返回订阅</DetailBackLink>;
   }
-  const search = new URLSearchParams(typeof state?.jobSearch === "string" ? state.jobSearch : "");
-  return <DetailBackLink to={listUrl("/jobs", search)}>返回任务中心</DetailBackLink>;
+  return <DetailBackLink to={jobReturnUrl(state)}>返回任务中心</DetailBackLink>;
 }

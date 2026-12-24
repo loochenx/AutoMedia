@@ -21,8 +21,8 @@ if TYPE_CHECKING:
     from app.services.pipeline import PipelineEngine
 
 
-GapGroup = Literal["waiting", "unavailable", "review", "processing"]
-GapFilter = Literal["all", "waiting", "unavailable", "review", "processing"]
+GapGroup = Literal["waiting", "unavailable", "review", "protected", "processing"]
+GapFilter = Literal["all", "waiting", "unavailable", "review", "protected", "processing"]
 
 
 def _missing(
@@ -120,11 +120,11 @@ def _state(task: dict | None, wait: dict, can_search: bool) -> tuple[GapGroup, s
     if state in ("completed", "adopted"):
         return "review", "原任务已完成，库存未找到本集，请核对交付记录"
     if task.get("watch_reason") == "no_selectable_source":
-        return "waiting", "当前来源均不可选，尚未重新下载"
+        return "protected", "当前来源均不可选，尚未重新下载"
     if task.get("watch_reason") == "incomplete_history":
-        return "waiting", "历史下载清单不完整，无法核验本集，未重新下载"
+        return "protected", "历史下载清单不完整，无法核验本集，未重新下载"
     if task.get("watch_reason"):
-        return "waiting", "原转存待核实，请查看记录，勿重复提交"
+        return "protected", "原转存待核实，请查看记录，勿重复提交"
     if task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation":
         return "review", "同一资源有下载记录，可先核验历史文件"
     status = task_status_fields(task)
@@ -200,7 +200,7 @@ def gap_page(
 ) -> dict:
     from app.services.episode_gaps import searchable_tasks
 
-    counts = {"all": 0, "waiting": 0, "unavailable": 0, "review": 0, "processing": 0}
+    counts = {"all": 0, "waiting": 0, "unavailable": 0, "review": 0, "protected": 0, "processing": 0}
     searchable = 0
     items: list[dict] = []
     gap_ids: list[str] = []
@@ -210,7 +210,7 @@ def gap_page(
             tasks = _gap_tasks(conn, [sub["id"] for sub, _ in gaps])
             work = episode_activity(conn, {t["id"]: t["transfer_job_id"] for t in tasks.values()})
             eligible = {task["id"] for task in searchable_tasks(conn)}
-            waits = resource_waits(conn, list(tasks.values()))
+            waits = resource_waits(conn, list(tasks.values()), automatic_search=inventory.configuration().resourcePrewarmScope != "disabled")
             for sub, episodes in gaps:
                 for season, episode in sorted(episodes):
                     if (season_filter is not None and season != season_filter) or (episode_filter is not None and episode != episode_filter):
@@ -227,7 +227,7 @@ def gap_page(
                     if active:
                         category = "processing"
                     label = _decision_label(task, wait) if category == "review" else None
-                    can_search = can_search and not active and wait.get("reason") != "link_backoff"
+                    can_search = can_search and not (task or {}).get("watch_reason") and not active and wait.get("reason") != "link_backoff"
                     searchable += int(can_search)
                     counts["all"] += 1
                     counts[category] += 1
@@ -239,7 +239,7 @@ def gap_page(
                         "episodeWork": operation, "requiresDecision": label is not None, "decisionLabel": label,
                         "taskId": task_id, "group": category, "reason": reason, "canSearch": can_search,
                         "firstSeenAt": task["created_at"] if task else None,
-                        "nextSearchAt": task["next_search_at"] if task and can_search else None, "searches": [],
+                        "nextSearchAt": wait.get("nextSearchAt") if can_search else None, "searches": [],
                     })
                     if (pipeline and task and requires_episode_source_review(task)
                             and not task["episode_hold_reason"] and not task["delivery_hold_reason"]):

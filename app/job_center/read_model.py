@@ -106,13 +106,14 @@ class JobReadModel:
         self, conn: sqlite3.Connection, store: JobStore, *,
         tasks: PipelineStore | None = None,
         manual_pack_gaps: Callable[[str], list[dict]] | None = None,
+        automatic_search: Callable[[], bool] = lambda: True,
     ):
         self.conn, self.store = conn, store
         self.tasks = tasks if tasks is not None else PipelineStore(conn)
         if store.conn is not conn or self.tasks.conn is not conn:
             raise ValueError('job_read_connection_mismatch')
         self.manual_pack_gaps = manual_pack_gaps
-        self.media = MediaJobProjection(conn, self.tasks)
+        self.media = MediaJobProjection(conn, self.tasks, automatic_search=automatic_search)
 
     @staticmethod
     def _job_function(module: str) -> str:

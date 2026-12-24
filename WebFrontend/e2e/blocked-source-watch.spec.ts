@@ -53,3 +53,23 @@ test("损坏的旧任务保留只读原因，不提供必败的刷新或选源�
   await expect(page.getByRole("button",{name:"选择资源"})).toHaveCount(0);
   expect(writes).toEqual([]);
 });
+
+test("等待列表返回时保留精确任务、筛选和按钮焦点", async ({ page }) => {
+  await installMobileFixtures(page);
+  const one = {id:"media:wait-1", kind:"media_pipeline", title:"示例剧 S01E01", state:"waiting_resource",
+    pipelineState:"waiting_resource", subscriptionId:"sub-1", domainTaskId:"wait-1",
+    resourceWait:{reason:"no_verified_resource", nextSearchAt:"2026-12-25T00:42:27Z"}};
+  await page.route(/\/api\/v1\/jobs\?/, r => r.fulfill({json:{items:[one], total:1, nextCursor:null}}));
+  await page.route(/\/api\/v1\/jobs\/media(?::|%3a)wait-1$/i, r => r.fulfill({json:one}));
+  await page.goto("/jobs/queue?state=waiting&function=search");
+  const row = page.getByRole("button",{name:/示例剧 S01E01/});
+  await expect(page.getByText(/下次补搜计划/)).toBeVisible();
+  await row.click();
+  await expect(page.getByText(/下次补搜计划/)).toBeVisible();
+  await page.getByRole("link",{name:"返回任务中心"}).click();
+  await expect(page).toHaveURL(/\/jobs\/queue\?state=waiting&function=search$/);
+  await expect(row).toBeFocused();
+  await row.click();
+  await page.goBack();
+  await expect(row).toBeFocused();
+});

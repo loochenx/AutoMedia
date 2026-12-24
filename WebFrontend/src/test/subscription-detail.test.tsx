@@ -580,3 +580,24 @@ it("排期、处理状态和库存分别显示，未知排期不显示为等待�
     vi.unstubAllGlobals();
   }
 });
+
+it("普通等待的分集只显示库存、补搜原因和时间，保留真实失败和进行中结果", async () => {
+  const ep = {season:1, episode:1, status:"waiting_resource", pipelineState:"waiting_resource", aired:true,
+    airState:"due", inventoryState:"missing", taskId:"wait-test", functionLabel:"检索",
+    resourceWait:{reason:"no_verified_resource", nextSearchAt:"2026-12-25T00:42:00Z"},
+    episodeWork:{kind:"search", state:"succeeded", result:"本轮未找到资源"}};
+  vi.stubGlobal("fetch", vi.fn(async () => response({...detail, episodes:[ep,
+    {...ep, episode:2, taskId:"running", episodeWork:{kind:"search",state:"running"}},
+    {...ep, episode:3, taskId:"failed-search", episodeWork:{kind:"search",state:"failed",result:"本轮检索失败"}}]})));
+  try {
+    renderPage("/subscriptions/sub-1?ep=all");
+    await screen.findByText("S01E01");
+    const row = within(document.querySelector('[data-episode="1x1"]') as HTMLElement);
+    expect(row.getByText("缺集")).toBeVisible();
+    expect(row.getByText(/暂无已核对资源.*下次补搜计划/)).toBeVisible();
+    expect(row.queryByText(/本轮未找到资源|等待资源|^检索$/)).not.toBeInTheDocument();
+    expect(row.getByRole("link",{name:"查看任务"})).toBeVisible();
+    expect(within(document.querySelector('[data-episode="1x2"]') as HTMLElement).getByRole("status")).toHaveTextContent("正在查找资源");
+    expect(within(document.querySelector('[data-episode="1x3"]') as HTMLElement).getByRole("status")).toHaveTextContent("本轮检索失败");
+  } finally { cleanup(); vi.unstubAllGlobals(); }
+});

@@ -37,6 +37,17 @@ def enabled(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM automation_schedule WHERE id='resource.refresh' AND enabled=1").fetchone() is not None
 
 
+def planned_search_times(conn: sqlite3.Connection, task_ids: list[str]) -> dict[str, str]:
+    """Read a real next-search plan for an eligible task, never a polling/cache TTL."""
+    if not task_ids or not enabled(conn):
+        return {}
+    rows = conn.execute("SELECT pipeline_task.id,p.next_search_at " + _WAITING +
+        " AND p.next_search_at IS NOT NULL AND pipeline_task.id IN (SELECT value FROM json_each(?))",
+        (json.dumps(task_ids),))
+    return {row["id"]: row["next_search_at"] for row in rows
+            if not has_execution_evidence(conn, row["id"])}
+
+
 def has_due(conn: sqlite3.Connection, now: datetime) -> bool:
     return conn.execute("SELECT 1 " + _WAITING + _DUE + " LIMIT 1", (iso(now),)).fetchone() is not None
 

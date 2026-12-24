@@ -108,6 +108,7 @@ export const gapGroupLabels = {
   waiting: "待补搜",
   unavailable: "暂无资源",
   review: "待核对",
+  protected: "待核实",
   processing: "处理中",
 };
 

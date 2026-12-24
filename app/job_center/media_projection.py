@@ -3,7 +3,7 @@
 from __future__ import annotations
 import sqlite3
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 from app.application.held_transfer import held_file_review
 from app.application.delivery_reservation import DeliveryReservationService
 from app.application.pipeline_delivery_context import frozen_episode_output
@@ -40,7 +40,8 @@ class MediaJobProjection:
         "transfer_job_id", "cloud_file_id", "local_strm_path",
     )
 
-    def __init__(self, conn: sqlite3.Connection, tasks: PipelineStore):
+    def __init__(self, conn: sqlite3.Connection, tasks: PipelineStore, *, automatic_search: Callable[[], bool] = lambda: True):
+        self.automatic_search = automatic_search
         self.conn, self.tasks = conn, tasks
 
     def _delivery_times(self, tasks: list[dict]) -> dict[tuple[str, str], str]:
@@ -65,7 +66,7 @@ class MediaJobProjection:
 
     def items(self, tasks: list[dict]) -> list[dict]:
         delivery_times = self._delivery_times(tasks)
-        waits = resource_waits(self.conn, tasks)
+        waits = resource_waits(self.conn, tasks, automatic_search=self.automatic_search())
         return [
             self.item(
                 task,
@@ -108,7 +109,13 @@ class MediaJobProjection:
             receive_directory = None
         submitted_at = transfer.get("submitted_at")
         elapsed = None
-        if submitted_at:
+        # An old transfer can be attached for verification or already be terminal
+        # while the episode itself is missing. Its stored provider status is then
+        # evidence of a past observation, not a live provider clock.
+        historical = (task.get("state") in {"failed", "completed", "adopted", "cancelled"}
+                      or bool(task.get("delivery_hold_reason"))
+                      or transfer.get("state") in {"completed", "failed", "cancelled", "timed_out"})
+        if submitted_at and not historical:
             try:
                 elapsed = max(
                     0, int((utcnow() - datetime.fromisoformat(submitted_at)).total_seconds())
@@ -173,8 +180,9 @@ class MediaJobProjection:
             "providerMessage": transfer.get("provider_message"),
             "targetDir": transfer.get("target_dir"),
             "receiveDirectory": receive_directory,
+            "historicalTransfer": historical,
             "elapsedSeconds": elapsed,
-            "nextCheckAt": transfer.get("provider_next_check_at") or task.get("next_run_at"),
+            "nextCheckAt": None if historical else transfer.get("provider_next_check_at") or task.get("next_run_at"),
             "lastReceiveCheckedAt": transfer.get("last_checked_at") or transfer.get("last_receive_checked_at"),
             "receiveCheckCount": int(transfer.get("receive_check_count") or 0),
             "unconfirmedChecks": int(transfer.get("provider_unconfirmed_checks") or 0),
@@ -229,7 +237,7 @@ class MediaJobProjection:
         source_review = requires_episode_source_review(task)
         reservation_retry_blocked = source_review or DeliveryReservationService.requires_manual_reconciliation(task)
         if resource_wait is _UNFETCHED:
-            resource_wait = resource_waits(self.conn, [task]).get(task["id"])
+            resource_wait = resource_waits(self.conn, [task], automatic_search=self.automatic_search()).get(task["id"])
         if delivery_held:
             state = "waiting_user"
         elif pipeline_state in {"completed", "adopted"}:

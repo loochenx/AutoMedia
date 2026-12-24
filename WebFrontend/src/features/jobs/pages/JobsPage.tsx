@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Trash2 } from "lucide-react";
 import { useEffect } from "react";
+import { usePosterListReturn } from "../../../shared/components/posterReturn";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../../../api";
 import { useJobFollow } from "../JobTrackerContext";
@@ -255,6 +256,8 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
         : `已删除 ${result.deletedJobs} 条失败记录`;
     });
   };
+  const currentReturn = location.pathname + (params.size ? "?" + params : "");
+  const rowReturn = usePosterListReturn(currentReturn, jobs.length, ["jobs", bucket.key, activeFunction, attention]);
   if (canonical && view === "reviews") {
     const canonicalParams = new URLSearchParams(params);
     canonicalParams.delete("view");
@@ -263,7 +266,6 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
   }
   if (legacyJobId) return <Navigate replace to={jobDetailUrl(legacyJobId)} />;
 
-  const currentReturn = location.pathname + (params.size ? "?" + params : "");
 
   return (
     <>
@@ -384,18 +386,22 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
               {activeFunction || attention ? "没有匹配的任务" : "暂无任务"}
             </Empty>
           ) : (
-            <section className="job-list">
+            <section className="job-list" ref={rowReturn.grid}>
               {jobs.map((job) => {
                 const state = job.watchReason ? "待核实" : taskStateLabel(job);
                 const metadata = jobMetadata(job, state);
                 return (
                   <article className="job-card" key={job.id}>
                     <div className="job-card-body">
-                      <button type="button" className="job-card-main job-title" onClick={() => navigate(canonical && bucket.key === "attention" ? decisionHref(job.id) : jobDetailUrl(job.id), { state: { jobSearch: params.toString(), decisionReturn: currentReturn, ...(canonical && bucket.key === "attention" ? { backgroundLocation: location } : {}) } })}>
+                      <button type="button" className="job-card-main job-title" data-poster-id={job.id} onClick={() => {
+                        rowReturn.remember(job.id);
+                        navigate(canonical && bucket.key === "attention" ? decisionHref(job.id) : jobDetailUrl(job.id), { state: { jobSearch: params.toString(), jobListPath: location.pathname, posterReturnKey: rowReturn.returnKey, decisionReturn: currentReturn, ...(canonical && bucket.key === "attention" ? { backgroundLocation: location } : {}) } });
+                      }}>
                         <strong>{job.title}</strong><Status value={job.state} label={state} />
                       </button>
                       {metadata && <p className="job-metadata">{metadata}</p>}
                       {jobReason(job) && <p className={job.resourceWait ? "job-next-step" : "job-failure"}>{jobReason(job)}</p>}
+                      {job.resourceWait?.nextSearchAt && <p className="job-next-step">下次补搜计划 {dateTimeLabel(job.resourceWait.nextSearchAt)}</p>}
                       {job.state === "waiting_retry" && job.nextRunAt && <p className="job-next-step">重试时间：{dateTimeLabel(job.nextRunAt)}</p>}
                       <JobProgress job={job} />
                     </div>
