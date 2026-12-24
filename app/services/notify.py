@@ -1,12 +1,13 @@
 import logging
+import re
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from math import ceil
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
 from app.config import CredentialStore
+from app.retry_after import retry_seconds
+from app.services.http_clients import service_client
 
 
 logger = logging.getLogger("notify")
@@ -99,20 +100,21 @@ class NoticeRetry(Exception):
 
 
 class NoticeUnconfirmed(Exception):
-    """The POST may have reached Telegram."""
+    """The POST may have reached Telegram. Never requeue it based on Retry-After."""
+
+    def __init__(self, message: str = "Telegram 未确认送达", *, retry_after: int = 0):
+        self.retry_after = retry_after
+        super().__init__(message)
+
+
+def valid_bot_token(token: str) -> bool:
+    # A Bot API token must fit in one URL path segment, without escapes.
+    return bool(re.fullmatch(r"[A-Za-z0-9_:-]+", token))
 
 
 def retry_after_seconds(value: Any) -> int:
-    if isinstance(value, (str, int)):
-        raw = str(value).strip()
-        if raw.isascii() and raw.isdigit() and len(raw) <= 10:
-            return max(1, int(raw))
-        try:
-            until = parsedate_to_datetime(raw)
-            return max(1, ceil((until - datetime.now(timezone.utc)).total_seconds()))
-        except (TypeError, ValueError, OverflowError):
-            pass
-    return 0
+    seconds = retry_seconds(value, datetime.now(timezone.utc))
+    return max(1, seconds) if seconds is not None else 0
 
 
 def telegram_retry_after_seconds(response: httpx.Response, payload: Any) -> Optional[int]:
@@ -144,7 +146,8 @@ def _delivery_confirmed(response: httpx.Response, *, photo: bool = False) -> boo
     if 400 <= response.status_code < 500:
         raise NoticeRetry(900)
     if not response.is_success or payload.get("ok") is not True:
-        raise NoticeUnconfirmed("Telegram 未确认送达")
+        retry_after = retry_after_seconds(response.headers.get("Retry-After")) if response.status_code == 503 else 0
+        raise NoticeUnconfirmed(retry_after=retry_after)
     return True
 
 
@@ -187,8 +190,10 @@ class NotifyRouter:
         if not token or not chat_id:
             logger.info("Telegram Bot 入库通知未配置，已跳过")
             return
+        if not valid_bot_token(token):
+            raise NoticeRetry(900)
         try:
-            async with self._httpx_client() as client:
+            async with service_client("notify", self.proxy, self._httpx_client) as client:
                 if photo:
                     response = await client.post(
                         f"https://api.telegram.org/bot{token}/sendPhoto",

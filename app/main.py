@@ -26,6 +26,7 @@ from app.profiling import lag_probe, memory_probe, summary_reporter
 from app.runtime import ServiceProxy
 from app.security import SAFE_METHODS, SecurityManager, apply_security_headers, redact_sensitive
 from app.services import playback_proxy
+from app.services.http_clients import service_clients
 from app.services.agent_playback_runtime import AgentPlaybackSupervisor, AuxiliaryServer
 from app.services.library_inventory import InventoryUnavailable
 from app.services.pan115 import Pan115FileGoneError, make_drive_client
@@ -366,6 +367,7 @@ def _configure_file_logging() -> None:
 async def lifespan(_app: FastAPI):
     security.validate_configuration()
     async with AsyncExitStack() as cleanup:
+        await cleanup.enter_async_context(service_clients())
         cleanup.push_async_callback(Pan115GuardRegistry.close_all)
         cleanup.push_async_callback(services.close)
         cleanup.push_async_callback(redirect_supervisor.stop)

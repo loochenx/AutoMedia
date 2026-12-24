@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import PurePosixPath
 import sqlite3
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import uuid4
 
 from app.services.pan115 import Pan115Client, Pan115DirectoryError, OfflineTaskOutput
@@ -146,7 +146,52 @@ async def read_tree(client: Any, path: str, cid: str) -> list[dict]:
     return sorted(files, key=lambda item: item["id"])
 
 
-async def observe(client: Any, transfer: dict, binding: Any) -> tuple[str, list[dict]]:
+class Observation(NamedTuple):
+    state: str
+    files: list[dict]
+    not_before: str | None = None
+
+
+def future_provider_deadline(*values: Any) -> str | None:
+    """Choose the furthest valid future deadline, never shorten an existing one."""
+    now = datetime.now(timezone.utc)
+    dates = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        try:
+            parsed = datetime.fromisoformat(value)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            parsed = parsed.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            continue
+        if parsed > now:
+            dates.append(parsed)
+    return max(dates).isoformat() if dates else None
+
+
+def preserve_provider_deadline(conn: sqlite3.Connection, transfer: Any, deadline: str) -> bool:
+    """CAS a scheduling fact only. Never replace submission or file evidence."""
+    current = conn.execute("SELECT * FROM transfer_job WHERE id=?", (transfer["id"],)).fetchone()
+    # Preserve a late scheduling hint even if another observer updated unrelated
+    # evidence, but never apply a previous submission's hint to a replacement.
+    if current is None or any(current[key] != transfer[key] for key in (
+        "url_hash", "drive_id", "target_dir", "submitted_at", "provider_receive_id"
+    )):
+        return False
+    due = future_provider_deadline(current["provider_next_check_at"], deadline)
+    if due:
+        if due == current["provider_next_check_at"]:
+            return True
+        return conn.execute(
+            """UPDATE transfer_job SET provider_next_check_at=?,updated_at=?
+               WHERE id=? AND updated_at=?""", (due, stamp(), transfer["id"], current["updated_at"]),
+        ).rowcount == 1
+    return False
+
+
+async def observe(client: Any, transfer: dict, binding: Any) -> Observation:
     result = (transfer.get("submit_result") or {}).get("result", {})
     provider = transfer.get("provider_receive_id") or result.get("provider_receive_id")
     path, cid = binding["path"], binding["cid"]
@@ -158,17 +203,23 @@ async def observe(client: Any, transfer: dict, binding: Any) -> tuple[str, list[
         or not transfer.get("submitted_at")
         or transfer.get("provider_target_cid") not in (None, "", cid)
     ):
-        return "conflict", []
+        return Observation("conflict", [])
+    due = future_provider_deadline(transfer.get("provider_next_check_at"))
+    if due:
+        return Observation("pending", [], due)
     if result.get("type") == "offline":
         if not provider:
-            return "unknown", []
+            return Observation("unknown", [])
         row = await client.offline_task_status(
             provider, original_target=cid, submitted_at=transfer["submitted_at"]
         )
+        due = future_provider_deadline(row.get("providerNextCheckAt"))
+        if due and row["state"] != "failed":
+            return Observation("pending", [], due)
         if row["state"] != "completed":
-            return row["state"], []
+            return Observation(row["state"], [])
         if not row.get("outputId") or not row.get("outputSize"):
-            return "unknown", []
+            return Observation("unknown", [])
         files = await _output_files(
             client, path, cid, OfflineTaskOutput(row["outputId"], row["outputSize"])
         )
@@ -181,11 +232,14 @@ async def observe(client: Any, transfer: dict, binding: Any) -> tuple[str, list[
             exact_request=True,
         )
         if row["state"] == "completed" and (not row.get("found") or (provider and row.get("providerReceiveId") != provider)):
-            return "conflict", []
+            return Observation("conflict", [])
         if row.get("providerTargetCid") not in (None, "", cid) or (
             provider and row.get("found") and row.get("providerReceiveId") != provider
         ):
-            return "conflict", []
+            return Observation("conflict", [])
+        due = future_provider_deadline(row.get("providerNextCheckAt"))
+        if due and row["state"] != "failed":
+            return Observation("pending", [], due)
         expected = json.loads(binding["expected_json"])
         # A matching file list alone is evidence only inside the immutable,
         # isolated directory recorded before this exact submission.
@@ -207,7 +261,7 @@ async def observe(client: Any, transfer: dict, binding: Any) -> tuple[str, list[
             and result.get("accepted") is not False
             and not result.get("duplicate")
         ):
-            return row["state"], []
+            return Observation(row["state"], [])
         files = await read_tree(client, path, cid)
         by_id = {f["id"]: f for f in files}
         confirmed = set()
@@ -216,25 +270,25 @@ async def observe(client: Any, transfer: dict, binding: Any) -> tuple[str, list[
         for refs in (result.get("provider_file_refs"), row.get("providerFileRefs")):
             for ref in refs or []:
                 if not isinstance(ref, dict):
-                    return "conflict", []
+                    return Observation("conflict", [])
                 if not ref.get("id"):
                     continue
                 actual = by_id.get(str(ref["id"]))
                 if not actual or any(
                     ref.get(k) not in (None, "", actual[k]) for k in ("size", "name", "pickcode")
                 ):
-                    return "conflict", []
+                    return Observation("conflict", [])
                 confirmed.add(actual["id"])
         if expected:
             if Counter(map(tuple, expected)) != Counter((f["name"], f["size"]) for f in files):
-                return "incomplete", []
+                return Observation("incomplete", [])
         elif not confirmed or set(by_id) != confirmed:
-            return "unknown", []
+            return Observation("unknown", [])
     else:
-        return "unknown", []
+        return Observation("unknown", [])
     if not files or any(not f["pickcode"] or not f["id"] or f["size"] <= 0 for f in files):
-        return "incomplete", []
-    return "verified", files
+        return Observation("incomplete", [])
+    return Observation("verified", files)
 
 
 def register_files(conn: sqlite3.Connection, transfer: Any, files: list[dict]) -> None:

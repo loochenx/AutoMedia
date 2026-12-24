@@ -636,3 +636,71 @@ def test_batch_binding_and_two_independent_observations(monkeypatch,tmp_path):
     assert conn.execute("SELECT fid FROM cloud_file").fetchone()[0]=="f"
     assert client.offload.await_count==1
     conn.close()
+def test_new_due_from_batch_status_persisted(monkeypatch,tmp_path):
+    from datetime import datetime, timedelta, timezone
+    conn,engine=_engine(tmp_path)
+    client=_client()
+    task=_ready_task(engine,"batch-review","https://115.com/s/batch-review")
+    _install_provider(monkeypatch,engine,client,_context())
+    client.walk_share=AsyncMock(return_value={"files":[{"fileId":"file","name":"测试电影.mkv","size":101}]})
+    client.list_bound_directory=AsyncMock(return_value=[])
+    due=(datetime.now(timezone.utc)+timedelta(minutes=20)).isoformat()
+    client.share_receive_status=AsyncMock(return_value={"found":True,"state":"pending","providerReceiveId":"receive-a","providerNextCheckAt":due})
+    client.offload.return_value["share_code"]="batch-review"
+    asyncio.run(engine._submit_transfer(task))
+    transfer_id=engine.store.get_task(task["id"])["transfer_job_id"]
+    engine.store.update_transfer(transfer_id, last_checked_at=(datetime.now(timezone.utc)-timedelta(minutes=2)).isoformat())
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    transfer=engine.store.get_transfer(transfer_id)
+    next_run=engine.store.get_task(task["id"])["next_run_at"]
+    client.share_receive_status.assert_awaited_once()
+    assert transfer["provider_next_check_at"] == due
+    assert next_run >= due
+    assert client.offload.await_count == 1
+    reads = client.share_receive_status.await_count
+    listings = client.list_bound_directory.await_count
+    # A repeated worker invocation before the deadline cannot query provider history.
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    assert client.share_receive_status.await_count == reads
+    assert client.list_bound_directory.await_count == listings
+    from app.application import acquisition
+    from app.services import pipeline_transfer
+    boundary = datetime.fromisoformat(due)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return boundary if tz else boundary.replace(tzinfo=None)
+
+    monkeypatch.setattr(acquisition, "datetime", Clock)
+    monkeypatch.setattr(pipeline_transfer, "utcnow", lambda: boundary)
+    client.share_receive_status.return_value = {"found": True, "state": "pending", "providerReceiveId": "receive-a"}
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    assert client.share_receive_status.await_count == reads + 1
+    assert client.offload.await_count == 1
+    conn.close()
+
+
+def test_late_deadline_merges_only_into_same_immutable_submission(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from app.application import acquisition
+    from app.repositories import write_transaction
+    conn, engine = _engine(tmp_path)
+    task = _ready_task(engine, "deadline-cas", "https://115.com/s/deadline-cas")
+    transfer = engine.store.find_or_create_transfer(
+        task["id"], "https://115.com/s/deadline-cas", "drive-a", "/incoming")
+    key = transfer["id"]
+    lower = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    higher = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
+    evidence = {"receipt": "unchanged"}
+    revised = engine.store.update_transfer(key, provider_next_check_at=higher, submit_result=evidence)
+    with write_transaction(conn):
+        assert acquisition.preserve_provider_deadline(conn, transfer, lower)
+    assert engine.store.get_transfer(key)["provider_next_check_at"] == higher
+    assert engine.store.get_transfer(key)["submit_result"] == evidence
+    with conn:
+        conn.execute("UPDATE transfer_job SET submitted_at=?,updated_at=? WHERE id=?", (iso(),iso(),key))
+    with write_transaction(conn):
+        assert not acquisition.preserve_provider_deadline(conn, revised, lower)
+    assert engine.store.get_transfer(key)["provider_next_check_at"] == higher
+    conn.close()

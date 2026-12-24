@@ -7,9 +7,11 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import parse_qsl, quote, urlencode, urlunsplit
 
-from app.domain import is_115_share, safe_urlsplit
-
 import httpx
+
+from app.domain import is_115_share, safe_urlsplit
+from app.retry_after import retry_seconds
+from app.services.http_clients import service_client
 
 
 logger = logging.getLogger("pansou")
@@ -103,7 +105,6 @@ class PansouSearchEngine:
             limits=httpx.Limits(max_keepalive_connections=3, max_connections=5),
             timeout=45.0,
             transport=self.transport,
-            headers=self._headers(),
         )
 
     async def search(
@@ -123,16 +124,16 @@ class PansouSearchEngine:
             "kw": pansou_keyword(query), "res": "merge", "src": "all",
             "cloud_types": list(SEARCH_CLOUD_TYPES), "refresh": refresh,
         }
-        async with self._client() as client:
+        async with service_client("pansou", self.proxy, self._client, reuse=self.transport is None) as client:
             try:
-                response = await client.post(f"{self.base_url}/api/search", json=payload)
+                response = await client.post(f"{self.base_url}/api/search", headers=self._headers(), json=payload)
                 response.raise_for_status()
                 return self._parse_search_response(response)
             except httpx.HTTPStatusError as exc:
                 retry_after = exc.response.headers.get("Retry-After")
                 raise PansouSearchError(
                     "盘搜服务暂时不可用", exc.response.status_code,
-                    int(retry_after) if retry_after and retry_after.isdigit() else None,
+                    retry_seconds(retry_after, datetime.now(timezone.utc)),
                 ) from exc
             except (httpx.HTTPError, ValueError) as exc:
                 logger.warning("PanSou search failed: %s", type(exc).__name__)
@@ -161,9 +162,9 @@ class PansouSearchEngine:
             raise
 
     async def health(self) -> Dict[str, Any]:
-        async with self._client() as client:
+        async with service_client("pansou", self.proxy, self._client, reuse=self.transport is None) as client:
             try:
-                response = await client.get(f"{self.base_url}/api/health")
+                response = await client.get(f"{self.base_url}/api/health", headers=self._headers())
                 response.raise_for_status()
                 data = response.json()
                 if not isinstance(data, dict):
@@ -181,10 +182,10 @@ class PansouSearchEngine:
         request_items = [item for item in items if item.get("url")]
         if not request_items:
             return []
-        async with self._client() as client:
+        async with service_client("pansou", self.proxy, self._client, reuse=self.transport is None) as client:
             try:
                 response = await client.post(
-                    f"{self.base_url}/api/check/links", json={"items": request_items}
+                    f"{self.base_url}/api/check/links", headers=self._headers(), json={"items": request_items}
                 )
                 response.raise_for_status()
                 data = response.json()
@@ -192,7 +193,7 @@ class PansouSearchEngine:
                 retry_after = exc.response.headers.get("Retry-After")
                 raise PansouSearchError(
                     "盘搜链接检测失败", exc.response.status_code,
-                    int(retry_after) if retry_after and retry_after.isdigit() else None,
+                    retry_seconds(retry_after, datetime.now(timezone.utc)),
                 ) from exc
             except (httpx.HTTPError, ValueError) as exc:
                 logger.warning("PanSou link check failed: %s", type(exc).__name__)

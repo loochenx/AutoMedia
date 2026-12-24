@@ -4,6 +4,7 @@ import uuid
 from datetime import timedelta
 from typing import Any, Dict, Optional, Sequence
 
+from app.retry_after import bounded_seconds, not_before
 from app.pipeline_store import iso, utcnow
 from app.repositories import write_transaction
 from app.services.resource_labels import (
@@ -130,9 +131,12 @@ class ResourceCatalogFetch:
         elif error_code == "rate_limited":
             # Honor the provider's explicit Retry-After.  Without one, leave
             # a full 30-minute quiet period before the next automatic attempt.
-            ttl = timedelta(seconds=max(60, int(retry_after or 1800)))
+            ttl = timedelta(seconds=max(60, bounded_seconds(retry_after) or 1800))
         else:
             ttl = timedelta(minutes=15)
+        delay = ttl.total_seconds()
+        if state != "success":
+            delay = max(delay, bounded_seconds(retry_after) or 0)
         with write_transaction(self.conn):
             # A slow result must not overwrite the new owner's cache after a lease takeover.
             changed = self.conn.execute(
@@ -165,7 +169,7 @@ class ResourceCatalogFetch:
                     error_code,
                     iso(now),
                     iso(now),
-                    iso(now + ttl),
+                    iso(not_before(now, delay)),
                 ),
             ).fetchone()
         return str(row["id"])

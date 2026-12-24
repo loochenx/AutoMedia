@@ -145,3 +145,37 @@ def test_ambiguous_results_are_never_cached_as_empty(change, caplog):
         asyncio.run(engine.search("SECRET"))
     assert "SECRET" not in caplog.text
     assert "bytes=" in caplog.text
+
+
+@pytest.mark.parametrize("retry_after", [7200, 86400, 315537897600])
+def test_unavailable_resource_fetch_honors_long_retry_after(tmp_path, monkeypatch, retry_after):
+    from datetime import datetime, timedelta, timezone
+    from app.resource_catalog import fetch
+    from app.retry_after import not_before
+    conn, engine = engine_for(tmp_path)
+    catalog = engine.resources
+    now = datetime.now(timezone.utc) + timedelta(seconds=1)
+    monkeypatch.setattr(fetch, "utcnow", lambda: now)
+    catalog.schedule_fetch("pansou", "测试剧", "tv", 1, priority=5, reason="manual")
+    job = catalog.acquire_fetch()
+    catalog.finish_fetch(job, "failed", error_code="unavailable", retry_after=retry_after)
+    assert catalog.query("pansou", "测试剧", "tv", 1)["expires_at"] == not_before(now, retry_after).isoformat()
+    conn.close()
+
+
+def test_503_from_resource_fetch_worker_does_not_queue_early_retry(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    conn, engine = engine_for(tmp_path)
+    catalog = engine.resources
+    start = datetime.now(timezone.utc)
+    search = AsyncMock(side_effect=PansouSearchError("provider unavailable", 503, 86400))
+    monkeypatch.setattr(engine, "_pansou", lambda: SimpleNamespace(search=search))
+    catalog.schedule_fetch("pansou", "测试剧", "tv", 1, priority=5, reason="manual")
+    asyncio.run(engine.process_resource_fetch())
+    row = catalog.query("pansou", "测试剧", "tv", 1)
+    assert row["error_code"] == "unavailable"
+    assert datetime.fromisoformat(row["expires_at"]) >= start + timedelta(days=1)
+    assert catalog.schedule_fetch("pansou","测试剧","tv",1,priority=5,reason="automatic")["cached"]
+    asyncio.run(engine.process_resource_fetch())
+    search.assert_awaited_once()
+    conn.close()

@@ -57,6 +57,27 @@ def authenticated_client(monkeypatch):
     return client, login.json()["csrfToken"]
 
 
+def test_bootstrap_callback_uses_current_runtime_after_restart(monkeypatch):
+    from app.runtime import ServiceProxy
+
+    async def scenario():
+        service = ServiceProxy()
+        first = service.initialize()
+        start = service.bootstrap
+        await service.close()
+        second = service.initialize()
+        try:
+            assert second is not first
+            boot = AsyncMock()
+            monkeypatch.setattr(second, "bootstrap", boot)
+            await start()
+            boot.assert_awaited_once_with()
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
 def test_runtime_owners_use_distinct_sqlite_connections():
     owners = [
         main.services.db_conn,
@@ -462,3 +483,28 @@ def test_pipeline_enqueue_callbacks_share_owner_and_roll_back_with_task(monkeypa
     finally:
         runtime.job_conn.set_trace_callback(None)
         client.__exit__(None, None, None)
+
+
+def test_no_suspension_inside_sqlite_transactions():
+    """Job lanes may interleave only outside a shared connection's transaction."""
+    import ast
+    from pathlib import Path
+
+    def transaction(expr):
+        if isinstance(expr, ast.Call):
+            return ast.unparse(expr.func).split(".")[-1] in {"write_transaction", "local_write_transaction"}
+        if isinstance(expr, (ast.Name, ast.Attribute)):
+            name = ast.unparse(expr).split(".")[-1]
+            return name == "conn" or name.endswith("_conn")
+        return False
+
+    violations = []
+    for path in (Path(__file__).resolve().parents[1] / "app").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.With) or not any(transaction(item.context_expr) for item in node.items):
+                continue
+            for child in ast.walk(node):
+                if isinstance(child, (ast.Await, ast.AsyncFor, ast.AsyncWith)):
+                    violations.append(f"{path.name}:{child.lineno}")
+    assert not violations, violations

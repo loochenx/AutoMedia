@@ -11,6 +11,7 @@ from app.domain import (
     canonical_share_url,
 )
 
+from app.retry_after import delta_seconds, not_before
 from app.pipeline_store.common import utcnow, iso
 
 
@@ -211,9 +212,10 @@ class PipelineStoreEvents:
 
     def defer_ingest_notice(self, ids: Sequence[str], seconds: int) -> None:
         slots = ", ".join("?" for _ in ids)
-        retry_at = iso(utcnow() + timedelta(seconds=seconds))
+        retry_at = iso(not_before(utcnow(), delta_seconds(seconds) or 60))
         with self.conn:
-            self.conn.execute(f"UPDATE pipeline_task SET notice_attempted_at = NULL WHERE id IN ({slots})", ids)
+            if ids:
+                self.conn.execute(f"UPDATE pipeline_task SET notice_attempted_at = NULL WHERE id IN ({slots})", ids)
             self.conn.execute(
                 """INSERT INTO telegram_notice_backoff VALUES (1, ?)
                    ON CONFLICT(id) DO UPDATE SET retry_at = MAX(retry_at, excluded.retry_at)""", (retry_at,),

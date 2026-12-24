@@ -11,6 +11,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 import httpx
 
 from app.db import Database
+from app.services.http_clients import ClientSlot
+from app.retry_after import WAIT_SLICE, bounded_seconds, not_before, retry_seconds, sleep_backoff
 from app.profiling import TIMINGS, aspan
 
 
@@ -52,7 +54,7 @@ def _response_message_text(response: httpx.Response) -> str:
     """同上，但从一个原始响应出发：不是 JSON 的（拦截页、网关报错）整段都算。"""
     try:
         payload = response.json()
-    except ValueError:
+    except (ValueError, TypeError):
         return response.text[:2000]
     return provider_message_text(payload)
 
@@ -135,19 +137,9 @@ def endpoint_label(response: httpx.Response) -> str:
 
 
 def _retry_after_seconds(response: httpx.Response) -> Optional[float]:
-    """读 ``Retry-After``，只认秒数形式。
-
-    HTTP 日期那种写法 115 没用过，真出现了就当没给——猜一个日期的时区，
-    比退回默认退避更容易错。
-    """
-    raw = (response.headers.get("Retry-After") or "").strip()
-    if not raw:
-        return None
-    try:
-        seconds = float(raw)
-    except ValueError:
-        return None
-    return seconds if seconds >= 0 else None
+    raw = response.headers.get("Retry-After")
+    seconds = retry_seconds(raw, utcnow())
+    return seconds if seconds is not None else bounded_seconds(raw)
 
 
 def safe_error_text(exc: BaseException) -> str:
@@ -202,6 +194,7 @@ class Pan115RequestCoordinator:
 
     def __init__(self, drive_id: str, conn: Optional[sqlite3.Connection] = None):
         self.drive_id = drive_id
+        self.http = ClientSlot()
         self._owns_conn = conn is None
         self.conn = conn or Database.connect()
         self.queue: asyncio.PriorityQueue[_QueueItem] = asyncio.PriorityQueue()
@@ -212,6 +205,7 @@ class Pan115RequestCoordinator:
         self.cache: Dict[str, Tuple[float, Any]] = {}
         self.inflight: Dict[str, asyncio.Future] = {}
         self.circuit_until: Optional[datetime] = None
+        self._risk_hold = False
         self.credential_valid: Optional[bool] = None
         self.risk_count = 0
         self.last_risk_at: Optional[datetime] = None
@@ -247,12 +241,16 @@ class Pan115RequestCoordinator:
             return
         if row["circuit_until"]:
             try:
-                self.circuit_until = datetime.fromisoformat(row["circuit_until"])
+                until = datetime.fromisoformat(row["circuit_until"])
+                if until.tzinfo is not None:
+                    self.circuit_until = until
+                    self._risk_hold = row["circuit_state"] == "open"
             except ValueError:
                 self.circuit_until = None
         if row["last_risk_at"]:
             try:
-                self.last_risk_at = datetime.fromisoformat(row["last_risk_at"])
+                last = datetime.fromisoformat(row["last_risk_at"])
+                self.last_risk_at = last if last.tzinfo is not None else None
             except ValueError:
                 self.last_risk_at = None
         self.risk_count = int(row["risk_count"] or 0)
@@ -266,7 +264,7 @@ class Pan115RequestCoordinator:
 
     def _persist_state(self) -> None:
         now = utcnow().isoformat()
-        circuit_state = "open" if self.retry_after() > 0 else "closed"
+        circuit_state = "open" if self.retry_after() > 0 and self._risk_hold else "closed"
         with self.conn:
             self.conn.execute(
                 """INSERT INTO pan115_runtime_state
@@ -297,10 +295,12 @@ class Pan115RequestCoordinator:
 
     def retry_after(self) -> int:
         if not self.circuit_until:
+            self._risk_hold = False
             return 0
         delta = (self.circuit_until - utcnow()).total_seconds()
         if delta <= 0:
             self.circuit_until = None
+            self._risk_hold = False
             return 0
         return int(delta) + 1
 
@@ -308,7 +308,7 @@ class Pan115RequestCoordinator:
         return {
             "driveId": self.drive_id,
             "queueDepth": self.queue.qsize(),
-            "circuitState": "open" if self.retry_after() else "closed",
+            "circuitState": "open" if self.retry_after() and self._risk_hold else "closed",
             "circuitRetryAfter": self.retry_after(),
             "credentialValid": self.credential_valid,
             "riskCount": self.risk_count,
@@ -406,7 +406,7 @@ class Pan115RequestCoordinator:
             self.inflight[effective_cache_key] = future
         await self.queue.put(item)
         self._ensure_worker()
-        self._persist_state()
+        self._persist_queue_state()
         try:
             return await asyncio.shield(future)
         finally:
@@ -459,10 +459,18 @@ class Pan115RequestCoordinator:
                         httpx.RemoteProtocolError,
                         Pan115TransientError,
                     ) as exc:
+                        hinted = bounded_seconds(getattr(exc, "retry_after", None))
+                        if hinted:
+                            # Persist even short waits: stopping a sleeping worker
+                            # must not allow queued reads/writes to retry early.
+                            self._extend_hold(not_before(utcnow(), hinted))
+                            self._persist_queue_state()
+                        if hinted and hinted > WAIT_SLICE:
+                            # Release the worker, preserve the ambiguous write error.
+                            raise
                         if item.kind == "write" or attempt >= 2:
                             raise
                         delay = self.RETRY_DELAYS[attempt] + random.uniform(0.0, 1.0)
-                        hinted = getattr(exc, "retry_after", None)
                         if hinted:
                             # 115 给了 Retry-After 就听它的，但不许它把间隔调
                             # 得比我们自己的退避更短。
@@ -471,7 +479,7 @@ class Pan115RequestCoordinator:
                             "115 请求暂时失败，%.1f 秒后重试（第 %d 次）：%s",
                             delay, attempt + 1, safe_error_text(exc),
                         )
-                        await asyncio.sleep(delay)
+                        await sleep_backoff(delay)
                 if (
                     item.cache_key
                     and item.cache_ttl > 0
@@ -496,12 +504,15 @@ class Pan115RequestCoordinator:
                 self.queue.task_done()
                 if self._current is item and item.future.done():
                     self._current = None
-                try:
-                    self._persist_state()
-                except sqlite3.Error:
-                    # 状态落库只是给面板看的；它失败不该把这个账号的请求队列
-                    # 一起带走。
-                    logger.exception("115 请求保护状态写入失败")
+                self._persist_queue_state()
+
+    def _persist_queue_state(self) -> None:
+        # A queued write may already run. A dashboard write failure must not
+        # detach the caller from the real outcome, or kill the only worker.
+        try:
+            self._persist_state()
+        except sqlite3.Error:
+            logger.exception("115 请求保护状态写入失败")
 
     def _inspect_response(self, response: Any, *, authenticated: bool = False) -> None:
         """把一个响应判成四类之一：正常、凭证没了、风控、坏了但可以再试。
@@ -561,20 +572,25 @@ class Pan115RequestCoordinator:
             self._persist_state()
             raise Pan115CredentialError("115 凭证已失效，请重新登录")
 
+    def _extend_hold(self, until: datetime) -> None:
+        if self.circuit_until is None or self.circuit_until < until:
+            self.circuit_until = until
+
     def _trip_circuit(self, retry_after: Optional[float] = None) -> int:
         now = utcnow()
         repeated = bool(self.last_risk_at and now - self.last_risk_at <= timedelta(hours=24))
         duration = timedelta(hours=2) if repeated else timedelta(minutes=30)
-        if retry_after and retry_after > 0:
+        if (hint := bounded_seconds(retry_after)):
             # 只许延长。115 说 60 秒而我们打算停 30 分钟时，停 30 分钟——这个
             # 下限是我们对账号安全的判断，provider 没有资格把它调低。
-            duration = max(duration, timedelta(seconds=float(retry_after)))
+            duration = max(duration, timedelta(seconds=hint))
         self.risk_count = self.risk_count + 1 if repeated else 1
         self.last_risk_at = now
-        self.circuit_until = now + duration
-        self._persist_state()
+        self._risk_hold = True
+        self._extend_hold(not_before(now, duration.total_seconds()))
+        self._persist_queue_state()
         logger.error("115 risk protection opened for drive %s until %s", self.drive_id, self.circuit_until)
-        return int(duration.total_seconds())
+        return max(int(duration.total_seconds()), int((self.circuit_until - now).total_seconds()) if self.circuit_until else 0)
 
     async def close(self) -> None:
         self.closed = True
@@ -595,8 +611,11 @@ class Pan115RequestCoordinator:
             if not item.future.done():
                 item.future.set_exception(RuntimeError("115 coordinator stopped"))
             self.queue.task_done()
-        if self._owns_conn:
-            self.conn.close()
+        try:
+            await self.http.close()
+        finally:
+            if self._owns_conn:
+                self.conn.close()
 
 
 class Pan115GuardRegistry:

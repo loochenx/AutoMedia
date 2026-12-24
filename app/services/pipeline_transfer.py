@@ -6,11 +6,13 @@
 import logging
 import json
 import os
+from app.retry_after import bounded_seconds, not_before
+from app.repositories import write_transaction
 from app.application import acquisition
 from app.pipeline_store.common import TransferAlreadySubmittedError
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Any, Dict, List, NamedTuple, Optional, Tuple
 from uuid import NAMESPACE_URL, uuid5
 
 from app.application.delivery_reservation import (
@@ -330,21 +332,21 @@ class TransferStage:
         finally:
             self._sync_reservation_outcome(task["id"])
 
-    async def _submit_transfer_impl(
+    async def _checked_candidate(
         self, task: Dict[str, Any], delivery_context: Any | None
-    ) -> None:
+    ) -> Dict[str, Any] | None:
         from app.services.episode_eligibility import subscription_wants_task
 
         if not subscription_wants_task(self.conn, task["id"]):
             self.store.release(task["id"])
-            return
+            return None
         if not EpisodeEligibility(self.conn).allow(self.store.get_task(task["id"]), owned=True):
-            return
+            return None
         if not self._context_text(delivery_context, "temp_root"):
             self._fail_reserved_task(
                 task, "reservation_temp_root_missing", "任务冻结的 115 临时目录缺失，已停止转存"
             )
-            return
+            return None
         candidate = self.store.selected_candidate(task["id"])
         if not candidate:
             self.store.fail(
@@ -355,19 +357,19 @@ class TransferStage:
                 True,
                 TaskState.PENDING_SEARCH,
             )
-            return
+            return None
         predecessor = task.get("replaces_task_id")
         if predecessor and replacement_source_key(candidate["transfer_url"]) in replaced_source_keys(self.conn, predecessor):
             self.store.fail(
                 task["id"], "transfer", "replacement_source_reused",
                 "这条来源已用于本集的原转存，请重新检索其他来源", True, TaskState.PENDING_SEARCH,
             )
-            return
+            return None
         if predecessor and not self._replacement_target_missing(task, delivery_context):
-            return
+            return None
         transfer_type = transfer_type_for_url(candidate["transfer_url"])
         if not require_candidate_evidence(self.store, task, candidate):
-            return
+            return None
         health = (
             None
             if transfer_type in {"ed2k", "magnet"}
@@ -383,9 +385,13 @@ class TransferStage:
                     }
                     checks = await self.dependencies.check_links([checked_candidate])
                     health = checks.get(resource_url_hash(candidate["transfer_url"]))
-                except PansouSearchError:
-                    self._delay_link_recheck(task, "PanSou 链接检测暂时不可用", None)
-                    return
+                except PansouSearchError as exc:
+                    delay = bounded_seconds(exc.retry_after)
+                    # The existing 30-minute quiet period is a floor, not
+                    # permission to recheck before a provider's longer wait.
+                    retry_at = iso(not_before(utcnow(), max(1800, delay))) if delay else None
+                    self._delay_link_recheck(task, "PanSou 链接检测暂时不可用", retry_at)
+                    return None
             if health and health.get("state") == "bad":
                 alternatives = [
                     item
@@ -403,7 +409,7 @@ class TransferStage:
                     )
                 else:
                     self._schedule_search_after_link_expiry(task, health)
-                return
+                return None
             access_code = resource_access_code(candidate["transfer_url"])
             locked_with_code = bool(health and health.get("state") == "locked" and access_code)
             if (
@@ -414,7 +420,17 @@ class TransferStage:
                 self._delay_link_recheck(
                     task, health.get("summary") or "分享链接状态未确定", health.get("expires_at")
                 )
-                return
+                return None
+        return candidate
+
+    async def _submit_transfer_impl(
+        self, task: Dict[str, Any], delivery_context: Any | None
+    ) -> None:
+        candidate = await self._checked_candidate(task, delivery_context)
+        if candidate is None:
+            return
+        predecessor = task.get("replaces_task_id")
+        transfer_type = transfer_type_for_url(candidate["transfer_url"])
         drive_id = self._context_text(delivery_context, "drive_id")
         if not drive_id:
             self._fail_reserved_task(
@@ -467,7 +483,7 @@ class TransferStage:
             try:
                 listing = await client.walk_share(candidate["transfer_url"], max_directories=1)
             except (Pan115CircuitOpenError, Pan115TransientError, httpx.TransportError) as exc:
-                self.store.release(task["id"], utcnow() + timedelta(seconds=max(30, getattr(exc, "retry_after", None) or 0)))
+                self.store.release(task["id"], not_before(utcnow(), max(30, getattr(exc, "retry_after", None) or 0)))
                 return
             except (Pan115AccessCodeError, Pan115ShareUncertainError, Pan115ShareInvalidError):
                 listing = {}
@@ -650,7 +666,7 @@ class TransferStage:
                     baseline = TempSnapshot([],False,{}) if physical_dir!=target_dir else await self._snapshot_temp(client, target_dir)
                 except (Pan115CircuitOpenError, Pan115TransientError, httpx.TransportError) as exc:
                     delay = max(30, getattr(exc, "retry_after", None) or 0)
-                    self.store.release(task["id"], utcnow() + timedelta(seconds=delay))
+                    self.store.release(task["id"], not_before(utcnow(), delay))
                     return
                 except Pan115ShareInvalidError as exc:
                     self.store.update_transfer(transfer["id"], state="failed", failure_code=exc.code)
@@ -773,228 +789,17 @@ class TransferStage:
                         or os.getenv("AUTOMEDIA_PAUSE_ACQUISITION")=="1"):
                     self._fail_reserved_task(task,"identity_submit_request_changed","获取授权或目录已变化，未请求 115")
                     return
-            try:
-                result = await client.offload(
-                    submission_url,
-                    physical_dir,
-                    target_cid=cid, file_ids=file_ids,
-                )
-            except Pan115AccessCodeError as exc:
-                self._fail_access_code(task, transfer, candidate, exc)
-                return
-            except Pan115ShareInvalidError as exc:
-                self.store.update_transfer(transfer["id"], state="failed", failure_code=exc.code)
-                await self._retire_share_if_corroborated(candidate, exc.code, str(exc))
-                schedule_invalid_share_retry(self.store, task, str(exc))
-                return
-            except Pan115ShareNotReceivableError as exc:
-                detail = str(exc)
-                self.store.update_transfer(
-                    transfer["id"],
-                    state="failed",
-                    failure_code="share_not_receivable",
-                    receive_phase="failed",
-                    provider_code=exc.provider_code,
-                    provider_message=detail,
-                    provider_terminal_at=iso(),
-                )
-                self.resources.mark_share_suspected(
-                    candidate.get("share_hash") or resource_share_hash(candidate["url"]),
-                    "share_not_receivable",
-                    detail,
-                )
-                self.store.fail(
-                    task["id"],
-                    "transfer",
-                    "share_not_receivable",
-                    f"{detail}；已把这个来源排到最后，重新检索时优先换源",
-                    exc.provider_code == "4100018",
-                    TaskState.PENDING_SEARCH,
-                )
-                return
-            except Pan115ShareReceiveRejectedError as exc:
-                detail = "115 拒绝了转存请求，未判定分享失效；请确认目标目录和 Cookie 后重试" + (
-                    f"（错误码 {exc.provider_code}）" if exc.provider_code else ""
-                )
-                self.store.update_transfer(
-                    transfer["id"],
-                    state="failed",
-                    failure_code="share_receive_rejected",
-                    receive_phase="failed",
-                    provider_code=exc.provider_code,
-                    provider_message=detail,
-                    provider_terminal_at=iso(),
-                )
-                if await self._retire_share_if_corroborated(
-                    candidate, "share_receive_rejected", detail
-                ):
-                    schedule_invalid_share_retry(
-                        self.store, task, f"{detail}；PanSou 复检同样判定失效"
-                    )
-                    return
-                self.store.fail(
-                    task["id"],
-                    "transfer",
-                    "share_receive_rejected",
-                    detail,
-                    exc.provider_code == "4200045",
-                    TaskState.PENDING_TRANSFER,
-                )
-                return
-            except Pan115OfflineRejectedError as exc:
-                detail = str(exc)
-                self.store.update_transfer(
-                    transfer["id"],
-                    state="failed",
-                    failure_code="offline_link_rejected",
-                    receive_phase="failed",
-                    provider_code=exc.provider_code,
-                    provider_message=detail,
-                    provider_terminal_at=iso(),
-                )
-                self.store.fail(
-                    task["id"],
-                    "transfer",
-                    "offline_link_rejected",
-                    detail,
-                    False,
-                    TaskState.PENDING_SEARCH,
-                )
-                return
-            except Pan115ShareUncertainError as exc:
-                offline = transfer_type_for_url(
-                    candidate.get("transfer_url") or candidate.get("url") or ""
-                ) in {"ed2k", "magnet"}
-                self.store.update_transfer(
-                    transfer["id"],
-                    state="failed",
-                    failure_code="offline_unconfirmed"
-                    if offline
-                    else "share_unavailable_uncertain",
-                )
-                if not offline:
-                    self.resources.mark_share_suspected(
-                        candidate.get("share_hash") or resource_share_hash(candidate["url"]),
-                        "share_unavailable_uncertain",
-                        str(exc),
-                    )
-                self.store.fail(
-                    task["id"],
-                    "transfer",
-                    "offline_unconfirmed" if offline else "share_unavailable_uncertain",
-                    (
-                        "115 离线任务结果未确认，请先在 115 核对任务和目标目录；"
-                        if offline
-                        else "115 未确认本次接收是否生效，请先在 115 核对接收记录和目标目录；"
-                    )
-                    + f"{exc}",
-                    False,
-                    TaskState.PENDING_SEARCH,
-                )
-                return
-            except Pan115PermanentError as exc:
-                detail = safe_error_text(exc)
-                self.store.update_transfer(
-                    transfer["id"],
-                    state="failed",
-                    failure_code=exc.code,
-                    receive_phase="failed",
-                    provider_message=detail,
-                    provider_terminal_at=iso(),
-                )
-                self.store.fail(
-                    task["id"], "transfer", exc.code, detail, True, TaskState.PENDING_SEARCH
-                )
+            result = await self._offload_once(
+                task, transfer, candidate, client, submission_url, physical_dir, cid, file_ids,
+            )
+            if result is None:
                 return
             if physical_dir != target_dir:
-                result = {**result,"target_cid":cid}
-            self.resources.clear_share_suspicion(
-                candidate.get("share_hash") or resource_share_hash(candidate["url"]),
-                "115 已受理转存请求",
-            )
-            provider_state = str(result.get("provider_state") or "unknown")
-            provider_id = str(result.get("provider_receive_id") or "").strip() or None
-            provider_target = (
-                str(result.get("provider_target_cid") or result.get("target_cid") or "").strip()
-                or None
-            )
-            target_cid = str(result.get("target_cid") or "").strip()
-            if provider_target and target_cid and (provider_target != target_cid):
-                detail = "115 返回的目标目录与本次选择不一致"
-                self.store.update_transfer(
-                    transfer["id"],
-                    state="failed",
-                    failure_code="provider_target_mismatch",
-                    receive_phase="failed",
-                    **{
-                        **self._provider_transfer_fields(result, result.get("target_cid")),
-                        "provider_message": detail,
-                    },
-                )
-                self.store.fail(
-                    task["id"],
-                    "transfer",
-                    "provider_target_mismatch",
-                    detail,
-                    False,
-                    TaskState.PENDING_TRANSFER,
-                )
+                result = {**result, "target_cid": cid}
+            recorded = self._record_submission(task, transfer, candidate, result, baseline)
+            if recorded is None:
                 return
-            if provider_state == "failed":
-                detail = self._provider_failure_detail(result)
-                self.store.update_transfer(
-                    transfer["id"],
-                    state="failed",
-                    failure_code="provider_receive_failed",
-                    receive_phase="failed",
-                    provider_terminal_at=iso(),
-                    **self._provider_transfer_fields(result, result.get("target_cid")),
-                )
-                self.store.fail(
-                    task["id"],
-                    "transfer",
-                    "provider_receive_failed",
-                    detail,
-                    False,
-                    TaskState.PENDING_TRANSFER,
-                )
-                return
-            refs = self._provider_file_refs_to_files(
-                result.get("provider_file_refs"), str(transfer.get("target_dir") or "")
-            )
-            if provider_state == "completed" and (not refs):
-                phase = "provider_completed"
-            elif provider_state == "completed":
-                phase = "discovered"
-            elif provider_state in {"duplicate", "already_received"} and (not provider_id):
-                phase = "reconciling"
-            elif provider_state == "pending" and provider_id:
-                phase = "waiting_confirmation"
-            elif provider_state == "pending":
-                phase = "reconciling"
-            else:
-                phase = "reconciling"
-            now = utcnow()
-            provider_deadline = (
-                now + timedelta(seconds=TRANSFER_CONFIRMATION_DEADLINE_SECONDS)
-                if provider_id and provider_state in {"pending", "duplicate", "already_received"}
-                else now + timedelta(seconds=TRANSFER_UNCONFIRMED_WINDOW_SECONDS)
-            )
-            transfer = self.store.update_transfer(
-                transfer["id"],
-                state="transferring",
-                submit_result={
-                    "result": result,
-                    "baselineIds": [item["id"] for item in baseline.files],
-                    "snapshotTruncated": baseline.truncated,
-                },
-                discovered_files=refs,
-                stable_observations=0,
-                receive_phase=phase,
-                deadline_at=iso(provider_deadline),
-                provider_unconfirmed_checks=0,
-                **self._provider_transfer_fields(result, result.get("target_cid")),
-            )
+            transfer = recorded
         transfer_action, completion_term = self._transfer_terms(candidate["transfer_url"])
         shared_action = "转存" if completion_term == "转存" else "离线下载"
         self.store.transition(
@@ -1016,6 +821,239 @@ class TransferStage:
             else f"{transfer_action}进行中，{completion_term}完成后将继续处理",
             {"transfer_job_id": transfer["id"], "cloud_drive_id": drive["id"]},
             utcnow(),
+        )
+
+    async def _offload_once(
+        self, task: dict, transfer: dict, candidate: dict, client: Any,
+        submission_url: str, physical_dir: str, cid: str | None, file_ids: list[str] | None,
+    ) -> dict | None:
+        """Submit only after the final authorization check. Never replay an ambiguous write."""
+        try:
+            result = await client.offload(
+                submission_url,
+                physical_dir,
+                target_cid=cid, file_ids=file_ids,
+            )
+            if not isinstance(result, dict):
+                raise Pan115ShareUncertainError("115 未返回转存结果")
+            return result
+        except Pan115AccessCodeError as exc:
+            self._fail_access_code(task, transfer, candidate, exc)
+            return None
+        except Pan115ShareInvalidError as exc:
+            self.store.update_transfer(transfer["id"], state="failed", failure_code=exc.code)
+            await self._retire_share_if_corroborated(candidate, exc.code, str(exc))
+            schedule_invalid_share_retry(self.store, task, str(exc))
+            return None
+        except Pan115ShareNotReceivableError as exc:
+            detail = str(exc)
+            self.store.update_transfer(
+                transfer["id"],
+                state="failed",
+                failure_code="share_not_receivable",
+                receive_phase="failed",
+                provider_code=exc.provider_code,
+                provider_message=detail,
+                provider_terminal_at=iso(),
+            )
+            self.resources.mark_share_suspected(
+                candidate.get("share_hash") or resource_share_hash(candidate["url"]),
+                "share_not_receivable",
+                detail,
+            )
+            self.store.fail(
+                task["id"],
+                "transfer",
+                "share_not_receivable",
+                f"{detail}；已把这个来源排到最后，重新检索时优先换源",
+                exc.provider_code == "4100018",
+                TaskState.PENDING_SEARCH,
+            )
+            return None
+        except Pan115ShareReceiveRejectedError as exc:
+            detail = "115 拒绝了转存请求，未判定分享失效；请确认目标目录和 Cookie 后重试" + (
+                f"（错误码 {exc.provider_code}）" if exc.provider_code else ""
+            )
+            self.store.update_transfer(
+                transfer["id"],
+                state="failed",
+                failure_code="share_receive_rejected",
+                receive_phase="failed",
+                provider_code=exc.provider_code,
+                provider_message=detail,
+                provider_terminal_at=iso(),
+            )
+            if await self._retire_share_if_corroborated(
+                candidate, "share_receive_rejected", detail
+            ):
+                schedule_invalid_share_retry(
+                    self.store, task, f"{detail}；PanSou 复检同样判定失效"
+                )
+                return None
+            self.store.fail(
+                task["id"],
+                "transfer",
+                "share_receive_rejected",
+                detail,
+                exc.provider_code == "4200045",
+                TaskState.PENDING_TRANSFER,
+            )
+            return None
+        except Pan115OfflineRejectedError as exc:
+            detail = str(exc)
+            self.store.update_transfer(
+                transfer["id"],
+                state="failed",
+                failure_code="offline_link_rejected",
+                receive_phase="failed",
+                provider_code=exc.provider_code,
+                provider_message=detail,
+                provider_terminal_at=iso(),
+            )
+            self.store.fail(
+                task["id"],
+                "transfer",
+                "offline_link_rejected",
+                detail,
+                False,
+                TaskState.PENDING_SEARCH,
+            )
+            return None
+        except Pan115ShareUncertainError as exc:
+            offline = transfer_type_for_url(
+                candidate.get("transfer_url") or candidate.get("url") or ""
+            ) in {"ed2k", "magnet"}
+            self.store.update_transfer(
+                transfer["id"],
+                state="failed",
+                failure_code="offline_unconfirmed"
+                if offline
+                else "share_unavailable_uncertain",
+            )
+            if not offline:
+                self.resources.mark_share_suspected(
+                    candidate.get("share_hash") or resource_share_hash(candidate["url"]),
+                    "share_unavailable_uncertain",
+                    str(exc),
+                )
+            self.store.fail(
+                task["id"],
+                "transfer",
+                "offline_unconfirmed" if offline else "share_unavailable_uncertain",
+                (
+                    "115 离线任务结果未确认，请先在 115 核对任务和目标目录；"
+                    if offline
+                    else "115 未确认本次接收是否生效，请先在 115 核对接收记录和目标目录；"
+                )
+                + f"{exc}",
+                False,
+                TaskState.PENDING_SEARCH,
+            )
+            return None
+        except Pan115PermanentError as exc:
+            detail = safe_error_text(exc)
+            self.store.update_transfer(
+                transfer["id"],
+                state="failed",
+                failure_code=exc.code,
+                receive_phase="failed",
+                provider_message=detail,
+                provider_terminal_at=iso(),
+            )
+            self.store.fail(
+                task["id"], "transfer", exc.code, detail, True, TaskState.PENDING_SEARCH
+            )
+            return None
+
+    def _record_submission(
+        self, task: dict, transfer: dict, candidate: dict, result: dict, baseline: TempSnapshot,
+    ) -> dict | None:
+        self.resources.clear_share_suspicion(
+            candidate.get("share_hash") or resource_share_hash(candidate["url"]),
+            "115 已受理转存请求",
+        )
+        provider_state = str(result.get("provider_state") or "unknown")
+        provider_id = str(result.get("provider_receive_id") or "").strip() or None
+        provider_target = (
+            str(result.get("provider_target_cid") or result.get("target_cid") or "").strip()
+            or None
+        )
+        target_cid = str(result.get("target_cid") or "").strip()
+        if provider_target and target_cid and (provider_target != target_cid):
+            detail = "115 返回的目标目录与本次选择不一致"
+            self.store.update_transfer(
+                transfer["id"],
+                state="failed",
+                failure_code="provider_target_mismatch",
+                receive_phase="failed",
+                **{
+                    **self._provider_transfer_fields(result, result.get("target_cid")),
+                    "provider_message": detail,
+                },
+            )
+            self.store.fail(
+                task["id"],
+                "transfer",
+                "provider_target_mismatch",
+                detail,
+                False,
+                TaskState.PENDING_TRANSFER,
+            )
+            return None
+        if provider_state == "failed":
+            detail = self._provider_failure_detail(result)
+            self.store.update_transfer(
+                transfer["id"],
+                state="failed",
+                failure_code="provider_receive_failed",
+                receive_phase="failed",
+                provider_terminal_at=iso(),
+                **self._provider_transfer_fields(result, result.get("target_cid")),
+            )
+            self.store.fail(
+                task["id"],
+                "transfer",
+                "provider_receive_failed",
+                detail,
+                False,
+                TaskState.PENDING_TRANSFER,
+            )
+            return None
+        refs = self._provider_file_refs_to_files(
+            result.get("provider_file_refs"), str(transfer.get("target_dir") or "")
+        )
+        if provider_state == "completed" and (not refs):
+            phase = "provider_completed"
+        elif provider_state == "completed":
+            phase = "discovered"
+        elif provider_state in {"duplicate", "already_received"} and (not provider_id):
+            phase = "reconciling"
+        elif provider_state == "pending" and provider_id:
+            phase = "waiting_confirmation"
+        elif provider_state == "pending":
+            phase = "reconciling"
+        else:
+            phase = "reconciling"
+        now = utcnow()
+        provider_deadline = (
+            now + timedelta(seconds=TRANSFER_CONFIRMATION_DEADLINE_SECONDS)
+            if provider_id and provider_state in {"pending", "duplicate", "already_received"}
+            else now + timedelta(seconds=TRANSFER_UNCONFIRMED_WINDOW_SECONDS)
+        )
+        return self.store.update_transfer(
+            transfer["id"],
+            state="transferring",
+            submit_result={
+                "result": result,
+                "baselineIds": [item["id"] for item in baseline.files],
+                "snapshotTruncated": baseline.truncated,
+            },
+            discovered_files=refs,
+            stable_observations=0,
+            receive_phase=phase,
+            deadline_at=iso(provider_deadline),
+            provider_unconfirmed_checks=0,
+            **self._provider_transfer_fields(result, result.get("target_cid")),
         )
 
     def _replacement_target_missing(self, task: Dict[str, Any], context: Any) -> bool:
@@ -1224,7 +1262,6 @@ class TransferStage:
         transfer_id = transfer["id"]
         task_id = task["id"]
         from app.contracts.episode_identity import EpisodeIdentityError
-        from app.repositories import write_transaction
 
         def active() -> bool:
             current = self.store.get_task(task_id)
@@ -1257,6 +1294,8 @@ class TransferStage:
             return
 
         if transfer["state"] not in ("completed", "failed", "cancelled"):
+            if self._defer_provider_poll(task, transfer, on_timeout=lambda: hold("identity_original_transfer_review")):
+                return
             _, client = self.dependencies.drive(context.drive_id)
             provider_id = transfer.get("provider_receive_id")
             target = await client.get_dir_id(transfer["target_dir"])
@@ -1286,6 +1325,20 @@ class TransferStage:
                     content_hash, original_target=target, submitted_at=since
                 )
             self._delivery_context(self.store.get_task(task_id))
+            observed_due = acquisition.future_provider_deadline(
+                transfer.get("provider_next_check_at"), status.get("providerNextCheckAt"))
+            if observed_due and status.get("state") != "failed":
+                with write_transaction(self.conn):
+                    if not active() or self._delivery_context(self.store.get_task(task_id)) != context:
+                        return
+                    acquisition.preserve_provider_deadline(self.conn, transfer, observed_due)
+                current = self.store.get_transfer(transfer_id)
+                if self._defer_provider_poll(task, current, on_timeout=lambda: hold("identity_original_transfer_review")):
+                    return
+                # A changed row must be evaluated anew. No additional provider IO.
+                if current["state"] not in {"completed", "failed", "cancelled"}:
+                    self.store.release(task_id, parse_iso(observed_due))
+                return
             if status.get("reason") == "original_request_ambiguous":
                 hold("identity_original_transfer_review")
                 return
@@ -1418,6 +1471,8 @@ class TransferStage:
                 TaskState.PENDING_TRANSFER,
             )
             return
+        if self._defer_provider_poll(task, transfer):
+            return
         drive, client = self.dependencies.drive(transfer["drive_id"])
         transfer_action, completion_term = self._transfer_terms(transfer.get("url"))
         if transfer["state"] == "failed":
@@ -1483,318 +1538,369 @@ class TransferStage:
                     transfer["id"], discovered_files=recovered, submit_result=submit_result
                 )
         if transfer["state"] != "completed":
-            last_checked = parse_iso(transfer.get("last_checked_at"))
-            phase_before = transfer.get("receive_phase") or "submitted"
-            floor = timedelta(
-                seconds=TRANSFER_STABILITY_POLL_SECONDS
-                if phase_before == "discovered"
-                else TRANSFER_DISCOVERY_POLL_SECONDS
-            )
-            if (
-                last_checked
-                and utcnow() - last_checked < floor
-                and (phase_before != "provider_completed")
-            ):
-                self.store.release(task["id"], last_checked + floor)
+            confirmed = await self._poll_received_files(task, transfer, client, target_dir, completion_term)
+            if confirmed is None:
                 return
-            deadline = parse_iso(transfer.get("deadline_at"))
-            deadline_expired = bool(deadline and utcnow() >= deadline)
+            transfer = confirmed
+        await self._settle_transfer(task, transfer, completion_term)
+
+    def _defer_provider_poll(self, task: dict, transfer: dict, on_timeout: Callable[[], None] | None = None) -> bool:
+        """Do not query any provider endpoint before its not-before time.
+
+        Preserve the original confirmation timeout, without a final remote probe.
+        """
+        now = utcnow()
+        due = parse_iso(transfer.get("provider_next_check_at"))
+        pending = (transfer["state"] == "transferring" or
+                   (on_timeout is not None and transfer["state"] not in {"completed", "failed", "cancelled"}))
+        if not pending or due is None or due <= now:
+            return False
+        current = self.store.get_task(task["id"])
+        if (current["state"] != "transferring" or current["transfer_job_id"] != transfer["id"]
+                or current.get("delivery_hold_reason")):
+            return True
+        deadline = parse_iso(transfer.get("deadline_at"))
+        if deadline and deadline <= now:
+            if on_timeout:
+                on_timeout()
+                return True
+            with self.conn:
+                changed = self.conn.execute(
+                    """UPDATE transfer_job SET state='failed',receive_phase='timed_out',
+                       failure_code='provider_unconfirmed',updated_at=?
+                       WHERE id=? AND state='transferring' AND updated_at=?""",
+                    (iso(now), transfer["id"], transfer["updated_at"]),
+                )
+                if changed.rowcount:
+                    self.store.fail(task["id"], "transfer", "provider_unconfirmed",
+                                    "已到核查期限，115 仍要求等待，未重复提交", False, TaskState.PENDING_TRANSFER)
+        else:
+            self.store.release(task["id"], min(due, deadline) if deadline else due)
+        return True
+
+    async def _poll_received_files(
+        self, task: dict, transfer: dict, client: Any, target_dir: str, completion_term: str,
+    ) -> dict | None:
+        """Return the confirmed transfer, or leave the task delayed or failed."""
+        last_checked = parse_iso(transfer.get("last_checked_at"))
+        phase_before = transfer.get("receive_phase") or "submitted"
+        floor = timedelta(
+            seconds=TRANSFER_STABILITY_POLL_SECONDS
+            if phase_before == "discovered"
+            else TRANSFER_DISCOVERY_POLL_SECONDS
+        )
+        if (
+            last_checked
+            and utcnow() - last_checked < floor
+            and (phase_before != "provider_completed")
+        ):
+            self.store.release(task["id"], last_checked + floor)
+            return None
+        deadline = parse_iso(transfer.get("deadline_at"))
+        deadline_expired = bool(deadline and utcnow() >= deadline)
+        submit_result = dict(transfer.get("submit_result") or {})
+        receive_result = submit_result.get("result") or {}
+        duplicate_share = receive_result.get("type") == "share" and receive_result.get(
+            "duplicate"
+        )
+        verify_hits = (
+            duplicate_share
+            and transfer.get("discovered_files")
+            and submit_result.get("duplicateSearchMatchedCount")
+        )
+        if verify_hits:
+            # A normal directory snapshot can be cached for 110 seconds.
+            # Sample known deep hits directly during the 30-second stability polls.
+            verified = await self._recover_duplicate_received_files(
+                task, client, transfer, target_dir
+            )
+            transfer = self.store.get_transfer(transfer["id"])
             submit_result = dict(transfer.get("submit_result") or {})
-            receive_result = submit_result.get("result") or {}
-            duplicate_share = receive_result.get("type") == "share" and receive_result.get(
-                "duplicate"
+            snapshot = TempSnapshot(verified, True, {})
+        else:
+            snapshot = await self._snapshot_temp(client, target_dir)
+        baseline_ids = set(submit_result.get("baselineIds") or [])
+        discovered = [item for item in snapshot.files if item["id"] not in baseline_ids]
+        submit_result["snapshotTruncated"] = snapshot.truncated
+        provider_id = (
+            str(
+                transfer.get("provider_receive_id")
+                or receive_result.get("provider_receive_id")
+                or ""
+            ).strip()
+            or None
+        )
+        provider_refs = (
+            transfer.get("provider_file_refs") or receive_result.get("provider_file_refs") or []
+        )
+        provider_files = self._provider_file_refs_to_files(
+            provider_refs, target_dir, snapshot.files, snapshot.directories
+        )
+        if not discovered and provider_files:
+            discovered = provider_files
+        if not discovered and receive_result.get("type") == "offline" and provider_id:
+            offline_status = await client.offline_task_status(provider_id)
+            submit_result["offlineStatus"] = offline_status
+            offline_state = str(offline_status.get("state") or "unknown")
+            offline_refs = offline_status.get("providerFileRefs") or []
+            offline_files = self._provider_file_refs_to_files(
+                offline_refs, target_dir, snapshot.files, snapshot.directories
             )
-            verify_hits = (
-                duplicate_share
-                and transfer.get("discovered_files")
-                and submit_result.get("duplicateSearchMatchedCount")
+            if offline_files:
+                discovered = offline_files
+            now = utcnow()
+            transfer = self.store.update_transfer(
+                transfer["id"],
+                submit_result=submit_result,
+                **self._provider_transfer_fields(
+                    {
+                        "provider_state": offline_state,
+                        "provider_receive_id": offline_status.get("providerReceiveId")
+                        or provider_id,
+                        "provider_progress": offline_status.get("providerProgress"),
+                        "provider_target_cid": offline_status.get("providerTargetCid")
+                        or receive_result.get("provider_target_cid"),
+                        "provider_file_refs": offline_refs,
+                        "provider_message": offline_status.get("providerMessage"),
+                        "provider_next_check_at": offline_status.get("providerNextCheckAt"),
+                        "provider_code": offline_status.get("providerCode")
+                        or receive_result.get("provider_code"),
+                    },
+                    receive_result.get("target_cid"),
+                    iso(now),
+                ),
+                last_receive_checked_at=iso(now),
+                receive_check_count=int(transfer.get("receive_check_count") or 0) + 1,
             )
-            if verify_hits:
-                # A normal directory snapshot can be cached for 110 seconds.
-                # Sample known deep hits directly during the 30-second stability polls.
-                verified = await self._recover_duplicate_received_files(
-                    task, client, transfer, target_dir
+            if offline_state == "failed" and (not discovered):
+                self.store.update_transfer(
+                    transfer["id"],
+                    state="failed",
+                    receive_phase="failed",
+                    failure_code="offline_provider_failed",
+                    provider_terminal_at=iso(now),
                 )
-                transfer = self.store.get_transfer(transfer["id"])
-                submit_result = dict(transfer.get("submit_result") or {})
-                snapshot = TempSnapshot(verified, True, {})
-            else:
-                snapshot = await self._snapshot_temp(client, target_dir)
-            baseline_ids = set(submit_result.get("baselineIds") or [])
-            discovered = [item for item in snapshot.files if item["id"] not in baseline_ids]
-            submit_result["snapshotTruncated"] = snapshot.truncated
-            provider_id = (
-                str(
-                    transfer.get("provider_receive_id")
-                    or receive_result.get("provider_receive_id")
-                    or ""
-                ).strip()
-                or None
-            )
-            provider_refs = (
-                transfer.get("provider_file_refs") or receive_result.get("provider_file_refs") or []
-            )
-            provider_files = self._provider_file_refs_to_files(
-                provider_refs, target_dir, snapshot.files, snapshot.directories
-            )
-            if not discovered and provider_files:
-                discovered = provider_files
-            if not discovered and receive_result.get("type") == "offline" and provider_id:
-                offline_status = await client.offline_task_status(provider_id)
-                submit_result["offlineStatus"] = offline_status
-                offline_state = str(offline_status.get("state") or "unknown")
-                offline_refs = offline_status.get("providerFileRefs") or []
-                offline_files = self._provider_file_refs_to_files(
-                    offline_refs, target_dir, snapshot.files, snapshot.directories
+                self.store.fail(
+                    task["id"],
+                    "transfer",
+                    "offline_provider_failed",
+                    f"115 离线任务失败：{offline_status.get('providerMessage') or '任务已失败'}",
+                    True,
+                    TaskState.PENDING_TRANSFER,
                 )
-                if offline_files:
-                    discovered = offline_files
-                now = utcnow()
+                return None
+            if self._defer_provider_poll(task, transfer):
+                return None
+            if offline_state == "pending":
                 transfer = self.store.update_transfer(
                     transfer["id"],
-                    submit_result=submit_result,
-                    **self._provider_transfer_fields(
-                        {
-                            "provider_state": offline_state,
-                            "provider_receive_id": offline_status.get("providerReceiveId")
-                            or provider_id,
-                            "provider_progress": offline_status.get("providerProgress"),
-                            "provider_target_cid": offline_status.get("providerTargetCid")
-                            or receive_result.get("provider_target_cid"),
-                            "provider_file_refs": offline_refs,
-                            "provider_message": offline_status.get("providerMessage"),
-                            "provider_next_check_at": offline_status.get("providerNextCheckAt"),
-                            "provider_code": offline_status.get("providerCode")
-                            or receive_result.get("provider_code"),
-                        },
-                        receive_result.get("target_cid"),
-                        iso(now),
-                    ),
-                    last_receive_checked_at=iso(now),
-                    receive_check_count=int(transfer.get("receive_check_count") or 0) + 1,
+                    receive_phase="waiting_confirmation",
+                    **self._confirmation_deadline_fields(transfer, now),
                 )
-                if offline_state == "failed" and (not discovered):
+        if not discovered and duplicate_share and not verify_hits:
+            recovered = await self._recover_duplicate_received_files(
+                task, client, transfer, target_dir
+            )
+            transfer = self.store.get_transfer(transfer["id"])
+            submit_result = dict(transfer.get("submit_result") or {})
+            submit_result["snapshotTruncated"] = snapshot.truncated
+            receive_result = submit_result.get("result") or receive_result
+            if recovered:
+                submit_result["snapshotTruncated"] = False
+                discovered = [item for item in recovered if item["id"] not in baseline_ids]
+        receive_status: Dict[str, Any] = {}
+        if not discovered and receive_result.get("type") == "share":
+            share_code = str(receive_result.get("share_code") or "").strip()
+            target_cid = str(receive_result.get("target_cid") or "").strip()
+            if share_code and target_cid:
+                receive_status = await client.share_receive_status(
+                    share_code,
+                    target_cid,
+                    submitted_at=transfer.get("submitted_at"),
+                    provider_receive_id=provider_id,
+                )
+                submit_result["receiveStatus"] = receive_status
+                now = utcnow()
+                receive_check_count = int(transfer.get("receive_check_count") or 0) + 1
+                status = receive_status.get("state") or "unknown"
+                if (
+                    status == "duplicate"
+                    or str(receive_status.get("providerCode") or "") == "4100024"
+                ):
+                    status = "already_received"
+                status_id = (
+                    str(receive_status.get("providerReceiveId") or provider_id or "").strip()
+                    or None
+                )
+                status_refs = receive_status.get("providerFileRefs") or []
+                status_files = self._provider_file_refs_to_files(
+                    status_refs, target_dir, snapshot.files, snapshot.directories
+                )
+                if status_files:
+                    discovered = status_files
+                provider_id = status_id
+                status_target = str(receive_status.get("providerTargetCid") or "").strip()
+                if status_target and status_target != target_cid:
                     self.store.update_transfer(
                         transfer["id"],
                         state="failed",
                         receive_phase="failed",
-                        failure_code="offline_provider_failed",
+                        failure_code="provider_target_mismatch",
                         provider_terminal_at=iso(now),
                     )
                     self.store.fail(
                         task["id"],
                         "transfer",
-                        "offline_provider_failed",
-                        f"115 离线任务失败：{offline_status.get('providerMessage') or '任务已失败'}",
-                        True,
+                        "provider_target_mismatch",
+                        "115 接收记录的目标目录与本次转存目录不一致",
+                        False,
                         TaskState.PENDING_TRANSFER,
                     )
-                    return
-                if offline_state == "pending":
+                    return None
+                not_found_since = transfer.get("receive_not_found_since")
+                if status in {"not_found", "unknown"} and not_found_since is None:
+                    not_found_since = iso(now)
+                status_result = {
+                    "provider_state": status,
+                    "provider_receive_id": status_id,
+                    "provider_progress": receive_status.get("providerProgress"),
+                    "provider_target_cid": receive_status.get("providerTargetCid"),
+                    "provider_file_refs": status_refs,
+                    "provider_message": receive_status.get("providerMessage"),
+                    "provider_next_check_at": receive_status.get("providerNextCheckAt"),
+                    "provider_code": receive_status.get("providerCode")
+                    or receive_result.get("provider_code"),
+                }
+                transfer = self.store.update_transfer(
+                    transfer["id"],
+                    submit_result=submit_result,
+                    **self._provider_transfer_fields(status_result, target_cid, iso(now)),
+                    receive_not_found_since=not_found_since,
+                    last_receive_checked_at=iso(now),
+                    receive_check_count=receive_check_count,
+                )
+                if status == "failed" and (not discovered):
+                    self.store.update_transfer(
+                        transfer["id"],
+                        state="failed",
+                        receive_phase="failed",
+                        failure_code="provider_receive_failed",
+                        provider_terminal_at=iso(now),
+                    )
+                    self.store.fail(
+                        task["id"],
+                        "transfer",
+                        "provider_receive_failed",
+                        f"115 明确返回失败：{receive_status.get('providerMessage') or '接收记录已失败'}",
+                        False,
+                        TaskState.PENDING_TRANSFER,
+                    )
+                    return None
+                if status == "completed" and (not discovered):
+                    self.store.update_transfer(
+                        transfer["id"],
+                        state="failed",
+                        receive_phase="failed",
+                        failure_code="provider_completed_no_files",
+                        provider_terminal_at=iso(now),
+                    )
+                    self.store.fail(
+                        task["id"],
+                        "transfer",
+                        "provider_completed_no_files",
+                        "115 已返回转存完成，但目标目录没有文件，请检查目标目录后重试",
+                        False,
+                        TaskState.PENDING_TRANSFER,
+                    )
+                    return None
+                if self._defer_provider_poll(task, transfer):
+                    return None
+                if status in {"pending", "duplicate", "already_received"} and status_id:
                     transfer = self.store.update_transfer(
                         transfer["id"],
                         receive_phase="waiting_confirmation",
                         **self._confirmation_deadline_fields(transfer, now),
                     )
-            if not discovered and duplicate_share and not verify_hits:
-                recovered = await self._recover_duplicate_received_files(
-                    task, client, transfer, target_dir
-                )
-                transfer = self.store.get_transfer(transfer["id"])
-                submit_result = dict(transfer.get("submit_result") or {})
-                submit_result["snapshotTruncated"] = snapshot.truncated
-                receive_result = submit_result.get("result") or receive_result
-                if recovered:
-                    submit_result["snapshotTruncated"] = False
-                    discovered = [item for item in recovered if item["id"] not in baseline_ids]
-            receive_status: Dict[str, Any] = {}
-            if not discovered and receive_result.get("type") == "share":
-                share_code = str(receive_result.get("share_code") or "").strip()
-                target_cid = str(receive_result.get("target_cid") or "").strip()
-                if share_code and target_cid:
-                    receive_status = await client.share_receive_status(
-                        share_code,
-                        target_cid,
-                        submitted_at=transfer.get("submitted_at"),
-                        provider_receive_id=provider_id,
-                    )
-                    submit_result["receiveStatus"] = receive_status
-                    now = utcnow()
-                    receive_check_count = int(transfer.get("receive_check_count") or 0) + 1
-                    status = receive_status.get("state") or "unknown"
-                    if (
-                        status == "duplicate"
-                        or str(receive_status.get("providerCode") or "") == "4100024"
-                    ):
-                        status = "already_received"
-                    status_id = (
-                        str(receive_status.get("providerReceiveId") or provider_id or "").strip()
-                        or None
-                    )
-                    status_refs = receive_status.get("providerFileRefs") or []
-                    status_files = self._provider_file_refs_to_files(
-                        status_refs, target_dir, snapshot.files, snapshot.directories
-                    )
-                    if status_files:
-                        discovered = status_files
-                    provider_id = status_id
-                    status_target = str(receive_status.get("providerTargetCid") or "").strip()
-                    if status_target and status_target != target_cid:
-                        self.store.update_transfer(
-                            transfer["id"],
-                            state="failed",
-                            receive_phase="failed",
-                            failure_code="provider_target_mismatch",
-                            provider_terminal_at=iso(now),
-                        )
-                        self.store.fail(
-                            task["id"],
-                            "transfer",
-                            "provider_target_mismatch",
-                            "115 接收记录的目标目录与本次转存目录不一致",
-                            False,
-                            TaskState.PENDING_TRANSFER,
-                        )
-                        return
-                    not_found_since = transfer.get("receive_not_found_since")
-                    if status in {"not_found", "unknown"} and not_found_since is None:
-                        not_found_since = iso(now)
-                    status_result = {
-                        "provider_state": status,
-                        "provider_receive_id": status_id,
-                        "provider_progress": receive_status.get("providerProgress"),
-                        "provider_target_cid": receive_status.get("providerTargetCid"),
-                        "provider_file_refs": status_refs,
-                        "provider_message": receive_status.get("providerMessage"),
-                        "provider_next_check_at": receive_status.get("providerNextCheckAt"),
-                        "provider_code": receive_status.get("providerCode")
-                        or receive_result.get("provider_code"),
-                    }
+                elif (
+                    status in {"duplicate", "already_received", "not_found", "unknown"}
+                    and (not status_id)
+                    and (not discovered)
+                ):
+                    checks = int(transfer.get("provider_unconfirmed_checks") or 0) + 1
                     transfer = self.store.update_transfer(
                         transfer["id"],
-                        submit_result=submit_result,
-                        **self._provider_transfer_fields(status_result, target_cid, iso(now)),
-                        receive_not_found_since=not_found_since,
-                        last_receive_checked_at=iso(now),
-                        receive_check_count=receive_check_count,
+                        receive_phase="reconciling",
+                        provider_unconfirmed_checks=checks,
                     )
-                    if status == "failed" and (not discovered):
+                    if checks >= TRANSFER_UNCONFIRMED_MAX_CHECKS or deadline_expired:
                         self.store.update_transfer(
                             transfer["id"],
                             state="failed",
-                            receive_phase="failed",
-                            failure_code="provider_receive_failed",
+                            receive_phase="duplicate_unresolved",
+                            failure_code="provider_unconfirmed",
                             provider_terminal_at=iso(now),
                         )
                         self.store.fail(
                             task["id"],
                             "transfer",
-                            "provider_receive_failed",
-                            f"115 明确返回失败：{receive_status.get('providerMessage') or '接收记录已失败'}",
+                            "provider_unconfirmed",
+                            "原转存尚未确认，请核对 115 接收记录与目录",
                             False,
                             TaskState.PENDING_TRANSFER,
                         )
-                        return
-                    if status == "completed" and (not discovered):
-                        self.store.update_transfer(
-                            transfer["id"],
-                            state="failed",
-                            receive_phase="failed",
-                            failure_code="provider_completed_no_files",
-                            provider_terminal_at=iso(now),
-                        )
-                        self.store.fail(
-                            task["id"],
-                            "transfer",
-                            "provider_completed_no_files",
-                            "115 已返回转存完成，但目标目录没有文件，请检查目标目录后重试",
-                            False,
-                            TaskState.PENDING_TRANSFER,
-                        )
-                        return
-                    if status in {"pending", "duplicate", "already_received"} and status_id:
-                        transfer = self.store.update_transfer(
-                            transfer["id"],
-                            receive_phase="waiting_confirmation",
-                            **self._confirmation_deadline_fields(transfer, now),
-                        )
-                    elif (
-                        status in {"duplicate", "already_received", "not_found", "unknown"}
-                        and (not status_id)
-                        and (not discovered)
-                    ):
-                        checks = int(transfer.get("provider_unconfirmed_checks") or 0) + 1
-                        transfer = self.store.update_transfer(
-                            transfer["id"],
-                            receive_phase="reconciling",
-                            provider_unconfirmed_checks=checks,
-                        )
-                        if checks >= TRANSFER_UNCONFIRMED_MAX_CHECKS or deadline_expired:
-                            self.store.update_transfer(
-                                transfer["id"],
-                                state="failed",
-                                receive_phase="duplicate_unresolved",
-                                failure_code="provider_unconfirmed",
-                                provider_terminal_at=iso(now),
-                            )
-                            self.store.fail(
-                                task["id"],
-                                "transfer",
-                                "provider_unconfirmed",
-                                "原转存尚未确认，请核对 115 接收记录与目录",
-                                False,
-                                TaskState.PENDING_TRANSFER,
-                            )
-                            return
-            checks_exhausted = (
-                int(transfer.get("receive_check_count") or 0) >= TRANSFER_RECEIVE_MAX_CHECKS
-            )
-            if (deadline_expired or checks_exhausted) and (not discovered):
-                self.store.update_transfer(
-                    transfer["id"],
-                    state="failed",
-                    receive_phase="timed_out",
-                    failure_code="transfer_timeout",
-                )
-                self.store.fail(
-                    task["id"],
-                    "transfer",
-                    "transfer_timeout",
-                    f"115 {completion_term} 90 分钟内未完成，未确认文件进入临时目录",
-                    False,
-                    TaskState.PENDING_TRANSFER,
-                )
-                return
-            previous = transfer.get("discovered_files") or []
-            same_sizes = bool(discovered) and self.dependencies.file_sizes(
-                discovered
-            ) == self.dependencies.file_sizes(previous)
-            stable = int(transfer.get("stable_observations") or 0) + 1 if same_sizes else 0
-            phase = transfer.get("receive_phase") or "submitted"
-            if discovered and (not previous) and (phase != "discovered"):
-                self.store.transition(
-                    task["id"], TaskState.TRANSFERRING, "transfer", "已发现文件，正在确认文件稳定"
-                )
-                phase = "discovered"
-            if stable >= 2:
-                phase = "completed"
-            transfer = self.store.update_transfer(
+                        return None
+        checks_exhausted = (
+            int(transfer.get("receive_check_count") or 0) >= TRANSFER_RECEIVE_MAX_CHECKS
+        )
+        if (deadline_expired or checks_exhausted) and (not discovered):
+            self.store.update_transfer(
                 transfer["id"],
-                discovered_files=discovered,
-                stable_observations=stable,
-                last_checked_at=iso(),
-                receive_phase=phase,
-                state="completed" if stable >= 2 else "transferring",
-                submit_result=submit_result,
+                state="failed",
+                receive_phase="timed_out",
+                failure_code="transfer_timeout",
             )
-            if transfer["state"] != "completed":
-                delay = (
-                    TRANSFER_STABILITY_POLL_SECONDS
-                    if discovered
-                    else TRANSFER_DISCOVERY_POLL_SECONDS
-                )
-                self.store.release(task["id"], utcnow() + timedelta(seconds=delay))
-                return
+            self.store.fail(
+                task["id"],
+                "transfer",
+                "transfer_timeout",
+                f"115 {completion_term} 90 分钟内未完成，未确认文件进入临时目录",
+                False,
+                TaskState.PENDING_TRANSFER,
+            )
+            return None
+        previous = transfer.get("discovered_files") or []
+        same_sizes = bool(discovered) and self.dependencies.file_sizes(
+            discovered
+        ) == self.dependencies.file_sizes(previous)
+        stable = int(transfer.get("stable_observations") or 0) + 1 if same_sizes else 0
+        phase = transfer.get("receive_phase") or "submitted"
+        if discovered and (not previous) and (phase != "discovered"):
+            self.store.transition(
+                task["id"], TaskState.TRANSFERRING, "transfer", "已发现文件，正在确认文件稳定"
+            )
+            phase = "discovered"
+        if stable >= 2:
+            phase = "completed"
+        transfer = self.store.update_transfer(
+            transfer["id"],
+            discovered_files=discovered,
+            stable_observations=stable,
+            last_checked_at=iso(),
+            receive_phase=phase,
+            state="completed" if stable >= 2 else "transferring",
+            submit_result=submit_result,
+        )
+        if transfer["state"] != "completed":
+            delay = (
+                TRANSFER_STABILITY_POLL_SECONDS
+                if discovered
+                else TRANSFER_DISCOVERY_POLL_SECONDS
+            )
+            self.store.release(task["id"], utcnow() + timedelta(seconds=delay))
+            return None
+        return transfer
+
+    async def _settle_transfer(self, task: dict, transfer: dict, completion_term: str) -> None:
         if task["media_kind"] == "tv":
             self._delivery_context(task)
             from app.services.episode_identity.execution_files import settle_received_files_async
@@ -1846,13 +1952,20 @@ class TransferStage:
             self.store.release(task["id"],last+timedelta(seconds=delay))
             return False
         try:
-            state, files = await acquisition.observe(client, transfer, binding)
+            state, files, due = await acquisition.observe(client, transfer, binding)
         except (ValueError, FileNotFoundError):
-            state, files = "incomplete", []
+            state, files, due = "incomplete", [], None
         current=self.store.get_task(task["id"])
         if current["state"]!="transferring" or current.get("delivery_hold_reason") or current["transfer_job_id"]!=transfer["id"]:
             return False
         self._delivery_context(current)
+        if due:
+            with write_transaction(self.conn):
+                acquisition.preserve_provider_deadline(self.conn, transfer, due)
+            latest = self.store.get_transfer(transfer["id"])
+            if not self._defer_provider_poll(current, latest):
+                self.store.release(task["id"], parse_iso(due))
+            return False
         deadline = parse_iso(transfer.get("deadline_at"))
         evidence = dict(transfer["submit_result"])
         # A poll already in flight can deliver the second verified sample at the deadline.

@@ -307,6 +307,10 @@ class ServiceProxy:
     def __getattr__(self, name: str):
         return getattr(self.initialize(), name)
 
+    async def bootstrap(self) -> None:
+        # A retained startup callback must always use this lifespan's owners.
+        await self.initialize().bootstrap()
+
     async def close(self) -> None:
         if self._instance is not None:
             instance, self._instance = self._instance, None

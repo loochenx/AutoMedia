@@ -1,11 +1,13 @@
-import httpx
 import logging
 import asyncio
 from time import monotonic
 from typing import List, Dict, Any, Optional
 
+import httpx
+
 from app.config import DEFAULT_TMDB_API_BASE_URL
 from app.contracts.episodes import AirState, schedule_state
+from app.services.http_clients import service_client
 
 logger = logging.getLogger("tmdb")
 
@@ -140,7 +142,7 @@ class TMDBClient:
             params["year"] = str(year)
 
         try:
-            async with self._httpx_client() as client:
+            async with service_client("tmdb", self.proxy, self._httpx_client) as client:
                 resp = await client.get(f"{self.base_url}/search/movie", params=params)
                 resp.raise_for_status()
                 results = resp.json()["results"]
@@ -176,7 +178,7 @@ class TMDBClient:
             params["first_air_date_year"] = str(year)
 
         try:
-            async with self._httpx_client() as client:
+            async with service_client("tmdb", self.proxy, self._httpx_client) as client:
                 resp = await client.get(f"{self.base_url}/search/tv", params=params)
                 resp.raise_for_status()
                 results = resp.json()["results"]
@@ -214,7 +216,7 @@ class TMDBClient:
         }
 
         try:
-            async with self._httpx_client() as client:
+            async with service_client("tmdb", self.proxy, self._httpx_client) as client:
                 resp = await client.get(f"{self.base_url}/tv/{tmdb_id}", params=params, timeout=10.0)
                 resp.raise_for_status()
                 detail = resp.json()
@@ -287,7 +289,7 @@ class TMDBClient:
     async def season_episodes(self, tmdb_id: int, season: int) -> List[Dict[str, Any]]:
         """Return episode air dates for one season; future episodes stay cached but are not aired."""
         params = {"api_key": self.api_key, "language": "zh-CN"}
-        async with self._httpx_client() as client:
+        async with service_client("tmdb", self.proxy, self._httpx_client) as client:
             response = await client.get(
                 f"{self.base_url}/tv/{int(tmdb_id)}/season/{int(season)}",
                 params=params,
@@ -316,7 +318,7 @@ class TMDBClient:
         covers both the season record and every episode in it.
         """
         params = {"api_key": self.api_key, "language": "zh-CN"}
-        async with self._httpx_client() as client:
+        async with service_client("tmdb", self.proxy, self._httpx_client) as client:
             response = await client.get(
                 f"{self.base_url}/tv/{int(tmdb_id)}/season/{int(season)}",
                 params=params,
@@ -364,7 +366,7 @@ class TMDBClient:
         """
 
         params = {"api_key": self.api_key, "language": "zh-CN"}
-        async with self._httpx_client() as client:
+        async with service_client("tmdb", self.proxy, self._httpx_client) as client:
             response = await client.get(
                 f"{self.base_url}/tv/{int(tmdb_id)}/episode_groups",
                 params=params, timeout=10.0,
@@ -391,7 +393,7 @@ class TMDBClient:
         """
 
         params = {"api_key": self.api_key, "language": "zh-CN"}
-        async with self._httpx_client() as client:
+        async with service_client("tmdb", self.proxy, self._httpx_client) as client:
             response = await client.get(
                 f"{self.base_url}/tv/episode_group/{group_id}",
                 params=params, timeout=10.0,
@@ -423,7 +425,7 @@ class TMDBClient:
     async def media_details(self, media_type: str, tmdb_id: int, *, include_specials: bool = False) -> Dict[str, Any]:
         kind = "movie" if media_type == "movie" else "tv"
         params = {"api_key": self.api_key, "language": "zh-CN"}
-        async with self._httpx_client() as client:
+        async with service_client("tmdb", self.proxy, self._httpx_client) as client:
             response = await client.get(
                 f"{self.base_url}/{kind}/{int(tmdb_id)}", params=params, timeout=10.0
             )
@@ -461,7 +463,7 @@ class TMDBClient:
     async def ping(self) -> bool:
         params = {"api_key": self.api_key}
         try:
-            async with self._httpx_client() as client:
+            async with service_client("tmdb", self.proxy, self._httpx_client) as client:
                 resp = await client.get(f"{self.base_url}/configuration", params=params, timeout=5.0)
                 return resp.status_code == 200
         except Exception:

@@ -265,3 +265,40 @@ def test_migrated_caption_can_prove_wrong_target_without_unlocking_other_files(m
     assert child["replaces_task_id"] == r.task["id"]
     assert r.engine.store.get_transfer(r.transfer["id"]) == r.transfer
     r.drive.assert_not_called()
+
+
+def test_inherited_provider_wait_does_not_change_original_request(cutover, monkeypatch):
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import AsyncMock
+    r = cutover
+    due = (datetime.now(timezone.utc) + timedelta(minutes=20)).isoformat()
+    key, transfer_id = r.task["id"], r.transfer["id"]
+    with r.conn:
+        r.conn.execute("UPDATE pipeline_task SET state='transferring',failure_code=NULL,delivery_hold_reason=NULL WHERE id=?", (key,))
+        r.conn.execute("UPDATE transfer_job SET state='transferring',provider_receive_id='original',provider_target_cid='42',deadline_at=? WHERE id=?",
+                       ((datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(), transfer_id))
+    task = r.engine.store.get_task(key)
+    evidence = r.engine.store.get_transfer(transfer_id)
+    ctx = SimpleNamespace(drive_id=evidence["drive_id"], transfer_target_dir=evidence["target_dir"])
+    stage = r.engine.transfer
+    provider = SimpleNamespace(get_dir_id=AsyncMock(return_value="42"),
+                               share_receive_status=AsyncMock(return_value={"found":True,"state":"pending",
+                                   "providerReceiveId":"original","providerNextCheckAt":due}),
+                               offload=AsyncMock())
+    provider.offline_task_status = provider.share_receive_status
+    from dataclasses import replace
+    stage = type(stage)(replace(stage.dependencies, drive=lambda *_: ({"id": ctx.drive_id}, provider)))
+    monkeypatch.setattr(stage, "_delivery_context", lambda *_:ctx)
+    saved = r.conn.execute("SELECT * FROM episode_cutover_request WHERE transfer_id=?", (transfer_id,)).fetchone()
+    observation = {**dict(saved), "authorized_at": evidence["submitted_at"], "source_json":None}
+    asyncio.run(stage._confirm_inherited(task,evidence,observation))
+    latest = r.engine.store.get_transfer(transfer_id)
+    assert latest["provider_next_check_at"] == due
+    assert latest["submit_result_json"] == evidence["submit_result_json"]
+    assert latest["discovered_files_json"] == evidence["discovered_files_json"]
+    assert r.engine.store.get_task(key)["next_run_at"] == due
+    asyncio.run(stage._confirm_inherited(r.engine.store.get_task(key),latest,observation))
+    provider.get_dir_id.assert_awaited_once()
+    provider.share_receive_status.assert_awaited_once()
+    provider.offload.assert_not_awaited()

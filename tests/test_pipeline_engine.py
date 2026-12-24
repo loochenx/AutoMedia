@@ -3343,13 +3343,21 @@ def test_notice_retry_survives_restart_and_unknown_delivery_is_not_reposted(tmp_
     assert retry_at >= iso(utcnow() + timedelta(seconds=115))
     restart = PipelineStore(conn)
     assert restart.ingest_notices_due() == []
+    restart.defer_ingest_notice([task["id"]], 86400)
+    delayed = conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0]
+    assert iso(utcnow() + timedelta(seconds=86398)) <= delayed <= iso(utcnow() + timedelta(days=1))
+    assert PipelineStore(conn).ingest_notices_due() == []
+    assert conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0] == delayed
+    restart.defer_ingest_notice([task["id"]], 10**12)
+    assert conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0] == datetime.max.replace(tzinfo=timezone.utc).isoformat()
     with conn:
         conn.execute("UPDATE telegram_notice_backoff SET retry_at=?", (iso(),))
-    engine.notify.send.side_effect = NoticeUnconfirmed()
+    engine.notify.send.side_effect = NoticeUnconfirmed(retry_after=86400)
     asyncio.run(engine._flush_ingest_notices())
     assert engine.store.get_task(task["id"])["notified_at"] is None
     assert engine.store.get_task(task["id"])["notice_attempted_at"]
     assert restart.ingest_notices_due() == []
+    assert conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0] >= iso(utcnow() + timedelta(seconds=86398))
     conn.close()
 
 
@@ -4424,7 +4432,7 @@ def test_last_batch_observation_at_deadline_is_saved(monkeypatch, state, stable)
                 "deadline_at": utcnow().isoformat(), "updated_at": "v1"}
     stage.store.get_task.return_value = task
     stage.conn.execute.return_value.rowcount = 1
-    monkeypatch.setattr("app.services.pipeline_transfer.acquisition.observe", AsyncMock(return_value=(state, files)))
+    monkeypatch.setattr("app.services.pipeline_transfer.acquisition.observe", AsyncMock(return_value=(state, files, None)))
     registered = MagicMock()
     monkeypatch.setattr("app.services.pipeline_transfer.acquisition.register_files", registered)
     assert asyncio.run(TransferStage._confirm_batch(stage, task, transfer, None, {"transfer_id": "batch"})) is stable
@@ -4433,3 +4441,83 @@ def test_last_batch_observation_at_deadline_is_saved(monkeypatch, state, stable)
     args = stage.conn.execute.call_args.args
     assert "last_checked_at" in args[0] and "receive_check_count" in args[0]
     assert any(f'"observation": "{state}"' in str(value) for value in args[1])
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_provider_not_before_precedes_directory_or_history_calls(tmp_path, monkeypatch, expired):
+    conn, engine = engine_for(tmp_path)
+    sub = movie_subscription("provider-poll-hold")
+    engine.subscription_repo.add(sub)
+    task = _task_in_transferring(engine, sub)
+    transfer = engine.store.find_or_create_transfer(
+        task["id"], "https://115.com/s/provider-poll-hold", "drive", engine._transfer_target_dir(task),
+    )
+    deadline = utcnow() + timedelta(minutes=-1 if expired else 5)
+    engine.store.update_transfer(
+        transfer["id"], state="transferring", provider_next_check_at=iso(utcnow() + timedelta(hours=24)), deadline_at=iso(deadline)
+    )
+    drive = Mock(side_effect=AssertionError("no provider attempt"))
+    monkeypatch.setattr(engine, "_drive", drive)
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    drive.assert_not_called()
+    after = engine.store.get_task(task["id"])
+    if expired:
+        assert after["state"] == "failed" and after["failure_code"] == "provider_unconfirmed"
+        assert not after["retryable"]
+    else:
+        assert after["next_run_at"] == iso(deadline)
+        assert after["state"] == "transferring"
+    conn.close()
+
+
+@pytest.mark.parametrize("status,header,seconds", [
+    (429, "7200", 7200), (503, "7200", 7200), (503, "86400", 86400),
+    (503, "60", 1800), (429, "0", 1800), (503, "not-a-delay", 1800),
+    (503, None, 1800),
+])
+def test_link_check_worker_honors_provider_not_before(monkeypatch, tmp_path, status, header, seconds):
+    import httpx
+    from app.pipeline_store import common, lifecycle
+    from app.services import pipeline_transfer
+
+    conn, engine = engine_for(tmp_path)
+    task, candidate = ready_for_submit(monkeypatch, engine, "link-check-retry-after")
+    now = [utcnow()]
+    for module in (common, lifecycle, pipeline_transfer):
+        monkeypatch.setattr(module, "utcnow", lambda: now[0])
+    requests = []
+    def respond(request):
+        requests.append(request.url.path)
+        return httpx.Response(status, headers={"Retry-After": header} if header is not None else {})
+
+    provider = PansouSearchEngine("http://pansou.test", transport=httpx.MockTransport(respond))
+    async def check(_items):
+        # Exercise the real HTTP parser on the real worker's selected candidate.
+        return await provider.check_links([{"url": candidate["transfer_url"]}])
+
+    monkeypatch.setattr(engine, "_pansou_check", check)
+    drive = Mock(side_effect=AssertionError("115 request must not occur during link backoff"))
+    monkeypatch.setattr(engine, "_drive", drive)
+    initial = engine.store.get_task(task["id"])
+    asyncio.run(engine._worker_step())
+    saved = engine.store.get_task(task["id"])
+    due = now[0] + timedelta(seconds=seconds)
+    assert saved["state"] == TaskState.PENDING_TRANSFER.value
+    assert saved["selected_candidate_id"] == initial["selected_candidate_id"]
+    assert saved["delivery_context_json"] == initial["delivery_context_json"]
+    assert saved["next_run_at"] == iso(due)
+    assert saved["lease_until"] is None and not saved["transfer_job_id"]
+    assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 0
+    assert requests == ["/api/check/links"]
+
+    now[0] = due - timedelta(microseconds=1)
+    assert engine.store.acquire_next() is None
+    assert requests == ["/api/check/links"]
+
+    now[0] = due
+    asyncio.run(engine._worker_step())
+    assert requests == ["/api/check/links"] * 2
+    assert engine.store.get_task(task["id"])["next_run_at"] == iso(due + timedelta(seconds=seconds))
+    drive.assert_not_called()
+    assert conn.execute("SELECT COUNT(*) FROM transfer_job").fetchone()[0] == 0
+    conn.close()

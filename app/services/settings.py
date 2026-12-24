@@ -11,6 +11,7 @@ from app.config import (
     save_config_and_secrets,
 )
 from app.services.strm import is_loopback_base_url
+from app.services.notify import valid_bot_token
 from app.services.tmdb import TMDBClient
 from app.application.pipeline_delivery_context import prepare_delivery_config
 from app.application.inventory_policy import prepare_inventory_policy
@@ -62,6 +63,8 @@ class SettingsApplicationService:
         return target, warning
 
     def _prepare(self, values: Dict[str, Any]) -> Tuple[AppConfig, Dict[str, str]]:
+        if values.get("tgBotToken") and not valid_bot_token(values["tgBotToken"]):
+            raise ValueError("Bot Token 格式无效")
         current = self.runtime.config
         config_values = current.to_dict()
         delivery = prepare_delivery_config(values.get("assetDelivery", getattr(current, "assetDelivery", None)))

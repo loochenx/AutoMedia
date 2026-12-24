@@ -3,9 +3,11 @@
 import asyncio
 import ipaddress
 import re
+import socket
 from collections.abc import Callable, Iterator
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import unquote, unquote_plus, urlencode
 from xml.etree import ElementTree as ET
@@ -25,6 +27,7 @@ from app.domain import (
     url_scheme,
 )
 from app.pipeline_store import iso, utcnow
+from app.retry_after import delta_seconds, not_before
 from app.security import redact_sensitive
 from app.services.external_enclosure import enclosure_url
 from app.services.pansou import PansouSearchEngine
@@ -58,6 +61,43 @@ class ExternalSourceError(RuntimeError):
         super().__init__(message)
 
 
+def _check_feed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+        raise ExternalSourceError("invalid_address")
+
+
+async def _feed_targets(url: httpx.URL, proxy: str | None) -> tuple[httpx.URL, ...]:
+    try:
+        literal = ipaddress.ip_address(url.host)
+    except ValueError:
+        pass
+    else:
+        _check_feed_ip(literal)
+        return (url,)
+
+    try:
+        answers = await asyncio.get_running_loop().getaddrinfo(
+            url.raw_host.decode("ascii"), url.port or (443 if url.scheme == "https" else 80),
+            type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP,
+        )
+    except OSError:
+        raise ExternalSourceError("unavailable") from None
+    if not answers:
+        raise ExternalSourceError("unavailable")
+    for family, _, _, _, peer in answers:
+        if family not in (socket.AF_INET, socket.AF_INET6) or (family == socket.AF_INET6 and (len(peer) != 4 or peer[-1])):
+            raise ExternalSourceError("invalid_address")
+        _check_feed_ip(ipaddress.ip_address(peer[0]))
+    # Pin direct connections to a validated answer. A configured proxy
+    # resolves the origin itself and must enforce its own address policy.
+    if proxy:
+        return (url,)
+    addresses = dict.fromkeys(row[4][0] for row in sorted(answers, key=lambda row: row[0] != socket.AF_INET))
+    return tuple(url.copy_with(host=address) for address in addresses)
+
+
 def public_address(source: ExternalSourceTest) -> str:
     try:
         url = httpx.URL(source.url)
@@ -74,10 +114,7 @@ def public_address(source: ExternalSourceTest) -> str:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", url.raw_host.decode()):
             raise ExternalSourceError("invalid_address") from None
     else:
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
-        if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
-            raise ExternalSourceError("invalid_address")
+        _check_feed_ip(ip)
     if source.token and (not source.token.isascii() or not source.token.isprintable()):
         raise ExternalSourceError("invalid_token")
     return f"{url.scheme}://{url.netloc.decode()}"
@@ -112,9 +149,11 @@ def _date(value: str) -> datetime | None:
 
 
 def _retry_after(value: str) -> str | None:
-    if re.fullmatch(r"\d{1,8}", value):
-        return iso(utcnow() + timedelta(seconds=int(value)))
-    date = _date(value)
+    now = utcnow()
+    seconds = delta_seconds(value)
+    if seconds is not None:
+        return iso(not_before(now, seconds))
+    date = _date(value) if len(value) <= 128 else None
     return iso(date) if date else None
 
 
@@ -405,26 +444,42 @@ class FeedClient:
         if self.checkpoint:
             self.checkpoint()
         try:
-            async with asyncio.timeout(30), httpx.AsyncClient(
-                proxy=self.proxy, follow_redirects=False, trust_env=False, timeout=15,
-            ) as client, client.stream("GET", url, headers=headers) as response:
-                if response.status_code == 304 and validators:
-                    return None
-                if response.status_code in {401, 403}:
-                    raise ExternalSourceError("unauthorized")
-                if response.status_code in {429, 503}:
-                    raise ExternalSourceError(
-                        "rate_limited" if response.status_code == 429 else "unavailable",
-                        _retry_after(response.headers.get("retry-after", "")),
-                    )
-                if response.status_code != 200:
-                    raise ExternalSourceError("unavailable")
-                data = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=65536):
-                    if len(data) + len(chunk) > MAX_BYTES:
-                        raise ExternalSourceError("too_large")
-                    data.extend(chunk)
-                return _xml(bytes(data)), response.headers
+            async with asyncio.timeout(30):
+                targets = await _feed_targets(url, self.proxy)
+                headers["Host"] = url.netloc.decode("ascii")
+                extensions = {"sni_hostname": url.raw_host.decode("ascii")}
+                async with httpx.AsyncClient(
+                    proxy=self.proxy, follow_redirects=False, trust_env=False, timeout=15,
+                ) as client, AsyncExitStack() as stack:
+                    for target in targets:
+                        try:
+                            response = await stack.enter_async_context(
+                                client.stream("GET", target, headers=headers, extensions=extensions)
+                            )
+                        except (httpx.ConnectError, httpx.ConnectTimeout):
+                            # Only connection establishment may try another validated
+                            # address. Never retry a response or a read/write error.
+                            continue
+                        break
+                    else:
+                        raise ExternalSourceError("unavailable")
+                    if response.status_code == 304 and validators:
+                        return None
+                    if response.status_code in {401, 403}:
+                        raise ExternalSourceError("unauthorized")
+                    if response.status_code in {429, 503}:
+                        raise ExternalSourceError(
+                            "rate_limited" if response.status_code == 429 else "unavailable",
+                            _retry_after(response.headers.get("retry-after", "")),
+                        )
+                    if response.status_code != 200:
+                        raise ExternalSourceError("unavailable")
+                    data = bytearray()
+                    async for chunk in response.aiter_bytes(chunk_size=65536):
+                        if len(data) + len(chunk) > MAX_BYTES:
+                            raise ExternalSourceError("too_large")
+                        data.extend(chunk)
+                    return _xml(bytes(data)), response.headers
         except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError):
             raise ExternalSourceError("unavailable") from None
 
