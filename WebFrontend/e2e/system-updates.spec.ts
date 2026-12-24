@@ -393,6 +393,12 @@ test("旧检查注明实际时间，主动重查前不声称实时最新，再�
   const posts: string[] = [];
   await page.route("**/api/v1/**", async route => {
     const r = route.request(), path = new URL(r.url()).pathname;
+    // Resolve is a receipt lookup (POST by API contract), never an install or a second check.
+    if (requested && path === `/api/v1/system/updates/requests/${requested}/resolve`) {
+      expect(r.method()).toBe("POST");
+      return route.fulfill({ json: { requestId: requested, state: phase === "succeeded" ? "finished" : "accepted",
+        operation: "check", run: { id: requested, phase, services: [], startedAt: recent } } });
+    }
     if (r.method() === "POST") {
       posts.push(path);
       expect(path).toBe("/api/v1/system/updates/check");
