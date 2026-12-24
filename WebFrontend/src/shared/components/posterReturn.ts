@@ -60,7 +60,15 @@ export function posterListPosition(location: Location, url: string) {
   const nestedPosition = typeof nested === "string" ? positions.get(nested) : undefined;
   if (nestedPosition?.url === url) return nestedPosition;
   const position = positions.get(posterReturnKey(location.state, url) ?? location.key);
-  return position?.url === url ? position : undefined;
+  return position?.url === url ? position : exactRowAnchor(location.state?.rowAnchor, url);
+}
+
+// Unlike the in-memory viewport, browser history state survives a hard reload.
+// A typed anchor only restores focus on its exact filtered list, never a route.
+export type RowAnchor = { id: string; url: string; top: number; pages: number };
+export function exactRowAnchor(row: RowAnchor | undefined, url: string) {
+  return row && row.url === url && typeof row.id === "string" && row.id.length > 0
+    && Number.isFinite(row.top) && Number.isSafeInteger(row.pages) && row.pages > 0 ? row : undefined;
 }
 
 export function posterReturnKey(state: unknown, url: string) {

@@ -195,7 +195,7 @@ test("失败任务在列表和详情页都显示原因", async ({ page }) => {
 
 test("只有错误码没有描述的失败任务仍然显示原因", async ({ page }) => {
   await page.goto("/jobs");
-  await expect(page.locator(".job-failure").filter({ hasText: "connecttimeout" })).toBeVisible();
+  await expect(page.locator(".job-failure").filter({ hasText: "连接超时，任务未完成。" })).toBeVisible();
 
   await page.goto("/jobs/job-3");
   await expect(page.getByRole("alert")).toContainText("连接超时，任务未完成。");
