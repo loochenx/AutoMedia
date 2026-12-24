@@ -156,17 +156,17 @@ def test_repeated_season_count_mismatch_rechecks_at_normal_cadence_then_recovers
         assert json.loads(result['metadata_json'])['complete'] is False
         return result
 
-    first = expect_wait(1, timedelta(minutes=1))
+    first = expect_wait(20, timedelta(minutes=1))
     assert '总表为 211 集，分季明细为 213 集' in first['failure_detail']
     # Reordering identical rows does not re-enable short retries.
     eps.reverse()
-    expect_wait(2, timedelta(hours=6))
+    expect_wait(21, timedelta(hours=6))
     # A different count or identity is new evidence, not the old disagreement.
     season['episodeCount'] = 212
-    expect_wait(3, timedelta(minutes=4))
+    expect_wait(22, timedelta(minutes=1))
     eps[0] = {**eps[0], 'id': 9001}
-    expect_wait(4, timedelta(minutes=8))
-    expect_wait(5, timedelta(hours=6))
+    expect_wait(23, timedelta(minutes=2))
+    expect_wait(24, timedelta(hours=6))
     assert [r[0] for r in conn.execute('SELECT complete FROM episode_provider_snapshot')] == [0] * 5
     season['episodeCount'] = len(eps)
     asyncio.run(handler.execute(jobs.get(job['id'])))
@@ -236,6 +236,19 @@ def test_count_drift_is_not_consecutive_across_transport_failure(tmp_path, monke
     source.media_details.side_effect = None
     again = run_attempt(3)
     assert again['failure_code'] == 'episode_metadata_count_mismatch'
-    assert datetime.fromisoformat(again['next_run_at']) == now + timedelta(minutes=4)
+    assert datetime.fromisoformat(again['next_run_at']) == now + timedelta(minutes=1)
     assert datetime.fromisoformat(run_attempt(4)['next_run_at']) == now + timedelta(hours=6)
     conn.close()
+
+def test_oscillating_counts_back_off_without_calling_them_stable():
+    from datetime import timedelta
+    from app.job_center.episode_identity_jobs import _count_drift_retry
+
+    job = {'attempt_count': 200, 'failure_code': 'episode_metadata_incomplete'}
+    for n, minutes in enumerate([1, 2, 4, 8, 15, 15, 15]):
+        count, delay = _count_drift_retry(job, str(n % 2))
+        assert delay == timedelta(minutes=minutes)
+        job.update(failure_code='episode_metadata_count_mismatch', metadata_json=json.dumps({
+            'countDriftSignature': str(n % 2), 'countDriftShortChecks': count,
+        }))
+    assert _count_drift_retry(job, '0') == (0, timedelta(hours=6))

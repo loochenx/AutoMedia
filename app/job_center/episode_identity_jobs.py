@@ -48,6 +48,19 @@ def _season_count_drift(value: ProviderSnapshot) -> tuple[str, str] | None:
     return digest(mismatch), f'TMDB 第 {number} 季总表为 {expected} 集，分季明细为 {actual} 集{extra}'
 
 
+def _count_drift_retry(job: dict, signature: str) -> tuple[int, timedelta]:
+    # The job can already have hundreds of attempts for other reasons. Its
+    # lifetime attempt_count is not evidence about a newly observed mismatch.
+    previous = (_json(job.get('metadata_json'))
+                if job.get('failure_code') == 'episode_metadata_count_mismatch' else {})
+    if previous.get('countDriftSignature') == signature:
+        return 0, MAX_METADATA_AGE
+    prior = previous.get('countDriftShortChecks', 0)
+    count = 1 + (prior if type(prior) is int and 0 <= prior <= 5 else 0)
+    # Even an oscillating upstream should not trigger a full fetch every minute.
+    return min(count, 5), timedelta(minutes=min(15, 2**(count - 1)))
+
+
 def enqueue_metadata_job(jobs: JobStore,tmdb_id: int,source: str='scheduled') -> dict:
     if type(tmdb_id) is not int or not 0<tmdb_id<2**63:raise ValueError('metadata_job_target_invalid')
     return jobs.enqueue(module='resources',kind='episode_metadata_sync',title='同步剧集编号资料',source=source,
@@ -273,18 +286,18 @@ class EpisodeIdentityJobs:
         deps.checkpoint(job['id'])
         complete = value.complete
         drift = None if complete else _season_count_drift(value)
-        metadata = {'tmdbId': tmdb_id, 'observationId': identifier, 'complete': complete}
+        metadata: dict[str, object] = {'tmdbId': tmdb_id, 'observationId': identifier, 'complete': complete}
+        interval = None
         if drift:
-            metadata['countDriftSignature'] = drift[0]
+            short_checks, interval = _count_drift_retry(job, drift[0])
+            metadata.update(countDriftSignature=drift[0], countDriftShortChecks=short_checks)
         deps.jobs.update_metadata(job['id'], metadata)
         series=deps.conn.execute('SELECT series_id FROM episode_external_series WHERE tmdb_id=?',(tmdb_id,)).fetchone()
         if series:
             self.enqueue_source_projection(series['series_id'])
         if drift:
-            repeated = (job.get('failure_code') == 'episode_metadata_count_mismatch'
-                        and _json(job.get('metadata_json')).get('countDriftSignature') == drift[0])
             self._defer(job, 'episode_metadata_count_mismatch', detail=drift[1] + '，稍后自动复核',
-                        interval=MAX_METADATA_AGE if repeated else None)
+                        interval=interval)
         if not complete:
             self._defer(job,'episode_metadata_incomplete')
         deps.jobs.finish(job['id'],'succeeded','已保存编号资料并发布逐集索引')
