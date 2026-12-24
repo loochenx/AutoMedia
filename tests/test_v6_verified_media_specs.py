@@ -111,7 +111,7 @@ def test_track_evidence_is_idempotent_conflict_preserving_and_expires_on_file_ch
     actual = record_inspected_tracks(conn, "a", fingerprint, media())
     record_inspected_tracks(conn, "a", fingerprint, media())
     assert existing_inspection(conn, "a") == actual
-    assert conn.execute("SELECT count(*) FROM media_specs_evidence").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM media_specs_evidence WHERE method='inspected_header_v1'").fetchone()[0] == 1
     record_inspected_tracks(conn, "a", fingerprint, hdr())
     assert existing_inspection(conn, "a").conflicts == ("conflicting_inspections",)
     conn.execute("UPDATE cloud_file SET size=101 WHERE id='a'")
@@ -119,7 +119,7 @@ def test_track_evidence_is_idempotent_conflict_preserving_and_expires_on_file_ch
     assert existing_inspection(conn, "a") is None
     with pytest.raises(ValueError, match="文件已变化"):
         record_inspected_tracks(conn, "a", fingerprint, media())
-    assert conn.execute("SELECT count(*) FROM media_specs_evidence").fetchone()[0] == 2
+    assert conn.execute("SELECT count(*) FROM media_specs_evidence WHERE method='inspected_header_v1'").fetchone()[0] == 2
     conn.close()
 
 

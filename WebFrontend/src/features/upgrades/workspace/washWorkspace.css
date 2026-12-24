@@ -1,0 +1,48 @@
+.wash-space { display:grid; gap:var(--s-5); min-width:0; overflow-wrap:anywhere; }
+.wash-space .page-header { margin:0; }
+.wash-space :is(h2,h3,p,dl,dd) { margin:0; }
+.wash-space [role=tabpanel]:not([hidden]),.wash-plan,.wash-list,.wash-line { display:grid; gap:var(--s-4); min-width:0; }
+.wash-select,.wash-stock,.wash-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s-4); }
+.wash-select { justify-self:start; max-width:100%; }
+.wash-select select { width:auto; max-width:100%; }
+.wash-stock details { min-width:0; }
+.wash-stock span,.wash-source small,.wash-line small,.wash-metrics dt { color:var(--muted); font-size:var(--fs-2); }
+.wash-toolbar { justify-content:space-between; }
+.wash-plan { border-block-start:1px solid var(--line); padding-block:var(--s-5); }
+.wash-metrics { display:flex; flex-wrap:wrap; gap:var(--s-4) var(--s-6); }
+.wash-metrics dd { font-weight:600; }
+.wash-options { border:0; min-inline-size:0; padding:0; margin:0; }
+.wash-source { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:var(--s-3); padding-block:var(--s-3); border-bottom:1px solid var(--line); }
+.wash-source input[type=radio] { width:16px; height:16px; padding:0; }
+.wash-source small { display:block; }
+.wash-line,.wash-list { margin-block-start:var(--s-3); }
+.wash-space summary { cursor:pointer; min-height:44px; padding-block:var(--s-4); }
+@media(max-width:520px) { .wash-space .page-header { flex-wrap:wrap; } .wash-space .page-actions { min-width:0; } .wash-cost { max-width:8rem; } }
+.wash-dialog .dialog-body,.wash-dialog .wash-notes,.wash-dialog .wash-list,.wash-dialog .wash-line,.wash-batches,.wash-batch {display:grid;gap:var(--s-4);min-width:0;overflow-wrap:anywhere}
+.wash-dialog :is(h3,p,dl,dd),.wash-pending p {margin:0}
+.wash-summary {display:grid;gap:var(--s-3);padding-block:var(--s-4);border-block:1px solid var(--line)}
+.wash-summary > div,.wash-batch-members > li,.wash-exception {display:flex;align-items:center;justify-content:space-between;gap:var(--s-3);flex-wrap:wrap}
+.wash-summary dt,.wash-batch small,.wash-batch-members li span:last-child {color:var(--muted);font-size:var(--fs-2)}
+.wash-batch {border-block-start:1px solid var(--line);padding-block:var(--s-4)}
+.wash-batch-members {list-style:none;padding:0;margin:0}
+.wash-batch-members li {padding-block:var(--s-3);border-block-start:1px solid var(--line)}
+.wash-pending {display:grid;gap:var(--s-3);border-inline-start:2px solid var(--line);padding-inline-start:var(--s-4)}
+.wash-dialog .dialog-footer {display:flex;flex-wrap:wrap}
+@media(max-width:520px){.wash-dialog .dialog-footer button {flex:1 1 auto;min-width:0}}
+.wash-dialog .wash-line,.wash-dialog .wash-list {gap:var(--s-2)}
+.wash-dialog[open] {width:min(560px,calc(100vw - 48px));height:fit-content}
+.wash-dialog .dialog-body {gap:var(--s-3);padding-block-start:var(--s-4);align-content:start;grid-auto-rows:max-content}
+@media(max-width:520px){.wash-dialog[open] {width:100%}}
+.wash-dialog .wash-consent-note {flex-basis:100%;font-size:var(--fs-2);line-height:1.5;display:grid;gap:var(--s-1)}
+.wash-dialog .dialog-footer {padding-block-start:var(--s-3);gap:var(--s-3);align-items:center}
+.wash-discovery,.wash-discovery-results {display:grid;gap:var(--s-3);min-width:0}
+.wash-discovery > button,.wash-discovery-results > button {justify-self:start;max-width:100%}
+.wash-discovery-results {border-top:1px solid var(--line);padding-block-start:var(--s-3)}
+.wash-discovery-results h3,.wash-plan h2[tabindex] {scroll-margin-top:calc(var(--s-6) + 64px);outline:none}
+.wash-batch[tabindex="-1"]:focus,.wash-batch-members li[tabindex="-1"]:focus {outline:none}
+.wash-decision {display:grid;gap:var(--s-5);min-width:0}
+.wash-version-diff {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s-4);padding-block:var(--s-4);border-block:1px solid var(--line)}
+.wash-version-diff dt {color:var(--muted);font-size:var(--fs-2)}
+.wash-version-diff dd {margin-top:var(--s-2);font-weight:600;overflow-wrap:anywhere}
+.wash-decision .button-row {flex-wrap:wrap}
+@media(max-width:520px){.wash-decision .button-row>button {flex:1 1 auto}}

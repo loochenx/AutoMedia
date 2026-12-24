@@ -1835,7 +1835,8 @@
               "media",
               "upgrade",
               "import",
-              "recycle"
+              "recycle",
+              "wash"
             ],
             "title": "Kind",
             "type": "string"
@@ -20607,12 +20608,1358 @@
         },
         "title": "VideoSizeCollectionRequest",
         "type": "object"
+      },
+      "WashBatchMember": {
+        "properties": {
+          "canRestore": {
+            "title": "Canrestore",
+            "type": "boolean"
+          },
+          "decisionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decisionid"
+          },
+          "episodeKey": {
+            "title": "Episodekey",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "receiptId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receiptid"
+          },
+          "restoreReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restorereason"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "waiting",
+              "review",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "episodeKey",
+          "state",
+          "reason",
+          "decisionId",
+          "canRestore",
+          "receiptId"
+        ],
+        "title": "WashBatchMember",
+        "type": "object"
+      },
+      "WashBatchPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WashBatchReceipt"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "WashBatchPage",
+        "type": "object"
+      },
+      "WashBatchReceipt": {
+        "properties": {
+          "additionalBytes": {
+            "title": "Additionalbytes",
+            "type": "integer"
+          },
+          "batchType": {
+            "default": "upgrade",
+            "enum": [
+              "upgrade",
+              "undo"
+            ],
+            "title": "Batchtype",
+            "type": "string"
+          },
+          "canCancel": {
+            "title": "Cancancel",
+            "type": "boolean"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/WashCounts"
+          },
+          "createdAt": {
+            "title": "Createdat",
+            "type": "string"
+          },
+          "deadlineAt": {
+            "title": "Deadlineat",
+            "type": "string"
+          },
+          "goal": {
+            "enum": [
+              "4k_hdr10_hevc",
+              "1080p_sdr_hevc"
+            ],
+            "title": "Goal",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "maxAdditionalBytes": {
+            "title": "Maxadditionalbytes",
+            "type": "integer"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/WashBatchMember"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "mode": {
+            "enum": [
+              "recommended",
+              "custom"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "originBatchId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Originbatchid"
+          },
+          "protectionUntil": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protectionuntil"
+          },
+          "scope": {
+            "enum": [
+              "season",
+              "series",
+              "movie"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "waiting",
+              "completed",
+              "partial",
+              "cancelled",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "tmdbId": {
+            "title": "Tmdbid",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "tmdbId",
+          "scope",
+          "season",
+          "goal",
+          "mode",
+          "createdAt",
+          "deadlineAt",
+          "state",
+          "counts",
+          "members",
+          "additionalBytes",
+          "maxAdditionalBytes",
+          "protectionUntil",
+          "canCancel"
+        ],
+        "title": "WashBatchReceipt",
+        "type": "object"
+      },
+      "WashCancel": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Operationid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "confirm"
+        ],
+        "title": "WashCancel",
+        "type": "object"
+      },
+      "WashCancelReceipt": {
+        "properties": {
+          "activeRemaining": {
+            "title": "Activeremaining",
+            "type": "integer"
+          },
+          "batch": {
+            "$ref": "#/components/schemas/WashBatchReceipt"
+          },
+          "batchId": {
+            "title": "Batchid",
+            "type": "string"
+          },
+          "operationId": {
+            "title": "Operationid",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "stopped",
+              "nothing_to_stop"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "queuedRemaining": {
+            "title": "Queuedremaining",
+            "type": "integer"
+          },
+          "recordedAt": {
+            "title": "Recordedat",
+            "type": "string"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "batchId",
+          "operationId",
+          "stopped",
+          "activeRemaining",
+          "queuedRemaining",
+          "outcome",
+          "recordedAt",
+          "batch"
+        ],
+        "title": "WashCancelReceipt",
+        "type": "object"
+      },
+      "WashCatalogSource": {
+        "properties": {
+          "canCheck": {
+            "title": "Cancheck",
+            "type": "boolean"
+          },
+          "disabledReason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "execution_disabled",
+                  "acquisition_disabled",
+                  "target_unavailable",
+                  "account_blocked",
+                  "check_in_progress",
+                  "cooldown",
+                  "account_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disabledreason"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "possibleEpisodes": {
+            "title": "Possibleepisodes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "possibleEpisodes",
+          "canCheck",
+          "disabledReason"
+        ],
+        "title": "WashCatalogSource",
+        "type": "object"
+      },
+      "WashCatalogSources": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WashCatalogSource"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limited": {
+            "title": "Limited",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "limited"
+        ],
+        "title": "WashCatalogSources",
+        "type": "object"
+      },
+      "WashConsent": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "intentHash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Intenthash",
+            "type": "string"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Operationid",
+            "type": "string"
+          },
+          "previewId": {
+            "maxLength": 16000,
+            "minLength": 32,
+            "title": "Previewid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "previewId",
+          "intentHash",
+          "operationId",
+          "confirm"
+        ],
+        "title": "WashConsent",
+        "type": "object"
+      },
+      "WashCounts": {
+        "properties": {
+          "cancelled": {
+            "title": "Cancelled",
+            "type": "integer"
+          },
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          },
+          "review": {
+            "title": "Review",
+            "type": "integer"
+          },
+          "running": {
+            "title": "Running",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "queued",
+          "running",
+          "waiting",
+          "review",
+          "completed",
+          "failed",
+          "cancelled"
+        ],
+        "title": "WashCounts",
+        "type": "object"
+      },
+      "WashDecision": {
+        "properties": {
+          "actualLabel": {
+            "title": "Actuallabel",
+            "type": "string"
+          },
+          "batchId": {
+            "title": "Batchid",
+            "type": "string"
+          },
+          "canAccept": {
+            "title": "Canaccept",
+            "type": "boolean"
+          },
+          "canKeep": {
+            "title": "Cankeep",
+            "type": "boolean"
+          },
+          "decisionHash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Decisionhash",
+            "type": "string"
+          },
+          "episodeKey": {
+            "title": "Episodekey",
+            "type": "string"
+          },
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "memberId": {
+            "title": "Memberid",
+            "type": "string"
+          },
+          "originalLabel": {
+            "title": "Originallabel",
+            "type": "string"
+          },
+          "receiptId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receiptid"
+          },
+          "requestedGoal": {
+            "enum": [
+              "4k_hdr10_hevc",
+              "1080p_sdr_hevc"
+            ],
+            "title": "Requestedgoal",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "review",
+              "accepted",
+              "kept",
+              "unavailable"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "tmdbId": {
+            "title": "Tmdbid",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "batchId",
+          "memberId",
+          "kind",
+          "tmdbId",
+          "title",
+          "episodeKey",
+          "requestedGoal",
+          "originalLabel",
+          "actualLabel",
+          "canAccept",
+          "canKeep",
+          "expiresAt",
+          "decisionHash",
+          "state",
+          "receiptId"
+        ],
+        "title": "WashDecision",
+        "type": "object"
+      },
+      "WashDecisionCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "choice": {
+            "enum": [
+              "accept",
+              "keep"
+            ],
+            "title": "Choice",
+            "type": "string"
+          },
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "decisionHash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Decisionhash",
+            "type": "string"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Operationid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "decisionHash",
+          "choice",
+          "confirm"
+        ],
+        "title": "WashDecisionCommand",
+        "type": "object"
+      },
+      "WashDecisionReceipt": {
+        "properties": {
+          "batch": {
+            "$ref": "#/components/schemas/WashBatchReceipt"
+          },
+          "batchId": {
+            "title": "Batchid",
+            "type": "string"
+          },
+          "choice": {
+            "enum": [
+              "accept",
+              "keep"
+            ],
+            "title": "Choice",
+            "type": "string"
+          },
+          "memberId": {
+            "title": "Memberid",
+            "type": "string"
+          },
+          "operationId": {
+            "title": "Operationid",
+            "type": "string"
+          },
+          "recordedAt": {
+            "title": "Recordedat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "batchId",
+          "memberId",
+          "choice",
+          "recordedAt",
+          "batch"
+        ],
+        "title": "WashDecisionReceipt",
+        "type": "object"
+      },
+      "WashGroup": {
+        "properties": {
+          "additionalBytes": {
+            "title": "Additionalbytes",
+            "type": "integer"
+          },
+          "episodeKeys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Episodekeys",
+            "type": "array"
+          },
+          "sourceId": {
+            "title": "Sourceid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourceId",
+          "episodeKeys",
+          "additionalBytes"
+        ],
+        "title": "WashGroup",
+        "type": "object"
+      },
+      "WashInventory": {
+        "properties": {
+          "missing": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing"
+          },
+          "present": {
+            "title": "Present",
+            "type": "integer"
+          },
+          "quality": {
+            "items": {
+              "$ref": "#/components/schemas/WashQuality"
+            },
+            "title": "Quality",
+            "type": "array"
+          },
+          "unverified": {
+            "title": "Unverified",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "present",
+          "missing",
+          "unverified",
+          "quality"
+        ],
+        "title": "WashInventory",
+        "type": "object"
+      },
+      "WashManifestRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "operationId": {
+            "maxLength": 100,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Operationid",
+            "type": "string"
+          },
+          "sourceId": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sourceid",
+            "type": "string"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WashWorkspaceRequest"
+          }
+        },
+        "required": [
+          "workspace",
+          "sourceId",
+          "operationId",
+          "confirm"
+        ],
+        "title": "WashManifestRequest",
+        "type": "object"
+      },
+      "WashManifestResult": {
+        "properties": {
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "state": {
+            "const": "ready",
+            "title": "State",
+            "type": "string"
+          },
+          "verifiedEpisodes": {
+            "title": "Verifiedepisodes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "state",
+          "expiresAt",
+          "verifiedEpisodes"
+        ],
+        "title": "WashManifestResult",
+        "type": "object"
+      },
+      "WashPlan": {
+        "properties": {
+          "additionalBytes": {
+            "title": "Additionalbytes",
+            "type": "integer"
+          },
+          "episodeKeys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Episodekeys",
+            "type": "array"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/WashGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "missingEpisodeKeys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missingepisodekeys"
+          },
+          "retained": {
+            "title": "Retained",
+            "type": "integer"
+          },
+          "retainedMembers": {
+            "items": {
+              "$ref": "#/components/schemas/WashRetainedMember"
+            },
+            "title": "Retainedmembers",
+            "type": "array"
+          },
+          "unavailableReason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "goal_required",
+                  "inventory_unavailable",
+                  "no_eligible_source",
+                  "select_source"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailablereason"
+          }
+        },
+        "required": [
+          "episodeKeys",
+          "retained",
+          "additionalBytes",
+          "groups",
+          "unavailableReason"
+        ],
+        "title": "WashPlan",
+        "type": "object"
+      },
+      "WashPreview": {
+        "properties": {
+          "canConfirm": {
+            "title": "Canconfirm",
+            "type": "boolean"
+          },
+          "deadlineAt": {
+            "title": "Deadlineat",
+            "type": "string"
+          },
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "intentHash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Intenthash",
+            "type": "string"
+          },
+          "maxAdditionalBytes": {
+            "title": "Maxadditionalbytes",
+            "type": "integer"
+          },
+          "previewId": {
+            "title": "Previewid",
+            "type": "string"
+          },
+          "protectionUntil": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protectionuntil"
+          },
+          "unavailableReason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "execution_disabled",
+                  "acquisition_not_ready",
+                  "insufficient_evidence",
+                  "active_batch",
+                  "account_blocked",
+                  "budget_exceeded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailablereason"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WashWorkspace"
+          }
+        },
+        "required": [
+          "previewId",
+          "intentHash",
+          "expiresAt",
+          "deadlineAt",
+          "workspace",
+          "maxAdditionalBytes",
+          "canConfirm",
+          "unavailableReason"
+        ],
+        "title": "WashPreview",
+        "type": "object"
+      },
+      "WashPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "deadlineHours": {
+            "default": 24,
+            "enum": [
+              6,
+              12,
+              24,
+              72
+            ],
+            "title": "Deadlinehours",
+            "type": "integer"
+          },
+          "expectedPlanHash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expectedplanhash",
+            "type": "string"
+          },
+          "maxAdditionalBytes": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Maxadditionalbytes",
+            "type": "integer"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WashWorkspaceRequest"
+          }
+        },
+        "required": [
+          "workspace",
+          "expectedPlanHash",
+          "maxAdditionalBytes"
+        ],
+        "title": "WashPreviewRequest",
+        "type": "object"
+      },
+      "WashQuality": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "count"
+        ],
+        "title": "WashQuality",
+        "type": "object"
+      },
+      "WashRetainedMember": {
+        "properties": {
+          "episodeKey": {
+            "title": "Episodekey",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "inventory_unknown",
+              "specs_unverified",
+              "ownership_unverified",
+              "active_batch",
+              "goal_required",
+              "goal_met",
+              "quality_protected",
+              "no_eligible_source",
+              "not_selected",
+              "original_request_unconfirmed",
+              "original_receipt_unconfirmed"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "episodeKey",
+          "reason"
+        ],
+        "title": "WashRetainedMember",
+        "type": "object"
+      },
+      "WashSource": {
+        "properties": {
+          "action": {
+            "enum": [
+              "acquire",
+              "reuse"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "additionalBytes": {
+            "title": "Additionalbytes",
+            "type": "integer"
+          },
+          "episodes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Episodes",
+            "type": "array"
+          },
+          "evidence": {
+            "enum": [
+              "verified",
+              "declared"
+            ],
+            "title": "Evidence",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "action",
+          "evidence",
+          "episodes",
+          "additionalBytes"
+        ],
+        "title": "WashSource",
+        "type": "object"
+      },
+      "WashUndoMember": {
+        "properties": {
+          "eligible": {
+            "title": "Eligible",
+            "type": "boolean"
+          },
+          "episodeKey": {
+            "title": "Episodekey",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "receiptId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receiptid"
+          }
+        },
+        "required": [
+          "episodeKey",
+          "receiptId",
+          "eligible",
+          "reason"
+        ],
+        "title": "WashUndoMember",
+        "type": "object"
+      },
+      "WashUndoPreview": {
+        "properties": {
+          "canConfirm": {
+            "title": "Canconfirm",
+            "type": "boolean"
+          },
+          "deadlineAt": {
+            "title": "Deadlineat",
+            "type": "string"
+          },
+          "eligible": {
+            "title": "Eligible",
+            "type": "integer"
+          },
+          "expiresAt": {
+            "title": "Expiresat",
+            "type": "string"
+          },
+          "intentHash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Intenthash",
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/WashUndoMember"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "previewId": {
+            "title": "Previewid",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "previewId",
+          "intentHash",
+          "expiresAt",
+          "deadlineAt",
+          "canConfirm",
+          "eligible",
+          "total",
+          "members"
+        ],
+        "title": "WashUndoPreview",
+        "type": "object"
+      },
+      "WashWorkspace": {
+        "properties": {
+          "canExecute": {
+            "const": false,
+            "default": false,
+            "title": "Canexecute",
+            "type": "boolean"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "enum": [
+                  "4k_hdr10_hevc",
+                  "1080p_sdr_hevc"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/WashInventory"
+          },
+          "kind": {
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "recommended",
+              "custom"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/WashPlan"
+          },
+          "planHash": {
+            "title": "Planhash",
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "season",
+              "series",
+              "movie"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "seasons": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Seasons",
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/WashSource"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "tmdbId": {
+            "title": "Tmdbid",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "tmdbId",
+          "scope",
+          "season",
+          "seasons",
+          "goal",
+          "mode",
+          "inventory",
+          "sources",
+          "plan",
+          "planHash"
+        ],
+        "title": "WashWorkspace",
+        "type": "object"
+      },
+      "WashWorkspaceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "goal": {
+            "anyOf": [
+              {
+                "enum": [
+                  "4k_hdr10_hevc",
+                  "1080p_sdr_hevc"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "kind": {
+            "enum": [
+              "movie",
+              "tv"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "mode": {
+            "default": "recommended",
+            "enum": [
+              "recommended",
+              "custom"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "season",
+              "series",
+              "movie"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "season": {
+            "anyOf": [
+              {
+                "maximum": 9999.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season"
+          },
+          "sourceIds": {
+            "items": {
+              "maxLength": 150,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 40,
+            "title": "Sourceids",
+            "type": "array"
+          },
+          "tmdbId": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Tmdbid",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "tmdbId",
+          "scope"
+        ],
+        "title": "WashWorkspaceRequest",
+        "type": "object"
       }
     }
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.3.13"
+    "version": "6.4.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -31073,6 +32420,745 @@
           }
         },
         "summary": "Inspect Tracks"
+      }
+    },
+    "/api/v1/wash/batches": {
+      "get": {
+        "operationId": "wash_history_api_v1_wash_batches_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "movie",
+                    "tv"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tmdbId",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tmdbid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "season",
+                    "series",
+                    "movie"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope"
+            }
+          },
+          {
+            "in": "query",
+            "name": "season",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Season"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashBatchPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Wash History"
+      },
+      "post": {
+        "operationId": "confirm_wash_api_v1_wash_batches_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WashConsent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashBatchReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Wash"
+      }
+    },
+    "/api/v1/wash/batches/operations/{operation_id}": {
+      "get": {
+        "operationId": "wash_operation_api_v1_wash_batches_operations__operation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 8,
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashBatchReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Wash Operation"
+      }
+    },
+    "/api/v1/wash/batches/{key}": {
+      "get": {
+        "operationId": "wash_batch_api_v1_wash_batches__key__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashBatchReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Wash Batch"
+      }
+    },
+    "/api/v1/wash/batches/{key}/cancel": {
+      "post": {
+        "operationId": "cancel_wash_api_v1_wash_batches__key__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WashCancel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashBatchReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Wash"
+      }
+    },
+    "/api/v1/wash/batches/{key}/cancel-operations/{operation_id}": {
+      "get": {
+        "operationId": "wash_cancel_operation_api_v1_wash_batches__key__cancel_operations__operation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 8,
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashCancelReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Wash Cancel Operation"
+      }
+    },
+    "/api/v1/wash/batches/{key}/decisions/{member}": {
+      "get": {
+        "operationId": "wash_decision_api_v1_wash_batches__key__decisions__member__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "member",
+            "required": true,
+            "schema": {
+              "title": "Member",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashDecision"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Wash Decision"
+      },
+      "post": {
+        "operationId": "confirm_wash_decision_api_v1_wash_batches__key__decisions__member__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "member",
+            "required": true,
+            "schema": {
+              "title": "Member",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WashDecisionCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashDecisionReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Wash Decision"
+      }
+    },
+    "/api/v1/wash/batches/{key}/decisions/{member}/operations/{operation_id}": {
+      "get": {
+        "operationId": "wash_decision_operation_api_v1_wash_batches__key__decisions__member__operations__operation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "member",
+            "required": true,
+            "schema": {
+              "title": "Member",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashDecisionReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Wash Decision Operation"
+      }
+    },
+    "/api/v1/wash/batches/{key}/undo": {
+      "post": {
+        "operationId": "confirm_wash_undo_api_v1_wash_batches__key__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WashConsent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashBatchReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Wash Undo"
+      }
+    },
+    "/api/v1/wash/batches/{key}/undo-preview": {
+      "post": {
+        "operationId": "preview_wash_undo_api_v1_wash_batches__key__undo_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashUndoPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Wash Undo"
+      }
+    },
+    "/api/v1/wash/catalog-sources": {
+      "post": {
+        "operationId": "wash_catalog_sources_api_v1_wash_catalog_sources_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WashWorkspaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashCatalogSources"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Wash Catalog Sources"
+      }
+    },
+    "/api/v1/wash/preview": {
+      "post": {
+        "operationId": "preview_wash_api_v1_wash_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WashPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Wash"
+      }
+    },
+    "/api/v1/wash/source-manifest": {
+      "post": {
+        "operationId": "wash_source_manifest_api_v1_wash_source_manifest_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WashManifestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashManifestResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Wash Source Manifest"
+      }
+    },
+    "/api/v1/wash/workspace": {
+      "post": {
+        "operationId": "manual_wash_workspace_api_v1_wash_workspace_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WashWorkspaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WashWorkspace"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Manual Wash Workspace"
       }
     }
   }

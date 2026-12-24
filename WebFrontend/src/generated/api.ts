@@ -3724,6 +3724,229 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/wash/batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Wash History */
+        get: operations["wash_history_api_v1_wash_batches_get"];
+        put?: never;
+        /** Confirm Wash */
+        post: operations["confirm_wash_api_v1_wash_batches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wash/batches/operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Wash Operation */
+        get: operations["wash_operation_api_v1_wash_batches_operations__operation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wash/batches/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Wash Batch */
+        get: operations["wash_batch_api_v1_wash_batches__key__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wash/batches/{key}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Wash */
+        post: operations["cancel_wash_api_v1_wash_batches__key__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wash/batches/{key}/cancel-operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Wash Cancel Operation */
+        get: operations["wash_cancel_operation_api_v1_wash_batches__key__cancel_operations__operation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wash/batches/{key}/decisions/{member}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Wash Decision */
+        get: operations["wash_decision_api_v1_wash_batches__key__decisions__member__get"];
+        put?: never;
+        /** Confirm Wash Decision */
+        post: operations["confirm_wash_decision_api_v1_wash_batches__key__decisions__member__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wash/batches/{key}/decisions/{member}/operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Wash Decision Operation */
+        get: operations["wash_decision_operation_api_v1_wash_batches__key__decisions__member__operations__operation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wash/batches/{key}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Wash Undo */
+        post: operations["confirm_wash_undo_api_v1_wash_batches__key__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wash/batches/{key}/undo-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Wash Undo */
+        post: operations["preview_wash_undo_api_v1_wash_batches__key__undo_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wash/catalog-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Wash Catalog Sources */
+        post: operations["wash_catalog_sources_api_v1_wash_catalog_sources_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wash/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Wash */
+        post: operations["preview_wash_api_v1_wash_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wash/source-manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Wash Source Manifest */
+        post: operations["wash_source_manifest_api_v1_wash_source_manifest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wash/workspace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Manual Wash Workspace */
+        post: operations["manual_wash_workspace_api_v1_wash_workspace_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4287,7 +4510,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "job" | "media" | "upgrade" | "import" | "recycle";
+            kind: "job" | "media" | "upgrade" | "import" | "recycle" | "wash";
             /** Numberingepisodeid */
             numberingEpisodeId?: string | null;
             /** Numberingtmdbid */
@@ -9613,6 +9836,479 @@ export interface components {
         VideoSizeCollectionRequest: {
             /** Selectedrefs */
             selectedRefs?: string[] | null;
+        };
+        /** WashBatchMember */
+        WashBatchMember: {
+            /** Canrestore */
+            canRestore: boolean;
+            /** Decisionid */
+            decisionId: string | null;
+            /** Episodekey */
+            episodeKey: string;
+            /** Reason */
+            reason: string | null;
+            /** Receiptid */
+            receiptId: string | null;
+            /** Restorereason */
+            restoreReason?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "queued" | "running" | "waiting" | "review" | "completed" | "failed" | "cancelled";
+        };
+        /** WashBatchPage */
+        WashBatchPage: {
+            /** Items */
+            items: components["schemas"]["WashBatchReceipt"][];
+        };
+        /** WashBatchReceipt */
+        WashBatchReceipt: {
+            /** Additionalbytes */
+            additionalBytes: number;
+            /**
+             * Batchtype
+             * @default upgrade
+             * @enum {string}
+             */
+            batchType?: "upgrade" | "undo";
+            /** Cancancel */
+            canCancel: boolean;
+            counts: components["schemas"]["WashCounts"];
+            /** Createdat */
+            createdAt: string;
+            /** Deadlineat */
+            deadlineAt: string;
+            /**
+             * Goal
+             * @enum {string}
+             */
+            goal: "4k_hdr10_hevc" | "1080p_sdr_hevc";
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "movie" | "tv";
+            /** Maxadditionalbytes */
+            maxAdditionalBytes: number;
+            /** Members */
+            members: components["schemas"]["WashBatchMember"][];
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "recommended" | "custom";
+            /** Originbatchid */
+            originBatchId?: string | null;
+            /** Protectionuntil */
+            protectionUntil: string | null;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "season" | "series" | "movie";
+            /** Season */
+            season: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "queued" | "running" | "waiting" | "completed" | "partial" | "cancelled" | "failed";
+            /** Tmdbid */
+            tmdbId: number;
+        };
+        /** WashCancel */
+        WashCancel: {
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: true;
+            /** Operationid */
+            operationId: string;
+        };
+        /** WashCancelReceipt */
+        WashCancelReceipt: {
+            /** Activeremaining */
+            activeRemaining: number;
+            batch: components["schemas"]["WashBatchReceipt"];
+            /** Batchid */
+            batchId: string;
+            /** Operationid */
+            operationId: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "stopped" | "nothing_to_stop";
+            /** Queuedremaining */
+            queuedRemaining: number;
+            /** Recordedat */
+            recordedAt: string;
+            /** Stopped */
+            stopped: number;
+        };
+        /** WashCatalogSource */
+        WashCatalogSource: {
+            /** Cancheck */
+            canCheck: boolean;
+            /** Disabledreason */
+            disabledReason: ("execution_disabled" | "acquisition_disabled" | "target_unavailable" | "account_blocked" | "check_in_progress" | "cooldown" | "account_unavailable") | null;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Possibleepisodes */
+            possibleEpisodes: number;
+        };
+        /** WashCatalogSources */
+        WashCatalogSources: {
+            /** Items */
+            items: components["schemas"]["WashCatalogSource"][];
+            /** Limited */
+            limited: boolean;
+        };
+        /** WashConsent */
+        WashConsent: {
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: true;
+            /** Intenthash */
+            intentHash: string;
+            /** Operationid */
+            operationId: string;
+            /** Previewid */
+            previewId: string;
+        };
+        /** WashCounts */
+        WashCounts: {
+            /** Cancelled */
+            cancelled: number;
+            /** Completed */
+            completed: number;
+            /** Failed */
+            failed: number;
+            /** Queued */
+            queued: number;
+            /** Review */
+            review: number;
+            /** Running */
+            running: number;
+            /** Total */
+            total: number;
+            /** Waiting */
+            waiting: number;
+        };
+        /** WashDecision */
+        WashDecision: {
+            /** Actuallabel */
+            actualLabel: string;
+            /** Batchid */
+            batchId: string;
+            /** Canaccept */
+            canAccept: boolean;
+            /** Cankeep */
+            canKeep: boolean;
+            /** Decisionhash */
+            decisionHash: string;
+            /** Episodekey */
+            episodeKey: string;
+            /** Expiresat */
+            expiresAt: string;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "movie" | "tv";
+            /** Memberid */
+            memberId: string;
+            /** Originallabel */
+            originalLabel: string;
+            /** Receiptid */
+            receiptId: string | null;
+            /**
+             * Requestedgoal
+             * @enum {string}
+             */
+            requestedGoal: "4k_hdr10_hevc" | "1080p_sdr_hevc";
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "review" | "accepted" | "kept" | "unavailable";
+            /** Title */
+            title: string;
+            /** Tmdbid */
+            tmdbId: number;
+        };
+        /** WashDecisionCommand */
+        WashDecisionCommand: {
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "accept" | "keep";
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: true;
+            /** Decisionhash */
+            decisionHash: string;
+            /** Operationid */
+            operationId: string;
+        };
+        /** WashDecisionReceipt */
+        WashDecisionReceipt: {
+            batch: components["schemas"]["WashBatchReceipt"];
+            /** Batchid */
+            batchId: string;
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "accept" | "keep";
+            /** Memberid */
+            memberId: string;
+            /** Operationid */
+            operationId: string;
+            /** Recordedat */
+            recordedAt: string;
+        };
+        /** WashGroup */
+        WashGroup: {
+            /** Additionalbytes */
+            additionalBytes: number;
+            /** Episodekeys */
+            episodeKeys: string[];
+            /** Sourceid */
+            sourceId: string;
+        };
+        /** WashInventory */
+        WashInventory: {
+            /** Missing */
+            missing: number | null;
+            /** Present */
+            present: number;
+            /** Quality */
+            quality: components["schemas"]["WashQuality"][];
+            /** Unverified */
+            unverified: number;
+        };
+        /** WashManifestRequest */
+        WashManifestRequest: {
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: true;
+            /** Operationid */
+            operationId: string;
+            /** Sourceid */
+            sourceId: string;
+            workspace: components["schemas"]["WashWorkspaceRequest"];
+        };
+        /** WashManifestResult */
+        WashManifestResult: {
+            /** Expiresat */
+            expiresAt: string;
+            /**
+             * State
+             * @constant
+             */
+            state: "ready";
+            /** Verifiedepisodes */
+            verifiedEpisodes: number;
+        };
+        /** WashPlan */
+        WashPlan: {
+            /** Additionalbytes */
+            additionalBytes: number;
+            /** Episodekeys */
+            episodeKeys: string[];
+            /** Groups */
+            groups: components["schemas"]["WashGroup"][];
+            /** Missingepisodekeys */
+            missingEpisodeKeys?: string[] | null;
+            /** Retained */
+            retained: number;
+            /** Retainedmembers */
+            retainedMembers?: components["schemas"]["WashRetainedMember"][];
+            /** Unavailablereason */
+            unavailableReason: ("goal_required" | "inventory_unavailable" | "no_eligible_source" | "select_source") | null;
+        };
+        /** WashPreview */
+        WashPreview: {
+            /** Canconfirm */
+            canConfirm: boolean;
+            /** Deadlineat */
+            deadlineAt: string;
+            /** Expiresat */
+            expiresAt: string;
+            /** Intenthash */
+            intentHash: string;
+            /** Maxadditionalbytes */
+            maxAdditionalBytes: number;
+            /** Previewid */
+            previewId: string;
+            /** Protectionuntil */
+            protectionUntil?: string | null;
+            /** Unavailablereason */
+            unavailableReason: ("execution_disabled" | "acquisition_not_ready" | "insufficient_evidence" | "active_batch" | "account_blocked" | "budget_exceeded") | null;
+            workspace: components["schemas"]["WashWorkspace"];
+        };
+        /** WashPreviewRequest */
+        WashPreviewRequest: {
+            /**
+             * Deadlinehours
+             * @default 24
+             * @enum {integer}
+             */
+            deadlineHours?: 6 | 12 | 24 | 72;
+            /** Expectedplanhash */
+            expectedPlanHash: string;
+            /** Maxadditionalbytes */
+            maxAdditionalBytes: number;
+            workspace: components["schemas"]["WashWorkspaceRequest"];
+        };
+        /** WashQuality */
+        WashQuality: {
+            /** Count */
+            count: number;
+            /** Label */
+            label: string;
+        };
+        /** WashRetainedMember */
+        WashRetainedMember: {
+            /** Episodekey */
+            episodeKey: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "inventory_unknown" | "specs_unverified" | "ownership_unverified" | "active_batch" | "goal_required" | "goal_met" | "quality_protected" | "no_eligible_source" | "not_selected" | "original_request_unconfirmed" | "original_receipt_unconfirmed";
+        };
+        /** WashSource */
+        WashSource: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "acquire" | "reuse";
+            /** Additionalbytes */
+            additionalBytes: number;
+            /** Episodes */
+            episodes: string[];
+            /**
+             * Evidence
+             * @enum {string}
+             */
+            evidence: "verified" | "declared";
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /** WashUndoMember */
+        WashUndoMember: {
+            /** Eligible */
+            eligible: boolean;
+            /** Episodekey */
+            episodeKey: string;
+            /** Reason */
+            reason: string | null;
+            /** Receiptid */
+            receiptId: string | null;
+        };
+        /** WashUndoPreview */
+        WashUndoPreview: {
+            /** Canconfirm */
+            canConfirm: boolean;
+            /** Deadlineat */
+            deadlineAt: string;
+            /** Eligible */
+            eligible: number;
+            /** Expiresat */
+            expiresAt: string;
+            /** Intenthash */
+            intentHash: string;
+            /** Members */
+            members: components["schemas"]["WashUndoMember"][];
+            /** Previewid */
+            previewId: string;
+            /** Total */
+            total: number;
+        };
+        /** WashWorkspace */
+        WashWorkspace: {
+            /**
+             * Canexecute
+             * @default false
+             * @constant
+             */
+            canExecute?: false;
+            /** Goal */
+            goal: ("4k_hdr10_hevc" | "1080p_sdr_hevc") | null;
+            inventory: components["schemas"]["WashInventory"];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "movie" | "tv";
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "recommended" | "custom";
+            plan: components["schemas"]["WashPlan"];
+            /** Planhash */
+            planHash: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "season" | "series" | "movie";
+            /** Season */
+            season: number | null;
+            /** Seasons */
+            seasons: number[];
+            /** Sources */
+            sources: components["schemas"]["WashSource"][];
+            /** Tmdbid */
+            tmdbId: number;
+        };
+        /** WashWorkspaceRequest */
+        WashWorkspaceRequest: {
+            /** Goal */
+            goal?: ("4k_hdr10_hevc" | "1080p_sdr_hevc") | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "movie" | "tv";
+            /**
+             * Mode
+             * @default recommended
+             * @enum {string}
+             */
+            mode?: "recommended" | "custom";
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "season" | "series" | "movie";
+            /** Season */
+            season?: number | null;
+            /** Sourceids */
+            sourceIds?: string[];
+            /** Tmdbid */
+            tmdbId: number;
         };
     };
     responses: never;
@@ -16702,6 +17398,502 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TrackInspectionAccepted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    wash_history_api_v1_wash_batches_get: {
+        parameters: {
+            query?: {
+                kind?: ("movie" | "tv") | null;
+                tmdbId?: number | null;
+                scope?: ("season" | "series" | "movie") | null;
+                season?: number | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashBatchPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_wash_api_v1_wash_batches_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WashConsent"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashBatchReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    wash_operation_api_v1_wash_batches_operations__operation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashBatchReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    wash_batch_api_v1_wash_batches__key__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashBatchReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_wash_api_v1_wash_batches__key__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WashCancel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashBatchReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    wash_cancel_operation_api_v1_wash_batches__key__cancel_operations__operation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashCancelReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    wash_decision_api_v1_wash_batches__key__decisions__member__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                member: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashDecision"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_wash_decision_api_v1_wash_batches__key__decisions__member__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                member: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WashDecisionCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashDecisionReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    wash_decision_operation_api_v1_wash_batches__key__decisions__member__operations__operation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                member: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashDecisionReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_wash_undo_api_v1_wash_batches__key__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WashConsent"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashBatchReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_wash_undo_api_v1_wash_batches__key__undo_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashUndoPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    wash_catalog_sources_api_v1_wash_catalog_sources_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WashWorkspaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashCatalogSources"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_wash_api_v1_wash_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WashPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    wash_source_manifest_api_v1_wash_source_manifest_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WashManifestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashManifestResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    manual_wash_workspace_api_v1_wash_workspace_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WashWorkspaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WashWorkspace"];
                 };
             };
             /** @description Validation Error */

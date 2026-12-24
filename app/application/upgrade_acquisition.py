@@ -236,9 +236,12 @@ def _select_members(conn: sqlite3.Connection, members: list[dict]) -> tuple[list
     return members, next(iter(urls))
 
 
-def _insert_permission(conn: sqlite3.Connection, members: list[dict], url: str, target: str) -> str:
+def _insert_permission(conn: sqlite3.Connection, members: list[dict], url: str, target: str, *, wash_group_id=None) -> str:
     anchor = members[0]
     require_drive_for_binding(conn, anchor["drive_id"])
+    # A batch reservation is symmetric: legacy gets cannot race a confirmed season/series intent.
+    from app.application.manual_wash_acquisition import assert_permission_owner
+    assert_permission_owner(conn, members, wash_group_id)
     if _other_transfer(conn, anchor):
         raise ValueError("同一来源已有获取记录，请先核对原结果，未重复提交")
     for member in members:
@@ -318,12 +321,14 @@ def authorize(
 
 
 def consume(
-    conn: sqlite3.Connection, key: str, selected: ShareFile | list[ShareFile]
+    conn: sqlite3.Connection, key: str, selected: ShareFile | list[ShareFile], *, wash_guard=None
 ) -> tuple[str, str, str]:
     """Once consumed, worker restarts may only observe this exact provider request."""
     if not enabled() or conn.in_transaction:
         raise ValueError("获取已暂停或许可无法独立持久化")
     with write_transaction(conn):
+        from app.application.manual_wash_acquisition import authorize_owner
+        authorize_owner(conn, key, wash_guard, "send")
         row = conn.execute(
             """SELECT a.scope_json,t.* FROM upgrade_acquisition a JOIN transfer_job t
                ON t.id=a.transfer_id WHERE a.id=? AND a.state='authorized' AND t.state='pending'""",
@@ -333,6 +338,9 @@ def consume(
             raise ValueError("授权已消耗或任务已变化，未再次提交")
         frozen = json.loads(row["scope_json"])
         members, url = _select_members(conn, _members(frozen))
+        if wash_guard is None:
+            from app.application.manual_wash_acquisition import assert_permission_owner
+            assert_permission_owner(conn, members)
         scope = members[0]
         _check_automatic_authority(conn, members)
         chosen = selected if isinstance(selected, list) else [selected]
@@ -649,7 +657,7 @@ def _defer_observation(conn: sqlite3.Connection, key: str, row: Any, due: str) -
                 conn.execute("UPDATE upgrade_acquisition SET next_check_at=? WHERE id=? AND state='observe_only'", (latest, key))
 
 
-async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
+async def advance(conn: sqlite3.Connection, key: str, client: Any, *, wash_guard=None) -> str:
     """Process one persisted permission with the existing account's 115 client."""
     from app.services.pan115 import Pan115DirectoryError, Pan115DirectoryPendingError
 
@@ -663,6 +671,8 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
     state = row["acquisition_state"]
     if not enabled() or state not in {"authorized", "observe_only"}:
         return state
+    from app.application.manual_wash_acquisition import authorize_owner
+    authorize_owner(conn, key, wash_guard, "observe" if state == "observe_only" else "send")
     if state == "observe_only" and (due := acquisition.future_provider_deadline(row["provider_next_check_at"])):
         _defer_observation(conn, key, row, due)
         return state
@@ -678,17 +688,21 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
                 url,
                 names_work=lambda _: True,
                 max_directories=8 if "episode_id" in members[0] else 1,
+                **({"max_seconds": 30} if wash_guard is not None else {}),
             )
             if any(
                 _verified_manifest_file(conn, member, live, file.fid) != file
                 for member, file in zip(members, selection, strict=True)
             ):
                 raise ValueError("选中的分享文件已经变化")
+            def before_directory_write():
+                _check_automatic_authority(conn, members)
+                authorize_owner(conn, key, wash_guard, "send")
             await acquisition.bind_empty(
                 conn, client, dict(row), [(f.name, f.size) for f in selection],
-                authorize=lambda: _check_automatic_authority(conn, members),
+                authorize=before_directory_write,
             )
-            url, path, cid = consume(conn, key, selection)
+            url, path, cid = consume(conn, key, selection, wash_guard=wash_guard)
         except Pan115DirectoryPendingError:
             return "authorized"  # Resume read-only directory checks; no transfer was submitted.
         except (ValueError, Pan115DirectoryError):
@@ -708,6 +722,7 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
             return "blocked" if changed else "observe_only"
         # Durable before the external action. Propagated exceptions are handled
         # by the runner; they never restore "authorized" or permit a resubmit.
+        authorize_owner(conn, key, wash_guard, "consumed")
         result = await client.offload(
             url, path, target_cid=cid, file_ids=[selected.fid for selected in selection]
         )
@@ -752,10 +767,12 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
     submitted = json.loads(row["submit_result_json"])
     if submitted.get("result", {}).get("accepted") is False and not row["provider_receive_id"]:
         return "observe_only"  # An explicit rejection cannot use a file-list-only fallback.
+    exact_receipt: dict = {}
+    observation_options: dict[str, Any] = {"exact_selection": True, "exact_receipt": exact_receipt} if wash_guard is not None else {}
     remote_state, files, due = await acquisition.observe(
         client,
         {**dict(row), "submit_result": submitted},
-        binding,
+        binding, **observation_options,
     )
     if due:
         _defer_observation(conn, key, row, due)
@@ -778,6 +795,12 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
         if (current["submit_result_json"] != row["submit_result_json"]
                 or current["last_checked_at"] != row["last_checked_at"]):
             return "observe_only"  # Another observer already consumed this sample.
+        if wash_guard is not None:
+            # Work may have waited in the account coordinator, or the lease may
+            # have expired after the HTTP response. Never accept it on a new owner.
+            authorize_owner(conn, key, wash_guard, "observe")
+            if valid and not wash_guard.pin_receipt(exact_receipt.get("id")):
+                return "observe_only"
         # Without a bound receipt ID, a single early listing must never become
         # a managed candidate. Persist the sample so a restart cannot bypass it.
         if not row["provider_receive_id"]:
@@ -794,6 +817,9 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any) -> str:
                 return "observe_only"
         if not valid:
             return "observe_only"
+        if wash_guard is not None:
+            conn.execute("UPDATE transfer_job SET provider_receive_id=COALESCE(provider_receive_id,?) WHERE id=?",
+                         (exact_receipt["id"], key))
         acquisition.register_files(conn, row, files)
         any_valid = False
         for member, chosen in zip(members, selection, strict=True):
@@ -863,6 +889,7 @@ async def step(engine: Any) -> bool:
             """SELECT a.id,a.drive_id,a.state,t.target_dir FROM upgrade_acquisition a
                JOIN transfer_job t ON t.id=a.transfer_id
                WHERE a.state IN ('authorized','observe_only')
+                 AND NOT EXISTS (SELECT 1 FROM wash_group g WHERE g.transfer_id=a.transfer_id AND g.action='acquire')
                  AND (a.next_check_at IS NULL OR a.next_check_at<=?)
                  AND (t.provider_next_check_at IS NULL OR t.provider_next_check_at<=?)
                ORDER BY COALESCE(a.next_check_at,a.created_at),a.id LIMIT 1""",

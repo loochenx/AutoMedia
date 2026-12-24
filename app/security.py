@@ -150,6 +150,10 @@ class SecurityManager:
         identity = json.dumps([self.username, self.admin_password], ensure_ascii=False).encode()
         return hmac.digest(self._ensure_session_key(), purpose + b"\0" + identity, "sha256")
 
+    def manual_wash_preview_key(self) -> bytes:
+        """Domain-separated, revocable signature for read-only wash offers."""
+        return self._account_key(b"automedia-manual-wash")
+
     def player_credential_tag(self) -> str:
         """Bind revocable player sessions to this instance and current password."""
         return self._account_key(b"automedia-player").hex()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 from hashlib import sha256
 import json
 import re
@@ -252,7 +253,134 @@ def record_inspected_tracks(conn, file_id: str, before_read: str, payload: dict)
                 stamp(),
             ),
         )
+        dimensions = _coded_dimensions(payload, tracks)
+        if dimensions:
+            conn.execute(
+                """INSERT INTO media_specs_evidence VALUES(?,?,?,'coded_dimensions_v1',?,?)
+                   ON CONFLICT DO NOTHING""",
+                (
+                    file_id,
+                    before_read,
+                    sha256(raw.encode()).hexdigest(),
+                    _encoded(dimensions),
+                    stamp(),
+                ),
+            )
+        # Supplement, do not rewrite, the existing coarse HDR/HLG observation.
+        # Older binaries only consume inspected_header_v1. No new provider or
+        # file read: preserve the precise proof when a separately authorized
+        # inspection already supplied it.
+        if _explicit_hdr10(payload, tracks):
+            conn.execute(
+                """INSERT INTO media_specs_evidence VALUES(?,?,?,'hdr10_static_v1',?,?)
+                   ON CONFLICT DO NOTHING""",
+                (
+                    file_id,
+                    before_read,
+                    sha256(raw.encode()).hexdigest(),
+                    '{"dynamic":"HDR10"}',
+                    stamp(),
+                ),
+            )
     return tracks
+
+
+def _coded_dimensions(payload: dict, tracks: Tracks) -> dict | None:
+    """Exact coded dimensions from that same authorized inspection."""
+    if tracks.conflicts:
+        return None
+    videos = [
+        row
+        for row in payload["streams"]
+        if row.get("codec_type") == "video"
+        and isinstance(row.get("disposition", {}), dict)
+        and row.get("disposition", {}).get("attached_pic", 0) == 0
+    ]
+    if len(videos) != 1:
+        return None
+    width, height = _int(videos[0].get("width")), _int(videos[0].get("height"))
+    if not width or not height:
+        return None
+    return dict(long=max(width, height), short=min(width, height))
+
+
+def exact_dimensions(conn, file_id: str) -> tuple[int, int] | None:
+    """No inference from coarse 720/1080/2160 buckets or filename."""
+    fingerprint = current_fingerprint(conn, file_id)
+    if not fingerprint:
+        return None
+    rows = conn.execute(
+        """SELECT DISTINCT d.tracks_json FROM media_specs_evidence d
+        JOIN media_specs_evidence h ON h.file_id=d.file_id AND h.fingerprint=d.fingerprint
+          AND h.payload_sha256=d.payload_sha256 AND h.method='inspected_header_v1'
+        WHERE d.file_id=? AND d.fingerprint=? AND d.method='coded_dimensions_v1' LIMIT 2""",
+        (file_id, fingerprint),
+    ).fetchall()
+    if len(rows) != 1:
+        return None
+    try:
+        dims = json.loads(rows[0][0])
+        long, short = dims["long"], dims["short"]
+        if type(long) is not int or type(short) is not int or not 0 < short <= long <= 65536:
+            return None
+        return long, short
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def _explicit_hdr10(payload: dict, tracks: Tracks) -> bool:
+    if tracks.conflicts or tracks.dynamic != "HDR" or tracks.depth != 10:
+        return False
+    video: dict = next(
+        (
+            v
+            for v in payload["streams"]
+            if v.get("codec_type") == "video" and not v.get("disposition", {}).get("attached_pic")
+        ),
+        {},
+    )
+    # A generic HDR or PQ flag is not proof of HDR10: require BT.2020, PQ,
+    # mastering primaries/luminance, no competing or dynamic HDR signaling.
+    side = video.get("side_data_list") or []
+    if not all(isinstance(v, dict) for v in side):
+        return False
+    if any(
+        "dynamic" in str(v.get("side_data_type", "")).lower()
+        or "hdr10+" in str(v.get("side_data_type", "")).lower()
+        for v in side
+    ):
+        return False
+
+    def valid_mastering(v):
+        if v.get("side_data_type") != "Mastering display metadata":
+            return False
+        keys = (
+            "red_x",
+            "red_y",
+            "green_x",
+            "green_y",
+            "blue_x",
+            "blue_y",
+            "white_point_x",
+            "white_point_y",
+            "min_luminance",
+            "max_luminance",
+        )
+        if not all(re.fullmatch(r"[0-9]{1,10}/[1-9][0-9]{0,9}", str(v.get(k, ""))) for k in keys):
+            return False
+        values = {k: Fraction(v[k]) for k in keys}
+        points = {(values[k + "_x"], values[k + "_y"]) for k in ("red", "green", "blue")}
+        return (
+            len(points) == 3
+            and all(0 < values[k] < 1 for k in keys[:8])
+            and 0 <= values["min_luminance"] < values["max_luminance"] <= 10000
+        )
+
+    return (
+        video.get("color_transfer") == "smpte2084"
+        and video.get("color_primaries") == "bt2020"
+        and any(valid_mastering(v) for v in side)
+    )
 
 
 def existing_inspection(conn, file_id: str) -> Tracks | None:

@@ -1,3 +1,4 @@
+import { WashDecisionPage } from "../../upgrades/workspace/WashDecisionPage";
 import { useLatestMutation } from "../../../shared/useLatestMutation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Info } from "lucide-react";
@@ -132,7 +133,7 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
 
 export function DecisionPage({ modal = false }: { modal?: boolean }) {
   const { decisionId = "" } = useParams();
-  return <DecisionContent key={decisionId} id={decisionId} modal={modal} />;
+  return decisionId.startsWith("wash:")?<WashDecisionPage key={decisionId} id={decisionId} modal={modal}/>:<DecisionContent key={decisionId} id={decisionId} modal={modal} />;
 }
 
 function DecisionContent({ id, modal }: { id: string; modal: boolean }) {

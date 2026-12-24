@@ -347,6 +347,16 @@ def require_idle(conn: sqlite3.Connection, *, migrating_episode_tasks: bool = Fa
         lambda row: (retiring_job_kind is not None and row.get("kind") == retiring_job_kind)
         or safe_scheduled_job(row),
     )
+    # An older runtime cannot understand a durable manual-wash reservation.
+    # Do not switch/rollback while a batch still owns any target, even if
+    # there is no legacy job or external transfer yet.
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wash_member'").fetchone():
+        wash_jobs, wash_ids = blockers(
+            "SELECT DISTINCT batch_id AS id FROM wash_member WHERE state IN ('queued','running','waiting','review') OR reason IN ('original_request_unconfirmed','original_receipt_unconfirmed') ORDER BY id",
+            lambda _row: False,
+        )
+        jobs += wash_jobs
+        job_ids = (job_ids + wash_ids)[:5]
     if tasks or jobs:
         raise ReleaseBusy("存在在途任务或排队作业，未开始切换", tasks=tasks, jobs=jobs,
                           task_ids=task_ids, job_ids=job_ids)

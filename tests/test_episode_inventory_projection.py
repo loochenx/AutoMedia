@@ -411,6 +411,14 @@ def test_postpublish_display_is_previous_until_actual_backfill_then_recovers(bou
         for guard in [lambda: missing_plan(conn, library, sub), lambda: adopt_local_assets(conn, engine.store, library, sub)]:
             with pytest.raises(InventoryUnavailable, match="编号"):
                 guard()
+        # Previous display evidence is not a wash target or a means to
+        # turn pending identity into write permission.
+        from app.application.manual_wash import workspace
+        from app.contracts.manual_wash import WashWorkspaceRequest
+        wash = workspace(conn, WashWorkspaceRequest(kind="tv",tmdbId=229192,scope="season",season=1,goal="1080p_sdr_hevc"),
+                         engine.config.inventory, engine.config.localMediaRoot)
+        assert wash.plan.unavailableReason == "inventory_unavailable"
+        assert not wash.sources and not wash.plan.episodeKeys and not wash.canExecute
         # Simulate resumable, incomplete work (the completed predecessor head
         # no longer exists). The separate display certificate must survive.
         with conn:

@@ -67,7 +67,7 @@ uvicorn.run(app,fd=int(sys.argv[1]),lifespan='off',log_level='warning')
                 deadline = time.monotonic() + 45
                 while not marker.exists() and tester.poll() is None and time.monotonic() < deadline:
                     time.sleep(.1)
-                assert marker.exists(), "three pages did not display the pending generation"
+                assert marker.exists(), "subscription, media and wash pages did not display the pending generation"
                 assert backfill_inventory_page(conn, library.root_id, second, checkpoint=lambda: None).recorded == 0
                 assert tester.wait(timeout=40) == 0
             finally:
@@ -77,3 +77,4 @@ uvicorn.run(app,fd=int(sys.argv[1]),lifespan='off',log_level='warning')
             server.terminate(); server.wait(timeout=8)
     assert conn.execute("SELECT count(*) FROM asset_delivery_receipt").fetchone()[0] == 0
     assert conn.execute("SELECT count(*) FROM delivery_transfer_submit_guard").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM wash_batch").fetchone()[0] == 0

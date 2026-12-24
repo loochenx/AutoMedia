@@ -100,7 +100,7 @@ function DecisionNext({
       setStatus("idle");
       const keepModal = Boolean(backgroundLocation && context.canonical && opensInModal(item));
       navigate(
-        context.canonical ? decisionHref(item.id, item.updatedAt) : decisionTarget(item, context.scope).href,
+        item.kind==="wash"?decisionHref(item.id,item.updatedAt,undefined,back,item.ownerId):context.canonical ? decisionHref(item.id, item.updatedAt) : decisionTarget(item, context.scope).href,
         {
           replace: inline && keepModal,
           state: {

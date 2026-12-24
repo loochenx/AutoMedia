@@ -19,6 +19,7 @@ const DecisionPage = lazy(() => import("../features/jobs/pages/DecisionPage").th
 const JobDetailPage = lazy(() => import("../features/jobs/pages/JobDetailPage").then(module => ({ default: module.JobDetailPage })));
 const JobsPage = lazy(() => import("../features/jobs/pages/JobsPage").then(module => ({ default: module.JobsPage })));
 const LibraryPage = lazy(() => import("../features/library/pages/LibraryPage").then(module => ({ default: module.LibraryPage })));
+const WashWorkspacePage = lazy(() => import("../features/upgrades/workspace/WashWorkspacePage"));
 const UpgradePage = lazy(() => import("../features/upgrades/pages/UpgradePage"));
 const MaintenancePage = lazy(() => import("../features/system/pages/MaintenancePage").then(module => ({ default: module.MaintenancePage })));
 const AssetInventoryPage = lazy(() => import("../features/assets/pages/AssetInventoryPage").then(module => ({ default: module.AssetInventoryPage })));
@@ -83,6 +84,7 @@ export function AuthenticatedWorkspace() {
                     <Route path="/library/import/history/:previewId" element={<TempImportHistoryPage />} />
                   </Route>
                   <Route path="/library/:mediaId" element={<MediaDetailPage />} />
+                  <Route path="/library/:mediaId/wash" element={<WashWorkspacePage />} />
 
                   {/* 订阅 */}
                   <Route element={<ModuleSections module="subscriptions" />}>

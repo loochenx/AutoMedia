@@ -301,6 +301,18 @@ class CatalogStore:
                             (root["id"],)).fetchone():
                         reason = "local_mutation_pending"
                         break
+        if not reason and self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wash_member'").fetchone():
+            # A manual batch may have applied its signed sidecar but not yet
+            # atomically committed the corresponding version receipt. Do not
+            # let an intervening inventory scan steal that exact CAS version.
+            if self.conn.execute("""SELECT 1 FROM wash_member m
+                JOIN wash_batch b ON b.id=m.batch_id
+                JOIN local_mutation_intent l ON l.owner_id=m.legacy_item_id
+                JOIN wash_event e ON e.member_id=m.id AND e.event='local_authorized'
+                   AND json_extract(e.detail_json,'$.intentId')=l.id
+                WHERE b.root_id=? AND b.binding_version=? AND m.state IN ('running','waiting')
+                  AND l.state IN ('prepared','applied') LIMIT 1""",(root["id"],root["binding_version"])).fetchone():
+                reason="local_mutation_pending"
         if reason:
             self.fail(scan_id, reason, now=now)
             return False
