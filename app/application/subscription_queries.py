@@ -97,7 +97,7 @@ class SubscriptionQueries:
         with CatalogQuery(self.conn).snapshot():
             return self._list(include_archived, archived_only)
 
-    def _list(self, include_archived: bool, archived_only: bool) -> list[dict[str, Any]]:
+    def _list(self, include_archived: bool, archived_only: bool) -> List[dict[str, Any]]:
         subscriptions = SubscriptionRepo(self.conn).fetch_all(
             include_archived, archived_only=archived_only,
         )
