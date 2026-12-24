@@ -19149,6 +19149,10 @@
             "title": "Partial",
             "type": "boolean"
           },
+          "resumeExisting": {
+            "title": "Resumeexisting",
+            "type": "boolean"
+          },
           "root": {
             "title": "Root",
             "type": "string"
@@ -19194,7 +19198,8 @@
           "sampleFiles",
           "total",
           "partial",
-          "startFresh"
+          "startFresh",
+          "resumeExisting"
         ],
         "title": "TempImportSourcesResponse",
         "type": "object"

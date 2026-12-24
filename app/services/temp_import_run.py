@@ -140,10 +140,12 @@ class TempImportRun:
         latest = self._latest_run()
         conflict = self._scope_conflict(scope, latest)
         fresh = bool(conflict and latest["state"] == "failed")
-        response = {"root": scope["root"], **sample, "startFresh": fresh}
+        resume = bool(latest and not conflict and latest["state"] == "failed"
+                      and _json(latest["metadata_json"]).get("phase") != "done")
+        response = {"root": scope["root"], **sample, "startFresh": fresh, "resumeExisting": resume}
         if conflict and not fresh:
             raise ValueError("另一入库范围仍有作业进行中，请等待完成")
-        if sample["sampleFolders"] or sample["sampleFiles"]:
+        if resume or sample["sampleFolders"] or sample["sampleFiles"]:
             until = int(utcnow().timestamp()) + self.SCOPE_TTL_SECONDS
             response["scopeToken"] = self._token(scope, conflict, until)
         return response

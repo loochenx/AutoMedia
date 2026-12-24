@@ -39,7 +39,7 @@ export function TempImportPage() {
   // read-only button in the scope dialog can request one directory listing.
   const sources = useQuery({
     queryKey: ["temp-import-source-scope", manualPath, previewAttempt], enabled: false, retry:false,
-    queryFn: ({signal}) => api<{ root:string; sampleFolders:number; sampleFiles:number; total:number | null; partial:boolean; startFresh:boolean; scopeToken?:string | null }>("/api/v1/temp-import/sources",{signal}),
+    queryFn: ({signal}) => api<{ root:string; sampleFolders:number; sampleFiles:number; total:number | null; partial:boolean; startFresh:boolean; resumeExisting:boolean; scopeToken?:string | null }>("/api/v1/temp-import/sources",{signal}),
   });
   const [params, setParams] = useSearchParams();
   const selectedRun = params.get("run");
@@ -225,6 +225,7 @@ export function TempImportPage() {
               : "此目录为空，没有待入库文件。"}
         </p>}
         {sources.data?.startFresh && sources.data.root === manualPath && <p role="status">原失败作业属于其他目录或账号，将保留原作业并开始新扫描。</p>}
+        {sources.data?.resumeExisting && sources.data.root === manualPath && <p role="status">将从失败阶段恢复原作业。</p>}
         {hasUnsaved && <p>开始新扫描会放弃当前未保存的修改。</p>}
         <div className="button-row dialog-footer">
           <button type="button" onClick={() => setPreflight(false)}>取消</button>
@@ -232,7 +233,7 @@ export function TempImportPage() {
             !!sources.error || !sources.data?.scopeToken || sources.data.root !== manualPath}
             onClick={() => { if (!sources.data?.scopeToken || sources.data.root !== manualPath) return;
               setPreflight(false); start(sources.data.scopeToken,sources.data.startFresh); }}>
-            {hasUnsaved ? "放弃修改，扫描并入库" : sources.data?.startFresh ? "开始新扫描并入库" : "开始扫描并入库"}</button>
+            {hasUnsaved ? "放弃修改，扫描并入库" : sources.data?.startFresh ? "开始新扫描并入库" : sources.data?.resumeExisting ? "恢复原入库作业" : "开始扫描并入库"}</button>
         </div>
       </Dialog>}
       <ActionNotice feedback={action.feedback} />

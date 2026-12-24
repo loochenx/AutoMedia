@@ -1191,6 +1191,7 @@ class TempImportSourcesResponse(TransportModel):
     total: int | None
     partial: bool
     startFresh: bool
+    resumeExisting: bool
     scopeToken: str | None = None
 
 

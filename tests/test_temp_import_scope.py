@@ -89,6 +89,36 @@ def test_stale_scope_old_failure_and_explicit_new_scan(scope_setup):
     cloud.list.assert_not_awaited()
 
 
+def test_legacy_failed_run_never_infers_account_from_path(scope_setup):
+    conn, _, config, cloud, run, http = scope_setup
+    first = http.get("/temp-import/sources").json()
+    old = _post(http, first["scopeToken"]).json()["jobId"]
+    run.dependencies.execution.jobs.finish(old, "failed", "legacy failed")
+    with conn:
+        conn.execute("UPDATE job_run SET metadata_json=json_remove(metadata_json,'$.sourceScope') WHERE id=?", (old,))
+    # A path or old file ID cannot prove that an old transfer used this account.
+    current = http.get("/temp-import/sources").json()
+    assert current["root"] == first["root"] and current["startFresh"] and not current["resumeExisting"]
+    before = tuple(conn.iterdump())
+    assert _post(http, current["scopeToken"]).status_code == 409
+    assert tuple(conn.iterdump()) == before
+    cloud.list.assert_not_awaited()
+
+
+def test_empty_directory_can_resume_verified_same_scope(scope_setup):
+    conn, _, config, cloud, run, http = scope_setup
+    old = _post(http, http.get("/temp-import/sources").json()["scopeToken"]).json()["jobId"]
+    run.dependencies.execution.jobs.finish(old, "failed", "after planning")
+    with conn:
+        conn.execute("UPDATE job_run SET metadata_json=json_set(metadata_json,'$.phase','schedule') WHERE id=?", (old,))
+    cloud.directory_sample.return_value = {"sampleFolders":0,"sampleFiles":0,"total":0,"partial":False}
+    scope = http.get("/temp-import/sources").json()
+    assert scope["resumeExisting"] and not scope["startFresh"] and scope["total"] == 0
+    assert _post(http, scope["scopeToken"]).json()["jobId"] == old
+    assert run.dependencies.execution.jobs.get(old)["state"] == "queued"
+    cloud.list.assert_not_awaited()
+
+
 def test_same_scope_recovery_and_concurrent_repeat_never_enqueue_second_run(scope_setup):
     conn, path, config, cloud, run, http = scope_setup
     scope = http.get("/temp-import/sources").json()

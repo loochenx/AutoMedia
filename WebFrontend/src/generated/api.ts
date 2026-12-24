@@ -9130,6 +9130,8 @@ export interface components {
         TempImportSourcesResponse: {
             /** Partial */
             partial: boolean;
+            /** Resumeexisting */
+            resumeExisting: boolean;
             /** Root */
             root: string;
             /** Samplefiles */
