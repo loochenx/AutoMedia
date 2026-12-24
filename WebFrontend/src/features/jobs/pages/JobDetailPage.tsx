@@ -346,7 +346,7 @@ function BackLink() {
     return <DetailBackLink to={gaps}>返回缺集管理</DetailBackLink>;
   }
   if (typeof state?.subscriptionBack === "string" && /^\/subscriptions\/[^/]/.test(state.subscriptionBack)) {
-    return <DetailBackLink to={state.subscriptionBack}>返回订阅</DetailBackLink>;
+    return <DetailBackLink to={state.subscriptionBack} state={{ ...state.subscriptionParentState, taskOriginKey: state.taskOriginKey }}>返回订阅</DetailBackLink>;
   }
   return <DetailBackLink to={jobReturnUrl(state)}>返回任务中心</DetailBackLink>;
 }

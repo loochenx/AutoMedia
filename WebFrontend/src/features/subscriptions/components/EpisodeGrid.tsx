@@ -1,5 +1,6 @@
 import { type RefObject } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { usePosterListReturn } from "../../../shared/components/posterReturn";
 import { Empty, FilterBar, SegmentedFilter, Status } from "../../../shared/ui";
 import { episodeWorkActive, episodeWorkLabel } from "../../episodes/episodeWork";
 import { jobDetailUrl } from "../../jobs/presentation";
@@ -85,6 +86,8 @@ export function EpisodeSection({
   const visible = bucket === "all"
     ? episodes
     : episodes.filter((episode) => inEpisodeFilter(episode, bucket));
+  const location = useLocation();
+  const taskList = usePosterListReturn(location.pathname + location.search, visible.length, undefined, gridRef);
   const seasons = [...new Set(visible.map((episode) => Number(episode.season)))].sort((a, b) => a - b);
   // A bookmark can outlive an episode or exclude it via the current filter.
   const focused = focusEpisode && visible.find(episode => `${episode.season}x${episode.episode}` === focusEpisode);
@@ -100,6 +103,7 @@ export function EpisodeSection({
         <EpisodeCard
           key={`${episode.season}-${episode.episode}`}
           episode={episode}
+          rememberTask={taskList.remember}
           focused={focusEpisode === `${episode.season}x${episode.episode}`}
           busy={busy}
           {...actions}
@@ -139,16 +143,18 @@ export function EpisodeSection({
 }
 
 export function EpisodeCard({
-  episode, focused, busy, movie = false, onRetry, onCancel, onResearch, onSelectSource, onConfirmFile,
+  episode, focused, busy, rememberTask, movie = false, onRetry, onCancel, onResearch, onSelectSource, onConfirmFile,
   onReviewNumbering, onRefreshResources,
 }: {
   episode: SubscriptionEpisode;
   focused: boolean;
   movie?: boolean;
+  rememberTask?: (id: string) => void;
   busy: boolean;
 } & EpisodeTaskActions) {
   const taskId = episode.taskId;
-  const { pathname, search } = useLocation();
+  const { pathname, search, key, state } = useLocation();
+  const originId = `task:${episode.season}x${episode.episode}:${taskId}`;
   const statusLabel = episode.watchReason === "inactive" ? "暂不可处理" : episode.watchReason ? "待核实" : episodeStatusLabel(episode.deliveryHeld ? "delivery_held" : episode.status);
   const stageLabel = episode.failureStage ? pipelineStageLabel(episode.failureStage) : "";
   const failureMessage = episode.watchReason === "no_selectable_source" ? "当前来源均不可选，未重新下载" : episode.watchReason === "incomplete_history" ? "历史清单不完整，未重新下载" : episode.deliveryHeld ? episode.deliveryHoldReason : episode.failure?.message;
@@ -198,7 +204,11 @@ export function EpisodeCard({
         {resourceWait.retryAt && ` · 重试时间 ${dateTimeLabel(resourceWait.retryAt)}`}</p>}
       {!movie && episode.episodeWork && !previousEmptySearch && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
       {!movie && taskId && episode.inventoryState !== "present" &&
-        <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search }}>{episode.watchReason && !["inactive", "no_selectable_source"].includes(episode.watchReason) ? "查看转存记录" : "查看任务"}</Link>}
+        <Link className="button-link" data-poster-id={originId}
+          onClick={event => {
+            if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) rememberTask?.(originId);
+          }}
+          to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search, subscriptionParentState: state, taskOriginKey: key }}>{episode.watchReason && !["inactive", "no_selectable_source"].includes(episode.watchReason) ? "查看转存记录" : "查看任务"}</Link>}
       {movie && taskId && canAct && (
         <div className="episode-actions">
           {episode.deliveryHeld && episode.canConfirmFile &&

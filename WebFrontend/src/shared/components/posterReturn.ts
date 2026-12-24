@@ -1,5 +1,5 @@
 import { type QueryKey, QueryObserver, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { type Location, useLocation, useNavigate } from "react-router-dom";
 
 type PosterPosition = { url: string; id: string; top: number; queryKey?: QueryKey };
@@ -8,10 +8,11 @@ const maxPositions = 24;
 
 // The URL carries filters, React Query owns pages, and the history entry owns
 // the viewport. A fresh navigation to the same URL should still start at the top.
-export function usePosterListReturn(url: string, itemCount: number, queryKey?: QueryKey) {
+export function usePosterListReturn(url: string, itemCount: number, queryKey?: QueryKey, existingGrid?: RefObject<HTMLElement | null>) {
   const location = useLocation();
   const navigate = useNavigate();
-  const grid = useRef<HTMLElement>(null);
+  const localGrid = useRef<HTMLElement>(null);
+  const grid = existingGrid ?? localGrid;
   const restored = useRef<string | null>(null);
   const position = posterListPosition(location, url);
 
@@ -19,6 +20,7 @@ export function usePosterListReturn(url: string, itemCount: number, queryKey?: Q
     if (!itemCount || !position || restored.current === location.key) return;
     const card = Array.from(grid.current?.querySelectorAll<HTMLElement>("[data-poster-id]") ?? [])
       .find(node => node.dataset.posterId === position.id);
+    if (!card) return;
     // Let the route commit and the browser finish its history scroll first.
     const frame = requestAnimationFrame(() => {
       restored.current = location.key;
@@ -30,7 +32,7 @@ export function usePosterListReturn(url: string, itemCount: number, queryKey?: Q
       if (card && bounds && (bounds.bottom <= 0 || bounds.top >= window.innerHeight)) card.scrollIntoView?.({ block: "nearest", behavior: "instant" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [location.key, itemCount, position]);
+  }, [location.key, itemCount, position, grid]);
 
   function remember(id: string) {
     positions.delete(location.key);
@@ -50,6 +52,13 @@ export function usePosterListReturn(url: string, itemCount: number, queryKey?: Q
 }
 
 export function posterListPosition(location: Location, url: string) {
+  // A detail may itself contain a list. Its parent poster key must survive
+  // the nested task round trip, so task origins use their own history key.
+  const own = positions.get(location.key);
+  if (own?.url === url) return own;
+  const nested = location.state?.taskOriginKey;
+  const nestedPosition = typeof nested === "string" ? positions.get(nested) : undefined;
+  if (nestedPosition?.url === url) return nestedPosition;
   const position = positions.get(posterReturnKey(location.state, url) ?? location.key);
   return position?.url === url ? position : undefined;
 }
