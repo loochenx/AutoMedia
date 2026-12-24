@@ -206,3 +206,191 @@ def test_115_single_page_sample_never_enumerates_followup_pages(total):
     assert client._request.await_args.kwargs["params"]["offset"] == "0"
     assert client._request.await_args.kwargs["params"]["limit"] == "1000"
     assert "private-name" not in json.dumps(sample)
+
+
+def _job_count(conn):
+    return conn.execute("SELECT count(*) FROM job_run WHERE kind='temp_import_run'").fetchone()[0]
+
+
+def _retry_count(conn, job_id):
+    return conn.execute(
+        "SELECT count(*) FROM job_event WHERE job_id=? AND from_state='failed' AND to_state='queued'",
+        (job_id,),
+    ).fetchone()[0]
+
+
+def _http_for(run):
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(api_jobs=SimpleNamespace(
+        temp_import_run=run, temp_import_sources=run.preview_sources))))
+    return TestClient(app)
+
+
+def test_completed_confirmation_replay_after_restart_and_hidden_history(scope_setup):
+    import hashlib
+    conn, path, config, cloud, run, http = scope_setup
+    token = http.get("/temp-import/sources").json()["scopeToken"]
+    duplicate_intent = http.get("/temp-import/sources").json()["scopeToken"]
+    assert token != duplicate_intent
+    first = _post(http, token)
+    assert first.status_code == 202
+    run_id = first.json()["jobId"]
+    assert not first.json()["deduplicated"]
+    jobs = run.dependencies.execution.jobs
+    metadata = json.loads(jobs.get(run_id)["metadata_json"])
+    assert metadata["sourceConfirmation"]["fingerprint"] == hashlib.sha256(token.encode()).hexdigest()
+    assert token not in jobs.get(run_id)["metadata_json"] and "synthetic-secret" not in jobs.get(run_id)["metadata_json"]
+    # Model the worker's normal metadata persistence and a completed, hidden job.
+    metadata["phase"] = "done"
+    jobs.update_metadata(run_id, metadata)
+    jobs.finish(run_id, "succeeded", "completed")
+    jobs.clear_completed()
+    assert jobs.get(run_id)["history_hidden_at"]
+    before = tuple(conn.iterdump())
+    with _connect(path) as reopened:
+        with _http_for(_run(reopened, config, cloud)) as restarted:
+            for replay in (token, duplicate_intent):
+                receipt = _post(restarted, replay)
+                assert receipt.status_code == 202, receipt.text
+                assert receipt.json()["jobId"] == run_id and receipt.json()["deduplicated"]
+    assert tuple(conn.iterdump()) == before
+    assert _job_count(conn) == 1
+    # A *new* explicit preview, after the completed generation, may create a scan.
+    next_token = http.get("/temp-import/sources").json()["scopeToken"]
+    new = _post(http, next_token)
+    assert new.status_code == 202 and new.json()["jobId"] != run_id
+    assert _job_count(conn) == 2
+    before = tuple(conn.iterdump())
+    assert _post(http, token).status_code == 409
+    assert tuple(conn.iterdump()) == before
+    assert cloud.directory_sample.await_count == 3
+    cloud.list.assert_not_awaited()
+
+
+def test_resume_and_active_dedup_confirmation_never_become_new_scan(scope_setup):
+    conn, _, _, cloud, run, http = scope_setup
+    original = http.get("/temp-import/sources").json()["scopeToken"]
+    run_id = _post(http, original).json()["jobId"]
+    jobs = run.dependencies.execution.jobs
+    active = http.get("/temp-import/sources").json()["scopeToken"]
+    before = tuple(conn.iterdump())
+    assert _post(http, active).json()["jobId"] == run_id
+    assert tuple(conn.iterdump()) == before
+    jobs.finish(run_id, "failed", "read failure")
+    resume_a = http.get("/temp-import/sources").json()["scopeToken"]
+    resume_b = http.get("/temp-import/sources").json()["scopeToken"]
+    assert resume_a != resume_b
+    assert _post(http, resume_a).json()["jobId"] == run_id
+    jobs.finish(run_id, "succeeded", "complete")
+    before = tuple(conn.iterdump())
+    for token in (resume_a, resume_b):
+        response = _post(http, token)
+        assert response.status_code == 202 and response.json()["jobId"] == run_id
+        assert response.json()["deduplicated"]
+    assert _post(http, active).status_code == 409
+    assert _post(http, original).status_code == 409
+    assert tuple(conn.iterdump()) == before
+    assert _job_count(conn) == 1 and _retry_count(conn, run_id) == 1
+    assert cloud.directory_sample.await_count == 4
+    cloud.list.assert_not_awaited()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+@pytest.mark.parametrize("distinct", [False, True])
+def test_concurrent_http_confirmations_share_one_intent_even_across_connections(scope_setup, resume, distinct):
+    conn, path, config, cloud, run, http = scope_setup
+    old = None
+    if resume:
+        old = _post(http, http.get("/temp-import/sources").json()["scopeToken"]).json()["jobId"]
+        run.dependencies.execution.jobs.finish(old, "failed", "prior failed")
+    first = http.get("/temp-import/sources").json()["scopeToken"]
+    other_token = http.get("/temp-import/sources").json()["scopeToken"] if distinct else first
+    if distinct:
+        assert first != other_token
+    gate = Barrier(2)
+    def submit(token):
+        with _connect(path) as other:
+            with _http_for(_run(other, config, cloud)) as client:
+                gate.wait()
+                response = _post(client, token)
+                assert response.status_code == 202, response.text
+                return response.json()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(submit, token) for token in (first, other_token)]
+        answers = [future.result(timeout=15) for future in pending]
+    accepted = answers[0]["jobId"]
+    assert [entry["jobId"] for entry in answers] == [accepted, accepted]
+    assert _job_count(conn) == 1
+    if resume:
+        assert accepted == old and _retry_count(conn, accepted) == 1
+    else:
+        assert sum(not entry["deduplicated"] for entry in answers) == 1
+        assert _retry_count(conn, accepted) == 0
+    run.dependencies.execution.jobs.finish(accepted, "succeeded", "completed")
+    before = tuple(conn.iterdump())
+    for token in (first, other_token):
+        assert _post(http, token).json()["jobId"] == accepted
+    assert tuple(conn.iterdump()) == before
+    assert cloud.directory_sample.await_count == 1 + int(distinct) + int(resume)
+    cloud.list.assert_not_awaited()
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_expired_confirmation_never_queues_or_retries(scope_setup, monkeypatch, accepted):
+    from datetime import datetime, timedelta, timezone
+    conn, _, _, cloud, run, http = scope_setup
+    moment = datetime(2026, 12, 24, 8, tzinfo=timezone.utc)
+    monkeypatch.setattr("app.services.temp_import_run.utcnow", lambda: moment)
+    token = http.get("/temp-import/sources").json()["scopeToken"]
+    if accepted:
+        old = _post(http, token).json()["jobId"]
+        run.dependencies.execution.jobs.finish(old, "succeeded", "completed")
+    moment += timedelta(seconds=run.SCOPE_TTL_SECONDS + 1)
+    before = tuple(conn.iterdump())
+    assert _post(http, token).status_code == 409
+    assert tuple(conn.iterdump()) == before and _job_count(conn) == int(accepted)
+    assert cloud.directory_sample.await_count == 1
+    cloud.list.assert_not_awaited()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_queue_transaction_failure_does_not_consume_confirmation(scope_setup, monkeypatch, resume):
+    conn, _, _, cloud, run, http = scope_setup
+    old = None
+    if resume:
+        old = _post(http, http.get("/temp-import/sources").json()["scopeToken"]).json()["jobId"]
+        run.dependencies.execution.jobs.finish(old, "failed", "previous")
+    token = http.get("/temp-import/sources").json()["scopeToken"]
+    before = tuple(conn.iterdump())
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("fixture queue event failure")
+    with monkeypatch.context() as patch:
+        patch.setattr(JobStore, "_event_locked", fail)
+        assert _post(http, token).status_code == 409
+    assert tuple(conn.iterdump()) == before
+    result = _post(http, token)
+    assert result.status_code == 202, result.text
+    assert _job_count(conn) == 1
+    if resume:
+        assert result.json()["jobId"] == old and _retry_count(conn, old) == 1
+    cloud.list.assert_not_awaited()
+
+
+def test_admission_anchor_cannot_revert_on_wall_clock_skew(scope_setup):
+    conn, _, _, cloud, run, http = scope_setup
+    initial = http.get("/temp-import/sources").json()["scopeToken"]
+    first = _post(http, initial).json()["jobId"]
+    jobs = run.dependencies.execution.jobs
+    jobs.finish(first, "succeeded", "completed")
+    newer = http.get("/temp-import/sources").json()["scopeToken"]
+    second = _post(http, newer).json()["jobId"]
+    jobs.finish(second, "succeeded", "completed")
+    # Clock moved backwards: only insertion order makes the newest admission
+    # unambiguously newer than the scan used to mint its confirmation.
+    with conn:
+        conn.execute("UPDATE job_run SET created_at='2000-01-01' WHERE id=?", (second,))
+    before = tuple(conn.iterdump())
+    assert _post(http, newer).json()["jobId"] == second
+    assert _post(http, initial).status_code == 409
+    assert tuple(conn.iterdump()) == before and _job_count(conn) == 2
+    cloud.list.assert_not_awaited()

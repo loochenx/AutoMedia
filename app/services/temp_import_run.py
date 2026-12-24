@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import re
+import secrets
 import uuid
 from collections import defaultdict
 from contextlib import nullcontext
@@ -99,9 +100,12 @@ class TempImportRun:
         return hmac.new(signing_key(), ("temp-import:" + purpose + ":" + body).encode(), hashlib.sha256).hexdigest()
 
     def _latest_run(self):
+        # These scan jobs are retained, including hidden history. Admission
+        # order, rather than wall-clock timestamps or UUID ordering, prevents
+        # an older confirmation anchor from becoming current after clock skew.
         return self.conn.execute(
-            "SELECT id,state,metadata_json FROM job_run WHERE kind='temp_import_run' "
-            "ORDER BY created_at DESC,id DESC LIMIT 1"
+            "SELECT id,state,updated_at,metadata_json FROM job_run WHERE kind='temp_import_run' "
+            "ORDER BY rowid DESC LIMIT 1"
         ).fetchone()
 
     def _scope_conflict(self, scope: dict, latest) -> str | None:
@@ -111,19 +115,47 @@ class TempImportRun:
                 return str(latest["id"])
         return None
 
-    def _token(self, scope: dict, conflict: str | None, until: int) -> str:
-        return f"{until}." + self._sign("confirmation", [scope, conflict, until])
+    def _confirmation_basis(self, scope: dict, latest) -> dict:
+        conflict = self._scope_conflict(scope, latest)
+        metadata = _json(latest["metadata_json"]) if latest else {}
+        active = bool(latest and latest["state"] in {"queued", "running", "waiting_retry", "waiting_user"})
+        if conflict and active:
+            raise ValueError("另一入库范围仍有作业进行中，请等待完成")
+        resume = bool(latest and not conflict and latest["state"] == "failed" and metadata.get("phase") != "done")
+        accepted = metadata.get("sourceConfirmation")
+        # Anchor each intention to the exact previous run/revision. Include the
+        # last acceptance fingerprint so even a second failure of the same job
+        # at an identical clock tick cannot resurrect an already used intent.
+        return {"intent": "resume" if resume else "dedup" if active else "new",
+                "target": latest["id"] if latest else None,
+                "state": latest["state"] if latest else None,
+                "revision": latest["updated_at"] if latest else None,
+                "generation": accepted.get("fingerprint") if isinstance(accepted, dict) else None,
+                "fresh": bool(conflict)}
 
-    def _check_token(self, token: str, scope: dict, conflict: str | None) -> None:
+    def _token(self, scope: dict, basis: dict, until: int, nonce: str) -> str:
+        action = basis["intent"]
+        return f"{until}.{nonce}.{action}." + self._sign("confirmation-v2", [scope, basis, until, nonce])
+
+    def _check_token(self, token: str) -> tuple[int, str]:
         try:
-            until = int(token.split(".", 1)[0])
+            raw_until, nonce, action, signature = token.split(".")
+            until = int(raw_until)
         except ValueError:
             raise ValueError("入库范围确认已失效，请重新核对") from None
         now = int(utcnow().timestamp())
-        if not token.isascii() or not now <= until <= now + self.SCOPE_TTL_SECONDS or not hmac.compare_digest(
-            token, self._token(scope, conflict, until)
-        ):
-            raise ValueError("入库范围或账号已变化，请重新核对")
+        if (not token.isascii() or not now <= until <= now + self.SCOPE_TTL_SECONDS
+                or not re.fullmatch(r"[0-9a-f]{16}", nonce)
+                or action not in {"new", "resume", "dedup"}
+                or not re.fullmatch(r"[0-9a-f]{64}", signature)):
+            raise ValueError("入库范围确认已失效，请重新核对")
+        return until, nonce
+
+    def _receipt(self, job_id: str) -> Dict[str, Any]:
+        return self.dependencies.execution.public({
+            "job": self.dependencies.execution.jobs.get(job_id),
+            "deduplicated": True,
+        })
 
     async def preview_sources(self) -> Dict[str, Any]:
         scope = self._scope()
@@ -138,44 +170,69 @@ class TempImportRun:
         if current != scope:
             raise ValueError("入库范围或账号已变化，请重新核对")
         latest = self._latest_run()
-        conflict = self._scope_conflict(scope, latest)
-        fresh = bool(conflict and latest["state"] == "failed")
-        resume = bool(latest and not conflict and latest["state"] == "failed"
-                      and _json(latest["metadata_json"]).get("phase") != "done")
-        response = {"root": scope["root"], **sample, "startFresh": fresh, "resumeExisting": resume}
-        if conflict and not fresh:
-            raise ValueError("另一入库范围仍有作业进行中，请等待完成")
-        if resume or sample["sampleFolders"] or sample["sampleFiles"]:
+        basis = self._confirmation_basis(scope, latest)
+        resume = basis["intent"] == "resume"
+        response = {"root": scope["root"], **sample, "startFresh": basis["fresh"], "resumeExisting": resume}
+        if resume or basis["intent"] == "dedup" or sample["sampleFolders"] or sample["sampleFiles"]:
             until = int(utcnow().timestamp()) + self.SCOPE_TTL_SECONDS
-            response["scopeToken"] = self._token(scope, conflict, until)
+            response["scopeToken"] = self._token(scope, basis, until, secrets.token_hex(8))
         return response
 
     def start(self, scope_token: str | None = None, *, start_fresh: bool = False) -> Dict[str, Any]:
         with write_transaction(self.conn):
             scope = self._scope()
             latest = self._latest_run()
-            conflict = self._scope_conflict(scope, latest)
-            # Internal invocations can use the current local scope; the public
-            # HTTP command always requires a recently confirmed preview token.
+            basis = self._confirmation_basis(scope, latest)
+            confirmation = None
             if scope_token is not None:
-                self._check_token(scope_token, scope, conflict)
-            if conflict and (latest["state"] != "failed" or not start_fresh or scope_token is None):
+                until, nonce = self._check_token(scope_token)
+                # The accepted job retains its signed basis and one fingerprint
+                # within the same transaction as enqueue/retry. Other previews
+                # of that exact basis are the same intention, not a new scan,
+                # even if a worker has already completed the accepted run.
+                if latest:
+                    metadata = _json(latest["metadata_json"])
+                    record = metadata.get("sourceConfirmation")
+                    prior = record.get("basis") if isinstance(record, dict) else None
+                    if (metadata.get("sourceScope") == scope and isinstance(prior, dict)
+                            and prior.get("intent") in {"new", "resume"}
+                            and hmac.compare_digest(scope_token, self._token(scope, prior, until, nonce))):
+                        if start_fresh != prior["fresh"]:
+                            raise ValueError("入库确认方式已变化，请重新核对")
+                        return self._receipt(latest["id"])
+                if not hmac.compare_digest(scope_token, self._token(scope, basis, until, nonce)):
+                    raise ValueError("入库范围、账号或作业状态已变化，请重新核对")
+                if start_fresh != basis["fresh"]:
+                    raise ValueError("原入库作业的目录或账号不同，请重新核对后选择新扫描")
+                confirmation = {"basis": basis, "fingerprint": hashlib.sha256(scope_token.encode("ascii")).hexdigest()}
+            elif basis["fresh"] or start_fresh:
+                # Internal invocations keep the existing same-scope behavior,
+                # but may not recover a different/unknown historical scope.
                 raise ValueError("原入库作业的目录或账号不同，请重新核对后选择新扫描")
-            if start_fresh and not conflict:
-                raise ValueError("入库作业状态已变化，请重新核对")
-            if latest and not conflict and latest["state"] == "failed" and _json(latest["metadata_json"]).get("phase") != "done":
-                return self.dependencies.execution.public({
-                    "job": self.dependencies.execution.jobs.retry(latest["id"]),
-                    "deduplicated": True,
-                })
+
+            if basis["intent"] == "dedup":
+                return self._receipt(basis["target"])
+            if basis["intent"] == "resume":
+                job = self.dependencies.execution.jobs.retry(basis["target"])
+                if confirmation:
+                    metadata = _json(job["metadata_json"])
+                    metadata["sourceConfirmation"] = confirmation
+                    # Do not use update_metadata: it commits the outer
+                    # transaction and changes the lease of a running job.
+                    self.conn.execute("UPDATE job_run SET metadata_json=? WHERE id=?",
+                                      (_json_text(metadata), job["id"]))
+                return self._receipt(job["id"])
+            metadata = {"phase": "scan", "sidecars": 0, "sourceScope": scope}
+            if confirmation:
+                metadata["sourceConfirmation"] = confirmation
             result = self.dependencies.execution.jobs.enqueue(
                 module="system", kind="temp_import_run", title="人工视频入库",
                 source="manual", target_type="cloud_temp_manual", target_id="all",
-                priority=20, metadata={"phase": "scan", "sidecars": 0, "sourceScope": scope},
+                priority=20, metadata=metadata,
                 progress_unit="目录", indeterminate=True,
             )
             persisted = _json(result["job"]["metadata_json"]).get("sourceScope")
-            if persisted != scope:
+            if persisted != scope or result["deduplicated"]:
                 raise ValueError("原入库作业的目录或账号不同，请重新核对")
             self.conn.execute(
                 "INSERT OR IGNORE INTO temp_import_directory(run_id,path) VALUES(?,?)",
@@ -196,9 +253,7 @@ class TempImportRun:
         return current
 
     def latest(self) -> Dict[str, Any]:
-        row = self.conn.execute(
-            "SELECT id FROM job_run WHERE kind='temp_import_run' ORDER BY created_at DESC LIMIT 1"
-        ).fetchone()
+        row = self._latest_run()
         return self.view(row["id"]) if row else {"runId": None}
 
     @staticmethod
