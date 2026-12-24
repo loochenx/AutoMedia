@@ -156,7 +156,7 @@ export function SubscriptionGapsPage() {
                   {!submitting && !workActive && !!gap.alternatives?.length && <p>推荐来源 · {gap.alternatives.map(item =>
                     [sourceLabel(item.source), item.resolution, linkKindLabel(item.kind)].filter(Boolean).join(" ")
                   ).join("、")}</p>}
-                  {!workActive && gap.nextSearchAt && <p>下次补搜 {dateTimeLabel(gap.nextSearchAt)}</p>}
+                  {!workActive && gap.nextSearchAt && <p>下次补搜计划 {dateTimeLabel(gap.nextSearchAt)}</p>}
                 </div>
                 {gap.taskId && gap.requiresDecision && !workActive && !submitting && <Link className="button-link"
                   to={openDecision ? decisionHref(`media:${gap.taskId}`, undefined, undefined, "/subscriptions/gaps?" + params.toString())

@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from app.application.held_transfer import held_file_review
 from app.application.recycle_review import CAN_KEEP_SQL
+from app.pipeline_store.selection_capability import blocked_source_ids, selection_snapshot
 from app.pipeline_store.resource_waits import actionable_numbering_task_ids
 
 from .constants import JOB_HISTORY_VISIBLE_SQL, PIPELINE_VISIBLE_SQL
@@ -66,6 +67,12 @@ WHERE r.root_id=? AND (alert.id IS NOT NULL OR (
 
 def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int,
                   anchor: tuple[str, str] | None, *, decision_id: str | None = None) -> dict[str, Any]:
+    with selection_snapshot(conn):
+        return _decision_page_snapshot(conn, root_id, scope, limit, anchor, decision_id=decision_id)
+
+
+def _decision_page_snapshot(conn: sqlite3.Connection, root_id: str, scope: str, limit: int,
+                            anchor: tuple[str, str] | None, *, decision_id: str | None) -> dict[str, Any]:
     # Reuse job-center visibility and disposition predicates, not failure totals.
     # The latest completed manual scan owns import decisions. Never turn every
     # historical file, unrequested ownership check or automatically recovering job into a todo.
@@ -105,7 +112,7 @@ def decision_page(conn: sqlite3.Connection, root_id: str, scope: str, limit: int
             ORDER BY updatedAt DESC,id DESC LIMIT ?
         ) p ON 1=1 ORDER BY p.updatedAt DESC,p.id DESC
     """
-    records = [dict(row) for row in conn.execute(query, (actionable_numbering, root_id, scope, scope, scope, root_id, *((decision_id,) if decision_id is not None else ()), *(anchor or ()), limit+1))]
+    records = [dict(row) for row in conn.execute(query, (actionable_numbering, blocked_source_ids(conn), root_id, scope, scope, scope, root_id, *((decision_id,) if decision_id is not None else ()), *(anchor or ()), limit+1))]
     items = [{k: v for k,v in row.items() if k!="total"} for row in records if row["id"] is not None]
     # Read the page's coordinates in one local query, never per row. The
     # destination is a read-only decision screen; the action endpoint still

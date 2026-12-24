@@ -335,6 +335,16 @@ def test_original_acquisition_preview_uses_current_numbering_without_writes(
     candidate, = engine.store.candidates(task_id)
     if scenario == "partial":
         assert "S01E01" in candidate["prior_download_warning"]
+        from app.job_center.decision_inbox import decision_page
+        from app.application.subscription_attention import watch_reasons
+        assert candidate["selection_block_reason"] == candidate["prior_download_warning"]
+        assert watch_reasons(conn, [task_id]) == {task_id: "no_selectable_source"}
+        assert not decision_page(conn, "", "all", 1, None, decision_id="media:" + task_id)["items"]
+        # Stored ranking copy is only a hint; deleting it cannot make the original guard disappear.
+        with conn:
+            conn.execute("UPDATE resource_candidate SET match_reasons_json='[]' WHERE id=?", (candidate["id"],))
+        assert engine.store.candidates(task_id)[0]["requires_numbering_confirmation"]
+        assert watch_reasons(conn, [task_id]) == {task_id: "no_selectable_source"}
         with pytest.raises(ValueError, match="历史清单不完整"):
             engine.store.select_candidate(task_id, candidate["id"], confirm_reviewed_numbering=True)
         # Simulate a complete manifest at selection, later truncated during recovery.

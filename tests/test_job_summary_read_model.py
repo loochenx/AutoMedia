@@ -206,3 +206,32 @@ def test_summary_skips_recovery_search_for_successful_sync_history(tmp_path):
             conn.set_progress_handler(None, 0)
         assert summary["modules"]["sync"]["succeeded"] == 250
         assert ticks < 250
+
+
+def test_global_reconcile_history_requires_latest_same_scope_success(tmp_path):
+    with sqlite3.connect(tmp_path / "reconcile-history.sqlite") as conn:
+        conn.row_factory = sqlite3.Row
+        Database.run_migrations(conn)
+        store = JobStore(conn)
+        read = JobReadModel(conn, store)
+        def run(scope, state, hour):
+            job = store.enqueue(module="system", kind="subscription_reconcile", mode="reconcile",
+                                source="schedule", title="fixture", target_type="subscription", target_id=scope)["job"]
+            stamp = f"2026-12-24T{hour:02}:00:00+00:00"
+            conn.execute("UPDATE job_run SET state=?,created_at=?,updated_at=?,completed_at=? WHERE id=?",
+                         (state,stamp,stamp,stamp,job["id"]))
+            return job["id"]
+        failed = run("all","failed",10)
+        later = "2026-12-25T10:00:00+00:00"
+        conn.execute("UPDATE automation_schedule SET enabled=1, next_run_at=? WHERE id='subscription.reconcile'", (later,))
+        assert read.detail(failed)["nextOperationAt"] == later
+        conn.execute("UPDATE automation_schedule SET enabled=0 WHERE id='subscription.reconcile'")
+        assert "nextOperationAt" not in read.detail(failed)
+        run("one","succeeded",11)
+        assert "laterSuccess" not in read.detail(failed)
+        success = run("all","succeeded",12)
+        view = read.detail(failed)
+        assert view["state"] == "failed" and view["canRetry"] is False
+        assert view["laterSuccess"]["jobId"] == "job:" + success
+        run("all","failed",13)
+        assert "laterSuccess" not in read.detail(failed)

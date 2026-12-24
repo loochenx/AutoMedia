@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 from app.pipeline_store import PipelineStore, iso, utcnow
 from app.domain import normalize_share_url
 from app.application.subscription_attention import WATCH_REASON_SQL
+from app.pipeline_store.selection_capability import blocked_source_ids, selection_snapshot
 from app.pipeline_store.resource_waits import actionable_numbering_task_ids, latest_task_event_sql
 
 from .operations import OPERATIONS, Operation
@@ -105,13 +106,14 @@ class JobReadModel:
         self, conn: sqlite3.Connection, store: JobStore, *,
         tasks: PipelineStore | None = None,
         manual_pack_gaps: Callable[[str], list[dict]] | None = None,
+        automatic_search: Callable[[], bool] = lambda: True,
     ):
         self.conn, self.store = conn, store
         self.tasks = tasks if tasks is not None else PipelineStore(conn)
         if store.conn is not conn or self.tasks.conn is not conn:
             raise ValueError('job_read_connection_mismatch')
         self.manual_pack_gaps = manual_pack_gaps
-        self.media = MediaJobProjection(conn, self.tasks)
+        self.media = MediaJobProjection(conn, self.tasks, automatic_search=automatic_search)
 
     @staticmethod
     def _job_function(module: str) -> str:
@@ -148,6 +150,10 @@ class JobReadModel:
     }
 
     def summary(self) -> Dict[str, Any]:
+        with selection_snapshot(self.conn):
+            return self._summary_snapshot()
+
+    def _summary_snapshot(self) -> Dict[str, Any]:
         result = {
             module: dict.fromkeys(self.STATE_KEYS, 0) for module in MODULES
         }
@@ -157,6 +163,16 @@ class JobReadModel:
         watch = dict.fromkeys(FUNCTIONS, 0)
         human = dict.fromkeys(FUNCTIONS, 0)
         history = dict.fromkeys(FUNCTIONS, 0)
+        # Most dashboard polls have ordinary jobs but no choice/numbering work.
+        # Two indexed EXISTS seeks in one read avoid opening either evidence
+        # projection when its state is absent. The surrounding read snapshot
+        # prevents a concurrent task transition from invalidating this shortcut.
+        needs_numbering, needs_choices = self.conn.execute("""
+            SELECT EXISTS(SELECT 1 FROM pipeline_task WHERE state='waiting_resource'),
+                   EXISTS(SELECT 1 FROM pipeline_task WHERE state='awaiting_selection')
+        """).fetchone()
+        numbering_ids = json.dumps(sorted(actionable_numbering_task_ids(self.conn))) if needs_numbering else "[]"
+        blocked_ids = blocked_source_ids(self.conn) if needs_choices else "[]"
         pipeline_rows = self.conn.execute(
             f"""WITH base AS (
                     SELECT task.*, {_MEDIA_EVENT_FIELDS_SQL}, ({DISMISSIBLE_FAILURE_SQL}) AS dismissible
@@ -172,17 +188,20 @@ class JobReadModel:
                        SUM(state IN ('adopted','cancelled','completed')
                            AND COALESCE(completed_at, updated_at) <= ?) AS clearable_count,
                        SUM(current_demand AND watch_reason IS NOT NULL) AS watch_count,
+                       SUM(current_demand AND watch_reason='no_selectable_source') AS blocked_choices,
                        SUM(dismissible) AS failed_count, SUM({_HUMAN_MEDIA_SQL}) AS human_count,
                        SUM((state_group IN ('completed','adopted','succeeded','cancelled','failed') OR (state_group='waiting_user' AND NOT current_demand))
                            AND NOT (current_demand AND watch_reason IS NOT NULL)
                            AND NOT {_HUMAN_MEDIA_SQL}) AS history_count
                   FROM mapped mapped_task
                  GROUP BY state_group, function_group""",
-            (json.dumps(sorted(actionable_numbering_task_ids(self.conn))), iso()),
+            (numbering_ids, blocked_ids, iso()),
         ).fetchall()
+        blocked_choices = 0
         clearable_failed = 0
         clearable_media = 0
         for row in pipeline_rows:
+            blocked_choices += int(row["blocked_choices"] or 0)
             clearable_media += int(row["clearable_count"] or 0)
             clearable_failed += int(row["failed_count"])
             watch[row["function_group"]] += int(row["watch_count"] or 0)
@@ -238,7 +257,7 @@ class JobReadModel:
             "attentionCount": sum(
                 values["waitingUser"] + values["failed"]
                 for values in result.values()
-            ),
+            ) - blocked_choices,
             "clearableCount": clearable_jobs + clearable_media,
             "clearableFailedCount": clearable_failed,
         }
@@ -487,7 +506,7 @@ class JobReadModel:
                     SELECT * FROM ranked mapped_task{where}
                     ORDER BY state_rank, updated_at DESC, id
                     LIMIT ?""",
-                (json.dumps(sorted(numbering)), *values, bounded_limit + 1),
+                (json.dumps(sorted(numbering)), blocked_source_ids(self.conn) if not selected or "waiting_user" in selected else "[]", *values, bounded_limit + 1),
             ).fetchall()
             items.extend(self.media.items([dict(row) for row in rows]))
 
@@ -638,6 +657,26 @@ class JobReadModel:
             return item
         job = self.store.get(job_id.removeprefix("job:"))
         item = self._job_item(job)
+        # A later completed *same-scope scheduled operation* contextualizes
+        # the old failure; it never changes that record or proves media delivery.
+        operation = next((op for op in OPERATIONS if op.schedulable and not op.danger
+                          and (job["kind"], job["mode"], job["target_id"]) == (op.kind, op.mode, op.target_id)), None)
+        if operation and job["state"] == "failed" and job.get("completed_at"):
+            upcoming = self.conn.execute("SELECT next_run_at FROM automation_schedule WHERE id=? AND enabled=1",
+                                         (operation.id,)).fetchone()
+            if upcoming and upcoming["next_run_at"]:
+                item["nextOperationAt"] = upcoming["next_run_at"]
+            latest = self.conn.execute("""
+                SELECT id, state, completed_at FROM job_run
+                 WHERE dedupe_key=? AND module=? AND kind=? AND target_type IS ?
+                   AND target_id IS ? AND mode IS ? AND created_at > ?
+                   AND retired_at IS NULL AND history_hidden_at IS NULL
+                 ORDER BY created_at DESC, id DESC LIMIT 1
+            """, (job["dedupe_key"], job["module"], job["kind"], job["target_type"],
+                  job["target_id"], job["mode"], job["completed_at"])).fetchone()
+            if latest and latest["state"] == "succeeded" and latest["completed_at"]:
+                item["laterSuccess"] = {"jobId": "job:" + latest["id"], "completedAt": latest["completed_at"]}
+                item["canRetry"] = False
         relations = self.store.relations(job["id"])
         children: list[dict] = []
         related: list[dict] = []
@@ -814,7 +853,7 @@ class JobReadModel:
             **({"subscriptionId": row["target_id"]} if row["kind"] == "subscription_reconcile"
                and row.get("target_type") == "subscription" and row.get("target_id") not in {None, "all"} else {}),
             "canRetry": row["state"] == "failed" and not row.get("retired_at")
-            and not is_resolved_job_history(self.conn, row) and row["kind"] not in {"emby_sync", "presentation_observe"},
+            and not is_resolved_job_history(self.conn, row) and row["kind"] not in {"emby_sync", "presentation_observe", "temp_import_run"},
             "canCancel": row["state"] in ACTIVE_STATES,
             "cancelRequested": bool(row.get("cancel_requested")),
             "error": (

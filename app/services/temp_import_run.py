@@ -1,8 +1,10 @@
 """Resumable, conservative manual Temp import. Cloud writes only follow a click."""
 
 import hashlib
+import hmac
 import json
 import re
+import secrets
 import uuid
 from collections import defaultdict
 from contextlib import nullcontext
@@ -18,6 +20,8 @@ from app.services.temp_import import TempPan115Client
 from app.domain import normalize_title
 from app.job_center.constants import _JobDeferred, _json
 from app.pipeline_store import iso, utcnow
+from app.repositories import CloudDriveRepo, write_transaction
+from app.services.strm import signing_key
 from app.services.organizer import AutoOrganizer, VIDEO_EXTENSIONS, is_movie_extra
 from app.services.scraper import tmdb_id_from_folder
 from app.services.season_alias import translate
@@ -62,50 +66,198 @@ class TempImportRun:
         self.dependencies = dependencies
         self.conn = dependencies.execution.conn
 
-    def start(self) -> Dict[str, Any]:
-        if not str(self.dependencies.execution.config().tempDir or "").strip():
-            raise ValueError("请先配置 115 临时目录")
-        latest = self.conn.execute(
-            "SELECT id,metadata_json FROM job_run WHERE kind='temp_import_run' AND state='failed' "
-            "ORDER BY created_at DESC LIMIT 1"
+    SCOPE_TTL_SECONDS = 300
+
+    def _scope(self) -> dict:
+        # Resolve the user's saved scope locally (no cloud request). Settings
+        # publication and start both execute synchronously on the API event loop.
+        raw = str(self.dependencies.execution.config().tempDir or "").strip()
+        parts = raw.strip("/").split("/")
+        if (not raw.startswith("/") or raw.startswith("//") or raw == "/"
+                or any(part in {".", ".."} for part in parts)
+                or "\\" in raw or "\x00" in raw or not any(parts)):
+            raise ValueError("请先配置有效的 115 临时目录")
+        normalized = "/" + "/".join(part for part in parts if part)
+        drives = [drive for drive in CloudDriveRepo(self.conn).fetch_all() if drive["kind"] == "pan115"]
+        drive = next((item for item in drives if item.get("is_default")), None) or (drives[0] if drives else None)
+        if not drive:
+            raise ValueError("请先配置 115 云盘")
+        # Bind the account configuration without returning credentials or even
+        # their raw digest; credential replacement requires a fresh confirmation.
+        revision = self._sign("account", drive.get("configs", {}))
+        return {"root": manual_root(normalized), "driveId": drive["id"],
+                "accountRevision": revision}
+
+    def bound_drive(self, scope: dict) -> tuple[dict, TempPan115Client]:
+        drive, client = self.dependencies.temp_drive()
+        if drive["id"] != scope["driveId"] or self._sign("account", drive.get("configs", {})) != scope["accountRevision"]:
+            raise ValueError("入库账号已变化，请重新核对")
+        return drive, client
+
+    @staticmethod
+    def _sign(purpose: str, value: Any) -> str:
+        body = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return hmac.new(signing_key(), ("temp-import:" + purpose + ":" + body).encode(), hashlib.sha256).hexdigest()
+
+    def _latest_run(self):
+        # These scan jobs are retained, including hidden history. Admission
+        # order, rather than wall-clock timestamps or UUID ordering, prevents
+        # an older confirmation anchor from becoming current after clock skew.
+        return self.conn.execute(
+            "SELECT id,state,updated_at,metadata_json FROM job_run WHERE kind='temp_import_run' "
+            "ORDER BY rowid DESC LIMIT 1"
         ).fetchone()
-        if latest and _json(latest["metadata_json"]).get("phase") != "done":
-            newer = self.conn.execute(
-                "SELECT 1 FROM job_run WHERE kind='temp_import_run' AND created_at > "
-                "(SELECT created_at FROM job_run WHERE id=?) LIMIT 1",
-                (latest["id"],),
-            ).fetchone()
-            if not newer:
-                return self.dependencies.execution.public(
-                    {
-                        "job": self.dependencies.execution.jobs.retry(latest["id"]),
-                        "deduplicated": True,
-                    }
-                )
-        result = self.dependencies.execution.jobs.enqueue(
-            module="system",
-            kind="temp_import_run",
-            title="人工视频入库",
-            source="manual",
-            target_type="cloud_temp_manual",
-            target_id="all",
-            priority=20,
-            metadata={"phase": "scan", "sidecars": 0},
-            progress_unit="目录",
-            indeterminate=True,
-        )
-        run_id = result["job"]["id"]
-        with self.conn:
+
+    def _scope_conflict(self, scope: dict, latest) -> str | None:
+        if latest and latest["state"] in {"failed", "queued", "running", "waiting_retry", "waiting_user"}:
+            metadata = _json(latest["metadata_json"])
+            if (latest["state"] != "failed" or metadata.get("phase") != "done") and metadata.get("sourceScope") != scope:
+                return str(latest["id"])
+        return None
+
+    def _confirmation_basis(self, scope: dict, latest) -> dict:
+        conflict = self._scope_conflict(scope, latest)
+        metadata = _json(latest["metadata_json"]) if latest else {}
+        active = bool(latest and latest["state"] in {"queued", "running", "waiting_retry", "waiting_user"})
+        if conflict and active:
+            raise ValueError("另一入库范围仍有作业进行中，请等待完成")
+        resume = bool(latest and not conflict and latest["state"] == "failed" and metadata.get("phase") != "done")
+        accepted = metadata.get("sourceConfirmation")
+        # Anchor each intention to the exact previous run/revision. Include the
+        # last acceptance fingerprint so even a second failure of the same job
+        # at an identical clock tick cannot resurrect an already used intent.
+        return {"intent": "resume" if resume else "dedup" if active else "new",
+                "target": latest["id"] if latest else None,
+                "state": latest["state"] if latest else None,
+                "revision": latest["updated_at"] if latest else None,
+                "generation": accepted.get("fingerprint") if isinstance(accepted, dict) else None,
+                "fresh": bool(conflict)}
+
+    def _token(self, scope: dict, basis: dict, until: int, nonce: str) -> str:
+        action = basis["intent"]
+        return f"{until}.{nonce}.{action}." + self._sign("confirmation-v2", [scope, basis, until, nonce])
+
+    def _check_token(self, token: str) -> tuple[int, str]:
+        try:
+            raw_until, nonce, action, signature = token.split(".")
+            until = int(raw_until)
+        except ValueError:
+            raise ValueError("入库范围确认已失效，请重新核对") from None
+        now = int(utcnow().timestamp())
+        if (not token.isascii() or not now <= until <= now + self.SCOPE_TTL_SECONDS
+                or not re.fullmatch(r"[0-9a-f]{16}", nonce)
+                or action not in {"new", "resume", "dedup"}
+                or not re.fullmatch(r"[0-9a-f]{64}", signature)):
+            raise ValueError("入库范围确认已失效，请重新核对")
+        return until, nonce
+
+    def _receipt(self, job_id: str) -> Dict[str, Any]:
+        return self.dependencies.execution.public({
+            "job": self.dependencies.execution.jobs.get(job_id),
+            "deduplicated": True,
+        })
+
+    async def preview_sources(self) -> Dict[str, Any]:
+        scope = self._scope()
+        # A preview is a snapshot of the user's intent at the time they asked
+        # for the sample, not authority for a new generation that happens to
+        # exist when the remote response finally comes back.
+        basis = self._confirmation_basis(scope, self._latest_run())
+        _, client = self.bound_drive(scope)
+        try:
+            sample = await client.directory_sample(scope["root"])
+        except FileNotFoundError:
+            sample = {"sampleFolders": 0, "sampleFiles": 0, "total": 0, "partial": False}
+        # No open transaction spans the remote read. Reject a result if settings
+        # or drive credentials changed while the listing response was in flight.
+        current = self._scope()
+        if current != scope:
+            raise ValueError("入库范围或账号已变化，请重新核对")
+        if self._confirmation_basis(current, self._latest_run()) != basis:
+            raise ValueError("入库作业状态已变化，请重新核对")
+        resume = basis["intent"] == "resume"
+        response = {"root": scope["root"], **sample, "startFresh": basis["fresh"], "resumeExisting": resume}
+        if resume or basis["intent"] == "dedup" or sample["sampleFolders"] or sample["sampleFiles"]:
+            until = int(utcnow().timestamp()) + self.SCOPE_TTL_SECONDS
+            response["scopeToken"] = self._token(scope, basis, until, secrets.token_hex(8))
+        return response
+
+    def start(self, scope_token: str | None = None, *, start_fresh: bool = False) -> Dict[str, Any]:
+        with write_transaction(self.conn):
+            scope = self._scope()
+            latest = self._latest_run()
+            basis = self._confirmation_basis(scope, latest)
+            confirmation = None
+            if scope_token is not None:
+                until, nonce = self._check_token(scope_token)
+                # The accepted job retains its signed basis and one fingerprint
+                # within the same transaction as enqueue/retry. Other previews
+                # of that exact basis are the same intention, not a new scan,
+                # even if a worker has already completed the accepted run.
+                if latest:
+                    metadata = _json(latest["metadata_json"])
+                    record = metadata.get("sourceConfirmation")
+                    prior = record.get("basis") if isinstance(record, dict) else None
+                    if (metadata.get("sourceScope") == scope and isinstance(prior, dict)
+                            and prior.get("intent") in {"new", "resume"}
+                            and hmac.compare_digest(scope_token, self._token(scope, prior, until, nonce))):
+                        if start_fresh != prior["fresh"]:
+                            raise ValueError("入库确认方式已变化，请重新核对")
+                        return self._receipt(latest["id"])
+                if not hmac.compare_digest(scope_token, self._token(scope, basis, until, nonce)):
+                    raise ValueError("入库范围、账号或作业状态已变化，请重新核对")
+                if start_fresh != basis["fresh"]:
+                    raise ValueError("原入库作业的目录或账号不同，请重新核对后选择新扫描")
+                confirmation = {"basis": basis, "fingerprint": hashlib.sha256(scope_token.encode("ascii")).hexdigest()}
+            elif basis["fresh"] or start_fresh:
+                # Internal invocations keep the existing same-scope behavior,
+                # but may not recover a different/unknown historical scope.
+                raise ValueError("原入库作业的目录或账号不同，请重新核对后选择新扫描")
+
+            if basis["intent"] == "dedup":
+                return self._receipt(basis["target"])
+            if basis["intent"] == "resume":
+                job = self.dependencies.execution.jobs.retry(basis["target"])
+                if confirmation:
+                    metadata = _json(job["metadata_json"])
+                    metadata["sourceConfirmation"] = confirmation
+                    # Do not use update_metadata: it commits the outer
+                    # transaction and changes the lease of a running job.
+                    self.conn.execute("UPDATE job_run SET metadata_json=? WHERE id=?",
+                                      (_json_text(metadata), job["id"]))
+                return self._receipt(job["id"])
+            metadata = {"phase": "scan", "sidecars": 0, "sourceScope": scope}
+            if confirmation:
+                metadata["sourceConfirmation"] = confirmation
+            result = self.dependencies.execution.jobs.enqueue(
+                module="system", kind="temp_import_run", title="人工视频入库",
+                source="manual", target_type="cloud_temp_manual", target_id="all",
+                priority=20, metadata=metadata,
+                progress_unit="目录", indeterminate=True,
+            )
+            persisted = _json(result["job"]["metadata_json"]).get("sourceScope")
+            if persisted != scope or result["deduplicated"]:
+                raise ValueError("原入库作业的目录或账号不同，请重新核对")
             self.conn.execute(
                 "INSERT OR IGNORE INTO temp_import_directory(run_id,path) VALUES(?,?)",
-                (run_id, manual_root(str(self.dependencies.execution.config().tempDir))),
+                (result["job"]["id"], scope["root"]),
             )
-        return self.dependencies.execution.public(result)
+            return self.dependencies.execution.public(result)
+
+    def require_scope(self, run_id: str, *, legacy_allowed: bool = False) -> dict:
+        scope = _json(self.dependencies.execution.jobs.get(run_id)["metadata_json"]).get("sourceScope")
+        # Existing historical groups retain their exact-file review workflow.
+        # They have no new scope assertion to validate; unlike a scan they
+        # already name the individual files. Never infer a scope for recovery.
+        if scope is None and legacy_allowed:
+            return {}
+        current = self._scope()
+        if scope != current:
+            raise ValueError("原入库作业的目录或账号已变化，请重新核对")
+        return current
 
     def latest(self) -> Dict[str, Any]:
-        row = self.conn.execute(
-            "SELECT id FROM job_run WHERE kind='temp_import_run' ORDER BY created_at DESC LIMIT 1"
-        ).fetchone()
+        row = self._latest_run()
         return self.view(row["id"]) if row else {"runId": None}
 
     @staticmethod
@@ -302,6 +454,7 @@ class TempImportRun:
     async def execute(self, job: Dict[str, Any]) -> None:
         run_id = job["id"]
         data = _json(self.dependencies.execution.jobs.get(run_id)["metadata_json"])
+        self.require_scope(run_id)
         phase = data.get("phase", "scan")
         if phase == "scan":
             await self._scan(run_id, data)
@@ -332,8 +485,9 @@ class TempImportRun:
         return parts[0]
 
     async def _scan(self, run_id: str, data: Dict[str, Any]) -> None:
-        root = manual_root(str(self.dependencies.execution.config().tempDir))
-        _, client = self.dependencies.temp_drive()
+        scope = self.require_scope(run_id)
+        _, client = self.bound_drive(scope)
+        root = scope["root"]
         pending = self.conn.execute(
             "SELECT path FROM temp_import_directory WHERE run_id=? AND state='pending' ORDER BY path LIMIT ?",
             (run_id, self.SCAN_CHUNK),
@@ -345,10 +499,14 @@ class TempImportRun:
         for row in pending:
             self.dependencies.execution.checkpoint(run_id)
             path = row["path"]
+            self.require_scope(run_id)
+            if path != root and not path.startswith(root + "/"):
+                raise ValueError("原入库作业的目录已变化，请重新核对")
             try:
                 entries = await client.list(path, strict=True)
             except FileNotFoundError:
                 entries = []
+            self.require_scope(run_id)
             folders = [item for item in entries if item.is_directory]
             videos = [
                 item
@@ -617,7 +775,8 @@ class TempImportRun:
         selection: Dict[str, Any],
         overrides: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
-        _, client = self.dependencies.temp_drive()
+        scope = self.require_scope(run_id, legacy_allowed=True)
+        _, client = self.bound_drive(scope) if scope else self.dependencies.temp_drive()
         rows = self.conn.execute(
             "SELECT * FROM temp_import_file WHERE run_id=? AND group_id=? ORDER BY file_id",
             (run_id, group_row["group_id"]),
@@ -843,6 +1002,7 @@ class TempImportRun:
             return self._enqueue_apply_locked(run_id, group_ids, mode)
 
     def _enqueue_apply_locked(self, run_id: str, group_ids: List[str], mode: str) -> Dict[str, Any]:
+        self.require_scope(run_id, legacy_allowed=True)
         groups = []
         files: List[Dict[str, Any]] = []
         for group_id in group_ids:

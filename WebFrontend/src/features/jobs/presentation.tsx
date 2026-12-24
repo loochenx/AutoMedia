@@ -138,6 +138,7 @@ type ReviewJob = Pick<JobSummary, "watchReason" | "canReviewHeldTransfer" | "kin
 
 export function episodeReviewAction(job: ReviewJob) {
   if (job.kind !== "media_pipeline") return null;
+  if (job.watchReason === "no_selectable_source") return null;
   if (job.watchReason) return { code: "original_request" as const, label: "查看转存记录", href: jobDetailUrl(job.id), record: true };
   if (job.canReviewHeldTransfer && job.deliveryHeld && job.subscriptionId && job.domainTaskId) {
     return { code: "original_request" as const, label: transferReviewLabels.files.action, href: subscriptionUrl(job, "files"), record: false };

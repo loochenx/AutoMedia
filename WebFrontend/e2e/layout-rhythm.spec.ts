@@ -31,15 +31,31 @@ for (const width of [390, 1440]) {
 test("窄屏筛选和常规操作按内容宽度，保留 44px 触控与键盘焦点", async ({ page }) => {
   await installMobileFixtures(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.route("**/api/v1/subscriptions/gaps?*", route => route.fulfill({ json: {
-    items: [], counts: { all: 177, waiting: 104, unavailable: 49, review: 17, processing: 7 },
-    total: 177, inventoryBlocked: 0, outcomes: [],
-  } }));
+  const gapFilters: string[] = [];
+  const unsafe: string[] = [];
+  page.on("request", req => {
+    if (req.url().includes("/api/v1/") && (req.method() !== "GET" || req.url().includes("/transfer-files")))
+      unsafe.push(req.url());
+  });
+  await page.route("**/api/v1/subscriptions/gaps?*", route => {
+    const filter = new URL(route.request().url()).searchParams.get("filter") || "all";
+    gapFilters.push(filter);
+    const protectedRow = filter === "protected";
+    return route.fulfill({json:{
+      items: protectedRow ? [{subscriptionId:"sub-1",title:"受保护剧集",season:1,episode:36,taskId:"protected-one",
+        group:"protected",watchReason:"record",reason:"原请求未核实，不重复转存",canSearch:false,requiresDecision:false,
+        alternatives:[],firstSeenAt:null,nextSearchAt:null,searches:[]}] : [],
+      counts:{all:177,waiting:103,unavailable:49,review:17,protected:1,processing:7},
+      total:protectedRow ? 1 : 177,inventoryBlocked:0,outcomes:[]
+    }});
+  });
   await page.goto("/subscriptions/gaps");
   const group = page.getByRole("group", { name: "按处理进度筛选" });
   const filters = group.getByRole("button");
   const size = await group.boundingBox();
-  await expect(filters).toHaveCount(5);
+  await expect(filters).toHaveCount(6);
+  for (const label of ["全部 177","待补搜 103","暂无资源 49","待核对 17","待核实 1","处理中 7"])
+    await expect(group.getByRole("button",{name:label,exact:true})).toBeVisible();
   const bounds = await filters.evaluateAll(nodes => nodes.map(node => {
     const { width, height } = node.getBoundingClientRect();
     return { width, height };
@@ -49,6 +65,17 @@ test("窄屏筛选和常规操作按内容宽度，保留 44px 触控与键盘�
     expect(box.height).toBeGreaterThanOrEqual(44);
     expect(box.width).toBeLessThan(size!.width / 2);
   }
+
+  await group.getByRole("button",{name:"待核实 1",exact:true}).click();
+  await expect(page).toHaveURL(/filter=protected/);
+  await expect(group.getByRole("button",{name:"待核实 1",pressed:true})).toBeVisible();
+  await expect(page.getByRole("link",{name:/受保护剧集/})).toBeVisible();
+  await expect(page.getByText("原请求未核实，不重复转存",{exact:true})).toBeVisible();
+  await expect(page.getByRole("link",{name:"查看任务记录"})).toHaveAttribute("href",/^\/jobs\/media%3Aprotected-one/);
+  await expect(page.getByRole("link",{name:"处理缺集"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"补搜本页"})).toHaveCount(0);
+  expect(gapFilters).toContain("protected");
+  expect(unsafe).toEqual([]);
 
   await page.goto("/config?tab=player");
   const copy = page.getByRole("button", { name: /复制.*地址/ });

@@ -51,5 +51,7 @@ class LogEntry(BaseModel):
 
 
 class LogPage(BaseModel):
+    oldestEventAt: str | None = None
+    newestEventAt: str | None = None
     items: list[LogEntry]
     nextCursor: str | None

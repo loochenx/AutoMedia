@@ -95,6 +95,8 @@ class JobCommands:
             raise ValueError("旧 Emby 作业已保留，请扫描本地资产")
         if job["kind"] == "presentation_observe":
             raise ValueError("展示识别功能已停用")
+        if job["kind"] == "temp_import_run":
+            raise ValueError("请从人工入库页面重新核对扫描范围")
         if job["kind"] == "strm_video_sizes":
             if self.retry_video_size is None:
                 raise ValueError("视频大小重试服务不可用")

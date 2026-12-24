@@ -122,6 +122,6 @@ test("默认页删除重复文字、卡片和专用编号，保留作用和风�
   await page.goto("/library/import");
   await expect(main.getByText("扫描完成",{exact:true})).toBeVisible();
   await expect(main.getByText("分组统计",{exact:true})).toHaveCount(0);
-  await main.getByRole("button",{name:"扫描并入库",exact:true}).click();
+  await main.getByRole("button",{name:"检查入库范围",exact:true}).click();
   await expect(page.getByRole("dialog")).toContainText("不会覆盖或回收文件");
 });

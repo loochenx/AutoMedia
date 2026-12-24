@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Trash2 } from "lucide-react";
 import { useEffect } from "react";
+import { usePosterListReturn } from "../../../shared/components/posterReturn";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../../../api";
 import { useJobFollow } from "../JobTrackerContext";
@@ -74,6 +75,7 @@ function JobProgress({ job }: { job: JobSummary }) {
 }
 
 function jobReason(job: JobSummary): string {
+  if (job.watchReason === "no_selectable_source") return "当前来源均不可选，未重新下载";
   if (job.watchReason === "incomplete_history") return "历史清单不完整，无法核验原文件";
   return job.error?.message || job.error?.code || job.deliveryHoldReason
     || (job.resourceWait ? resourceWaitLabels[job.resourceWait.reason] : "")
@@ -168,12 +170,15 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
   }, [chooseDefault, loadingDefault, implicitBucket.key, setParams]);
   const attention = bucket.key === "attention" && Object.hasOwn(jobAttentionLabels, reason) ? reason : "";
   const showInbox = canReadInbox && bucket.key === "attention" && !activeFunction && !attention;
+  // New queue history starts with failures, keeping older links or an explicitly
+  // selected function compatible; the all-runs view remains one click away.
+  const failuresOnly = bucket.key === "done" && isQueueSection && params.get("history") !== "all" && !activeFunction;
   const poll = useVisiblePollInterval(3000);
   const list = useInfiniteQuery({
-    queryKey: ["jobs", bucket.key, activeFunction, attention],
+    queryKey: ["jobs", bucket.key, activeFunction, attention, failuresOnly],
     initialPageParam: "",
     queryFn: ({ pageParam, signal }) => api<CursorPage<JobSummary>>(
-      `/api/v1/jobs?states=${bucket.states}&limit=100`
+      `/api/v1/jobs?states=${failuresOnly ? "failed" : bucket.states}&limit=100`
       + (bucket.key === "attention" ? "&disposition=human" : bucket.key === "watch" ? "&disposition=watch" : bucket.key === "done" ? "&disposition=history" : "")
       + (activeFunction ? `&function=${encodeURIComponent(activeFunction)}` : "")
       + (attention ? `&attention=${encodeURIComponent(attention)}` : "")
@@ -212,6 +217,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
     setParams({
       ...(!isInboxSection ? { state: bucket.key } : {}),
       ...(functionName ? { function: functionName } : {}),
+      ...(bucket.key === "done" && isQueueSection ? { history:"all" } : {}),
       ...(selectedAttention ? { attention: selectedAttention } : {}),
     });
   };
@@ -254,6 +260,8 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
         : `已删除 ${result.deletedJobs} 条失败记录`;
     });
   };
+  const currentReturn = location.pathname + (params.size ? "?" + params : "");
+  const rowReturn = usePosterListReturn(currentReturn, jobs.length, ["jobs", bucket.key, activeFunction, attention]);
   if (canonical && view === "reviews") {
     const canonicalParams = new URLSearchParams(params);
     canonicalParams.delete("view");
@@ -262,7 +270,6 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
   }
   if (legacyJobId) return <Navigate replace to={jobDetailUrl(legacyJobId)} />;
 
-  const currentReturn = location.pathname + (params.size ? "?" + params : "");
 
   return (
     <>
@@ -315,11 +322,15 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
               </button>
             ))}
           </div>}
-          {bucket.key === "watch" && <p className="muted">原请求或文件记录尚未核实，暂不能重试。查看记录不会重新下载。</p>}
+          {isQueueSection && bucket.key === "done" && <div className="module-tabs" role="group" aria-label="作业记录范围">
+            <button aria-pressed={failuresOnly} className={failuresOnly ? "active" : ""} onClick={()=>setParams({state:"done"})}>失败记录</button>
+            <button aria-pressed={!failuresOnly} className={!failuresOnly ? "active" : ""} onClick={()=>setParams({state:"done",history:"all"})}>全部执行</button>
+          </div>}
+          {bucket.key === "watch" && <p className="muted">查看记录不会重新下载。</p>}
           {isInboxSection && bucketTotal("watch") > 0 && <Link className="button-link quiet" to="/jobs/queue?state=watch">
             查看待核实记录 · {bucketTotal("watch")}
           </Link>}
-          {(!canonical || bucket.key !== "attention") && (chips.length > 1 || activeFunction) && (
+          {!failuresOnly && (!canonical || bucket.key !== "attention") && (chips.length > 1 || activeFunction) && (
             <div className="job-chips" aria-label="按功能筛选">
               <button
                 aria-pressed={!activeFunction}
@@ -383,18 +394,22 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
               {activeFunction || attention ? "没有匹配的任务" : "暂无任务"}
             </Empty>
           ) : (
-            <section className="job-list">
+            <section className="job-list" ref={rowReturn.grid}>
               {jobs.map((job) => {
                 const state = job.watchReason ? "待核实" : taskStateLabel(job);
                 const metadata = jobMetadata(job, state);
                 return (
                   <article className="job-card" key={job.id}>
                     <div className="job-card-body">
-                      <button type="button" className="job-card-main job-title" onClick={() => navigate(canonical && bucket.key === "attention" ? decisionHref(job.id) : jobDetailUrl(job.id), { state: { jobSearch: params.toString(), decisionReturn: currentReturn, ...(canonical && bucket.key === "attention" ? { backgroundLocation: location } : {}) } })}>
+                      <button type="button" className="job-card-main job-title" data-poster-id={job.id} onClick={() => {
+                        rowReturn.remember(job.id);
+                        navigate(canonical && bucket.key === "attention" ? decisionHref(job.id) : jobDetailUrl(job.id), { state: { jobSearch: params.toString(), jobListPath: location.pathname, posterReturnKey: rowReturn.returnKey, decisionReturn: currentReturn, ...(canonical && bucket.key === "attention" ? { backgroundLocation: location } : {}) } });
+                      }}>
                         <strong>{job.title}</strong><Status value={job.state} label={state} />
                       </button>
                       {metadata && <p className="job-metadata">{metadata}</p>}
                       {jobReason(job) && <p className={job.resourceWait ? "job-next-step" : "job-failure"}>{jobReason(job)}</p>}
+                      {job.resourceWait?.nextSearchAt && <p className="job-next-step">下次补搜计划 {dateTimeLabel(job.resourceWait.nextSearchAt)}</p>}
                       {job.state === "waiting_retry" && job.nextRunAt && <p className="job-next-step">重试时间：{dateTimeLabel(job.nextRunAt)}</p>}
                       <JobProgress job={job} />
                     </div>

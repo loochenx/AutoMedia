@@ -52,6 +52,28 @@ describe("任务详情", () => {
     expect(screen.getByText("上次补搜：部分渠道未完成检索")).toBeVisible();
   });
 
+  it("失败任务的历史转存不再显示实时等待时钟", async () => {
+    mountDetail({id: "media:old", kind: "media_pipeline", title: "示例 S01E36",
+      state: "failed", pipelineState: "failed", transferState: "completed", historicalTransfer: true,
+      providerState: "pending", transferType: "share", accessCode: "historical-private", transferUrl: "https://example.invalid/private", elapsedSeconds: 1699200, nextCheckAt: "2026-12-05T09:00:00Z", events: []});
+    const historical = await screen.findByText("历史转存记录");
+    expect(historical.closest("summary")).not.toHaveTextContent("转存完成");
+    fireEvent.click(historical);
+    expect(screen.getByText("上次记录的 115 状态")).toBeVisible();
+    expect(screen.getByText("历史转存结果")).toBeVisible();
+    expect(screen.queryByText("已等待")).not.toBeInTheDocument();
+    expect(screen.queryByText(/historical-private|example.invalid/)).not.toBeInTheDocument();
+    expect(screen.queryByText("下次检查")).not.toBeInTheDocument();
+  });
+
+  it("等待资源显示持久化补搜时间而不是链接重试时间", async () => {
+    mountDetail({id: "media:wait", kind: "media_pipeline", title: "待补剧集",
+      state: "waiting_resource", pipelineState: "waiting_resource",
+      resourceWait: {reason: "no_verified_resource", nextSearchAt: "2026-12-25T00:42:27Z"}, events: []});
+    expect(await screen.findByText(/下次补搜计划/)).toBeVisible();
+    expect(screen.queryByText(/重试时间/)).not.toBeInTheDocument();
+  });
+
   it("仍在等待资源时，最近补搜结果会给出即时反馈", async () => {
     mountDetail({
       id: "media:search", kind: "media_pipeline", title: "示例剧集 S01E06",

@@ -63,6 +63,18 @@ describe("分集网格", () => {
     expect(within(overview).getByText("5 集")).toBeInTheDocument();
   });
 
+  it("扫描时显示注明时间的上次库存汇总，而非当前交付证明", async () => {
+    renderPage("/subscriptions/sub-1", {
+      ...detail, inventoryState: "previous", presentCount: 1, missingCount: 5, expectedCount: 6,
+      inventoryBlock: { reason: "scan_in_progress", lastCompleteAt: "2026-12-24T07:00:00Z" },
+      episodes: episodes.map(row => ({ ...row, inventoryState: "unknown" })),
+    });
+    expect(await screen.findByText(/正在扫描，数量取自上次核对/)).toBeInTheDocument();
+    const overview = within(screen.getByRole("region", { name: "订阅概况" }));
+    for (const label of ["1 集", "5 集", "6 集"]) expect(overview.getByText(label)).toBeInTheDocument();
+    expect(screen.queryByText("入库回执")).not.toBeInTheDocument();
+  });
+
   it("库存未知时显示具体原因、对应目录和等待中的核对作业", async () => {
     renderPage("/subscriptions/sub-1", {
       ...detail, inventoryState: "unavailable", missingCount: null, presentCount: null,

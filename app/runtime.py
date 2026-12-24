@@ -192,6 +192,7 @@ class AppServices:
         self.job_read_model = JobReadModel(
             request_conn, JobStore(request_conn), tasks=self.api_pipeline.store,
             manual_pack_gaps=self.api_pipeline.manual_pack_gaps,
+            automatic_search=lambda: self.config.resourcePrewarmScope != "disabled",
         )
         self.job_commands = JobCommands(
             request_conn, self.api_pipeline.store, self.job_read_model.store, self.job_read_model,

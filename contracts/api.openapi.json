@@ -4320,6 +4320,7 @@
               "waiting",
               "unavailable",
               "review",
+              "protected",
               "processing"
             ],
             "title": "Group",
@@ -5619,6 +5620,11 @@
             ],
             "title": "Functionlabel"
           },
+          "historicalTransfer": {
+            "default": false,
+            "title": "Historicaltransfer",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -5637,6 +5643,16 @@
               }
             ],
             "title": "Lastreceivecheckedat"
+          },
+          "laterSuccess": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LaterOperationRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "module": {
             "enum": [
@@ -5658,6 +5674,17 @@
               }
             ],
             "title": "Nextcheckat"
+          },
+          "nextOperationAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextoperationat"
           },
           "nextRunAt": {
             "anyOf": [
@@ -6551,6 +6578,11 @@
             ],
             "title": "Functionlabel"
           },
+          "historicalTransfer": {
+            "default": false,
+            "title": "Historicaltransfer",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -7114,6 +7146,25 @@
           "missingIds"
         ],
         "title": "JobTrack",
+        "type": "object"
+      },
+      "LaterOperationRun": {
+        "additionalProperties": true,
+        "properties": {
+          "completedAt": {
+            "title": "Completedat",
+            "type": "string"
+          },
+          "jobId": {
+            "title": "Jobid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "completedAt"
+        ],
+        "title": "LaterOperationRun",
         "type": "object"
       },
       "LibraryDetailResponse": {
@@ -7980,6 +8031,17 @@
             "title": "Items",
             "type": "array"
           },
+          "newestEventAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Newesteventat"
+          },
           "nextCursor": {
             "anyOf": [
               {
@@ -7990,6 +8052,17 @@
               }
             ],
             "title": "Nextcursor"
+          },
+          "oldestEventAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldesteventat"
           }
         },
         "required": [
@@ -12624,6 +12697,17 @@
       "ResourceWait": {
         "additionalProperties": true,
         "properties": {
+          "nextSearchAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextsearchat"
+          },
           "reason": {
             "enum": [
               "no_verified_resource",
@@ -14051,6 +14135,26 @@
         "title": "StartPreview",
         "type": "object"
       },
+      "StartRun": {
+        "properties": {
+          "scopeToken": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Scopetoken",
+            "type": "string"
+          },
+          "startFresh": {
+            "default": false,
+            "title": "Startfresh",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "scopeToken"
+        ],
+        "title": "StartRun",
+        "type": "object"
+      },
       "StatusResult": {
         "additionalProperties": true,
         "properties": {
@@ -14771,6 +14875,7 @@
               {
                 "enum": [
                   "current",
+                  "previous",
                   "unavailable"
                 ],
                 "type": "string"
@@ -15477,6 +15582,7 @@
               {
                 "enum": [
                   "current",
+                  "previous",
                   "unavailable"
                 ],
                 "type": "string"
@@ -16033,6 +16139,18 @@
                 "type": "null"
               }
             ]
+          },
+          "nativeImageVersion": {
+            "anyOf": [
+              {
+                "maxLength": 48,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nativeimageversion"
           },
           "planToken": {
             "anyOf": [
@@ -16609,6 +16727,35 @@
           "selected": {
             "title": "Selected",
             "type": "boolean"
+          },
+          "selectionBlockCode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "invalid_context",
+                  "numbering",
+                  "confirmation",
+                  "prior_download",
+                  "bad_link"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selectionblockcode"
+          },
+          "selectionBlockReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selectionblockreason"
           },
           "shareHash": {
             "anyOf": [
@@ -18998,26 +19145,61 @@
       "TempImportSourcesResponse": {
         "additionalProperties": true,
         "properties": {
-          "folders": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Folders",
-            "type": "array"
+          "partial": {
+            "title": "Partial",
+            "type": "boolean"
+          },
+          "resumeExisting": {
+            "title": "Resumeexisting",
+            "type": "boolean"
           },
           "root": {
             "title": "Root",
             "type": "string"
           },
-          "rootFiles": {
-            "title": "Rootfiles",
+          "sampleFiles": {
+            "title": "Samplefiles",
             "type": "integer"
+          },
+          "sampleFolders": {
+            "title": "Samplefolders",
+            "type": "integer"
+          },
+          "scopeToken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scopetoken"
+          },
+          "startFresh": {
+            "title": "Startfresh",
+            "type": "boolean"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
           }
         },
         "required": [
           "root",
-          "folders",
-          "rootFiles"
+          "sampleFolders",
+          "sampleFiles",
+          "total",
+          "partial",
+          "startFresh",
+          "resumeExisting"
         ],
         "title": "TempImportSourcesResponse",
         "type": "object"
@@ -20363,7 +20545,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.3.11"
+    "version": "6.3.12"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -26237,6 +26419,7 @@
                 "waiting",
                 "unavailable",
                 "review",
+                "protected",
                 "processing"
               ],
               "title": "Filter",
@@ -29307,6 +29490,16 @@
     "/api/v1/temp-import/runs": {
       "post": {
         "operationId": "start_run_api_v1_temp_import_runs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartRun"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "202": {
             "content": {
@@ -29317,6 +29510,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Start Run"

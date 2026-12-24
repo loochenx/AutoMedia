@@ -33,7 +33,9 @@
 
 .episode > p { margin: 0; color: var(--muted); }
 
-.episode-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+.episode-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1) var(--s-2); }
+.episode-head > * { flex: 0 0 auto; white-space: nowrap; }
+.episode-head > strong { margin-inline-end: auto; }
 
 /* 两套编号并排。集号是答案，「别名：S03E49」是它为什么对得上，
    轻一档摆在底下。 */

@@ -107,19 +107,6 @@ class TempImportJobs:
             None, self.dependencies.conn, direct=True,
         )
 
-    async def temp_import_sources(self) -> Dict[str, Any]:
-        root = manual_root(str(self.dependencies.config.tempDir or ""))
-        if not str(self.dependencies.config.tempDir or "").strip():
-            raise RuntimeError("请先配置 115 临时目录")
-        _, client = self.temp_drive()
-        try:
-            entries = await client.list(root, strict=True, fresh=True)
-        except FileNotFoundError:
-            return {"root": root, "folders": [], "rootFiles": 0}
-        return {"root": root,
-                "folders": sorted(item.name for item in entries if item.is_directory),
-                "rootFiles": sum(not item.is_directory for item in entries)}
-
     def temp_import_view(self, preview_id: str, offset: int = 0, limit: int = 50) -> Dict[str, Any]:
         job = self.dependencies.jobs.get(preview_id)
         if job["kind"] != "temp_import_preview":
@@ -497,7 +484,8 @@ class TempImportJobs:
             data = self.dependencies.temp_import_run.load_apply(data)
         groups = {row["groupId"]: row for row in data["groups"]}
         files = data["files"]
-        drive, client = self.temp_drive()
+        scope = self.dependencies.temp_import_run.require_scope(data["runId"], legacy_allowed=True) if data.get("runId") else {}
+        drive, client = self.dependencies.temp_import_run.bound_drive(scope) if scope else self.temp_drive()
         self.dependencies.jobs.bind_inventory_drive(job["id"], drive["id"])
         data["executionDriveId"] = drive["id"]
         failures = 0
@@ -535,6 +523,8 @@ class TempImportJobs:
                         "release_date": group.get("releaseDate")}
             def fence() -> None:
                 self.dependencies.checkpoint(job["id"])
+                if data.get("runId"):
+                    self.dependencies.temp_import_run.require_scope(data["runId"], legacy_allowed=True)
 
             ledger = OrganizeOperationLedger.for_file(
                 self.dependencies.conn, drive["id"], source.id, "manual_import",

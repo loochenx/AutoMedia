@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from app.config import AppPaths
+from app.version import version_label
 from app.contracts.diagnostics import DiagnosticEntry, DiagnosticReport
 from app.contracts.system_updates import (
     ACTIVE_UPDATE_PHASES, INSTALL_PLAN_CHANGED, MANAGED_UPDATE_SERVICES, SUITE_UPDATE_SERVICES, NasMigrationReport, SystemUpdateView, UpdateAccepted, UpdateEnvelope,
@@ -32,12 +33,25 @@ class UpdatePlanChanged(UpdateConflict):
 
 class SystemUpdates:
     MAX_STATUS_BYTES = 64 * 1024
+    IMAGE_RELEASE = Path("/opt/automedia/code-release.json")
 
     def __init__(self, channel: Path):
         self.channel = channel
 
     def status(self, *, now: datetime | None = None) -> SystemUpdateView:
         status = self._status(now=now)
+        # Immutable metadata packaged in the native image, never the mutable
+        # active-release directory, registry target or last migration receipt.
+        try:
+            with self.IMAGE_RELEASE.open("rb") as stream:
+                raw = stream.read(8193)
+            if len(raw) <= 8192:
+                record = json.loads(raw)
+                version = version_label(record.get("version")) if isinstance(record, dict) and record.get("schema") == 1 else None
+                if version:
+                    status.nativeImageVersion = version
+        except (OSError, ValueError, UnicodeError):
+            pass
         try:
             status.nasMigration = NasMigrationReport.model_validate_json(
                 read_channel_file(AppPaths.ROOT, NAS_MIGRATION_RECEIPT, self.MAX_STATUS_BYTES)

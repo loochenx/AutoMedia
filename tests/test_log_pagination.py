@@ -78,3 +78,14 @@ def test_legacy_timestamp_cursor_and_stale_or_malformed_opaque_cursor(monkeypatc
     assert client.get("/api/v1/logs", params={"cursor": initial["nextCursor"]}).status_code == 409
     assert client.get("/api/v1/logs", params={"cursor": f"lg1_{buffer.generation}_999"}).status_code == 409
     assert client.get("/api/v1/logs", params={"limit": 4}).status_code == 200
+
+
+def test_log_bounds_are_unfiltered_same_snapshot_and_empty_is_unknown(monkeypatch):
+    client, buffer = log_api(monkeypatch, 4)
+    empty = client.get("/api/v1/logs").json()
+    assert empty["oldestEventAt"] is None and empty["newestEventAt"] is None
+    emit(buffer)
+    old = client.get("/api/v1/logs", params={"until":"2025-01-01T00:00:00Z", "category":"absent"}).json()
+    assert old["items"] == []
+    assert datetime.fromisoformat(old["oldestEventAt"]) == datetime.fromisoformat(old["newestEventAt"])
+    assert datetime.fromisoformat(old["oldestEventAt"]) == datetime.fromisoformat(FixedClock.moment)

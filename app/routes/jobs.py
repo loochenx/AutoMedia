@@ -48,6 +48,7 @@ def create_router(services: Any) -> APIRouter:
         body = await job_page_json(services.db_conn.connection(), JobPageFilters(
             module=module, function=function, source=source,
             cursor=cursor, limit=limit, states=tuple(selected), attention=attention, disposition=disposition,
+            automatic_search=services.config.resourcePrewarmScope != "disabled",
         ))
         return Response(content=body, media_type="application/json")
 

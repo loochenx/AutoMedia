@@ -12,6 +12,28 @@ function choiceKey(choice: NumberingChoice): string {
   return JSON.stringify([choice.mode || "auto", choice.variantId || null, choice.sourceTmdbId || null]);
 }
 
+// Group identical evidence for reading only. Every edit still owns its original
+// statement, revision, decision and proposal token; never fan out a confirmation.
+function evidenceGroups(rows: EpisodeSourceResolution[]) {
+  const groups = new Map<string, EpisodeSourceResolution[]>();
+  const coordinates = (values?: { season: number; episode: number }[]) =>
+    (values || []).map(value => [value.season, value.episode]).sort((a,b)=>a[0]-b[0] || a[1]-b[1]);
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const identity = JSON.stringify([row.statementId, row.declaredEpisode]);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    const targets = (row.targets || []).map(t => JSON.stringify([t.episodeId,
+      t.output && [t.output.tmdbId,t.output.season,t.output.episode],
+      coordinates(t.continuous), coordinates(t.seasonal)])).sort();
+    const key = JSON.stringify([row.seriesId, row.primaryTmdbId, row.workTitle, row.declaredSeason,
+      row.declaredEpisode, row.status, row.reason, choiceKey(row.selected), targets]);
+    const group = groups.get(key);
+    if (group) group.push(row); else groups.set(key,[row]);
+  }
+  return [...groups.values()];
+}
+
 export function EpisodeNumberingPanel({ resourceId, origins }: { resourceId: string; origins: Record<string, string> }) {
   const client = useQueryClient();
   const location=useLocation();
@@ -47,20 +69,28 @@ export function EpisodeNumberingPanel({ resourceId, origins }: { resourceId: str
       return result;
     }, "该集编号方案已确认");
   }
+  const control = (row: EpisodeSourceResolution) => row.pendingDecision
+    ? <Link className="button-link" to={decisionHref(row.pendingDecision.id,
+        row.pendingDecision.updatedAt,row.pendingDecision.proposalToken,location.pathname+location.search)}>处理编号待办</Link>
+    : <button className="quiet" disabled={action.busy || row.status === "excluded"} onClick={() => setEditing(row)}>核对该集编号</button>;
   return <section className="resource-tab-panel episode-numbering-panel" aria-label="剧集编号对应">
     <h2>剧集编号对应</h2>
     <ActionNotice feedback={action.feedback} />
     {data.isPending ? <Loading /> : data.error ? <ErrorState error={data.error} /> : <>
       {pages.some(page => page.pending) && <p role="status">后台正在补齐编号资料，已明确的对应可以继续查看。</p>}
       {!rows.length ? <Empty>暂无已核对的原始剧集声明</Empty> : <div className="episode-numbering-list">
-        {rows.map(row => <article className="episode-numbering-row" key={`${row.statementId}:${row.declaredEpisode}`}>
+        {evidenceGroups(rows).map(group => { const row = group[0]; return <article className="episode-numbering-row" key={`${row.statementId}:${row.declaredEpisode}`}>
           <div className="episode-numbering-heading"><strong>{row.workTitle}</strong><Status value={row.status} label={numberingStatusLabel(row.status, row.reason, row.declaredSeason == null)} /></div>
-          <p>{origins[row.originId] || "资源来源"} · {row.declaredSeason == null ? `原始未标季号 · E${row.declaredEpisode}` : `原始编号：${episodeCoordinateLabel(row.declaredSeason, row.declaredEpisode)}`}</p>
+          <p>{group.length === 1 ? (origins[row.originId] || "资源来源") + " · " : ""}{row.declaredSeason == null ? `原始未标季号 · E${row.declaredEpisode}` : `原始编号：${episodeCoordinateLabel(row.declaredSeason, row.declaredEpisode)}`}</p>
           <NumberingTargets row={row} />
-          {row.pendingDecision ? <Link className="button-link" to={decisionHref(row.pendingDecision.id,
-            row.pendingDecision.updatedAt,row.pendingDecision.proposalToken,location.pathname+location.search)}>处理编号待办</Link> :
-            <button className="quiet" disabled={action.busy || row.status === "excluded"} onClick={() => setEditing(row)}>核对该集编号</button>}
-        </article>)}
+          {group.length === 1 ? control(row) :
+            <details className="secondary-details">
+              <summary>{group.length} 份来源声明</summary>
+              <ul className="storage-list">{group.map((source, index) => <li className="list-row" key={source.statementId}>
+                <span>{origins[source.originId] || "资源来源"} · 声明 {index + 1}</span>{control(source)}
+              </li>)}</ul>
+            </details>}
+        </article>;})}
       </div>}
       {data.hasNextPage && <button disabled={data.isFetchingNextPage} onClick={() => void data.fetchNextPage()}>查看更多编号</button>}
     </>}

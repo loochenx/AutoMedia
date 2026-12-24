@@ -22,6 +22,7 @@ class JobPageFilters:
     states: tuple[str, ...] = ()
     attention: JobAttention | None = None
     disposition: JobDisposition | None = None
+    automatic_search: bool = True
 
 
 async def job_page_json(conn: sqlite3.Connection, filters: JobPageFilters) -> bytes:
@@ -33,7 +34,7 @@ async def job_page_json(conn: sqlite3.Connection, filters: JobPageFilters) -> by
         own.set_progress_handler(lambda: int(stop.is_set()), READ_QUERY_PROGRESS_OPCODES)
         own.execute("BEGIN")
         try:
-            page = JobReadModel(own, JobStore(own)).list(
+            page = JobReadModel(own, JobStore(own), automatic_search=lambda: filters.automatic_search).list(
                 module=filters.module, function=filters.function, source=filters.source,
                 cursor=filters.cursor, limit=filters.limit, states=filters.states, attention=filters.attention,
                 disposition=filters.disposition,

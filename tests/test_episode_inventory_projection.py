@@ -314,3 +314,28 @@ def test_untouched_alias_task_reuses_only_one_verified_current_version(bound, mo
         assert receipt is None and evidence is None
         assert engine.store.get_task(task['id'])['state'] == 'pending_search'
     assert conn.execute('SELECT count(*) FROM asset_delivery_receipt').fetchone()[0] == 0
+
+
+def test_previous_subscription_summary_resolves_live_aliases_and_rejects_incomplete_numbering(bound, monkeypatch):
+    from app.application.asset_inventory import catalog_transaction
+    from app.services.filesystem_catalog.store import CatalogStore
+
+    conn, engine, _, _, _ = enable(bound, monkeypatch)
+    _file(engine, 987654, 2, 1)
+    library = engine.snapshots.local_reader()
+    first = _scan(conn, library)
+    backfill_inventory_page(conn, library.root_id, first, checkpoint=lambda: None)
+    with catalog_transaction(conn):
+        CatalogStore(conn).begin(library.root_id)
+    keys = {("tv", 229192), ("tv", 987654)}
+    _, present, _ = library.previous_subscription_presence(keys)
+    assert present[("tv", 229192)] == {(1, 54)} and present[("tv", 987654)] == {(2, 1)}
+    with conn:
+        conn.execute("UPDATE episode_external_alias SET state='withdrawn' WHERE tmdb_id=987654")
+    _, revised, _ = library.previous_subscription_presence(keys)
+    assert ("tv", 229192) not in revised and revised[("tv", 987654)] == {(2, 1)}
+    with conn:
+        conn.execute("UPDATE episode_inventory_backfill SET completed_at=NULL WHERE root_id=?", (library.root_id,))
+    with pytest.raises(InventoryUnavailable) as blocked:
+        library.previous_subscription_presence(keys)
+    assert blocked.value.reason == "identity_backfill_pending"

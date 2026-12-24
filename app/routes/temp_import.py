@@ -49,6 +49,11 @@ class SubmitPreview(BaseModel):
     confirm: bool = False
 
 
+class StartRun(BaseModel):
+    scopeToken: str = Field(min_length=1, max_length=100)
+    startFresh: bool = False
+
+
 class StartPreview(BaseModel):
     sourceFolder: str = ""
     after: str = ""
@@ -59,11 +64,11 @@ def create_router(services: Any) -> APIRouter:
     router = APIRouter()
 
     @router.post("/temp-import/runs", status_code=202, response_model=AsyncJobAccepted, response_model_exclude_unset=True)
-    async def start_run():
+    async def start_run(payload: StartRun):
         try:
-            return services.api_jobs.temp_import_run.start()
-        except ValueError as exc:
-            raise redacted_http_error(400, exc) from None
+            return services.api_jobs.temp_import_run.start(payload.scopeToken, start_fresh=payload.startFresh)
+        except (ValueError, RuntimeError) as exc:
+            raise redacted_http_error(409, exc) from None
 
     @router.get("/temp-import/runs/latest", response_model=TempImportRunView | None, response_model_exclude_unset=True)
     async def latest_run():
@@ -114,7 +119,10 @@ def create_router(services: Any) -> APIRouter:
 
     @router.get("/temp-import/sources", response_model=TempImportSourcesResponse, response_model_exclude_unset=True)
     async def preview_sources():
-        return await services.api_jobs.temp_import_sources()
+        try:
+            return await services.api_jobs.temp_import_sources()
+        except ValueError as exc:
+            raise redacted_http_error(409, exc) from None
 
     @router.post("/temp-import/previews", status_code=202)
     async def start_preview(payload: Optional[StartPreview] = None):

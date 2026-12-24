@@ -58,7 +58,9 @@ test("扫描前解释会自动入库的范围，成功后刷新仍打开原扫�
     else if (pathname === "/api/v1/settings") body = { tempDir: "/TempFixture" };
     else if (pathname === "/api/v1/jobs/track") body = { items: [], missingIds: [] };
     else if (pathname.endsWith("/runs/latest")) body = { runId: "previous" };
+    else if (pathname.endsWith("/sources")) body = {root:"/TempFixture/人工入库",sampleFolders:1,sampleFiles:1,total:3001,partial:true,startFresh:false,scopeToken:"signed-fixture"};
     else if (pathname === "/api/v1/temp-import/runs" && request.method() === "POST") {
+      expect(request.postDataJSON()).toEqual({scopeToken:"signed-fixture",startFresh:false});
       starts++;
       body = { jobId: "original" };
     } else if (pathname.endsWith("/runs/original") || pathname.endsWith("/runs/previous")) {
@@ -69,11 +71,14 @@ test("扫描前解释会自动入库的范围，成功后刷新仍打开原扫�
     await route.fulfill({ json: body });
   });
   await page.goto("/library/import");
-  await page.getByRole("button", { name: "扫描并入库", exact: true }).click();
+  await page.getByRole("button", { name: "检查入库范围", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("/TempFixture/人工入库");
   await expect(dialog).toContainText("无冲突的文件会自动入库");
   expect(starts).toBe(0);
+  await expect(dialog.getByRole("button",{name:"开始扫描并入库"})).toBeDisabled();
+  await dialog.getByRole("button",{name:"仅读取一级目录"}).click();
+  await expect(dialog.getByText(/首批.*共 3001 项/)).toBeVisible();
   await dialog.getByRole("button", { name: "开始扫描并入库" }).click();
   await expect(page).toHaveURL(/run=original/);
   await expect(page.getByText("扫描完成", { exact: true })).toBeVisible();

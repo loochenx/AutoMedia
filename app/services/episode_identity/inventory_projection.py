@@ -11,13 +11,21 @@ def projection_enabled(conn: sqlite3.Connection, tmdb_id: int | None = None) -> 
 _READY = '''SELECT r.binding_version,r.published_scan_id FROM asset_root r
     JOIN asset_scan s ON s.id=r.published_scan_id AND s.root_id=r.id
     JOIN episode_inventory_backfill b ON b.root_id=r.id AND b.scan_id=s.id
-    WHERE r.id=:root AND r.health='healthy' AND s.status='published'
+    WHERE r.id=:root AND {health} AND s.status='published'
     AND s.binding_version=r.binding_version AND s.base_change_seq=r.change_seq
     AND b.completed_at IS NOT NULL'''
 
 
+def _ready_sql(display_previous: bool) -> str:
+    # Only the subscription display reader may bind a prior generation. Never
+    # loosen the authority check used by dispatch, reconciliation or adoption.
+    health = ("r.health='incomplete' AND r.reason='scan_running' AND s.id=:display_scan"
+              if display_previous else "r.health='healthy'")
+    return _READY.format(health=health)
+
+
 def projection_ready(conn: sqlite3.Connection, root_id: str) -> bool:
-    return conn.execute(_READY, {'root': root_id}).fetchone() is not None
+    return conn.execute(_ready_sql(False), {'root': root_id}).fetchone() is not None
 
 
 _OUTPUT_JOINS = '''JOIN episode_external_series member ON member.tmdb_id=native.tmdb_id
@@ -45,7 +53,11 @@ def catalog_coordinates(conn: sqlite3.Connection, tmdb_id: int | None = None, *,
         WHERE native.state='active' AND {_OUTPUT_UNIQUE} {target} {requested}''', params)}
 
 
-def inventory_projection(*, request_coordinates: bool, filter_tmdb: bool) -> str:
+def previous_projection_ready(conn: sqlite3.Connection, root_id: str, scan_id: str) -> bool:
+    return conn.execute(_ready_sql(True), {'root': root_id, 'display_scan': scan_id}).fetchone() is not None
+
+
+def inventory_projection(*, request_coordinates: bool, filter_tmdb: bool, display_previous: bool = False) -> str:
     """Append an inventory relation to the current catalog's verified rows.
 
     Raw observations and physical versions keep their identities. Only a
@@ -63,7 +75,7 @@ def inventory_projection(*, request_coordinates: bool, filter_tmdb: bool) -> str
                 AND other.tmdb_id=requested.tmdb_id AND other.state='active'
                 AND (other.season!=requested.season OR other.episode!=requested.episode))'''
         tmdb, season, episode = 'requested.tmdb_id', 'requested.season', 'requested.episode'
-    return f''', ready_binding AS ({_READY}), mapped AS (
+    return f''', ready_binding AS ({_ready_sql(display_previous)}), mapped AS (
         SELECT v.id, e.id episode_id, e.series_id, output.tmdb_id output_tmdb_id,
                output.season output_season, output.episode output_episode
         FROM ready_binding b JOIN verified v ON v.last_seen_scan_id=b.published_scan_id AND v.kind='tv'

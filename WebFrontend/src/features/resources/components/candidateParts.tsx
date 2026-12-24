@@ -24,7 +24,14 @@ function coverageNote(item: TaskCandidate) {
   return (item.coveredEpisodeCount || 0) > 1 ? `覆盖 ${item.coveredEpisodeCount} 集` : "";
 }
 
+export function candidateBlockReason(item: TaskCandidate): string | null {
+  // Explicit null is authoritative: an expired link verdict no longer blocks manual choice.
+  if (item.selectionBlockReason !== undefined) return item.selectionBlockReason;
+  return item.priorDownloadWarning || (item.transferType === "share" && item.linkState === "bad" ? "分享链接已失效" : null);
+}
+
 export function CandidateCard({ item, busy, onSelect }: { item: TaskCandidate; busy: boolean; onSelect: () => void }) {
+  const block = candidateBlockReason(item);
   const source = item.sources?.find(item => typeof item !== "string");
   const originUrl = safeExternalUrl(source?.sourceUrl);
   const shareUrl = item.transferType === "share" ? safeExternalUrl(item.transferUrl || item.shareURL) : null;
@@ -54,7 +61,7 @@ export function CandidateCard({ item, busy, onSelect }: { item: TaskCandidate; b
           <span className="candidate-meta">{meta.join(" · ")}</span>
           {originUrl && <a href={originUrl} target="_blank" rel="noreferrer">原消息</a>}
         </p>
-        {item.priorDownloadWarning && <p className="op-failed">{item.priorDownloadWarning}</p>}
+        {block && <p className="op-failed">{block}</p>}
         {Boolean(item.matchReasons?.length) && (
           <p className="candidate-reasons">
             {item.matchReasons.map((reason: string) => <span key={reason}>{reason}</span>)}
@@ -71,7 +78,7 @@ export function CandidateCard({ item, busy, onSelect }: { item: TaskCandidate; b
       </div>
       <button
         className="primary"
-        disabled={busy || !!item.priorDownloadWarning || (item.transferType === "share" && item.linkState === "bad")}
+        disabled={busy || !!block}
         onClick={onSelect}
       >
         选择资源

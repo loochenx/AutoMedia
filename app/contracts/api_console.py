@@ -943,6 +943,8 @@ class TaskCandidateItem(TransportModel):
     matchReasons: list[str]
     requiresNumberingConfirmation: bool = False
     priorDownloadWarning: str | None = None
+    selectionBlockReason: str | None = None
+    selectionBlockCode: Literal["invalid_context","numbering","confirmation","prior_download","bad_link"] | None = None
     autoExcluded: bool
     sourceCount: int
     coverageKind: str | None = None
@@ -1184,8 +1186,13 @@ class TempImportGroupRetryResult(TransportModel):
 
 class TempImportSourcesResponse(TransportModel):
     root: str
-    folders: list[str]
-    rootFiles: int
+    sampleFolders: int
+    sampleFiles: int
+    total: int | None
+    partial: bool
+    startFresh: bool
+    resumeExisting: bool
+    scopeToken: str | None = None
 
 
 # Operations, Notifications, System STRM orphans

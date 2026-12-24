@@ -9,7 +9,7 @@ import { createRequestId } from "../../../requestId";
 import type { components } from "../../../generated/api";
 import type { TaskCandidate } from "../../../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel, episodeCode, episodeOutputLabel, fileSizeLabel } from "../../../uiLabels";
-import { CandidateCard, candidateTitle } from "../../resources/components/candidateParts";
+import { CandidateCard, candidateBlockReason, candidateTitle } from "../../resources/components/candidateParts";
 
 export function candidateDialogTitle(episode: string | null) {
   const [season, number] = (episode || "").split("x");
@@ -440,15 +440,18 @@ export function SubscriptionCandidates({
   if (candidates.isLoading) return <Loading />;
   if (candidates.error) return <ErrorState error={candidates.error} />;
   const busy = action.busy || candidates.isFetching;
+  const invalidTask = candidates.data?.some(item => item.selectionBlockCode === "invalid_context");
+  const hasChoices = candidates.data?.some((item) => !candidateBlockReason(item));
   const hasCheckable = (candidates.data || []).some((item) => item.linkCheckApplicable !== false && item.transferType !== "ed2k" && item.transferType !== "magnet");
   return (
     <section className="candidate-section">
-      {expectedDecisionAt && !!candidates.data?.length &&
+      {!!candidates.data?.length && !hasChoices && !invalidTask && <p>当前没有可选来源。可从本地资源库刷新候选，不会重新下载。</p>}
+      {expectedDecisionAt && hasChoices &&
         <p>请选择本集的下载来源。下一步可核对资源和覆盖集数，确认后才会提交给 115。</p>}
-      <div className="candidate-tools">
+      {!invalidTask && <div className="candidate-tools">
         <button disabled={busy} onClick={() => reload(true)}><RefreshCw size={15} />从资源库刷新</button>
         {hasCheckable && <button disabled={busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测链接有效性</button>}
-      </div>
+      </div>}
       {!candidates.data?.length ? <Empty hint="可重新检索或添加来源。">暂无候选资源</Empty> : candidates.data.map((item) => (
         <CandidateCard
           key={item.id}

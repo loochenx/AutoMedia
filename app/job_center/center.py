@@ -796,7 +796,7 @@ class JobCenter:
     TEMP_IMPORT_BATCH_MAX_DIRECTORIES = 1000
 
     async def temp_import_sources(self) -> Dict[str, Any]:
-        return await self.temp_import_jobs.temp_import_sources()
+        return await self.temp_import_run.preview_sources()
 
     def enqueue_temp_import_preview(
         self,

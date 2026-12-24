@@ -49,6 +49,7 @@ class Failure(TransportModel):
 
 class ResourceWait(TransportModel):
     reason: Literal["no_verified_resource", "source_numbering", "link_backoff"]
+    nextSearchAt: str | None = None
     retryAt: str | None = None
 
 
@@ -207,6 +208,7 @@ class JobSummary(TaskStatus):
     providerMessage: str | None = None
     targetDir: str | None = None
     receiveDirectory: str | None = None
+    historicalTransfer: bool = False
     elapsedSeconds: int | float | None = None
     nextCheckAt: str | None = None
     lastReceiveCheckedAt: str | None = None
@@ -247,7 +249,14 @@ class JobRelation(TransportModel):
     relation: str
 
 
+class LaterOperationRun(TransportModel):
+    jobId: str
+    completedAt: str
+
+
 class JobDetail(JobSummary):
+    laterSuccess: LaterOperationRun | None = None
+    nextOperationAt: str | None = None
     episodeWork: EpisodeWork | None = None
     canSearchGap: bool = False
     episodeReviewResult: str | None = None
@@ -340,7 +349,7 @@ class SubscriptionListItem(SubscriptionResponse):
     missingCount: int | None = None
     expectedCount: int | None = None
     presentCount: int | None = None
-    inventoryState: Literal["current", "unavailable"] | None = None
+    inventoryState: Literal["current", "previous", "unavailable"] | None = None
     inventoryBlock: SubscriptionInventoryBlock | None = None
 
 
@@ -417,7 +426,7 @@ class SubscriptionDetail(SubscriptionResponse):
     expectedCount: int | None = None
     presentCount: int | None = None
     missingCount: int | None = None
-    inventoryState: Literal["current", "unavailable"] | None = None
+    inventoryState: Literal["current", "previous", "unavailable"] | None = None
     inventoryBlock: SubscriptionInventoryBlock | None = None
     movieTask: SubscriptionEpisode | None = None
     initialReconcileState: JobState | None = None

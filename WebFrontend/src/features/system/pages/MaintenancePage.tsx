@@ -3,6 +3,7 @@ import { ListX, Play } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { configTabUrl } from "../config/configPaths";
+import { jobDetailUrl } from "../../jobs/presentation";
 import { JobReceipt, useJobReceipt } from "../../jobs/components/JobReceipt";
 import { api, post } from "../../../api";
 import { StrmOrphanDialog } from "../components/StrmOrphanDialog";
@@ -39,16 +40,18 @@ function scheduleSummary(operation: Operation): string {
 // 上一次跑成什么样，比「上一次几点跑的」有用：失败了要看得出来——所以「失败」
 // 这两个字得跟「成功」长得不一样，否则这行字就白写了。
 function LastRun({ operation }: { operation: Operation }) {
+  const record = operation.active || operation.lastRun;
+  const link = record?.jobId ? <Link to={jobDetailUrl(record.jobId)}>{operation.active ? "查看本次任务" : "查看执行记录"}</Link> : null;
   if (operation.active) {
-    return <>{stateLabel(operation.active.state)} · {sourceLabel(operation.active.source)}触发</>;
+    return <>{stateLabel(operation.active.state)} · {sourceLabel(operation.active.source)}触发 {link}</>;
   }
-  if (!operation.lastRun) return <>近 30 天无记录</>;
+  if (!operation.lastRun) return <>暂无该计划的执行记录</>;
   const { state, source, completedAt } = operation.lastRun;
   return (
     <>
       {`上次 ${dateTimeLabel(completedAt)} · `}
       <span className={state === "failed" ? "op-failed" : undefined}>{stateLabel(state)}</span>
-      {` · ${sourceLabel(source)}触发`}
+      {` · ${sourceLabel(source)}触发 `}{link}
     </>
   );
 }
@@ -159,8 +162,8 @@ export function MaintenancePage() {
                           {!repeatedHints.has(operation.id) && operationHint(operation.id) && <p>{operationHint(operation.id)}</p>}
                           {scheduleSummary(operation) && <p className="op-meta">{scheduleSummary(operation)}</p>}
                           {(operation.active || operation.lastRun?.state === "failed") && <p className="op-meta"><LastRun operation={operation} /></p>}
-                          {!operation.active && operation.lastRun && operation.lastRun.state !== "failed" &&
-                            <details><summary>最近执行</summary><LastRun operation={operation} /></details>}
+                          {!operation.active && operation.lastRun?.state !== "failed" &&
+                            <details><summary>最近执行</summary><p className="op-meta"><LastRun operation={operation} /></p></details>}
                           {preview && (preview.active || preview.lastRun?.state === "failed") && <p className="op-meta">预览：<LastRun operation={preview} /></p>}
                           {preview && !preview.available && <p className="op-meta">暂不能预览{preview.unavailableReason ? `：${preview.unavailableReason}` : ""}</p>}
                           {preview && !preview.active && preview.lastRun && preview.lastRun.state !== "failed" && <details><summary>上次预览</summary><LastRun operation={preview} /></details>}

@@ -9,6 +9,7 @@ import { useActionFeedback } from "../../../hooks";
 import { EpisodeNumberingPanel } from "../../episodes/components/EpisodeNumberingPanel";
 import type { AsyncJobResponse, ResourceDetail, ResourceMediaOption, ResourceOrigin } from "../../../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel, validationResultLabels } from "../../../uiLabels";
+import { useRetainPosterPages } from "../../../shared/components/posterReturn";
 import { listUrl } from "../../../shared/lib/detailNav";
 import { resourceDate, resourceKind, transferLabel } from "../model/resourceParts";
 
@@ -62,7 +63,9 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   const [season, setSeason] = useState("");
   const [episodes, setEpisodes] = useState("");
   const [coverageKind, setCoverageKind] = useState("");
-  const back = <DetailBackLink to={listUrl("/resources", params)}>返回资源检索</DetailBackLink>;
+  const list = listUrl("/resources", params);
+  useRetainPosterPages(list);
+  const back = <DetailBackLink to={list}>返回资源检索</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["resource", resourceId],
     queryFn: ({ signal }) => api<ResourceDetail>(`/api/v1/resources/${encodeURIComponent(resourceId)}`, { signal }),

@@ -144,8 +144,14 @@ export function EpisodeCard({
   const { pathname, search } = useLocation();
   const statusLabel = episode.watchReason === "inactive" ? "暂不可处理" : episode.watchReason ? "待核实" : episodeStatusLabel(episode.deliveryHeld ? "delivery_held" : episode.status);
   const stageLabel = episode.failureStage ? pipelineStageLabel(episode.failureStage) : "";
-  const failureMessage = episode.watchReason === "incomplete_history" ? "历史清单不完整，未重新下载" : episode.deliveryHeld ? episode.deliveryHoldReason : episode.failure?.message;
+  const failureMessage = episode.watchReason === "no_selectable_source" ? "当前来源均不可选，未重新下载" : episode.watchReason === "incomplete_history" ? "历史清单不完整，未重新下载" : episode.deliveryHeld ? episode.deliveryHoldReason : episode.failure?.message;
   const resourceWait = episode.resourceWait;
+  // Keep inventory evidence separate; do not repeat the same negative search as a
+  // stage, badge, completed run and reason. An active run or real failure still shows.
+  const waitingForSource = resourceWait?.reason === "no_verified_resource";
+  const activeWork = episodeWorkActive(episode.episodeWork);
+  const previousEmptySearch = waitingForSource && episode.episodeWork?.kind === "search" &&
+    episode.episodeWork.state === "succeeded" && episode.episodeWork.result === "本轮未找到资源";
   const refreshResources = resourceWait?.reason === "no_verified_resource" ? onRefreshResources : undefined;
   const reviewNumbering = resourceWait?.reason === "source_numbering";
   const canCheckTransfer = episode.status === "failed" && episode.failure?.code === "transfer_timeout";
@@ -155,7 +161,7 @@ export function EpisodeCard({
   const inventoryBucket = episodeInventoryBucket(episode);
   const inventoryLabel = inventoryBucket === "upcoming" && movie ? "未上映"
     : inventoryBucket === "pending" && movie ? "待入库" : inventoryBucket && inventoryLabels[inventoryBucket];
-  const showWorkStatus = statusLabel !== inventoryLabel && (
+  const showWorkStatus = !waitingForSource && statusLabel !== inventoryLabel && (
     episode.deliveryHeld || (episode.status === "air_date_unknown" && !inventoryLabel)
     || (!LIBRARY_STATES.has(episode.status) && !IDLE_STATES.has(episode.status))
   );
@@ -176,13 +182,14 @@ export function EpisodeCard({
       {episode.episodeOutput && <p className="episode-alias">当前整理编号 {episodeOutputLabel(episode.episodeOutput)}</p>}
       {aliasLabel && <p className="episode-alias">{aliasLabel}</p>}
       {!movie && inventoryBucket === "upcoming" && episode.airDate && <p className="episode-alias">计划播出：{episode.airDate}</p>}
-      {!episode.deliveryHeld && episode.functionLabel && <p>{episode.functionLabel}{stageLabel && stageLabel !== episode.functionLabel ? ` · ${stageLabel}` : ""}</p>}
+      {!waitingForSource && !episode.deliveryHeld && episode.functionLabel && <p>{episode.functionLabel}{stageLabel && stageLabel !== episode.functionLabel ? ` · ${stageLabel}` : ""}</p>}
       {failureMessage && <EpisodeFailure message={failureMessage} />}
-      {resourceWait && <p className="muted">{resourceWaitLabels[resourceWait.reason]}
+      {resourceWait && !(waitingForSource && activeWork) && <p className="muted">{resourceWaitLabels[resourceWait.reason]}
+        {resourceWait.nextSearchAt && ` · 下次补搜计划 ${dateTimeLabel(resourceWait.nextSearchAt)}`}
         {resourceWait.retryAt && ` · 重试时间 ${dateTimeLabel(resourceWait.retryAt)}`}</p>}
-      {!movie && episode.episodeWork && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
+      {!movie && episode.episodeWork && !previousEmptySearch && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
       {!movie && taskId && episode.inventoryState !== "present" &&
-        <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search }}>{episode.watchReason && episode.watchReason !== "inactive" ? "查看转存记录" : "查看任务"}</Link>}
+        <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search }}>{episode.watchReason && !["inactive", "no_selectable_source"].includes(episode.watchReason) ? "查看转存记录" : "查看任务"}</Link>}
       {movie && taskId && canAct && (
         <div className="episode-actions">
           {episode.deliveryHeld && episode.canConfirmFile &&

@@ -40,7 +40,9 @@ export function SystemStatusPage() {
   const stale = Boolean(telegram?.channelCount && lastSync && Date.now() - Date.parse(lastSync) > 30 * 60_000);
   const syncIssue = stale || telegram?.channelHealth === "error" || telegram?.channelHealth === "retrying";
   const drives = (connections?.drives || connections?.pan115 || []).filter(drive => !drive.kind || drive.kind === "pan115");
-  const configured = connections?.pansou?.configured;
+  const pansou = connections?.pansou;
+  const configured = pansou?.configured;
+  const checked = !!pansou?.lastCheckedAt && typeof pansou.healthy === "boolean";
   const counts = Object.values(jobs.data?.modules || {}).reduce(
     (total, item) => ({
       attention: total.attention + (item?.failed ?? 0) + (item?.waitingUser ?? 0),
@@ -87,11 +89,12 @@ export function SystemStatusPage() {
               <Link className="button-link quiet" to="/system/config/channels">查看频道</Link>
             </article>}
             <article className="list-row">
-              <strong>PanSou</strong>
-              <Status value={configured ? "ok" : "warning"} label={configured === undefined ? "状态未知" : configured ? "已配置" : "未配置"} />
+              <div><strong>PanSou</strong>{checked && <p>上次检查 {dateTimeLabel(pansou?.lastCheckedAt)}</p>}</div>
+              <Status value={checked ? pansou?.healthy ? "ok" : "failed" : "muted"} label={checked ?
+                pansou?.healthy ? "上次检查可用" : "上次检查失败" : configured == null ? "状态未知" : configured ? "已配置，未核实连接" : "未配置"} />
             </article>
             {drives.length > 0 ? drives.map(drive => <article className="list-row" key={drive.id}>
-              <div><strong>{drive.name || "115 网盘"}</strong>{(drive.queueDepth ?? 0) > 0 && <p>排队 {drive.queueDepth} 项</p>}</div>
+              <div><strong>{drive.name || "115 网盘"}</strong>{drive.lastRequestAt && <p>上次请求 {dateTimeLabel(drive.lastRequestAt)}</p>}{(drive.queueDepth ?? 0) > 0 && <p>排队 {drive.queueDepth} 项</p>}</div>
               <Status {...driveStatus(drive)} />
             </article>) : <article className="list-row"><strong>115 网盘</strong><Status value="warning" label={connections ? "未配置" : "状态未知"} /></article>}
           </div>}
@@ -119,5 +122,5 @@ function driveStatus(drive: DashboardDrive) {
   if (drive.credentialValid === false) return { value: "failed", label: "凭证失效" };
   if (drive.circuitState && drive.circuitState !== "closed") return { value: "warning", label: "已暂停请求" };
   if (!drive.credentialConfigured) return { value: "warning", label: "未配置 Cookie" };
-  return drive.credentialValid === true ? { value: "ok", label: "正常" } : { value: "warning", label: "凭证待核验" };
+  return drive.credentialValid === true ? { value: "ok", label: "凭证已核验" } : { value: "warning", label: "凭证待核验" };
 }

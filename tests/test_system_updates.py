@@ -519,3 +519,17 @@ def test_diagnostic_export_uses_terminal_history_and_cannot_create_a_receipt(tmp
         assert "private" not in result.text
         assert client.get(f"/system/updates/requests/{uuid4()}/diagnostics").status_code == 404
     assert not list((service.channel / "requests").iterdir())
+
+
+def test_status_reports_native_image_from_packaged_manifest_only(tmp_path, monkeypatch):
+    from app.services.system_updates import SystemUpdates
+    updates = SystemUpdates(tmp_path / "empty-channel")
+    manifest = tmp_path / "image.json"
+    monkeypatch.setattr(SystemUpdates, "IMAGE_RELEASE", manifest)
+    assert updates.status().nativeImageVersion is None
+    manifest.write_text('{"schema":1,"version":"6.3.4"}')
+    assert updates.status().nativeImageVersion == "v6.3.4"
+    manifest.write_text('{"schema":1,"version":"latest"}')
+    assert updates.status().nativeImageVersion is None
+    manifest.write_text("{}" * 10000)
+    assert updates.status().nativeImageVersion is None

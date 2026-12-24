@@ -221,6 +221,7 @@ class SystemUpdateView(SystemUpdateStatus):
     """HTTP-only projection; the v1/v2 channel envelope stays unchanged."""
     planToken: PlanToken | None = None
     blockers: UpdateBlockers | None = None
+    nativeImageVersion: str | None = Field(default=None, max_length=48)
     canCancel: bool | None = None
     drain: UpdateDrain | None = None
     connected: bool = False

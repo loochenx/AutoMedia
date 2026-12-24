@@ -20,7 +20,7 @@ from app.services.filesystem_catalog.projection import ObservationProjection, pr
 from app.services.filesystem_catalog.query import CatalogQuery
 from app.services.filesystem_catalog.reader import CatalogReadError, RootReader
 from app.services.filesystem_catalog.store import CatalogStateError, CatalogStore
-from app.services.episode_identity.inventory_projection import catalog_coordinates, inventory_projection, projection_enabled, projection_ready
+from app.services.episode_identity.inventory_projection import catalog_coordinates, inventory_projection, previous_projection_ready, projection_enabled, projection_ready
 
 
 _BLOCK_REASONS: dict[str, InventoryBlockReason] = {
@@ -154,10 +154,13 @@ class FilesystemLibrary(EpisodeCache):
                                  {"kind": "tv", "tmdb_id": tmdb_id, "root": self.root_id}).fetchone() is not None
 
     def _projected_files(self, kind: str | None = None, tmdb_id: int | None = None,
-                         *, all_request_coordinates: bool = False, last_complete_at: str | None = None) -> list[dict] | None:
+                         *, all_request_coordinates: bool = False, last_complete_at: str | None = None,
+                         display_scan: str | None = None) -> list[dict] | None:
         if kind == 'movie' or not projection_enabled(self.conn, None if all_request_coordinates else tmdb_id):
             return None
-        if not projection_ready(self.conn, self.root_id):
+        ready = (previous_projection_ready(self.conn, self.root_id, display_scan) if display_scan is not None
+                 else projection_ready(self.conn, self.root_id))
+        if not ready:
             # An empty verified TV inventory cannot contain an alias under a different TMDB.
             if not self._has_related_files(tmdb_id):
                 return self._query_files(kind, tmdb_id) if kind != "tv" else []
@@ -166,10 +169,10 @@ class FilesystemLibrary(EpisodeCache):
         values = {key: value for key, value in {'kind':kind, 'tmdb_id':tmdb_id}.items() if value is not None}
         where = ' AND '.join(f'{key}=:{key}' for key in values) or '1=1'
         source = library_source(identity_filters=('kind',) if kind else (),related_tmdb_filter=tmdb_id is not None) + inventory_projection(
-            request_coordinates=all_request_coordinates or tmdb_id is not None, filter_tmdb=tmdb_id is not None,
+            request_coordinates=all_request_coordinates or tmdb_id is not None, filter_tmdb=tmdb_id is not None, display_previous=display_scan is not None,
         )
         return [dict(row) for row in self.conn.execute(source + f'''SELECT * FROM inventory WHERE {where}
-            ORDER BY native_tmdb_id!=output_tmdb_id,path,id''', {'root':self.root_id, **values})]
+            ORDER BY native_tmdb_id!=output_tmdb_id,path,id''', {'root':self.root_id, 'display_scan':display_scan, **values})]
 
     def verified_media_snapshot(self, kind: str, tmdb_id: int) -> tuple[dict, list[dict]]:
         with self.catalog.snapshot():
@@ -213,26 +216,60 @@ class FilesystemLibrary(EpisodeCache):
         """Read presence and representative posters from one healthy generation."""
         with self.catalog.snapshot():
             state = self.require_current()
-            presence: dict[tuple[str, int], set[tuple[int, int]]] = {}
-            representatives: dict[tuple, dict] = {}
-            projected = self._projected_files(all_request_coordinates=True, last_complete_at=state["last_complete_at"])
-            if projected is None:
-                for row, data in self._presence_rows(poster_keys):
-                    assert data.identity is not None
-                    kind, tmdb, season, episode = data.identity
-                    key = kind, tmdb
-                    if key in poster_keys and key not in representatives:
-                        representatives[key] = self._display_row(row, data)
-                    presence.setdefault(key, set()).add((season or 0, episode or 0))
-            else:
-                for file in projected:
-                    key = file['kind'], file['tmdb_id']
-                    if key in poster_keys and key not in representatives:
-                        representatives[key] = file
-                    presence.setdefault(key, set()).add((file['season'] or 0, file['episode'] or 0))
-            posters = {(item['kind'], item['tmdb_id']):item['poster_url']
-                for item in self._media_rows(list(representatives.values()), state)}
+            presence, posters = self._read_presence(poster_keys, state)
             return state, presence, posters
+
+    def previous_subscription_presence(self, keys: set[tuple[str, int]]) -> tuple[str, dict, dict]:
+        """Read-only progress during an uninterrupted rescan. No token usable for writes."""
+        with self.catalog.snapshot():
+            root = self.catalog.root(self.root_id, include_local_changes=False)
+            self._require_binding()
+            prior = root["published_scan_id"]
+            active = root["latest_scan"] or {}
+            unavailable = InventoryUnavailable("inventory_not_current", reason="scan_in_progress",
+                                               root_id=self.root_id, last_complete_at=root["last_complete_at"])
+            if (not prior or not root["last_complete_at"] or root["health"] != "incomplete"
+                    or root["reason"] != "scan_running" or active.get("status") not in {"running", "staged"}
+                    or root["quarantined_count"] or root["issue_count"] or root["counts"].get("missing_candidate")):
+                raise unavailable
+            # Staging is separate from published media_asset rows. A changed binding,
+            # local write, expired lease or intervening failed scan invalidates display reuse.
+            if not self.conn.execute("""
+                SELECT 1 FROM asset_scan p JOIN asset_scan a ON a.root_id=p.root_id
+                WHERE p.id=? AND p.root_id=? AND p.status='published' AND p.binding_version=?
+                  AND p.base_change_seq=? AND a.id=? AND a.lease_until>?
+                  AND a.binding_version=p.binding_version AND a.base_change_seq=p.base_change_seq
+                  AND NOT EXISTS (SELECT 1 FROM asset_scan other WHERE other.root_id=p.root_id
+                      AND other.started_at>=p.finished_at AND other.id NOT IN (p.id,a.id))
+                  AND NOT EXISTS (SELECT 1 FROM media_asset m WHERE m.root_id=p.root_id
+                      AND m.state='present' AND m.last_seen_scan_id IS NOT p.id)
+            """, (prior, self.root_id, self.binding_version, root["change_seq"], active["id"], iso(utcnow()))).fetchone():
+                raise unavailable
+            presence, posters = self._read_presence(keys, root, display_scan=prior)
+            return prior, presence, posters
+
+    def _read_presence(self, poster_keys: set[tuple[str, int]], state: dict, *, display_scan: str | None = None):
+        presence: dict[tuple[str, int], set[tuple[int, int]]] = {}
+        representatives: dict[tuple, dict] = {}
+        projected = self._projected_files(all_request_coordinates=True, last_complete_at=state["last_complete_at"],
+                                          display_scan=display_scan)
+        if projected is None:
+            for row, data in self._presence_rows(poster_keys):
+                assert data.identity is not None
+                kind, tmdb, season, episode = data.identity
+                key = kind, tmdb
+                if key in poster_keys and key not in representatives:
+                    representatives[key] = self._display_row(row, data)
+                presence.setdefault(key, set()).add((season or 0, episode or 0))
+        else:
+            for file in projected:
+                key = file['kind'], file['tmdb_id']
+                if key in poster_keys and key not in representatives:
+                    representatives[key] = file
+                presence.setdefault(key, set()).add((file['season'] or 0, file['episode'] or 0))
+        posters = {(item['kind'], item['tmdb_id']):item['poster_url']
+            for item in self._media_rows(list(representatives.values()), state)}
+        return presence, posters
 
     def _presence_rows(self, identities: set[tuple[str, int]] | None = None) -> Iterator[tuple[sqlite3.Row, ObservationProjection]]:
         identity = """CASE WHEN json_valid(COALESCE(o.observation_json,v.observation_json))

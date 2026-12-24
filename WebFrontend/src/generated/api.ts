@@ -4974,7 +4974,7 @@ export interface components {
              * Group
              * @enum {string}
              */
-            group: "waiting" | "unavailable" | "review" | "processing";
+            group: "waiting" | "unavailable" | "review" | "protected" | "processing";
             /** Nextsearchat */
             nextSearchAt: string | null;
             /** Reason */
@@ -5382,12 +5382,18 @@ export interface components {
             function?: ("search" | "transfer" | "organize" | "strm" | "delivery" | "sync" | "system") | null;
             /** Functionlabel */
             functionLabel?: string | null;
+            /**
+             * Historicaltransfer
+             * @default false
+             */
+            historicalTransfer?: boolean;
             /** Id */
             id: string;
             /** Kind */
             kind: string;
             /** Lastreceivecheckedat */
             lastReceiveCheckedAt?: string | null;
+            laterSuccess?: components["schemas"]["LaterOperationRun"] | null;
             /**
              * Module
              * @enum {string}
@@ -5395,6 +5401,8 @@ export interface components {
             module: "media" | "resources" | "sync" | "system";
             /** Nextcheckat */
             nextCheckAt?: string | null;
+            /** Nextoperationat */
+            nextOperationAt?: string | null;
             /** Nextrunat */
             nextRunAt?: string | null;
             pipelineState?: components["schemas"]["TaskState"] | null;
@@ -5617,6 +5625,11 @@ export interface components {
             function?: ("search" | "transfer" | "organize" | "strm" | "delivery" | "sync" | "system") | null;
             /** Functionlabel */
             functionLabel?: string | null;
+            /**
+             * Historicaltransfer
+             * @default false
+             */
+            historicalTransfer?: boolean;
             /** Id */
             id: string;
             /** Kind */
@@ -5741,6 +5754,15 @@ export interface components {
             items: components["schemas"]["JobSummary"][];
             /** Missingids */
             missingIds: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** LaterOperationRun */
+        LaterOperationRun: {
+            /** Completedat */
+            completedAt: string;
+            /** Jobid */
+            jobId: string;
         } & {
             [key: string]: unknown;
         };
@@ -5992,8 +6014,12 @@ export interface components {
         LogPage: {
             /** Items */
             items: components["schemas"]["LogEntry"][];
+            /** Newesteventat */
+            newestEventAt?: string | null;
             /** Nextcursor */
             nextCursor: string | null;
+            /** Oldesteventat */
+            oldestEventAt?: string | null;
         };
         /** LoginPayload */
         LoginPayload: {
@@ -7355,6 +7381,8 @@ export interface components {
         };
         /** ResourceWait */
         ResourceWait: {
+            /** Nextsearchat */
+            nextSearchAt?: string | null;
             /**
              * Reason
              * @enum {string}
@@ -7815,6 +7843,16 @@ export interface components {
              */
             sourceFolder?: string;
         };
+        /** StartRun */
+        StartRun: {
+            /** Scopetoken */
+            scopeToken: string;
+            /**
+             * Startfresh
+             * @default false
+             */
+            startFresh?: boolean;
+        };
         /** StatusResult */
         StatusResult: {
             /** Message */
@@ -8022,7 +8060,7 @@ export interface components {
             initialReconcileState?: ("queued" | "running" | "waiting_user" | "waiting_resource" | "waiting_retry" | "succeeded" | "completed" | "adopted" | "failed" | "cancelled") | null;
             inventoryBlock?: components["schemas"]["SubscriptionInventoryBlock"] | null;
             /** Inventorystate */
-            inventoryState?: ("current" | "unavailable") | null;
+            inventoryState?: ("current" | "previous" | "unavailable") | null;
             /**
              * Kind
              * @enum {string}
@@ -8195,7 +8233,7 @@ export interface components {
             id: string;
             inventoryBlock?: components["schemas"]["SubscriptionInventoryBlock"] | null;
             /** Inventorystate */
-            inventoryState?: ("current" | "unavailable") | null;
+            inventoryState?: ("current" | "previous" | "unavailable") | null;
             /**
              * Kind
              * @enum {string}
@@ -8347,6 +8385,8 @@ export interface components {
              */
             intervalHours?: 24;
             nasMigration?: components["schemas"]["NasMigrationReport"] | null;
+            /** Nativeimageversion */
+            nativeImageVersion?: string | null;
             /** Plantoken */
             planToken?: string | null;
             /** Reason */
@@ -8478,6 +8518,10 @@ export interface components {
             seasonMatched: boolean;
             /** Selected */
             selected: boolean;
+            /** Selectionblockcode */
+            selectionBlockCode?: ("invalid_context" | "numbering" | "confirmation" | "prior_download" | "bad_link") | null;
+            /** Selectionblockreason */
+            selectionBlockReason?: string | null;
             /** Sharehash */
             shareHash?: string | null;
             /** Shareurl */
@@ -9084,12 +9128,22 @@ export interface components {
         };
         /** TempImportSourcesResponse */
         TempImportSourcesResponse: {
-            /** Folders */
-            folders: string[];
+            /** Partial */
+            partial: boolean;
+            /** Resumeexisting */
+            resumeExisting: boolean;
             /** Root */
             root: string;
-            /** Rootfiles */
-            rootFiles: number;
+            /** Samplefiles */
+            sampleFiles: number;
+            /** Samplefolders */
+            sampleFolders: number;
+            /** Scopetoken */
+            scopeToken?: string | null;
+            /** Startfresh */
+            startFresh: boolean;
+            /** Total */
+            total: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -13262,7 +13316,7 @@ export interface operations {
             query?: {
                 limit?: number;
                 offset?: number;
-                filter?: "all" | "waiting" | "unavailable" | "review" | "processing";
+                filter?: "all" | "waiting" | "unavailable" | "review" | "protected" | "processing";
                 subscriptionId?: string | null;
                 season?: number | null;
                 episode?: number | null;
@@ -15581,7 +15635,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRun"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {
@@ -15590,6 +15648,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AsyncJobAccepted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

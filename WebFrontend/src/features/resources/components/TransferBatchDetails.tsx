@@ -2,11 +2,14 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, post } from "../../../api";
-import { ActionNotice, ErrorState, Loading } from "../../../shared/ui";
+import { ActionNotice, ErrorState, Loading, PageHeader } from "../../../shared/ui";
 import { useActionFeedback } from "../../../hooks";
-import { upgradeLabels } from "../../../uiLabels";
+import { formatTransferBatchTitle, sidecarLabel, storageStateLabel } from "../model/storageShared";
 
 type Batch = {
+  work_title?: string;
+  single_season?: number;
+  single_episode?: number;
   state?: string;
   failure_code?: string | null;
   summary: {
@@ -68,6 +71,7 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
       {info && (
         <>
           <div className="batch-summary-bar">
+            {info.state && <span>云端获取：{storageStateLabel("transfers", info.state)}</span>}
             <p>云端文件 <strong>{info.summary.files}</strong> 个 · 入库回执 <strong>{info.summary.subscriptionDelivered}</strong> 项</p>
             {(info.failure_code === "provider_unconfirmed" || info.state === "unconfirmed" || info.state === "unknown") && (
               <button
@@ -148,7 +152,7 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
                 {info.items.map(file => (
                   <li className="list-row storage-row" key={file.id}>
                     <span className="break-all">{title(file.path)}</span>
-                    <span className="muted">{upgradeLabels[file.state] || "已记录"}</span>
+                    <span className="muted">{file.state === "candidate" ? sidecarLabel(file.path) || "待选文件" : storageStateLabel("files",file.state)}</span>
                   </li>
                 ))}
               </ul>
@@ -164,7 +168,8 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
     </div>
   );
 
-  if (initiallyOpen) return content;
+  if (initiallyOpen) return <><PageHeader title={info?.work_title
+    ? formatTransferBatchTitle({ ...info, path:null }) + " · 获取批次" : "获取批次详情"} />{content}</>;
 
   return (
     <details className="secondary-details" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
