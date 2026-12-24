@@ -484,11 +484,8 @@ class TempImportJobs:
             data = self.dependencies.temp_import_run.load_apply(data)
         groups = {row["groupId"]: row for row in data["groups"]}
         files = data["files"]
-        if data.get("runId"):
-            scope = self.dependencies.temp_import_run.require_scope(data["runId"], legacy_allowed=True)
-            drive, client = self.dependencies.temp_import_run.bound_drive(scope)
-        else:
-            drive, client = self.temp_drive()
+        scope = self.dependencies.temp_import_run.require_scope(data["runId"], legacy_allowed=True) if data.get("runId") else {}
+        drive, client = self.dependencies.temp_import_run.bound_drive(scope) if scope else self.temp_drive()
         self.dependencies.jobs.bind_inventory_drive(job["id"], drive["id"])
         data["executionDriveId"] = drive["id"]
         failures = 0

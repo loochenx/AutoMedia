@@ -185,8 +185,13 @@ class TempImportRun:
 
     def require_scope(self, run_id: str, *, legacy_allowed: bool = False) -> dict:
         scope = _json(self.dependencies.execution.jobs.get(run_id)["metadata_json"]).get("sourceScope")
+        # Existing historical groups retain their exact-file review workflow.
+        # They have no new scope assertion to validate; unlike a scan they
+        # already name the individual files. Never infer a scope for recovery.
+        if scope is None and legacy_allowed:
+            return {}
         current = self._scope()
-        if not (scope == current or scope is None and legacy_allowed):
+        if scope != current:
             raise ValueError("原入库作业的目录或账号已变化，请重新核对")
         return current
 
@@ -711,7 +716,8 @@ class TempImportRun:
         selection: Dict[str, Any],
         overrides: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
-        _, client = self.bound_drive(self.require_scope(run_id, legacy_allowed=True))
+        scope = self.require_scope(run_id, legacy_allowed=True)
+        _, client = self.bound_drive(scope) if scope else self.dependencies.temp_drive()
         rows = self.conn.execute(
             "SELECT * FROM temp_import_file WHERE run_id=? AND group_id=? ORDER BY file_id",
             (run_id, group_row["group_id"]),
