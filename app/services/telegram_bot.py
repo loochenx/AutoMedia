@@ -29,7 +29,7 @@ from app.domain import extract_resource_references
 from app.job_center.read_model import JobReadModel
 from app.job_center.store import JobStore
 from app.security import redact_sensitive
-from app.services.notify import season_line, telegram_retry_after_seconds
+from app.services.notify import retry_after_seconds, season_line, telegram_retry_after_seconds
 
 logger = logging.getLogger("telegram.bot")
 
@@ -37,10 +37,32 @@ logger = logging.getLogger("telegram.bot")
 _POLL_BACKOFF_MIN = 5.0
 
 
-class PollRateLimited(RuntimeError):
-    def __init__(self, seconds: int):
+class PollRetryDeferred(RuntimeError):
+    def __init__(self, seconds: int, reason: str):
         self.seconds = seconds
-        super().__init__(f"getUpdates 限流，至少等待 {seconds} 秒")
+        super().__init__(f"getUpdates {reason}，至少等待 {seconds} 秒")
+
+
+class PollRateLimited(PollRetryDeferred):
+    def __init__(self, seconds: int):
+        super().__init__(seconds, "限流")
+
+
+class PollServiceUnavailable(PollRetryDeferred):
+    def __init__(self, seconds: int):
+        super().__init__(seconds, "服务暂不可用（HTTP 503）")
+
+
+def _poll_retry_error(response: httpx.Response, body: Any) -> Optional[PollRetryDeferred]:
+    retry_after = telegram_retry_after_seconds(response, body)
+    if retry_after is not None:
+        return PollRateLimited(retry_after)
+    # HTTP 503 也可通过 Retry-After 声明等待期（RFC 9110）。普通网关故障不变。
+    if response.status_code == 503:
+        retry_after = retry_after_seconds(response.headers.get("Retry-After"))
+        if retry_after:
+            return PollServiceUnavailable(retry_after)
+    return None
 
 
 class ConflictError(RuntimeError):
@@ -379,14 +401,14 @@ class TelegramBotInbox:
             # 代理或网关插进来的错误页不是 JSON。带上状态码，别让调用方只拿到
             # 一句「Expecting value: line 1 column 1」。
             if method == "getUpdates":
-                retry_after = telegram_retry_after_seconds(response, None)
-                if retry_after is not None:
-                    raise PollRateLimited(retry_after) from None
+                retry_error = _poll_retry_error(response, None)
+                if retry_error is not None:
+                    raise retry_error from None
             raise RuntimeError(f"{method} 返回了非 JSON 响应（HTTP {response.status_code}）") from exc
         if method == "getUpdates":
-            retry_after = telegram_retry_after_seconds(response, body)
-            if retry_after is not None:
-                raise PollRateLimited(retry_after)
+            retry_error = _poll_retry_error(response, body)
+            if retry_error is not None:
+                raise retry_error
         if not isinstance(body, dict):
             raise RuntimeError(f"{method} 返回了无效的响应结构（HTTP {response.status_code}）")
         if not body.get("ok"):
@@ -459,7 +481,7 @@ class TelegramBotInbox:
                 except Exception as exc:
                     # 类型名一定要有：``str(exc)`` 在 httpx 的超时类异常上本来就是
                     # 空的，只打它等于什么都没记。每次失败保留原因，连续失败
-                    # 只给头一条打堆栈；没有限流提示时按 5–120 秒退避。
+                    # 只给头一条打堆栈；没有服务端等待提示时按 5–120 秒退避。
                     failures += 1
                     detail = redact_sensitive(str(exc)).strip()
                     logger.warning(
@@ -467,7 +489,7 @@ class TelegramBotInbox:
                         f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__,
                         exc_info=failures == 1,
                     )
-                    delay = max(backoff, exc.seconds) if isinstance(exc, PollRateLimited) else backoff
+                    delay = max(backoff, exc.seconds) if isinstance(exc, PollRetryDeferred) else backoff
                     await asyncio.sleep(delay)
                     backoff = min(backoff * 2, 120)
                     continue

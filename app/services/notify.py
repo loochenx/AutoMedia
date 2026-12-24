@@ -102,7 +102,7 @@ class NoticeUnconfirmed(Exception):
     """The POST may have reached Telegram."""
 
 
-def _retry_seconds(value: Any) -> int:
+def retry_after_seconds(value: Any) -> int:
     if isinstance(value, (str, int)):
         raw = str(value).strip()
         if raw.isascii() and raw.isdigit() and len(raw) <= 10:
@@ -122,8 +122,8 @@ def telegram_retry_after_seconds(response: httpx.Response, payload: Any) -> Opti
     if response.status_code != 429 and payload.get("error_code") != 429:
         return None
     parameters = payload.get("parameters")
-    header = _retry_seconds(response.headers.get("Retry-After"))
-    body = _retry_seconds(parameters.get("retry_after")) if isinstance(parameters, dict) else 0
+    header = retry_after_seconds(response.headers.get("Retry-After"))
+    body = retry_after_seconds(parameters.get("retry_after")) if isinstance(parameters, dict) else 0
     return max(header, body) or 60
 
 

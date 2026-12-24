@@ -854,3 +854,50 @@ def test_invalid_poll_reply_or_cancellation_never_claims_recovery(tmp_path, monk
     assert "收消息轮询恢复" not in caplog.text
     assert len(client.requests) == 3
     assert client.closed
+
+
+@pytest.mark.parametrize(("response", "seconds", "failure_type"), [
+    (httpx.Response(503, text="unavailable", headers={"Retry-After": "180"}), 180, "PollServiceUnavailable"),
+    (httpx.Response(503, json={"ok": False}, headers={"Retry-After": "180"}), 180, "PollServiceUnavailable"),
+    (httpx.Response(503, json={"ok": False, "error_code": 429, "parameters": {"retry_after": 240}},
+                    headers={"Retry-After": "180"}), 240, "PollRateLimited"),
+    (httpx.Response(503, text="unavailable"), 5, "RuntimeError"),
+    (httpx.Response(503, text="unavailable", headers={"Retry-After": "nonsense"}), 5, "RuntimeError"),
+    (httpx.Response(503, text="unavailable", headers={"Retry-After": "2"}), 5, "PollServiceUnavailable"),
+    (httpx.Response(503, text="unavailable", headers={"Retry-After": "Thu, 24 Dec 2026 00:03:00 GMT"}),
+     180, "PollServiceUnavailable"),
+    (httpx.Response(502, text="bad gateway", headers={"Retry-After": "180"}), 5, "RuntimeError"),
+])
+def test_poll_service_unavailable_honors_retry_after_and_shutdown_stops_wait(
+    tmp_path, monkeypatch, caplog, response, seconds, failure_type,
+):
+    from datetime import datetime, timezone
+
+    from app.services import notify
+
+    class FixedNow(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz is timezone.utc
+            return cls(2026, 12, 24, tzinfo=tz)
+
+    monkeypatch.setattr(notify, "datetime", FixedNow)
+    bot, client = inbox_for(tmp_path, monkeypatch, lambda *_: response)
+    sleep = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with caplog.at_level("INFO", logger="telegram.bot"), pytest.raises(asyncio.CancelledError):
+        asyncio.run(bot._update_loop())
+    sleep.assert_awaited_once_with(seconds)
+    assert len(client.requests) == 1
+    assert client.closed
+    assert f"收消息轮询失败：{failure_type}:" in caplog.text
+    assert "收消息轮询恢复" not in caplog.text
+
+
+def test_poll_service_unavailable_does_not_change_outbound_delivery_semantics():
+    """A 503 on a mutating send remains uncertain, not safe to re-send."""
+    from app.services.notify import NoticeUnconfirmed, _delivery_confirmed
+
+    response = httpx.Response(503, text="unavailable", headers={"Retry-After": "180"})
+    with pytest.raises(NoticeUnconfirmed):
+        _delivery_confirmed(response)
