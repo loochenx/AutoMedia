@@ -249,7 +249,13 @@ class JobRelation(TransportModel):
     relation: str
 
 
+class LaterOperationRun(TransportModel):
+    jobId: str
+    completedAt: str
+
+
 class JobDetail(JobSummary):
+    laterSuccess: LaterOperationRun | None = None
     episodeWork: EpisodeWork | None = None
     canSearchGap: bool = False
     episodeReviewResult: str | None = None

@@ -647,6 +647,23 @@ class JobReadModel:
             return item
         job = self.store.get(job_id.removeprefix("job:"))
         item = self._job_item(job)
+        # A later completed *same-scope scheduled operation* contextualizes
+        # the old failure; it never changes that record or proves media delivery.
+        if job["state"] == "failed" and job.get("completed_at") and any(
+            op.schedulable and not op.danger and (job["kind"], job["mode"], job["target_id"])
+            == (op.kind, op.mode, op.target_id) for op in OPERATIONS
+        ):
+            latest = self.conn.execute("""
+                SELECT id, state, completed_at FROM job_run
+                 WHERE dedupe_key=? AND module=? AND kind=? AND target_type IS ?
+                   AND target_id IS ? AND mode IS ? AND created_at > ?
+                   AND retired_at IS NULL AND history_hidden_at IS NULL
+                 ORDER BY created_at DESC, id DESC LIMIT 1
+            """, (job["dedupe_key"], job["module"], job["kind"], job["target_type"],
+                  job["target_id"], job["mode"], job["completed_at"])).fetchone()
+            if latest and latest["state"] == "succeeded" and latest["completed_at"]:
+                item["laterSuccess"] = {"jobId": "job:" + latest["id"], "completedAt": latest["completed_at"]}
+                item["canRetry"] = False
         relations = self.store.relations(job["id"])
         children: list[dict] = []
         related: list[dict] = []

@@ -314,6 +314,7 @@ export function SystemUpdatesPage() {
             <div><h3>{method ? "AutoMedia" : "自建套件"}</h3><p>{mixed ? "版本未统一" : versionRange(suiteCurrent, suiteTarget)}</p></div>
             <Status value={suiteLabel === updateAvailabilityLabels.latest ? "ok" : "warning"} label={suiteLabel} />
           </div></div>
+          {method && <p className="muted">运行代码 {updateVersionLabel(suiteCurrent)} · 飞牛镜像 {value.nativeImageVersion || "版本未核实"}</p>}
           {mixed && suite.map(component => <VersionRow key={component.id} component={component} />)}
           {[...new Set(suite.map(component => component.reason).filter(reason => reason && !(method === "nas" && reason === "此版本需到飞牛更新镜像")))].map(reason => <p className="muted" key={reason}>{reason}</p>)}
         </div>}

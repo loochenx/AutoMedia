@@ -170,12 +170,15 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
   }, [chooseDefault, loadingDefault, implicitBucket.key, setParams]);
   const attention = bucket.key === "attention" && Object.hasOwn(jobAttentionLabels, reason) ? reason : "";
   const showInbox = canReadInbox && bucket.key === "attention" && !activeFunction && !attention;
+  // New queue history starts with failures, keeping older links or an explicitly
+  // selected function compatible; the all-runs view remains one click away.
+  const failuresOnly = bucket.key === "done" && isQueueSection && params.get("history") !== "all" && !activeFunction;
   const poll = useVisiblePollInterval(3000);
   const list = useInfiniteQuery({
-    queryKey: ["jobs", bucket.key, activeFunction, attention],
+    queryKey: ["jobs", bucket.key, activeFunction, attention, failuresOnly],
     initialPageParam: "",
     queryFn: ({ pageParam, signal }) => api<CursorPage<JobSummary>>(
-      `/api/v1/jobs?states=${bucket.states}&limit=100`
+      `/api/v1/jobs?states=${failuresOnly ? "failed" : bucket.states}&limit=100`
       + (bucket.key === "attention" ? "&disposition=human" : bucket.key === "watch" ? "&disposition=watch" : bucket.key === "done" ? "&disposition=history" : "")
       + (activeFunction ? `&function=${encodeURIComponent(activeFunction)}` : "")
       + (attention ? `&attention=${encodeURIComponent(attention)}` : "")
@@ -214,6 +217,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
     setParams({
       ...(!isInboxSection ? { state: bucket.key } : {}),
       ...(functionName ? { function: functionName } : {}),
+      ...(bucket.key === "done" && isQueueSection ? { history:"all" } : {}),
       ...(selectedAttention ? { attention: selectedAttention } : {}),
     });
   };
@@ -318,11 +322,15 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
               </button>
             ))}
           </div>}
+          {isQueueSection && bucket.key === "done" && <div className="module-tabs" role="group" aria-label="作业记录范围">
+            <button aria-pressed={failuresOnly} className={failuresOnly ? "active" : ""} onClick={()=>setParams({state:"done"})}>失败记录</button>
+            <button aria-pressed={!failuresOnly} className={!failuresOnly ? "active" : ""} onClick={()=>setParams({state:"done",history:"all"})}>全部执行</button>
+          </div>}
           {bucket.key === "watch" && <p className="muted">查看记录不会重新下载。</p>}
           {isInboxSection && bucketTotal("watch") > 0 && <Link className="button-link quiet" to="/jobs/queue?state=watch">
             查看待核实记录 · {bucketTotal("watch")}
           </Link>}
-          {(!canonical || bucket.key !== "attention") && (chips.length > 1 || activeFunction) && (
+          {!failuresOnly && (!canonical || bucket.key !== "attention") && (chips.length > 1 || activeFunction) && (
             <div className="job-chips" aria-label="按功能筛选">
               <button
                 aria-pressed={!activeFunction}

@@ -5393,6 +5393,7 @@ export interface components {
             kind: string;
             /** Lastreceivecheckedat */
             lastReceiveCheckedAt?: string | null;
+            laterSuccess?: components["schemas"]["LaterOperationRun"] | null;
             /**
              * Module
              * @enum {string}
@@ -5751,6 +5752,15 @@ export interface components {
             items: components["schemas"]["JobSummary"][];
             /** Missingids */
             missingIds: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** LaterOperationRun */
+        LaterOperationRun: {
+            /** Completedat */
+            completedAt: string;
+            /** Jobid */
+            jobId: string;
         } & {
             [key: string]: unknown;
         };
@@ -8363,6 +8373,8 @@ export interface components {
              */
             intervalHours?: 24;
             nasMigration?: components["schemas"]["NasMigrationReport"] | null;
+            /** Nativeimageversion */
+            nativeImageVersion?: string | null;
             /** Plantoken */
             planToken?: string | null;
             /** Reason */

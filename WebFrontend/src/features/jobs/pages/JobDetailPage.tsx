@@ -54,7 +54,8 @@ const providerOutcomes: Record<string, string> = {
 function publicJobReason(job: JobDetail) {
   if (job.watchReason === "no_selectable_source") return "当前来源均不可选，未重新下载。";
   const message = job.error?.message;
-  const businessError = message !== job.providerMessage && message !== job.error?.code ? message : "";
+  const businessError = job.kind !== "media_pipeline" && message && /\b(?:ReadTimeout|ConnectTimeout|TimeoutError)\b/.test(message)
+    ? "请求超时，本次执行未完成。" : message !== job.providerMessage && message !== job.error?.code ? message : "";
   const known = job.episodeReviewResult || job.deliveryHoldReason || businessError
     || (job.resourceWait ? resourceWaitLabels[job.resourceWait.reason] : "")
     || job.assetDeliveryReason;
@@ -219,6 +220,8 @@ export function JobDetailPage() {
         {providerIsProcessing && <p role="status">
           115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
         </p>}
+        {job.laterSuccess && <p role="status">同一范围的后续执行已成功 · {dateTimeLabel(job.laterSuccess.completedAt)}{" "}
+          <Link to={jobDetailUrl(job.laterSuccess.jobId)}>查看后续结果</Link></p>}
         {work ? <p role="status">
           {episodeWorkLabel(work)}{work.nextRunAt ? ` · ${dateTimeLabel(work.nextRunAt)}` : ""}
         </p> : workPending && <p role="status">补搜已排队</p>}

@@ -5644,6 +5644,16 @@
             ],
             "title": "Lastreceivecheckedat"
           },
+          "laterSuccess": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LaterOperationRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "module": {
             "enum": [
               "media",
@@ -7125,6 +7135,25 @@
           "missingIds"
         ],
         "title": "JobTrack",
+        "type": "object"
+      },
+      "LaterOperationRun": {
+        "additionalProperties": true,
+        "properties": {
+          "completedAt": {
+            "title": "Completedat",
+            "type": "string"
+          },
+          "jobId": {
+            "title": "Jobid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "completedAt"
+        ],
+        "title": "LaterOperationRun",
         "type": "object"
       },
       "LibraryDetailResponse": {
@@ -16077,6 +16106,18 @@
                 "type": "null"
               }
             ]
+          },
+          "nativeImageVersion": {
+            "anyOf": [
+              {
+                "maxLength": 48,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nativeimageversion"
           },
           "planToken": {
             "anyOf": [

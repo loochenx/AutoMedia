@@ -87,5 +87,5 @@ def test_log_bounds_are_unfiltered_same_snapshot_and_empty_is_unknown(monkeypatc
     emit(buffer)
     old = client.get("/api/v1/logs", params={"until":"2025-01-01T00:00:00Z", "category":"absent"}).json()
     assert old["items"] == []
-    assert old["oldestEventAt"] == old["newestEventAt"]
+    assert datetime.fromisoformat(old["oldestEventAt"]) == datetime.fromisoformat(old["newestEventAt"])
     assert datetime.fromisoformat(old["oldestEventAt"]) == datetime.fromisoformat(FixedClock.moment)
