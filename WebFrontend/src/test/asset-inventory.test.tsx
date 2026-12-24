@@ -4,7 +4,8 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MaintenancePage } from "../features/system/pages/MaintenancePage";
 import { AssetInventoryPage } from "../features/assets/pages/AssetInventoryPage";
-import type { AssetProvenance } from "../types";
+import type { AssetProvenance, InventoryOverview } from "../types";
+import { InventoryScheduleToggle } from "../features/assets/components/InventoryScheduleControl";
 
 const scan = { id: "scan-new", status: "published", reason: "", startedAt: "2026-10-16T06:00:00Z", finishedAt: "2026-10-16T06:00:02Z" };
 const root = {
@@ -54,7 +55,9 @@ describe("本地资产索引", () => {
     expect(screen.getByText("疑似缺失", { selector: "span" })).toHaveTextContent("2");
     expect(screen.getByText("累计已确认缺失", { selector: "span" })).toHaveTextContent("3");
     expect(await screen.findByText("媒体身份冲突")).toBeTruthy();
-    expect(screen.getByLabelText("定时扫描（已停用）")).toBeTruthy();
+    expect(screen.getByText("定时扫描已停用")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "管理扫描计划" })).toHaveAttribute("href", "/system/maintenance?inventoryRoot=root-1");
+    expect(screen.queryByRole("switch")).toBeNull();
   });
   it("登记前确认挂载和标识写入，提交冻结配置", async () => {
     const calls = renderPage({ data: { ...overview, roots: [] } });
@@ -74,8 +77,24 @@ describe("本地资产索引", () => {
     cleanup();
     const maintenance = renderPage({ maintenance: true });
     fireEvent.click(await screen.findByRole("button", { name: "启用定时扫描" }));
+    expect(maintenance.some(call => call.method === "PUT")).toBe(false);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认启用" }));
     await waitFor(() => expect(maintenance.some((call) => call.path.endsWith("/root-1/schedule") && call.method === "PUT")).toBe(true));
     expect(JSON.parse(maintenance.find((call) => call.method === "PUT")!.body!)).toEqual({ enabled: true });
+  });
+  it("确认期间目录或计划发生变化不提交旧操作", async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const client = new QueryClient();
+    const current = root as unknown as InventoryOverview["roots"][number];
+    const row = (value: typeof current) => <QueryClientProvider client={client}><InventoryScheduleToggle root={value} /></QueryClientProvider>;
+    const view = render(row(current));
+    fireEvent.click(screen.getByRole("button", { name: "启用定时扫描" }));
+    view.rerender(row({ ...current, path: "/new-media" }));
+    expect(screen.queryByRole("button", { name: "确认启用" })).toBeNull();
+    expect(within(screen.getByRole("dialog")).getByText("请重新核对目录和计划。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "返回计划" }));
+    expect(fetcher).not.toHaveBeenCalled();
   });
   it("已有作业时禁用重复扫描并提供进度链接", async () => {
     const calls = renderPage({ data: { ...overview, activeJobs: [{ id: "active-job", kind: "asset_inventory_scan", targetId: "root-1", state: "running" }] } });
