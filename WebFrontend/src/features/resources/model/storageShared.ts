@@ -51,8 +51,24 @@ export const STORAGE_STATES: Record<StorageView, Array<[string, string]>> = {
     ["uncertain", "待核对结果"],
     ["recycled", "已回收"],
   ],
-  transfers: [["pending", "等待处理"], ["unconfirmed", "待核对结果"], ["submitted", "已提交"], ["completed", "已完成"], ["failed", "失败"]],
+  // Batch status is transfer_job.state, not the provider state or receive phase.
+  transfers: [
+    ["pending", "等待处理"],
+    ["submitting", "提交中"],
+    ["transferring", "转存中"],
+    ["completed", "已完成"],
+    ["failed", "失败"],
+    ["cancelled", "已取消"],
+  ],
 };
+
+// Preserve an old bookmarked exact filter without presenting obsolete choices in a fresh list.
+const legacyBatchFilters: Array<[string, string]> = [["unconfirmed", "待核对结果"], ["submitted", "已提交"]];
+
+export function storageFilterOptions(view: StorageView, selected: string | null): Array<[string, string]> {
+  const legacy = view === "transfers" ? legacyBatchFilters.find(([key]) => key === selected) : undefined;
+  return legacy ? [...STORAGE_STATES[view], legacy] : STORAGE_STATES[view];
+}
 
 export const RECYCLE_GROUPS: Array<[string, string]> = [
   ["needs_decision", "需我处理"],
@@ -72,7 +88,7 @@ export function ownershipLabel(ownership?: string): string {
 }
 
 export function storageStateLabel(view: StorageView, state: string): string {
-  return STORAGE_STATES[view].find(([key]) => key === state)?.[1] ?? upgradeLabels[state] ?? state;
+  return storageFilterOptions(view, state).find(([key]) => key === state)?.[1] ?? upgradeLabels[state] ?? state;
 }
 
 export function sidecarLabel(path: string): string | null {

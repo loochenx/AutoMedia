@@ -1642,6 +1642,25 @@ def test_storage_views_filter_before_pagination_without_provider_requests(librar
     assert drive.calls == []
 
 
+def test_transfer_history_filters_batch_state_not_receive_phase(library):
+    conn, _, drive, _, client = library
+    states = ("pending", "submitting", "transferring", "completed", "failed", "cancelled")
+    with write_transaction(conn):
+        for state in states:
+            conn.execute(
+                """INSERT INTO transfer_job(id,url,url_hash,drive_id,target_dir,transfer_type,state,receive_phase,created_at,updated_at)
+                   VALUES(?, 'https://example.invalid/test', ?, 'd', '/opaque', 'share', ?, 'submitted', '2026-12-24', '2026-12-24')""",
+                (state, state, state),
+            )
+    for state in states:
+        result = client.get("/storage/resources", params={"view": "transfers", "state": state})
+        assert result.status_code == 200
+        assert result.json()["total"] == 1
+        assert [item["id"] for item in result.json()["items"]] == [state]
+    assert client.get("/storage/resources", params={"view": "transfers", "state": "submitted"}).json()["total"] == 0
+    assert drive.calls == []
+
+
 def test_storage_batches_separate_received_files_from_nas_delivery(library):
     conn, _, drive, _, client = library
     stamp = "2026-12-18"
