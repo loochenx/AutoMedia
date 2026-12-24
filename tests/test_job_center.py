@@ -1807,7 +1807,7 @@ class _TempPipeline:
             localMediaRoot=str(media_root or ""), organizeDedupeRule=rule,
         )
         CloudDriveRepo(connection).add({"id": "drive-a", "name": "115 fixture", "kind": "pan115", "is_default": True})
-        self._connection = connection
+        self._drive_metadata = next(drive for drive in CloudDriveRepo(connection).fetch_all() if drive["id"] == "drive-a")
         self.store = configured_store(connection)
         self.subscription_repo = SubscriptionRepo(connection)
         self.organizer = AutoOrganizer()
@@ -1820,7 +1820,7 @@ class _TempPipeline:
         self._drive = drive
 
     def default_drive(self):
-        return next(drive for drive in CloudDriveRepo(self._connection).fetch_all() if drive["is_default"]), self._drive
+        return self._drive_metadata, self._drive
 
 
 def _cleanup_center(
