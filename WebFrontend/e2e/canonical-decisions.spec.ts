@@ -166,6 +166,11 @@ test("待办区分本地记录、115 目录和本集文件，读取记录不访�
 
 test("待核实记录单独计数并可从空待办打开", async ({page}) => {
   await installMobileFixtures(page);
+  const unsafe: string[] = [];
+  page.on("request", req => {
+    if (req.url().includes("/api/v1/") && (req.method() !== "GET" || req.url().includes("/transfer-files")))
+      unsafe.push(req.url());
+  });
   const flags = {decisionInbox: true, decisionDeepLinks: true};
   await page.route("**/api/v1/jobs/summary", r => r.fulfill({json: {
     ...flags, functions: {}, modules: {}, queue: {}, watchFunctions: {transfer: 1},
@@ -178,7 +183,13 @@ test("待核实记录单独计数并可从空待办打开", async ({page}) => {
   });
   await page.goto("/jobs/inbox");
   await page.getByRole("link", {name: "查看待核实记录 · 1"}).click();
-  await expect(page.getByText("待核实剧集")).toBeVisible();
-  await expect(page.getByText(/原请求或文件记录尚未核实/)).toBeVisible();
+  const row = page.locator("article.job-card").filter({hasText:"待核实剧集"});
+  await expect(page.getByRole("button", {name:"待核实 1",pressed:true})).toBeVisible();
+  await expect(row.getByRole("button", {name:"待核实剧集 待核实"})).toBeVisible();
+  // Per-record evidence, not a generic explanation that would conflate
+  // a protected transfer with an unselectable search result.
+  await expect(row.getByText("未核实",{exact:true})).toBeVisible();
+  await expect(page.getByText("查看记录不会重新下载。",{exact:true})).toBeVisible();
   await expect(page.getByRole("button", {name: "重试"})).toHaveCount(0);
+  expect(unsafe).toEqual([]);
 });
