@@ -65,6 +65,17 @@ export function isFinishedJob(state: JobSummary["state"] | undefined) {
   return state != null && ["succeeded", "completed", "adopted", "failed", "cancelled"].includes(state);
 }
 
+/** UI translations only; preserve the original diagnostic and transfer outcome. */
+export function timeoutReason(job: Pick<JobSummary, "kind" | "error">): string {
+  if (job.kind === "media_pipeline" || !job.error) return "";
+  const raw = (job.error.message || job.error.code || "").trim();
+  if (/[\u3400-\u9fff]/.test(raw)) return ""; // Preserve an existing user-readable message.
+  const match = /\b(readtimeout|connecttimeout|timeouterror)\b/i.exec(raw);
+  if (!match) return "";
+  return match[1].toLowerCase() === "connecttimeout" ? "连接超时，任务未完成。"
+    : match[1].toLowerCase() === "readtimeout" ? "等待响应超时，任务未完成。" : "请求超时，本次执行未完成。";
+}
+
 export function jobDetailUrl(jobId: string) {
   return `/jobs/${encodeURIComponent(jobId)}`;
 }

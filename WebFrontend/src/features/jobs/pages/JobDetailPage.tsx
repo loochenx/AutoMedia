@@ -1,3 +1,4 @@
+import { relatedJobOrigin } from "../jobListOrigin";
 import { decisionHref,useDecisionLinks } from "../decisionInbox";
 import { BlockedSources } from "../components/BlockedSources";
 import { TransferRecord } from "../components/TransferRecord";
@@ -12,7 +13,7 @@ import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, S
 import { stateLabel } from "../JobTrackerContext";
 import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
 import { checkEpisodeSearch, episodeWorkActive, episodeWorkLabel, queueEpisodeSearch, refreshEpisodeViews } from "../../episodes/episodeWork";
-import { PipelineSteps, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobDetailUrl, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../presentation";
+import { PipelineSteps, timeoutReason, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobDetailUrl, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../presentation";
 import { gapOriginUrl, listUrl } from "../../../shared/lib/detailNav";
 import type { JobDetail } from "../../../types";
 import { dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, resourceWaitLabels, transferStateLabel } from "../../../uiLabels";
@@ -33,8 +34,6 @@ function transientReadError(error: Error) {
 }
 
 const publicFailureReasons: Record<string, string> = {
-  connecttimeout: "连接超时，任务未完成。",
-  readtimeout: "等待响应超时，任务未完成。",
   transfer_timeout: "下载超时，请先核对原转存，勿重复提交。",
   provider_unconfirmed: "转存结果尚未确认，请核对 115 回执和目标目录。",
   offline_unconfirmed: "下载结果未确认，请先核对原转存，勿重复提交。",
@@ -54,13 +53,14 @@ const providerOutcomes: Record<string, string> = {
 function publicJobReason(job: JobDetail) {
   if (job.watchReason === "no_selectable_source") return "当前来源均不可选，未重新下载。";
   const message = job.error?.message;
-  const businessError = job.kind !== "media_pipeline" && message && /\b(?:ReadTimeout|ConnectTimeout|TimeoutError)\b/.test(message)
-    ? "请求超时，本次执行未完成。" : message !== job.providerMessage && message !== job.error?.code ? message : "";
+  const businessError = timeoutReason(job) || (message !== job.providerMessage && message !== job.error?.code ? message : "");
   const known = job.episodeReviewResult || job.deliveryHoldReason || businessError
     || (job.resourceWait ? resourceWaitLabels[job.resourceWait.reason] : "")
     || job.assetDeliveryReason;
   if (known) return known;
   const code = job.error?.code;
+  if (code === "connecttimeout") return "连接超时，任务未完成。";
+  if (code === "readtimeout") return "等待响应超时，任务未完成。";
   if (code && Object.hasOwn(publicFailureReasons, code)) return publicFailureReasons[code];
   const outcome = job.historicalTransfer ? null : job.providerState;
   if (outcome && Object.hasOwn(providerOutcomes, outcome)) return providerOutcomes[outcome];
@@ -223,7 +223,7 @@ export function JobDetailPage() {
         {job.kind === "temp_import_run" && job.state === "failed" && !job.canRetry && <Link to="/library/import">前往人工入库，重新核对范围</Link>}
         {job.nextOperationAt && <p className="muted">同一计划下次执行 · {dateTimeLabel(job.nextOperationAt)}</p>}
         {job.laterSuccess && <p role="status">同一范围的后续执行已成功 · {dateTimeLabel(job.laterSuccess.completedAt)}{" "}
-          <Link to={jobDetailUrl(job.laterSuccess.jobId)}>查看后续结果</Link></p>}
+          <Link to={jobDetailUrl(job.laterSuccess.jobId)} state={relatedJobOrigin(returnState)}>查看后续结果</Link></p>}
         {work ? <p role="status">
           {episodeWorkLabel(work)}{work.nextRunAt ? ` · ${dateTimeLabel(work.nextRunAt)}` : ""}
         </p> : workPending && <p role="status">补搜已排队</p>}
@@ -348,5 +348,5 @@ function BackLink() {
   if (typeof state?.subscriptionBack === "string" && /^\/subscriptions\/[^/]/.test(state.subscriptionBack)) {
     return <DetailBackLink to={state.subscriptionBack} state={{ ...state.subscriptionParentState, taskOriginKey: state.taskOriginKey }}>返回订阅</DetailBackLink>;
   }
-  return <DetailBackLink to={jobReturnUrl(state)}>返回任务中心</DetailBackLink>;
+  return <DetailBackLink to={jobReturnUrl(state)} state={state?.rowAnchor ? { rowAnchor: state.rowAnchor } : undefined}>返回任务中心</DetailBackLink>;
 }

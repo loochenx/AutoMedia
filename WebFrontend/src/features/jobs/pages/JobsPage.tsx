@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Trash2 } from "lucide-react";
 import { useEffect } from "react";
-import { usePosterListReturn } from "../../../shared/components/posterReturn";
+import { exactRowAnchor, usePosterListReturn } from "../../../shared/components/posterReturn";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, post } from "../../../api";
 import { useJobFollow } from "../JobTrackerContext";
@@ -11,7 +11,7 @@ import type { components } from "../../../generated/api";
 import { readStored, writeStored } from "../../../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../../../types";
 import { dateTimeLabel, jobAttentionLabels, pipelineStageLabel, resourceWaitLabels, sourceLabel } from "../../../uiLabels";
-import { isFinishedJob, jobDetailUrl, taskStateLabel } from "../presentation";
+import { isFinishedJob, timeoutReason, jobDetailUrl, taskStateLabel } from "../presentation";
 import { DecisionInbox } from "../components/DecisionInbox";
 import { decisionHref, useDecisionInbox } from "../decisionInbox";
 import { ResourceReviewPanel } from "../../resources/components/ResourceReviewPanel";
@@ -77,7 +77,7 @@ function JobProgress({ job }: { job: JobSummary }) {
 function jobReason(job: JobSummary): string {
   if (job.watchReason === "no_selectable_source") return "当前来源均不可选，未重新下载";
   if (job.watchReason === "incomplete_history") return "历史清单不完整，无法核验原文件";
-  return job.error?.message || job.error?.code || job.deliveryHoldReason
+  return timeoutReason(job) || job.error?.message || job.error?.code || job.deliveryHoldReason
     || (job.resourceWait ? resourceWaitLabels[job.resourceWait.reason] : "")
     || job.providerMessage || job.assetDeliveryReason || "";
 }
@@ -261,7 +261,18 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
     });
   };
   const currentReturn = location.pathname + (params.size ? "?" + params : "");
-  const rowReturn = usePosterListReturn(currentReturn, jobs.length, ["jobs", bucket.key, activeFunction, attention]);
+  const originRow = exactRowAnchor(location.state?.rowAnchor, currentReturn);
+  const pages = list.data?.pages.length ?? 0;
+  const hasOrigin = !!originRow && jobs.some(job => job.id === originRow.id);
+  // A full detail reload drops React Query's cache. Only re-read history
+  // pages already visited, with a small upper bound and no retry on failure.
+  const { fetchNextPage, hasNextPage, isFetching, isError } = list;
+  useEffect(() => {
+    if (originRow && pages && !hasOrigin && hasNextPage && !isFetching && !isError && pages < Math.min(originRow.pages, 10)) {
+      void fetchNextPage({cancelRefetch: false});
+    }
+  }, [originRow, pages, hasOrigin, hasNextPage, isFetching, isError, fetchNextPage]);
+  const rowReturn = usePosterListReturn(currentReturn, jobs.length, ["jobs", bucket.key, activeFunction, attention, failuresOnly]);
   if (canonical && view === "reviews") {
     const canonicalParams = new URLSearchParams(params);
     canonicalParams.delete("view");
@@ -403,7 +414,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
                     <div className="job-card-body">
                       <button type="button" className="job-card-main job-title" data-poster-id={job.id} onClick={() => {
                         rowReturn.remember(job.id);
-                        navigate(canonical && bucket.key === "attention" ? decisionHref(job.id) : jobDetailUrl(job.id), { state: { jobSearch: params.toString(), jobListPath: location.pathname, posterReturnKey: rowReturn.returnKey, decisionReturn: currentReturn, ...(canonical && bucket.key === "attention" ? { backgroundLocation: location } : {}) } });
+                        navigate(canonical && bucket.key === "attention" ? decisionHref(job.id) : jobDetailUrl(job.id), { state: { jobSearch: params.toString(), jobListPath: location.pathname, posterReturnKey: rowReturn.returnKey, rowAnchor: { id: job.id, url: currentReturn, top: window.scrollY, pages }, decisionReturn: currentReturn, ...(canonical && bucket.key === "attention" ? { backgroundLocation: location } : {}) } });
                       }}>
                         <strong>{job.title}</strong><Status value={job.state} label={state} />
                       </button>
