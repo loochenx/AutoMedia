@@ -219,78 +219,85 @@ class FilesystemLibrary(EpisodeCache):
             presence, posters = self._read_presence(poster_keys, state)
             return state, presence, posters
 
+    def _previous_display_generation(self) -> tuple[dict, str, str, str]:
+        """Resolve the display-only generation inside the caller's read snapshot."""
+        root = self.catalog.root(self.root_id, include_local_changes=False)
+        self._require_binding()
+        prior = root["published_scan_id"]
+        if root["health"] == "healthy":
+            self.require_current()  # binding, freshness, quarantine and visible observations
+            proof = self.conn.execute("""SELECT d.verified_scan,d.verified_at,d.display_scan
+                FROM inventory_display_evidence d WHERE root_id=? AND display_scan=? AND display_scan!=verified_scan
+                  AND binding_version=? AND change_seq=?""",
+                (self.root_id, prior, self.binding_version, root["change_seq"])).fetchone()
+            if not proof or not previous_projection_ready(self.conn, self.root_id, prior):
+                raise InventoryUnavailable("identity_inventory_backfill_pending", root_id=self.root_id)
+            return root, prior, proof["verified_scan"], proof["verified_at"]
+        active = root["latest_scan"] or {}
+        unavailable = InventoryUnavailable("inventory_not_current", reason="scan_in_progress",
+                                           root_id=self.root_id, last_complete_at=root["last_complete_at"])
+        if (not prior or not root["last_complete_at"] or root["health"] != "incomplete"
+                or root["reason"] != "scan_running" or active.get("status") not in {"running", "staged"}
+                or root["quarantined_count"] or root["issue_count"] or root["counts"].get("missing_candidate")):
+            raise unavailable
+        # Staging is separate from published media_asset rows. A changed binding,
+        # local write, expired lease or intervening failed scan invalidates display reuse.
+        if not self.conn.execute("""
+            SELECT 1 FROM asset_scan p JOIN asset_scan a ON a.root_id=p.root_id
+            WHERE p.id=? AND p.root_id=? AND p.status='published' AND p.binding_version=?
+              AND p.base_change_seq=? AND a.id=? AND a.lease_until>?
+              AND a.binding_version=p.binding_version AND a.base_change_seq=p.base_change_seq
+              AND NOT EXISTS (SELECT 1 FROM asset_scan other WHERE other.root_id=p.root_id
+                  AND other.started_at>=p.finished_at AND other.id NOT IN (p.id,a.id))
+              AND NOT EXISTS (SELECT 1 FROM media_asset m WHERE m.root_id=p.root_id
+                  AND m.state='present' AND m.last_seen_scan_id IS NOT p.id)
+        """, (prior, self.root_id, self.binding_version, root["change_seq"], active["id"], iso(utcnow()))).fetchone():
+            raise unavailable
+        if self.conn.execute("SELECT 1 FROM episode_inventory_backfill WHERE root_id=?", (self.root_id,)).fetchone() or projection_enabled(self.conn):
+            if not self.conn.execute("""SELECT 1 FROM inventory_display_evidence WHERE root_id=?
+                    AND verified_scan=? AND display_scan=? AND binding_version=? AND change_seq=?""",
+                    (self.root_id, prior, prior, self.binding_version, root["change_seq"])).fetchone():
+                raise InventoryUnavailable("identity_inventory_backfill_pending", root_id=self.root_id)
+        return root, prior, prior, root["last_complete_at"]
+
     def previous_subscription_presence(self, keys: set[tuple[str, int]]) -> tuple[str, str, dict, dict]:
         """Last verified display facts only. Never a generation token usable for writes."""
         with self.catalog.snapshot():
-            root = self.catalog.root(self.root_id, include_local_changes=False)
-            self._require_binding()
-            prior = root["published_scan_id"]
-            if root["health"] == "healthy":
-                self.require_current()  # binding, freshness, quarantine and visible observations
-                proof = self.conn.execute("""SELECT d.verified_scan,d.verified_at,d.display_scan
-                    FROM inventory_display_evidence d WHERE root_id=? AND display_scan=? AND display_scan!=verified_scan
-                      AND binding_version=? AND change_seq=?""",
-                    (self.root_id, prior, self.binding_version, root["change_seq"])).fetchone()
-                if not proof or not previous_projection_ready(self.conn, self.root_id, prior):
-                    raise InventoryUnavailable("identity_inventory_backfill_pending", root_id=self.root_id)
-                presence, posters = self._read_presence(keys, root, display_scan=prior)
-                return proof["verified_scan"], proof["verified_at"], presence, posters
-            active = root["latest_scan"] or {}
-            unavailable = InventoryUnavailable("inventory_not_current", reason="scan_in_progress",
-                                               root_id=self.root_id, last_complete_at=root["last_complete_at"])
-            if (not prior or not root["last_complete_at"] or root["health"] != "incomplete"
-                    or root["reason"] != "scan_running" or active.get("status") not in {"running", "staged"}
-                    or root["quarantined_count"] or root["issue_count"] or root["counts"].get("missing_candidate")):
-                raise unavailable
-            # Staging is separate from published media_asset rows. A changed binding,
-            # local write, expired lease or intervening failed scan invalidates display reuse.
-            if not self.conn.execute("""
-                SELECT 1 FROM asset_scan p JOIN asset_scan a ON a.root_id=p.root_id
-                WHERE p.id=? AND p.root_id=? AND p.status='published' AND p.binding_version=?
-                  AND p.base_change_seq=? AND a.id=? AND a.lease_until>?
-                  AND a.binding_version=p.binding_version AND a.base_change_seq=p.base_change_seq
-                  AND NOT EXISTS (SELECT 1 FROM asset_scan other WHERE other.root_id=p.root_id
-                      AND other.started_at>=p.finished_at AND other.id NOT IN (p.id,a.id))
-                  AND NOT EXISTS (SELECT 1 FROM media_asset m WHERE m.root_id=p.root_id
-                      AND m.state='present' AND m.last_seen_scan_id IS NOT p.id)
-            """, (prior, self.root_id, self.binding_version, root["change_seq"], active["id"], iso(utcnow()))).fetchone():
-                raise unavailable
-            if self.conn.execute("SELECT 1 FROM episode_inventory_backfill WHERE root_id=?", (self.root_id,)).fetchone() or projection_enabled(self.conn):
-                if not self.conn.execute("""SELECT 1 FROM inventory_display_evidence WHERE root_id=?
-                        AND verified_scan=? AND display_scan=? AND binding_version=? AND change_seq=?""",
-                        (self.root_id, prior, prior, self.binding_version, root["change_seq"])).fetchone():
-                    raise InventoryUnavailable("identity_inventory_backfill_pending", root_id=self.root_id)
-            presence, posters = self._read_presence(keys, root, display_scan=prior)
-            return prior, root["last_complete_at"], presence, posters
+            root, scan_id, verified, stamp = self._previous_display_generation()
+            presence, posters = self._read_presence(keys, root, display_scan=scan_id)
+            return verified, stamp, presence, posters
 
     def pending_media_display(self, item_id: str, blocked: InventoryUnavailable) -> dict | None:
-        """A detail shell, not a LibraryItem: historical counts are never current facts."""
+        """A detail shell, resolved by the same library item and numbering as the healthy view."""
         prefix = f"asset:{self.root_id}:"
         if not item_id.startswith(prefix):
             return None
         kind, separator, raw = item_id[len(prefix):].partition(":")
         if not separator or kind not in {"tv", "movie"} or not raw.isascii() or not raw.isdigit() or len(raw) > 19:
             return None
-        tmdb = int(raw)
-        if not 0 < tmdb < 2**63:
+        if not 0 < int(raw) < 2**63:
             return None
         with self.catalog.snapshot():
-            title = self.conn.execute("""SELECT title FROM subscription WHERE kind=? AND tmdb_id=?
-                ORDER BY archived_at IS NOT NULL,id LIMIT 1""", (kind, tmdb)).fetchone()
-            key = (kind, tmdb)
-            result: dict[str, Any] = {"id": item_id, "kind": kind, "title": title[0] if title else ("剧集详情" if kind == "tv" else "电影详情"),
-                      "inventoryState": "unavailable", "inventoryBlock": blocked.public_block()}
+            # Without proof of the item's existence or canonical coordinates, do
+            # not treat a request ID or subscription title as an inventory fact.
+            result: dict[str, Any] = {"id": item_id, "kind": kind,
+                "title": "剧集详情" if kind == "tv" else "电影详情",
+                "inventoryState": "unavailable", "inventoryBlock": blocked.public_block()}
             try:
-                _, stamp, presence, _ = self.previous_subscription_presence({key})
+                root, scan_id, _, stamp = self._previous_display_generation()
+                item = self._resolve_media_item(item_id, root, display_scan=scan_id)
+                if item is None:
+                    return None
+                count = (len(self._present_episodes(item["tmdb_id"], display_scan=scan_id))
+                         if item["kind"] == "tv" else 1)
             except InventoryUnavailable:
                 return result
-            # A confirmed physical title is helpful when the work has no subscription.
-            # Do not assert membership of an alias from an unverified observation.
-            if not title and presence.get(key):
-                files = self._query_files(kind, tmdb)
-                if files:
-                    result["title"] = self._display_title(files[0])
-            result.update(inventoryState="previous", previousPresentCount=len(presence.get(key, set())))
+            # The canonical work, its source title, and distinct episode
+            # coordinates must match the normal media detail reader. In
+            # particular, an old alias URL is not the subscription namespace.
+            if count == 0:
+                return result
+            result.update(id=item["id"], title=item["title"], inventoryState="previous", previousPresentCount=count)
             result["inventoryBlock"]["lastCompleteAt"] = stamp
             return result
 
@@ -374,9 +381,10 @@ class FilesystemLibrary(EpisodeCache):
             state = self.require_current()
             return self._media_rows(self._query_media(), state)
 
-    def _query_media(self, kind: str | None = None, tmdb_id: int | None = None) -> list[dict]:
+    def _query_media(self, kind: str | None = None, tmdb_id: int | None = None,
+                     *, display_scan: str | None = None) -> list[dict]:
         groups: dict[tuple, dict] = {}
-        files = self._projected_files(kind, tmdb_id)
+        files = self._projected_files(kind, tmdb_id, display_scan=display_scan)
         if files is None and tmdb_id is not None:
             files = self._query_files(kind, tmdb_id)
         if files is None:
@@ -457,14 +465,18 @@ class FilesystemLibrary(EpisodeCache):
     def media_item(self, item_id: str) -> dict | None:
         with self.catalog.snapshot():
             state = self.require_current()
-            for row in self._query_media():
-                if f"asset:{self.root_id}:{row['kind']}:{row['tmdb_id']}" == item_id:
-                    return self._media_rows([row], state)[0]
-            prefix = f'asset:{self.root_id}:tv:'
-            old_tmdb = item_id[len(prefix):] if item_id.startswith(prefix) else ''
-            if len(old_tmdb) <= 19 and old_tmdb.isascii() and old_tmdb.isdigit() and 0 < int(old_tmdb) < 2**63 and projection_enabled(self.conn,int(old_tmdb)):
-                return self.media_by_tmdb(int(old_tmdb),'tv')
-            return None
+            return self._resolve_media_item(item_id, state)
+
+    def _resolve_media_item(self, item_id: str, state: dict, *, display_scan: str | None = None) -> dict | None:
+        for row in self._query_media(display_scan=display_scan):
+            if f"asset:{self.root_id}:{row['kind']}:{row['tmdb_id']}" == item_id:
+                return self._media_rows([row], state)[0]
+        prefix = f'asset:{self.root_id}:tv:'
+        old_tmdb = item_id[len(prefix):] if item_id.startswith(prefix) else ''
+        if len(old_tmdb) <= 19 and old_tmdb.isascii() and old_tmdb.isdigit() and 0 < int(old_tmdb) < 2**63 and projection_enabled(self.conn, int(old_tmdb)):
+            items = self._media_rows(self._query_media('tv', int(old_tmdb), display_scan=display_scan), state)
+            return items[0] if items else None
+        return None
 
     def media_by_tmdb(self, tmdb_id: int, kind: str | None = None) -> dict | None:
         with self.catalog.snapshot():
@@ -475,8 +487,11 @@ class FilesystemLibrary(EpisodeCache):
     def present_episodes(self, tmdb_id: int) -> set[tuple[int, int]]:
         with self.catalog.snapshot():
             self.require_current()
-            rows = self._projected_files('tv',tmdb_id)
-            return {(row['season'],row['episode']) for row in (rows if rows is not None else self._query_files('tv',tmdb_id))}
+            return self._present_episodes(tmdb_id)
+
+    def _present_episodes(self, tmdb_id: int, *, display_scan: str | None = None) -> set[tuple[int, int]]:
+        rows = self._projected_files('tv', tmdb_id, display_scan=display_scan)
+        return {(row['season'],row['episode']) for row in (rows if rows is not None else self._query_files('tv',tmdb_id))}
 
     def episodes_for_item(self, item: dict) -> list[dict]:
         with self.catalog.snapshot():

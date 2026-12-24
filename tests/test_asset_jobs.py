@@ -1,6 +1,7 @@
 """Queue/worker integration, cancellation and HTTP safety for shadow scans."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import sqlite3
 import threading
@@ -250,7 +251,47 @@ def test_asset_mutation_api_requires_csrf_frozen_config_and_only_enqueues(tmp_pa
         assert client.get(endpoint + "/assets?quarantined=true").json()["total"] == 0
         assert client.get(endpoint + "/assets?state=missing_candidate").status_code == 200
         assert client.get(endpoint + "/assets?state=bad").status_code == 422
-        assert client.put(endpoint + "/schedule", headers=csrf, json={"enabled": False}).json()["schedule"]["nextScanAt"] is None
+        # Scheduler may already have advanced the scan deadline. Same-value
+        # retries (including simultaneous HTTP requests) must not touch any row.
+        conn = Database.connect()
+        try:
+            deadline = iso(utcnow() + timedelta(minutes=15))
+            original_stamp = iso(utcnow() - timedelta(minutes=3))
+            with conn:
+                conn.execute("UPDATE asset_scan_schedule SET next_scan_at=?,updated_at=? WHERE root_id=?",
+                             (deadline, original_stamp, root_id))
+                conn.execute("CREATE TABLE schedule_update_audit (enabled INTEGER)")
+                conn.execute("""CREATE TRIGGER audit_schedule_update AFTER UPDATE ON asset_scan_schedule
+                    BEGIN INSERT INTO schedule_update_audit VALUES(NEW.enabled); END""")
+
+            def repeat(enabled):
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    responses = list(pool.map(lambda _: client.put(endpoint + "/schedule", headers=csrf,
+                                                                      json={"enabled": enabled}), range(4)))
+                assert all(r.status_code == 200 for r in responses)
+                return [r.json()["schedule"] for r in responses]
+
+            def row():
+                return tuple(conn.execute("SELECT enabled,interval_seconds,next_scan_at,updated_at FROM asset_scan_schedule"
+                                          " WHERE root_id=?", (root_id,)).fetchone())
+
+            assert all(r["nextScanAt"] == deadline for r in repeat(True))
+            assert row() == (1, 900, deadline, original_stamp)
+            assert not conn.execute("SELECT 1 FROM schedule_update_audit").fetchone()
+            assert all(r["nextScanAt"] is None for r in repeat(False))
+            disabled = row()
+            assert disabled[:3] == (0, 900, None) and disabled[-1] != original_stamp
+            repeat(False)
+            assert row() == disabled
+            assert [r[0] for r in conn.execute("SELECT enabled FROM schedule_update_audit")] == [0]
+            started = iso()
+            assert all(r["enabled"] == 1 for r in repeat(True))
+            enabled = row()
+            assert enabled[:2] == (1, 900) and started <= enabled[2] <= iso()
+            assert enabled[2] == enabled[3]
+            assert [r[0] for r in conn.execute("SELECT enabled FROM schedule_update_audit")] == [0, 1]
+        finally:
+            conn.close()
 
 
 def test_v76_schedule_is_additive_and_rollback_safe(setup):

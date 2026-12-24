@@ -27,6 +27,8 @@ def test_visible_pages_poll_real_pending_generation(bound, monkeypatch, tmp_path
     EpisodeCache(conn).replace_tmdb_episodes(987654, [
         {"season": 2, "episode": n, "air_date": "2000-01-01"} for n in range(1, 7)])
     _file(engine, 987654, 2, 1)
+    # Existing directly indexed primary episode outside the old alias's season.
+    _file(engine, 229192, 1, 53)
     first = _scan(conn, library)
     backfill_inventory_page(conn, library.root_id, first, checkpoint=lambda: None)
     second = _scan(conn, library)
