@@ -3343,21 +3343,21 @@ def test_notice_retry_survives_restart_and_unknown_delivery_is_not_reposted(tmp_
     assert retry_at >= iso(utcnow() + timedelta(seconds=115))
     restart = PipelineStore(conn)
     assert restart.ingest_notices_due() == []
+    restart.defer_ingest_notice([task["id"]], 86400)
+    delayed = conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0]
+    assert iso(utcnow() + timedelta(seconds=86398)) <= delayed <= iso(utcnow() + timedelta(days=1))
+    assert PipelineStore(conn).ingest_notices_due() == []
+    assert conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0] == delayed
     restart.defer_ingest_notice([task["id"]], 10**12)
-    limit = conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0]
-    assert iso(utcnow() + timedelta(seconds=3595)) <= limit <= iso(utcnow() + timedelta(hours=1))
-    with conn:
-        conn.execute("UPDATE telegram_notice_backoff SET retry_at='9999-01-01'")
-    restart.bound_notice_backoff()
-    repaired = conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0]
-    assert limit <= repaired <= iso(utcnow() + timedelta(hours=1))
+    assert conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0] == datetime.max.replace(tzinfo=timezone.utc).isoformat()
     with conn:
         conn.execute("UPDATE telegram_notice_backoff SET retry_at=?", (iso(),))
-    engine.notify.send.side_effect = NoticeUnconfirmed()
+    engine.notify.send.side_effect = NoticeUnconfirmed(retry_after=86400)
     asyncio.run(engine._flush_ingest_notices())
     assert engine.store.get_task(task["id"])["notified_at"] is None
     assert engine.store.get_task(task["id"])["notice_attempted_at"]
     assert restart.ingest_notices_due() == []
+    assert conn.execute("SELECT retry_at FROM telegram_notice_backoff").fetchone()[0] >= iso(utcnow() + timedelta(seconds=86398))
     conn.close()
 
 
@@ -4441,3 +4441,30 @@ def test_last_batch_observation_at_deadline_is_saved(monkeypatch, state, stable)
     args = stage.conn.execute.call_args.args
     assert "last_checked_at" in args[0] and "receive_check_count" in args[0]
     assert any(f'"observation": "{state}"' in str(value) for value in args[1])
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_provider_not_before_precedes_directory_or_history_calls(tmp_path, monkeypatch, expired):
+    conn, engine = engine_for(tmp_path)
+    sub = movie_subscription("provider-poll-hold")
+    engine.subscription_repo.add(sub)
+    task = _task_in_transferring(engine, sub)
+    transfer = engine.store.find_or_create_transfer(
+        task["id"], "https://115.com/s/provider-poll-hold", "drive", engine._transfer_target_dir(task),
+    )
+    deadline = utcnow() + timedelta(minutes=-1 if expired else 5)
+    engine.store.update_transfer(
+        transfer["id"], state="transferring", provider_next_check_at=iso(utcnow() + timedelta(hours=24)), deadline_at=iso(deadline)
+    )
+    drive = Mock(side_effect=AssertionError("no provider attempt"))
+    monkeypatch.setattr(engine, "_drive", drive)
+    asyncio.run(engine._confirm_transfer(engine.store.get_task(task["id"])))
+    drive.assert_not_called()
+    after = engine.store.get_task(task["id"])
+    if expired:
+        assert after["state"] == "failed" and after["failure_code"] == "provider_unconfirmed"
+        assert not after["retryable"]
+    else:
+        assert after["next_run_at"] == iso(deadline)
+        assert after["state"] == "transferring"
+    conn.close()

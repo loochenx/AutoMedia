@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import timedelta
 from typing import Callable, Awaitable, TYPE_CHECKING
+from app.retry_after import not_before
 from app.config import AppConfig
 from app.db import SubscriptionRepo
 from app.resource_catalog import ResourceCatalog
@@ -489,7 +490,7 @@ class ResourceJobs:
                         failure_code="pan115_circuit_open",
                         failure_detail=str(exc),
                         next_run_at=iso(
-                            utcnow() + timedelta(seconds=exc.retry_after)
+                            not_before(utcnow(), exc.retry_after)
                         ),
                     )
                     raise _JobDeferred() from exc
@@ -540,6 +541,6 @@ class ResourceJobs:
             job["id"], "waiting_retry", "PanSou 暂时不可用，作业稍后重试",
             failure_code="pansou_retry",
             failure_detail=str(exc),
-            next_run_at=iso(utcnow() + timedelta(seconds=max(60, delay))),
+            next_run_at=iso(not_before(utcnow(), max(60, delay))),
         )
         raise _JobDeferred()

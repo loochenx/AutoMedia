@@ -418,8 +418,8 @@ def test_circuit_duration_takes_the_longer_of_ours_and_115s(tmp_path):
         await coordinator.close()
         return caught.value.retry_after
 
-    # 外部提示至多延长到一小时，重复风控仍由本地策略决定。
-    assert asyncio.run(scenario("7200", "drive-longer")) == 3600
+    # 外部等待不能被本地定时器截短。
+    assert asyncio.run(scenario("7200", "drive-longer")) == 7200
     assert asyncio.run(scenario("2400", "drive-middle")) == 2400
     # 115 只要求 60 秒：熔断下限是我们对账号安全的判断，不让它调低。
     assert 1700 <= asyncio.run(scenario("60", "drive-shorter")) <= 1800
@@ -446,7 +446,7 @@ def test_a_retry_after_on_a_5xx_is_not_a_risk_signal(tmp_path, monkeypatch):
 
         with pytest.raises(Pan115TransientError):
             await coordinator.execute(operation)
-        assert coordinator.retry_after() == 0, "不该熔断"
+        assert 29 <= coordinator.retry_after() <= 31, "保留网关等待，不计为 115 账号风控"
         assert coordinator.risk_count == 0
         await coordinator.close()
 
@@ -636,7 +636,7 @@ def test_queued_read_stops_after_provider_invalidates_credentials(tmp_path, monk
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("value", ["inf", "-inf", "NaN", "1e999", "-5", "1e99"])
+@pytest.mark.parametrize("value", ["inf", "-inf", "NaN", "1e999", "-5"])
 def test_bad_retry_after_cannot_strand_guard_or_lower_local_protection(tmp_path, monkeypatch, value):
     slept = _fake_sleep_patch(monkeypatch)
 
@@ -654,10 +654,10 @@ def test_bad_retry_after_cannot_strand_guard_or_lower_local_protection(tmp_path,
                 with pytest.raises(Pan115TransientError):
                     await guard.execute(unavailable)
                 assert len(slept) == 2
-                assert all(0 < delay <= (3600 if value == "1e99" else 16) for delay in slept)
+                assert all(0 < delay <= 16 for delay in slept)
                 with pytest.raises(Pan115CircuitOpenError) as caught:
                     await guard.execute(limited)
-                assert caught.value.retry_after == (3600 if value == "1e99" else 1800)
+                assert caught.value.retry_after == 1800
                 guard.circuit_until = None
                 with pytest.raises(Pan115CircuitOpenError) as repeated:
                     await guard.execute(limited)
@@ -735,3 +735,70 @@ def test_guard_persistence_error_does_not_lose_write_result_or_risk(tmp_path, mo
             await guard.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_provider_deadline_blocks_other_requests_across_restart_until_exact_boundary(tmp_path, monkeypatch, status):
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+
+    from app.services import pan115_guard
+
+    conn = database(tmp_path)
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    clock = [start]
+    monkeypatch.setattr(pan115_guard, "utcnow", lambda: clock[0])
+    calls = []
+
+    async def operation():
+        calls.append(clock[0])
+        if len(calls) == 1:
+            return httpx.Response(status, headers={"Retry-After": format_datetime(start + timedelta(days=1), usegmt=True)})
+        return "success"
+
+    async def scenario():
+        guard = Pan115RequestCoordinator("limited", conn)
+        with pytest.raises(Pan115CircuitOpenError if status == 429 else Pan115TransientError):
+            await guard.execute(operation, kind="write")
+        await guard.close()
+        clock[0] += timedelta(seconds=3601)
+        guard = Pan115RequestCoordinator("limited", conn)
+        try:
+            for instant in (clock[0], start + timedelta(days=1, microseconds=-1)):
+                clock[0] = instant
+                with pytest.raises(Pan115CircuitOpenError):
+                    await guard.execute(operation)
+            assert calls == [start]
+            clock[0] = start + timedelta(days=1)
+            assert await guard.execute(operation) == "success"
+            assert calls == [start, clock[0]]
+        finally:
+            await guard.close()
+            conn.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("value", ["1e99", "9" * 5000], ids=["legacy-scientific", "large-integer"])
+def test_unrepresentable_115_wait_persists_without_repeating_write(tmp_path, value):
+    conn = database(tmp_path)
+    calls = []
+
+    async def once():
+        calls.append(1)
+        return httpx.Response(503, headers={"Retry-After": value})
+
+    async def verify():
+        guard = Pan115RequestCoordinator("large-delay", conn)
+        with pytest.raises(Pan115TransientError):
+            await guard.execute(once, kind="write")
+        await guard.close()
+        guard = Pan115RequestCoordinator("large-delay", conn)
+        try:
+            assert guard.circuit_until.year == 9999
+            with pytest.raises(Pan115CircuitOpenError):
+                await guard.execute(once, kind="write")
+            assert calls == [1]
+        finally:
+            await guard.close()
+            conn.close()
+    asyncio.run(verify())

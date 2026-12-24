@@ -4,6 +4,7 @@ import uuid
 from datetime import timedelta
 from typing import Any, Dict, Optional, Sequence
 
+from app.retry_after import not_before
 from app.pipeline_store import iso, utcnow
 from app.repositories import write_transaction
 from app.services.resource_labels import (
@@ -165,7 +166,7 @@ class ResourceCatalogFetch:
                     error_code,
                     iso(now),
                     iso(now),
-                    iso(now + ttl),
+                    iso(not_before(now, ttl.total_seconds())),
                 ),
             ).fetchone()
         return str(row["id"])

@@ -899,5 +899,6 @@ def test_poll_service_unavailable_does_not_change_outbound_delivery_semantics():
     from app.services.notify import NoticeUnconfirmed, _delivery_confirmed
 
     response = httpx.Response(503, text="unavailable", headers={"Retry-After": "180"})
-    with pytest.raises(NoticeUnconfirmed):
+    with pytest.raises(NoticeUnconfirmed) as caught:
         _delivery_confirmed(response)
+    assert caught.value.retry_after == 180

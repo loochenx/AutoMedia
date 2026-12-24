@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import httpx
 
+from app.retry_after import not_before
 from app.application import acquisition, upgrades
 from app.domain import is_115_share, normalize_title, resource_share_hash, resource_url_hash
 from app.repositories import require_drive_for_binding, write_transaction
@@ -872,7 +873,7 @@ async def step(engine: Any) -> bool:
             with write_transaction(conn):
                 conn.execute(
                     "UPDATE upgrade_acquisition SET next_check_at=? WHERE id=?",
-                    ((now + timedelta(seconds=min(delay, 86400))).isoformat(), row["id"]),
+                    (not_before(now, delay).isoformat(), row["id"]),
                 )
     return True
 

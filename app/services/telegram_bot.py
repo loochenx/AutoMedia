@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import httpx
 
+from app.retry_after import sleep_backoff
 from app.application.subscription_queries import SubscriptionQueries
 from app.config import CredentialStore
 from app.domain import extract_resource_references
@@ -492,7 +493,7 @@ class TelegramBotInbox:
                         exc_info=failures == 1,
                     )
                     delay = max(backoff, exc.seconds) if isinstance(exc, PollRetryDeferred) else backoff
-                    await asyncio.sleep(delay)
+                    await sleep_backoff(delay)
                     backoff = min(backoff * 2, 120)
                     continue
                 for update in updates:

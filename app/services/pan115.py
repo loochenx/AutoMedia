@@ -5,12 +5,12 @@ import re
 import sqlite3
 import hashlib
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Callable, List, Dict, Any, Optional, Sequence, Tuple
 from urllib.parse import parse_qs
 from app.domain import download_link_hash, safe_urlsplit
-from app.retry_after import MAX_RETRY_AFTER, bounded_seconds
+from app.retry_after import bounded_seconds, not_before
 from app.services import pan115_cipher
 from app.services.pan115_guard import (
     Pan115CircuitOpenError,
@@ -578,24 +578,28 @@ def _provider_message(nodes: Sequence[Dict[str, Any]]) -> Optional[str]:
 
 
 def _provider_next_check_at(nodes: Sequence[Dict[str, Any]]) -> Optional[str]:
-    value = _provider_value(nodes, ("next_check_at", "nextCheckAt", "retry_at", "retryAt", "retry_after", "retryAfter"))
-    if value in (None, ""):
-        return None
     now = datetime.now(timezone.utc)
-    try:
-        number = float(value)
-        # Retry-After is a duration; Unix timestamps are much larger.
-        if number > 1_000_000_000:
-            when = datetime.fromtimestamp(number, timezone.utc)
+    deadlines: list[datetime] = []
+    for name in ("next_check_at", "nextCheckAt", "retry_at", "retryAt", "retry_after", "retryAfter"):
+        value = _provider_value(nodes, (name,))
+        if value in (None, ""):
+            continue
+        delay = bounded_seconds(value)
+        if delay is not None:
+            if name in {"retry_after", "retryAfter"} or delay <= 1_000_000_000:
+                when = not_before(now, delay)
+            else:
+                try:
+                    when = datetime.fromtimestamp(delay, timezone.utc)
+                except (OverflowError, OSError, ValueError):
+                    when = datetime.max.replace(tzinfo=timezone.utc)
         else:
-            delay = bounded_seconds(number)
-            return (now + timedelta(seconds=delay)).isoformat() if delay is not None else None
-    except (TypeError, ValueError, OverflowError, OSError):
-        parsed = _parse_provider_timestamp(value)
-        if parsed is None:
-            return None
-        when = parsed
-    return min(when, now + timedelta(seconds=MAX_RETRY_AFTER)).isoformat()
+            parsed = _parse_provider_timestamp(value)
+            if parsed is None:
+                continue
+            when = parsed
+        deadlines.append(when)
+    return max(deadlines).isoformat() if deadlines else None
 
 
 def parse_share_receive_response(payload: Dict[str, Any]) -> Dict[str, Any]:

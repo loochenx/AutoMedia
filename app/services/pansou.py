@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlunsplit
 import httpx
 
 from app.domain import is_115_share, safe_urlsplit
-from app.retry_after import delta_seconds
+from app.retry_after import retry_seconds
 from app.services.http_clients import service_client
 
 
@@ -133,7 +133,7 @@ class PansouSearchEngine:
                 retry_after = exc.response.headers.get("Retry-After")
                 raise PansouSearchError(
                     "盘搜服务暂时不可用", exc.response.status_code,
-                    delta_seconds(retry_after),
+                    retry_seconds(retry_after, datetime.now(timezone.utc)),
                 ) from exc
             except (httpx.HTTPError, ValueError) as exc:
                 logger.warning("PanSou search failed: %s", type(exc).__name__)
@@ -193,7 +193,7 @@ class PansouSearchEngine:
                 retry_after = exc.response.headers.get("Retry-After")
                 raise PansouSearchError(
                     "盘搜链接检测失败", exc.response.status_code,
-                    delta_seconds(retry_after),
+                    retry_seconds(retry_after, datetime.now(timezone.utc)),
                 ) from exc
             except (httpx.HTTPError, ValueError) as exc:
                 logger.warning("PanSou link check failed: %s", type(exc).__name__)

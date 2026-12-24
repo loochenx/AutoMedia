@@ -11,7 +11,7 @@ from app.domain import (
     canonical_share_url,
 )
 
-from app.retry_after import MAX_RETRY_AFTER, delta_seconds
+from app.retry_after import delta_seconds, not_before
 from app.pipeline_store.common import utcnow, iso
 
 
@@ -210,17 +210,12 @@ class PipelineStoreEvents:
             if claimed.rowcount != len(ids):
                 raise RuntimeError("入库通知批次已更改")
 
-    def bound_notice_backoff(self) -> None:
-        """Repair deadlines left by older versions before the scheduler starts."""
-        limit = iso(utcnow() + timedelta(seconds=MAX_RETRY_AFTER))
-        with self.conn:
-            self.conn.execute("UPDATE telegram_notice_backoff SET retry_at = ? WHERE retry_at > ?", (limit, limit))
-
     def defer_ingest_notice(self, ids: Sequence[str], seconds: int) -> None:
         slots = ", ".join("?" for _ in ids)
-        retry_at = iso(utcnow() + timedelta(seconds=delta_seconds(seconds) or 60))
+        retry_at = iso(not_before(utcnow(), delta_seconds(seconds) or 60))
         with self.conn:
-            self.conn.execute(f"UPDATE pipeline_task SET notice_attempted_at = NULL WHERE id IN ({slots})", ids)
+            if ids:
+                self.conn.execute(f"UPDATE pipeline_task SET notice_attempted_at = NULL WHERE id IN ({slots})", ids)
             self.conn.execute(
                 """INSERT INTO telegram_notice_backoff VALUES (1, ?)
                    ON CONFLICT(id) DO UPDATE SET retry_at = MAX(retry_at, excluded.retry_at)""", (retry_at,),

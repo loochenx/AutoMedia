@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from app.retry_after import not_before
 from app.application.transfer_recovery import CompletedTransferRecovery
 
 from app.application.asset_delivery import AssetDeliveryError
@@ -275,14 +276,14 @@ class PipelineEngine:
             current = self.store.get_task(task["id"])
             resume = self._resume_state(current["state"])
             if current["state"] == resume.value:
-                self.store.release(task["id"], utcnow() + timedelta(seconds=exc.retry_after))
+                self.store.release(task["id"], not_before(utcnow(), exc.retry_after))
             else:
                 self.store.transition(
                     task["id"],
                     resume,
                     "risk_control",
                     f"115 风控保护暂停任务，将在 {exc.retry_after} 秒后继续",
-                    next_run_at=utcnow() + timedelta(seconds=exc.retry_after),
+                    next_run_at=not_before(utcnow(), exc.retry_after),
                 )
         except Pan115CredentialError as exc:
             self.store.fail(
@@ -385,8 +386,12 @@ class PipelineEngine:
                 self.store.defer_ingest_notice(ids, exc.seconds)
                 logger.warning("Telegram 通知将在 %s 秒后重试", exc.seconds)
                 return
-            except NoticeUnconfirmed:
+            except NoticeUnconfirmed as exc:
                 logger.warning("Telegram 未确认送达，已暂停重复发送：订阅 %s", subscription_id)
+                if exc.retry_after:
+                    # Protect later sends without releasing this batch's claim.
+                    self.store.defer_ingest_notice([], exc.retry_after)
+                    return
             except Exception:
                 logger.exception("入库通知处理失败：订阅 %s", subscription_id)
 

@@ -1,14 +1,12 @@
 import logging
 import re
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from math import ceil
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
 from app.config import CredentialStore
-from app.retry_after import MAX_RETRY_AFTER, delta_seconds
+from app.retry_after import retry_seconds
 from app.services.http_clients import service_client
 
 
@@ -102,7 +100,11 @@ class NoticeRetry(Exception):
 
 
 class NoticeUnconfirmed(Exception):
-    """The POST may have reached Telegram."""
+    """The POST may have reached Telegram. Never requeue it based on Retry-After."""
+
+    def __init__(self, message: str = "Telegram 未确认送达", *, retry_after: int = 0):
+        self.retry_after = retry_after
+        super().__init__(message)
 
 
 def valid_bot_token(token: str) -> bool:
@@ -111,17 +113,8 @@ def valid_bot_token(token: str) -> bool:
 
 
 def retry_after_seconds(value: Any) -> int:
-    seconds = delta_seconds(value)
-    if seconds is not None:
-        return max(1, seconds)
-    if isinstance(value, str) and len(value) <= 128:
-        raw = value.strip()
-        try:
-            until = parsedate_to_datetime(raw)
-            return min(MAX_RETRY_AFTER, max(1, ceil((until - datetime.now(timezone.utc)).total_seconds())))
-        except (TypeError, ValueError, OverflowError):
-            pass
-    return 0
+    seconds = retry_seconds(value, datetime.now(timezone.utc))
+    return max(1, seconds) if seconds is not None else 0
 
 
 def telegram_retry_after_seconds(response: httpx.Response, payload: Any) -> Optional[int]:
@@ -153,7 +146,8 @@ def _delivery_confirmed(response: httpx.Response, *, photo: bool = False) -> boo
     if 400 <= response.status_code < 500:
         raise NoticeRetry(900)
     if not response.is_success or payload.get("ok") is not True:
-        raise NoticeUnconfirmed("Telegram 未确认送达")
+        retry_after = retry_after_seconds(response.headers.get("Retry-After")) if response.status_code == 503 else 0
+        raise NoticeUnconfirmed(retry_after=retry_after)
     return True
 
 

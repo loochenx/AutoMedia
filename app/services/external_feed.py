@@ -5,8 +5,9 @@ import ipaddress
 import re
 import socket
 from collections.abc import Callable, Iterator
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import unquote, unquote_plus, urlencode
 from xml.etree import ElementTree as ET
@@ -26,7 +27,7 @@ from app.domain import (
     url_scheme,
 )
 from app.pipeline_store import iso, utcnow
-from app.retry_after import MAX_RETRY_AFTER, delta_seconds
+from app.retry_after import delta_seconds, not_before
 from app.security import redact_sensitive
 from app.services.external_enclosure import enclosure_url
 from app.services.pansou import PansouSearchEngine
@@ -67,14 +68,14 @@ def _check_feed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
         raise ExternalSourceError("invalid_address")
 
 
-async def _feed_target(url: httpx.URL, proxy: str | None) -> httpx.URL:
+async def _feed_targets(url: httpx.URL, proxy: str | None) -> tuple[httpx.URL, ...]:
     try:
         literal = ipaddress.ip_address(url.host)
     except ValueError:
         pass
     else:
         _check_feed_ip(literal)
-        return url
+        return (url,)
 
     try:
         answers = await asyncio.get_running_loop().getaddrinfo(
@@ -92,9 +93,9 @@ async def _feed_target(url: httpx.URL, proxy: str | None) -> httpx.URL:
     # Pin direct connections to a validated answer. A configured proxy
     # resolves the origin itself and must enforce its own address policy.
     if proxy:
-        return url
-    address = next((row[4][0] for row in answers if row[0] == socket.AF_INET), answers[0][4][0])
-    return url.copy_with(host=address)
+        return (url,)
+    addresses = dict.fromkeys(row[4][0] for row in sorted(answers, key=lambda row: row[0] != socket.AF_INET))
+    return tuple(url.copy_with(host=address) for address in addresses)
 
 
 def public_address(source: ExternalSourceTest) -> str:
@@ -151,9 +152,9 @@ def _retry_after(value: str) -> str | None:
     now = utcnow()
     seconds = delta_seconds(value)
     if seconds is not None:
-        return iso(now + timedelta(seconds=seconds))
+        return iso(not_before(now, seconds))
     date = _date(value) if len(value) <= 128 else None
-    return iso(min(date, now + timedelta(seconds=MAX_RETRY_AFTER))) if date else None
+    return iso(date) if date else None
 
 
 _ATOM = "{http://www.w3.org/2005/Atom}"
@@ -444,12 +445,24 @@ class FeedClient:
             self.checkpoint()
         try:
             async with asyncio.timeout(30):
-                target = await _feed_target(url, self.proxy)
+                targets = await _feed_targets(url, self.proxy)
                 headers["Host"] = url.netloc.decode("ascii")
                 extensions = {"sni_hostname": url.raw_host.decode("ascii")}
                 async with httpx.AsyncClient(
                     proxy=self.proxy, follow_redirects=False, trust_env=False, timeout=15,
-                ) as client, client.stream("GET", target, headers=headers, extensions=extensions) as response:
+                ) as client, AsyncExitStack() as stack:
+                    for target in targets:
+                        try:
+                            response = await stack.enter_async_context(
+                                client.stream("GET", target, headers=headers, extensions=extensions)
+                            )
+                        except (httpx.ConnectError, httpx.ConnectTimeout):
+                            # Only connection establishment may try another validated
+                            # address. Never retry a response or a read/write error.
+                            continue
+                        break
+                    else:
+                        raise ExternalSourceError("unavailable")
                     if response.status_code == 304 and validators:
                         return None
                     if response.status_code in {401, 403}:

@@ -6,11 +6,12 @@
 import logging
 import json
 import os
+from app.retry_after import not_before
 from app.application import acquisition
 from app.pipeline_store.common import TransferAlreadySubmittedError
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Any, Dict, List, NamedTuple, Optional, Tuple
 from uuid import NAMESPACE_URL, uuid5
 
 from app.application.delivery_reservation import (
@@ -477,7 +478,7 @@ class TransferStage:
             try:
                 listing = await client.walk_share(candidate["transfer_url"], max_directories=1)
             except (Pan115CircuitOpenError, Pan115TransientError, httpx.TransportError) as exc:
-                self.store.release(task["id"], utcnow() + timedelta(seconds=max(30, getattr(exc, "retry_after", None) or 0)))
+                self.store.release(task["id"], not_before(utcnow(), max(30, getattr(exc, "retry_after", None) or 0)))
                 return
             except (Pan115AccessCodeError, Pan115ShareUncertainError, Pan115ShareInvalidError):
                 listing = {}
@@ -660,7 +661,7 @@ class TransferStage:
                     baseline = TempSnapshot([],False,{}) if physical_dir!=target_dir else await self._snapshot_temp(client, target_dir)
                 except (Pan115CircuitOpenError, Pan115TransientError, httpx.TransportError) as exc:
                     delay = max(30, getattr(exc, "retry_after", None) or 0)
-                    self.store.release(task["id"], utcnow() + timedelta(seconds=delay))
+                    self.store.release(task["id"], not_before(utcnow(), delay))
                     return
                 except Pan115ShareInvalidError as exc:
                     self.store.update_transfer(transfer["id"], state="failed", failure_code=exc.code)
@@ -1289,6 +1290,8 @@ class TransferStage:
             return
 
         if transfer["state"] not in ("completed", "failed", "cancelled"):
+            if self._defer_provider_poll(task, transfer, on_timeout=lambda: hold("identity_original_transfer_review")):
+                return
             _, client = self.dependencies.drive(context.drive_id)
             provider_id = transfer.get("provider_receive_id")
             target = await client.get_dir_id(transfer["target_dir"])
@@ -1450,6 +1453,8 @@ class TransferStage:
                 TaskState.PENDING_TRANSFER,
             )
             return
+        if self._defer_provider_poll(task, transfer):
+            return
         drive, client = self.dependencies.drive(transfer["drive_id"])
         transfer_action, completion_term = self._transfer_terms(transfer.get("url"))
         if transfer["state"] == "failed":
@@ -1520,6 +1525,38 @@ class TransferStage:
                 return
             transfer = confirmed
         await self._settle_transfer(task, transfer, completion_term)
+
+    def _defer_provider_poll(self, task: dict, transfer: dict, on_timeout: Callable[[], None] | None = None) -> bool:
+        """Do not query any provider endpoint before its not-before time.
+
+        Preserve the original confirmation timeout, without a final remote probe.
+        """
+        now = utcnow()
+        due = parse_iso(transfer.get("provider_next_check_at"))
+        if transfer["state"] != "transferring" or due is None or due <= now:
+            return False
+        current = self.store.get_task(task["id"])
+        if (current["state"] != "transferring" or current["transfer_job_id"] != transfer["id"]
+                or current.get("delivery_hold_reason")):
+            return True
+        deadline = parse_iso(transfer.get("deadline_at"))
+        if deadline and deadline <= now:
+            if on_timeout:
+                on_timeout()
+                return True
+            with self.conn:
+                changed = self.conn.execute(
+                    """UPDATE transfer_job SET state='failed',receive_phase='timed_out',
+                       failure_code='provider_unconfirmed',updated_at=?
+                       WHERE id=? AND state='transferring' AND updated_at=?""",
+                    (iso(now), transfer["id"], transfer["updated_at"]),
+                )
+                if changed.rowcount:
+                    self.store.fail(task["id"], "transfer", "provider_unconfirmed",
+                                    "已到核查期限，115 仍要求等待，未重复提交", False, TaskState.PENDING_TRANSFER)
+        else:
+            self.store.release(task["id"], min(due, deadline) if deadline else due)
+        return True
 
     async def _poll_received_files(
         self, task: dict, transfer: dict, client: Any, target_dir: str, completion_term: str,

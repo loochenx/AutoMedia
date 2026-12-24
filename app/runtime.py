@@ -251,7 +251,6 @@ class AppServices:
         )
 
     async def bootstrap(self) -> None:
-        self.pipeline.store.bound_notice_backoff()
         try:
             await self.telegram_source.restore()
         except Exception as exc:

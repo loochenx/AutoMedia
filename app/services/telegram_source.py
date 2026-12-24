@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover - the production image installs it.
     Fernet = None  # type: ignore[assignment, misc]  # 可选依赖缺失时的运行期兜底，非真实类型
     InvalidToken = ValueError  # type: ignore[assignment, misc]  # 同上
 
+from app.retry_after import not_before
 from app.config import AppConfig, AppPaths, CredentialStore
 from app.domain import (
     ACCESS_CODE_RE, URL_BOUNDARY_RE,
@@ -1033,7 +1034,7 @@ class TelegramSourceService:
             return await self._index_recent_page(parent_job_id, run, progress, cancel_check)
         except FloodWaitError as exc:
             delay = max(1, int(getattr(exc, "seconds", 60)))
-            retry_at = iso(utcnow() + timedelta(seconds=delay))
+            retry_at = iso(not_before(utcnow(), delay))
             with self.conn:
                 self.conn.execute(
                     """UPDATE telegram_recent_index_channel SET state = 'pending',
@@ -1323,7 +1324,7 @@ class TelegramSourceService:
             return True
         except FloodWaitError as exc:
             wait = max(1, int(getattr(exc, "seconds", 60)))
-            until = iso(utcnow() + timedelta(seconds=wait))
+            until = iso(not_before(utcnow(), wait))
             self._save_state(flood_wait_until=until, last_error_code="flood_wait")
             with self.conn:
                 self.conn.execute(

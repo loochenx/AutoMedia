@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from app.retry_after import not_before
 from app.pipeline_store import iso, parse_iso, utcnow
 from app.services.telegram_source import (
     FloodWaitError,
@@ -185,7 +186,7 @@ async def search_history(
             if isinstance(exc, FloodWaitError):
                 code = "flood_wait"
                 delay = max(1, int(getattr(exc, "seconds", 0) or delay))
-            retry = utcnow() + timedelta(seconds=delay)
+            retry = not_before(utcnow(), delay)
             if code == "flood_wait":
                 telegram._save_state(flood_wait_until=iso(retry), last_error_code=code)
             if kind == "auth" or code == "flood_wait":
