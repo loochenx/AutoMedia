@@ -163,6 +163,16 @@ class JobReadModel:
         watch = dict.fromkeys(FUNCTIONS, 0)
         human = dict.fromkeys(FUNCTIONS, 0)
         history = dict.fromkeys(FUNCTIONS, 0)
+        # Most dashboard polls have ordinary jobs but no choice/numbering work.
+        # Two indexed EXISTS seeks in one read avoid opening either evidence
+        # projection when its state is absent. The surrounding read snapshot
+        # prevents a concurrent task transition from invalidating this shortcut.
+        needs_numbering, needs_choices = self.conn.execute("""
+            SELECT EXISTS(SELECT 1 FROM pipeline_task WHERE state='waiting_resource'),
+                   EXISTS(SELECT 1 FROM pipeline_task WHERE state='awaiting_selection')
+        """).fetchone()
+        numbering_ids = json.dumps(sorted(actionable_numbering_task_ids(self.conn))) if needs_numbering else "[]"
+        blocked_ids = blocked_source_ids(self.conn) if needs_choices else "[]"
         pipeline_rows = self.conn.execute(
             f"""WITH base AS (
                     SELECT task.*, {_MEDIA_EVENT_FIELDS_SQL}, ({DISMISSIBLE_FAILURE_SQL}) AS dismissible
@@ -185,7 +195,7 @@ class JobReadModel:
                            AND NOT {_HUMAN_MEDIA_SQL}) AS history_count
                   FROM mapped mapped_task
                  GROUP BY state_group, function_group""",
-            (json.dumps(sorted(actionable_numbering_task_ids(self.conn))), blocked_source_ids(self.conn), iso()),
+            (numbering_ids, blocked_ids, iso()),
         ).fetchall()
         blocked_choices = 0
         clearable_failed = 0
