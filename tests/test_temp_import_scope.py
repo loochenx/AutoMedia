@@ -394,3 +394,28 @@ def test_admission_anchor_cannot_revert_on_wall_clock_skew(scope_setup):
     assert _post(http, initial).status_code == 409
     assert tuple(conn.iterdump()) == before and _job_count(conn) == 2
     cloud.list.assert_not_awaited()
+
+
+
+def test_inflight_preview_never_mints_new_intent_after_other_scan_finishes(scope_setup):
+    conn, path, config, cloud, run, http = scope_setup
+    first = http.get("/temp-import/sources").json()["scopeToken"]
+    admitted = []
+    async def finishing_sample(_):
+        # A separate request can commit and even complete a scan while this
+        # user's sampled directory response is still pending.
+        with _connect(path) as other:
+            subject = _run(other, config, cloud)
+            accepted = subject.start(first)
+            admitted.append(accepted["jobId"])
+            subject.dependencies.execution.jobs.finish(admitted[0], "succeeded", "completed")
+        return {"sampleFolders":1,"sampleFiles":0,"total":1,"partial":False}
+    cloud.directory_sample.side_effect = finishing_sample
+    delayed = http.get("/temp-import/sources")
+    assert delayed.status_code == 409
+    assert "scopeToken" not in delayed.json() and _job_count(conn) == 1
+    before = tuple(conn.iterdump())
+    assert _post(http, first).json()["jobId"] == admitted[0]
+    assert tuple(conn.iterdump()) == before
+    assert cloud.directory_sample.await_count == 2
+    cloud.list.assert_not_awaited()

@@ -159,6 +159,10 @@ class TempImportRun:
 
     async def preview_sources(self) -> Dict[str, Any]:
         scope = self._scope()
+        # A preview is a snapshot of the user's intent at the time they asked
+        # for the sample, not authority for a new generation that happens to
+        # exist when the remote response finally comes back.
+        basis = self._confirmation_basis(scope, self._latest_run())
         _, client = self.bound_drive(scope)
         try:
             sample = await client.directory_sample(scope["root"])
@@ -169,8 +173,8 @@ class TempImportRun:
         current = self._scope()
         if current != scope:
             raise ValueError("入库范围或账号已变化，请重新核对")
-        latest = self._latest_run()
-        basis = self._confirmation_basis(scope, latest)
+        if self._confirmation_basis(current, self._latest_run()) != basis:
+            raise ValueError("入库作业状态已变化，请重新核对")
         resume = basis["intent"] == "resume"
         response = {"root": scope["root"], **sample, "startFresh": basis["fresh"], "resumeExisting": resume}
         if resume or basis["intent"] == "dedup" or sample["sampleFolders"] or sample["sampleFiles"]:
