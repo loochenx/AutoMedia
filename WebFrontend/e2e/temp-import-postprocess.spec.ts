@@ -69,7 +69,7 @@ test("扫描前解释会自动入库的范围，成功后刷新仍打开原扫�
     await route.fulfill({ json: body });
   });
   await page.goto("/library/import");
-  await page.getByRole("button", { name: "扫描并入库", exact: true }).click();
+  await page.getByRole("button", { name: "检查入库范围", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("/TempFixture/人工入库");
   await expect(dialog).toContainText("无冲突的文件会自动入库");

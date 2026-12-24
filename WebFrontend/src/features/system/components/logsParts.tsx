@@ -102,6 +102,15 @@ export function LogsPanel() {
   }
   const expiredCursor = logs.isFetchNextPageError && logs.error instanceof ApiError && [400, 409].includes(logs.error.status);
   const stillFiltering = category !== debouncedCategory;
+  const first = logs.data?.pages[0];
+  const oldest = first?.oldestEventAt, newest = first?.newestEventAt;
+  const hasWindow = Boolean(since || until);
+  const outside = !!(until && oldest && Date.parse(until) < Date.parse(oldest)) ||
+    !!(since && newest && Date.parse(since) > Date.parse(newest));
+  const partial = !outside && !!(since && oldest && Date.parse(since) < Date.parse(oldest) ||
+    until && newest && Date.parse(until) > Date.parse(newest));
+  const windowEmpty = !oldest || !newest ? "无可用的日志时间范围，无法核实历史情况" :
+    outside ? "所选时段不在当前日志范围内" : partial ? "所选时段仅部分在当前日志范围内，未找到匹配记录" : "该时段的现存日志中没有匹配记录";
 
   return (
     <>
@@ -110,6 +119,7 @@ export function LogsPanel() {
         <p className="log-window" role="status">
           {/* 作业还在跑时没有终点，说「起点之后」比编一个「到现在」诚实。 */}
           只看 {windowLabel(since, until)} 这段时间的全站日志
+          {oldest && newest && <span> · 现存记录：{windowLabel(oldest, newest)}</span>}
           <button type="button" onClick={() => patch({ since: "", until: "", level })}>
             <X size={14} />看全部
           </button>
@@ -134,7 +144,7 @@ export function LogsPanel() {
       ) : !rows.size ? (
         <Empty action={level === "problems" && !category && !since && !until ? <button onClick={() => patch({ level: "all" })}>查看全部日志</button> : (level !== "all" || category || since || until) &&
           <button type="button" onClick={() => patch({ level: "all", category: "", since: "", until: "" })}>清除筛选</button>}>
-          {level === "problems" && !category && !since && !until ? "暂无异常日志" : level !== "all" || category || since || until ? "没有匹配的日志" : "暂无日志"}
+          {hasWindow ? windowEmpty : level === "problems" && !category && !since && !until ? "暂无异常日志" : level !== "all" || category || since || until ? "没有匹配的日志" : "暂无日志"}
         </Empty>
       ) : (
         <div className="detail-stack">

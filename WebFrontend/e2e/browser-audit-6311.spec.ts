@@ -1,0 +1,35 @@
+import { expect, test } from "@playwright/test";
+import { installMobileFixtures } from "./mobileFixtures";
+
+test("云端文件到批次按实际文件角色与回执展示，返回原文件焦点", async ({page}) => {
+  await installMobileFixtures(page);
+  const files = [
+    {id:"main",path:"/scope/E06.avi",state:"delivered"},
+    {id:"sample",path:"/scope/E06.sample.avi",state:"candidate"},
+    {id:"nfo",path:"/scope/info.nfo",state:"candidate"},
+    {id:"url",path:"/scope/source.url",state:"candidate"},
+  ];
+  await page.route("**/api/v1/storage/resources?*",route=>route.fulfill({json:{items:[{...files[0],transfer_id:"batch"}],total:60}}));
+  await page.route("**/api/v1/cloud-files/main",route=>route.fulfill({json:{history:[]}}));
+  await page.route("**/api/v1/transfers/batch",route=>route.fulfill({json:{work_title:"示例剧",single_season:1,single_episode:6,
+    state:"completed",items:files,summary:{files:4,subscriptionRequests:1,subscriptionDelivered:1,upgradeRequests:0},
+    linked:[{id:"link",season:1,episode:6,state:"completed",delivery_receipt_id:"receipt"}],upgradeMembers:[]}}));
+  await page.goto("/resources/files?query=E06&state=delivered&offset=50");
+  await page.getByRole("button",{name:"查看文件详情"}).click();
+  await page.getByRole("link",{name:"查看原获取批次"}).click();
+  await expect(page.getByRole("heading",{name:"示例剧 · S01E06 · 获取批次"})).toBeVisible();
+  await page.locator("details > summary").filter({hasText:"云端文件"}).click();
+  for (const label of ["示例或预告片","媒体信息附件","链接附件","已交付，有 STRM 回执"]) await expect(page.getByText(label,{exact:false})).toBeVisible();
+  await page.getByRole("link",{name:"返回云端文件"}).click();
+  await expect(page).toHaveURL(/files\?query=E06&state=delivered&offset=50$/);
+  await expect(page.getByRole("button",{name:"查看文件详情"})).toBeFocused();
+});
+
+test("有日志但历史时段早于缓存时不把空结果说成正常", async ({page}) => {
+  await installMobileFixtures(page);
+  await page.route("**/api/v1/logs?*",route=>route.fulfill({json:{oldestEventAt:"2026-12-24T09:00:00Z",newestEventAt:"2026-12-24T10:00:00Z",items:[],nextCursor:null}}));
+  await page.goto("/system/logs?since=2026-12-23T09:00:00Z&until=2026-12-23T10:00:00Z");
+  await expect(page.getByText("所选时段不在当前日志范围内")).toBeVisible();
+  await page.goto("/system/logs?since=2026-12-24T09:05:00Z&until=2026-12-24T09:55:00Z");
+  await expect(page.getByText("该时段的现存日志中没有匹配记录")).toBeVisible();
+});

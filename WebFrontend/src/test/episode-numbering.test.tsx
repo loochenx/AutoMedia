@@ -87,3 +87,17 @@ it("有唯一获证任务时只给同一待办入口，不重复显示场内确�
     expect(screen.queryByRole("button",{name:"核对该集编号"})).toBeNull();
   }finally{cleanup();vi.unstubAllGlobals();}
 });
+
+it("合并相同歧义证据但保留独立来源，其他目标不混入", async () => {
+  const rows = [row, {...row, statementId:"stmt2",originId:"origin2"}, {...row, statementId:"stmt3",declaredSeason:0}];
+  vi.stubGlobal("fetch",vi.fn(async()=>response({...page(row),items:rows})));
+  try {
+    renderPanel();
+    const summary = await screen.findByText("2 份来源声明");
+    expect(document.querySelectorAll(".episode-numbering-row")).toHaveLength(2);
+    fireEvent.click(summary);
+    fireEvent.click(within(summary.parentElement!).getAllByRole("button",{name:"核对该集编号"})[1]);
+    await screen.findByRole("dialog");
+    await vi.waitFor(()=>expect(vi.mocked(fetch).mock.calls.some(([url])=>String(url).includes("statementId=stmt2"))).toBe(true));
+  } finally { cleanup(); vi.unstubAllGlobals(); }
+});

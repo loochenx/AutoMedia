@@ -75,13 +75,18 @@ export function storageStateLabel(view: StorageView, state: string): string {
   return STORAGE_STATES[view].find(([key]) => key === state)?.[1] ?? upgradeLabels[state] ?? state;
 }
 
-export function isSidecarPath(path: string): boolean {
+export function sidecarLabel(path: string): string | null {
   const name = path.split("/").at(-1) || "";
-  return (
-    /\.(?:nfo|url|srt|vtt|ass|ssa|jpg|jpeg|png|txt|torrent)$/i.test(name) ||
-    /^(?:sample|trailer|预告片|样片)(?:\s*[-_.]?\s*\d+)?\.(?:mkv|avi|mp4|mov|m4v|ts|webm)$/i.test(name) ||
-    /(?:^|[/\\])(?:sample|samples|trailers)(?:[/\\])/i.test(path)
-  );
+  if (/\.nfo$/i.test(name)) return "媒体信息附件";
+  if (/\.url$/i.test(name)) return "链接附件";
+  if (/\.(?:srt|vtt|ass|ssa)$/i.test(name)) return "字幕附件";
+  if (/(?:^|[. _-])(?:sample|trailer|预告片|样片)(?:\s*[-_.]?\s*\d+)?\.(?:mkv|avi|mp4|mov|m4v|ts|webm)$/i.test(name)
+      || /(?:^|[/\\])(?:sample|samples|trailers)(?:[/\\])/i.test(path)) return "示例或预告片";
+  return /\.(?:jpg|jpeg|png|txt|torrent)$/i.test(name) ? "随附文件" : null;
+}
+
+export function isSidecarPath(path: string): boolean {
+  return sidecarLabel(path) !== null;
 }
 
 export function canDecideRecycle(item: StorageItem, verb: RecycleDecision): boolean {
@@ -92,11 +97,11 @@ export function canDecideRecycle(item: StorageItem, verb: RecycleDecision): bool
   );
 }
 
-export function formatStorageDisplayName(item: StorageItem): string {
+export function formatStorageDisplayName(item: Pick<StorageItem, "path">): string {
   return item.path?.split("/").filter(Boolean).at(-1) || "批次未记录目录";
 }
 
-export function formatTransferBatchTitle(item: StorageItem): string {
+export function formatTransferBatchTitle(item: Pick<StorageItem, "path" | "work_title" | "single_season" | "single_episode">): string {
   const display = formatStorageDisplayName(item);
   if (item.work_title) {
     const ep = item.single_episode

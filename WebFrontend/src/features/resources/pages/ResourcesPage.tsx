@@ -8,7 +8,8 @@ import { useDebouncedValue, useFilters } from "../../../hooks";
 import type { CursorPage, ResourceListItem, ResourceStats } from "../../../types";
 import { linkStateLabel, sourceLabel } from "../../../uiLabels";
 import { useIgnoreDraftParams } from "../../../app/navigation/DraftContext";
-import { detailUrl, legacyDetailUrl } from "../../../shared/lib/detailNav";
+import { usePosterListReturn } from "../../../shared/components/posterReturn";
+import { listUrl, detailUrl, legacyDetailUrl } from "../../../shared/lib/detailNav";
 import { MessageIntakeDialog } from "../components/messageIntake";
 import { resourceDate, resourceKind, transferLabel } from "../model/resourceParts";
 
@@ -92,8 +93,9 @@ function ResourceSearchPage() {
   const telegramUnhealthy = telegram.data?.channelHealth === "error"
     || telegram.data?.channelHealth === "retrying"
     || telegramStale;
+  const position = usePosterListReturn(listUrl("/resources",params), items.length, ["resources",qs.toString()]);
   const openResource = (resourceId: string) => {
-    navigate(detailUrl("/resources", resourceId, params));
+    position.open(resourceId, detailUrl("/resources", resourceId, params));
   };
 
   const setAction = (next: string | null) => setParams((current) => {
@@ -152,7 +154,7 @@ function ResourceSearchPage() {
         : <button type="button" onClick={() => navigate("/system/config/sources")}>查看外部来源</button>}>
         {hasFilters ? "没有匹配的资源" : "暂无资源"}
       </Empty> : (
-        <ResourceResults items={items} onOpen={openResource} />
+        <section ref={position.grid} aria-label="资源列表"><ResourceResults items={items} onOpen={openResource} /></section>
       )}
       <LoadMore
         loaded={items.length}
@@ -186,8 +188,8 @@ function ResourceResults({ items, onOpen }: { items: ResourceListItem[]; onOpen:
     const name = resourceName(item);
     if ((sameName.get(name) || 0) < 2) return name;
     const n = (ordinal.get(name) || 0) + 1; ordinal.set(name, n);
-    const raw = item.displayName;
-    return (raw && raw !== name ? raw : name) + " · 来源条目 " + n;
+    const raw = item.title?.trim() || item.displayName;
+    return raw && raw !== name ? raw : name + " · 来源条目 " + n;
   });
   return (
     <div className="resource-list">
@@ -203,6 +205,7 @@ function ResourceResults({ items, onOpen }: { items: ResourceListItem[]; onOpen:
       </div>
       {items.map((item, index) => (
         <button
+          data-poster-id={item.id}
           className="resource-row"
           key={item.id}
           title={item.displayName || item.title}

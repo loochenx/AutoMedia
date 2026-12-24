@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import { type BlockerFunction, useBeforeUnload, useBlocker, useLocation } from "react-router-dom";
+import { type BlockerFunction, useBeforeUnload, useBlocker, useLocation, useNavigationType } from "react-router-dom";
 import { Dialog } from "../../shared/ui";
 import { posterListPosition } from "../../shared/components/posterReturn";
 import { DraftContext, type DraftOptions, type DraftRegistry } from "./DraftContext";
@@ -62,6 +62,7 @@ const positions = new Map<string, number>();
 
 function RouteScroll() {
   const location = useLocation();
+  const navigation = useNavigationType();
   const key = location.pathname + location.search;
   const search = new URLSearchParams(location.search).toString();
   const posterReturn = posterListPosition(location, location.pathname + (search ? `?${search}` : ""));
@@ -80,11 +81,15 @@ function RouteScroll() {
   useLayoutEffect(() => {
     current.current = key;
     if (previousPath.current === location.pathname) return;
+    const section = (path: string) => /^\/(?:system|config|manage)(?:\/|$)/.test(path) ? "system" : path.split("/")[1];
+    const freshSection = navigation !== "POP" && section(previousPath.current) !== section(location.pathname);
     previousPath.current = location.pathname;
     if (posterReturn) return; // The poster wall restores its position when its cards have mounted.
     // A deep-linked episode owns the viewport once its grid is rendered.
     if (/^\/subscriptions\/[^/]+$/.test(location.pathname) && /^\d+x\d+$/.test(new URLSearchParams(location.search).get("episode") ?? "")) return;
-    const target = positions.get(key) || 0;
+    // An explicit main-navigation visit is a fresh start; browser Back restores
+    // the saved viewport. List/detail links retain their existing restoration.
+    const target = freshSection ? 0 : positions.get(key) || 0;
     let frame = 0;
     const restore = () => {
       cancelAnimationFrame(frame);
@@ -101,6 +106,6 @@ function RouteScroll() {
       observer.disconnect(); cancelAnimationFrame(frame); window.clearTimeout(timer);
       window.removeEventListener("pointerdown", stop); window.removeEventListener("wheel", stop);
     };
-  }, [key, location.pathname, location.search, posterReturn]);
+  }, [key, location.pathname, location.search, navigation, posterReturn]);
   return null;
 }

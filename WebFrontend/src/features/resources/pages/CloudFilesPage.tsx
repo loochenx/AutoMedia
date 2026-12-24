@@ -1,7 +1,7 @@
 import { ChevronRight } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { api } from "../../../api";
 import { Dialog, ErrorState, FilterBar, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
 import { dateTimeLabel } from "../../../uiLabels";
@@ -20,6 +20,7 @@ import {
 } from "../model/storageShared";
 
 function FileDetailDialog({ item, onClose }: { item: StorageItem; onClose: () => void }) {
+  const { search } = useLocation();
   const query = useQuery({
     queryKey: ["resource-storage-file", item.id],
     queryFn: ({ signal }) =>
@@ -53,7 +54,7 @@ function FileDetailDialog({ item, onClose }: { item: StorageItem; onClose: () =>
         </dl>
         {item.transfer_id && (
           <div className="button-row">
-            <Link className="button-link" to={`/resources/transfers/${encodeURIComponent(item.transfer_id)}`} onClick={onClose}>
+            <Link className="button-link" to={`/resources/transfers/${encodeURIComponent(item.transfer_id)}`} state={{ openedTransferBatch:item.transfer_id, cloudFileId:item.id, cloudFilesSearch:search }}>
               查看原获取批次
             </Link>
           </div>
@@ -83,6 +84,19 @@ export function CloudFilesPage() {
   const { offset, keyword, state, listQuery, items, setFilter } = list;
   const [selectedItem, setSelectedItem] = useState<StorageItem | null>(null);
   const isAttachment = (item: StorageItem) => item.state === "candidate" && isSidecarPath(item.path || "");
+  const { key, state: origin } = useLocation();
+  const restoreFile = typeof origin?.restoreFileId === "string" ? origin.restoreFileId : null;
+  const restoreTarget = useRef<HTMLButtonElement>(null);
+  const restored = useRef("");
+  useLayoutEffect(() => {
+    const target = restoreTarget.current;
+    if (!restoreFile || !target || restored.current === key) return;
+    restored.current = key;
+    if (document.activeElement === document.body || document.activeElement?.matches("main#main-content")) {
+      const section = target.closest("details"); if (section) section.open = true;
+      target.focus();
+    }
+  }, [key, restoreFile, listQuery.data]);
   const attachments = items.filter(isAttachment);
   const primaryItems = items.filter(item => !isAttachment(item));
   const stateOptions: Array<[string, string]> = [["", "全部状态"], ...STORAGE_STATES.files];
@@ -125,7 +139,7 @@ export function CloudFilesPage() {
                   </p>
                 </div>
                 <button type="button" className="quiet" aria-label="查看文件详情"
-                  aria-describedby={`file-title-${encodeURIComponent(item.id)}`} onClick={() => setSelectedItem(item)}>
+                  ref={restoreFile === item.id ? restoreTarget : undefined} aria-describedby={`file-title-${encodeURIComponent(item.id)}`} onClick={() => setSelectedItem(item)}>
                   <span>查看文件详情</span><ChevronRight aria-hidden="true" size={18} />
                 </button>
               </li>
@@ -142,7 +156,7 @@ export function CloudFilesPage() {
                       <p>随附文件</p>
                     </div>
                     <button type="button" className="quiet" aria-label="查看文件详情"
-                      aria-describedby={`file-title-${encodeURIComponent(item.id)}`} onClick={() => setSelectedItem(item)}>
+                      ref={restoreFile === item.id ? restoreTarget : undefined} aria-describedby={`file-title-${encodeURIComponent(item.id)}`} onClick={() => setSelectedItem(item)}>
                       <span>查看文件详情</span><ChevronRight aria-hidden="true" size={18} />
                     </button>
                   </li>

@@ -302,6 +302,15 @@ def create_router(services: Any) -> APIRouter:
     async def transfer(key: str):
         with CatalogQuery(db()).snapshot():
             info = one(db(), TRANSFERS + " WHERE j.id=?", key)
+            # Deduce a single work/episode only from the complete linked task
+            # set. The display list below is capped and may contain multiple works.
+            info.update(one(db(), """SELECT
+                CASE WHEN count(DISTINCT t.tmdb_id)=1 AND count(DISTINCT t.media_kind)=1
+                    THEN min(t.title) END AS work_title,
+                CASE WHEN count(*)=1 THEN min(t.season) END AS single_season,
+                CASE WHEN count(*)=1 THEN min(t.episode) END AS single_episode
+                FROM transfer_job_task l JOIN pipeline_task t ON t.id=l.task_id
+                WHERE l.transfer_job_id=?""", key))
             info["items"] = rows(db(), FILES + " WHERE transfer_id=? ORDER BY path,id LIMIT 200", key)
             info["linked"] = rows(
                 db(),

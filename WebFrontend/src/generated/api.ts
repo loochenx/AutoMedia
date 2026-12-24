@@ -6002,8 +6002,12 @@ export interface components {
         LogPage: {
             /** Items */
             items: components["schemas"]["LogEntry"][];
+            /** Newesteventat */
+            newestEventAt?: string | null;
             /** Nextcursor */
             nextCursor: string | null;
+            /** Oldesteventat */
+            oldestEventAt?: string | null;
         };
         /** LoginPayload */
         LoginPayload: {

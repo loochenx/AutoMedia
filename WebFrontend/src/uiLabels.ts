@@ -143,7 +143,7 @@ const linkStateLabels: Record<string, string> = {
   suspected_invalid: "疑似失效",
   permanent_invalid: "永久失效",
   no_active_source: "无可用源",
-  not_applicable: "无需检测",
+  not_applicable: "链接无需检测",
 };
 
 export const transferReviewLabels = {

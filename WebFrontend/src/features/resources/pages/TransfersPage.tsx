@@ -18,13 +18,13 @@ import {
 
 const TRANSFERS_PATH = "/resources/transfers";
 
-function transferListSearch(params: URLSearchParams) {
+function transferListSearch(params: URLSearchParams, view: "transfers" | "files" = "transfers") {
   // Only known list controls travel between list and batch. Never use a supplied return URL.
   const next = new URLSearchParams();
   const query = params.get("query")?.slice(0, 128);
   if (query) next.set("query", query);
   const state = params.get("state");
-  if (STORAGE_STATES.transfers.some(([value]) => value === state) && state) next.set("state", state);
+  if (STORAGE_STATES[view].some(([value]) => value === state) && state) next.set("state", state);
   const offset = Number(params.get("offset"));
   if (Number.isSafeInteger(offset) && offset > 0 && offset <= 100000) next.set("offset", String(offset));
   return next.size ? "?" + next.toString() : "";
@@ -36,6 +36,8 @@ export function TransfersPage() {
   const batch = batchId || list.params.get("batch") || "";
   const { key, state } = useLocation();
   const scope = transferListSearch(list.params);
+  const fileOrigin = batch && state?.openedTransferBatch === batch && typeof state?.cloudFileId === "string" && typeof state?.cloudFilesSearch === "string"
+    ? { id: state.cloudFileId, search: transferListSearch(new URLSearchParams(state.cloudFilesSearch), "files") } : null;
   const restoreId = !batch && typeof state?.restoreTransferBatch === "string" ? state.restoreTransferBatch : null;
   const restoreTarget = useRef<HTMLAnchorElement>(null);
   const restoredKey = useRef<string | null>(null);
@@ -58,11 +60,11 @@ export function TransfersPage() {
   return (
     <div className="resource-storage">
       <ReviewNextLink />
-      {batch && <DetailBackLink to={TRANSFERS_PATH + scope}
-        state={state?.openedTransferBatch === batch ? { restoreTransferBatch: batch } : undefined}>
-        返回获取记录
+      {batch && <DetailBackLink to={fileOrigin ? "/resources/files" + fileOrigin.search : TRANSFERS_PATH + scope}
+        state={fileOrigin ? { restoreFileId: fileOrigin.id } : state?.openedTransferBatch === batch ? { restoreTransferBatch: batch } : undefined}>
+        {fileOrigin ? "返回云端文件" : "返回获取记录"}
       </DetailBackLink>}
-      <PageHeader title={batch ? "获取批次详情" : STORAGE_TITLES.transfers} />
+      {!batch && <PageHeader title={STORAGE_TITLES.transfers} />}
       {batch ? (
         <section className="detail-stack">
           <TransferBatchDetails id={batch} initiallyOpen />

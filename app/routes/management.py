@@ -94,6 +94,10 @@ def create_router(security: SecurityManager, process_status: Callable[[], dict])
     ):
         bounded = max(1, min(int(limit), 500))
         records = log_buffer_handler.newest_first()
+        # Capture unfiltered event bounds from the same in-memory snapshot; an
+        # empty filtered page is not proof that an older failure never occurred.
+        oldest_event = records[-1]["timestamp"] if records else None
+        newest_event = records[0]["timestamp"] if records else None
         sequence, legacy_moment = _log_cursor(cursor, records)
         if level and level.lower() == "problems":
             records = [item for item in records if item["level"] in {"WARNING", "ERROR", "CRITICAL"}]
@@ -123,6 +127,8 @@ def create_router(security: SecurityManager, process_status: Callable[[], dict])
         page = records[:bounded]
         return {
             "items": page,
+            "oldestEventAt": oldest_event,
+            "newestEventAt": newest_event,
             "nextCursor": (page[-1].get("eventId") or page[-1]["timestamp"]) if len(records) > len(page) else None,
         }
 

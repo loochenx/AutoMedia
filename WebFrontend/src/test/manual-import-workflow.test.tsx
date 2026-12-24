@@ -37,7 +37,7 @@ it("先明确扫描和自动入库影响，确认后从原地址查这次作业"
     return { total: 0, offset: 0, items: [] };
   });
   await screen.findByText("/TempTest/人工入库");
-  fireEvent.click(screen.getByRole("button", { name: /^扫描并入库$/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^检查入库范围$/ }));
   const dialog = within(await screen.findByRole("dialog"));
   expect(dialog.getByText(/扫描 \/TempTest\/人工入库/)).toBeTruthy();
   expect(dialog.getByText(/无冲突的文件会自动入库/)).toBeTruthy();
@@ -84,4 +84,19 @@ it.each([true,false])("仅在上次旧预演仍存在时显示历史入口：%s"
     else expect(screen.queryByRole("link",{name:"查看旧预演记录"})).not.toBeInTheDocument();
     expect(calls.every(call=>call.method==="GET")).toBe(true);
   } finally { window.localStorage.removeItem("automedia.manual-temp-preview"); }
+});
+
+it("手动查看目录只读取一次；空目录或取消不提交入库", async () => {
+  const calls = setup("/library/import",url=>url.endsWith("/settings") ? {tempDir:"/fixture"} :
+    url.endsWith("/sources") ? {root:"/fixture/人工入库",folders:[],rootFiles:0} : null);
+  await screen.findByText("/fixture/人工入库");
+  fireEvent.click(screen.getByRole("button",{name:"检查入库范围"}));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(calls.some(c=>c.url.endsWith("/sources"))).toBe(false);
+  fireEvent.click(dialog.getByRole("button",{name:"仅读取一级目录"}));
+  await dialog.findByText("此目录为空，没有待入库文件。");
+  expect(dialog.getByRole("button",{name:"开始扫描并入库"})).toBeDisabled();
+  fireEvent.click(dialog.getByRole("button",{name:"取消"}));
+  expect(calls.filter(c=>c.url.endsWith("/sources"))).toHaveLength(1);
+  expect(calls.every(c=>c.method==="GET")).toBe(true);
 });

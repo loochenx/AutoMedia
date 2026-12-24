@@ -7991,6 +7991,17 @@
             "title": "Items",
             "type": "array"
           },
+          "newestEventAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Newesteventat"
+          },
           "nextCursor": {
             "anyOf": [
               {
@@ -8001,6 +8012,17 @@
               }
             ],
             "title": "Nextcursor"
+          },
+          "oldestEventAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldesteventat"
           }
         },
         "required": [
