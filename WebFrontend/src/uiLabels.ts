@@ -155,12 +155,15 @@ export const transferReviewLabels = {
 } as const;
 
 const transferStateLabels: Record<string, string> = {
-  submitted: "提交成功",
+  submitted: "115 已受理",
+  prior_result_unverified: "已有下载记录，结果待核实",
+  submission_unknown: "提交结果未确认",
   waiting_confirmation: "待 115 确认",
   discovered: "已发现文件",
   completed: "转存完成",
   failed: "转存失败",
   timed_out: "转存超时",
+  cancelled: "转存已取消",
   reconciling: "结果核对",
   duplicate_unresolved: "提示重复，文件未确认",
   superseded: "已替代",
@@ -184,9 +187,10 @@ const providerStateLabels: Record<string, string> = {
 };
 
 export const transferDiagnosticStageLabels: Record<string, string> = {
-  created: "已创建", submit_authorized: "已取得提交许可", submitted: "已提交",
+  created: "已创建", submit_authorized: "已取得提交许可", submitted: "旧记录，提交结果未确认",
+  submit_prepared: "已准备提交", transfer_snapshot: "本地记录", reservation_outcome: "本地回执",
   provider_check: "已核对 115 状态", receive_check: "已核对接收结果",
-  provider_terminal: "115 处理结束", provider_receipt: "115 回执",
+  provider_terminal: "已记录处理结束", provider_receipt: "本地回执",
 };
 
 const sourceLabels: Record<string, string> = {

@@ -1,0 +1,44 @@
+import { expect, test } from "@playwright/test";
+
+test("同一历史转存的本地记录不伪装成提交回执", async ({page}) => {
+  const id = "media:test-episode";
+  const writes: string[] = [];
+  const job = {id, kind:"media_pipeline", module:"media", state:"failed", title:"测试短剧 S01E67",
+    episode:67, season:1, subscriptionId:"show", domainTaskId:"test-episode", events:[],
+    historicalTransfer:true, watchReason:"incomplete_history", transferState:"prior_result_unverified",
+    error:{code:"identity_prior_acquisition_requires_reconciliation", message:"同一来源有过下载记录"}};
+  const report = {id, taskId:"test-episode", entries:[
+    {source:"transfer", id:"batch-one", stage:"created", at:"2026-12-19T05:33:25Z"},
+    {source:"transfer", id:"batch-one", stage:"transfer_snapshot", state:"prior_result_unverified", at:"2026-12-19T05:33:25Z"},
+  ]};
+  await page.route("**/api/v1/**", async route => {
+    const req=route.request(); const path=decodeURIComponent(new URL(req.url()).pathname);
+    if(req.method()!=="GET" || req.url().includes("verify=true")) writes.push(path);
+    const data=path.endsWith("/auth/session") ? {authenticated:true,csrfToken:"test"}
+      : path.endsWith("/subscriptions/show") ? {id:"show",title:"测试短剧",tmdbId:90001,kind:"tv",season:1,enabled:true,episodes:[]}
+      : path.endsWith("/diagnostics") ? report : path.endsWith(id) ? job : {};
+    await route.fulfill({json:data});
+  });
+  await page.goto("/jobs/"+encodeURIComponent(id));
+  for (let i=0;i<3;i++) {
+    const toggleIfClosed = async (label: string) => {
+      const details = page.locator("details").filter({has:page.locator("summary").filter({hasText:label})});
+      await expect(details).toHaveCount(1);
+      if(await details.getAttribute("open")===null) await details.locator("summary").click();
+    };
+    await toggleIfClosed("历史转存记录");
+    await expect(page.getByText("已有下载记录，结果待核实",{exact:true})).toBeVisible();
+    await toggleIfClosed("原转存核对记录");
+    await expect(page.getByText("本地记录 · 已有下载记录，结果待核实",{exact:true})).toBeVisible();
+    await expect(page.getByText("已提交",{exact:false})).toHaveCount(0);
+    await expect(page.getByRole("link",{name:"导出脱敏诊断"})).toHaveAttribute("href",/diagnostics\?download=true$/);
+    if(!i) await page.reload();
+    if(i===1) {
+      await page.getByRole("link",{name:"查看订阅",exact:true}).click();
+      await expect(page).toHaveURL(/subscriptions\/show/);
+      await page.goBack();
+      await expect(page.getByRole("heading",{name:"测试短剧 S01E67"})).toBeVisible();
+    }
+  }
+  expect(writes).toEqual([]);
+});

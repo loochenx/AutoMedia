@@ -430,3 +430,114 @@ def test_diagnostics_correlates_saved_transfer_facts_without_sharing_secrets(rec
                ("fixture-password", "private-share", "fixture-code", r.source["path"], r.source["pickcode"]))
     assert r.conn.total_changes == before
     r.client.list.assert_not_called()
+
+
+@pytest.mark.parametrize(("lifecycle", "provider", "prepared", "reason", "expected"), [
+    ("pending", None, False, "identity_prior_acquisition_requires_reconciliation", "prior_result_unverified"),
+    ("pending", None, False, "unrelated_reason", "submission_unknown"),
+    ("submitting", None, True, "unrelated_reason", "submission_unknown"),
+    ("transferring", "pending", True, None, "submitted"),
+    ("transferring", "duplicate", True, None, "duplicate_unresolved"),
+    ("transferring", "failed", True, None, "failed"),
+    ("transferring", "completed", True, None, "provider_completed"),
+    ("completed", "completed", True, None, "completed"),
+])
+def test_diagnostic_default_is_not_a_submission_event(recovery, lifecycle, provider, prepared, reason, expected):
+    from app.job_center.diagnostics import job_diagnostics
+    from app.job_center.media_projection import MediaJobProjection
+
+    r = recovery
+    at = iso(utcnow())
+    task_id, transfer_id = r.task["id"], r.transfer["id"]
+    r.conn.execute("""UPDATE transfer_job SET state=?,receive_phase='submitted', submitted_at=?,
+        provider_receive_state=?, provider_checked_at=?,provider_terminal_at=?, discovered_files_json='[]'
+        WHERE id=?""", (lifecycle, at if prepared else None, provider, at if provider else None,
+                        at if provider in {"failed", "completed"} else None, transfer_id))
+    r.conn.execute("UPDATE pipeline_task SET transfer_job_id=?,failure_code=? WHERE id=?", (transfer_id, reason, task_id))
+    r.conn.commit()
+    baseline = r.conn.total_changes
+    job = {"id": "media:" + task_id, "domainTaskId": task_id, "updatedAt": at, "state": "failed", "events": []}
+    entries = [e for e in job_diagnostics(r.conn, job).entries if e.source == "transfer"]
+    assert not any(e.stage == "submitted" for e in entries)
+    assert any(e.stage == "created" for e in entries)
+    assert any(e.stage == "submit_prepared" for e in entries) is prepared
+    assert any(e.stage == "provider_check" for e in entries) is bool(provider)
+    assert any(e.stage == "provider_terminal" for e in entries) is (provider in {"failed", "completed"})
+    assert [e.state for e in entries if e.stage == "transfer_snapshot"] == [expected]
+    view = MediaJobProjection(r.conn, r.engine.store)._transfer_summary(r.engine.store.get_task(task_id))
+    assert view and view["transferState"] == expected and not view["canResubmit"]
+    assert r.conn.total_changes == baseline
+    r.client.list.assert_not_called()
+
+
+@pytest.mark.parametrize(("response","remote","expected"), [
+    ({"accepted": False, "duplicate": True}, "previous-attempt", "duplicate_unresolved"),
+    ({"accepted": False, "duplicate": True}, None, "duplicate_unresolved"),
+    ({"accepted": False}, "previous-attempt", "submission_unknown"),
+    ({"accepted": True, "provider_file_refs": [{"id":"fixture-private-file"}]}, None, "submitted"),
+    ({"providerState": "failed", "accepted": False}, "stale", "failed"),
+    ({"providerFileRefs": [{"id":"fixture-private-file"}]}, "stale", "submission_unknown"),
+    ({"accepted":"true","provider_state":{"malformed": True}}, None, "submission_unknown"),
+    ('{"accepted":true}', "stale", "submission_unknown"),
+])
+def test_legacy_saved_result_is_projected_without_exporting_raw_fields(recovery, response, remote, expected):
+    from app.routes.jobs import create_router as jobs_router
+    from app.job_center.read_model import JobReadModel
+    from app.job_center.store import JobStore
+
+    r = recovery
+    task_id, transfer_id = r.task["id"], r.transfer["id"]
+    raw = json.dumps({"result": response, "note":"fixture-private-secret"})
+    r.conn.execute("""UPDATE transfer_job SET state='transferring',receive_phase='submitted',submitted_at=?,
+        provider_receive_state=NULL,provider_receive_id=?,submit_result_json=?,discovered_files_json='[]'
+        WHERE id=?""", (iso(), remote, raw, transfer_id))
+    r.conn.execute("UPDATE pipeline_task SET transfer_job_id=?,failure_code=NULL,state='failed' WHERE id=?", (transfer_id, task_id))
+    r.conn.commit()
+    before = r.conn.total_changes
+    api = FastAPI()
+    api.include_router(jobs_router(SimpleNamespace(db_conn=SimpleNamespace(connection=lambda:r.conn),
+        job_read_model=JobReadModel(r.conn,JobStore(r.conn),tasks=r.engine.store))))
+    url = f"/api/v1/jobs/media:{task_id}"
+    with TestClient(api) as client:
+        detail = client.get(url)
+        diag = client.get(url+"/diagnostics")
+        exported = client.get(url+"/diagnostics?download=true")
+    assert detail.status_code == diag.status_code == exported.status_code == 200
+    assert detail.json()["transferState"] == expected and not detail.json().get("canResubmit", False)
+    assert exported.json() == diag.json() and "attachment;" in exported.headers["Content-Disposition"]
+    assert [e["state"] for e in exported.json()["entries"] if e["stage"]=="transfer_snapshot"] == [expected]
+    assert all(value not in exported.text for value in ("fixture-private-file","fixture-private-secret","previous-attempt","stale"))
+    assert r.conn.total_changes == before
+    r.client.list.assert_not_called()
+
+
+@pytest.mark.parametrize(("transfer_failure","other_task_failure","expected"), [
+    ("offline_unconfirmed", "share_receive_rejected", "submission_unknown"),
+    ("share_unavailable_uncertain", "offline_link_rejected", "submission_unknown"),
+    ("provider_receive_failed", "offline_unconfirmed", "failed"),
+])
+def test_local_transfer_failure_is_not_automatically_a_negative_receipt(recovery, transfer_failure, other_task_failure, expected):
+    from app.routes.jobs import create_router as jobs_router
+    from app.job_center.read_model import JobReadModel
+    from app.job_center.store import JobStore
+
+    r = recovery
+    task_id, transfer_id = r.task["id"], r.transfer["id"]
+    saved = r.engine.store.update_transfer(transfer_id, state="failed", failure_code=transfer_failure)
+    assert saved["state"] == saved["receive_phase"] == "failed"
+    r.conn.execute("UPDATE pipeline_task SET transfer_job_id=?,state='failed',failure_code=? WHERE id=?",
+                   (transfer_id, other_task_failure, task_id))
+    r.conn.commit()
+    before = r.conn.total_changes
+    api = FastAPI()
+    api.include_router(jobs_router(SimpleNamespace(db_conn=SimpleNamespace(connection=lambda:r.conn),
+        job_read_model=JobReadModel(r.conn, JobStore(r.conn), tasks=r.engine.store))))
+    url = f"/api/v1/jobs/media:{task_id}"
+    with TestClient(api) as client:
+        detail = client.get(url).json()
+        diagnostic = client.get(url+"/diagnostics").json()
+        exported = client.get(url+"/diagnostics?download=true").json()
+    assert detail["state"] == "failed" and detail["transferState"] == expected and not detail.get("canResubmit",False)
+    assert exported == diagnostic and [e["state"] for e in exported["entries"] if e["stage"]=="transfer_snapshot"] == [expected]
+    assert r.conn.total_changes == before and r.engine.store.get_transfer(transfer_id)["state"]=="failed"
+    r.client.list.assert_not_called()

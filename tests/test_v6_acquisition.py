@@ -141,10 +141,11 @@ def test_share_without_provider_ack_requires_its_own_frozen_batch(binding_kind, 
     [
         ("pending", "pending_transfer", None, False, False, "pending"),
         ("pending", "failed", "identity_prior_acquisition_requires_reconciliation",
-         False, False, "duplicate_unresolved"),
+         False, False, "prior_result_unverified"),
         ("submitting", "pending_transfer", None, True, False, "submitting"),
-        ("submitting", "failed", None, True, False, "reconciling"),
+        ("submitting", "failed", None, True, False, "submission_unknown"),
         ("transferring", "transferring", None, True, True, "submitted"),
+        ("transferring", "transferring", None, True, "id_only", "submission_unknown"),
         ("failed", "failed", None, True, False, "failed"),
     ],
 )
@@ -162,6 +163,7 @@ def test_task_details_do_not_claim_local_submission_was_accepted(
         "receive_phase": "submitted",
         "submitted_at": "2026-12-17T00:00:00+00:00" if sent else None,
         "provider_receive_id": "synthetic-receipt" if accepted else None,
+        "submit_result": {"result": {"accepted": True}} if accepted is True else None,
     }
     store = SimpleNamespace(get_transfer=lambda _: transfer, selected_candidate=lambda _: None)
     with closing(sqlite3.connect(":memory:")) as conn:
