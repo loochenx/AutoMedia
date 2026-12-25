@@ -43,7 +43,7 @@ test("处理原因筛选直达原任务、编号和文件核对", async ({ page 
   await expect(filter).toHaveValue("episode_mapping");
   await filter.selectOption("original_file");
   await page.getByRole("button", { name: /第三集/ }).click();
-  await page.getByRole("button", { name: "核对本集文件" }).click();
+  await page.getByRole("button", { name: "查看文件处理方式" }).click();
   await expect(page).toHaveURL(/\/subscriptions\/sub-review\?episode=2x3&task=files&action=files$/);
 
   await page.goBack();

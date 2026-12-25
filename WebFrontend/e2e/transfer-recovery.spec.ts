@@ -123,7 +123,7 @@ for (const mode of ["normal", "changed", "recheck"] as const) {
 
     await page.goto("/subscriptions/sub-a?episode=1x3&task=task-a&action=files");
     const dialog = page.getByRole("dialog");
-    const group = dialog.getByRole("combobox", { name: "同一转存的待指认分集" });
+    const group = dialog.getByRole("combobox", { name: "本次转存的相关分集" });
     await expect(group).toHaveValue("task-a");
     await expect(group.getByRole("option")).toHaveText(["主订阅 · S01E03", "另一订阅 · S02E01"]);
     if (recheck) {
@@ -140,7 +140,7 @@ for (const mode of ["normal", "changed", "recheck"] as const) {
       expect(confirmed).toEqual([]);
     }
     await dialog.getByRole("button", { name: "确认用于本集" }).click();
-    await expect(dialog).toHaveAccessibleName("另一订阅 · 为 S02E01 指认文件");
+    await expect(dialog).toHaveAccessibleName("另一订阅 · S02E01 · 原转存文件");
     expect(confirmed).toEqual(["task-a"]);
     if (changed) {
       await expect(dialog).toContainText("本集的原转存已变化");

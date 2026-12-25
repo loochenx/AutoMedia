@@ -246,7 +246,7 @@ describe("订阅详情的分集定位", () => {
     });
 
     renderPage("/subscriptions/sub-1?episode=2x9&task=task-9&action=files");
-    expect(await screen.findByRole("dialog", { name: "为 S02E09 指认文件" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "S02E09 · 原转存文件" })).toBeInTheDocument();
     expect(await screen.findByText("一念永恒.S03E02.mkv")).toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole("button", { name: "确认用于本集" })[0]);

@@ -19,8 +19,8 @@ export function candidateDialogTitle(episode: string | null) {
 
 function filesDialogTitle(episode: string | null) {
   const [season, number] = (episode || "").split("x");
-  if (!season || !number) return "指认转存回来的文件";
-  return `为 S${season.padStart(2, "0")}E${number.padStart(2, "0")} 指认文件`;
+  if (!season || !number) return "查看原转存文件";
+  return `S${season.padStart(2, "0")}E${number.padStart(2, "0")} · 原转存文件`;
 }
 
 type ReviewTask = components["schemas"]["TransferFileReviewTask"];
@@ -143,7 +143,7 @@ export function TransferFilePicker({
   const transferId = recovery?.transferId;
   const group = !verify && otherTask && transferId ? (
     <label className="field-group">
-      <span>同一转存的待指认分集</span>
+      <span>本次转存的相关分集</span>
       <select value={taskId} disabled={action.busy || files.isFetching} onChange={event => {
         const task = relatedTasks.find(item => item.taskId === event.target.value);
         if (task) onSelectTask({ task, transferId });
@@ -361,7 +361,7 @@ export function TransferFilePicker({
       </>}
       <ActionNotice feedback={action.feedback} />
       {excludedBatch && <details><summary>查看原文件（{rows.length}）</summary>
-        <ul>{rows.map(file => <li key={file.fileId}>{file.name} · {fileSizeLabel(file.size)}</li>)}</ul>
+        <ul>{rows.map(file => <li className="break-all" key={file.fileId}>{file.name} · {fileSizeLabel(file.size)}</li>)}</ul>
       </details>}
     </section>
   );

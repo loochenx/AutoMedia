@@ -488,15 +488,27 @@ def test_explicit_packs_and_mixed_captions_are_not_progress_only(caption):
 @pytest.mark.parametrize("mode,expected", [
     ("absent", "excludes_episode"), ("incomplete", "incomplete_manifest"),
     ("unknown", None), ("stale_claim", None), ("over_budget", None), ("wrong_identity", None),
+    ("withdrawn", None), ("withdrawn_incomplete", None), ("wrong_task_episode", None), ("root_rebound", None),
 ])
 def test_inbox_file_evidence_is_scoped_and_read_only(mismatch, mode, expected, monkeypatch):
     from app.job_center.decision_inbox import decision_page
     from app.job_center import file_review_evidence as projection
 
     r = mismatch
-    if mode in {"incomplete", "unknown"}:
+    if mode in {"incomplete", "withdrawn_incomplete", "unknown"}:
         r.engine.store.set_fields(r.task["id"], failure_code="file_identity_unconfirmed")
-        r.engine.store.update_transfer(r.transfer["id"], submit_result={"snapshotTruncated": True} if mode == "incomplete" else {})
+        r.engine.store.update_transfer(r.transfer["id"], submit_result={"snapshotTruncated": True} if mode != "unknown" else {})
+    if mode.startswith("withdrawn"):
+        with r.conn:
+            r.conn.execute("UPDATE episode_external_alias SET state='withdrawn' WHERE tmdb_id=? AND season=? AND episode=?",
+                           (r.task["tmdb_id"], r.task["season"], r.task["episode"]))
+        assert r.engine.transfer_recovery.review(r.task["id"]).reason_code == "delivery_episode_mapping_changed"
+    if mode == "wrong_task_episode":
+        with r.conn:
+            r.conn.execute("UPDATE pipeline_task SET episode=3 WHERE id=?", (r.task["id"],))
+    if mode == "root_rebound":
+        with r.conn:
+            r.conn.execute("UPDATE asset_root SET binding_version=binding_version+1 WHERE id=?", (r.original.root_id,))
     if mode == "over_budget":
         monkeypatch.setattr(projection, "MAX_FILES", 0)
     if mode == "stale_claim":

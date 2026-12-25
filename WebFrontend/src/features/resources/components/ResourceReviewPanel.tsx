@@ -14,7 +14,7 @@ const labels = {
   source:["选择资源","从已准备好的候选中选择来源。"],
   manual:["其他待办","查看阻塞原因与可用操作。"],
   original_request:["核对原请求","先确认已有转存或下载，不重复提交。"],
-  file_selection:["指认文件","核对原批次内应使用的文件。"],
+  file_selection:["原转存文件","查看原转存记录与可用操作。"],
   identity_conflict:["文件身份冲突","先处理已绑定的文件或编号冲突。"],
   media_spec:["核验实际规格","来源标题不等于实际视频轨道。"],
   ownership:["确认文件归属","用户提供的原文件不会自动处理。"],
@@ -30,7 +30,7 @@ function mediaEntry(job:JobSummary): Entry {
   }
   if (code === "file_target_conflict") return {...base, category:"identity_conflict", action:"核对文件身份"};
   if (["file_not_matched","file_identity_unconfirmed"].includes(code || "")) {
-    return {...base, href:action?.href || base.href, action:"指认文件", category:"file_selection"};
+    return {...base, href:action?.href || base.href, action:"查看文件处理方式", category:"file_selection"};
   }
   if (code === "provider_unconfirmed" || action?.code === "original_request") {
     return {...base, href:action?.href || base.href, action:"查看原请求", category:"original_request"};
