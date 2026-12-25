@@ -151,7 +151,7 @@ class MediaJobProjection:
         phase = transfer_observation(
             state=transfer.get("state"), phase=transfer.get("receive_phase"),
             prepared=bool(submitted_at), provider_state=transfer.get("provider_receive_state"),
-            saved_result=provider_result,
+            saved_result=provider_result, transfer_failure=failure_code,
             task_state=task.get("state"), task_failure=task.get("failure_code"),
         )
         transfer_type = candidate.get("transfer_type") or transfer_type_for_url(

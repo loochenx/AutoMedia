@@ -509,3 +509,35 @@ def test_legacy_saved_result_is_projected_without_exporting_raw_fields(recovery,
     assert all(value not in exported.text for value in ("fixture-private-file","fixture-private-secret","previous-attempt","stale"))
     assert r.conn.total_changes == before
     r.client.list.assert_not_called()
+
+
+@pytest.mark.parametrize(("transfer_failure","other_task_failure","expected"), [
+    ("offline_unconfirmed", "share_receive_rejected", "submission_unknown"),
+    ("share_unavailable_uncertain", "offline_link_rejected", "submission_unknown"),
+    ("provider_receive_failed", "offline_unconfirmed", "failed"),
+])
+def test_local_transfer_failure_is_not_automatically_a_negative_receipt(recovery, transfer_failure, other_task_failure, expected):
+    from app.routes.jobs import create_router as jobs_router
+    from app.job_center.read_model import JobReadModel
+    from app.job_center.store import JobStore
+
+    r = recovery
+    task_id, transfer_id = r.task["id"], r.transfer["id"]
+    saved = r.engine.store.update_transfer(transfer_id, state="failed", failure_code=transfer_failure)
+    assert saved["state"] == saved["receive_phase"] == "failed"
+    r.conn.execute("UPDATE pipeline_task SET transfer_job_id=?,state='failed',failure_code=? WHERE id=?",
+                   (transfer_id, other_task_failure, task_id))
+    r.conn.commit()
+    before = r.conn.total_changes
+    api = FastAPI()
+    api.include_router(jobs_router(SimpleNamespace(db_conn=SimpleNamespace(connection=lambda:r.conn),
+        job_read_model=JobReadModel(r.conn, JobStore(r.conn), tasks=r.engine.store))))
+    url = f"/api/v1/jobs/media:{task_id}"
+    with TestClient(api) as client:
+        detail = client.get(url).json()
+        diagnostic = client.get(url+"/diagnostics").json()
+        exported = client.get(url+"/diagnostics?download=true").json()
+    assert detail["state"] == "failed" and detail["transferState"] == expected and not detail.get("canResubmit",False)
+    assert exported == diagnostic and [e["state"] for e in exported["entries"] if e["stage"]=="transfer_snapshot"] == [expected]
+    assert r.conn.total_changes == before and r.engine.store.get_transfer(transfer_id)["state"]=="failed"
+    r.client.list.assert_not_called()

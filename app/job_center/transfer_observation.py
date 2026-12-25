@@ -4,9 +4,13 @@ from __future__ import annotations
 
 def transfer_observation(
     *, state: str | None, phase: str | None, prepared: bool,
-    provider_state: str | None, saved_result: object,
+    provider_state: str | None, saved_result: object, transfer_failure: str | None,
     task_state: str | None, task_failure: str | None,
 ) -> str | None:
+    # The worker stops after an ambiguous external write; the local failure
+    # is not a negative receipt. Only use *this transfer's* reason.
+    if state == "failed" and transfer_failure in {"offline_unconfirmed", "share_unavailable_uncertain"}:
+        return "submission_unknown"
     # v25 populated every transfer row with 'submitted', even before a permit.
     if phase != "submitted":
         return phase or state

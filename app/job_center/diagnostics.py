@@ -38,7 +38,7 @@ def job_diagnostics(conn: sqlite3.Connection, job: dict[str, Any]) -> Diagnostic
                                                   stage="hold", code=task["delivery_hold_reason"]))
         for row in conn.execute(
             """SELECT id, created_at, submitted_at, provider_checked_at, provider_terminal_at,
-                      last_receive_checked_at, updated_at, state, receive_phase, provider_receive_state,
+                      last_receive_checked_at, updated_at, state, receive_phase, provider_receive_state, transfer_job.failure_code,
                       CASE WHEN json_type(CASE WHEN json_valid(submit_result_json) THEN submit_result_json ELSE '{}' END, '$.result')='object'
                          THEN json_extract(submit_result_json, '$.result') END AS saved_result,
                       guard.authorized_at
@@ -62,7 +62,8 @@ def job_diagnostics(conn: sqlite3.Connection, job: dict[str, Any]) -> Diagnostic
             observed = transfer_observation(
                 state=row["state"], phase=row["receive_phase"], prepared=bool(row["submitted_at"]),
                 provider_state=row["provider_receive_state"], saved_result=json.loads(row["saved_result"]) if row["saved_result"] is not None else None,
-                task_state=task["state"] if direct else None, task_failure=task["failure_code"] if direct else None,
+                transfer_failure=row["failure_code"], task_state=task["state"] if direct else None,
+                task_failure=task["failure_code"] if direct else None,
             )
             report.entries.append(DiagnosticEntry(source="transfer", id=row["id"], at=row["updated_at"],
                                                   state=observed, stage="transfer_snapshot"))
