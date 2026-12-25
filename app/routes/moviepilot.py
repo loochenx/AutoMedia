@@ -7,6 +7,7 @@ from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from app.api_utils import redacted_http_error
 from app.application.player_access import PlayerAccess
@@ -85,7 +86,7 @@ def create_router(services: Any, security: SecurityManager) -> APIRouter:
             values = {key: value[0] for key, value in form.items() if len(value) == 1}
         else:
             values = await body(request)
-        return access().login(request, values.get("username"), values.get("password"))
+        return await run_in_threadpool(access().login, request, values.get("username"), values.get("password"))
 
     @router.get("/subscribe/user/{username}", dependencies=[Depends(require_player)])
     async def listing(username: str):

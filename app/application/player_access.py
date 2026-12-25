@@ -59,14 +59,17 @@ class PlayerAccess:
     def login(self, request: Request, username: object, password: object) -> dict:
         self.require_enabled()
         key = self.security.client_key(request)
-        self.security.rate_limiter.check(key)
-        if (not isinstance(username, str) or not isinstance(password, str)
-                or not self.security.verify_credentials(username, password)):
-            self.security.rate_limiter.record_failure(key)
-            raise HTTPException(401, "用户名或密码错误")
+        with self.security.rate_limiter.attempt(key):
+            account = (self.security.verified_account(username, password)
+                       if isinstance(username, str) and isinstance(password, str) else None)
+            if not account:
+                self.security.rate_limiter.record_failure(key)
+                raise HTTPException(401, "用户名或密码错误")
         token = "ma-player-" + secrets.token_urlsafe(32)
         now = int(time.time())
         tag = self.sync_credentials()
+        if tag != self.security.player_credential_tag(account):
+            raise HTTPException(401, "播放器登录配置已变化，请重新登录")
         with self.conn:
             issued = self.conn.execute(
                 """INSERT INTO player_session

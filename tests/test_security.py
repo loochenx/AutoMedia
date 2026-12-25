@@ -9,6 +9,14 @@ from fastapi import HTTPException
 from app.security import LoginRateLimiter, SecurityManager, redact_sensitive
 
 
+@pytest.fixture(autouse=True)
+def console_db(tmp_path, monkeypatch):
+    from app.config import AppPaths
+    from app.db import Database
+    monkeypatch.setattr(AppPaths, "DB", tmp_path / "security.sqlite")
+    Database.initialize()
+
+
 def test_session_round_trip_tamper_and_expiry(monkeypatch):
     manager = SecurityManager()
     manager.validate_configuration()

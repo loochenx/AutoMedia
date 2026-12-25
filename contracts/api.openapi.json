@@ -1,6 +1,52 @@
 {
   "components": {
     "schemas": {
+      "AccountChange": {
+        "properties": {
+          "currentPassword": {
+            "format": "password",
+            "title": "Currentpassword",
+            "type": "string",
+            "writeOnly": true
+          },
+          "newPassword": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Newpassword"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "currentPassword"
+        ],
+        "title": "AccountChange",
+        "type": "object"
+      },
+      "AccountStatus": {
+        "properties": {
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username"
+        ],
+        "title": "AccountStatus",
+        "type": "object"
+      },
       "AcquisitionAccepted": {
         "properties": {
           "id": {
@@ -8128,8 +8174,15 @@
       "LoginPayload": {
         "properties": {
           "password": {
+            "format": "password",
             "title": "Password",
-            "type": "string"
+            "type": "string",
+            "writeOnly": true
+          },
+          "remember": {
+            "default": false,
+            "title": "Remember",
+            "type": "boolean"
           },
           "username": {
             "title": "Username",
@@ -23103,6 +23156,60 @@
           }
         },
         "summary": "Versions"
+      }
+    },
+    "/api/v1/auth/account": {
+      "get": {
+        "operationId": "account_api_v1_auth_account_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Account"
+      },
+      "post": {
+        "operationId": "change_account_api_v1_auth_account_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogoutResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Change Account"
       }
     },
     "/api/v1/auth/login": {
