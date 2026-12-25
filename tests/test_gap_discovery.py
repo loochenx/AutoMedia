@@ -518,3 +518,47 @@ def test_historical_transfer_does_not_advertise_current_wait_or_next_check(setup
     assert info["historicalTransfer"] and info["providerState"] == "pending"
     assert info["elapsedSeconds"] is None and info["nextCheckAt"] is None
     assert conn.execute("SELECT state,provider_receive_state FROM transfer_job").fetchone()[:] == ("completed", "pending")
+
+
+def test_shared_channel_hits_are_not_decisions_for_each_gap(setup, monkeypatch):
+    """One title lookup returned hits. No per-episode match/transfer was made."""
+    from app.job_center.media_projection import MediaJobProjection
+    from app.services.episode_gaps import Evidence
+    from app.services.gap_activity import CHANNEL_HITS, CHANNEL_HISTORY, LEGACY_CHANNEL_HITS
+
+    conn, engine, center, first = setup
+    sub = engine.subscription_repo.get(first["subscription_id"])
+    other, _ = engine.store.create_task(sub, 1, 2)
+    asyncio.run(engine._search(other))
+    ids = [first["id"], other["id"]]
+    discover = AsyncMock(return_value=[Evidence("Fixture", "测试剧", "全剧", 17, "已检索")])
+    monkeypatch.setattr(type(center.gap_jobs), "discover", discover)
+    jid = center.enqueue_gap_search(ids, False)
+    asyncio.run(center._worker_step(None))
+    assert discover.await_count == 1
+    job = center.store.get(jid)
+    assert (job["state"], job["stage"]) == ("succeeded", "gap_hits")
+    def relation_titles():
+        return [r[0] for r in conn.execute(
+            "SELECT title FROM job_relation WHERE job_id=? AND relation_type='gap_search'", (jid,))]
+    assert relation_titles() == [CHANNEL_HITS] * 2
+    def verify_rows():
+        page = gap_page(conn, engine.snapshots, limit=30, offset=0, group="all")
+        rows = {r["taskId"]: r for r in page["items"]}
+        assert set(rows) == set(ids)
+        for tid, row in rows.items():
+            assert row["group"] == "unavailable" and row["reason"] == "尚无已核对的本集资源"
+            assert row["nextSearchAt"] and not row["requiresDecision"] and not row["decisionLabel"]
+            assert (row["episodeWork"]["resultScope"], row["episodeWork"]["result"]) == ("channels", CHANNEL_HISTORY)
+            assert row["episodeWork"] == MediaJobProjection(conn, engine.store).detail(tid)["episodeWork"]
+            assert row["searches"][0]["hits"] == 17 and row["searches"][0]["scope"] == "全剧"
+        assert not conn.execute("SELECT 1 FROM transfer_job").fetchone()
+        assert not conn.execute("SELECT 1 FROM asset_delivery_receipt").fetchone()
+    verify_rows()
+    # Legacy stored text is human-readable evidence, not a decision. Do not migrate/rewrite.
+    with conn:
+        conn.execute("UPDATE job_relation SET title=? WHERE job_id=? AND relation_type='gap_search'",
+                     (LEGACY_CHANNEL_HITS, jid))
+    before = conn.total_changes
+    verify_rows()
+    assert relation_titles() == [LEGACY_CHANNEL_HITS] * 2 and conn.total_changes == before

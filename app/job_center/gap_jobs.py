@@ -13,7 +13,7 @@ from app.domain import subscription_titles
 from app.pipeline_store import iso, utcnow
 from app.repositories import write_transaction
 from app.services.gap_activity import (
-    record_search_result, save_search_request, save_search_scope, search_relations, search_request,
+    CHANNEL_HITS, LEGACY_CHANNEL_HITS, record_search_result, save_search_request, save_search_scope, search_relations, search_request,
 )
 from app.services.episode_gap_query import verified_gap_ids
 from app.services.episode_gaps import Evidence, age_days, enabled, has_due, save_round, searchable_tasks
@@ -31,7 +31,6 @@ if TYPE_CHECKING:
 _SKIPPED = "库存或任务条件已变化，本轮未检索"
 _UNCONFIGURED = "未配置可用来源"
 _PARTIAL = "部分渠道未完成检索，等待重试"
-_HITS = "检索到资源，待核对匹配"
 _EMPTY = "本轮未找到资源"
 
 
@@ -44,8 +43,8 @@ def _search_summary(results: set[str | None]) -> tuple[str, str]:
         return "gap_partial", "部分检索未完成"
     if results == {_EMPTY}:
         return "gap_empty", _EMPTY
-    if _HITS in results:
-        return "gap_hits", _HITS
+    if results.intersection({CHANNEL_HITS, LEGACY_CHANNEL_HITS}):
+        return "gap_hits", CHANNEL_HITS
     return "gap_finished", "本轮检索已结束"
 
 
@@ -264,7 +263,7 @@ class GapJobs:
                 facts = await self.discover(job, sub, selected[index], meta["deep"])
                 self.center._checkpoint(job["id"])
                 outcome = (_UNCONFIGURED if not facts else _PARTIAL if not all(f.complete for f in facts)
-                           else _HITS if any(f.hits for f in facts) else _EMPTY)
+                           else CHANNEL_HITS if any(f.hits for f in facts) else _EMPTY)
                 with write_transaction(self.conn):
                     save_round(self.conn, selected, facts)
                     record_search_result(self.conn, job["id"], [t["id"] for t in selected], outcome)

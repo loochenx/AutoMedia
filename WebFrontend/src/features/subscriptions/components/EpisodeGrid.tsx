@@ -2,7 +2,7 @@ import { type RefObject } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { usePosterListReturn } from "../../../shared/components/posterReturn";
 import { Empty, FilterBar, SegmentedFilter, Status } from "../../../shared/ui";
-import { episodeWorkActive, episodeWorkLabel } from "../../episodes/episodeWork";
+import { channelSearchHistory, episodeWorkActive, episodeWorkLabel } from "../../episodes/episodeWork";
 import { jobDetailUrl } from "../../jobs/presentation";
 import type { SubscriptionEpisode } from "../../../types";
 import { dateTimeLabel, episodeAliasLabel, episodeCode, episodeOutputLabel, episodeStatusLabel, pipelineStageLabel, resourceWaitLabels } from "../../../uiLabels";
@@ -202,7 +202,7 @@ export function EpisodeCard({
       {resourceWait && !(waitingForSource && activeWork) && <p className="muted">{resourceWaitLabels[resourceWait.reason]}
         {resourceWait.nextSearchAt && ` · 下次补搜计划 ${dateTimeLabel(resourceWait.nextSearchAt)}`}
         {resourceWait.retryAt && ` · 重试时间 ${dateTimeLabel(resourceWait.retryAt)}`}</p>}
-      {!movie && episode.episodeWork && !previousEmptySearch && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
+      {!movie && episode.episodeWork && !previousEmptySearch && !channelSearchHistory(episode.episodeWork) && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
       {!movie && taskId && episode.inventoryState !== "present" &&
         <Link className="button-link" data-poster-id={originId}
           onClick={event => {

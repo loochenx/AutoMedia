@@ -10,7 +10,15 @@ export function episodeWorkActive(work?: Work | null) {
   return !!work && ["queued", "running", "waiting_retry"].includes(work.state);
 }
 
+// Old servers emitted this aggregate text on every member of the batch.
+// Never let it impersonate a live per-episode decision during a rolling update.
+export function channelSearchHistory(work?: Work | null) {
+  return work?.kind === "search" && work.state === "succeeded"
+    && (work.resultScope === "channels" || work.result === "检索到资源，待核对匹配");
+}
+
 export function episodeWorkLabel(work: Work) {
+  if (channelSearchHistory(work)) return "检索渠道有返回，未核实到具体分集";
   if (work.result) return work.result;
   const verb = work.kind === "review" ? "核查原转存" : "补搜";
   switch (work.state) {

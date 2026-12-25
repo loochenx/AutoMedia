@@ -3808,6 +3808,18 @@
             ],
             "title": "Result"
           },
+          "resultScope": {
+            "anyOf": [
+              {
+                "const": "channels",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resultscope"
+          },
           "state": {
             "enum": [
               "queued",
@@ -22012,7 +22024,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.5.0"
+    "version": "6.5.1"
   },
   "openapi": "3.1.0",
   "paths": {

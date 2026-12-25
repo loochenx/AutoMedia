@@ -247,7 +247,7 @@ describe("任务详情", () => {
   it.each([
     ["gap_empty", "本轮未找到资源"],
     ["gap_partial", "部分检索未完成"],
-    ["gap_hits", "检索到资源，待核对匹配"],
+    ["gap_hits", "检索渠道有返回"],
     ["succeeded", "本轮检索已结束"],
   ])("补搜任务按实际检索结果显示 %s", async (stage, label) => {
     mountDetail({ id: "search", kind: "episode_gap_search", title: "缺集补搜", module: "resources",

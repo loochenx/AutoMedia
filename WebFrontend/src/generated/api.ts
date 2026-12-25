@@ -5058,6 +5058,8 @@ export interface components {
             nextRunAt?: string | null;
             /** Result */
             result?: string | null;
+            /** Resultscope */
+            resultScope?: "channels" | null;
             /**
              * State
              * @enum {string}

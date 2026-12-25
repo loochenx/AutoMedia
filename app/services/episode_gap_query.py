@@ -223,6 +223,10 @@ def gap_page(
                     wait = waits.get(task_id or "", {})
                     category, reason = _state(task, wait, can_search)
                     operation = work.get(task_id or "")
+                    if category == "unavailable" and operation and operation.get("resultScope") == "channels":
+                        # The search returned links for the show, not an identified
+                        # candidate for this episode. Keep the ordinary retry plan.
+                        reason = "尚无已核对的本集资源"
                     active = bool(operation and operation["state"] in ACTIVE)
                     if active:
                         category = "processing"
