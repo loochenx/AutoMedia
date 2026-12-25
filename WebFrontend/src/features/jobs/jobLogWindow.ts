@@ -9,7 +9,7 @@ const active = new Set(["queued", "running", "waiting_user", "waiting_resource",
 function instant(value?: string | null) {
   const iso = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
   const day = value?.match(iso)?.[1];
-  if (!day || !value) return NaN;
+  if (!day || !value || day.startsWith("0000")) return NaN;
   const midnight = new Date(day + "T00:00:00Z");
   if (!Number.isFinite(midnight.valueOf()) || midnight.toISOString().slice(0, 10) !== day) return NaN;
   return Date.parse(value);
@@ -24,16 +24,32 @@ export function terminalLogState(job: Pick<Evidence, "kind" | "pipelineState" | 
 
 /** A time filter on global logs, not a per-task trace. Never use updatedAt: edits can postdate execution. */
 export function jobLogWindow(job: Evidence): URLSearchParams | null {
-  const start = job.startedAt || job.createdAt;
+  const transitions = (job.events || []).filter(e => e.fromState && e.toState && e.fromState !== e.toState);
+  let start = job.startedAt || job.createdAt;
+  // Media uses its creation time; job_run keeps its first lease time across a retry.
+  // Either can span months. Only a new attempt's explicit transition can move since.
+  const settled = (state?: string | null) => !!state && ["failed", "cancelled", "completed", "adopted", "succeeded"].includes(state);
+  let ended = false, missingRestart = false;
+  for (const change of transitions) {
+    const leavesTerminal = settled(change.fromState);
+    if (leavesTerminal && !settled(change.toState)) {
+      const resumed = instant(change.createdAt);
+      missingRestart = !Number.isFinite(resumed) || resumed < instant(start);
+      start = change.createdAt;
+    } else if (ended || leavesTerminal) {
+      missingRestart = true;
+    }
+    ended = settled(change.toState);
+  }
+  const terminal = terminalLogState(job);
+  if (missingRestart || (ended && !terminal)) return null;
   const since = instant(start);
   if (!start || !Number.isFinite(since)) return null;
   const result = new URLSearchParams({ view: "logs", since: start });
-  const terminal = terminalLogState(job);
   if (!terminal) return active.has(job.state) ? result : null;
 
   // Only an actual state change establishes when the current run ended. Same-state
   // notes, a linked child's result, an earlier failed attempt, and maintenance don't.
-  const transitions = (job.events || []).filter(e => e.fromState && e.toState && e.fromState !== e.toState);
   const last = transitions[transitions.length - 1];
   const eventEnd = last?.toState === terminal ? last.createdAt : null;
   // pipeline_task.completed_at records entry into the library, not subsequent failure/cancellation.

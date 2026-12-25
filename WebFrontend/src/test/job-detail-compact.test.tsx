@@ -422,6 +422,19 @@ describe("任务详情", () => {
   });
 
   it.each([
+    ["running", null], ["failed", "2026-12-23T10:00:00Z"],
+  ] as const)("普通作业原地重试后 %s 使用本轮重新排队时间", async (state, completedAt) => {
+    const retryAt = "2026-12-23T09:50:00Z";
+    const events = [failedEvent, {id:"retry",fromState:"failed",toState:"queued",createdAt:retryAt}];
+    mountDetail({...mediaFailure,kind:"resource_fetch",pipelineState:null,state,startedAt:logStart,completedAt,
+      events:completedAt ? [...events,{...failedEvent,id:"again",fromState:"running",createdAt:completedAt}] : events});
+    const link = await screen.findByRole("link",{name:"查看同期运行日志"});
+    const q = new URL(link.getAttribute("href")!, "http://localhost").searchParams;
+    expect(q.get("since")).toBe(retryAt);
+    expect(q.get("until")).toBe(completedAt);
+  });
+
+  it.each([
     ["没有结束时间", {}],
     ["只剩同状态备注", {events:[note]}],
     ["重试后旧失败不能作为新失败的终点", {events:[failedEvent,{id:"retry",fromState:"failed",toState:"transferring",createdAt:editedAt}]}],
@@ -429,6 +442,10 @@ describe("任务详情", () => {
     ["错误的时间顺序", {events:[{...failedEvent,createdAt:"2025-01-01T00:00:00Z"}]}],
     ["损坏的日期", {events:[{...failedEvent,createdAt:"not-a-date"}]}],
     ["后端无法解析的数字日期", {events:[{...failedEvent,createdAt:"99"}]}],
+    ["年份必须在后端有效", {events:[{...failedEvent,createdAt:"0000-12-01T12:00:00Z"}]}],
+    ["中间重试依据缺失", {events:[failedEvent,{...failedEvent,id:"last",createdAt:editedAt}]}],
+    ["活动状态与最后的失败记录矛盾", {state:"running",pipelineState:"organizing",events:[failedEvent]}],
+    ["重试时刻不可信", {events:[failedEvent,{id:"retry",fromState:"failed",toState:"transferring",createdAt:"bad"}, {...failedEvent,id:"last",createdAt:editedAt}]}],
     ["不存在的日期", {events:[{...failedEvent,createdAt:"2027-02-31T12:00:00Z"}]}],
     ["无法识别的状态", {kind:"other",state:"unknown",pipelineState:null}],
   ])("%s 不生成打开至今的同期链接", async (_name, data) => {
