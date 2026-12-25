@@ -169,6 +169,7 @@ class EpisodeWork(BaseModel):
     updatedAt: str
     nextRunAt: str | None = None
     result: str | None = None
+    resultScope: Literal["channels"] | None = None
 
 
 class JobSummary(TaskStatus):

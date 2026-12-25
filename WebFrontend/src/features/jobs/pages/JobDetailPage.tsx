@@ -13,7 +13,7 @@ import { ApiError, api, post, safeExternalUrl } from "../../../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../../../shared/ui";
 import { stateLabel } from "../JobTrackerContext";
 import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
-import { checkEpisodeSearch, episodeWorkActive, episodeWorkLabel, queueEpisodeSearch, refreshEpisodeViews } from "../../episodes/episodeWork";
+import { channelSearchHistory, checkEpisodeSearch, episodeWorkActive, episodeWorkLabel, queueEpisodeSearch, refreshEpisodeViews } from "../../episodes/episodeWork";
 import { PipelineSteps, timeoutReason, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobDetailUrl, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../presentation";
 import { gapOriginUrl, listUrl } from "../../../shared/lib/detailNav";
 import type { JobDetail } from "../../../types";
@@ -141,10 +141,10 @@ export function JobDetailPage() {
   const diagnosticUrl = `/api/v1/jobs/${encodeURIComponent(job.id)}/diagnostics`;
   const inSearch = searchIsCurrent(job);
   // A previous search stays useful as history, not as the live transfer status.
-  const hiddenSearchWork = job.episodeWork?.kind === "search" && !inSearch;
+  const hiddenSearchWork = job.episodeWork?.kind === "search" && (!inSearch || channelSearchHistory(job.episodeWork));
   const work = hiddenSearchWork ? null : job.episodeWork;
   const lastSearch = hiddenSearchWork && !episodeWorkActive(job.episodeWork) ? job.episodeWork : null;
-  const workPending = episodeWorkActive(work) || Boolean(inSearch && acceptedSearch && work?.jobId !== acceptedSearch);
+  const workPending = episodeWorkActive(work) || Boolean(inSearch && acceptedSearch && job.episodeWork?.jobId !== acceptedSearch);
   const historicalTransfer = job.historicalTransfer ?? (
     Boolean(job.transferState) && (["failed", "cancelled", "succeeded"].includes(job.state)
       || ["completed", "failed", "cancelled", "timed_out"].includes(job.transferState || ""))

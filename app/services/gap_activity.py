@@ -8,6 +8,12 @@ from app.repositories import write_transaction
 
 ACTIVE = ("queued", "running", "waiting_retry")
 
+# Discovery is performed once per show and shared by several episode jobs.
+# Store a fact, not a request for the user to confirm each participating episode.
+CHANNEL_HITS = "检索渠道有返回"
+LEGACY_CHANNEL_HITS = "检索到资源，待核对匹配"
+CHANNEL_HISTORY = "渠道有返回，不代表已匹配本集"
+
 
 def search_relations(conn: sqlite3.Connection, task_ids: list[str], *, active_only: bool = False) -> dict[str, dict]:
     if not task_ids:
@@ -58,10 +64,13 @@ def episode_activity(conn: sqlite3.Connection, task_to_transfer: dict[str, str |
             row, kind = search, "search"
         else:
             continue
+        raw_result = row.get("episode_result")
+        shared_hits = kind == "search" and raw_result in (CHANNEL_HITS, LEGACY_CHANNEL_HITS)
         results[task_id] = {
             "jobId": row["id"], "kind": kind, "state": row["state"], "updatedAt": row["updated_at"],
             "nextRunAt": row["next_run_at"] if row["state"] == "waiting_retry" else None,
-            "result": row.get("episode_result"),
+            "result": CHANNEL_HISTORY if shared_hits else raw_result,
+            "resultScope": "channels" if shared_hits else None,
         }
     return results
 

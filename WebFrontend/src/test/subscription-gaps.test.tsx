@@ -70,6 +70,19 @@ describe("缺集管理", () => {
     expect(posts).toEqual([]);
   });
 
+  it("历史查询计数不等于本集候选数，排队也不是零命中", async () => {
+    const { posts } = mount([{ ...first, searches: [
+      { ...first.searches[0], source:"PanSou", status:"缓存有效", scope:"深度搜索", query:"测试剧", hits:17 },
+      { ...first.searches[0], source:"Telegram", status:"等待继续检索", scope:"近 90 天", query:"测试剧", hits:0 },
+    ] }]);
+    const row = within(await screen.findByRole("article", {name:"测试剧 S02E01"}));
+    fireEvent.click(row.getByText("检索记录 · 2"));
+    expect(row.getByText(/本次查询返回 17 条/)).toBeVisible();
+    expect(row.getByText(/Telegram · 等待继续检索/)).toBeVisible();
+    expect(row.queryByText(/返回 0 条|17 个候选/)).toBeNull();
+    expect(posts).toEqual([]);
+  });
+
   it("没有检索记录或替代来源时，不展示空的诊断卡或说明", async () => {
     mount([{ ...first, searches: [], alternatives: [] }]);
     const row = within(await screen.findByRole("article", { name: "测试剧 S02E01" }));

@@ -207,7 +207,7 @@ function SearchHistory({ gap }: { gap: Gap }) {
     {gap.firstSeenAt && <p>首次发现 {dateTimeLabel(gap.firstSeenAt)}</p>}
     {gap.searches.map((item, index) => <p key={index}>
       <strong>{sourceLabel(item.source)} · {item.status}</strong>
-      {" · "}{item.hits} 条 · {dateTimeLabel(item.checkedAt)}
+      {item.hits > 0 && <> · 本次查询返回 {item.hits} 条</>} · {dateTimeLabel(item.checkedAt)}
       {(item.scope || item.query) && <><br />{[item.scope, item.query].filter(Boolean).join(" · ")}</>}
     </p>)}
   </details>;
