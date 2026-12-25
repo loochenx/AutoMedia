@@ -31,5 +31,22 @@ it("再次打开原订阅时保留其原始队列，不把另一集或另一条�
   const parent=open();
   const child={subscriptionBack:"/subscriptions/series?episode=1x67",subscriptionParentState:parent};
   expect(readJobSubscriptionVisit(open("media:child","series","1x67",child),"series","1x67")?.to).toBe("/jobs/media%3Aexample");
-  expect(open("media:child","series","1x68",child)).toBeUndefined();
+  expect(readJobSubscriptionVisit(open("media:child","series","1x68",child),"series","1x68")).toBeUndefined();
+});
+
+it("真实待办只保留原行与页游标，不重新打开决策或沿用动作",()=>{
+  const d={originId:"media:example",scope:"resources",inboxPath:"/jobs/inbox",pageCursor:"page-b",cursor:"next",
+    canonical:true,hasMore:true};
+  const v=open(undefined,undefined,undefined,{decision:d,jobSearch:"scope=resources&action=select",backgroundLocation:{pathname:"/other"}});
+  const s=readJobSubscriptionVisit(v,"series","1x67")!.state;
+  expect(s.inboxReturn).toEqual({inboxPath:"/jobs/inbox",scope:"resources",search:"scope=resources&after=page-b",originId:"media:example"});
+  expect(s).not.toHaveProperty("decision");expect(s).not.toHaveProperty("backgroundLocation");
+});
+it("不接受冒用的原订阅、其他集的缺集范围、或不匹配的待办",()=>{
+  const p={subscriptionBack:"/subscriptions/another",subscriptionParentState:open()};
+  expect(open(undefined,undefined,undefined,p)).toBeUndefined();
+  const v=jobSubscriptionVisit("media:example","series","1x67",
+    {decision:{scope:"all",inboxPath:"/jobs/inbox",originId:"media:other"}},"?gapOrigin=subscriptionId%3Dseries%26episode%3D68");
+  const s=readJobSubscriptionVisit(v,"series","1x67")!.state;
+  expect(s.gapSearch).toBeUndefined();expect(s.inboxReturn).toBeUndefined();
 });

@@ -87,7 +87,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   ) : typeof returnState?.episodeActionBack === "string" && /^\/jobs\/[^/]+$/.test(returnState.episodeActionBack) ? (
     <Link className="detail-back" to={returnState.episodeActionBack} state={returnState.jobReturnState}>返回任务详情</Link>
   ) : gapOrigin ? (
-    <DetailBackLink to={gapOrigin}>返回缺集管理</DetailBackLink>
+    <DetailBackLink to={gapOrigin} state={returnState?.rowAnchor ? {rowAnchor:returnState.rowAnchor} : undefined}>返回缺集管理</DetailBackLink>
   ) : (
     <DetailBackLink to={mediaOrigin ?? listUrl(subscriptionListPath, params)}>
       {mediaOrigin ? "返回媒体详情" : params.get("discover") === "1" ? "返回搜索结果" : fromArchived ? "返回已归档" : "返回我的订阅"}

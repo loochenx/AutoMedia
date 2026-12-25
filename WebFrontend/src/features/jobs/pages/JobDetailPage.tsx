@@ -1,3 +1,4 @@
+import { readInboxReturn } from "../jobSubscriptionVisit";
 import { JobSubscriptionLink } from "../components/JobSubscriptionLink";
 import { jobLogWindow } from "../jobLogWindow";
 import { relatedJobOrigin } from "../jobListOrigin";
@@ -340,9 +341,12 @@ export function JobDetailPage() {
 
 function BackLink() {
   const { state, search: locationSearch } = useLocation();
+  const {jobId = ""} = useParams();
+  const inbox = readInboxReturn(state?.inboxReturn, jobId);
+  if (inbox) return <DetailBackLink to={inbox.inboxPath+(inbox.search ? "?"+inbox.search : "")} state={{reviewFocus:inbox.originId,reviewFocusExact:true}}>返回待办</DetailBackLink>;
   const gaps = gapOriginUrl(new URLSearchParams(locationSearch), state?.gapSearch);
   if (gaps) {
-    return <DetailBackLink to={gaps}>返回缺集管理</DetailBackLink>;
+    return <DetailBackLink to={gaps} state={state?.rowAnchor ? {rowAnchor:state.rowAnchor} : undefined}>返回缺集管理</DetailBackLink>;
   }
   if (typeof state?.subscriptionBack === "string" && /^\/subscriptions\/[^/]/.test(state.subscriptionBack)) {
     return <DetailBackLink to={state.subscriptionBack} state={{ ...state.subscriptionParentState, taskOriginKey: state.taskOriginKey }}>返回订阅</DetailBackLink>;

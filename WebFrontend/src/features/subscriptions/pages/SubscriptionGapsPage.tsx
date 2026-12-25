@@ -143,7 +143,8 @@ export function SubscriptionGapsPage() {
                         if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey)
                           gapList.remember(gapId(gap));
                       }}
-                      to={withGapOrigin(subscriptionUrl(gap), params)} state={{ ...returnState, posterReturnKey: gapList.returnKey }}>
+                      to={withGapOrigin(subscriptionUrl(gap), params)} state={{ ...returnState, posterReturnKey: gapList.returnKey,
+                        rowAnchor:{id:gapId(gap), url:gapListUrl(params), top:window.scrollY, pages:1} }}>
                       {!grouped && `${gap.title} · `}{episodeCoordinateLabel(gap.season, gap.episode)}
                     </Link></strong>
                     {!grouped && <Status value={gap.group === "review" ? "warning" : gap.group === "processing" ? "running" : "muted"}
@@ -170,7 +171,8 @@ export function SubscriptionGapsPage() {
                       if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey)
                         gapList.remember(`record:${gapId(gap)}:${gap.taskId}`);
                     }}
-                    state={{ ...returnState, posterReturnKey: gapList.returnKey }}>查看任务记录</Link>}
+                    state={{ ...returnState, posterReturnKey: gapList.returnKey,
+                        rowAnchor:{id:`record:${gapId(gap)}:${gap.taskId}`, url:gapListUrl(params), top:window.scrollY, pages:1} }}>查看任务记录</Link>}
                 <SearchHistory gap={gap} />
               </article>;
             };

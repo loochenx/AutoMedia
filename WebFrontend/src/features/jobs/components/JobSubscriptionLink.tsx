@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
 import type { JobDetail } from "../../../types";
 import { subscriptionUrl } from "../presentation";
-import { jobSubscriptionVisit } from "../jobSubscriptionVisit";
+import { jobSubscriptionVisit, subscriptionReadHref } from "../jobSubscriptionVisit";
 
 export function JobSubscriptionLink({job}: {job: JobDetail}) {
   const location = useLocation();
@@ -15,7 +15,7 @@ export function JobSubscriptionLink({job}: {job: JobDetail}) {
     link.current?.focus();
   }, [location.key, location.state, marker, job.id]);
   const episode = job.season != null && job.episode != null ? job.season + "x" + job.episode : null;
-  return <Link ref={link} className="button-link quiet" to={subscriptionUrl(job)}
+  return <Link ref={link} className="button-link quiet" to={subscriptionReadHref(location.state?.subscriptionBack, job.subscriptionId || "", episode, subscriptionUrl(job))}
     state={jobSubscriptionVisit(job.id, job.subscriptionId || "", episode, location.state, location.search)}
     onClick={event => {
       if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

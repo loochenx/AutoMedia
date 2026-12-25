@@ -65,3 +65,71 @@ test("普通订阅和独立书签不伪造任务来源；从订阅查看任务�
   await expect(page.getByRole("link",{name:"返回已归档"})).toHaveAttribute("href",/^\/subscriptions\/archived\?/);
   expect(writes).toEqual([]);
 });
+
+for (const [filter,label] of [
+  ["fromArchived=1","返回已归档"], ["fromLibrary=sample&library_kind=tv","返回媒体详情"],
+  ["gapOrigin=subscriptionId%3Dsample-series%26season%3D1%26episode%3D67%26filter%3Dwaiting","返回缺集管理"],
+] as const) {
+  test(`从${label}的订阅进入本集任务再回订阅不覆盖已有上游`, async({page})=>{
+    const writes=await fixtures(page);
+    await page.goto("/subscriptions/sample-series?episode=1x67&"+filter);
+    const back=page.getByRole("link",{name:label});
+    const href=await back.getAttribute("href");
+    await page.locator('[data-episode="1x67"]').getByRole("link",{name:"查看任务"}).click();
+    await page.getByRole("link",{name:"查看订阅",exact:true}).click();
+    await page.reload();
+    await expect(back).toHaveAttribute("href",href!);
+    await expect(page.locator('[data-episode="1x67"]')).toBeFocused();
+    await expect(page.getByRole("link",{name:"返回任务详情"})).toHaveCount(0);
+    expect(writes).toEqual([]);
+  });
+}
+
+test("重载后从任务返回缺集的第二行记录，并展开其分组",async({page})=>{
+  const writes=await fixtures(page);
+  await page.route("**/api/v1/subscriptions/gaps?*",r=>r.fulfill({json:{total:2,inventoryBlocked:0,
+    counts:{all:2,protected:2},outcomes:[],items:[67,68].map(episode=>({subscriptionId:"sample-series",title:"示例剧",
+      season:1,episode,taskId:"sample-"+episode,group:"protected",reason:"来源不可选",watchReason:"no_selectable_source",canSearch:false,requiresDecision:false,searches:[]}))}}));
+  await page.goto("/subscriptions/gaps?filter=protected");
+  await page.locator("summary").filter({hasText:"示例剧"}).click();
+  const row=page.getByRole("article",{name:/E68/}).getByRole("link",{name:"查看任务记录"});
+  await row.click();
+  await page.getByText("更多操作",{exact:true}).click();
+  await page.getByRole("link",{name:"查看订阅",exact:true}).click();
+  await page.reload();
+  await page.getByRole("link",{name:"返回任务详情"}).click();
+  await page.getByRole("link",{name:"返回缺集管理"}).click();
+  await expect(row).toBeFocused();
+  expect(writes).toEqual([]);
+});
+
+test("第二页人工待办经任务和订阅，刷新仍返回原页的原待办而不是第一项",async({page})=>{
+  const writes=await fixtures(page);
+  const rows=[67,68,69].map(episode=>({id:"media:sample-"+episode, ownerId:"sample-"+episode,kind:"media",
+    title:"示例剧 S01E"+episode,season:1,episode,subscriptionId:"sample-series",reason:"original_transfer",
+    transferReview:"record",updatedAt:"v1",cursor:"cursor-"+episode}));
+  const flags={decisionInbox:true,decisionDeepLinks:true};
+  await page.route("**/api/v1/notifications",r=>r.fulfill({json:{...flags,unread:0,items:[],conditions:[]}}));
+  await page.route("**/api/v1/jobs/summary",r=>r.fulfill({json:{...flags,functions:{},modules:{},queue:{}}}));
+  await page.route("**/api/v1/reviews/inbox?*",r=>{
+    const q=new URL(r.request().url()).searchParams; const id=q.get("decisionId");
+    const later=!!q.get("cursor");
+    return r.fulfill({json:{items:id?rows.filter(x=>x.id===id):later?rows.slice(1):rows.slice(0,1),
+      total:3,nextCursor:!id&&!later?"cursor-67":null,asOf:"now"}});
+  });
+  await page.route(/\/api\/v1\/jobs\/media(?::|%3a)sample-68$/i,r=>r.fulfill({json:{...rows[1],
+    kind:"media_pipeline",domainTaskId:"sample-68",state:"failed",error:{code:"provider_unconfirmed"},transferType:"share",events:[]}}));
+  await page.goto("/jobs/inbox"); await page.getByRole("button",{name:"加载更多"}).click();
+  const link=page.locator('a[data-decision-id="media:sample-68"]');
+  await link.click();
+  await page.getByRole("dialog").getByRole("link",{name:"查看任务详情"}).click();
+  const open=page.getByRole("link",{name:"查看订阅",exact:true});
+  if(!await open.isVisible()) await page.getByText("更多操作",{exact:true}).click();
+  await open.click();await page.reload();
+  await page.getByRole("link",{name:"返回任务详情"}).click();
+  await expect(open).toBeFocused();
+  await page.getByRole("link",{name:"返回待办",exact:true}).click();
+  await expect(page).toHaveURL(/\/jobs\/inbox\?.*after=cursor-67/);
+  await expect(link).toBeFocused();
+  expect(writes).toEqual([]);
+});

@@ -45,6 +45,9 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
   const inboxPath = location.pathname === "/jobs/inbox" ? "/jobs/inbox" : "/jobs";
   const firstPage = inboxPath + "?" + start.toString();
   const items = [...new Map(inbox.data?.pages.flatMap(page => page.items).map(item => [item.id, item])).values()];
+  // Going through a task and a hard reload can evict older pages. Keep the
+  // cursor that *opened* the clicked row's page, not the cursor after the row.
+  const pageStart = new Map(inbox.data?.pages.flatMap((p,i) => p.items.map(item => [item.id,inbox.data?.pageParams[i]] as const)));
   // At most three visible, repeated shows. Preview reads only stored evidence,
   // is shared with the native reviewer, and is not refreshed by inbox polling.
   const frequencies = new Map<number, number>();
@@ -75,11 +78,11 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
   useEffect(() => {
     if (!focus || !inbox.data || restored.current === location.key || !panel.current) return;
     const entries = Array.from(panel.current.querySelectorAll<HTMLAnchorElement>("a[data-decision-id]"));
-    const target = entries.find(link => link.dataset.decisionId === focus) || entries[0] || panel.current;
+    const target = entries.find(link => link.dataset.decisionId === focus) || (location.state?.reviewFocusExact ? null : entries[0]) || panel.current;
     target.focus({ preventScroll: true });
     target.scrollIntoView?.({ block: "nearest" });
     restored.current = location.key;
-  }, [focus, inbox.data, location.key]);
+  }, [focus, inbox.data, location.key, location.state]);
 
   if (inbox.isLoading) return <Loading />;
   if (!inbox.data && inbox.error) {
@@ -139,6 +142,7 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
                       scope,
                       canonical,
                       cursor: last.cursor,
+                      pageCursor: pageStart.get(item.id),
                       originId: item.id,
                       hasMore: index < cards.length - 1 || inbox.hasNextPage,
                     },
