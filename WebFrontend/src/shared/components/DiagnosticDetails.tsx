@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../api";
 import type { components } from "../../generated/api";
-import { dateTimeLabel, transferDiagnosticStageLabels } from "../../uiLabels";
+import { dateTimeLabel, transferDiagnosticStageLabels, transferStateLabel } from "../../uiLabels";
 import { ErrorState, Loading } from "../ui";
 
 type Report = components["schemas"]["DiagnosticReport"];
@@ -23,9 +23,12 @@ export function DiagnosticDetails({ url, showOriginalTransfer = false }: { url: 
         {report.data.entries.map((entry, index) => <li key={`${entry.id}:${entry.stage}:${index}`}>
           <strong>{sources[entry.source]}</strong> <code className="break-all">{entry.id}</code>
           <p>{[
-            showOriginalTransfer && entry.source === "transfer" && entry.stage
+            entry.source === "transfer" && entry.stage
               ? transferDiagnosticStageLabels[entry.stage] || entry.stage : entry.stage,
-            entry.state, entry.code,
+            entry.source === "transfer" && entry.stage === "transfer_snapshot" ? transferStateLabel(entry.state)
+              : entry.source === "transfer" && entry.stage === "reservation_outcome" && entry.state
+                ? ({ accepted: "已记录受理", completed: "已完成", failed: "失败", uncertain: "结果未确认" } as Record<string, string>)[entry.state] || "待核对"
+                : entry.state, entry.code,
           ].filter(Boolean).join(" · ")}</p>
           {entry.at && <time>{dateTimeLabel(entry.at)}</time>}
         </li>)}

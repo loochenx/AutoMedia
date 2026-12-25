@@ -430,3 +430,41 @@ def test_diagnostics_correlates_saved_transfer_facts_without_sharing_secrets(rec
                ("fixture-password", "private-share", "fixture-code", r.source["path"], r.source["pickcode"]))
     assert r.conn.total_changes == before
     r.client.list.assert_not_called()
+
+
+@pytest.mark.parametrize(("lifecycle", "provider", "prepared", "reason", "expected"), [
+    ("pending", None, False, "identity_prior_acquisition_requires_reconciliation", "prior_result_unverified"),
+    ("pending", None, False, "unrelated_reason", "submission_unknown"),
+    ("submitting", None, True, "unrelated_reason", "submission_unknown"),
+    ("transferring", "pending", True, None, "submitted"),
+    ("transferring", "duplicate", True, None, "duplicate_unresolved"),
+    ("transferring", "failed", True, None, "failed"),
+    ("transferring", "completed", True, None, "provider_completed"),
+    ("completed", "completed", True, None, "completed"),
+])
+def test_diagnostic_default_is_not_a_submission_event(recovery, lifecycle, provider, prepared, reason, expected):
+    from app.job_center.diagnostics import job_diagnostics
+    from app.job_center.media_projection import MediaJobProjection
+
+    r = recovery
+    at = iso(utcnow())
+    task_id, transfer_id = r.task["id"], r.transfer["id"]
+    r.conn.execute("""UPDATE transfer_job SET state=?,receive_phase='submitted', submitted_at=?,
+        provider_receive_state=?, provider_checked_at=?,provider_terminal_at=?, discovered_files_json='[]'
+        WHERE id=?""", (lifecycle, at if prepared else None, provider, at if provider else None,
+                        at if provider in {"failed", "completed"} else None, transfer_id))
+    r.conn.execute("UPDATE pipeline_task SET transfer_job_id=?,failure_code=? WHERE id=?", (transfer_id, reason, task_id))
+    r.conn.commit()
+    baseline = r.conn.total_changes
+    job = {"id": "media:" + task_id, "domainTaskId": task_id, "updatedAt": at, "state": "failed", "events": []}
+    entries = [e for e in job_diagnostics(r.conn, job).entries if e.source == "transfer"]
+    assert not any(e.stage == "submitted" for e in entries)
+    assert any(e.stage == "created" for e in entries)
+    assert any(e.stage == "submit_prepared" for e in entries) is prepared
+    assert any(e.stage == "provider_check" for e in entries) is bool(provider)
+    assert any(e.stage == "provider_terminal" for e in entries) is (provider in {"failed", "completed"})
+    assert [e.state for e in entries if e.stage == "transfer_snapshot"] == [expected]
+    view = MediaJobProjection(r.conn, r.engine.store)._transfer_summary(r.engine.store.get_task(task_id))
+    assert view and view["transferState"] == expected and not view["canResubmit"]
+    assert r.conn.total_changes == baseline
+    r.client.list.assert_not_called()

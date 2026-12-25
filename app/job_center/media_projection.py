@@ -15,6 +15,7 @@ from app.pipeline_store import PipelineStore, utcnow
 from app.pipeline_store.resource_waits import resource_waits
 from app.services.episode_gaps import searchable_tasks
 from app.services.gap_activity import ACTIVE, episode_activity
+from .transfer_observation import transfer_observation
 from .constants import (
     FUNCTION_LABELS,
     PIPELINE_FUNCTIONS,
@@ -147,26 +148,12 @@ class MediaJobProjection:
                 or provider_result.get("duplicate")
             )
         )
-        phase = transfer.get("receive_phase") or transfer.get("state")
-        # The DB default and the pre-call intent both say "submitted".
-        # Neither is an acknowledgement from 115.
-        if phase == "submitted":
-            if transfer.get("state") == "failed":
-                phase = "failed"
-            elif not submitted_at:
-                phase = (
-                    "duplicate_unresolved"
-                    if task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation"
-                    else "pending"
-                )
-            elif not (
-                submit_has_remote_fact or transfer.get("provider_receive_id")
-                or transfer.get("provider_file_refs")
-                or transfer.get("provider_receive_state") in {"pending", "completed"}
-            ):
-                phase = "submitting" if (
-                    transfer.get("state") == "submitting" and task.get("state") != "failed"
-                ) else "reconciling"
+        phase = transfer_observation(
+            state=transfer.get("state"), phase=transfer.get("receive_phase"),
+            prepared=bool(submitted_at), provider_state=transfer.get("provider_receive_state"),
+            has_remote_id=bool(str(transfer.get("provider_receive_id") or "").strip()),
+            task_state=task.get("state"), task_failure=task.get("failure_code"),
+        )
         transfer_type = candidate.get("transfer_type") or transfer_type_for_url(
             candidate.get("url") or ""
         )

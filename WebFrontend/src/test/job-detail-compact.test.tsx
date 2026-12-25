@@ -276,13 +276,13 @@ describe("任务详情", () => {
     const fetcher = vi.mocked(fetch);
     fetcher.mockImplementation(async (input) => new Response(JSON.stringify(String(input).endsWith("/diagnostics") ? {
       id: job.id, entries: [{ id: "original-115", source: "transfer",
-        stage: receiptArrived ? "provider_receipt" : "submit_authorized" }],
+        stage: receiptArrived ? "reservation_outcome" : "submit_authorized" }],
     } : job), { headers: { "Content-Type": "application/json" } }));
     fireEvent.click(await screen.findByText("原转存核对记录"));
     expect(await screen.findByText("已取得提交许可")).toBeInTheDocument();
     receiptArrived = true;
     fireEvent.click(screen.getByRole("button", { name: "刷新本地记录", hidden: true }));
-    expect(await screen.findByText("115 回执")).toBeInTheDocument();
+    expect(await screen.findByText("本地回执")).toBeInTheDocument();
     expect(screen.getByText("original-115")).toBeInTheDocument();
     expect(fetcher.mock.calls.every(([url, init]) => !init?.method || init.method === "GET"
       ? !String(url).includes("verify=true") : false)).toBe(true);
@@ -512,7 +512,7 @@ describe("任务详情", () => {
       functionLabel: "媒体入库", transferState: "submitted", transferType: "share",
       providerState: "pending", events: [],
     });
-    expect(await screen.findByText("转存详情", { selector: "summary" })).toHaveTextContent("提交成功");
+    expect(await screen.findByText("转存详情", { selector: "summary" })).toHaveTextContent("115 已受理");
     ["临时目录", "已等待", "下次检查", "共享季包", "未选择", "单集转存"].forEach((text) => {
       expect(screen.queryByText(text)).toBeNull();
     });

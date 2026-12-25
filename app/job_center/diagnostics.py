@@ -4,6 +4,7 @@ import sqlite3
 from typing import Any
 
 from app.contracts.diagnostics import DiagnosticEntry, DiagnosticReport
+from .transfer_observation import transfer_observation
 
 
 def job_diagnostics(conn: sqlite3.Connection, job: dict[str, Any]) -> DiagnosticReport:
@@ -27,7 +28,8 @@ def job_diagnostics(conn: sqlite3.Connection, job: dict[str, Any]) -> Diagnostic
             report.entries.append(DiagnosticEntry(source="task", id=event["id"], at=event["created_at"],
                                                   state=event["to_state"], stage=event["stage"]))
         task = conn.execute(
-            "SELECT delivery_held_at, delivery_hold_reason, delivery_receipt_id FROM pipeline_task WHERE id=?",
+            """SELECT delivery_held_at, delivery_hold_reason, delivery_receipt_id,
+                      transfer_job_id, state, failure_code FROM pipeline_task WHERE id=?""",
             (task_id,),
         ).fetchone()
         if task and task["delivery_hold_reason"]:
@@ -35,7 +37,8 @@ def job_diagnostics(conn: sqlite3.Connection, job: dict[str, Any]) -> Diagnostic
                                                   stage="hold", code=task["delivery_hold_reason"]))
         for row in conn.execute(
             """SELECT id, created_at, submitted_at, provider_checked_at, provider_terminal_at,
-                      last_receive_checked_at, updated_at, state, receive_phase, guard.authorized_at
+                      last_receive_checked_at, updated_at, state, receive_phase, provider_receive_state,
+                      length(trim(coalesce(provider_receive_id, ''))) > 0 AS has_remote_id, guard.authorized_at
                  FROM transfer_job LEFT JOIN delivery_transfer_submit_guard guard ON guard.transfer_job_id=transfer_job.id
                 WHERE id IN (
                     SELECT transfer_job_id FROM pipeline_task WHERE id=?
@@ -45,20 +48,27 @@ def job_diagnostics(conn: sqlite3.Connection, job: dict[str, Any]) -> Diagnostic
             (task_id, task_id, task_id),
         ):
             for field, stage in (
-                ("created_at", "created"), ("authorized_at", "submit_authorized"), ("submitted_at", "submitted"),
+                ("created_at", "created"), ("authorized_at", "submit_authorized"), ("submitted_at", "submit_prepared"),
                 ("provider_checked_at", "provider_check"), ("last_receive_checked_at", "receive_check"),
                 ("provider_terminal_at", "provider_terminal"),
             ):
                 if row[field]:
                     report.entries.append(DiagnosticEntry(source="transfer", id=row["id"], at=row[field], stage=stage))
+            # This is an as-of observation, not a transition at updated_at.
+            direct = task is not None and task["transfer_job_id"] == row["id"]
+            observed = transfer_observation(
+                state=row["state"], phase=row["receive_phase"], prepared=bool(row["submitted_at"]),
+                provider_state=row["provider_receive_state"], has_remote_id=bool(row["has_remote_id"]),
+                task_state=task["state"] if direct else None, task_failure=task["failure_code"] if direct else None,
+            )
             report.entries.append(DiagnosticEntry(source="transfer", id=row["id"], at=row["updated_at"],
-                                                  state=row["state"], stage=row["receive_phase"]))
+                                                  state=observed, stage="transfer_snapshot"))
             for callback in conn.execute(
                 """SELECT outcome, recorded_at FROM delivery_reservation_callback WHERE transfer_job_id=?
                     ORDER BY recorded_at DESC LIMIT 30""", (row["id"],),
             ):
                 report.entries.append(DiagnosticEntry(source="transfer", id=row["id"], at=callback["recorded_at"],
-                                                      state=callback["outcome"], stage="provider_receipt"))
+                                                      state=callback["outcome"], stage="reservation_outcome"))
         if task and task["delivery_receipt_id"]:
             receipt = conn.execute(
                 "SELECT id, committed_at FROM asset_delivery_receipt WHERE id=? AND task_id=?",

@@ -280,7 +280,7 @@ export function JobDetailPage() {
           <summary>{historicalTransfer ? "历史转存记录" : (job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")) + "详情"}<span className="disclosure-meta">{!historicalTransfer && transferStateLabel(job.transferState)}</span></summary>
           <div className="detail-grid">
             {historicalTransfer && <><span>历史转存结果</span><strong>{transferStateLabel(job.transferState)}</strong></>}
-            <span>{historicalTransfer || review?.record ? "上次记录的 115 状态" : "115 状态"}</span><strong>{providerStateLabel(job.providerState)}</strong>
+            <span>{historicalTransfer || review?.record ? "上次记录的 115 状态" : "115 状态"}</span><strong>{historicalTransfer && !job.providerState ? "未记录" : providerStateLabel(job.providerState)}</strong>
             {job.providerCode && <><span>115 返回码</span><strong>{job.providerCode}</strong></>}
             {!historicalTransfer && job.providerReceiveId && !showRecord && <><span>接收任务</span><strong>{job.providerReceiveId}</strong></>}
             {!historicalTransfer && job.providerProgress != null && <><span>处理进度</span><strong>{job.providerProgress}%</strong></>}

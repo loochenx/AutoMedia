@@ -24,7 +24,7 @@ test("处理原因筛选直达原任务、编号和文件核对", async ({ page 
     else if (decodeURIComponent(pathname) === "/api/v1/jobs/media:files") body = files;
     else if (decodeURIComponent(pathname) === "/api/v1/jobs/media:late") body = transfer;
     else if (pathname.endsWith("/diagnostics")) body = {
-      entries: [{ id: "original-115", source: "transfer", stage: receipt ? "provider_receipt" : "submit_authorized" }],
+      entries: [{ id: "original-115", source: "transfer", stage: receipt ? "reservation_outcome" : "submit_authorized" }],
     };
     await route.fulfill({ json: body });
   });
@@ -57,7 +57,7 @@ test("处理原因筛选直达原任务、编号和文件核对", async ({ page 
   receipt = true;
   await expect(page.getByRole("button", { name: "刷新本地记录" })).toBeVisible();
   await page.getByRole("button", { name: "刷新本地记录" }).click();
-  await expect(page.getByText("115 回执")).toBeVisible();
+  await expect(page.getByText("本地回执")).toBeVisible();
   expect(writes).toEqual([]);
 });
 
