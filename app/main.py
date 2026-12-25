@@ -11,9 +11,11 @@ from typing import Optional
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.exception_handlers import http_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.update_channel import draining
@@ -365,7 +367,6 @@ def _configure_file_logging() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    security.validate_configuration()
     async with AsyncExitStack() as cleanup:
         await cleanup.enter_async_context(service_clients())
         cleanup.push_async_callback(Pan115GuardRegistry.close_all)
@@ -376,6 +377,7 @@ async def lifespan(_app: FastAPI):
         cleanup.push_async_callback(summary_reporter.stop)
         cleanup.push_async_callback(agent_playback_supervisor.stop)
         services.initialize()
+        security.validate_configuration()
         from app.application.player_access import PlayerAccess
         PlayerAccess(services.db_conn.connection(), security).sync_credentials()
         _configure_file_logging()
@@ -404,6 +406,14 @@ async def inventory_unavailable(request: Request, exc: InventoryUnavailable):
     return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=503)
 
 
+@app.exception_handler(RequestValidationError)
+async def api_validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path in {"/api/v1/auth/login", "/api/v1/auth/account"}:
+        # Default errors can echo the invalid request (including plaintext password fields).
+        return JSONResponse({"detail": "登录信息格式不正确"}, status_code=422)
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.exception_handler(StarletteHTTPException)
 async def api_http_error(request: Request, exc: StarletteHTTPException):
     if is_player_route(request.method, request.url.path):
@@ -419,7 +429,12 @@ async def security_middleware(request: Request, call_next):
     public = request.url.path in {"/healthz", "/redirect", "/api/v1/auth/login", "/api/v1/auth/session"}
     if (request.url.path.startswith("/api/v1/") and not public
             and not is_player_route(request.method, request.url.path)):
-        session = security.authenticate_request(request)
+        try:
+            session = await run_in_threadpool(security.authenticate_request, request)
+        except HTTPException as unavailable:
+            response = JSONResponse({"detail": unavailable.detail}, status_code=unavailable.status_code)
+            apply_security_headers(response)
+            return response
         if session is None:
             response = JSONResponse({"detail": "请先登录"}, status_code=401)
             apply_security_headers(response)
@@ -436,6 +451,8 @@ async def security_middleware(request: Request, call_next):
         return response
     with services.db_conn.request_scope() if services.initialized else nullcontext():
         response = await call_next(request)
+        if request.url.path.startswith("/api/v1/auth/"):
+            response.headers["Cache-Control"] = "no-store"
         apply_security_headers(response)
         return response
 

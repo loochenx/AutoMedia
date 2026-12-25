@@ -95,7 +95,7 @@ def test_target_preflight_reports_inflight_job_without_touching_data(data, monke
     assert (proof.state, proof.stage, proof.code, proof.jobs) == ("blocked", "idle", "busy", 1)
     assert proof.blockers.jobIds == [job["id"]]
     assert proof.pendingMigrations == ["v118_retire_size_relay_jobs", "v119_external_sources", "v120_telegram_history", "v121_episode_gap_search",
-        "v122_transfer_file_review_outcome", "v123_subscription_source_preference", "v124_source_numbering_review", "v125_resource_management", "v126_prior_download_reuse", "v127_upgrade_preview_options", "v128_upgrade_acquisition", "v129_media_specs_evidence", "v130_automatic_upgrade_budget", "v131_upgrade_acquisition_members", "v132_cloud_directory_intent", "v133_upgrade_rule_checks", "v134_external_atom_manifest", "v135_external_enclosure_manifest", "v136_inventory_display_evidence", "v137_manual_wash_batches", "v138_manual_wash_execution", "v139_manual_wash_acquisition", "v140_manual_wash_followups"]
+        "v122_transfer_file_review_outcome", "v123_subscription_source_preference", "v124_source_numbering_review", "v125_resource_management", "v126_prior_download_reuse", "v127_upgrade_preview_options", "v128_upgrade_acquisition", "v129_media_specs_evidence", "v130_automatic_upgrade_budget", "v131_upgrade_acquisition_members", "v132_cloud_directory_intent", "v133_upgrade_rule_checks", "v134_external_atom_manifest", "v135_external_enclosure_manifest", "v136_inventory_display_evidence", "v137_manual_wash_batches", "v138_manual_wash_execution", "v139_manual_wash_acquisition", "v140_manual_wash_followups", "v141_console_account"]
     assert "私有作业" not in proof.model_dump_json()
     assert read_receipt(data) is None and not (data / ".automedia-migration").exists()
     assert migrate(data, "a" * 40, "v4.0.51").blockers == proof.blockers
@@ -154,7 +154,7 @@ def test_restart_resumes_original_checkpoint_and_exposes_latest_receipt(data, mo
     original = database.read_bytes()
     proof = preflight(data, "a" * 40, "v4.0.51")
     assert proof.state == "ready" and proof.pendingMigrations == ["v118_retire_size_relay_jobs", "v119_external_sources", "v120_telegram_history", "v121_episode_gap_search",
-        "v122_transfer_file_review_outcome", "v123_subscription_source_preference", "v124_source_numbering_review", "v125_resource_management", "v126_prior_download_reuse", "v127_upgrade_preview_options", "v128_upgrade_acquisition", "v129_media_specs_evidence", "v130_automatic_upgrade_budget", "v131_upgrade_acquisition_members", "v132_cloud_directory_intent", "v133_upgrade_rule_checks", "v134_external_atom_manifest", "v135_external_enclosure_manifest", "v136_inventory_display_evidence", "v137_manual_wash_batches", "v138_manual_wash_execution", "v139_manual_wash_acquisition", "v140_manual_wash_followups"]
+        "v122_transfer_file_review_outcome", "v123_subscription_source_preference", "v124_source_numbering_review", "v125_resource_management", "v126_prior_download_reuse", "v127_upgrade_preview_options", "v128_upgrade_acquisition", "v129_media_specs_evidence", "v130_automatic_upgrade_budget", "v131_upgrade_acquisition_members", "v132_cloud_directory_intent", "v133_upgrade_rule_checks", "v134_external_atom_manifest", "v135_external_enclosure_manifest", "v136_inventory_display_evidence", "v137_manual_wash_batches", "v138_manual_wash_execution", "v139_manual_wash_acquisition", "v140_manual_wash_followups", "v141_console_account"]
     assert database.read_bytes() == original
     assert read_receipt(data) is None
 
@@ -223,10 +223,27 @@ def test_v6312_to_display_and_wash_evidence_primes_only_finished_matching_genera
         tables = ["subscription","pipeline_task","transfer_job","asset_delivery_receipt","episode_inventory_asset"]
         before = {t:db.execute(f"SELECT * FROM {t}").fetchall() for t in tables}
     proof = preflight(data, "a"*40, "v6.4.0")
-    assert proof.state == "ready" and proof.pendingMigrations == ["v136_inventory_display_evidence", "v137_manual_wash_batches", "v138_manual_wash_execution", "v139_manual_wash_acquisition", "v140_manual_wash_followups"]
+    assert proof.state == "ready" and proof.pendingMigrations == ["v136_inventory_display_evidence", "v137_manual_wash_batches", "v138_manual_wash_execution", "v139_manual_wash_acquisition", "v140_manual_wash_followups", "v141_console_account"]
     assert migrate(data, "a"*40, "v6.4.0").state == "succeeded"
     with closing(sqlite3.connect(database)) as db:
         assert db.execute("SELECT root_id,verified_at FROM inventory_display_evidence").fetchall()==[("ready", stamp)]
         assert db.execute("SELECT * FROM episode_inventory_backfill ORDER BY root_id").fetchall()==heads
         assert {t:db.execute(f"SELECT * FROM {t}").fetchall() for t in tables}==before
         assert db.execute("PRAGMA integrity_check").fetchone()==("ok",) and not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_prefeature_image_rejects_managed_console_database_on_downgrade(data, monkeypatch):
+    from app import migrations
+    from app.db import Database
+    from nas_migration import preflight
+    Database.initialize()
+    with closing(sqlite3.connect(data / "automedia.sqlite")) as db, db:
+        db.execute("UPDATE console_account SET username='fixture',password_verifier='synthetic-verifier',revision='synthetic-revision'")
+        original = db.execute("SELECT * FROM console_account").fetchall()
+    # Simulate exactly the migrations the preceding official image understands.
+    previous = [entry for entry in migrations.discover() if entry[0] < 141]
+    monkeypatch.setattr(migrations, "discover", lambda: previous)
+    receipt = preflight(data, "a" * 40, "v6.4.4")
+    assert receipt.code == "database_requires_newer_image" and receipt.state == "failed"
+    with closing(sqlite3.connect(data / "automedia.sqlite")) as db:
+        assert db.execute("SELECT * FROM console_account").fetchall() == original

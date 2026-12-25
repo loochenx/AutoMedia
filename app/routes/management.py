@@ -6,10 +6,11 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.contracts.management import (
-    LoginPayload, LoginResult, LogPage, LogoutResult, SessionStatus, SystemStatus, SystemVersion,
+    AccountStatus, AccountChange, LoginPayload, LoginResult, LogPage, LogoutResult, SessionStatus, SystemStatus, SystemVersion,
 )
 from app.log_buffer import log_buffer_handler
-from app.security import SecurityManager
+from app.console_account import revoke
+from app.security import SESSION_COOKIE, SecurityManager
 from app.version import active_version
 
 
@@ -54,25 +55,50 @@ def create_router(security: SecurityManager, process_status: Callable[[], dict])
     router = APIRouter(prefix="/api/v1")
 
     @router.post("/auth/login", response_model=LoginResult)
-    async def login(payload: LoginPayload, request: Request, response: Response):
+    def login(payload: LoginPayload, request: Request, response: Response):
+        if (request.headers.get("content-type", "").split(";")[0].lower().strip() != "application/json"
+                or request.headers.get("sec-fetch-site") == "cross-site"):
+            raise HTTPException(403, "请从本站登录")
         client = security.client_key(request)
-        security.rate_limiter.check(client)
-        if not security.verify_credentials(payload.username, payload.password):
-            security.rate_limiter.record_failure(client)
-            raise HTTPException(401, "用户名或密码错误")
-        security.rate_limiter.reset(client)
-        token, csrf = security.create_session()
-        security.set_session_cookie(response, token)
+        with security.rate_limiter.attempt(client):
+            account = security.verified_account(payload.username, payload.password.get_secret_value())
+            if not account:
+                security.rate_limiter.record_failure(client)
+                raise HTTPException(401, "用户名或密码错误")
+            security.rate_limiter.reset(client)
+        token, csrf = security.create_session(payload.remember, account)
+        security.set_session_cookie(response, token, request, payload.remember)
         return {"authenticated": True, "csrfToken": csrf}
 
     @router.get("/auth/session", response_model=SessionStatus)
-    async def auth_session(request: Request):
+    def auth_session(request: Request):
         session = security.authenticate_request(request)
         return {"authenticated": bool(session), "csrfToken": session["csrf"] if session else None}
 
     @router.post("/auth/logout", response_model=LogoutResult)
-    async def logout(response: Response):
-        security.clear_session_cookie(response)
+    def logout(request: Request, response: Response):
+        revoke(request.cookies[SESSION_COOKIE], request.state.session["exp"])
+        security.clear_session_cookie(response, request)
+        return {"authenticated": False}
+
+    @router.get("/auth/account", response_model=AccountStatus)
+    def account():
+        return {"username": security.username}
+
+    @router.post("/auth/account", response_model=LogoutResult)
+    def change_account(payload: AccountChange, request: Request, response: Response):
+        client = "account:" + security.client_key(request)
+        with security.rate_limiter.attempt(client):
+            try:
+                security.change_account(request.cookies[SESSION_COOKIE], payload.currentPassword.get_secret_value(),
+                                        payload.username.strip(),
+                                        payload.newPassword.get_secret_value() if payload.newPassword is not None else None)
+            except HTTPException as exc:
+                if exc.status_code == 403:
+                    security.rate_limiter.record_failure(client)
+                raise
+            security.rate_limiter.reset(client)
+        security.clear_session_cookie(response, request)
         return {"authenticated": False}
 
     @router.get("/system/status", response_model=SystemStatus, response_model_exclude_unset=True)

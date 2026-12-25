@@ -367,7 +367,9 @@ def test_probe_start_failure_does_not_remove_a_preexisting_container(prepared, m
     monkeypatch.setattr(subject, "run", failed_start)
     monkeypatch.setattr(release.subprocess, "run", no_cleanup)
     with pytest.raises(RuntimeError, match="name already in use"):
-        subject.probe("candidate", prepared.root / "data", prepared.root, hold=False)
+        data = prepared.backup / "candidate-data"
+        data.mkdir()
+        subject.probe("candidate", data, prepared.root, hold=False)
 
 
 def test_safe_search_backoff_survives_release_without_schedule_or_state_rewrite(prepared):

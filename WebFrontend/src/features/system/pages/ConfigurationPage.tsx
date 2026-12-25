@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { configTabUrl, maintenanceOrigin } from "../config/configPaths";
 import { Loading, PageHeader } from "../../../shared/ui";
 
+const AccountSettings = lazy(() => import("../config/AccountSettings").then(module => ({ default: module.AccountSettings })));
 const Drives = lazy(() => import("../config/Pan115Panel").then(module => ({ default: module.Drives })));
 const ExternalSources = lazy(() => import("../config/ExternalSourcesPanel").then(module => ({ default: module.ExternalSources })));
 const Pansou = lazy(() => import("../config/PansouPanel").then(module => ({ default: module.Pansou })));
@@ -36,6 +37,7 @@ const groups: Array<{ label: string; items: ConfigItem[] }> = [
       { tab: "retention", label: "数据保留", render: () => <RuntimeSettings key="retention" tab="retention" /> },
     ],
   },
+  { label: "安全", items: [{ tab: "account", label: "登录账号", render: () => <AccountSettings /> }] },
 ];
 const items = groups.flatMap((group) => group.items);
 

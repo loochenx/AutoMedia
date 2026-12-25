@@ -11,7 +11,7 @@ import {
   useState,
 } from "react";
 import { api, ApiError, configureApi, post, timedApi } from "../../api";
-import { readSavedRun, readUpdateIntent, saveUpdateIntent, runHeading, updateCacheKey } from "../system/updates/model";
+import { readSavedRun, saveUpdateIntent, runHeading, updateCacheKey } from "../system/updates/model";
 import type { LoginResult, SessionStatus } from "../../types";
 import { writeStored } from "../../storage";
 
@@ -19,7 +19,10 @@ interface AuthState {
   loading: boolean;
   authenticated: boolean;
   reconnecting?: boolean;
-  login: (username: string, password: string) => Promise<void>;
+  reconnectInfo: { problem?: number; next?: number };
+  notice: string;
+  updateAccount: (username: string, currentPassword: string, newPassword: string | null) => Promise<void>;
+  login: (username: string, password: string, remember: boolean) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -29,6 +32,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const client = useQueryClient();
   const [loading, setLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
+  const [reconnectInfo, setReconnectInfo] = useState<{ problem?: number; next?: number }>({});
+  const [notice, setNotice] = useState("");
   const [reconnecting, setReconnecting] = useState(false);
 
   const signedOut = useCallback(() => {
@@ -46,9 +51,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let retry: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController;
     let generation = 0;
+    let backoff = 1000;
+    let minimumRetry = 0;
     const check = async () => {
-      const request = ++generation;
       clearTimeout(retry);
+      if (minimumRetry > Date.now()) {
+        retry = setTimeout(() => void check(), Math.min(minimumRetry - Date.now(), 2_147_000_000));
+        return;
+      }
+      const request = ++generation;
       controller?.abort();
       const current = new AbortController();
       controller = current;
@@ -56,20 +67,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const session = await api<SessionStatus>("/api/v1/auth/session", { signal: controller.signal });
         if (disposed || generation !== request) return;
-        if (session.authenticated) {
+        backoff = 1000;
+        if (session?.authenticated === true && typeof session.csrfToken === "string" && session.csrfToken) {
           configureApi({ csrf: session.csrfToken });
           setAuthenticated(true);
           setReconnecting(false);
-        } else signedOut();
+        } else if (session?.authenticated === false) signedOut();
+        else throw new ApiError(502, "暂时无法读取登录状态");
       } catch (error) {
         if (disposed || generation !== request) return;
-        const unavailable = !(error instanceof ApiError) || error.status >= 500;
-        if (unavailable && (window.location.pathname === "/system/updates" || window.location.pathname === "/manage/updates") && (readSavedRun() || readUpdateIntent())) {
+        if (error instanceof ApiError && error.status === 401) {
+          signedOut();
+        } else {
+          // Neither a disconnected NAS nor a proxy/rate limit invalidates credentials.
           configureApi({ csrf: null });
           setAuthenticated(false);
           setReconnecting(true);
-          retry = setTimeout(() => void check(), 2000);
-        } else signedOut();
+          const status = error instanceof ApiError ? error.status : 0;
+          const transient = status === 0 || status >= 500 || [408, 425, 429].includes(status);
+          const wait = error instanceof ApiError ? error.retryAfterMs : null;
+          minimumRetry = transient && wait !== null ? Math.min(Number.MAX_SAFE_INTEGER, Date.now() + wait) : 0;
+          setReconnectInfo(transient ? { next: minimumRetry || undefined } : { problem: status });
+          if (transient) {
+            retry = setTimeout(() => void check(), Math.min(2_147_000_000, Math.max(backoff, minimumRetry - Date.now())));
+            backoff = Math.min(backoff * 2, 30_000);
+          }
+        }
       } finally {
         clearTimeout(timeout);
         if (!disposed && generation === request) setLoading(false);
@@ -91,11 +114,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [signedOut]);
 
-  const login = async (username: string, password: string) => {
-    const session = await post<LoginResult>("/api/v1/auth/login", { username, password });
+  const login = async (username: string, password: string, remember: boolean) => {
+    const session = await post<LoginResult>("/api/v1/auth/login", { username, password, ...(remember ? { remember: true } : {}) });
     client.clear();
+    setNotice("");
     configureApi({ csrf: session.csrfToken });
     setAuthenticated(true);
+    writeStored("automedia.auth.changed", String(Date.now()));
+  };
+
+  const updateAccount = async (username: string, currentPassword: string, newPassword: string | null) => {
+    await post("/api/v1/auth/account", { username, currentPassword, newPassword });
+    setNotice("账号已更新，请重新登录。");
+    signedOut();
     writeStored("automedia.auth.changed", String(Date.now()));
   };
 
@@ -112,7 +143,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ loading, authenticated, reconnecting, login, logout }}>
+    <AuthContext.Provider value={{ loading, authenticated, reconnecting, reconnectInfo, notice, login, logout, updateAccount }}>
       {children}
     </AuthContext.Provider>
   );
@@ -129,16 +160,21 @@ export function useAuth() {
 }
 
 export function UpdateSessionReconnect() {
-  const saved = readSavedRun();
+  const { reconnectInfo } = useAuth();
+  const saved = ["/system/updates", "/manage/updates"].includes(window.location.pathname) ? readSavedRun() : null;
   return <main className="login-shell"><section className="login-content panel" role="status">
-    <h1>正在重新连接</h1>
+    <h1>{reconnectInfo.problem ? "无法验证登录状态" : "正在重新连接"}</h1>
+    {reconnectInfo.problem && <p>访问未成功（{reconnectInfo.problem}），请稍后重试。</p>}
     {saved && <p>最后进度：{runHeading(saved.run, saved.operation)}</p>}
-    <p className="muted">会话恢复后继续跟踪。</p>
+    {saved && <p className="muted">会话恢复后继续跟踪。</p>}
+    {reconnectInfo.next ? <p>服务暂不可用，稍后会自动重试。</p> :
+      <button type="button" onClick={() => window.dispatchEvent(new Event("automedia:refresh-session"))}>重新连接</button>}
   </section></main>;
 }
 
 export function LoginPage() {
-  const { login } = useAuth();
+  const { login, notice } = useAuth();
+  const [remember, setRemember] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [reveal, setReveal] = useState(false);
@@ -165,7 +201,7 @@ export function LoginPage() {
     setError("");
     setInvalidField(null);
     try {
-      await login(username.trim(), password);
+      await login(username.trim(), password, remember);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "登录失败");
       setInvalidField("both");
@@ -184,6 +220,7 @@ export function LoginPage() {
           <p>登录你的媒体工作台</p>
         </header>
         <form className="login-card" onSubmit={submit}>
+          {notice && <p role="status">{notice}</p>}
           <div className="login-field">
             <label htmlFor="login-username">用户名</label>
             <input id="login-username" name="username" placeholder="automedia" autoComplete="username" autoCapitalize="none"
@@ -220,6 +257,8 @@ export function LoginPage() {
                 播得出来；顺带它占的位置不会随着报错出现把整张卡往上顶一格。 */}
             <span className="form-error" id="login-error" role="alert">{error}</span>
           </div>
+          <label className="remember-login"><input type="checkbox" checked={remember}
+            onChange={e => setRemember(e.target.checked)} />记住登录（30 天）</label>
           <button className="button primary" disabled={busy}>
             {busy ? "正在登录…" : "登录"}
           </button>

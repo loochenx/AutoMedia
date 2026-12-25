@@ -101,6 +101,9 @@ def test_four_fresh_alternating_starts_use_exact_same_input_and_safe_mounts(tmp_
             assert any("target=/media,readonly" in value for value in mounts)
             assert any("target=/release,readonly" in value for value in mounts)
             assert "AUTOMEDIA_DISABLE_WORKER=true" in command
+            assert "AUTOMEDIA_COOKIE_SECURE=false" in command
+            assert "AUTOMEDIA_ADMIN_USERNAME" in command and "AUTOMEDIA_ADMIN_PASSWORD" in command
+            assert any(item.startswith("AUTOMEDIA_PROBE_COPY=cold-performance-") for item in command)
         if command[1] == "rm":
             assert "-v" not in command and "--volumes" not in command
             assert command[-1].startswith("automedia-cold-")

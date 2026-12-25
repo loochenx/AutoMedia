@@ -18,9 +18,17 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public retryAfterMs: number | null = null,
   ) {
     super(message);
   }
+}
+
+function retryAfter(value: string | null): number | null {
+  if (!value) return null;
+  if (/^\d+$/.test(value.trim())) return Math.min(Number.MAX_SAFE_INTEGER, Number(value) * 1000);
+  const instant = Date.parse(value);
+  return Number.isFinite(instant) ? Math.max(0, instant - Date.now()) : null;
 }
 
 export async function api<T>(
@@ -59,6 +67,7 @@ export async function api<T>(
         ? payload.detail
         : response.status === 422 ? "请求参数无效，请检查填写内容"
         : `请求失败（${response.status}）`,
+      retryAfter(response.headers.get("Retry-After")),
     );
   }
   if (requestSession && requestSession !== csrfToken) throw new Error("会话已变更");

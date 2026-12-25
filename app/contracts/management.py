@@ -1,14 +1,25 @@
 """HTTP contracts for console sessions, process status and the in-memory log."""
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr, StrictBool
 
 from app.contracts.api_responses import TransportModel
 
 
 class LoginPayload(BaseModel):
     username: str
-    password: str
+    password: SecretStr
+    remember: StrictBool = False
+
+
+class AccountStatus(BaseModel):
+    username: str
+
+
+class AccountChange(BaseModel):
+    username: str
+    currentPassword: SecretStr
+    newPassword: SecretStr | None = None
 
 
 class LoginResult(BaseModel):

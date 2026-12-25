@@ -20,10 +20,10 @@ from typing import Callable
 
 if __package__:
     from . import nas_refactor_probe as probe
-    from .nas_release import validate_image_role
+    from .nas_release import isolated_probe_env, validate_image_role
 else:
     import nas_refactor_probe as probe
-    from nas_release import validate_image_role
+    from nas_release import isolated_probe_env, validate_image_role
 
 LABEL = "automedia.performance.snapshot"
 READY = ("import json,urllib.request; "
@@ -148,8 +148,8 @@ class ColdComparison:
         self.evidence = self.backup / f"cold-performance-{stamp}-{self.token}"
         self.containers: list[str] = []
 
-    def docker(self, *args: str) -> subprocess.CompletedProcess:
-        return self.run(["docker", *args], check=True, capture_output=True, text=True)
+    def docker(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+        return self.run(["docker", *args], check=True, capture_output=True, text=True, **({"env": env} if env else {}))
 
     def cleanup(self, name: str) -> None:
         try:
@@ -176,11 +176,13 @@ class ColdComparison:
                         "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
                         "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--env-file", str(environment),
                         "--env", "AUTOMEDIA_DISABLE_WORKER=true", "--env", "AUTOMEDIA_DATA_DIR=/data",
-                        "--env", "PYTHONPATH=/app",
+                        "--env", "PYTHONPATH=/app", "--env", "AUTOMEDIA_ADMIN_USERNAME", "--env", "AUTOMEDIA_ADMIN_PASSWORD",
+                        "--env", "AUTOMEDIA_PROBE_COPY=" + private.relative_to(self.backup).as_posix(),
+                        "--env", "AUTOMEDIA_COOKIE_SECURE=false",  # strictly network-none loopback
                         "--mount", f"type=bind,source={private},target=/data",
                         "--mount", f"type=bind,source={self.media},target=/media,readonly",
                         "--mount", f"type=bind,source={self.backup},target=/release,readonly",
-                        "--entrypoint", "python", image, "/release/nas_offline_boot.py")
+                        "--entrypoint", "python", image, "/release/nas_offline_boot.py", env=isolated_probe_env())
             ready = False
             for _ in range(45):
                 try:

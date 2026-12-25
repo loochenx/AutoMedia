@@ -644,7 +644,7 @@ def test_v6_cold_upgrade_preserves_v561_delivery_and_unconfirmed_request(tmp_pat
     revision = "a" * 40
     proof = preflight(tmp_path, revision, "v6.0.0")
     assert proof.state == "ready", proof.model_dump()
-    assert proof.pendingMigrations == ["v125_resource_management", "v126_prior_download_reuse", "v127_upgrade_preview_options", "v128_upgrade_acquisition", "v129_media_specs_evidence", "v130_automatic_upgrade_budget", "v131_upgrade_acquisition_members", "v132_cloud_directory_intent", "v133_upgrade_rule_checks", "v134_external_atom_manifest", "v135_external_enclosure_manifest", "v136_inventory_display_evidence", "v137_manual_wash_batches", "v138_manual_wash_execution", "v139_manual_wash_acquisition", "v140_manual_wash_followups"]
+    assert proof.pendingMigrations == ["v125_resource_management", "v126_prior_download_reuse", "v127_upgrade_preview_options", "v128_upgrade_acquisition", "v129_media_specs_evidence", "v130_automatic_upgrade_budget", "v131_upgrade_acquisition_members", "v132_cloud_directory_intent", "v133_upgrade_rule_checks", "v134_external_atom_manifest", "v135_external_enclosure_manifest", "v136_inventory_display_evidence", "v137_manual_wash_batches", "v138_manual_wash_execution", "v139_manual_wash_acquisition", "v140_manual_wash_followups", "v141_console_account"]
     rollback = tmp_path / "rollback-rehearsal.sqlite"
     with closing(sqlite3.connect(rollback)) as copy:
         conn.backup(copy)

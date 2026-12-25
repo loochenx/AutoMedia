@@ -4,19 +4,23 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from collections import defaultdict, deque
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Deque, Dict, Optional
 
 from fastapi import HTTPException, Request, Response, status
 
+from app.console_account import (Account, account_connection, current_account, digest_token, make_verifier, sync_player_tag, valid_username)
 from app.config import AppPaths, env_setting
 
 
 SESSION_COOKIE = "automedia_session"
 SESSION_TTL_SECONDS = 24 * 60 * 60
+REMEMBER_TTL_SECONDS = 30 * SESSION_TTL_SECONDS
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 AUTHORIZATION_PATTERN = re.compile(
     r"(?i)(authorization)[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|basic)\s+)?[^\"'\s,;]+"
@@ -53,6 +57,7 @@ class LoginRateLimiter:
         self.window_seconds = window_seconds
         self._attempts: Dict[str, Deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
+        self._active: set[str] = set()
 
     def _prune(self, key: str, now: float) -> Deque[float]:
         if key not in self._attempts and len(self._attempts) >= 4096:
@@ -76,6 +81,20 @@ class LoginRateLimiter:
                     detail="登录尝试过多，请稍后重试",
                 )
 
+    @contextmanager
+    def attempt(self, key: str):
+        # KDF is deliberately expensive. Reserve one in-flight check per peer
+        # before work starts; cap global work across the console and player.
+        with self._lock:
+            if key in self._active or len(self._active) >= 4 or len(self._prune(key, time.monotonic())) >= self.limit:
+                raise HTTPException(429, "登录尝试过多，请稍后重试")
+            self._active.add(key)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._active.discard(key)
+
     def record_failure(self, key: str) -> None:
         with self._lock:
             now = time.monotonic()
@@ -98,16 +117,13 @@ class SecurityManager:
 
     @property
     def username(self) -> str:
-        return env_setting("ADMIN_USERNAME", "automedia").strip()
-
-    @property
-    def admin_password(self) -> str:
-        return env_setting("ADMIN_PASSWORD")
+        return current_account().name
 
     def validate_configuration(self) -> None:
-        if not self.username or self.username in {".", ".."} or any(c in self.username for c in "/?#\\") or not self.username.isprintable():
+        account = current_account()
+        if not valid_username(account.name):
             raise RuntimeError("AUTOMEDIA_ADMIN_USERNAME must be a non-empty username usable in a URL path")
-        if len(self.admin_password) < 12:
+        if not account.revision and len(account.verifier) < 12:
             raise RuntimeError(
                 "AUTOMEDIA_ADMIN_PASSWORD is required and must contain at least 12 characters"
             )
@@ -136,72 +152,103 @@ class SecurityManager:
         self._session_key = key
         return key
 
-    def verify_password(self, candidate: str) -> bool:
-        return hmac.compare_digest(
-            candidate.encode("utf-8"), self.admin_password.encode("utf-8")
-        )
+    def verified_account(self, username: str, password: str) -> Optional[Account]:
+        account = current_account()
+        good_name = hmac.compare_digest(username.encode(), account.name.encode())
+        good_password = account.matches(password)
+        return account if good_name and good_password else None
 
     def verify_credentials(self, username: str, password: str) -> bool:
-        valid_name = hmac.compare_digest(username.encode(), self.username.encode())
-        valid_password = self.verify_password(password)
-        return valid_name and valid_password
+        return self.verified_account(username, password) is not None
 
-    def _account_key(self, purpose: bytes) -> bytes:
-        identity = json.dumps([self.username, self.admin_password], ensure_ascii=False).encode()
-        return hmac.digest(self._ensure_session_key(), purpose + b"\0" + identity, "sha256")
+    def _account_key(self, purpose: bytes, account: Optional[Account] = None) -> bytes:
+        return hmac.digest(self._ensure_session_key(), purpose + b"\0" + (account or current_account()).identity(), "sha256")
 
     def manual_wash_preview_key(self) -> bytes:
-        """Domain-separated, revocable signature for read-only wash offers."""
         return self._account_key(b"automedia-manual-wash")
 
-    def player_credential_tag(self) -> str:
-        """Bind revocable player sessions to this instance and current password."""
-        return self._account_key(b"automedia-player").hex()
+    def player_credential_tag(self, account: Optional[Account] = None) -> str:
+        return self._account_key(b"automedia-player", account).hex()
 
-    def _admin_signature(self, encoded: str) -> str:
-        key = self._account_key(b"automedia-admin-session")
-        return _b64encode(hmac.digest(key, encoded.encode("ascii"), "sha256"))
+    def _signature(self, encoded: str, account: Account, modern: bool) -> str:
+        purpose = b"automedia-console-v2" if modern else b"automedia-admin-session"
+        return _b64encode(hmac.digest(self._account_key(purpose, account), encoded.encode("ascii"), "sha256"))
 
-    def create_session(self) -> tuple[str, str]:
-        csrf_token = secrets.token_urlsafe(32)
-        payload = {
-            "exp": int(time.time()) + SESSION_TTL_SECONDS,
-            "csrf": csrf_token,
-        }
-        encoded = _b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-        signature = self._admin_signature(encoded)
-        return f"{encoded}.{signature}", csrf_token
+    def create_session(self, remember: bool = False, account: Optional[Account] = None) -> tuple[str, str]:
+        # Signing against the same snapshot that verified the password means a racing
+        # credential update can only make this cookie stale, never authorize a new identity.
+        csrf = secrets.token_urlsafe(32)
+        ttl = REMEMBER_TTL_SECONDS if remember else SESSION_TTL_SECONDS
+        payload = {"exp": int(time.time()) + ttl, "csrf": csrf}
+        encoded = _b64encode(json.dumps(payload, separators=(",", ":")).encode())
+        return f"v2.{encoded}.{self._signature(encoded, account or current_account(), True)}", csrf
 
-    def verify_session(self, token: Optional[str]) -> Optional[Dict[str, Any]]:
-        if not token or "." not in token or not token.isascii():
+    def _verify(self, token: str, conn, account: Account) -> Optional[Dict[str, Any]]:
+        modern = token.startswith("v2.")
+        body = token[3:] if modern else token
+        if "." not in body or (not modern and account.revision):
             return None
-        encoded, signature = token.rsplit(".", 1)
-        expected = self._admin_signature(encoded)
-        if not hmac.compare_digest(signature, expected):
+        encoded, signature = body.rsplit(".", 1)
+        if not hmac.compare_digest(signature, self._signature(encoded, account, modern)):
             return None
         try:
             payload = json.loads(_b64decode(encoded))
-            if int(payload.get("exp", 0)) <= int(time.time()):
+            if int(payload.get("exp", 0)) <= int(time.time()) or not payload.get("csrf"):
                 return None
-            if not payload.get("csrf"):
-                return None
-            return payload
-        except (ValueError, TypeError, json.JSONDecodeError):
+        except (ValueError, TypeError):
             return None
+        if conn.execute("SELECT 1 FROM console_logout WHERE token_hash=?", (digest_token(token),)).fetchone():
+            return None
+        return payload
 
-    def set_session_cookie(self, response: Response, token: str) -> None:
+    def verify_session(self, token: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not token or "." not in token or len(token) > 2048 or not token.isascii():
+            return None
+        try:
+            with account_connection() as conn:
+                conn.execute("BEGIN")
+                return self._verify(token, conn, Account.read(conn))
+        except sqlite3.Error:
+            raise HTTPException(503, "暂时无法核对登录状态，请稍后重试") from None
+
+    def change_account(self, token: str, password: str, name: str, new_password: Optional[str]) -> None:
+        account = current_account()
+        if not account.matches(password):
+            raise HTTPException(403, "当前密码不正确")
+        if not valid_username(name) or (name != account.name and len(name) > 64):
+            raise HTTPException(422, "用户名不能包含路径符号或控制字符，且不能超过 64 个字符")
+        if new_password is not None and not 12 <= len(new_password) <= 256:
+            raise HTTPException(422, "新密码需要 12 至 256 个字符")
+        password_changed = new_password is not None and not hmac.compare_digest(password.encode(), new_password.encode())
+        if not password_changed and name == account.name:
+            raise HTTPException(422, "用户名和密码均未修改")
+        verifier = (make_verifier(new_password) if password_changed and new_password is not None else
+                    account.verifier if account.revision else make_verifier(password))
+        with account_connection(write=True) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            latest = Account.read(conn)
+            if latest != account or not self._verify(token, conn, latest):
+                raise HTTPException(409, "账号或会话已变更，请重新登录")
+            revision = secrets.token_hex(32)
+            conn.execute("""UPDATE console_account SET username=?,password_verifier=?,revision=? WHERE id=1""", (name, verifier, revision))
+            sync_player_tag(conn, self.player_credential_tag(Account(name, revision, verifier)))
+            # All old cookies, player tags and wash offers are now invalid without
+            # changing the separate STRM signing key or the user's media.
+            conn.execute("DELETE FROM console_logout")
+
+    def _secure(self, request: Request) -> bool:
+        # request.url.scheme comes from ASGI; do not consult arbitrary forwarded headers.
+        return self.cookie_secure or request.url.scheme == "https"
+
+    def set_session_cookie(self, response: Response, token: str, request: Request, remember: bool = False) -> None:
         response.set_cookie(
-            SESSION_COOKIE,
-            token,
-            max_age=SESSION_TTL_SECONDS,
-            httponly=True,
-            secure=self.cookie_secure,
-            samesite="strict",
-            path="/",
+            SESSION_COOKIE, token, max_age=REMEMBER_TTL_SECONDS if remember else None,
+            httponly=True, secure=self._secure(request), samesite="strict", path="/",
         )
 
-    def clear_session_cookie(self, response: Response) -> None:
-        response.delete_cookie(SESSION_COOKIE, path="/", secure=self.cookie_secure, samesite="strict")
+    def clear_session_cookie(self, response: Response, request: Request) -> None:
+        response.delete_cookie(SESSION_COOKIE, path="/", secure=self._secure(request),
+                               httponly=True, samesite="strict")
 
     def authenticate_request(self, request: Request) -> Optional[Dict[str, Any]]:
         return self.verify_session(request.cookies.get(SESSION_COOKIE))
