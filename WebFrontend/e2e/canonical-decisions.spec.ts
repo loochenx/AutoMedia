@@ -202,6 +202,7 @@ test("待办按实际清单分流；打开换源方案只读且保留排除证�
   const rows=[make("wrong",8,"excludes_episode"),make("truncated",36,"incomplete_manifest")];
   const network:string[]=[];
   const flags={decisionInbox:true,decisionDeepLinks:true};
+  await page.route("**/api/v1/jobs/summary",r=>r.fulfill({json:{...flags,functions:{},modules:{},queue:{}}}));
   await page.route("**/api/v1/notifications",r=>r.fulfill({json:{...flags,unread:0,items:[],conditions:[]}}));
   await page.route("**/api/v1/reviews/inbox?*",r=>{
     const key=new URL(r.request().url()).searchParams.get("decisionId");
