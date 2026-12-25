@@ -18,7 +18,7 @@ export function channelSearchHistory(work?: Work | null) {
 }
 
 export function episodeWorkLabel(work: Work) {
-  if (channelSearchHistory(work)) return "检索渠道有返回，未核实到具体分集";
+  if (channelSearchHistory(work)) return "渠道有返回，不代表已匹配本集";
   if (work.result) return work.result;
   const verb = work.kind === "review" ? "核查原转存" : "补搜";
   switch (work.state) {

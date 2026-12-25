@@ -6,7 +6,7 @@ for (const legacy of [true, false]) {
     await installMobileFixtures(page);
     const writes: string[] = [];
     page.on("request", r => { if (r.method() !== "GET" && r.url().includes("/api/v1/")) writes.push(r.method()); });
-    const history = "检索渠道有返回，未核实到具体分集";
+    const history = "渠道有返回，不代表已匹配本集";
     const work = {kind:"search", state:"succeeded", jobId:"channel-search",
       updatedAt:"2026-12-25T00:00:00Z", result:legacy ? "检索到资源，待核对匹配" : history,
       ...(!legacy ? {resultScope:"channels"} : {})};

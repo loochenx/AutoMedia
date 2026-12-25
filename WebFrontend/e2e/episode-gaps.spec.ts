@@ -63,9 +63,11 @@ test("核对缺集时显示独立渠道回执与换源建议", async ({ page }) 
     items: [{ subscriptionId: "sub-1", title: "将夜", season: 1, episode: 2, taskId: "one",
       group: "review", reason: "原转存清单确认缺少本集，换源需确认", canSearch: false,
       alternatives: [{ source: "rss", resolution: "1080p", kind: "magnet" }],
-      firstSeenAt: null, nextSearchAt: null, searches: [] }],
+      firstSeenAt: null, nextSearchAt: null, searches: [{source:"PanSou",scope:"深度搜索",query:"将夜",status:"缓存有效",hits:17,checkedAt:"2026-12-25T00:00:00Z"}] }],
   } }));
   await page.goto("/subscriptions/gaps");
+  await page.getByText("检索记录 · 1").click();
+  await expect(page.getByText(/本次查询返回 17 条/)).toBeVisible();
   await expect(page.getByText("推荐来源 · RSS / Atom 1080p 磁力")).toBeVisible();
   await expect(page.getByRole("button", { name: "补搜本页" })).toHaveCount(0);
   await page.getByText("渠道补集效果").click();

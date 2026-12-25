@@ -12,7 +12,7 @@ ACTIVE = ("queued", "running", "waiting_retry")
 # Store a fact, not a request for the user to confirm each participating episode.
 CHANNEL_HITS = "检索渠道有返回"
 LEGACY_CHANNEL_HITS = "检索到资源，待核对匹配"
-CHANNEL_HISTORY = "检索渠道有返回，未核实到具体分集"
+CHANNEL_HISTORY = "渠道有返回，不代表已匹配本集"
 
 
 def search_relations(conn: sqlite3.Connection, task_ids: list[str], *, active_only: bool = False) -> dict[str, dict]:
