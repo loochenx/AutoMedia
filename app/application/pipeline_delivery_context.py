@@ -326,9 +326,12 @@ def capture_delivery_context(
     )
 
 
-def validate_delivery_context(
-    conn: sqlite3.Connection, config: Any, drives: list[dict], task: dict, *, signing_key_path: Path,
-) -> FrozenDeliveryContext | None:
+def validate_recorded_task_context(conn: sqlite3.Connection, task: dict) -> FrozenDeliveryContext:
+    """Validate persisted identity and mapping only. No filesystem, credentials or provider I/O.
+
+    Read models may use this to attribute historical evidence to a current task.
+    Commands must still validate the entire live delivery context below.
+    """
     policy = task.get("completion_policy", "legacy_emby")
     if policy in {"legacy_emby", "legacy_dual"}:
         raise DeliveryContextError("delivery_policy_retired")
@@ -361,6 +364,13 @@ def validate_delivery_context(
         context.tmdb_id, context.media_kind, context.season, context.episode,
     ) or task.get("frozen_cloud_root") != context.cloud_root:
         raise DeliveryContextError("delivery_task_identity_changed")
+    return context
+
+
+def validate_delivery_context(
+    conn: sqlite3.Connection, config: Any, drives: list[dict], task: dict, *, signing_key_path: Path,
+) -> FrozenDeliveryContext | None:
+    context = validate_recorded_task_context(conn, task)
     settings = _settings(config)
     if _digest(settings) != context.settings_sha256 or any((
         settings["localMediaRoot"] != context.local_root, settings["targetDir"] != context.cloud_root,

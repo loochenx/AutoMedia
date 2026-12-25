@@ -217,7 +217,7 @@ export function EpisodeCard({
             {reviewNumbering && <button className="primary" onClick={() => onReviewNumbering(episode)}>核对资源编号</button>}
             {refreshResources && <button disabled={busy} onClick={refreshResources}>资源刷新</button>}
             {episode.canSelectCandidate && <button className="primary" onClick={() => onSelectSource(episode)}>选源</button>}
-            {episode.canConfirmFile && <button className="primary" onClick={() => onConfirmFile(episode)}>指认文件</button>}
+            {episode.canConfirmFile && <button className="primary" onClick={() => onConfirmFile(episode)}>查看文件处理方式</button>}
             {canCheckTransfer && <button onClick={() => onConfirmFile(episode)}>核对原文件</button>}
             {episode.canRetry && <button disabled={busy} onClick={() => onRetry(taskId)}>重试</button>}
             {episode.canCancel && <button disabled={busy} onClick={() => onCancel(taskId)}>取消本次任务</button>}

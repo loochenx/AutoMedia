@@ -246,7 +246,7 @@ describe("订阅详情的分集定位", () => {
     });
 
     renderPage("/subscriptions/sub-1?episode=2x9&task=task-9&action=files");
-    expect(await screen.findByRole("dialog", { name: "为 S02E09 指认文件" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "S02E09 · 原转存文件" })).toBeInTheDocument();
     expect(await screen.findByText("一念永恒.S03E02.mkv")).toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole("button", { name: "确认用于本集" })[0]);
@@ -450,7 +450,8 @@ describe("订阅详情的分集定位", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     renderPage("/subscriptions/sub-1?episode=2x9&task=task-9&action=files");
-    await screen.findByText("与本集不匹配");
+    await screen.findByText("原转存文件不含本集");
+    expect(screen.getByText("查看原文件（1）")).toBeVisible();
     expect(screen.queryByRole("button", { name: "确认用于本集" })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "换源补集" }));
     await screen.findByText("已排队重新找源");

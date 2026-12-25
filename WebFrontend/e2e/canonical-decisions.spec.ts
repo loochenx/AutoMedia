@@ -138,7 +138,7 @@ test("待办区分本地记录、115 目录和本集文件，读取记录不访�
   await page.goto("/jobs/inbox");
   const card = page.locator("li.decision-item-card").first();
   await expect(card.getByText("结果未确认，需到 115 核对")).toBeVisible();
-  await expect(page.getByRole("link", { name: "核对本集文件" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "查看文件处理方式" })).toBeVisible();
   expect(await card.evaluate(el => el.getBoundingClientRect().height)).toBeLessThan(220);
   await card.getByRole("link", { name: "查看转存记录" }).click();
   const dialog = page.getByRole("dialog");
@@ -192,4 +192,45 @@ test("待核实记录单独计数并可从空待办打开", async ({page}) => {
   await expect(page.getByText("查看记录不会重新下载。",{exact:true})).toBeVisible();
   await expect(page.getByRole("button", {name: "重试"})).toHaveCount(0);
   expect(unsafe).toEqual([]);
+});
+
+test("待办按实际清单分流；打开换源方案只读且保留排除证据",async({page})=>{
+  await installMobileFixtures(page);
+  const make=(id:string,episode:number,evidence:string)=>({id:"media:"+id,kind:"media",itemId:null,
+    ownerId:id,title:"测试 · S01E"+String(episode).padStart(2,"0"),subscriptionId:"sub-a",season:1,episode,
+    reason:"original_file",fileEvidence:evidence,updatedAt:"revision-1",cursor:id});
+  const rows=[make("wrong",8,"excludes_episode"),make("truncated",36,"incomplete_manifest")];
+  const network:string[]=[];
+  const flags={decisionInbox:true,decisionDeepLinks:true};
+  await page.route("**/api/v1/jobs/summary",r=>r.fulfill({json:{...flags,functions:{},modules:{},queue:{}}}));
+  await page.route("**/api/v1/notifications",r=>r.fulfill({json:{...flags,unread:0,items:[],conditions:[]}}));
+  await page.route("**/api/v1/reviews/inbox?*",r=>{
+    const key=new URL(r.request().url()).searchParams.get("decisionId");
+    const items=rows.filter(x=>!key||x.id===key);
+    return r.fulfill({json:{items,total:items.length,nextCursor:null,asOf:"now"}});
+  });
+  page.on("request",r=>{if(r.url().includes("/api/v1/")&&(r.method()!=="GET"||r.url().includes("verify=true")))
+    network.push(r.method()+" "+r.url());});
+  await page.route("**/api/v1/tasks/*/transfer-files",r=>{
+    const wrong=r.request().url().includes("/wrong/");
+    return r.fulfill({json:{files:wrong?[{fileId:"other",name:"测试.S01E07.mkv",size:100}]:[],
+      recovery:{taskId:wrong?"wrong":"truncated",taskVersion:"revision-1",transferId:"x",transferVersion:"r2",
+        status:"blocked",reason:wrong?"本批没有本集":"原下载清单不完整",reasonCode:wrong?"no_matching_file":"manifest_truncated",
+        canReplaceSource:wrong,canRecheckFiles:!wrong,confirmableFileIds:[]}}});
+  });
+  await page.goto("/jobs/inbox");
+  await expect(page.getByRole("link",{name:"查看原下载清单"})).toBeVisible();
+  const origin=page.getByRole("link",{name:"查看补集方案"});
+  await origin.click();
+  await expect(page.getByRole("button",{name:"换源补集"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"确认用于本集"})).toHaveCount(0);
+  await expect(page.getByText("测试.S01E07.mkv",{exact:false})).toBeHidden();
+  await page.getByText("查看原文件（1）").click();
+  await expect(page.getByText("测试.S01E07.mkv",{exact:false})).toBeVisible();
+  await page.getByRole("link",{name:"返回待办"}).click();
+  await expect(origin).toBeFocused();
+  await page.getByRole("link",{name:"查看原下载清单"}).click();
+  await expect(page.getByRole("button",{name:"从 115 核对文件"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"换源补集"})).toHaveCount(0);
+  expect(network).toEqual([]);
 });

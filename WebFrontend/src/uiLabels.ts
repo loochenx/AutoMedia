@@ -115,7 +115,7 @@ export const gapGroupLabels = {
 export const jobAttentionLabels = {
   episode_mapping: "剧集编号",
   original_transfer: "原转存",
-  original_file: "待指认文件",
+  original_file: "原转存文件",
 };
 
 export const resourceWaitLabels: Record<components["schemas"]["ResourceWait"]["reason"], string> = {
@@ -150,7 +150,7 @@ export const transferReviewLabels = {
   prior_download: { action: "查找已有文件", reason: "同一资源有过下载记录，可检查能否复用" },
   timeout: { action: "检查下载目录", reason: "等待转存超时，需要确认文件是否已到达" },
   record: { action: "查看转存记录", reason: "结果未确认，需到 115 核对" },
-  files: { action: "核对本集文件", reason: "已转存的文件可能不包含本集" },
+  files: { action: "查看文件处理方式", reason: "查看原转存记录与可用操作" },
   unknown: { action: "查看转存情况", reason: "需要核对上次转存的结果" },
 } as const;
 

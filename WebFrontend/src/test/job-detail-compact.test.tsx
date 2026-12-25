@@ -102,7 +102,7 @@ describe("任务详情", () => {
       domainTaskId: "failed", episodeWork: { ...partialSearch, state: "queued", result: null }, events: [],
       error: { code: "file_target_conflict", message: "原转存文件与本集不匹配" },
     });
-    expect(await screen.findByRole("button", { name: "核对本集文件" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "查看文件处理方式" })).toBeVisible();
     expect(screen.getByRole("alert")).toHaveTextContent("原转存文件与本集不匹配");
     expect(screen.queryByText("补搜已排队")).not.toBeInTheDocument();
   });
@@ -229,7 +229,7 @@ describe("任务详情", () => {
     expect(await screen.findByText("原转存文件与本集不匹配")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
     expect(screen.queryByRole("button", { name: "安全取消" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "核对本集文件" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看文件处理方式" }));
     expect(await screen.findByText("?episode=1x8&task=task-8&action=files")).toBeInTheDocument();
   });
 

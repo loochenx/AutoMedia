@@ -80,6 +80,14 @@ export function readDecision(id:string,signal?:AbortSignal){
   return api<Page>("/api/v1/reviews/inbox?"+new URLSearchParams({scope:"all",limit:"1",decisionId:id}),{signal});
 }
 
+// Only describe persisted evidence. Opening one of these links is read-only;
+// the live recovery capability, not this list snapshot, enables any command.
+export function fileDecisionLabel(item: Decision) {
+  if(item.fileEvidence==="excludes_episode") return {action:"查看补集方案", reason:"原转存文件不含本集"};
+  if(item.fileEvidence==="incomplete_manifest") return {action:"查看原下载清单", reason:"原下载清单不完整"};
+  return {action:"查看文件处理方式", reason:"查看文件处理方式"};
+}
+
 // Domain-specific workbenches share the authoritative command handlers and versions.
 // Resolving a decision is metadata-only; never auto-submit or verify a remote file here.
 export function decisionTarget(item:Decision,scope:DecisionScope){
@@ -101,13 +109,13 @@ export function decisionTarget(item:Decision,scope:DecisionScope){
     const ref={subscriptionId:item.subscriptionId,domainTaskId:item.ownerId,episode:item.episode,season:item.season};
     if(item.reason==="episode_mapping") return {href:subscriptionUrl(ref,"mapping"),action:"核对编号"};
     if(item.reason==="source_choice") return {href:subscriptionUrl(ref,"candidates"),action:"选择资源"};
-    if(item.reason==="original_file") return {href:subscriptionUrl(ref,"files"),action:transferReviewLabels.files.action};
+    if(item.reason==="original_file") return {href:subscriptionUrl(ref,"files"),action:fileDecisionLabel(item).action};
   }
   const action: Record<string, string> = {
     source_choice: "选择资源",
     episode_mapping: "核对编号",
     original_transfer: transferReviewLabels[item.transferReview ?? "unknown"]?.action ?? transferReviewLabels.unknown.action,
-    original_file: transferReviewLabels.files.action,
+    original_file: fileDecisionLabel(item).action,
     file_target_conflict: "核对文件身份",
   };
   return {href:"/jobs/"+encodeURIComponent(item.id),action:action[item.reason||""]||"查看任务"};

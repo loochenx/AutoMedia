@@ -19,8 +19,8 @@ export function candidateDialogTitle(episode: string | null) {
 
 function filesDialogTitle(episode: string | null) {
   const [season, number] = (episode || "").split("x");
-  if (!season || !number) return "指认转存回来的文件";
-  return `为 S${season.padStart(2, "0")}E${number.padStart(2, "0")} 指认文件`;
+  if (!season || !number) return "查看原转存文件";
+  return `S${season.padStart(2, "0")}E${number.padStart(2, "0")} · 原转存文件`;
 }
 
 type ReviewTask = components["schemas"]["TransferFileReviewTask"];
@@ -143,7 +143,7 @@ export function TransferFilePicker({
   const transferId = recovery?.transferId;
   const group = !verify && otherTask && transferId ? (
     <label className="field-group">
-      <span>同一转存的待指认分集</span>
+      <span>本次转存的相关分集</span>
       <select value={taskId} disabled={action.busy || files.isFetching} onChange={event => {
         const task = relatedTasks.find(item => item.taskId === event.target.value);
         if (task) onSelectTask({ task, transferId });
@@ -289,6 +289,11 @@ export function TransferFilePicker({
       <ActionNotice feedback={action.feedback} />
     </section>;
   }
+  // A disproved batch has no file choice. Put the real decision first; keep
+  // the rejected files available as evidence without rendering dead controls.
+  const excludedBatch = rows.length > 0 && recovery?.canReplaceSource && !!recovery.transferVersion &&
+    (recovery.reasonCode === "held_transfer_missing" ||
+      (recovery.reasonCode === "no_matching_file" && recovery.confirmableFileIds?.length === 0));
   if (held && !recovery?.canReplaceSource) {
     return <section>
       {reviewContext}
@@ -310,8 +315,8 @@ export function TransferFilePicker({
       {reviewContext}
       {!held && rows.length > 0 && (!recovery || ["ready", "choose_file"].includes(recovery.status)) &&
         <p>请核对文件名和集号。确认后会按本集编号重命名并入库。没有对应文件时，请勿选择。</p>}
-      {recovery && rows.length > 0 && <p>{recovery.reason}</p>}
-      {rows.map((file) => (
+      {recovery && rows.length > 0 && <p>{excludedBatch ? "原转存文件不含本集" : recovery.reason}</p>}
+      {!excludedBatch && rows.map((file) => (
         <article className="candidate" key={file.fileId}>
           <div>
             <strong>{file.name}</strong>
@@ -355,6 +360,9 @@ export function TransferFilePicker({
         })()}>换源补集</button>
       </>}
       <ActionNotice feedback={action.feedback} />
+      {excludedBatch && <details><summary>查看原文件（{rows.length}）</summary>
+        <ul>{rows.map(file => <li className="break-all" key={file.fileId}>{file.name} · {fileSizeLabel(file.size)}</li>)}</ul>
+      </details>}
     </section>
   );
 }
