@@ -12,6 +12,7 @@ const cases = [
   {name:"正在运行的任务可以查看从开始时间起的日志",state:"running",events:[],until:"",since:start},
   {name:"跨日重试失败，仅查看重试开始到失败的日志",state:"failed",events:[change,resume,{...change,id:"fail-again",createdAt:retryEnd},note],since:retry,until:retryEnd},
   {name:"跨日重试运行中，仅从重试时刻查看日志",state:"running",events:[change,resume],since:retry,until:""},
+  {name:"只读历史任务即使显示排队也不展示至今的日志",state:"queued",events:[],since:start,until:null,historical:true},
   {name:"普通作业跨天重新排队后的真实日志窗口",state:"failed",events:[change,{...resume,toState:"queued"},{...change,id:"again",fromState:"running",createdAt:retryEnd}],since:retry,until:retryEnd,system:true},
 ];
 for (const sample of cases) test(sample.name, async ({page}) => {
@@ -20,8 +21,8 @@ for (const sample of cases) test(sample.name, async ({page}) => {
   page.on("request", r => { if (r.url().includes("/api/v1/") && r.method()!=="GET") writes.push(r.method()); });
   await page.route(/\/api\/v1\/jobs\/media(?::|%3A)sample$/i, r=>r.fulfill({json:{
     id:"media:sample",kind:sample.system?"resource_fetch":"media_pipeline",title:"示例 S01E08",state:sample.state,
-    pipelineState:sample.state==="running"?"transferring":"failed",createdAt:start,startedAt:start,
-    updatedAt:later,completedAt:sample.system?retryEnd:null,events:sample.events,children:[],relatedTasks:[],
+    pipelineState:sample.historical?"pending_search":sample.state==="running"?"transferring":"failed",createdAt:start,startedAt:start,
+    error:sample.historical?{code:"historical_task",message:"仅供查阅"}:null,updatedAt:later,completedAt:sample.system?retryEnd:null,events:sample.events,children:[],relatedTasks:[],
   }}));
   await page.route("**/api/v1/logs?*",r=>{
     const q=new URL(r.request().url()).searchParams;

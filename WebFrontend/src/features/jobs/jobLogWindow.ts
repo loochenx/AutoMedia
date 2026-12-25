@@ -1,7 +1,7 @@
 import type { JobDetail } from "../../types";
 import { isFinishedJob } from "./presentation";
 
-type Evidence = Pick<JobDetail, "kind" | "state" | "pipelineState" | "createdAt" | "startedAt" | "completedAt" | "events">;
+type Evidence = Pick<JobDetail, "kind" | "state" | "pipelineState" | "createdAt" | "startedAt" | "completedAt" | "events" | "error">;
 const active = new Set(["queued", "running", "waiting_user", "waiting_resource", "waiting_retry"]);
 
 // The logs API parses ISO timestamps. JS Date.parse alone also accepts values such
@@ -46,7 +46,7 @@ export function jobLogWindow(job: Evidence): URLSearchParams | null {
   const since = instant(start);
   if (!start || !Number.isFinite(since)) return null;
   const result = new URLSearchParams({ view: "logs", since: start });
-  if (!terminal) return active.has(job.state) ? result : null;
+  if (!terminal) return active.has(job.state) && job.error?.code !== "historical_task" ? result : null;
 
   // Only an actual state change establishes when the current run ended. Same-state
   // notes, a linked child's result, an earlier failed attempt, and maintenance don't.

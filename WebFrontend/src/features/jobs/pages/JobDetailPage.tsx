@@ -308,7 +308,7 @@ export function JobDetailPage() {
         <DiagnosticDetails key={`${job.id}:${originalTransferReview}`} url={diagnosticUrl} showOriginalTransfer={originalTransferReview} />
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>
-          {!logWindow && terminalLogState(job) && <p className="muted">起止时间不完整，无法定位同期日志。</p>}
+          {!logWindow && (terminalLogState(job) || job.error?.code === "historical_task") && <p className="muted">起止时间不完整，无法定位同期日志。</p>}
           {job.episodeOutput && <p>整理编号：{episodeOutputLabel(job.episodeOutput)}</p>}
           {lastSearch && <p className="muted">上次补搜：{episodeWorkLabel(lastSearch)}</p>}
           <div className="timeline-head">

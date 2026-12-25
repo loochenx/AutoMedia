@@ -410,6 +410,7 @@ describe("任务详情", () => {
   const note = {id: "edit", fromState:"failed", toState:"failed", createdAt:editedAt};
   it.each([
     ["最近一次失败", {events:[{...failedEvent,id:"first",createdAt:logStart}, {id:"retry",fromState:"failed",toState:"transferring",createdAt:logStart}, failedEvent, note]}, failedAt],
+    ["历史任务仍有可信失败证据", {error:{code:"historical_task",message:"历史任务仅供查阅"},events:[failedEvent]}, failedAt],
     ["暂停的失败任务", {state:"waiting_user",events:[failedEvent,note]}, failedAt],
     ["取消的任务", {state:"cancelled",pipelineState:"cancelled",events:[{...failedEvent,toState:"cancelled"}]}, failedAt],
     ["成功入库记录", {state:"succeeded",pipelineState:"adopted",completedAt:failedAt}, failedAt],
@@ -447,6 +448,7 @@ describe("任务详情", () => {
     ["活动状态与最后的失败记录矛盾", {state:"running",pipelineState:"organizing",events:[failedEvent]}],
     ["重试时刻不可信", {events:[failedEvent,{id:"retry",fromState:"failed",toState:"transferring",createdAt:"bad"}, {...failedEvent,id:"last",createdAt:editedAt}]}],
     ["不存在的日期", {events:[{...failedEvent,createdAt:"2027-02-31T12:00:00Z"}]}],
+    ["只读历史任务不是正在执行", {state:"queued",pipelineState:"pending_search",error:{code:"historical_task",message:"历史任务仅供查阅"}}],
     ["无法识别的状态", {kind:"other",state:"unknown",pipelineState:null}],
   ])("%s 不生成打开至今的同期链接", async (_name, data) => {
     mountDetail({...mediaFailure,...(data as Record<string, unknown>)});
