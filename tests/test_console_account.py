@@ -193,3 +193,92 @@ def test_login_from_browser_requires_json_and_same_site(console):
     import json
     assert client.post("/api/v1/auth/login", content=json.dumps(payload)).status_code in {403, 422}
     assert SESSION_COOKIE not in client.cookies
+
+
+def test_delayed_player_sync_preserves_newly_signed_in_device(console, monkeypatch):
+    """One old request pauses before reconciling while the user updates and signs in."""
+    from contextlib import closing
+    import concurrent.futures
+    import sqlite3
+    import threading
+    from app.application.player_access import PlayerAccess
+    client, manager = console
+    csrf = login(client).json()["csrfToken"]
+    paused, resume = threading.Event(), threading.Event()
+    with closing(sqlite3.connect(AppPaths.DB)) as db:
+        db.row_factory = sqlite3.Row
+        player = PlayerAccess(db, manager)
+        player.configure(True, False)
+        # First request is on a different request connection, like two devices.
+        def old_request():
+            with closing(sqlite3.connect(AppPaths.DB)) as old_conn:
+                old_conn.row_factory = sqlite3.Row
+                old = SecurityManager()
+                original = old.player_credential_tag
+                def slow_first_read(account=None):
+                    tag = original(account)
+                    if not paused.is_set():
+                        paused.set()
+                        assert resume.wait(10)
+                    return tag
+                monkeypatch.setattr(old, "player_credential_tag", slow_first_read)
+                return PlayerAccess(old_conn, old).sync_credentials()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(old_request)
+            try:
+                assert paused.wait(8)
+                assert change(client, csrf, username="revised").status_code == 200
+                req = SimpleNamespace(client=SimpleNamespace(host="fixture-player"))
+                issued = player.login(req, "revised", BOOT)
+                req.headers = {"Authorization": "Bearer " + issued["access_token"]}
+            finally:
+                resume.set()
+            assert future.result(timeout=8) == manager.player_credential_tag()
+        # The committed new-generation token survived the late old request.
+        player.authenticate(req)
+
+
+@pytest.mark.parametrize("role", ["candidate-data", "recovery-data"])
+def test_normal_hold_probe_uses_private_credentials_on_managed_copy(console, tmp_path, monkeypatch, role):
+    from contextlib import closing
+    import secrets
+    import sqlite3
+    from tools.nas_offline_boot import install_copy_fixture
+    client, manager = console
+    csrf = login(client).json()["csrfToken"]
+    assert change(client, csrf, username="private-fixture", new=NEW).status_code == 200
+    assert login(client, "private-fixture", NEW).status_code == 200
+    owner_session = client.cookies[SESSION_COOKIE]
+    source = AppPaths.DB
+    batch = tmp_path / "trial"
+    frozen = batch / "data" / "automedia.sqlite"
+    target = batch / role / "automedia.sqlite"
+    for path in (frozen, target):
+        path.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(source)) as before, closing(sqlite3.connect(path)) as copy:
+            before.backup(copy)
+    def contents(path):
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)) as conn:
+            return conn.execute("SELECT * FROM console_account").fetchall()
+    before = contents(source)
+    name, password = "probe-" + secrets.token_hex(8), secrets.token_urlsafe(32)
+    with pytest.raises(RuntimeError):
+        install_copy_fixture(source.parent, batch, role, name, password)
+    with pytest.raises(RuntimeError):
+        install_copy_fixture(frozen.parent, batch, role, name, password)
+    install_copy_fixture(target.parent, batch, role, name, password)
+    with monkeypatch.context() as isolated:
+        isolated.setattr(AppPaths, "DB", target)
+        isolated.setenv("AUTOMEDIA_ADMIN_USERNAME", name)
+        isolated.setenv("AUTOMEDIA_ADMIN_PASSWORD", password)
+        isolated.setenv("AUTOMEDIA_PLAYER_SUBSCRIPTIONS_HOLD", "true" if role == "recovery-data" else "false")
+        probe = TestClient(client.app, base_url="https://example.test")
+        assert login(probe, name, password).status_code == 200
+        assert probe.get("/api/v1/auth/account").json() == {"username": name}
+        if role == "recovery-data":
+            assert probe.post("/api/v1/login/access-token", json={}).status_code == 503
+        assert not manager.verify_session(owner_session)
+        assert not manager.verify_credentials("private-fixture", NEW)
+    assert manager.verify_session(owner_session)
+    assert contents(frozen) == contents(source) == before
+    assert contents(target) != before

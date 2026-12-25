@@ -14,7 +14,7 @@ from typing import Any, Deque, Dict, Optional
 
 from fastapi import HTTPException, Request, Response, status
 
-from app.console_account import (Account, account_connection, current_account, digest_token, make_verifier, valid_username)
+from app.console_account import (Account, account_connection, current_account, digest_token, make_verifier, sync_player_tag, valid_username)
 from app.config import AppPaths, env_setting
 
 
@@ -229,9 +229,11 @@ class SecurityManager:
             latest = Account.read(conn)
             if latest != account or not self._verify(token, conn, latest):
                 raise HTTPException(409, "账号或会话已变更，请重新登录")
+            revision = secrets.token_hex(32)
             conn.execute("""INSERT INTO console_account VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE
                             SET username=excluded.username, password_verifier=excluded.password_verifier,
-                            revision=excluded.revision""", (name, verifier, secrets.token_hex(32)))
+                            revision=excluded.revision""", (name, verifier, revision))
+            sync_player_tag(conn, self.player_credential_tag(Account(name, revision, verifier)))
             # All old cookies, player tags and wash offers are now invalid without
             # changing the separate STRM signing key or the user's media.
             conn.execute("DELETE FROM console_logout")

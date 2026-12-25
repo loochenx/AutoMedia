@@ -81,3 +81,13 @@ def revoke(token: str, expires: int):
         conn.execute("DELETE FROM console_logout WHERE expires <= ?", (int(time.time()),))
         conn.execute("INSERT OR IGNORE INTO console_logout(token_hash, expires) VALUES (?,?)",
                      (digest_token(token), expires))
+
+
+def sync_player_tag(conn: sqlite3.Connection, tag: str) -> None:
+    """Caller holds the same database write transaction as the account snapshot."""
+    changed = conn.execute(
+        "UPDATE player_subscription_settings SET credential_tag=? WHERE id=1 AND credential_tag IS NOT ?",
+        (tag, tag),
+    )
+    if changed.rowcount:
+        conn.execute("UPDATE player_session SET revoked_at=? WHERE revoked_at IS NULL", (int(time.time()),))

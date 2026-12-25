@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -464,16 +465,25 @@ class Release:
                   "-v", f"{data}:/data", "--entrypoint", "python", image, "-c", code])
 
     def probe(self, image: str, data: Path, media: Path, *, hold: bool):
+        role = "recovery-data" if hold else "candidate-data"
+        expected = self.backup / role
+        if data.resolve() != expected or data != expected or data.is_symlink() or not data.is_dir():
+            raise RuntimeError("隔离验收只能使用本批独立的候选或恢复副本")
+        # Docker receives dedicated random test credentials by environment, never CLI
+        # values or a retained .env. The operational .env credentials are overridden.
+        probe_env = {**os.environ, "AUTOMEDIA_ADMIN_USERNAME": "probe-" + secrets.token_hex(8),
+                     "AUTOMEDIA_ADMIN_PASSWORD": secrets.token_urlsafe(32)}
         name = self.probe_name()
         args = ["docker", "run", "-d", "--name", name, "--network", "none", "--read-only",
                 "--label", "automedia.release.batch=" + str(self.backup),
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", "--env-file", str(self.root / ".env"), "-e", "AUTOMEDIA_DISABLE_WORKER=true",
+                "-e", "AUTOMEDIA_ADMIN_USERNAME", "-e", "AUTOMEDIA_ADMIN_PASSWORD", "-e", "AUTOMEDIA_PROBE_COPY=" + role,
                 "-e", "AUTOMEDIA_COOKIE_SECURE=false", "-e", "AUTOMEDIA_DATA_DIR=/data", "-e", "PYTHONPATH=/app", "-v", f"{data}:/data",
                 "-v", f"{media}:/media:ro", "-v", f"{self.backup}:/release:ro",
                 "--entrypoint", "python", image, "/release/nas_offline_boot.py"]
         created = False
         try:
-            self.run(args)
+            self.run(args, env=probe_env)
             created = True
             for _ in range(45):
                 if subprocess.run(["docker", "exec", name, "python", "-c", READY],

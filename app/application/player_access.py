@@ -8,6 +8,8 @@ import time
 
 from fastapi import HTTPException, Request
 
+from app.console_account import Account, sync_player_tag
+from app.transactions import repository_write
 from app.config import env_setting
 from app.security import SecurityManager
 
@@ -44,17 +46,18 @@ class PlayerAccess:
             raise HTTPException(401, "播放器订阅未启用")
 
     def sync_credentials(self) -> str:
-        tag = self.security.player_credential_tag()
-        with self.conn:
-            current = self.conn.execute("SELECT credential_tag FROM player_subscription_settings WHERE id=1").fetchone()[0]
-            if current != tag:
-                changed = self.conn.execute(
-                    "UPDATE player_subscription_settings SET credential_tag=? WHERE id=1 AND credential_tag IS NOT ?",
-                    (tag, tag),
-                )
-                if changed.rowcount:
-                    self.conn.execute("UPDATE player_session SET revoked_at=? WHERE revoked_at IS NULL", (int(time.time()),))
-        return tag
+        def tag_from_db():
+            return self.security.player_credential_tag(Account.read(self.conn))
+
+        tag = tag_from_db()
+        if self.conn.execute("SELECT credential_tag FROM player_subscription_settings WHERE id=1").fetchone()[0] == tag:
+            return tag  # Usual case: no write or reserved lock.
+        with repository_write(self.conn):
+            # A password change may have committed since the first read. Never
+            # persist the stale snapshot over a newer login's generation.
+            current = tag_from_db()
+            sync_player_tag(self.conn, current)
+            return current
 
     def login(self, request: Request, username: object, password: object) -> dict:
         self.require_enabled()
