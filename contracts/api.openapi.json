@@ -1860,6 +1860,21 @@
             ],
             "title": "Episode"
           },
+          "fileEvidence": {
+            "anyOf": [
+              {
+                "enum": [
+                  "incomplete_manifest",
+                  "excludes_episode"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fileevidence"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -22024,7 +22039,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.5.1"
+    "version": "6.5.2"
   },
   "openapi": "3.1.0",
   "paths": {

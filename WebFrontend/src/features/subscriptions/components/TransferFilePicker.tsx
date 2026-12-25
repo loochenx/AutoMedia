@@ -289,6 +289,11 @@ export function TransferFilePicker({
       <ActionNotice feedback={action.feedback} />
     </section>;
   }
+  // A disproved batch has no file choice. Put the real decision first; keep
+  // the rejected files available as evidence without rendering dead controls.
+  const excludedBatch = rows.length > 0 && recovery?.canReplaceSource && !!recovery.transferVersion &&
+    (recovery.reasonCode === "held_transfer_missing" ||
+      (recovery.reasonCode === "no_matching_file" && recovery.confirmableFileIds?.length === 0));
   if (held && !recovery?.canReplaceSource) {
     return <section>
       {reviewContext}
@@ -310,8 +315,8 @@ export function TransferFilePicker({
       {reviewContext}
       {!held && rows.length > 0 && (!recovery || ["ready", "choose_file"].includes(recovery.status)) &&
         <p>请核对文件名和集号。确认后会按本集编号重命名并入库。没有对应文件时，请勿选择。</p>}
-      {recovery && rows.length > 0 && <p>{recovery.reason}</p>}
-      {rows.map((file) => (
+      {recovery && rows.length > 0 && <p>{excludedBatch ? "原转存文件不含本集" : recovery.reason}</p>}
+      {!excludedBatch && rows.map((file) => (
         <article className="candidate" key={file.fileId}>
           <div>
             <strong>{file.name}</strong>
@@ -355,6 +360,9 @@ export function TransferFilePicker({
         })()}>换源补集</button>
       </>}
       <ActionNotice feedback={action.feedback} />
+      {excludedBatch && <details><summary>查看原文件（{rows.length}）</summary>
+        <ul>{rows.map(file => <li key={file.fileId}>{file.name} · {fileSizeLabel(file.size)}</li>)}</ul>
+      </details>}
     </section>
   );
 }

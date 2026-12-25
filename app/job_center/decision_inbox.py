@@ -31,6 +31,7 @@ class DecisionItem(BaseModel):
     episode: int | None = None
     # Presentation hint only. The detail and command endpoints recheck the live task.
     transferReview: Literal["prior_download", "timeout", "record", "files"] | None = None
+    fileEvidence: Literal["incomplete_manifest", "excludes_episode"] | None = None
     numberingEpisodeId: str | None = None
     numberingTmdbId: int | None = None
 
@@ -153,6 +154,10 @@ def _decision_page_snapshot(conn: sqlite3.Connection, root_id: str, scope: str, 
                     row["transferReview"] = mode
                 if row["reason"]=="episode_mapping" and ref["episode_id"]:
                     row.update(numberingEpisodeId=ref["episode_id"], numberingTmdbId=ref["output_tmdb_id"])
+    file_reviews = [r for r in page if r["reason"] == "original_file" and r["kind"] == "media"]
+    if file_reviews:
+        from .file_review_evidence import annotate_file_reviews
+        annotate_file_reviews(conn, file_reviews)
     return {"items": page, "total": records[0]["total"],
             "nextCursor": (items[limit-1]["updatedAt"],items[limit-1]["id"]) if len(items)>limit else None,
             "asOf": datetime.now(timezone.utc).isoformat()}

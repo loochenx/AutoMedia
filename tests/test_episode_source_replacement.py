@@ -483,3 +483,34 @@ def test_explicit_packs_and_mixed_captions_are_not_progress_only(caption):
     from app.services.resource_parsing import progress_only_episode
 
     assert progress_only_episode(caption) is None
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("absent", "excludes_episode"), ("incomplete", "incomplete_manifest"),
+    ("unknown", None), ("stale_claim", None), ("over_budget", None), ("wrong_identity", None),
+])
+def test_inbox_file_evidence_is_scoped_and_read_only(mismatch, mode, expected, monkeypatch):
+    from app.job_center.decision_inbox import decision_page
+    from app.job_center import file_review_evidence as projection
+
+    r = mismatch
+    if mode in {"incomplete", "unknown"}:
+        r.engine.store.set_fields(r.task["id"], failure_code="file_identity_unconfirmed")
+        r.engine.store.update_transfer(r.transfer["id"], submit_result={"snapshotTruncated": True} if mode == "incomplete" else {})
+    if mode == "over_budget":
+        monkeypatch.setattr(projection, "MAX_FILES", 0)
+    if mode == "stale_claim":
+        with r.conn:
+            r.conn.execute("UPDATE delivery_reservation_claim SET state='cancelled' WHERE task_id=?", (r.task["id"],))
+    if mode == "wrong_identity":
+        # Current projection no longer proves all videos belong to other episodes.
+        files = r.transfer["discovered_files"]
+        files[0] = {**files[0], "name": "未标注的视频.mkv", "path": r.transfer["target_dir"] + "/未标注的视频.mkv"}
+        r.engine.store.update_transfer(r.transfer["id"], discovered_files=files)
+    before = r.conn.total_changes
+    for decision in (None, "media:" + r.task["id"]):
+        result = decision_page(r.conn, r.original.root_id, "all", 40, None, decision_id=decision)
+        item, = [i for i in result["items"] if i["ownerId"] == r.task["id"]]
+        assert item.get("fileEvidence") == expected
+    assert before == r.conn.total_changes
+    r.drive.assert_not_called()

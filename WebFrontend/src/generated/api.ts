@@ -4537,6 +4537,8 @@ export interface components {
             cursor: string;
             /** Episode */
             episode?: number | null;
+            /** Fileevidence */
+            fileEvidence?: ("incomplete_manifest" | "excludes_episode") | null;
             /** Id */
             id: string;
             /** Itemid */

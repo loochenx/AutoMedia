@@ -5,7 +5,7 @@ import { transferReviewLabels } from "../../../uiLabels";
 import { api } from "../../../api";
 import { Empty, ErrorState, Loading, Status } from "../../../shared/ui";
 import { numberingCards, type NumberingPreview } from "../numberingDecisionGroups";
-import { decisionHref, decisionTarget, type Decision, type DecisionScope, useDecisionInbox } from "../decisionInbox";
+import { decisionHref, decisionTarget, fileDecisionLabel, type Decision, type DecisionScope, useDecisionInbox } from "../decisionInbox";
 
 const listFocus = new Map<string, string>();
 type Inbox = ReturnType<typeof useDecisionInbox>;
@@ -15,7 +15,6 @@ const issues: Record<string, string> = {
   source_choice: "需要选择本集的下载来源",
   episode_mapping: "季集编号待核对",
   original_transfer: transferReviewLabels.unknown.reason,
-  original_file: "已转存，需要确认哪个文件是本集",
   ownership: "文件归属待确认",
   media_spec: "实际规格待核验",
   acquired_specs_mismatch:"规格不符，原版未换",
@@ -101,7 +100,8 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
             const item = members[0];
             const last = members[members.length - 1];
             const target = decisionTarget(item, scope);
-            const issue = item.reason === "original_transfer" && item.transferReview
+            const issue = item.reason === "original_file" ? fileDecisionLabel(item).reason
+              : item.reason === "original_transfer" && item.transferReview
               ? transferReviewLabels[item.transferReview]?.reason ?? issues.original_transfer
               : issues[item.reason || ""] || kinds[item.kind];
             const eps = members.map(r => r.episode!);
