@@ -1,3 +1,4 @@
+import { JobSubscriptionLink } from "../components/JobSubscriptionLink";
 import { jobLogWindow } from "../jobLogWindow";
 import { relatedJobOrigin } from "../jobListOrigin";
 import { decisionHref,useDecisionLinks } from "../decisionInbox";
@@ -261,14 +262,14 @@ export function JobDetailPage() {
               onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
               {action.busy ? "正在提交…" : jobRetryLabel(job)}
             </button> : null}
-          {!showMore && job.subscriptionId && <Link className="button-link quiet" to={subscriptionUrl(job)}>查看订阅</Link>}
+          {!showMore && job.subscriptionId && <JobSubscriptionLink job={job} />}
           {showMore && <details className="secondary-details">
             <summary>更多操作</summary>
             <div className="button-row">
               {!review?.record && readRecord}
               {canCancel && <button disabled={action.busy}
                 onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}>安全取消</button>}
-              {job.subscriptionId && <Link className="button-link quiet" to={subscriptionUrl(job)}>查看订阅</Link>}
+              {job.subscriptionId && <JobSubscriptionLink job={job} />}
               {canResume && <button disabled={action.busy}
                 onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
                 {jobRetryLabel(job)}
