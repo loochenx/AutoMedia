@@ -73,3 +73,29 @@ test("媒体详情带入真实季；旧预览响应不打断新的作品或范�
   await expect(page.getByLabel("目标分辨率")).toHaveValue("");
   await expect(page).not.toHaveURL(/run=old-result/);
 });
+
+test("已暂停规则即使该季当前空库，也只更新原季规则",async({page})=>{
+  await fixtures(page); const saved: unknown[]=[];
+  await page.route("**/api/v1/upgrade-rules",r=>r.fulfill({json:[{
+    id:"stored-season",version:7,enabled:0,state:"paused",policy:{
+      kind:"tv",tmdbId:15,season:2,resolution:1080,dynamic:[],hours:24,codec:"H.265",
+    },
+  }]}));
+  await page.route("**/api/v1/upgrade-rules/stored-season",r=>{
+    saved.push([r.request().method(),r.request().postDataJSON()]);
+    return r.fulfill({json:{id:"stored-season",version:8}});
+  });
+  await page.goto("/library/upgrades?view=upgrade-rules");
+  await page.getByRole("button",{name:"编辑规则"}).click();
+  const range=page.getByRole("combobox",{name:"洗版范围"});
+  await expect(range).toBeDisabled(); await expect(range).toHaveValue("2");
+  await page.getByLabel("检查间隔").selectOption("12");
+  await page.getByRole("button",{name:"保存规则"}).click();
+  await expect.poll(()=>saved.length).toBe(1);
+  expect(saved[0]).toEqual(["PATCH",expect.objectContaining({version:7,enabled:false,policy:expect.objectContaining({
+    season:2,tmdbId:15,hours:12,resolution:1080,codec:"H.265",autoAcquire:false,autoReplace:false,
+  })})]);
+  await page.goto("/library/upgrades?work=tv-15&season=2");
+  await expect(range).toHaveValue(""); await expect(range.getByRole("option",{name:"第 2 季"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"预览洗版"})).toBeDisabled();
+});

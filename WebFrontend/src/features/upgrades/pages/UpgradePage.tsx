@@ -152,7 +152,12 @@ function UpgradeWorkspace() {
     setParams(next, {replace: true});
   }, [tab, current?.identity.kind, params, assets.data, soleSeason, setParams]);
   const rawSeason = (editingRule ? ruleSeason : params.get("season")) ?? "";
-  const season = rawSeason === "all" || seasons.some(n => String(n) === rawSeason) ? rawSeason : "";
+  // Existing rules have an immutable stored season, independent of what happens
+  // to be on the NAS today. Never offer that exception to a new rule or draft.
+  const storedSeason = originalRule?.policy?.season;
+  const displayedSeasons = editingRule && validSeason(storedSeason) && !seasons.includes(storedSeason)
+    ? [...seasons, storedSeason].sort((a,b) => a-b) : seasons;
+  const season = rawSeason === "all" || displayedSeasons.some(n => String(n) === rawSeason) ? rawSeason : "";
   const scopeReady = !!current && (current.identity.kind === "movie" || season !== "");
   const seasonNumber = current?.identity.kind === "tv" && season && season !== "all" ? Number(season) : null;
   const matches = scopeReady ? members.filter(a => seasonNumber === null || a.identity.season === seasonNumber) : [];
@@ -401,7 +406,7 @@ function UpgradeWorkspace() {
                       }}
                     >
                       <option value="">请选择范围</option>
-                      {seasons.map(n => (
+                      {displayedSeasons.map(n => (
                         <option key={n} value={String(n)}>
                           {n === 0 ? "特别篇" : `第 ${n} 季`}
                         </option>
