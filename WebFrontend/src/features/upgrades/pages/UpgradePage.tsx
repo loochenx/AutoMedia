@@ -4,6 +4,7 @@ import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../../../api";
 import type { components } from "../../../generated/api";
 import { Empty, PageHeader, SegmentedFilter, useConfirm } from "../../../shared/ui";
+import { validSeason } from "../workspace/workspaceModel";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
 import { useDecisionLinks } from "../../jobs/decisionInbox";
 import { RuleCheckReceipt, UpgradeHistory } from "../components/UpgradeHistory";
@@ -26,6 +27,11 @@ import {
   workName,
 } from "../model/upgradeModel";
 
+function soleAssetSeason(rows: Asset[]) {
+  const n = rows[0]?.identity.season;
+  return validSeason(n) && rows.every(a => a.identity.season === n) ? String(n) : "";
+}
+
 export default function UpgradePage() {
   const [params] = useSearchParams();
   const storage = LEGACY_STORAGE_VIEWS[params.get("view") || ""];
@@ -35,7 +41,12 @@ export default function UpgradePage() {
     if (offset && /^\d+$/.test(offset)) next.set("offset", offset);
     return <Navigate replace to={"/resources/" + storage + (next.size ? "?" + next : "")} />;
   }
-  return <UpgradeWorkspace />;
+  // Navigation starts a fresh draft; a previous plan or consent cannot belong to another scope.
+  const view = params.get("view");
+  const draft = !params.get("run") && view !== "upgrade-rules" && view !== "upgrade-runs";
+  // Keep the rule check mutation mounted as its history receipt opens. A lost
+  // response is reconciled against that operation, not treated as a fresh run.
+  return <UpgradeWorkspace key={draft ? JSON.stringify(["draft", params.get("work"), params.get("season")]) : "records:" + (params.get("run") || "")} />;
 }
 
 function UpgradeWorkspace() {
@@ -46,7 +57,7 @@ function UpgradeWorkspace() {
   const reviewSearch = new URLSearchParams(typeof state?.jobSearch === "string" ? state.jobSearch : "");
   reviewSearch.set("view", "reviews");
 
-  const [work, setWork] = useState(params.get("work") || "");
+  const [ruleWork, setRuleWork] = useState("");
   const run = params.get("run") || "";
   const item = params.get("item") || "";
   const acquisitionReceipt = useUpgradeAcquisitionReceipt(run);
@@ -80,10 +91,10 @@ function UpgradeWorkspace() {
       return next;
     });
 
-  const [season, setSeason] = useState("");
+  const [ruleSeason, setRuleSeason] = useState<string | null>(null);
   const [ids, setIds] = useState<string[]>([]);
   const [pickEpisodes, setPickEpisodes] = useState(false);
-  const [resolution, setResolution] = useState<720 | 1080 | 2160 | "">(2160);
+  const [resolution, setResolution] = useState<720 | 1080 | 2160 | "">("");
   const [hours, setHours] = useState(24);
   const [automatic, setAutomatic] = useState("review");
   const [excluded, setExcluded] = useState("");
@@ -115,11 +126,43 @@ function UpgradeWorkspace() {
     const title = workName(asset);
     titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
   }
+  const work = editingRule ? ruleWork : params.get("work") || "";
+  const editManual = (key: "work" | "season", value: string) => {
+    const next = new URLSearchParams(params);
+    if (key === "work") {
+      const chosen = (assets.data ?? []).filter(a => workKey(a) === value);
+      next.delete("season");
+      if (chosen[0]?.identity.kind === "tv") next.set("season", soleAssetSeason(chosen));
+    }
+    next.set(key, value);
+    setParams(next, {replace: true});
+  };
   const current = works.get(work);
   const members = (assets.data || []).filter(a => workKey(a) === work);
-  const matches = members.filter(a => !season || a.identity.season === Number(season));
+  const seasons = [...new Set(members.map(a => a.identity.season).filter(validSeason))].sort((a,b) => a-b);
+  // Do not infer a current season from the largest number. Only a sole unambiguous
+  // season or a verified link from the media page gives us season context.
+  const soleSeason = soleAssetSeason(members);
+  // Pin an unambiguous deep-link default to the URL. Future inventory refreshes
+  // cannot silently change the effective season under an already selected goal.
+  useEffect(() => {
+    if (tab !== "upgrade-assets" || current?.identity.kind !== "tv" || params.has("season") || !assets.data) return;
+    const next = new URLSearchParams(params);
+    next.set("season", soleSeason);
+    setParams(next, {replace: true});
+  }, [tab, current?.identity.kind, params, assets.data, soleSeason, setParams]);
+  const rawSeason = (editingRule ? ruleSeason : params.get("season")) ?? "";
+  // Existing rules have an immutable stored season, independent of what happens
+  // to be on the NAS today. Never offer that exception to a new rule or draft.
+  const storedSeason = originalRule?.policy?.season;
+  const displayedSeasons = editingRule && validSeason(storedSeason) && !seasons.includes(storedSeason)
+    ? [...seasons, storedSeason].sort((a,b) => a-b) : seasons;
+  const season = rawSeason === "all" || displayedSeasons.some(n => String(n) === rawSeason) ? rawSeason : "";
+  const scopeReady = !!current && (current.identity.kind === "movie" || season !== "");
+  const seasonNumber = current?.identity.kind === "tv" && season && season !== "all" ? Number(season) : null;
+  const matches = scopeReady ? members.filter(a => seasonNumber === null || a.identity.season === seasonNumber) : [];
   const validIds = ids.filter(id => matches.some(asset => asset.id === id));
-  const scopeMode = pickEpisodes ? "selected" : season ? "season" : "all";
+  const scopeMode = pickEpisodes ? "selected" : seasonNumber !== null ? "season" : "all";
   const canPreview = !!current && matches.length > 0 && (!pickEpisodes || (validIds.length > 0 && validIds.length === ids.length));
 
   const rules = useQuery({
@@ -138,9 +181,8 @@ function UpgradeWorkspace() {
   const action = useMutation({
     mutationFn: ({ url, body, method = "POST" }: { url: string; body?: object; method?: string }) =>
       api<{ id: string; state?: string }>(UPGRADE_API_BASE + url, { method, body: body ? JSON.stringify(body) : undefined }),
-    onSuccess: async (response, { url, method }) => {
+    onSuccess: async (_, { url, method }) => {
       setSelection([]);
-      if (url === "upgrade-runs" && response.id) openView("upgrade-runs", response.id);
       if (url === "upgrade-rules" || (url.startsWith("upgrade-rules/") && method === "PATCH")) setRuleDraft(null);
       await Promise.all([
         client.invalidateQueries({ queryKey: ["upgrade"] }),
@@ -176,7 +218,7 @@ function UpgradeWorkspace() {
   const policy = current && {
     kind: current.identity.kind,
     tmdbId: current.identity.tmdb_id,
-    season: season ? Number(season) : null,
+    season: seasonNumber,
     resolution: resolution || null,
     depth: depth ? Number(depth) : null,
     dynamic,
@@ -196,11 +238,11 @@ function UpgradeWorkspace() {
 
   const startRule = (row?: RuleRow) => {
     const previous = row?.policy;
-    setWork(previous ? previous.kind + "-" + previous.tmdbId : "");
-    setSeason(previous?.season == null ? "" : String(previous.season));
+    setRuleWork(previous ? previous.kind + "-" + previous.tmdbId : "");
+    setRuleSeason(previous ? previous.season == null ? "all" : String(previous.season) : null);
     setIds([]);
     setPickEpisodes(false);
-    setResolution(previous ? previous.resolution || "" : 2160);
+    setResolution(previous?.resolution || "");
     setDynamic(previous?.dynamic || []);
     setDepth(previous?.depth ? String(previous.depth) : "");
     setHours(previous?.hours ?? 24);
@@ -214,7 +256,7 @@ function UpgradeWorkspace() {
     ((automatic === "both" || automatic === "replace") && !canReplace);
 
   const saveRule = () => {
-    if (!current || badExclusions || blockedAutomatic) return;
+    if (!current || !scopeReady || badExclusions || blockedAutomatic) return;
     const enabled = originalRule ? !!originalRule.enabled : true;
     const localPolicy = automaticPolicy;
     const submit = () =>
@@ -280,15 +322,6 @@ function UpgradeWorkspace() {
             openView(id);
             setRuleDraft(null);
           }
-          if (id === "upgrade-assets" && tab === "upgrade-rules") {
-            setWork(params.get("work") || "");
-            setSeason("");
-            setIds([]);
-            setPickEpisodes(false);
-            setResolution(2160);
-            setDynamic([]);
-            setDepth("");
-          }
           setSelection([]);
           action.reset();
         }}
@@ -335,10 +368,14 @@ function UpgradeWorkspace() {
                     value={work}
                     disabled={!!originalRule}
                     onChange={e => {
-                      setWork(e.target.value);
+                      if (!editingRule) { editManual("work", e.target.value); return; }
+                      setRuleWork(e.target.value);
+                      setResolution("");
+                      setDepth("");
+                      setDynamic([]);
                       setIds([]);
                       setPickEpisodes(false);
-                      setSeason("");
+                      setRuleSeason(soleAssetSeason((assets.data ?? []).filter(a => workKey(a) === e.target.value)));
                       setAutomatic("review");
                       setExcluded("");
                     }}
@@ -356,19 +393,25 @@ function UpgradeWorkspace() {
                   <label>
                     季
                     <select
+                      aria-label="洗版范围"
                       value={season}
                       disabled={!!originalRule}
                       onChange={e => {
-                        setSeason(e.target.value);
+                        if (!editingRule) { editManual("season", e.target.value); return; }
+                        setRuleSeason(e.target.value);
+                        setResolution("");
+                        setDepth("");
+                        setDynamic([]);
                         setIds([]);
                       }}
                     >
-                      <option value="">全剧</option>
-                      {[...new Set(members.map(a => a.identity.season))].map(n => (
+                      <option value="">请选择范围</option>
+                      {displayedSeasons.map(n => (
                         <option key={n} value={String(n)}>
-                          第 {n} 季
+                          {n === 0 ? "特别篇" : `第 ${n} 季`}
                         </option>
                       ))}
+                      <option value="all">全剧</option>
                     </select>
                   </label>
                 )}
@@ -377,6 +420,7 @@ function UpgradeWorkspace() {
                     <label>
                       目标分辨率
                       <select
+                        disabled={busy}
                         aria-label="目标分辨率"
                         value={resolution}
                         onChange={e => setResolution(e.target.value ? (Number(e.target.value) as 720 | 1080 | 2160) : "")}
@@ -391,7 +435,7 @@ function UpgradeWorkspace() {
                     </label>
                     <label>
                       动态范围
-                      <select value={dynamic.join(",")} onChange={e => setDynamic(e.target.value ? e.target.value.split(",") : [])}>
+                      <select disabled={busy} value={dynamic.join(",")} onChange={e => setDynamic(e.target.value ? e.target.value.split(",") : [])}>
                         <option value="">不限</option>
                         {dynamic.length > 1 && <option value={dynamic.join(",")}>{dynamic.join("、")}</option>}
                         {["SDR", "HDR", "DV"].map(v => (
@@ -401,7 +445,7 @@ function UpgradeWorkspace() {
                     </label>
                     <label>
                       最低位深
-                      <select value={depth} onChange={e => setDepth(e.target.value)}>
+                      <select disabled={busy} value={depth} onChange={e => setDepth(e.target.value)}>
                         <option value="">不限</option>
                         {[8, 10, 12].map(n => (
                           <option key={n} value={n}>
@@ -425,8 +469,8 @@ function UpgradeWorkspace() {
                   </label>
                 )}
               </div>
-              {!editingRule && current?.identity.kind === "tv" && (
-                <fieldset>
+              {!editingRule && current?.identity.kind === "tv" && scopeReady && (
+                <fieldset disabled={busy}>
                   <legend>洗版范围</legend>
                   <label>
                     <input
@@ -438,7 +482,7 @@ function UpgradeWorkspace() {
                         setIds([]);
                       }}
                     />
-                    {season ? "本季全部" : "全剧已入库"} · {matches.length} 集
+                    {seasonNumber !== null ? "本季全部" : "全剧已入库"} · {matches.length} 集
                   </label>
                   <label>
                     <input type="radio" name="upgrade-scope" checked={pickEpisodes} onChange={() => setPickEpisodes(true)} />
@@ -524,6 +568,8 @@ function UpgradeWorkspace() {
                   {!canAcquire && !canReplace && <p className="muted">当前环境未开放自动获取和换版。</p>}
                 </fieldset>
               )}
+              {!editingRule && current && scopeReady && !(resolution || depth || dynamic.length) &&
+                <p className="muted">选择至少一项目标规格后可预览。</p>}
               {(current || editingRule) && (
                 <div className="button-row">
                   {editingRule ? (
@@ -532,7 +578,7 @@ function UpgradeWorkspace() {
                         className="primary"
                         disabled={
                           busy ||
-                          !current ||
+                          !scopeReady ||
                           badExclusions ||
                           blockedAutomatic ||
                           !(resolution || dynamic?.length || depth || originalRule?.policy?.audio || originalRule?.policy?.codec)
@@ -549,7 +595,10 @@ function UpgradeWorkspace() {
                     <button
                       className="primary"
                       disabled={busy || !canPreview || !(resolution || depth || dynamic.length)}
-                      onClick={() => send("upgrade-runs", { ...upgradeCommand(), policy, scopeMode, assets: pickEpisodes ? validIds : [] })}
+                      onClick={() => action.mutate(
+                        { url: "upgrade-runs", body: { ...upgradeCommand(), policy, scopeMode, assets: pickEpisodes ? validIds : [] } },
+                        { onSuccess: response => { if (response.id) openView("upgrade-runs", response.id); } },
+                      )}
                     >
                       预览洗版
                     </button>
