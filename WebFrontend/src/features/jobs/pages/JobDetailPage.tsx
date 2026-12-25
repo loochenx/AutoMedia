@@ -1,3 +1,4 @@
+import { jobLogWindow } from "../jobLogWindow";
 import { relatedJobOrigin } from "../jobListOrigin";
 import { decisionHref,useDecisionLinks } from "../decisionInbox";
 import { BlockedSources } from "../components/BlockedSources";
@@ -166,7 +167,6 @@ export function JobDetailPage() {
     }) : navigate(href, {
     state: { ...returnState, episodeActionBack: `${jobDetailUrl(job.id)}${returnQuery}`, jobReturnState: returnState },
   });
-  // 用任务起止时间定位日志；运行中的任务仅限定起点。
   const canCancel = job.canCancel && !workPending && !review;
   const canResume = review && job.deliveryHeld && job.canRetry && !workPending;
   const showRecord = review?.record && !workPending;
@@ -185,10 +185,7 @@ export function JobDetailPage() {
     (job.subscriptionId && job.canSelectCandidate) || (job.canSearchGap && job.domainTaskId) ||
     (job.canRetry && !review)
   ));
-  const logWindow = new URLSearchParams({ view: "logs" });
-  const windowStart = job.startedAt || job.createdAt;
-  if (windowStart) logWindow.set("since", windowStart);
-  if (job.completedAt) logWindow.set("until", job.completedAt);
+  const logWindow = jobLogWindow(job);
   return (
     <>
       {!returnState?.decision && <BackLink />}
@@ -307,10 +304,11 @@ export function JobDetailPage() {
         </section>}
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
         {originalTransfer && <Link className="button-link" to={`/jobs/${encodeURIComponent(originalTransfer.id)}`}>{originalTransfer.title}</Link>}
-        {windowStart && <Link className="button-link job-log-link" to={`/manage?${logWindow}`}>查看同期运行日志</Link>}
+        {logWindow.query && <Link className="button-link job-log-link" to={`/manage?${logWindow.query}`}>查看同期运行日志</Link>}
         <DiagnosticDetails key={`${job.id}:${originalTransferReview}`} url={diagnosticUrl} showOriginalTransfer={originalTransferReview} />
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>
+          {logWindow.note && <p className="muted">{logWindow.note}</p>}
           {job.episodeOutput && <p>整理编号：{episodeOutputLabel(job.episodeOutput)}</p>}
           {lastSearch && <p className="muted">上次补搜：{episodeWorkLabel(lastSearch)}</p>}
           <div className="timeline-head">
