@@ -21,6 +21,7 @@ import { subscriptionPresentation } from "../model/subscriptionParts";
 import { EpisodeCard, EpisodeSection, episodeBucket } from "../components/EpisodeGrid";
 import { SubscriptionInventoryNotice } from "../components/SubscriptionInventoryNotice";
 import { SubscriptionPreferences, type PreferenceChanges } from "../components/SubscriptionPreferences";
+import { readJobSubscriptionVisit } from "../../jobs/jobSubscriptionVisit";
 import { jobDetailUrl } from "../../jobs/presentation";
 import { candidateDialogTitle, fileReviewSuccessMessage, SubscriptionCandidates, TransferFileDialog } from "../components/TransferFilePicker";
 
@@ -80,10 +81,13 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const visibleInventoryPoll = useVisiblePollInterval(15000);
   const mediaOrigin = libraryOriginUrl(params);
   const gapOrigin = gapOriginUrl(params, returnState?.gapSearch);
-  const back = typeof returnState?.episodeActionBack === "string" && /^\/jobs\/[^/]+$/.test(returnState.episodeActionBack) ? (
+  const visit = readJobSubscriptionVisit(returnState, subscriptionId, focusEpisode);
+  const back = visit ? (
+    <DetailBackLink to={visit.to} state={visit.state}>返回任务详情</DetailBackLink>
+  ) : typeof returnState?.episodeActionBack === "string" && /^\/jobs\/[^/]+$/.test(returnState.episodeActionBack) ? (
     <Link className="detail-back" to={returnState.episodeActionBack} state={returnState.jobReturnState}>返回任务详情</Link>
   ) : gapOrigin ? (
-    <DetailBackLink to={gapOrigin}>返回缺集管理</DetailBackLink>
+    <DetailBackLink to={gapOrigin} state={returnState?.rowAnchor ? {rowAnchor:returnState.rowAnchor} : undefined}>返回缺集管理</DetailBackLink>
   ) : (
     <DetailBackLink to={mediaOrigin ?? listUrl(subscriptionListPath, params)}>
       {mediaOrigin ? "返回媒体详情" : params.get("discover") === "1" ? "返回搜索结果" : fromArchived ? "返回已归档" : "返回我的订阅"}
