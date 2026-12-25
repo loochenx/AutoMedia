@@ -8,6 +8,8 @@ first-request latency is recorded separately from the steady-workload p95.
 from __future__ import annotations
 
 import argparse
+import getpass
+import sys
 import json
 import math
 import os
@@ -24,7 +26,8 @@ PATHS = (
     "/api/v1/resources/stats",
 )
 INNER = r'''
-import hashlib, http.cookiejar, json, os, statistics, sys, time, urllib.request, urllib.error
+import hashlib, http.cookiejar, json, os, sqlite3, statistics, sys, time, urllib.request, urllib.error
+from contextlib import closing
 from pathlib import Path
 settings=json.loads(sys.stdin.readline())
 client=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -41,7 +44,14 @@ def request(path, body=None):
  except (urllib.error.URLError, TimeoutError):
   raise RuntimeError("request_unavailable") from None
 try:
- request("/api/v1/auth/login",{"username": os.environ.get("AUTOMEDIA_ADMIN_USERNAME", "automedia").strip(), "password": os.environ["AUTOMEDIA_ADMIN_PASSWORD"]})
+ credentials=settings.pop("login",None)
+ if credentials is None and not os.environ.get("AUTOMEDIA_PROBE_COPY"):
+  database=Path(os.environ.get("AUTOMEDIA_DATA_DIR","/data"))/"automedia.sqlite"
+  with closing(sqlite3.connect(database.resolve().as_uri()+"?mode=ro",uri=True)) as db:
+   if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='console_account'").fetchone() and db.execute("SELECT 1 FROM console_account WHERE revision<>'' LIMIT 1").fetchone():
+    raise RuntimeError("managed_account_requires_prompt_login")
+ request("/api/v1/auth/login",credentials or {"username": os.environ.get("AUTOMEDIA_ADMIN_USERNAME", "automedia").strip(), "password": os.environ["AUTOMEDIA_ADMIN_PASSWORD"]})
+ del credentials
  for _ in range(settings["warmup"]):
   for path in settings["paths"]: request(path)
  emit({"event":"ready","pid":os.getpid()})
@@ -63,7 +73,7 @@ try:
  emit({"event":"facts","counts":counts,"signingKeySha256":hashlib.sha256(AppPaths.STRM_KEY.read_bytes()).hexdigest()})
 except Exception as exc:
  # Never return exception text, response bodies, credentials or tracebacks.
- code=str(exc) if isinstance(exc,RuntimeError) and (str(exc).startswith("http_") or str(exc) in {"request_unavailable","probe_protocol_error","unexpected_http_status"}) else type(exc).__name__
+ code=str(exc) if isinstance(exc,RuntimeError) and (str(exc).startswith("http_") or str(exc) in {"request_unavailable","probe_protocol_error","unexpected_http_status","managed_account_requires_prompt_login"}) else type(exc).__name__
  emit({"event":"error","code":code})
  sys.exit(1)
 '''
@@ -200,6 +210,12 @@ def measure(args: argparse.Namespace) -> dict:
     clock_ticks = int(os.sysconf("SC_CLK_TCK"))
     settings = {"paths": PATHS, "rounds": args.rounds, "requests": args.requests_per_path,
                 "sleep_ms": args.sleep_ms, "warmup": 0 if args.cache_state == "cold" else args.warmup_requests}
+    credentials = {}
+    if getattr(args, "prompt_login", False):
+        if not sys.stdin.isatty():
+            raise ValueError("prompt_login_requires_terminal")
+        credentials = {"login": {"username": input("AutoMedia 用户名：").strip(),
+                                 "password": getpass.getpass("AutoMedia 当前密码：")}}
     process = subprocess.Popen(["docker", "exec", "-i", args.main_container, "python", "-u", "-c", INNER],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     if process.stdin is None:
@@ -210,7 +226,8 @@ def measure(args: argparse.Namespace) -> dict:
         process.stdin.flush()
 
     try:
-        send(json.dumps(settings))
+        send(json.dumps({**settings, **credentials}))
+        credentials.clear()
         ready = read_event(process, "ready")
         initial = sample_services(services)
         matches = [(pid, value["startTicks"]) for pid, value in initial[args.main_container]["processes"].items()
@@ -275,6 +292,7 @@ def bounded_int(low: int, high: int) -> Callable[[str], int]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--main-container", default=SERVICES[0])
+    parser.add_argument("--prompt-login", action="store_true", help="仅手动实测时，在终端安全输入当前管理账号；不写文件或报告")
     parser.add_argument("--services", help="Comma-separated containers; must include main-container")
     parser.add_argument("--cache-state", choices=("cold", "warm"), default="warm")
     parser.add_argument("--warmup-requests", type=bounded_int(1, 100), default=1)

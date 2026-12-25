@@ -238,9 +238,11 @@ def test_delayed_player_sync_preserves_newly_signed_in_device(console, monkeypat
         player.authenticate(req)
 
 
-@pytest.mark.parametrize("role", ["candidate-data", "recovery-data"])
+@pytest.mark.parametrize("role", ["candidate-data", "recovery-data",
+    "cold-performance-20261225-185800-ca11ab1e0000/old-1/data",
+    "cold-performance-20261225-185800-ca11ab1e0000/candidate-2/data"])
 def test_normal_hold_probe_uses_private_credentials_on_managed_copy(console, tmp_path, monkeypatch, role):
-    from contextlib import closing
+    from contextlib import closing, nullcontext
     import secrets
     import sqlite3
     from tools.nas_offline_boot import install_copy_fixture
@@ -276,9 +278,73 @@ def test_normal_hold_probe_uses_private_credentials_on_managed_copy(console, tmp
         assert login(probe, name, password).status_code == 200
         assert probe.get("/api/v1/auth/account").json() == {"username": name}
         if role == "recovery-data":
-            assert probe.post("/api/v1/login/access-token", json={}).status_code == 503
+            # Only the temporary DB belongs to this fixture; never initialize
+            # the main process-wide workers and their default data paths.
+            import app.main as main
+            with closing(sqlite3.connect(target, check_same_thread=False)) as hold_db:
+                isolated.setattr(main.services, "_instance", SimpleNamespace(
+                    db_conn=SimpleNamespace(connection=lambda: hold_db, request_scope=nullcontext)))
+                assert probe.post("/api/v1/login/access-token", json={}).status_code == 503
         assert not manager.verify_session(owner_session)
         assert not manager.verify_credentials("private-fixture", NEW)
     assert manager.verify_session(owner_session)
     assert contents(frozen) == contents(source) == before
     assert contents(target) != before
+
+
+def test_private_probe_supports_legacy_baseline_without_mutating_frozen_backup(tmp_path, monkeypatch):
+    from contextlib import closing
+    import os
+    import secrets
+    import sqlite3
+    from tools import nas_offline_boot as probe
+    source = tmp_path / "data" / "automedia.sqlite"
+    source.parent.mkdir()
+    with closing(sqlite3.connect(source)) as db, db:
+        db.execute("CREATE TABLE schema_migration(version TEXT)")
+        db.execute("INSERT INTO schema_migration VALUES('v140_offline_baseline')")
+    frozen = source.read_bytes()
+    name, password = "probe-" + secrets.token_hex(8), secrets.token_urlsafe(32)
+    for role in ("old-1", "candidate-1"):
+        path = tmp_path / "cold-performance-20261225-185800-ca11ab1e0000" / role / "data"
+        path.mkdir(parents=True)
+        private = path / "automedia.sqlite"
+        private.write_bytes(frozen)
+        relative = path.relative_to(tmp_path).as_posix()
+        probe.install_copy_fixture(path, tmp_path, relative, name, password)
+        assert private.read_bytes() == frozen
+        if role == "old-1":
+            # Genuine pre-feature binary ignores v141 metadata and uses its
+            # disposable bootstrap account. There is no managed verifier to read.
+            with closing(sqlite3.connect(private)) as conn, conn:
+                conn.execute("INSERT INTO schema_migration VALUES('v141_console_account')")
+            before = private.read_bytes()
+            with monkeypatch.context() as m:
+                m.setattr(probe, "find_spec", lambda _: None)
+                probe.install_copy_fixture(path, tmp_path, relative, name, password)
+            assert private.read_bytes() == before
+        for bad in ("data", relative + "/../data", "../live/data"):
+            with pytest.raises(RuntimeError):
+                probe.install_copy_fixture(path, tmp_path, bad, name, password)
+        private.unlink()
+        os.link(source, private)
+        with pytest.raises(RuntimeError):
+            probe.install_copy_fixture(path, tmp_path, relative, name, password)
+        private.unlink()
+        private.symlink_to(source)
+        with pytest.raises(RuntimeError):
+            probe.install_copy_fixture(path, tmp_path, relative, name, password)
+    assert source.read_bytes() == frozen
+
+@pytest.mark.parametrize("damage", ["remove", "partial", "invalid-verifier", "invalid-revision"])
+def test_corrupt_managed_account_never_revives_bootstrap_login(console, damage):
+    client, manager = console
+    assert change(client, login(client).json()["csrfToken"], username="revised", new=NEW).status_code == 200
+    with account_connection(write=True) as conn:
+        conn.execute({"remove":"DELETE FROM console_account", "partial":"UPDATE console_account SET revision=''",
+                      "invalid-verifier":"UPDATE console_account SET password_verifier='pbkdf2-sha256$600000$bad'",
+                      "invalid-revision":"UPDATE console_account SET revision='partial'"}[damage])
+    with pytest.raises(RuntimeError):
+        manager.validate_configuration()
+    with pytest.raises(RuntimeError):
+        manager.verify_credentials("fixture", BOOT)

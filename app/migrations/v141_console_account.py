@@ -8,6 +8,7 @@ def apply(conn):
     conn.execute("""CREATE TABLE console_account (
         id INTEGER PRIMARY KEY CHECK(id=1), username TEXT NOT NULL,
         password_verifier TEXT NOT NULL, revision TEXT NOT NULL)""")
+    conn.execute("INSERT INTO console_account VALUES(1,'','','')")
     conn.execute("""CREATE TABLE console_logout (
         token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL)""")
     conn.execute("CREATE INDEX console_logout_expiry ON console_logout(expires)")

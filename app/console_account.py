@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import sqlite3
 import time
@@ -43,13 +44,18 @@ class Account:
     @classmethod
     def read(cls, conn: sqlite3.Connection):
         row = conn.execute("SELECT username,revision,password_verifier FROM console_account WHERE id=1").fetchone()
-        if row:
-            name, revision, verifier = row
-            if (not valid_username(name) or not revision or not isinstance(verifier, str)
-                    or not verifier.startswith(f"pbkdf2-sha256${ROUNDS}$")):
-                raise RuntimeError("账号记录无效，请检查持久卷备份")
-            return cls(*row)
-        return cls(env_setting("ADMIN_USERNAME", "automedia").strip(), "", env_setting("ADMIN_PASSWORD"))
+        # Only the explicitly seeded bootstrap state accepts deployment
+        # credentials. A missing/damaged managed row must never resurrect them.
+        if row is not None and tuple(row) == ("", "", ""):
+            return cls(env_setting("ADMIN_USERNAME", "automedia").strip(), "", env_setting("ADMIN_PASSWORD"))
+        if row is None:
+            raise RuntimeError("账号记录缺失，请检查持久卷备份")
+        name, revision, verifier = row
+        if (not isinstance(name, str) or not valid_username(name) or not isinstance(revision, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", revision) or not isinstance(verifier, str)
+                or not re.fullmatch(rf"pbkdf2-sha256\${ROUNDS}\$[0-9a-f]{{32}}\$[0-9a-f]{{64}}", verifier)):
+            raise RuntimeError("账号记录无效，请检查持久卷备份")
+        return cls(*row)
 
     def matches(self, password: str) -> bool:
         if not self.revision:

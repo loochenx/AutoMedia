@@ -230,3 +230,20 @@ def test_v6312_to_display_and_wash_evidence_primes_only_finished_matching_genera
         assert db.execute("SELECT * FROM episode_inventory_backfill ORDER BY root_id").fetchall()==heads
         assert {t:db.execute(f"SELECT * FROM {t}").fetchall() for t in tables}==before
         assert db.execute("PRAGMA integrity_check").fetchone()==("ok",) and not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_prefeature_image_rejects_managed_console_database_on_downgrade(data, monkeypatch):
+    from app import migrations
+    from app.db import Database
+    from nas_migration import preflight
+    Database.initialize()
+    with closing(sqlite3.connect(data / "automedia.sqlite")) as db, db:
+        db.execute("UPDATE console_account SET username='fixture',password_verifier='synthetic-verifier',revision='synthetic-revision'")
+        original = db.execute("SELECT * FROM console_account").fetchall()
+    # Simulate exactly the migrations the preceding official image understands.
+    previous = [entry for entry in migrations.discover() if entry[0] < 141]
+    monkeypatch.setattr(migrations, "discover", lambda: previous)
+    receipt = preflight(data, "a" * 40, "v6.4.4")
+    assert receipt.code == "database_requires_newer_image" and receipt.state == "failed"
+    with closing(sqlite3.connect(data / "automedia.sqlite")) as db:
+        assert db.execute("SELECT * FROM console_account").fetchall() == original

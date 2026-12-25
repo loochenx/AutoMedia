@@ -19,6 +19,7 @@ interface AuthState {
   loading: boolean;
   authenticated: boolean;
   reconnecting?: boolean;
+  reconnectInfo: { problem?: number; next?: number };
   notice: string;
   updateAccount: (username: string, currentPassword: string, newPassword: string | null) => Promise<void>;
   login: (username: string, password: string, remember: boolean) => Promise<void>;
@@ -31,6 +32,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const client = useQueryClient();
   const [loading, setLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
+  const [reconnectInfo, setReconnectInfo] = useState<{ problem?: number; next?: number }>({});
   const [notice, setNotice] = useState("");
   const [reconnecting, setReconnecting] = useState(false);
 
@@ -50,9 +52,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let controller: AbortController;
     let generation = 0;
     let backoff = 1000;
+    let minimumRetry = 0;
     const check = async () => {
-      const request = ++generation;
       clearTimeout(retry);
+      if (minimumRetry > Date.now()) {
+        retry = setTimeout(() => void check(), Math.min(minimumRetry - Date.now(), 2_147_000_000));
+        return;
+      }
+      const request = ++generation;
       controller?.abort();
       const current = new AbortController();
       controller = current;
@@ -61,23 +68,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const session = await api<SessionStatus>("/api/v1/auth/session", { signal: controller.signal });
         if (disposed || generation !== request) return;
         backoff = 1000;
-        if (session.authenticated) {
+        if (session?.authenticated === true && typeof session.csrfToken === "string" && session.csrfToken) {
           configureApi({ csrf: session.csrfToken });
           setAuthenticated(true);
           setReconnecting(false);
-        } else signedOut();
+        } else if (session?.authenticated === false) signedOut();
+        else throw new ApiError(502, "暂时无法读取登录状态");
       } catch (error) {
         if (disposed || generation !== request) return;
-        const unavailable = !(error instanceof ApiError) || error.status >= 500;
-        if (unavailable) {
-          // A timeout does not prove a logout. Hide potentially stale private data
-          // until the server confirms the session; do not erase saved work.
+        if (error instanceof ApiError && error.status === 401) {
+          signedOut();
+        } else {
+          // Neither a disconnected NAS nor a proxy/rate limit invalidates credentials.
           configureApi({ csrf: null });
           setAuthenticated(false);
           setReconnecting(true);
-          retry = setTimeout(() => void check(), backoff);
-          backoff = Math.min(backoff * 2, 30_000);
-        } else signedOut();
+          const status = error instanceof ApiError ? error.status : 0;
+          const transient = status === 0 || status >= 500 || [408, 425, 429].includes(status);
+          const wait = error instanceof ApiError ? error.retryAfterMs : null;
+          minimumRetry = transient && wait !== null ? Math.min(Number.MAX_SAFE_INTEGER, Date.now() + wait) : 0;
+          setReconnectInfo(transient ? { next: minimumRetry || undefined } : { problem: status });
+          if (transient) {
+            retry = setTimeout(() => void check(), Math.min(2_147_000_000, Math.max(backoff, minimumRetry - Date.now())));
+            backoff = Math.min(backoff * 2, 30_000);
+          }
+        }
       } finally {
         clearTimeout(timeout);
         if (!disposed && generation === request) setLoading(false);
@@ -128,7 +143,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ loading, authenticated, reconnecting, notice, login, logout, updateAccount }}>
+    <AuthContext.Provider value={{ loading, authenticated, reconnecting, reconnectInfo, notice, login, logout, updateAccount }}>
       {children}
     </AuthContext.Provider>
   );
@@ -145,12 +160,15 @@ export function useAuth() {
 }
 
 export function UpdateSessionReconnect() {
+  const { reconnectInfo } = useAuth();
   const saved = ["/system/updates", "/manage/updates"].includes(window.location.pathname) ? readSavedRun() : null;
   return <main className="login-shell"><section className="login-content panel" role="status">
-    <h1>正在重新连接</h1>
+    <h1>{reconnectInfo.problem ? "无法验证登录状态" : "正在重新连接"}</h1>
+    {reconnectInfo.problem && <p>访问未成功（{reconnectInfo.problem}），请稍后重试。</p>}
     {saved && <p>最后进度：{runHeading(saved.run, saved.operation)}</p>}
     {saved && <p className="muted">会话恢复后继续跟踪。</p>}
-    <button type="button" onClick={() => window.dispatchEvent(new Event("automedia:refresh-session"))}>重新连接</button>
+    {reconnectInfo.next ? <p>服务暂不可用，稍后会自动重试。</p> :
+      <button type="button" onClick={() => window.dispatchEvent(new Event("automedia:refresh-session"))}>重新连接</button>}
   </section></main>;
 }
 

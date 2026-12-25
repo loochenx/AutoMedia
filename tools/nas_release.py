@@ -32,6 +32,11 @@ READY = (
 MIGRATE = "from app.db import Database; Database.initialize()"
 
 
+def isolated_probe_env() -> dict:
+    return {**os.environ, "AUTOMEDIA_ADMIN_USERNAME": "probe-" + secrets.token_hex(8),
+            "AUTOMEDIA_ADMIN_PASSWORD": secrets.token_urlsafe(32)}
+
+
 class ReleaseBusy(RuntimeError):
     """A quiescence check failed before the next release phase could proceed."""
 
@@ -471,8 +476,7 @@ class Release:
             raise RuntimeError("隔离验收只能使用本批独立的候选或恢复副本")
         # Docker receives dedicated random test credentials by environment, never CLI
         # values or a retained .env. The operational .env credentials are overridden.
-        probe_env = {**os.environ, "AUTOMEDIA_ADMIN_USERNAME": "probe-" + secrets.token_hex(8),
-                     "AUTOMEDIA_ADMIN_PASSWORD": secrets.token_urlsafe(32)}
+        probe_env = isolated_probe_env()
         name = self.probe_name()
         args = ["docker", "run", "-d", "--name", name, "--network", "none", "--read-only",
                 "--label", "automedia.release.batch=" + str(self.backup),

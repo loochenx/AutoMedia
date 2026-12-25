@@ -230,9 +230,7 @@ class SecurityManager:
             if latest != account or not self._verify(token, conn, latest):
                 raise HTTPException(409, "账号或会话已变更，请重新登录")
             revision = secrets.token_hex(32)
-            conn.execute("""INSERT INTO console_account VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE
-                            SET username=excluded.username, password_verifier=excluded.password_verifier,
-                            revision=excluded.revision""", (name, verifier, revision))
+            conn.execute("""UPDATE console_account SET username=?,password_verifier=?,revision=? WHERE id=1""", (name, verifier, revision))
             sync_player_tag(conn, self.player_credential_tag(Account(name, revision, verifier)))
             # All old cookies, player tags and wash offers are now invalid without
             # changing the separate STRM signing key or the user's media.

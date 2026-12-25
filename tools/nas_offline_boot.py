@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from contextlib import closing
 from pathlib import Path
+from importlib.util import find_spec
 import re
 import secrets
 import socket
@@ -43,7 +44,9 @@ def install_copy_fixture(data: Path, batch: Path, role: str, username: str, pass
     expected = batch / role
     db = data / "automedia.sqlite"
     baseline = batch / "data" / "automedia.sqlite"
-    if (role not in {"candidate-data", "recovery-data"} or expected.is_symlink()
+    allowed = (role in {"candidate-data", "recovery-data"} or bool(re.fullmatch(
+        r"cold-performance-[0-9]{8}-[0-9]{6}-[0-9a-f]{12}/(?:old|candidate)-[12]/data", role)))
+    if (not allowed or expected.resolve() != expected
             or not data.samefile(expected) or not db.is_file() or db.samefile(baseline)
             or not re.fullmatch(r"probe-[0-9a-f]{16}", username) or len(password) < 32):
         raise RuntimeError("必须使用发布批次的独立验收副本和临时测试账号")
@@ -54,6 +57,11 @@ def install_copy_fixture(data: Path, batch: Path, role: str, username: str, pass
     with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=rw", uri=True)) as conn, conn:
         if not conn.execute("SELECT 1 FROM schema_migration WHERE version='v141_console_account'").fetchone():
             return  # Older target images authenticate using the fresh probe environment.
+        if find_spec("app.console_account") is None and re.fullmatch(
+                r"cold-performance-[0-9]{8}-[0-9]{6}-[0-9a-f]{12}/old-[12]/data", role):
+            # Old, read-only performance baseline; it only knows its ephemeral
+            # bootstrap environment. Never relax the normal/hold upgrade gate.
+            return
         from app.console_account import make_verifier
         conn.execute("""INSERT INTO console_account VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET
             username=excluded.username,password_verifier=excluded.password_verifier,revision=excluded.revision""",
