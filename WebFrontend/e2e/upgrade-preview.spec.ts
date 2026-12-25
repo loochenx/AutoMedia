@@ -30,6 +30,7 @@ test("局域网 HTTP 可预览洗版，未核验前不能替换或下载", async
   await gotoLan("/library/upgrades");
   expect(await page.evaluate(() => typeof crypto.randomUUID)).toBe("undefined");
   await page.getByLabel("作品").selectOption("movie-13");
+  await page.getByLabel("目标分辨率").selectOption("2160");
   await page.getByRole("button", { name: "预览洗版" }).click();
   await expect(page.getByText("当前仅可核对候选，替换已暂停。")).toBeVisible();
   await expect(page.getByText("候选.mkv")).toBeVisible();
@@ -72,6 +73,7 @@ test("个人旧文件的备选版本必须单独确认才会授权洗版", async
   });
   await page.goto("/library/upgrades");
   await page.getByLabel("作品").selectOption("movie-13");
+  await page.getByLabel("目标分辨率").selectOption("2160");
   await page.getByRole("button", { name: "预览洗版" }).click();
   const comparison = page.getByRole("button", { name: "对比当前版本和 2 个候选" });
   const evidence = page.getByText(/来自文件名，未核验视频轨道/).first();
@@ -157,6 +159,7 @@ test("单文件获取先核对再授权，丢回执仍沿用同一授权，不�
   });
   await page.goto("/library/upgrades");
   await page.getByLabel("作品").selectOption("movie-13");
+  await page.getByLabel("目标分辨率").selectOption("2160");
   await page.getByRole("button", { name: "预览洗版" }).click();
   await page.getByText("查看资源库候选").click();
   const selector = page.getByLabel("选择要核对的来源");
@@ -301,6 +304,7 @@ test("长期规则需确认自动操作，排除集随规则提交", async ({ pa
   await page.getByRole("button",{name:"长期规则",exact:true}).click();
   await page.getByRole("button",{name:"新建规则"}).click();
   await page.getByLabel("作品").selectOption("tv-13");
+  await page.getByLabel("目标分辨率").selectOption("2160");
   await expect(page.getByLabel("执行方式")).toHaveValue("review");
   await page.getByLabel("执行方式").selectOption("both");
   await page.getByLabel("排除分集").fill("第一集");
@@ -438,6 +442,7 @@ test("取消最后一集不会把洗版范围扩大为全剧", async ({ page }) 
   });
   await page.goto("/library/upgrades");
   await page.getByLabel("作品").selectOption("tv-42");
+  await page.getByLabel("目标分辨率").selectOption("2160");
   await page.getByRole("radio", { name: /指定集/ }).check();
   const first = page.getByRole("checkbox", { name: "测试剧 S01E01.strm" });
   const preview = page.getByRole("button", { name: "预览洗版" });

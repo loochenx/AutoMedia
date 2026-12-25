@@ -72,6 +72,7 @@ it("v6.0.1 拒绝新预览字段时不删除范围重提，原作品仍可核对
     throw Error("Unexpected call " + url.pathname);
   });
   fireEvent.change(await screen.findByLabelText("作品"), {target: {value: "movie-901"}});
+  fireEvent.change(screen.getByLabelText("目标分辨率"), {target: {value: "2160"}});
   fireEvent.click(screen.getByRole("button", {name: "预览洗版"}));
   expect(await screen.findByRole("alert")).toHaveTextContent("请求参数无效");
   expect(screen.getByLabelText("作品")).toHaveValue("movie-901");
