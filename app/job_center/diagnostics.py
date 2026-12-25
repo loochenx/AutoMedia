@@ -1,5 +1,6 @@
 """Read the durable records owned by one job or media task."""
 
+import json
 import sqlite3
 from typing import Any
 
@@ -38,7 +39,9 @@ def job_diagnostics(conn: sqlite3.Connection, job: dict[str, Any]) -> Diagnostic
         for row in conn.execute(
             """SELECT id, created_at, submitted_at, provider_checked_at, provider_terminal_at,
                       last_receive_checked_at, updated_at, state, receive_phase, provider_receive_state,
-                      length(trim(coalesce(provider_receive_id, ''))) > 0 AS has_remote_id, guard.authorized_at
+                      CASE WHEN json_type(CASE WHEN json_valid(submit_result_json) THEN submit_result_json ELSE '{}' END, '$.result')='object'
+                         THEN json_extract(submit_result_json, '$.result') END AS saved_result,
+                      guard.authorized_at
                  FROM transfer_job LEFT JOIN delivery_transfer_submit_guard guard ON guard.transfer_job_id=transfer_job.id
                 WHERE id IN (
                     SELECT transfer_job_id FROM pipeline_task WHERE id=?
@@ -58,7 +61,7 @@ def job_diagnostics(conn: sqlite3.Connection, job: dict[str, Any]) -> Diagnostic
             direct = task is not None and task["transfer_job_id"] == row["id"]
             observed = transfer_observation(
                 state=row["state"], phase=row["receive_phase"], prepared=bool(row["submitted_at"]),
-                provider_state=row["provider_receive_state"], has_remote_id=bool(row["has_remote_id"]),
+                provider_state=row["provider_receive_state"], saved_result=json.loads(row["saved_result"]) if row["saved_result"] is not None else None,
                 task_state=task["state"] if direct else None, task_failure=task["failure_code"] if direct else None,
             )
             report.entries.append(DiagnosticEntry(source="transfer", id=row["id"], at=row["updated_at"],

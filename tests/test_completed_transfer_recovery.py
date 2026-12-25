@@ -468,3 +468,44 @@ def test_diagnostic_default_is_not_a_submission_event(recovery, lifecycle, provi
     assert view and view["transferState"] == expected and not view["canResubmit"]
     assert r.conn.total_changes == baseline
     r.client.list.assert_not_called()
+
+
+@pytest.mark.parametrize(("response","remote","expected"), [
+    ({"accepted": False, "duplicate": True}, "previous-attempt", "duplicate_unresolved"),
+    ({"accepted": False, "duplicate": True}, None, "duplicate_unresolved"),
+    ({"accepted": False}, "previous-attempt", "submission_unknown"),
+    ({"accepted": True, "provider_file_refs": [{"id":"fixture-private-file"}]}, None, "submitted"),
+    ({"providerState": "failed", "accepted": False}, "stale", "failed"),
+    ({"providerFileRefs": [{"id":"fixture-private-file"}]}, "stale", "submission_unknown"),
+    ({"accepted":"true","provider_state":{"malformed": True}}, None, "submission_unknown"),
+    ('{"accepted":true}', "stale", "submission_unknown"),
+])
+def test_legacy_saved_result_is_projected_without_exporting_raw_fields(recovery, response, remote, expected):
+    from app.routes.jobs import create_router as jobs_router
+    from app.job_center.read_model import JobReadModel
+    from app.job_center.store import JobStore
+
+    r = recovery
+    task_id, transfer_id = r.task["id"], r.transfer["id"]
+    raw = json.dumps({"result": response, "note":"fixture-private-secret"})
+    r.conn.execute("""UPDATE transfer_job SET state='transferring',receive_phase='submitted',submitted_at=?,
+        provider_receive_state=NULL,provider_receive_id=?,submit_result_json=?,discovered_files_json='[]'
+        WHERE id=?""", (iso(), remote, raw, transfer_id))
+    r.conn.execute("UPDATE pipeline_task SET transfer_job_id=?,failure_code=NULL,state='failed' WHERE id=?", (transfer_id, task_id))
+    r.conn.commit()
+    before = r.conn.total_changes
+    api = FastAPI()
+    api.include_router(jobs_router(SimpleNamespace(db_conn=SimpleNamespace(connection=lambda:r.conn),
+        job_read_model=JobReadModel(r.conn,JobStore(r.conn),tasks=r.engine.store))))
+    url = f"/api/v1/jobs/media:{task_id}"
+    with TestClient(api) as client:
+        detail = client.get(url)
+        diag = client.get(url+"/diagnostics")
+        exported = client.get(url+"/diagnostics?download=true")
+    assert detail.status_code == diag.status_code == exported.status_code == 200
+    assert detail.json()["transferState"] == expected and not detail.json().get("canResubmit", False)
+    assert exported.json() == diag.json() and "attachment;" in exported.headers["Content-Disposition"]
+    assert [e["state"] for e in exported.json()["entries"] if e["stage"]=="transfer_snapshot"] == [expected]
+    assert all(value not in exported.text for value in ("fixture-private-file","fixture-private-secret","previous-attempt","stale"))
+    assert r.conn.total_changes == before
+    r.client.list.assert_not_called()

@@ -163,6 +163,7 @@ const transferStateLabels: Record<string, string> = {
   completed: "转存完成",
   failed: "转存失败",
   timed_out: "转存超时",
+  cancelled: "转存已取消",
   reconciling: "结果核对",
   duplicate_unresolved: "提示重复，文件未确认",
   superseded: "已替代",
