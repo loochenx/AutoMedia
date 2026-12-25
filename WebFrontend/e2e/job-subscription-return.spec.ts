@@ -124,6 +124,7 @@ test("第二页人工待办经任务和订阅，刷新仍返回原页的原待�
   await link.click();
   await page.getByRole("dialog").getByRole("link",{name:"查看任务详情"}).click();
   const open=page.getByRole("link",{name:"查看订阅",exact:true});
+  await expect(open).toHaveCount(1);
   if(!await open.isVisible()) await page.getByText("更多操作",{exact:true}).click();
   await open.click();await page.reload();
   await page.getByRole("link",{name:"返回任务详情"}).click();
