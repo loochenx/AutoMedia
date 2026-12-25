@@ -14,9 +14,10 @@ ROUNDS = 600_000
 
 
 @contextmanager
-def account_connection():
+def account_connection(*, write: bool = False):
     # Do not create an empty database or treat a missing/corrupt table as a bootstrap.
-    with closing(sqlite3.connect(AppPaths.DB.resolve().as_uri() + "?mode=rw", uri=True,
+    mode = "rw" if write else "ro"
+    with closing(sqlite3.connect(AppPaths.DB.resolve().as_uri() + f"?mode={mode}", uri=True,
                                  timeout=5)) as conn:
         with conn:
             yield conn
@@ -43,12 +44,16 @@ class Account:
     def read(cls, conn: sqlite3.Connection):
         row = conn.execute("SELECT username,revision,password_verifier FROM console_account WHERE id=1").fetchone()
         if row:
+            name, revision, verifier = row
+            if (not valid_username(name) or not revision or not isinstance(verifier, str)
+                    or not verifier.startswith(f"pbkdf2-sha256${ROUNDS}$")):
+                raise RuntimeError("账号记录无效，请检查持久卷备份")
             return cls(*row)
         return cls(env_setting("ADMIN_USERNAME", "automedia").strip(), "", env_setting("ADMIN_PASSWORD"))
 
     def matches(self, password: str) -> bool:
         if not self.revision:
-            return hmac.compare_digest(self.verifier.encode(), password.encode())
+            return len(self.verifier) >= 12 and valid_username(self.name) and hmac.compare_digest(self.verifier.encode(), password.encode())
         algorithm, iterations, salt, expected = self.verifier.split("$")
         if algorithm != "pbkdf2-sha256" or iterations != str(ROUNDS):
             raise RuntimeError("不支持的账号校验格式")
@@ -72,7 +77,7 @@ def digest_token(token: str) -> str:
 
 
 def revoke(token: str, expires: int):
-    with account_connection() as conn:
+    with account_connection(write=True) as conn:
         conn.execute("DELETE FROM console_logout WHERE expires <= ?", (int(time.time()),))
         conn.execute("INSERT OR IGNORE INTO console_logout(token_hash, expires) VALUES (?,?)",
                      (digest_token(token), expires))

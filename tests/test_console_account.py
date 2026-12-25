@@ -151,3 +151,45 @@ def test_missing_store_fails_closed(console, monkeypatch, tmp_path):
     with pytest.raises(sqlite3.Error):
         manager.verify_credentials("fixture", BOOT)
     assert not AppPaths.DB.exists()
+
+
+def test_two_editors_cannot_overwrite_with_stale_confirmation(console, monkeypatch):
+    """Two normal tabs confirm different changes against one account revision."""
+    import concurrent.futures
+    import threading
+    from fastapi import HTTPException
+    import app.security as auth
+    client, manager = console
+    login(client)
+    token = client.cookies[SESSION_COOKIE]
+    barrier = threading.Barrier(2, timeout=8)
+    original = auth.make_verifier
+    old_verified_account = manager.verified_account("fixture", BOOT)
+    assert old_verified_account
+    def simultaneous_hash(password):
+        digest = original(password)
+        barrier.wait()
+        return digest
+    monkeypatch.setattr(auth, "make_verifier", simultaneous_hash)
+    def save(name):
+        try:
+            manager.change_account(token, BOOT, name, None)
+            return 200
+        except HTTPException as exc:
+            return exc.status_code
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(save, ["first-editor", "second-editor"]))
+    assert sorted(results) == [200, 409]
+    assert manager.verify_session(token) is None
+    # A login that had already passed its password check cannot issue a new-generation cookie.
+    stale, _ = manager.create_session(True, old_verified_account)
+    assert not manager.verify_session(stale)
+
+
+def test_login_from_browser_requires_json_and_same_site(console):
+    client, _ = console
+    payload = {"username": "fixture", "password": BOOT}
+    assert client.post("/api/v1/auth/login", headers={"Sec-Fetch-Site": "cross-site"}, json=payload).status_code == 403
+    import json
+    assert client.post("/api/v1/auth/login", content=json.dumps(payload)).status_code in {403, 422}
+    assert SESSION_COOKIE not in client.cookies

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from collections import defaultdict, deque
@@ -201,10 +202,14 @@ class SecurityManager:
         return payload
 
     def verify_session(self, token: Optional[str]) -> Optional[Dict[str, Any]]:
-        if not token or len(token) > 2048 or not token.isascii():
+        if not token or "." not in token or len(token) > 2048 or not token.isascii():
             return None
-        with account_connection() as conn:
-            return self._verify(token, conn, Account.read(conn))
+        try:
+            with account_connection() as conn:
+                conn.execute("BEGIN")
+                return self._verify(token, conn, Account.read(conn))
+        except sqlite3.Error:
+            raise HTTPException(503, "暂时无法核对登录状态，请稍后重试") from None
 
     def change_account(self, token: str, password: str, name: str, new_password: Optional[str]) -> None:
         account = current_account()
@@ -219,7 +224,7 @@ class SecurityManager:
             raise HTTPException(422, "用户名和密码均未修改")
         verifier = (make_verifier(new_password) if password_changed and new_password is not None else
                     account.verifier if account.revision else make_verifier(password))
-        with account_connection() as conn:
+        with account_connection(write=True) as conn:
             conn.execute("BEGIN IMMEDIATE")
             latest = Account.read(conn)
             if latest != account or not self._verify(token, conn, latest):

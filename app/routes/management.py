@@ -71,7 +71,7 @@ def create_router(security: SecurityManager, process_status: Callable[[], dict])
         return {"authenticated": True, "csrfToken": csrf}
 
     @router.get("/auth/session", response_model=SessionStatus)
-    async def auth_session(request: Request):
+    def auth_session(request: Request):
         session = security.authenticate_request(request)
         return {"authenticated": bool(session), "csrfToken": session["csrf"] if session else None}
 

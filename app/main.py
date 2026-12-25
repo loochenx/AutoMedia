@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.update_channel import draining
@@ -428,7 +429,12 @@ async def security_middleware(request: Request, call_next):
     public = request.url.path in {"/healthz", "/redirect", "/api/v1/auth/login", "/api/v1/auth/session"}
     if (request.url.path.startswith("/api/v1/") and not public
             and not is_player_route(request.method, request.url.path)):
-        session = security.authenticate_request(request)
+        try:
+            session = await run_in_threadpool(security.authenticate_request, request)
+        except HTTPException as unavailable:
+            response = JSONResponse({"detail": unavailable.detail}, status_code=unavailable.status_code)
+            apply_security_headers(response)
+            return response
         if session is None:
             response = JSONResponse({"detail": "请先登录"}, status_code=401)
             apply_security_headers(response)
