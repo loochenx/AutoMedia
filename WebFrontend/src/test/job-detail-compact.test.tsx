@@ -435,6 +435,16 @@ describe("任务详情", () => {
     expect(q.get("until")).toBe(completedAt);
   });
 
+  it.each(["cancelled", "adopted"])("失败后直接改为 %s 不伪造一次运行", async (pipelineState) => {
+    mountDetail({...mediaFailure, state:pipelineState==="adopted"?"succeeded":"cancelled",pipelineState,completedAt:editedAt,
+      events:[failedEvent,{id:"reclassify",fromState:"failed",toState:pipelineState,createdAt:editedAt}]});
+    expect(await screen.findByRole("heading",{name:"历史记录"})).toBeVisible();
+    expect(screen.queryByRole("link",{name:"查看同期运行日志"})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText(/执行记录与任务信息/));
+    expect(screen.getByText("本次只更改了任务状态，没有重新执行。")).toBeVisible();
+    expect(screen.queryByText("起止时间不完整，无法定位同期日志。")).toBeNull();
+  });
+
   it.each([
     ["没有结束时间", {}],
     ["只剩同状态备注", {events:[note]}],

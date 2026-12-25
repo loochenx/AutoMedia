@@ -15,7 +15,7 @@ function instant(value?: string | null) {
   return Date.parse(value);
 }
 
-export function terminalLogState(job: Pick<Evidence, "kind" | "pipelineState" | "state">) {
+function terminalLogState(job: Pick<Evidence, "kind" | "pipelineState" | "state">) {
   const pipeline = job.kind === "media_pipeline" ? job.pipelineState : null;
   // A held media failure can be displayed as waiting_user; its underlying run still ended.
   return pipeline && ["failed", "cancelled", "completed", "adopted"].includes(pipeline)
@@ -23,12 +23,21 @@ export function terminalLogState(job: Pick<Evidence, "kind" | "pipelineState" | 
 }
 
 /** A time filter on global logs, not a per-task trace. Never use updatedAt: edits can postdate execution. */
-export function jobLogWindow(job: Evidence): URLSearchParams | null {
+export function jobLogWindow(job: Evidence): {query?: URLSearchParams; note?: string} {
   const transitions = (job.events || []).filter(e => e.fromState && e.toState && e.fromState !== e.toState);
+  const terminal = terminalLogState(job);
+  const unavailable = terminal || job.error?.code === "historical_task"
+    ? {note:"起止时间不完整，无法定位同期日志。"} : {};
   let start = job.startedAt || job.createdAt;
   // Media uses its creation time; job_run keeps its first lease time across a retry.
   // Either can span months. Only a new attempt's explicit transition can move since.
   const settled = (state?: string | null) => !!state && ["failed", "cancelled", "completed", "adopted", "succeeded"].includes(state);
+  const last = transitions[transitions.length - 1];
+  // Marking a previously failed episode as cancelled or adopted doesn't run it
+  // for the days in between. Its dated change already lives in the local timeline.
+  if (terminal && last?.toState === terminal && settled(last.fromState)) {
+    return {note:"本次只更改了任务状态，没有重新执行。"};
+  }
   let ended = false, missingRestart = false;
   for (const change of transitions) {
     const leavesTerminal = settled(change.fromState);
@@ -41,22 +50,20 @@ export function jobLogWindow(job: Evidence): URLSearchParams | null {
     }
     ended = settled(change.toState);
   }
-  const terminal = terminalLogState(job);
-  if (missingRestart || (ended && !terminal)) return null;
+  if (missingRestart || (ended && !terminal)) return unavailable;
   const since = instant(start);
-  if (!start || !Number.isFinite(since)) return null;
+  if (!start || !Number.isFinite(since)) return unavailable;
   const result = new URLSearchParams({ view: "logs", since: start });
-  if (!terminal) return active.has(job.state) && job.error?.code !== "historical_task" ? result : null;
+  if (!terminal) return active.has(job.state) && job.error?.code !== "historical_task" ? {query:result} : unavailable;
 
   // Only an actual state change establishes when the current run ended. Same-state
   // notes, a linked child's result, an earlier failed attempt, and maintenance don't.
-  const last = transitions[transitions.length - 1];
   const eventEnd = last?.toState === terminal ? last.createdAt : null;
   // pipeline_task.completed_at records entry into the library, not subsequent failure/cancellation.
   const mediaNonDelivery = job.kind === "media_pipeline" && (terminal === "failed" || terminal === "cancelled");
   const end = mediaNonDelivery ? eventEnd : job.completedAt || eventEnd;
   const until = instant(end);
-  if (!end || !Number.isFinite(until) || until < since) return null;
+  if (!end || !Number.isFinite(until) || until < since) return unavailable;
   result.set("until", end);
-  return result;
+  return {query:result};
 }
