@@ -39,7 +39,8 @@ for (const legacy of [true, false]) {
     await expect(row(2)).toHaveCount(0);
     await page.getByRole("button",{name:"全部",exact:true}).click();
     await row(2).getByRole("link",{name:"查看任务"}).click();
-    await expect(page.getByText(/下次补搜计划/)).toBeVisible();
+    await expect(page.getByRole("heading",{name:"测试剧 S01E02"})).toBeVisible();
+    await expect(page.getByText(/^下次补搜计划/)).toBeVisible();
     await expect(page.getByRole("status").filter({hasText:/待核对匹配|渠道有返回/})).toHaveCount(0);
     await page.getByText("执行记录与任务信息").click();
     await expect(page.getByText("上次补搜："+history)).toBeVisible();
