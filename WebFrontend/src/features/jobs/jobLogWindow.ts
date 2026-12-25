@@ -1,0 +1,46 @@
+import type { JobDetail } from "../../types";
+import { isFinishedJob } from "./presentation";
+
+type Evidence = Pick<JobDetail, "kind" | "state" | "pipelineState" | "createdAt" | "startedAt" | "completedAt" | "events">;
+const active = new Set(["queued", "running", "waiting_user", "waiting_resource", "waiting_retry"]);
+
+// The logs API parses ISO timestamps. JS Date.parse alone also accepts values such
+// as "1" or Feb 31, which the API would silently discard, reopening a bounded query.
+function instant(value?: string | null) {
+  const iso = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+  const day = value?.match(iso)?.[1];
+  if (!day || !value) return NaN;
+  const midnight = new Date(day + "T00:00:00Z");
+  if (!Number.isFinite(midnight.valueOf()) || midnight.toISOString().slice(0, 10) !== day) return NaN;
+  return Date.parse(value);
+}
+
+export function terminalLogState(job: Pick<Evidence, "kind" | "pipelineState" | "state">) {
+  const pipeline = job.kind === "media_pipeline" ? job.pipelineState : null;
+  // A held media failure can be displayed as waiting_user; its underlying run still ended.
+  return pipeline && ["failed", "cancelled", "completed", "adopted"].includes(pipeline)
+    ? pipeline : isFinishedJob(job.state) ? job.state : null;
+}
+
+/** A time filter on global logs, not a per-task trace. Never use updatedAt: edits can postdate execution. */
+export function jobLogWindow(job: Evidence): URLSearchParams | null {
+  const start = job.startedAt || job.createdAt;
+  const since = instant(start);
+  if (!start || !Number.isFinite(since)) return null;
+  const result = new URLSearchParams({ view: "logs", since: start });
+  const terminal = terminalLogState(job);
+  if (!terminal) return active.has(job.state) ? result : null;
+
+  // Only an actual state change establishes when the current run ended. Same-state
+  // notes, a linked child's result, an earlier failed attempt, and maintenance don't.
+  const transitions = (job.events || []).filter(e => e.fromState && e.toState && e.fromState !== e.toState);
+  const last = transitions[transitions.length - 1];
+  const eventEnd = last?.toState === terminal ? last.createdAt : null;
+  // pipeline_task.completed_at records entry into the library, not subsequent failure/cancellation.
+  const mediaNonDelivery = job.kind === "media_pipeline" && (terminal === "failed" || terminal === "cancelled");
+  const end = mediaNonDelivery ? eventEnd : job.completedAt || eventEnd;
+  const until = instant(end);
+  if (!end || !Number.isFinite(until) || until < since) return null;
+  result.set("until", end);
+  return result;
+}

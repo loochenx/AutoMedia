@@ -401,6 +401,42 @@ describe("任务详情", () => {
     expect(link.getAttribute("href")).not.toContain("until=");
   });
 
+  const logStart = "2026-11-11T08:00:00Z", failedAt = "2026-11-11T08:04:00Z", editedAt = "2026-12-25T01:24:00Z";
+  const mediaFailure = {
+    id: "media:history", kind: "media_pipeline", state: "failed", pipelineState: "failed",
+    title: "历史记录", createdAt: logStart, updatedAt: editedAt, completedAt: null, events: [],
+  };
+  const failedEvent = {id: "fail", fromState:"transferring", toState:"failed", createdAt:failedAt};
+  const note = {id: "edit", fromState:"failed", toState:"failed", createdAt:editedAt};
+  it.each([
+    ["最近一次失败", {events:[{...failedEvent,id:"first",createdAt:logStart}, {id:"retry",fromState:"failed",toState:"transferring",createdAt:logStart}, failedEvent, note]}, failedAt],
+    ["暂停的失败任务", {state:"waiting_user",events:[failedEvent,note]}, failedAt],
+    ["取消的任务", {state:"cancelled",pipelineState:"cancelled",events:[{...failedEvent,toState:"cancelled"}]}, failedAt],
+    ["成功入库记录", {state:"succeeded",pipelineState:"adopted",completedAt:failedAt}, failedAt],
+  ] as const)("%s 只用本次进入终态的时间", async (_name, data, expected) => {
+    mountDetail({...mediaFailure,...data});
+    const link = await screen.findByRole("link",{name:"查看同期运行日志"});
+    const query = new URL(link.getAttribute("href")!, "http://localhost").searchParams;
+    expect(query.get("since")).toBe(logStart);
+    expect(query.get("until")).toBe(expected);
+  });
+
+  it.each([
+    ["没有结束时间", {}],
+    ["只剩同状态备注", {events:[note]}],
+    ["重试后旧失败不能作为新失败的终点", {events:[failedEvent,{id:"retry",fromState:"failed",toState:"transferring",createdAt:editedAt}]}],
+    ["旧入库时间不是本次失败时间", {completedAt:editedAt}],
+    ["错误的时间顺序", {events:[{...failedEvent,createdAt:"2025-01-01T00:00:00Z"}]}],
+    ["损坏的日期", {events:[{...failedEvent,createdAt:"not-a-date"}]}],
+    ["后端无法解析的数字日期", {events:[{...failedEvent,createdAt:"99"}]}],
+    ["不存在的日期", {events:[{...failedEvent,createdAt:"2027-02-31T12:00:00Z"}]}],
+    ["无法识别的状态", {kind:"other",state:"unknown",pipelineState:null}],
+  ])("%s 不生成打开至今的同期链接", async (_name, data) => {
+    mountDetail({...mediaFailure,...(data as Record<string, unknown>)});
+    expect(await screen.findByRole("heading",{name:"历史记录"})).toBeVisible();
+    expect(screen.queryByRole("link",{name:"查看同期运行日志"})).not.toBeInTheDocument();
+  });
+
   it("展开后按任务标识读取关联诊断，导出使用同一份记录", async () => {
     mountDetail({ id: "media:task-a", kind: "media_pipeline", module: "media", title: "转存核对",
       state: "failed", events: [] });
