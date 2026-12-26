@@ -1,6 +1,6 @@
 import type { ConfirmRequest } from "../../shared/ui";
 import type { JobSummary } from "../../types";
-import { pipelineStageLabel, pipelineStageLabels, stateLabel, transferReviewLabels } from "../../uiLabels";
+import { pipelineStageLabel, pipelineStageLabels, stateLabel, transferReviewLabels, transferWatchLabel } from "../../uiLabels";
 
 // 将待办与执行状态合并为五个业务阶段。
 const phases: { stage: string; states: string[] }[] = [
@@ -63,6 +63,11 @@ export function requestJobRetry(job: RetryableJob, ask: (request: ConfirmRequest
 
 export function isFinishedJob(state: JobSummary["state"] | undefined) {
   return state != null && ["succeeded", "completed", "adopted", "failed", "cancelled"].includes(state);
+}
+
+/** An archived/blocked transfer is a record, not live pipeline progress. */
+export function currentJobStage(job: Pick<JobSummary, "state" | "stage" | "watchReason">) {
+  return isFinishedJob(job.state) || transferWatchLabel(job.watchReason) ? "" : pipelineStageLabel(job.stage);
 }
 
 /** UI translations only; preserve the original diagnostic and transfer outcome. */

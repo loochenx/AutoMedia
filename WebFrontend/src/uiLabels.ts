@@ -299,7 +299,14 @@ export function stateLabel(value?: string | null): string {
 }
 
 export function pipelineStageLabel(value?: string | null): string {
-  return (value && pipelineStageLabels[value]) || "处理中";
+  return value && Object.hasOwn(pipelineStageLabels, value) ? pipelineStageLabels[value] : "";
+}
+
+/** Historical workflow event; a missing local stage is not live progress. */
+export function pipelineEventLabel(stage?: string | null, state?: string | null): string {
+  return pipelineStageLabel(stage)
+    || (state && Object.hasOwn(stateLabels, state) && stateLabels[state])
+    || pipelineStageLabel(state) || "执行记录";
 }
 
 export function episodeStatusLabel(value?: string | null): string {

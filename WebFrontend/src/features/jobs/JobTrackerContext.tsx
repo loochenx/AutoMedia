@@ -12,8 +12,8 @@ import { useNavigate } from "react-router-dom";
 import { configureApi, post, timedApi } from "../../api";
 import { ActionNotice, Empty, Loading, useConfirm } from "../../shared/ui";
 import type { AsyncJobResponse, JobSummary } from "../../types";
-import { isFinishedJob, episodeReviewAction, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "./presentation";
-import { transferWatchLabel, pipelineStageLabel, stateLabel as localizedStateLabel } from "../../uiLabels";
+import { currentJobStage, episodeReviewAction, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "./presentation";
+import { transferWatchLabel, stateLabel as localizedStateLabel } from "../../uiLabels";
 import { useAuth } from "../auth/AuthContext";
 import { useActionFeedback } from "../../hooks";
 import { readStored, writeStored } from "../../storage";
@@ -271,8 +271,8 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
         {sorted.map(item => <article className="mini-job list-row" key={item.id}>
           <button className="mini-job-main" onClick={() => open(item)}>
             <strong>{item.title}</strong>
-            <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{transferWatchLabel(item.watchReason) ?? (isFinishedJob(item.state) || item.kind === "media_pipeline" || !item.stage ? taskStateLabel(item) : pipelineStageLabel(item.stage))}</span>
-            {item.state === "running" && <progress aria-label="任务进度" max={100} value={item.progress?.percent ?? undefined} />}
+            <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{transferWatchLabel(item.watchReason) ?? ((item.kind !== "media_pipeline" && currentJobStage(item)) || taskStateLabel(item))}</span>
+            {item.state === "running" && !transferWatchLabel(item.watchReason) && <progress aria-label="任务进度" max={100} value={item.progress?.percent ?? undefined} />}
           </button>
           {item.canRetry && !episodeReviewAction(item) && (
             <button className="quiet" disabled={action.busy}

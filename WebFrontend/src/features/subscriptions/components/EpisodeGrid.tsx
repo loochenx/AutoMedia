@@ -157,7 +157,7 @@ export function EpisodeCard({
   const { pathname, search, key, state } = useLocation();
   const originId = `task:${episode.season}x${episode.episode}:${taskId}`;
   const statusLabel = episode.watchReason === "inactive" ? "暂不可处理" : transferWatchLabel(episode.watchReason) ?? episodeStatusLabel(episode.deliveryHeld ? "delivery_held" : episode.status);
-  const stageLabel = episode.failureStage ? pipelineStageLabel(episode.failureStage) : "";
+  const stageLabel = episode.watchReason ? "" : pipelineStageLabel(episode.failureStage);
   const failureMessage = episode.watchReason === "record" ? null : episode.watchReason === "no_selectable_source" ? "当前来源均不可选，未重新下载" : episode.watchReason === "incomplete_history" ? "历史清单不完整，未重新下载" : episode.deliveryHeld ? episode.deliveryHoldReason : episode.failure?.message;
   const resourceWait = episode.resourceWait;
   // Keep inventory evidence separate; do not repeat the same negative search as a

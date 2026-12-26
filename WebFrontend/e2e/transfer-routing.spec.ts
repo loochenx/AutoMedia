@@ -4,7 +4,8 @@ import {installMobileFixtures} from "./mobileFixtures";
 test("E182 连续刷新与返回只保留一份核实结果",async({page})=>{
   await installMobileFixtures(page);
   const id="media:r3-e182", writes:string[]=[];
-  const job={id,domainTaskId:"r3-e182",kind:"media_pipeline",module:"media",state:"failed",
+  const job={id,domainTaskId:"r3-e182",kind:"media_pipeline",module:"media",state:"waiting_user",stage:"failed",functionLabel:"转存",source:"subscription",
+    progress:{current:3,total:11,percent:27,unit:"阶段"},
     subscriptionId:"sub-1",season:1,episode:182,title:"一念永恒 E182",watchReason:"record",
     historicalTransfer:true,transferState:"failed",pipelineState:"failed",events:[],
     error:{code:"identity_original_transfer_review",message:"原转存可能已提交，请核对原请求的接收记录和文件"}, deliveryHeld:true, deliveryHoldReason:"原转存可能已提交，请核对原请求的接收记录和文件"};
@@ -15,6 +16,9 @@ test("E182 连续刷新与返回只保留一份核实结果",async({page})=>{
   page.on("request",r=>{if(r.method()!=="GET"&&r.url().includes("/api/")) writes.push(r.url());});
   await page.goto("/jobs/queue?state=watch");
   const row=page.getByRole("button",{name:/一念永恒 E182/});
+  const card=page.locator("article.job-card").filter({has:row});
+  await expect(card.locator(".job-metadata")).toHaveText("转存 · 订阅");
+  await expect(card.locator(".job-progress-note, progress")).toHaveCount(0);
   await expect(row).toBeVisible(); await expect(page.getByText(/请核对原请求的接收记录和文件/)).toHaveCount(0);
   await row.click();
   const facts=page.getByRole("region",{name:"核实结果"});
