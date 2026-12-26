@@ -111,8 +111,8 @@ def create_router(services: Any) -> APIRouter:
         try:
             return await transfer_observations.check(services.db_conn.connection(),job_id[6:],body.scopeKey,
                 body.operationId,services.api_pipeline.observation_drive)
-        except transfer_observations.ScopeChanged as exc:
-            raise HTTPException(409,str(exc)) from None
+        except transfer_observations.ScopeChanged:
+            raise HTTPException(409,"原请求无法核对，请刷新本地记录") from None
         except KeyError:
             raise HTTPException(404, "媒体任务不存在") from None
 
