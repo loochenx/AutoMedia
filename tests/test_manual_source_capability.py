@@ -36,8 +36,10 @@ def test_blocked_mixed_manual_temporary_and_stale_selection(tmp_path):
     assert watch_reasons(conn, list(tasks.values())) == {tasks["blocked"]: "no_selectable_source"}
     assert not conn.in_transaction
     assert sum(read.summary()["humanFunctions"].values()) == read.summary()["attentionCount"] == 4
-    assert sum(read.summary()["watchFunctions"].values()) == 1
-    assert [i["id"] for i in read.list(disposition="watch", states=["failed", "waiting_user"])["items"]] == ["media:"+tasks["blocked"]]
+    assert sum(read.summary()["watchFunctions"].values()) == 0
+    assert not read.list(disposition="watch", states=["failed", "waiting_user"])["items"]
+    assert [i["id"] for i in read.list(states=["waiting_resource"])["items"]] == ["media:"+tasks["blocked"]]
+    assert read.summary()["functions"]["search"]["waitingResource"] == 1
     assert not decision_page(conn,"","all",5,None,decision_id="media:"+tasks["blocked"])["items"]
     for scope in ["all","resources"]:
         seen, cursor = [], None
@@ -84,11 +86,12 @@ def test_corrupt_legacy_envelope_cannot_take_down_healthy_choices(tmp_path, enve
         conn.execute("""UPDATE pipeline_task SET media_kind='tv',season=1,episode=1,
                         delivery_context_json=? WHERE id=?""", (envelope, ids["broken"]))
     assert read.summary()["attentionCount"] == 1
-    assert sum(read.summary()["watchFunctions"].values()) == 1
+    assert sum(read.summary()["watchFunctions"].values()) == 0
     page = decision_page(conn, "", "all", 1, None)
     assert page["total"] == 1 and page["items"][0]["ownerId"] == ids["healthy"]
     assert read.detail("media:"+ids["broken"])["watchReason"] == "no_selectable_source"
-    assert [i["id"] for i in read.list(disposition="watch")["items"]] == ["media:"+ids["broken"]]
+    assert not read.list(disposition="watch")["items"]
+    assert [i["id"] for i in read.list(states=["waiting_resource"])["items"]] == ["media:"+ids["broken"]]
     assert not decision_page(conn, "", "all", 1, None, decision_id="media:"+ids["broken"])["items"]
     block = engine.store.candidates(ids["broken"])[0]["selection_block_reason"]
     assert engine.store.candidates(ids["broken"])[0]["selection_block_code"] == "invalid_context"

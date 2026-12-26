@@ -137,14 +137,14 @@ test("待办区分本地记录、115 目录和本集文件，读取记录不访�
   });
   await page.goto("/jobs/inbox");
   const card = page.locator("li.decision-item-card").first();
-  await expect(card.getByText("结果未确认，需到 115 核对")).toBeVisible();
+  await expect(card.getByText("原请求的处理结果未确认")).toBeVisible();
   await expect(page.getByRole("link", { name: "查看文件处理方式" })).toBeVisible();
   expect(await card.evaluate(el => el.getBoundingClientRect().height)).toBeLessThan(220);
   await card.getByRole("link", { name: "查看转存记录" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText(path)).toBeVisible();
   await expect(dialog.getByText("本地暂无记录")).toBeVisible();
-  await expect(dialog.getByText(/刷新只读取本地记录/)).toBeVisible();
+  await expect(dialog.getByRole("button", {name:"刷新本地记录"})).toBeVisible();
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(dialog.getByRole("button", { name: "查询 115 目录" })).toHaveCount(0);
   await dialog.getByRole("button", { name: "复制目标目录" }).click();
@@ -182,10 +182,10 @@ test("待核实记录单独计数并可从空待办打开", async ({page}) => {
       state: "failed", watchReason: "record", error: {code: "provider_unconfirmed", message: "未核实"}}] : [], nextCursor: null}});
   });
   await page.goto("/jobs/inbox");
-  await page.getByRole("link", {name: "查看待核实记录 · 1"}).click();
+  await page.getByRole("link", {name: "查看转存记录 · 1"}).click();
   const row = page.locator("article.job-card").filter({hasText:"待核实剧集"});
-  await expect(page.getByRole("button", {name:"待核实 1",pressed:true})).toBeVisible();
-  await expect(row.getByRole("button", {name:"待核实剧集 待核实"})).toBeVisible();
+  await expect(page.getByRole("button", {name:"转存记录 1",pressed:true})).toBeVisible();
+  await expect(row.getByRole("button", {name:"待核实剧集 转存记录"})).toBeVisible();
   // Per-record evidence, not a generic explanation that would conflate
   // a protected transfer with an unselectable search result.
   await expect(row.getByText("未核实",{exact:true})).toBeVisible();

@@ -381,32 +381,10 @@ def create_router(services: Any) -> APIRouter:
     @router.post("/transfers/{key}/recheck")
     async def recheck(key: str):
         one(db(), "SELECT id FROM transfer_job WHERE id=?", key)
-        engine = services.api_pipeline
-        item = engine.store.get_transfer(key)
-        binding = (
-            db()
-            .execute("SELECT * FROM transfer_target_binding WHERE transfer_id=?", (key,))
-            .fetchone()
-        )
-        try:
-            _, client = engine.drive(item["drive_id"])
-            state, files, due = await acquisition.observe(
-                client,
-                item,
-                binding
-                or {
-                    "path": item["target_dir"],
-                    "cid": item["provider_target_cid"],
-                    "expected_json": "[]",
-                },
-            )
-        except (ValueError, RuntimeError, OSError):
-            raise HTTPException(409, "暂时无法核对原请求") from None
-        if due:
-            # Record only a scheduling hint from the original request sample.
-            with write_transaction(db()):
-                acquisition.preserve_provider_deadline(db(), item, due)
-        return {"state": state, "count": len(files)}
+        # A batch id proves neither the account nor the original operation.
+        # Old clients may keep this URL; never run a broad provider observation
+        # or enumerate the destination directory from this generic action.
+        raise HTTPException(409, "批次不能直接查询 115，请查看关联任务的转存记录")
 
     @router.get("/cloud-files")
     async def files(offset: int = 0):

@@ -1,0 +1,64 @@
+import {expect,test} from "@playwright/test";
+import {installMobileFixtures} from "./mobileFixtures";
+
+test("E182 连续刷新与返回只保留一份核实结果",async({page})=>{
+  await installMobileFixtures(page);
+  const id="media:r3-e182", writes:string[]=[];
+  const job={id,domainTaskId:"r3-e182",kind:"media_pipeline",module:"media",state:"failed",
+    subscriptionId:"sub-1",season:1,episode:182,title:"一念永恒 E182",watchReason:"record",
+    historicalTransfer:true,transferState:"failed",pipelineState:"failed",events:[],
+    error:{code:"offline_unconfirmed",message:"本地超时"}};
+  await page.route(/\/api\/v1\/jobs\/media(?:%3A|:)r3-e182$/i,r=>r.fulfill({json:job}));
+  await page.route("**/api/v1/jobs?*",(r)=>r.fulfill({json:{items:[job]}}));
+  await page.route("**/transfer-facts",r=>r.fulfill({json:{scope:"request",submission:"accepted",cloud:"unknown",reason:"response",fileIdentity:"unknown",inventory:"missing"}}));
+  await page.route("**/transfer-observations",r=>r.fulfill({json:{availability:"unbound"}}));
+  page.on("request",r=>{if(r.method()!=="GET"&&r.url().includes("/api/")) writes.push(r.url());});
+  await page.goto("/jobs/queue?state=watch");
+  const row=page.getByRole("button",{name:/一念永恒 E182/});
+  await row.click();
+  const facts=page.getByRole("region",{name:"核实结果"});
+  await expect(facts).toHaveCount(1);
+  for(let i=0;i<3;i++){
+    await page.getByRole("button",{name:"刷新本地记录"}).click();
+    await expect(page.getByText("已刷新本地记录，未查询 115")).toBeVisible();
+    await expect(facts).toHaveCount(1);
+    await expect(facts.getByText("缺集",{exact:true})).toBeVisible();
+  }
+  await page.reload();await expect(facts).toHaveCount(1);
+  await page.getByRole("link",{name:"返回任务中心"}).click();await expect(row).toBeVisible();
+  await row.click();await expect(facts).toHaveCount(1);
+  expect(writes).toEqual([]);
+});
+
+test("同一集的订阅、缺集、批次共用本地证据；旧批次不能借用新请求",async({page})=>{
+  await installMobileFixtures(page);
+  const task="fixture-e184", title="斗罗大陆2：绝世唐门", batch="batch184", writes:string[]=[], reads:string[]=[];
+  const ep={season:1,episode:184,taskId:task,watchReason:"record",status:"failed",aired:true,inventoryState:"missing"};
+  await page.route("**/api/v1/subscriptions/show-r3",r=>r.fulfill({json:{id:"show-r3",title,tmdbId:938501,kind:"tv",season:1,enabled:true,
+    episodes:[ep],tasks:[],expectedCount:1,presentCount:0,missingCount:1,inventoryState:"current"}}));
+  await page.route("**/api/v1/subscriptions/gaps?*",r=>r.fulfill({json:{total:1,inventoryBlocked:0,counts:{all:1,protected:1},outcomes:[],
+    items:[{...ep,title,subscriptionId:"show-r3",group:"protected",reason:"已有转存记录，未重新提交",requiresDecision:false,canSearch:false,searches:[]}]}}));
+  await page.route(/\/api\/v1\/transfers\/(?:batch184|old184)$/,r=>r.fulfill({json:{state:"failed",summary:{subscriptionRequests:1,subscriptionDelivered:0,files:0,upgradeRequests:0},items:[],upgradeMembers:[],
+    linked:[{id:task,state:"failed",season:1,episode:184,failure_code:"offline_unconfirmed"}]}}));
+  await page.route("**/transfer-facts",r=>{reads.push(r.request().url());return r.fulfill({json:{scope:"request",submission:"accepted",
+    reason:"response",cloud:"completed",cloudObservedAt:"2026-12-25T00:00:00Z",linkedTransferId:batch,fileIdentity:"unknown",inventory:"missing"}})});
+  page.on("request",r=>{if(r.url().includes("/api/")&&(r.method()!=="GET"||r.url().includes("transfer-observations"))) writes.push(r.url());});
+  for(const path of ["/subscriptions/show-r3?ep=waiting","/subscriptions/gaps?filter=protected","/resources/transfers/batch184","/resources/transfers/old184"]){
+    const before=reads.length; await page.goto(path);
+    const open=page.getByText("查看本集状态",{exact:true});await expect(open).toBeVisible();
+    expect(reads.length).toBe(before);await open.click();
+    if(path.endsWith("old184")){
+      await expect(page.getByText("本集当前任务已不关联此批次。")).toBeVisible();
+      await expect(page.getByRole("region",{name:"核实结果"})).toHaveCount(0);
+    } else {
+      const area=page.getByRole("region",{name:"核实结果"});await expect(area).toHaveCount(1);
+      await expect(area.locator("dd")).toHaveCount(4);
+      await expect(area.locator("dd").nth(0)).toHaveText("115 已受理");
+      await expect(area.locator("dd").nth(1)).toContainText("已完成");
+      await expect(area.locator("dd").nth(2)).toHaveText("归属未确认");await expect(area.locator("dd").nth(3)).toHaveText("缺集");
+      await expect(area.getByRole("button")).toHaveCount(0);
+    }
+    expect(reads.length).toBe(before+1);
+  }
+  expect(writes).toEqual([]);
+});

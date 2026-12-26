@@ -29,7 +29,7 @@ test("获取记录按实际批次状态筛选，取消记录详情返回保留�
     await expect(list.getByRole("link")).toHaveAttribute("href", "/resources/transfers/sample-" + state + "?state=" + state);
   }
   await list.getByRole("link", { name: "查看批次详情" }).click();
-  await expect(page.getByText("云端获取：已取消")).toBeVisible();
+  await expect(page.getByText("本地获取记录：已取消")).toBeVisible();
   await page.reload();
   await page.getByRole("link", { name: "返回获取记录" }).click();
   await expect(select).toHaveValue("cancelled");

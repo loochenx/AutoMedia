@@ -1,9 +1,9 @@
+import { EpisodeFactsDisclosure } from "../../jobs/components/TransferFacts";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api, post } from "../../../api";
-import { ActionNotice, ErrorState, Loading, PageHeader } from "../../../shared/ui";
-import { useActionFeedback } from "../../../hooks";
+import { api } from "../../../api";
+import { ErrorState, Loading, PageHeader } from "../../../shared/ui";
 import { formatTransferBatchTitle, sidecarLabel, storageStateLabel } from "../model/storageShared";
 
 type Batch = {
@@ -47,7 +47,7 @@ const subscriptionState = (item: Batch["linked"][number]) =>
   item.delivery_receipt_id
     ? "已交付，有 STRM 回执"
     : item.failure_code && /unconfirmed|ambiguous|conflict/.test(item.failure_code)
-      ? "待核对文件或编号"
+      ? "未见交付回执"
       : item.state === "completed"
         ? "任务已完成，未见 STRM 回执"
         : item.state === "failed"
@@ -56,7 +56,6 @@ const subscriptionState = (item: Batch["linked"][number]) =>
 
 export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id: string; onRun?: (run: string) => void; initiallyOpen?: boolean }) {
   const [open, setOpen] = useState(initiallyOpen);
-  const action = useActionFeedback();
   const batch = useQuery({
     queryKey: ["upgrade", "transfer-detail", id],
     enabled: open,
@@ -71,24 +70,9 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
       {info && (
         <>
           <div className="batch-summary-bar">
-            {info.state && <span>云端获取：{storageStateLabel("transfers", info.state)}</span>}
+            {info.state && <span>本地获取记录：{storageStateLabel("transfers", info.state)}</span>}
             <p>云端文件 <strong>{info.summary.files}</strong> 个 · 入库回执 <strong>{info.summary.subscriptionDelivered}</strong> 项</p>
-            {(info.failure_code === "provider_unconfirmed" || info.state === "unconfirmed" || info.state === "unknown") && (
-              <button
-                type="button"
-                className="primary"
-                disabled={action.busy}
-                onClick={() => void action.run(async () => {
-                  const result = await post("/api/v1/transfers/" + encodeURIComponent(id) + "/recheck");
-                  await batch.refetch();
-                  return result;
-                }, "已核对原请求，没有重新提交")}
-              >
-                核对原请求
-              </button>
-            )}
           </div>
-          <ActionNotice feedback={action.feedback} />
           {info.summary.subscriptionRequests > 0 && (
             <section className="panel" aria-label="订阅交付">
               <div className="panel-head">
@@ -103,6 +87,7 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
                       {" · "}
                       {subscriptionState(item)}
                     </span>
+                    <EpisodeFactsDisclosure taskId={item.id} batchId={id}/>
                   </li>
                 ))}
               </ul>

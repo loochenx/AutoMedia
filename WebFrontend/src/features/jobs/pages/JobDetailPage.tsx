@@ -20,7 +20,7 @@ import { channelSearchHistory, checkEpisodeSearch, episodeWorkActive, episodeWor
 import { PipelineSteps, timeoutReason, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobDetailUrl, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../presentation";
 import { gapOriginUrl, listUrl } from "../../../shared/lib/detailNav";
 import type { JobDetail } from "../../../types";
-import { dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, resourceWaitLabels, transferStateLabel } from "../../../uiLabels";
+import { transferWatchLabel, dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, resourceWaitLabels, transferStateLabel } from "../../../uiLabels";
 
 function jobReturnUrl(state?: {jobListPath?: string; jobSearch?: string} | null) {
   const path = state?.jobListPath;
@@ -157,7 +157,7 @@ export function JobDetailPage() {
     && (job.providerState === "pending" || job.providerState === "processing" || job.providerState === "queued");
   const waitsAutomatically = job.resourceWait?.reason === "link_backoff";
   const currentReason = publicJobReason(job);
-  const stateLabelText = job.watchReason ? "待核实" : taskStateLabel(job);
+  const stateLabelText = transferWatchLabel(job.watchReason) ?? taskStateLabel(job);
   const deliveryNote = semantics?.deliveryReason !== currentReason && semantics?.deliveryReason !== stateLabelText
     ? semantics?.deliveryReason : undefined;
   const decisionReturn = gapOriginUrl(new URLSearchParams(returnQuery), returnState?.gapSearch)
@@ -218,8 +218,8 @@ export function JobDetailPage() {
               queryClient.invalidateQueries({queryKey: ["decision-inbox"]})]);
           }} />}
         </details>}
-        {(showRecord || job.watchReason === "no_selectable_source") && <TransferFacts key={job.id} jobId={job.id} parentUpdatedAt={detail.dataUpdatedAt} />}
-        {showRecord && <TransferRecord key={job.id} job={job} />}
+        {(showRecord || job.watchReason === "no_selectable_source") && <TransferFacts key={`facts:${job.id}`} jobId={job.id} parentUpdatedAt={detail.dataUpdatedAt} />}
+        {showRecord && <TransferRecord key={`record:${job.id}`} job={job} />}
         {providerIsProcessing && <p role="status">
           115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
         </p>}

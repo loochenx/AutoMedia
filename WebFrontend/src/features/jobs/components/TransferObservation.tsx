@@ -40,6 +40,7 @@ export function TransferObservation({jobId, parentUpdatedAt, original}: {jobId:s
       await cache.cancelQueries({queryKey:key,exact:true});
       const next=await post<View>(path,{scopeKey:v.scopeKey,operationId:pending.current.op});
       cache.setQueryData(key,next); pending.current=null;
+      await cache.invalidateQueries({queryKey:["transfer-facts",jobId],exact:true});
     } catch {
       setError("未收到核对结果，已重新读取本地记录。");
       await refetch();

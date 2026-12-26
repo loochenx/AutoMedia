@@ -54,7 +54,7 @@ test("窄屏筛选和常规操作按内容宽度，保留 44px 触控与键盘�
   const filters = group.getByRole("button");
   const size = await group.boundingBox();
   await expect(filters).toHaveCount(6);
-  for (const label of ["全部 177","待补搜 103","暂无资源 49","待核对 17","待核实 1","处理中 7"])
+  for (const label of ["全部 177","待补搜 103","暂无资源 49","待核对 17","转存记录 1","处理中 7"])
     await expect(group.getByRole("button",{name:label,exact:true})).toBeVisible();
   const bounds = await filters.evaluateAll(nodes => nodes.map(node => {
     const { width, height } = node.getBoundingClientRect();
@@ -66,9 +66,9 @@ test("窄屏筛选和常规操作按内容宽度，保留 44px 触控与键盘�
     expect(box.width).toBeLessThan(size!.width / 2);
   }
 
-  await group.getByRole("button",{name:"待核实 1",exact:true}).click();
+  await group.getByRole("button",{name:"转存记录 1",exact:true}).click();
   await expect(page).toHaveURL(/filter=protected/);
-  await expect(group.getByRole("button",{name:"待核实 1",pressed:true})).toBeVisible();
+  await expect(group.getByRole("button",{name:"转存记录 1",pressed:true})).toBeVisible();
   await expect(page.getByRole("link",{name:/受保护剧集/})).toBeVisible();
   await expect(page.getByText("原请求未核实，不重复转存",{exact:true})).toBeVisible();
   await expect(page.getByRole("link",{name:"查看任务记录"})).toHaveAttribute("href",/^\/jobs\/media%3Aprotected-one/);

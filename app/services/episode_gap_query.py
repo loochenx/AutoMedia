@@ -120,11 +120,11 @@ def _state(task: dict | None, wait: dict, can_search: bool) -> tuple[GapGroup, s
     if state in ("completed", "adopted"):
         return "review", "原任务已完成，库存未找到本集，请核对交付记录"
     if task.get("watch_reason") == "no_selectable_source":
-        return "protected", "当前来源均不可选，尚未重新下载"
+        return "unavailable", "等待其他来源，未发起转存"
     if task.get("watch_reason") == "incomplete_history":
         return "protected", "历史下载清单不完整，无法核验本集，未重新下载"
     if task.get("watch_reason"):
-        return "protected", "原转存待核实，请查看记录，勿重复提交"
+        return "protected", "已有转存记录，未重新提交"
     if task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation":
         return "review", "同一资源有下载记录，可先核验历史文件"
     status = task_status_fields(task)
@@ -223,7 +223,7 @@ def gap_page(
                     wait = waits.get(task_id or "", {})
                     category, reason = _state(task, wait, can_search)
                     operation = work.get(task_id or "")
-                    if category == "unavailable" and operation and operation.get("resultScope") == "channels":
+                    if category == "unavailable" and not (task or {}).get("watch_reason") and operation and operation.get("resultScope") == "channels":
                         # The search returned links for the show, not an identified
                         # candidate for this episode. Keep the ordinary retry plan.
                         reason = "尚无已核对的本集资源"

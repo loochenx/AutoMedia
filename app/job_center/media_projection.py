@@ -17,6 +17,7 @@ from app.services.episode_gaps import searchable_tasks
 from app.services.gap_activity import ACTIVE, episode_activity
 from .transfer_observation import transfer_observation
 from .constants import (
+    CURRENT_DEMAND_SQL,
     FUNCTION_LABELS,
     PIPELINE_FUNCTIONS,
     PIPELINE_RUNNING_STATES,
@@ -325,6 +326,14 @@ class MediaJobProjection:
             reason = task.get("watch_reason") or watch_reasons(self.conn, [task["id"]]).get(task["id"])
             if reason == "no_selectable_source":
                 result.update(watchReason=reason, canSelectCandidate=False)
+                current_demand = task.get("current_demand")
+                if current_demand is None:
+                    current_demand = self.conn.execute(
+                        f"SELECT task.subscription_id IS NULL OR ({CURRENT_DEMAND_SQL}) FROM pipeline_task task WHERE task.id=?",
+                        (task["id"],),
+                    ).fetchone()[0]
+                if current_demand:
+                    result["state"] = "waiting_resource"
             elif reason:
                 result.update(watchReason=reason, canCancel=False, canRetry=False)
         if include_transfer:

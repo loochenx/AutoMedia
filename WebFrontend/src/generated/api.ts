@@ -5089,6 +5089,8 @@ export interface components {
              * @enum {string}
              */
             cloud: "processing" | "completed" | "failed" | "unknown";
+            /** Cloudobservedat */
+            cloudObservedAt?: string | null;
             /**
              * Fileidentity
              * @enum {string}
@@ -5105,6 +5107,8 @@ export interface components {
             lastProviderAt: string | null;
             /** Lastproviderstate */
             lastProviderState: ("pending" | "processing" | "queued" | "failed" | "completed") | null;
+            /** Linkedtransferid */
+            linkedTransferId?: string | null;
             /**
              * Reason
              * @enum {string}

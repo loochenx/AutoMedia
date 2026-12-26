@@ -5,11 +5,11 @@ test("待核实记录和旧选源入口显示确切拦截原因，只能刷新�
   await installMobileFixtures(page);
   const writes: string[] = [];
   const record = {id:"media:case", domainTaskId:"case", subscriptionId:"sub-1", season:1, episode:2,
-    title:"示例剧 S01E02", state:"waiting_user", pipelineState:"awaiting_selection", kind:"media_pipeline",
+    title:"示例剧 S01E02", state:"waiting_resource", pipelineState:"awaiting_selection", kind:"media_pipeline",
     updatedAt:"2026-12-21T10:00:00Z", watchReason:"no_selectable_source", canCancel:true,
     events:[], children:[], relatedTasks:[]};
   await page.route("**/api/v1/notifications", r => r.fulfill({json:{decisionDeepLinks:true,decisionInbox:true,unread:0,items:[],conditions:[]}}));
-  await page.route("**/api/v1/jobs/summary", r => r.fulfill({json:{decisionInbox:true,modules:{},functions:{},watchFunctions:{search:1},queue:{}}}));
+  await page.route("**/api/v1/jobs/summary", r => r.fulfill({json:{decisionInbox:true,modules:{},functions:{},watchFunctions:{search:0},queue:{}}}));
   await page.route("**/api/v1/jobs?*", r => r.fulfill({json:{items:[record]}}));
   await page.route(/\/api\/v1\/jobs\/media(?::|%3A)case$/i, r => r.fulfill({json:record}));
   await page.route("**/api/v1/tasks/case/candidates", r => r.fulfill({json:[
@@ -19,7 +19,7 @@ test("待核实记录和旧选源入口显示确切拦截原因，只能刷新�
   await page.route("**/api/v1/subscriptions/sub-1", r => r.fulfill({json:{id:"sub-1",tmdbId:9,kind:"tv",title:"示例剧",
     episodes:[{season:1,episode:2,taskId:"case",watchReason:record.watchReason}],tasks:[]}}));
   page.on("request", r => { if (new URL(r.url()).pathname.startsWith("/api/v1/") && r.method()!=="GET") writes.push(new URL(r.url()).pathname); });
-  await page.goto("/jobs/queue?state=watch");
+  await page.goto("/jobs/queue?state=waiting");
   await page.getByRole("button", {name:/示例剧 S01E02/}).click();
   await page.getByText("查看候选来源",{exact:true}).click();
   await expect(page.getByText(/同一资源已用于 S01E01/)).toBeVisible();

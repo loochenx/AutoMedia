@@ -45,7 +45,7 @@ task.id IN (SELECT value FROM json_each(?)) AS source_numbering_wait,
 CASE WHEN task.state NOT IN ('failed','awaiting_selection','waiting_resource') AND task.delivery_hold_reason IS NULL
      THEN 1 WHEN task.subscription_id IS NULL THEN 1 ELSE ({CURRENT_DEMAND_SQL}) END AS current_demand
 """
-_MEDIA_JOB_STATE_SQL = f"CASE WHEN source_numbering_wait THEN 'waiting_user' ELSE {PIPELINE_STATE_SQL} END"
+_MEDIA_JOB_STATE_SQL = f"CASE WHEN source_numbering_wait THEN 'waiting_user' WHEN current_demand AND watch_reason='no_selectable_source' THEN 'waiting_resource' ELSE {PIPELINE_STATE_SQL} END"
 
 # Keep the three filter options aligned with the console's recovery links.
 _ATTENTION_SQL = f"""
@@ -187,8 +187,7 @@ class JobReadModel:
                 SELECT state_group, function_group, COUNT(*) AS n,
                        SUM(state IN ('adopted','cancelled','completed')
                            AND COALESCE(completed_at, updated_at) <= ?) AS clearable_count,
-                       SUM(current_demand AND watch_reason IS NOT NULL) AS watch_count,
-                       SUM(current_demand AND watch_reason='no_selectable_source') AS blocked_choices,
+                       SUM(current_demand AND watch_reason IN ('record','incomplete_history')) AS watch_count,
                        SUM(dismissible) AS failed_count, SUM({_HUMAN_MEDIA_SQL}) AS human_count,
                        SUM((state_group IN ('completed','adopted','succeeded','cancelled','failed') OR (state_group='waiting_user' AND NOT current_demand))
                            AND NOT (current_demand AND watch_reason IS NOT NULL)
@@ -197,11 +196,9 @@ class JobReadModel:
                  GROUP BY state_group, function_group""",
             (numbering_ids, blocked_ids, iso()),
         ).fetchall()
-        blocked_choices = 0
         clearable_failed = 0
         clearable_media = 0
         for row in pipeline_rows:
-            blocked_choices += int(row["blocked_choices"] or 0)
             clearable_media += int(row["clearable_count"] or 0)
             clearable_failed += int(row["failed_count"])
             watch[row["function_group"]] += int(row["watch_count"] or 0)
@@ -257,7 +254,7 @@ class JobReadModel:
             "attentionCount": sum(
                 values["waitingUser"] + values["failed"]
                 for values in result.values()
-            ) - blocked_choices,
+            ) - sum(watch.values()),
             "clearableCount": clearable_jobs + clearable_media,
             "clearableFailedCount": clearable_failed,
         }
@@ -458,7 +455,7 @@ class JobReadModel:
                 filters.append(f"({_ATTENTION_SQL}) = ?")
                 values.append(attention)
             if disposition:
-                watch = "(current_demand AND watch_reason IS NOT NULL)"
+                watch = "(current_demand AND COALESCE(watch_reason,'') IN ('record','incomplete_history'))"
                 filters.append({"human": _HUMAN_MEDIA_SQL, "watch": watch,
                                 "history": f"NOT {_HUMAN_MEDIA_SQL} AND NOT {watch}"}[disposition])
             if updated_after:
@@ -506,7 +503,7 @@ class JobReadModel:
                     SELECT * FROM ranked mapped_task{where}
                     ORDER BY state_rank, updated_at DESC, id
                     LIMIT ?""",
-                (json.dumps(sorted(numbering)), blocked_source_ids(self.conn) if not selected or "waiting_user" in selected else "[]", *values, bounded_limit + 1),
+                (json.dumps(sorted(numbering)), blocked_source_ids(self.conn) if not selected or {"waiting_user", "waiting_resource"}.intersection(selected) else "[]", *values, bounded_limit + 1),
             ).fetchall()
             items.extend(self.media.items([dict(row) for row in rows]))
 
