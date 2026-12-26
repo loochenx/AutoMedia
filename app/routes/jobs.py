@@ -6,6 +6,8 @@ from app.api_utils import redacted_http_error
 from app.contracts.api_responses import ClearFailedResponse, EpisodeTransferFacts, JobDetail, JobPage, JobSummaryResponse, JobTrack
 from app.contracts.diagnostics import DiagnosticReport
 from app.application.transfer_evidence import episode_facts
+from app.application import transfer_observations
+from app.contracts.api_responses import TransferObservationRequest, TransferObservationView
 from app.file_work import read_snapshot
 from app.job_center.diagnostics import job_diagnostics
 from app.job_center.page_query import JobAttention, JobDisposition, JobPageFilters, job_page_json
@@ -88,6 +90,29 @@ def create_router(services: Any) -> APIRouter:
                 conn, job_id[6:], root_id=policy.get("rootId"), binding_version=policy.get("bindingVersion"),
                 local_path=config.localMediaRoot,
             ))
+        except KeyError:
+            raise HTTPException(404, "媒体任务不存在") from None
+
+    @router.get("/{job_id}/transfer-observations", response_model=TransferObservationView)
+    async def observations(job_id: str, response: Response):
+        if not job_id.startswith("media:"):
+            raise HTTPException(404, "媒体任务不存在")
+        response.headers["Cache-Control"]="no-store"
+        try:
+            return await read_snapshot(services.db_conn.connection(),lambda conn:transfer_observations.view(conn,job_id[6:]))
+        except KeyError:
+            raise HTTPException(404, "媒体任务不存在") from None
+
+    @router.post("/{job_id}/transfer-observations", response_model=TransferObservationView)
+    async def observe_transfer(job_id: str, body: TransferObservationRequest, response: Response):
+        if not job_id.startswith("media:"):
+            raise HTTPException(404, "媒体任务不存在")
+        response.headers["Cache-Control"]="no-store"
+        try:
+            return await transfer_observations.check(services.db_conn.connection(),job_id[6:],body.scopeKey,
+                body.operationId,services.api_pipeline.observation_drive)
+        except transfer_observations.ScopeChanged as exc:
+            raise HTTPException(409,str(exc)) from None
         except KeyError:
             raise HTTPException(404, "媒体任务不存在") from None
 

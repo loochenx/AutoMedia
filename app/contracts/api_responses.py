@@ -99,6 +99,21 @@ class ConfirmedTransferPack(TransportModel):
     canReuse: bool = False
 
 
+class TransferObservationView(BaseModel):
+    confirmed: Literal["processing","completed","failed"] | None
+    confirmedAt: str | None
+    availability: Literal["available","no_request","unbound","protected","checking","cooldown","resolved"]
+    scopeKey: str | None
+    latest: Literal["checking","processing","completed","failed","unconfirmed","protected","unavailable","changed"] | None
+    checkedAt: str | None
+
+
+class TransferObservationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operationId: str = Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$")
+    scopeKey: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class EpisodeTransferFacts(BaseModel):
     scope: Literal["request", "no_linked_request"]
     submission: Literal["prepared", "accepted", "rejected", "unknown"]

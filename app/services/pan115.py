@@ -1,3 +1,4 @@
+import asyncio
 import httpx
 import json
 import logging
@@ -862,6 +863,23 @@ class Pan115Client:
                     check_reads()
                 if authorize_send is not None:
                     authorize_send()
+                if kind == "observation":
+                    # Bound the body even when the provider ignores page_size.
+                    # Preserve HTTP risk/credential headers even on an oversized body.
+                    async with asyncio.timeout(15), client.stream(method,url,**kwargs) as remote:
+                        headers={k:v for k,v in remote.headers.items() if k.lower() in ("content-type","retry-after")}
+                        if remote.status_code in (401,403,405,429):
+                            # Signal the account coordinator immediately: never drain a risk response.
+                            return httpx.Response(remote.status_code,headers=headers,request=remote.request)
+                        chunks=bytearray()
+                        async for chunk in remote.aiter_bytes(chunk_size=16384):
+                            if len(chunks)+len(chunk)>262144:
+                                chunks.clear()
+                                break
+                            chunks.extend(chunk)
+                        return httpx.Response(remote.status_code,
+                            headers=headers,
+                            content=bytes(chunks),request=remote.request)
                 return await client.request(method, url, **kwargs)
 
         return await self.guard.execute(

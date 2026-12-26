@@ -2,6 +2,7 @@ import { useEffect,useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../../api";
 import type { components } from "../../../generated/api";
+import { TransferObservation } from "./TransferObservation";
 import { dateTimeLabel } from "../../../uiLabels";
 
 type Facts = components["schemas"]["EpisodeTransferFacts"];
@@ -29,7 +30,7 @@ export function TransferFacts({jobId, parentUpdatedAt}: {jobId: string; parentUp
   return <section aria-label="核实结果">
     <dl className="detail-grid">
       <dt>原请求</dt><dd>{f.scope === "no_linked_request" ? "本集未关联转存请求" : f.reason === "duplicate" ? "已有相同请求，未证实本次受理" : submission[f.submission]}</dd>
-      <dt>115 处理结果</dt><dd>{f.reason === "target_conflict" ? "返回目录不符，所选目录的结果未确认" : cloud[f.cloud]}</dd>
+      <dt>115 处理结果</dt><dd><TransferObservation key={jobId} jobId={jobId} parentUpdatedAt={parentUpdatedAt} original={f.reason === "target_conflict" ? "返回目录不符，所选目录的结果未确认" : cloud[f.cloud]} /></dd>
       <dt>本集文件</dt><dd>{file[f.fileIdentity]}</dd>
       <dt>NAS 库存</dt><dd>{inventory[f.inventory]}{f.inventoryCheckedAt && <small> · {dateTimeLabel(f.inventoryCheckedAt)}</small>}</dd>
     </dl>

@@ -1069,6 +1069,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{job_id}/transfer-observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Observations */
+        get: operations["observations_api_v1_jobs__job_id__transfer_observations_get"];
+        put?: never;
+        /** Observe Transfer */
+        post: operations["observe_transfer_api_v1_jobs__job_id__transfer_observations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/library": {
         parameters: {
             query?: never;
@@ -9614,6 +9632,31 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** TransferObservationRequest */
+        TransferObservationRequest: {
+            /** Operationid */
+            operationId: string;
+            /** Scopekey */
+            scopeKey: string;
+        };
+        /** TransferObservationView */
+        TransferObservationView: {
+            /**
+             * Availability
+             * @enum {string}
+             */
+            availability: "available" | "no_request" | "unbound" | "protected" | "checking" | "cooldown" | "resolved";
+            /** Checkedat */
+            checkedAt: string | null;
+            /** Confirmed */
+            confirmed: ("processing" | "completed" | "failed") | null;
+            /** Confirmedat */
+            confirmedAt: string | null;
+            /** Latest */
+            latest: ("checking" | "processing" | "completed" | "failed" | "unconfirmed" | "protected" | "unavailable" | "changed") | null;
+            /** Scopekey */
+            scopeKey: string | null;
+        };
         /** TransferRecoveryReview */
         TransferRecoveryReview: {
             /**
@@ -12468,6 +12511,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EpisodeTransferFacts"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    observations_api_v1_jobs__job_id__transfer_observations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferObservationView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    observe_transfer_api_v1_jobs__job_id__transfer_observations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferObservationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferObservationView"];
                 };
             };
             /** @description Validation Error */

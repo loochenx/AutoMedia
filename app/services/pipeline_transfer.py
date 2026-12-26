@@ -41,6 +41,7 @@ from app.services.library_inventory import InventoryUnavailable
 from app.services.candidate_evidence import require_candidate_evidence
 from app.services.resource_parsing import progress_only_episode
 from app.services.replacement_sources import replaced_source_keys, replacement_source_key, single_share_match
+from app.services.bounded_transfer_status import account_key
 from app.services.pan115 import (
     CloudFile,
     Pan115AccessCodeError,
@@ -752,6 +753,8 @@ class TransferStage:
                 },
                 submitted_at=iso(now),
                 request_receipt=(iso(now), cid, receipt("prepared", reason="prepared")),
+                request_account_key=(account_key(getattr(client,"cookie",None))
+                                     if resource_url_hash(candidate["transfer_url"])==transfer["url_hash"] else None),
                 deadline_at=iso(now + timedelta(seconds=TRANSFER_CONFIRMATION_DEADLINE_SECONDS)),
                 last_checked_at=iso(now),
                 receive_phase="submitted",

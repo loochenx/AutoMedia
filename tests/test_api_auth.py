@@ -918,3 +918,17 @@ def test_telegram_probe_requires_explicit_token_for_new_proxy(monkeypatch):
         ]
     finally:
         client.__exit__(None, None, None)
+
+
+def test_transfer_observation_requires_session_csrf_and_bound_payload(monkeypatch):
+    client, csrf = authenticated_client(monkeypatch)
+    try:
+        url = "/api/v1/jobs/media:unrelated/transfer-observations"
+        body = {"scopeKey": "a" * 64, "operationId": str(uuid.uuid4())}
+        assert client.post(url, json=body).status_code == 403
+        assert client.post(url, headers={"X-CSRF-Token": "other"}, json=body).status_code == 403
+        assert client.get(url).status_code == 404
+        assert client.post(url, json={}, headers={"X-CSRF-Token": csrf}).status_code == 422
+        assert client.post(url, json=body, headers={"X-CSRF-Token": csrf}).status_code == 409
+    finally:
+        client.__exit__(None, None, None)
