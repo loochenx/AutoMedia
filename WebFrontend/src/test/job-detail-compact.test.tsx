@@ -60,7 +60,7 @@ describe("任务详情", () => {
     expect(historical.closest("summary")).not.toHaveTextContent("转存完成");
     fireEvent.click(historical);
     expect(screen.getByText("上次记录的 115 状态")).toBeVisible();
-    expect(screen.getByText("历史转存结果")).toBeVisible();
+    expect(screen.getByText("本地流程记录")).toBeVisible();
     expect(screen.queryByText("已等待")).not.toBeInTheDocument();
     expect(screen.queryByText(/historical-private|example.invalid/)).not.toBeInTheDocument();
     expect(screen.queryByText("下次检查")).not.toBeInTheDocument();

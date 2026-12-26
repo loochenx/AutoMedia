@@ -668,10 +668,12 @@ def test_pan115_failure_paths_and_directory_creation(monkeypatch):
         ("参数异常", Pan115ShareUncertainError),
     ]:
         invalid_request.message = message
-        with pytest.raises(exc):
+        with pytest.raises(exc) as submitted:
             asyncio.run(client.share_receive("share", "", "0"))
-        with pytest.raises(exc):
+        with pytest.raises(exc) as inspected:
             asyncio.run(client.validate_share("https://115.com/s/share"))
+        if exc in (Pan115AccessCodeError, Pan115ShareInvalidError):
+            assert submitted.value.receive_rejected and not inspected.value.receive_rejected
     invalid_request.message = "未知拒绝"
     async def coded_unknown_request(*_args, **_kwargs):
         return reply({"state": False, "errno": 500123})

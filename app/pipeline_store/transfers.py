@@ -574,6 +574,7 @@ class PipelineStoreTransfers:
 
     def update_transfer(self, transfer_id: str, **fields: Any) -> Dict[str, Any]:
         values = dict(fields)
+        request_receipt = values.pop("request_receipt", None)
         if values.get("state") in TERMINAL_TRANSFER_STATES and "receive_phase" not in values:
             # A transfer that has stopped is not still waiting to be received.
             # Six failure branches used to leave the phase reading 'submitted'
@@ -595,4 +596,8 @@ class PipelineStoreTransfers:
                 f"UPDATE transfer_job SET {columns} WHERE id = ?",
                 (*values.values(), transfer_id),
             )
+            if request_receipt is not None:
+                from app.application.transfer_evidence import save_receipt
+                attempt, cid, fact = request_receipt
+                save_receipt(self.conn, transfer_id, attempt, cid, fact, values["updated_at"])
         return self.get_transfer(transfer_id)

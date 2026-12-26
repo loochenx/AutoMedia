@@ -3,8 +3,10 @@ from typing import Any, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Response
 
 from app.api_utils import redacted_http_error
-from app.contracts.api_responses import ClearFailedResponse, JobDetail, JobPage, JobSummaryResponse, JobTrack
+from app.contracts.api_responses import ClearFailedResponse, EpisodeTransferFacts, JobDetail, JobPage, JobSummaryResponse, JobTrack
 from app.contracts.diagnostics import DiagnosticReport
+from app.application.transfer_evidence import episode_facts
+from app.file_work import read_snapshot
 from app.job_center.diagnostics import job_diagnostics
 from app.job_center.page_query import JobAttention, JobDisposition, JobPageFilters, job_page_json
 
@@ -73,6 +75,21 @@ def create_router(services: Any) -> APIRouter:
             return services.job_read_model.detail(job_id)
         except KeyError:
             raise HTTPException(404, "作业不存在") from None
+
+    @router.get("/{job_id}/transfer-facts", response_model=EpisodeTransferFacts)
+    async def transfer_facts(job_id: str, response: Response):
+        if not job_id.startswith("media:"):
+            raise HTTPException(404, "媒体任务不存在")
+        config = services.config
+        policy = getattr(config, "inventory", None) or {}
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return await read_snapshot(services.db_conn.connection(), lambda conn: episode_facts(
+                conn, job_id[6:], root_id=policy.get("rootId"), binding_version=policy.get("bindingVersion"),
+                local_path=config.localMediaRoot,
+            ))
+        except KeyError:
+            raise HTTPException(404, "媒体任务不存在") from None
 
     @router.get("/{job_id}/diagnostics", response_model=DiagnosticReport)
     async def diagnostics(job_id: str, response: Response, download: bool = False):

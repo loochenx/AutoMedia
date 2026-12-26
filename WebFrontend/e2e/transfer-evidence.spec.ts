@@ -42,3 +42,53 @@ test("同一历史转存的本地记录不伪装成提交回执", async ({page})
   }
   expect(writes).toEqual([]);
 });
+
+test("新番两集的本地流程、原请求、云端和 NAS 不混淆，刷新不引发转存", async ({page}) => {
+  const writes: string[] = [];
+  const stamp = "2026-12-23T03:00:00Z";
+  await page.route("**/api/v1/**", async route => {
+    const req = route.request(), path = decodeURIComponent(new URL(req.url()).pathname);
+    if (req.method() !== "GET") writes.push(path);
+    const second = path.includes("test-e02"), id = second ? "media:test-e02" : "media:test-e01";
+    const facts = {scope:"request", submission:"accepted",reason:"response",cloud:second?"completed":"unknown",
+      lastProviderState:"pending",lastProviderAt:stamp,fileIdentity:second?"matched":"unknown",
+      inventory:second?"present":"missing",inventoryCheckedAt:stamp};
+    const data = path.endsWith("/auth/session") ? {authenticated:true,csrfToken:"test"}
+      : path.endsWith("/transfer-facts") ? facts
+      : path.endsWith(id) ? {id,kind:"media_pipeline",module:"media",title:"三体短篇集：平行之境 "+(second?"E02":"E01"),
+        state:"failed",transferState:"failed",historicalTransfer:true,providerState:"pending",events:[]}
+      : {};
+    await route.fulfill({json:data});
+  });
+  for (const episode of ["01","02"]) {
+    await page.goto("/jobs/media%3Atest-e"+episode);
+    await page.getByText("历史转存记录", {exact:true}).click();
+    const facts = page.getByRole("region",{name:"核实结果"});
+    await expect(facts.getByText("115 已受理")).toBeVisible();
+    await expect(facts.getByText(episode==="01"?"结果未确认":"已完成",{exact:true})).toBeVisible();
+    await expect(facts.getByText(episode==="01"?/^缺集/:/^已入库/)).toBeVisible();
+  }
+  await page.reload();
+  await page.getByText("历史转存记录",{exact:true}).click();
+  await expect(page.getByRole("region",{name:"核实结果"}).getByText("已匹配")).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+test("same mounted active transfer sees updated original receipt when job polls", async ({page})=>{
+  const id="media:active-r1"; let facts=0, jobs=0, done=false;
+  await page.route("**/api/v1/**",async r=>{
+    const path=decodeURIComponent(new URL(r.request().url()).pathname);
+    let data:Record<string,unknown>={};
+    if(path.endsWith("auth/session")) data={authenticated:true,csrfToken:"test"};
+    if(path.endsWith(id)){ jobs++; data={id,kind:"media_pipeline",module:"media",title:"临时 E01",state:"running",domainTaskId:"active-r1",pipelineState:"transferring",historicalTransfer:false,transferState:"transferring",providerState:"pending",events:[]};}
+    if(path.endsWith("/transfer-facts")){facts++; data={scope:"request",submission:done?"accepted":"prepared",cloud:"unknown",reason:done?"response":"prepared",fileIdentity:"unknown",inventory:"unverified"};}
+    await r.fulfill({json:data});
+  });
+  await page.goto("/jobs/"+encodeURIComponent(id));
+  await page.locator("details.transfer-status > summary").click();
+  const reg=page.getByRole("region",{name:"核实结果"});
+  await expect(reg.getByText("已准备，未见受理回执")).toBeVisible();
+  done=true;
+  await expect.poll(()=>jobs,{timeout:25000}).toBeGreaterThan(1);
+  await expect(reg.getByText("115 已受理"),"facts request count after parent refreshed "+facts).toBeVisible({timeout:2000});
+});
