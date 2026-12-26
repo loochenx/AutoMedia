@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -15,6 +16,7 @@ import httpx
 
 from app.application.transfer_evidence import operation_digest
 from app.domain import download_link_hash, is_115_share, resource_url_hash, transfer_type_for_url
+from app.file_work import catalog_connection
 from app.repositories import write_transaction
 from app.services import bounded_transfer_status as remote
 from app.services.pan115 import Pan115Client, _parse_provider_timestamp
@@ -26,6 +28,14 @@ from app.services.pan115_guard import (
 )
 
 DAY, ACCOUNT_GAP, REQUEST_GAP, QUEUE_TTL = 86400, 1800, 21600, 30
+# Hold only explicit, in-flight requests; never start, schedule or replay a query.
+_inflight: set[asyncio.Task] = set()
+
+
+@dataclass
+class Permission:
+    active: bool = True
+    sent: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,20 +126,27 @@ def _at(value: float) -> str:
 def _guarded(conn: sqlite3.Connection, s: Scope, now: float) -> bool:
     if os.getenv("AUTOMEDIA_PAUSE_ACQUISITION") == "1":
         return True
-    r = conn.execute(
-        "SELECT credential_valid,circuit_until FROM pan115_runtime_state WHERE drive_id=?",
-        (s.drive,),
-    ).fetchone()
-    if r:
+    if conn.execute(
+        "SELECT 1 FROM transfer_observation WHERE account_key=? AND dispatched=1 AND outcome='checking' LIMIT 1",
+        (s.account,),
+    ).fetchone():
+        # Unknown outcome after a process crash: do not try another alias/account query.
+        return True
+    if conn.execute(
+        "SELECT 1 FROM transfer_observation_hold WHERE account_key=? AND until_time>?",
+        (s.account, now),
+    ).fetchone():
+        return True
+    # Read locally only the account component of drives with an existing risk marker.
+    for r in conn.execute("""SELECT g.drive_id,g.credential_valid,g.circuit_until,c.value
+            FROM pan115_runtime_state g LEFT JOIN cloud_drive_config c ON c.drive_id=g.drive_id AND c.key='cookie'
+            WHERE g.credential_valid=0 OR g.circuit_until IS NOT NULL"""):
         deadline = _parse_provider_timestamp(r["circuit_until"])
-        if r["credential_valid"] == 0 or (deadline and deadline.timestamp() > now):
+        if not (r["credential_valid"] == 0 or (deadline and deadline.timestamp() > now)):
+            continue
+        if r["drive_id"] == s.drive or remote.account_key(r["value"]) == s.account:
             return True
-    return bool(
-        conn.execute(
-            "SELECT 1 FROM transfer_observation_hold WHERE account_key=? AND until_time>?",
-            (s.account, now),
-        ).fetchone()
-    )
+    return False
 
 
 def _view(conn: sqlite3.Connection, task: str, now: float, s: Scope | None) -> dict:
@@ -163,10 +180,10 @@ def _view(conn: sqlite3.Connection, task: str, now: float, s: Scope | None) -> d
         proof and proof["outcome"] in ("completed", "failed")
     ):
         state = "resolved"
-    elif _guarded(conn, s, now):
-        state = "protected"
     elif row and last == "checking":
         state = "checking"
+    elif _guarded(conn, s, now):
+        state = "protected"
     elif row and row["started"] > now - REQUEST_GAP:
         state = "cooldown"
     else:
@@ -211,42 +228,101 @@ async def check(
         if prior or v["availability"] != "available":
             return v
         conn.execute(
-            "INSERT INTO transfer_observation VALUES(?,?,?,?,?,'checking',NULL)",
+            "INSERT INTO transfer_observation(operation_id,scope_key,task_id,account_key,started,outcome) VALUES(?,?,?,?,?,'checking')",
             (op, key, task, s.account, start),
         )
-    outcome = "unconfirmed"
-    protected_seconds = 0
+    # Own the ephemeral connection independently of the request middleware. After
+    # a socket has fired, closing the browser must not discard a risk signal.
+    path = next(r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main")
+    permission = Permission()
     try:
         _, client = resolve(s.drive)
         if client.instance_id != s.drive or remote.account_key(client.cookie) != s.account:
             raise ScopeChanged()
-        sent = False
-        active = True
+    except (ScopeChanged, RuntimeError, KeyError):
+        with write_transaction(conn):
+            conn.execute(
+                "UPDATE transfer_observation SET outcome='changed',finished=? WHERE operation_id=?",
+                (time.time(), op),
+            )
+        return view(conn, task)
+    work = asyncio.create_task(_complete(path, s, task, op, start, client, permission))
+    _inflight.add(work)
+
+    def settled(done: asyncio.Task) -> None:
+        _inflight.discard(done)
+        if not done.cancelled():
+            done.exception()  # also drain if the browser disconnected
+
+    work.add_done_callback(settled)
+    try:
+        return await asyncio.shield(work)
+    finally:
+        permission.active = False
+
+
+async def _complete(
+    path: str,
+    s: Scope,
+    task: str,
+    op: str,
+    start: float,
+    client: Pan115Client,
+    permission: Permission,
+) -> dict:
+    conn = catalog_connection(path)
+    try:
+        return await _observe_and_record(conn, s, task, op, start, client, permission)
+    finally:
+        conn.close()
+
+
+async def _observe_and_record(
+    conn: sqlite3.Connection,
+    s: Scope,
+    task: str,
+    op: str,
+    start: float,
+    client: Pan115Client,
+    permission: Permission,
+) -> dict:
+    outcome = "unconfirmed"
+    protected_seconds = 0
+    try:
 
         def fence() -> None:
-            nonlocal sent
             now = time.time()
             if (
-                not active
-                or sent
+                not permission.active
+                or permission.sent
                 or not start <= now < start + QUEUE_TTL
                 or _scope(conn, task) != s
                 or _guarded(conn, s, now)
             ):
                 raise ScopeChanged()
-            sent = True
+            with write_transaction(conn):
+                conn.execute(
+                    "UPDATE transfer_observation SET dispatched=1 WHERE operation_id=?", (op,)
+                )
+            permission.sent = True
 
         try:
-            outcome = await remote.observe(client, s.match, fence)
+            # If a coordinator backlog outlasts the permit, its queued closure can never send.
+            async with asyncio.timeout(QUEUE_TTL + 25):
+                outcome = await remote.observe(client, s.match, fence)
         finally:
-            active = False
+            permission.active = False
     except ScopeChanged:
         outcome = "changed"
     except (Pan115CircuitOpenError, Pan115CredentialError) as exc:
         outcome = "protected"
         protected_seconds = max(DAY, int(getattr(exc, "retry_after", 0)))
+    except Pan115PermanentError as exc:
+        if exc.status_code == 403:
+            outcome, protected_seconds = "protected", DAY
+        else:
+            outcome = "unavailable"
     except (
-        Pan115PermanentError,
         Pan115TransientError,
         httpx.HTTPError,
         RuntimeError,

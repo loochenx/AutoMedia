@@ -52,10 +52,26 @@ def _values(rows: list[dict], fields: tuple[str, ...]) -> set[str]:
 
 
 def _state(rows: list[dict], offline: bool) -> str:
-    tokens = _values(
-        rows,
-        ("status", "state", "task_state", "taskState", "receive_state", "receiveState", "result"),
-    )
+    status_keys = {
+        "status",
+        "state",
+        "taskstate",
+        "receivestate",
+        "result",
+        "statustext",
+        "taskstatus",
+        "receivestatus",
+        "statusdescription",
+        "statusdesc",
+    }
+    tokens = set()
+    for row in rows:
+        for key, value in row.items():
+            if str(key).replace("_", "").lower() not in status_keys or value in (None, ""):
+                continue
+            if type(value) not in (int, str):
+                return "unconfirmed"
+            tokens.add(str(value).strip())
     share = {
         "1": "processing",
         "2": "completed",
@@ -245,6 +261,8 @@ def page_result(payload: Any, expected: Match) -> str:
 
 
 async def observe(client: Pan115Client, match: Match, authorize: Callable[[], None]) -> str:
+    if not stable_ref(match.ref, match.source):
+        return "unconfirmed"
     if match.kind == "share":
         url, params = (
             "https://webapi.115.com/history/receive_list",

@@ -168,7 +168,7 @@ def test_real_sql_one_intent_double_click_reload_and_evidence(monkeypatch, tmp_p
             return await service.check(conn, tid, key, op, lambda _: (None, client))
 
         a, b = await asyncio.gather(call(), call())
-        assert (a["confirmed"], b["confirmed"]) == ("completed", "completed")
+        assert a["confirmed"] == "completed" and b["availability"] in ("checking", "resolved")
         assert (await service.check(conn, tid, key, str(uuid4()), lambda _: (None, client)))[
             "availability"
         ] == "resolved"
@@ -236,11 +236,11 @@ def test_account_budget_survives_crash_and_later_unknown_preserves_proof(monkeyp
     assert s
     with conn:
         conn.execute(
-            "INSERT INTO transfer_observation VALUES(?,?,?,?,?,'processing',?)",
+            "INSERT INTO transfer_observation VALUES(?,?,?,?,?,'processing',?,1)",
             ("first", s.key, task, s.account, now - 24000, now - 23999),
         )
         conn.execute(
-            "INSERT INTO transfer_observation VALUES(?,?,?,?,?,'checking',NULL)",
+            "INSERT INTO transfer_observation VALUES(?,?,?,?,?,'checking',NULL,0)",
             ("second", s.key, task, s.account, now - 300),
         )
     v = service.view(conn, task)
@@ -492,3 +492,112 @@ def test_two_originals_cannot_claim_one_remote_result(monkeypatch, tmp_path, ref
         )
     assert not conn.execute("SELECT 1 FROM transfer_observation").fetchone()
     conn.close()
+
+
+@pytest.mark.parametrize("key", ["status_text", "statusText", "taskStatus", "receiveStatus"])
+@pytest.mark.parametrize(
+    "token", ["失败", "未完成", "NOT_COMPLETE", False, {"error": "bad status"}]
+)
+def test_all_state_aliases_must_agree(key, token):
+    assert bounded.page_result(pg(share(**{key: token})), S) == "unconfirmed"
+    assert bounded.page_result(off(offline(**{key: token})), O) == "unconfirmed"
+
+
+@pytest.mark.parametrize("provider_hold", [5, 100000])
+def test_cancel_after_socket_429(monkeypatch, tmp_path, provider_hold):
+    c, task, client = setup_case(monkeypatch, tmp_path)
+    scope = service._scope(c, task)
+    now = service.time.time()
+
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+        guard = Pan115RequestCoordinator("drive-a", c)
+
+        async def op():
+            entered.set()
+            await release.wait()
+            return httpx.Response(
+                429,
+                headers={"Retry-After": str(provider_hold)},
+                request=httpx.Request("GET", "https://invalid.test/non-network"),
+            )
+
+        async def obs(client, match, fence):
+            fence()
+            return await guard.execute(op, kind="observation")
+
+        monkeypatch.setattr(bounded, "observe", obs)
+        req = asyncio.create_task(
+            service.check(c, task, scope.key, str(uuid4()), lambda _: (None, client))
+        )
+        await entered.wait()
+        req.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await req
+        release.set()
+        await asyncio.sleep(0.1)
+        assert guard.retry_after() > 0
+        hold = c.execute(
+            "select until_time from transfer_observation_hold where account_key=?", (scope.account,)
+        ).fetchone()
+        await guard.close()
+        assert hold is not None and hold[0] >= now + max(service.DAY, provider_hold - 1)
+
+    asyncio.run(run())
+
+
+def test_other_drive_same_uid_is_already_risk_held(monkeypatch, tmp_path):
+    c, task, client = setup_case(monkeypatch, tmp_path)
+    now = service.time.time()
+    with c:
+        # Make second alias through real service DB repo, equivalent UID but different session.
+        c.execute(
+            "INSERT INTO cloud_drive_instance(id,kind,name,created_at) VALUES ('alias','pan115','Alias',?)",
+            (service._at(now),),
+        )
+        c.execute(
+            "INSERT INTO cloud_drive_config(drive_id,key,value) VALUES ('alias','cookie','UID=4512_B1_test')"
+        )
+        c.execute(
+            "INSERT INTO pan115_runtime_state(drive_id,circuit_state,circuit_until,updated_at) VALUES ('alias','open',?,?)",
+            (service._at(now + 86400), service._at(now)),
+        )
+    assert service.view(c, task)["availability"] == "protected"
+
+
+def test_cancel_before_socket_deauthorizes_queued_work(monkeypatch, tmp_path):
+    c, tid, client = setup_case(monkeypatch, tmp_path)
+
+    async def run():
+        entered, release, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        sent = []
+
+        async def queued(client, match, fence):
+            entered.set()
+            await release.wait()
+            try:
+                fence()
+                sent.append(True)
+            finally:
+                done.set()
+
+        monkeypatch.setattr(bounded, "observe", queued)
+        req = asyncio.create_task(
+            service.check(
+                c, tid, service.view(c, tid)["scopeKey"], str(uuid4()), lambda _: (None, client)
+            )
+        )
+        await entered.wait()
+        req.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await req
+        release.set()
+        await done.wait()
+        await asyncio.sleep(0.01)
+        assert not sent
+        assert tuple(
+            c.execute("SELECT dispatched,outcome FROM transfer_observation").fetchone()
+        ) == (0, "changed")
+
+    asyncio.run(run())
+    c.close()

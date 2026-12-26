@@ -13,7 +13,7 @@ def apply(conn: sqlite3.Connection) -> None:
         operation_id TEXT PRIMARY KEY, scope_key TEXT NOT NULL,
         task_id TEXT NOT NULL, account_key TEXT NOT NULL, started REAL NOT NULL,
         outcome TEXT NOT NULL CHECK(outcome IN ('checking','processing','completed','failed','unconfirmed','protected','unavailable','changed')),
-        finished REAL
+        finished REAL, dispatched INTEGER NOT NULL DEFAULT 0 CHECK(dispatched IN (0,1))
     )""")
     conn.execute(
         "CREATE TABLE transfer_observation_hold(account_key TEXT PRIMARY KEY,until_time REAL NOT NULL)"
