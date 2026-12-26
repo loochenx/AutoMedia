@@ -161,7 +161,7 @@ class MediaJobProjection:
         # Use the same exact-request local observation as the episode read model.
         # Never promote task state, ownership, or delivery based on a provider result.
         from app.application.transfer_observations import confirmed_local
-        confirmed = confirmed_local(self.conn, task["id"])
+        confirmed = confirmed_local(self.conn, task["id"]) if task.get("cloud_drive_id") else None
         terminal = bool(confirmed and confirmed[0] in {"completed", "failed"})
         transfer_url = candidate.get("transfer_url") or candidate.get("url")
         return {

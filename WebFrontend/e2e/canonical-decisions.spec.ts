@@ -176,10 +176,14 @@ test("待核实记录单独计数并可从空待办打开", async ({page}) => {
     ...flags, functions: {}, modules: {}, queue: {}, watchFunctions: {transfer: 1},
   }}));
   await page.route("**/api/v1/reviews/inbox?*", r => r.fulfill({json: {items: [], total: 0, nextCursor: null, asOf: "now"}}));
+  const old={id:"media:old",kind:"media_pipeline",module:"media",title:"待核实剧集",state:"failed",watchReason:"record",
+    error:{code:"provider_unconfirmed",message:"请核对原请求并重新提交"},events:[],historicalTransfer:true,transferState:"failed"};
+  await page.route(/\/api\/v1\/jobs\/media(?:%3A|:)old$/i,r=>r.fulfill({json:old}));
+  await page.route("**/api/v1/jobs/*/transfer-facts",r=>r.fulfill({json:{scope:"request",submission:"accepted",reason:"response",cloud:"unknown",fileIdentity:"unknown",inventory:"missing"}}));
+  await page.route("**/api/v1/jobs/*/transfer-observations",r=>r.fulfill({json:{availability:"unbound"}}));
   await page.route("**/api/v1/jobs?*", r => {
     const watch = new URL(r.request().url()).searchParams.get("disposition") === "watch";
-    return r.fulfill({json: {items: watch ? [{id: "media:old", kind: "media_pipeline", title: "待核实剧集",
-      state: "failed", watchReason: "record", error: {code: "provider_unconfirmed", message: "未核实"}}] : [], nextCursor: null}});
+    return r.fulfill({json: {items: watch ? [old] : [], nextCursor: null}});
   });
   await page.goto("/jobs/inbox");
   await page.getByRole("link", {name: "查看转存记录 · 1"}).click();
@@ -188,9 +192,15 @@ test("待核实记录单独计数并可从空待办打开", async ({page}) => {
   await expect(row.getByRole("button", {name:"待核实剧集 转存记录"})).toBeVisible();
   // Per-record evidence, not a generic explanation that would conflate
   // a protected transfer with an unselectable search result.
-  await expect(row.getByText("未核实",{exact:true})).toBeVisible();
+  await expect(row.getByText(old.error.message)).toHaveCount(0);
   await expect(page.getByText("查看记录不会重新下载。",{exact:true})).toBeVisible();
   await expect(page.getByRole("button", {name: "重试"})).toHaveCount(0);
+  await row.getByRole("button",{name:"待核实剧集 转存记录"}).click();
+  const facts=page.getByRole("region",{name:"核实结果"});await expect(facts).toBeVisible();
+  for(const value of ["115 已受理","结果未确认","归属未确认","缺集"]) await expect(facts.getByText(value,{exact:true})).toBeVisible();
+  await expect(page.getByText(old.error.message)).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"查询本条 115 状态"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"重试"})).toHaveCount(0);
   expect(unsafe).toEqual([]);
 });
 
