@@ -92,3 +92,35 @@ test("same mounted active transfer sees updated original receipt when job polls"
   await expect.poll(()=>jobs,{timeout:25000}).toBeGreaterThan(1);
   await expect(reg.getByText("115 已受理"),"facts request count after parent refreshed "+facts).toBeVisible({timeout:2000});
 });
+
+test("斗罗大陆2 E184：核对单条状态，受理、云端完成与缺集各自独立",async({page})=>{
+  const id="media:donghua-e184", key="a".repeat(64), writes:string[]=[];
+  const at="2026-12-26T02:30:00Z";
+  let checked=false;
+  await page.route("**/api/v1/**", async r=>{
+    const req=r.request(),path=decodeURIComponent(new URL(req.url()).pathname);
+    let data:Record<string,unknown>={};
+    if(path.endsWith("/auth/session")) data={authenticated:true,csrfToken:"test"};
+    if(path.endsWith(id)) data={id,kind:"media_pipeline",module:"media",title:"斗罗大陆2：绝世唐门 E184",state:"failed",historicalTransfer:true,transferState:"failed",events:[]};
+    if(path.endsWith("/transfer-facts")) data={scope:"request",submission:"accepted",reason:"response",cloud:"unknown",fileIdentity:"unknown",inventory:"missing"};
+    if(path.endsWith("/transfer-observations")){
+      if(req.method()==="POST"){
+        writes.push(path);expect(req.postDataJSON().scopeKey).toBe(key);expect(req.headers()["x-csrf-token"]).toBe("test");
+        await new Promise(resolve=>setTimeout(resolve,100));checked=true;
+      }
+      data={availability:checked?"resolved":"available",scopeKey:checked?null:key,latest:checked?"completed":null,confirmed:checked?"completed":null,checkedAt:checked?at:null,confirmedAt:checked?at:null};
+    } else if(req.method()!=="GET") writes.push("unexpected:"+path);
+    await r.fulfill({json:data});
+  });
+  await page.goto("/jobs/"+encodeURIComponent(id));
+  await page.getByText("历史转存记录",{exact:true}).click();
+  const area=page.getByRole("region",{name:"核实结果"});
+  const lookup=area.getByRole("button",{name:"查询本条 115 状态"});
+  await expect(lookup).toBeVisible();expect(writes).toEqual([]);
+  await lookup.click();await expect(area.getByText("已完成",{exact:true})).toBeVisible();
+  await expect(area.getByText("缺集",{exact:true})).toBeVisible();await expect(lookup).toHaveCount(0);
+  await page.reload();await page.getByText("历史转存记录",{exact:true}).click();
+  await expect(area.getByText("已完成",{exact:true})).toBeVisible();
+  await expect(area.getByText("归属未确认")).toBeVisible();
+  expect(writes).toEqual(["/api/v1/jobs/"+id+"/transfer-observations"]);
+});

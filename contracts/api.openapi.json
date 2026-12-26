@@ -19816,6 +19816,124 @@
         "title": "TransferFileReviewTask",
         "type": "object"
       },
+      "TransferObservationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "operationId": {
+            "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$",
+            "title": "Operationid",
+            "type": "string"
+          },
+          "scopeKey": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Scopekey",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "scopeKey"
+        ],
+        "title": "TransferObservationRequest",
+        "type": "object"
+      },
+      "TransferObservationView": {
+        "properties": {
+          "availability": {
+            "enum": [
+              "available",
+              "no_request",
+              "unbound",
+              "protected",
+              "checking",
+              "cooldown",
+              "resolved"
+            ],
+            "title": "Availability",
+            "type": "string"
+          },
+          "checkedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkedat"
+          },
+          "confirmed": {
+            "anyOf": [
+              {
+                "enum": [
+                  "processing",
+                  "completed",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed"
+          },
+          "confirmedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmedat"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "enum": [
+                  "checking",
+                  "processing",
+                  "completed",
+                  "failed",
+                  "unconfirmed",
+                  "protected",
+                  "unavailable",
+                  "changed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest"
+          },
+          "scopeKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scopekey"
+          }
+        },
+        "required": [
+          "confirmed",
+          "confirmedAt",
+          "availability",
+          "scopeKey",
+          "latest",
+          "checkedAt"
+        ],
+        "title": "TransferObservationView",
+        "type": "object"
+      },
       "TransferRecoveryReview": {
         "additionalProperties": true,
         "properties": {
@@ -22167,7 +22285,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.6.0"
+    "version": "6.6.1"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -25420,6 +25538,92 @@
           }
         },
         "summary": "Transfer Facts"
+      }
+    },
+    "/api/v1/jobs/{job_id}/transfer-observations": {
+      "get": {
+        "operationId": "observations_api_v1_jobs__job_id__transfer_observations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferObservationView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Observations"
+      },
+      "post": {
+        "operationId": "observe_transfer_api_v1_jobs__job_id__transfer_observations_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferObservationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferObservationView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Observe Transfer"
       }
     },
     "/api/v1/library": {

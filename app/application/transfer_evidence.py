@@ -64,7 +64,7 @@ _SCOPE_SQL = """SELECT t.submitted_at,t.drive_id,t.url_hash,t.transfer_type,t.ta
 
 
 def save_receipt(conn: sqlite3.Connection, transfer_id: str, attempt: str, cid: str | None,
-                 fact: Receipt, observed_at: str) -> None:
+                 fact: Receipt, observed_at: str, account_key: str | None = None) -> None:
     # The ACK may arrive after a new attempt/target/selection. Only preparation
     # creates a frozen scope; a later response is never allowed to create one.
     job = conn.execute(_SCOPE_SQL,(transfer_id,)).fetchone()
@@ -73,10 +73,10 @@ def save_receipt(conn: sqlite3.Connection, transfer_id: str, attempt: str, cid: 
     digest = operation_digest(dict(job))
     if fact["reason"] == "prepared":
         conn.execute("""INSERT INTO transfer_request_evidence
-          (transfer_id,attempt_at,drive_id,source_hash,target_cid,kind,operation_sha256,submission,receipt_state,reason,provider_ref,observed_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(transfer_id,attempt_at) DO NOTHING""",
+          (transfer_id,attempt_at,drive_id,source_hash,target_cid,kind,operation_sha256,submission,receipt_state,reason,provider_ref,observed_at,account_key)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(transfer_id,attempt_at) DO NOTHING""",
           (transfer_id,attempt,job["drive_id"],job["url_hash"],cid or "",job["transfer_type"],digest,
-           fact["submission"],fact["cloud"],fact["reason"],fact["provider_ref"],observed_at))
+           fact["submission"],fact["cloud"],fact["reason"],fact["provider_ref"],observed_at,account_key))
     else:
         conn.execute("""UPDATE transfer_request_evidence SET submission=?,receipt_state=?,reason=?,provider_ref=?,observed_at=?
           WHERE transfer_id=? AND attempt_at=? AND drive_id=? AND source_hash=? AND target_cid=? AND kind=?
@@ -143,12 +143,14 @@ def episode_facts(conn: sqlite3.Connection, task_id: str, *, root_id: str | None
               (tid,transfer["submitted_at"],transfer["drive_id"],transfer["url_hash"],transfer["transfer_type"],
                operation_digest(transfer))).fetchone()
             typed = conn.execute("SELECT 1 FROM transfer_request_evidence WHERE transfer_id=? LIMIT 1",(tid,)).fetchone()
-            if saved and saved["reason"] != "target_conflict" and any(
-                c and c != saved["target_cid"] for c in (transfer["bound_cid"],transfer["provider_target_cid"])
-            ):
+            if saved and saved["reason"] != "target_conflict" and transfer["bound_cid"] and transfer["bound_cid"] != saved["target_cid"]:
                 saved = None
             if not typed or saved:
                 facts.update(request_facts(transfer, dict(saved) if saved else None))
+                # A later poll can record a different server CID. It can invalidate
+                # correlation, never rewrite evidence of the original acceptance.
+                if (saved and transfer["provider_target_cid"] and transfer["provider_target_cid"] != saved["target_cid"]):
+                    facts.update(cloud="unknown",reason="target_conflict",lastProviderAt=None,lastProviderState=None)
                 linked = True
     try:
         ctx = validate_recorded_task_context(conn, task)

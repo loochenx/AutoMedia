@@ -468,7 +468,7 @@ class Pan115RequestCoordinator:
                         if hinted and hinted > WAIT_SLICE:
                             # Release the worker, preserve the ambiguous write error.
                             raise
-                        if item.kind == "write" or attempt >= 2:
+                        if item.kind in ("write","observation") or attempt >= 2:
                             raise
                         delay = self.RETRY_DELAYS[attempt] + random.uniform(0.0, 1.0)
                         if hinted:

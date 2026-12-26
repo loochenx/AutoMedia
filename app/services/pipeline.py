@@ -987,6 +987,17 @@ class PipelineEngine:
             drive["id"], drive["name"], drive.get("configs", {}), self.config.httpProxy, self.conn
         )
 
+    def observation_drive(self, drive_id: str) -> Tuple[Dict[str,Any],Pan115Client]:
+        # No inventory of accounts/credentials for a read scoped to an exact drive.
+        row = self.conn.execute("SELECT id,name FROM cloud_drive_instance WHERE id=? AND kind='pan115'",
+                                (drive_id,)).fetchone()
+        if not row:
+            raise RuntimeError("原请求的云盘不存在")
+        config = dict(self.conn.execute(
+            "SELECT key,value FROM cloud_drive_config WHERE drive_id=? AND key IN ('cookie','userAgent')",
+            (drive_id,)))
+        return dict(row), Pan115Client(row["id"],row["name"],config,self.config.httpProxy,self.conn)
+
     def drive(self,drive_id: str) -> Tuple[Dict[str,Any],Pan115Client]:
         return self._drive(drive_id)
 

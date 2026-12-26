@@ -98,6 +98,9 @@ def test_rebound_request_never_inherits_previous_ack(monkeypatch,tmp_path,change
               "kind":("transfer_type","magnet")}[change]
             conn.execute(f"UPDATE transfer_job SET {column}=?",(value,))
     facts=read()
-    assert (facts["submission"],facts["cloud"],facts["receiptAt"],facts["lastProviderState"])==("unknown","unknown",None,None)
+    if change=="target_cid":
+        assert (facts["submission"],facts["cloud"],facts["reason"],facts["lastProviderState"])==("accepted","unknown","target_conflict",None)
+    else:
+        assert (facts["submission"],facts["cloud"],facts["receiptAt"],facts["lastProviderState"])==("unknown","unknown",None,None)
     assert client.offload.await_count==1
     conn.close()
