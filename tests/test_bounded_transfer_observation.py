@@ -601,3 +601,66 @@ def test_cancel_before_socket_deauthorizes_queued_work(monkeypatch, tmp_path):
 
     asyncio.run(run())
     c.close()
+
+
+@pytest.mark.parametrize("outcome", ["processing", "completed", "failed"])
+def test_four_facts_follow_bound_observations_not_assumptions(monkeypatch, tmp_path, outcome):
+    from app.application.transfer_evidence import episode_facts
+    conn, task, _ = setup_case(monkeypatch, tmp_path)
+    def facts():
+        return episode_facts(conn, task, root_id=None, binding_version=None, local_path=None)
+    with conn:
+        conn.execute("UPDATE transfer_job SET provider_receive_state='processing' WHERE id=(SELECT transfer_job_id FROM pipeline_task WHERE id=?)",(task,))
+    before = facts()
+    assert (before["submission"], before["cloud"], before["fileIdentity"], before["inventory"]) == (
+        "accepted", "unknown", "unknown", "unverified")
+    assert before["linkedTransferId"] and before["cloudObservedAt"] is None
+    proof = service._scope(conn, task)
+    assert proof
+    now = service.time.time()
+    with conn:
+        conn.execute("INSERT INTO transfer_observation VALUES(?,?,?,?,?,?,?,1)",
+                     ("once", proof.key, task, proof.account, now-1, outcome, now))
+    # An older background snapshot must not masquerade as current provider state.
+    from app.job_center.read_model import JobReadModel
+    from app.job_center.store import JobStore
+    detail = JobReadModel(conn, JobStore(conn)).detail("media:"+task)
+    assert detail["providerState"] == outcome
+    if outcome in ("completed","failed"):
+        assert detail["nextCheckAt"] is None and detail["providerProgress"] is None
+    observed = facts()
+    assert observed["cloud"] == outcome and observed["cloudObservedAt"]
+    assert {k:v for k,v in observed.items() if k not in ("cloud","cloudObservedAt")} == {
+        k:v for k,v in before.items() if k not in ("cloud","cloudObservedAt")}
+    with conn:
+        conn.execute("UPDATE cloud_drive_config SET value='UID=9987_A_test' WHERE key='cookie'")
+    assert facts() == before
+    assert conn.execute("SELECT COUNT(*) FROM transfer_observation").fetchone()[0] == 1
+    conn.close()
+
+
+def test_legacy_batch_lookup_cannot_query_or_walk_115(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes.resource_management import create_router
+    conn, _, _ = setup_case(monkeypatch, tmp_path)
+    batch = conn.execute("SELECT id FROM transfer_job").fetchone()[0]
+    app = FastAPI()
+    # Deliberately no drive resolver or transport; neither can be needed.
+    app.include_router(create_router(SimpleNamespace(api_pipeline=SimpleNamespace(conn=conn))))
+    with TestClient(app) as http:
+        assert http.post(f"/transfers/{batch}/recheck").status_code == 409
+        assert http.post("/transfers/absent/recheck").status_code == 404
+    assert not conn.execute("SELECT 1 FROM transfer_observation").fetchone()
+    conn.close()
+
+
+def test_readonly_gap_cannot_resurrect_historical_user_instruction():
+    from unittest.mock import Mock
+    from app.services.gap_insights import review_gap
+    engine = Mock()
+    item = dict(group="protected", watchReason="record", requiresDecision=False, reason="已有转存记录，未重新提交")
+    review_gap(engine, {"id": "old"}, {}, item)
+    assert item["reason"] == "已有转存记录，未重新提交" and not item.get("decisionLabel")
+    engine.transfer_recovery.review.assert_not_called()

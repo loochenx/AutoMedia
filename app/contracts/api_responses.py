@@ -115,6 +115,8 @@ class TransferObservationRequest(BaseModel):
 
 
 class EpisodeTransferFacts(BaseModel):
+    linkedTransferId: str | None = None
+    cloudObservedAt: str | None = None
     scope: Literal["request", "no_linked_request"]
     submission: Literal["prepared", "accepted", "rejected", "unknown"]
     reason: Literal["prepared", "response", "duplicate", "refused", "unconfirmed", "target_conflict"]

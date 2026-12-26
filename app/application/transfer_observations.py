@@ -149,6 +149,20 @@ def _guarded(conn: sqlite3.Connection, s: Scope, now: float) -> bool:
     return False
 
 
+def _proof(conn: sqlite3.Connection, scope: Scope) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT outcome,finished FROM transfer_observation WHERE scope_key=? AND dispatched=1 AND finished IS NOT NULL AND outcome IN ('processing','completed','failed') ORDER BY started DESC LIMIT 1",
+        (scope.key,),
+    ).fetchone()
+
+
+def confirmed_local(conn: sqlite3.Connection, task: str) -> tuple[str, str] | None:
+    """Project local observations only while the exact original request is still bound."""
+    scope = _scope(conn, task)
+    proof = _proof(conn, scope) if scope else None
+    return (proof["outcome"], _at(proof["finished"])) if proof else None
+
+
 def _view(conn: sqlite3.Connection, task: str, now: float, s: Scope | None) -> dict:
     if not s:
         linked = conn.execute(
@@ -164,10 +178,7 @@ def _view(conn: sqlite3.Connection, task: str, now: float, s: Scope | None) -> d
             confirmed=None,
             confirmedAt=None,
         )
-    proof = conn.execute(
-        "SELECT outcome,finished FROM transfer_observation WHERE scope_key=? AND outcome IN ('processing','completed','failed') ORDER BY started DESC LIMIT 1",
-        (s.key,),
-    ).fetchone()
+    proof = _proof(conn, s)
     row = conn.execute(
         "SELECT * FROM transfer_observation WHERE scope_key=? ORDER BY started DESC LIMIT 1",
         (s.key,),

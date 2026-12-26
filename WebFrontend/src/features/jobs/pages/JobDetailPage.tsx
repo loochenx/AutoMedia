@@ -20,7 +20,7 @@ import { channelSearchHistory, checkEpisodeSearch, episodeWorkActive, episodeWor
 import { PipelineSteps, timeoutReason, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobDetailUrl, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../presentation";
 import { gapOriginUrl, listUrl } from "../../../shared/lib/detailNav";
 import type { JobDetail } from "../../../types";
-import { dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, resourceWaitLabels, transferStateLabel } from "../../../uiLabels";
+import { transferWatchLabel, dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, resourceWaitLabels, transferStateLabel } from "../../../uiLabels";
 
 function jobReturnUrl(state?: {jobListPath?: string; jobSearch?: string} | null) {
   const path = state?.jobListPath;
@@ -55,6 +55,7 @@ const providerOutcomes: Record<string, string> = {
 };
 
 function publicJobReason(job: JobDetail) {
+  if (job.watchReason === "record") return "";
   if (job.watchReason === "no_selectable_source") return "当前来源均不可选，未重新下载。";
   const message = job.error?.message;
   const businessError = timeoutReason(job) || (message !== job.providerMessage && message !== job.error?.code ? message : "");
@@ -157,8 +158,8 @@ export function JobDetailPage() {
     && (job.providerState === "pending" || job.providerState === "processing" || job.providerState === "queued");
   const waitsAutomatically = job.resourceWait?.reason === "link_backoff";
   const currentReason = publicJobReason(job);
-  const stateLabelText = job.watchReason ? "待核实" : taskStateLabel(job);
-  const deliveryNote = semantics?.deliveryReason !== currentReason && semantics?.deliveryReason !== stateLabelText
+  const stateLabelText = transferWatchLabel(job.watchReason) ?? taskStateLabel(job);
+  const deliveryNote = job.watchReason !== "record" && semantics?.deliveryReason !== currentReason && semantics?.deliveryReason !== stateLabelText
     ? semantics?.deliveryReason : undefined;
   const decisionReturn = gapOriginUrl(new URLSearchParams(returnQuery), returnState?.gapSearch)
     ?? (location.pathname + returnQuery);
@@ -218,10 +219,10 @@ export function JobDetailPage() {
               queryClient.invalidateQueries({queryKey: ["decision-inbox"]})]);
           }} />}
         </details>}
-        {(showRecord || job.watchReason === "no_selectable_source") && <TransferFacts key={job.id} jobId={job.id} parentUpdatedAt={detail.dataUpdatedAt} />}
-        {showRecord && <TransferRecord key={job.id} job={job} />}
+        {(showRecord || job.watchReason === "no_selectable_source") && <TransferFacts key={`facts:${job.id}`} jobId={job.id} parentUpdatedAt={detail.dataUpdatedAt} />}
+        {showRecord && <TransferRecord key={`record:${job.id}`} job={job} />}
         {providerIsProcessing && <p role="status">
-          115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
+          上次记录：115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
         </p>}
         {job.kind === "temp_import_run" && job.state === "failed" && !job.canRetry && <Link to="/library/import">前往人工入库，重新核对范围</Link>}
         {job.nextOperationAt && <p className="muted">同一计划下次执行 · {dateTimeLabel(job.nextOperationAt)}</p>}
@@ -287,7 +288,7 @@ export function JobDetailPage() {
           {factsFor === job.id && !showRecord && job.watchReason !== "no_selectable_source" && <TransferFacts jobId={job.id} parentUpdatedAt={detail.dataUpdatedAt} />}
           <div className="detail-grid">
             {historicalTransfer && <><span>本地流程记录</span><strong>{transferStateLabel(job.transferState)}</strong></>}
-            <span>{historicalTransfer || review?.record ? "上次记录的 115 状态" : "115 状态"}</span><strong>{historicalTransfer && !job.providerState ? "未记录" : providerStateLabel(job.providerState)}</strong>
+            <span>上次记录的 115 状态</span><strong>{historicalTransfer && !job.providerState ? "未记录" : providerStateLabel(job.providerState)}</strong>
             {job.providerCode && <><span>115 返回码</span><strong>{job.providerCode}</strong></>}
             {!historicalTransfer && job.providerReceiveId && !showRecord && <><span>接收任务</span><strong>{job.providerReceiveId}</strong></>}
             {!historicalTransfer && job.providerProgress != null && <><span>处理进度</span><strong>{job.providerProgress}%</strong></>}

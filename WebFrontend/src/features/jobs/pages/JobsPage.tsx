@@ -10,7 +10,7 @@ import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
 import type { components } from "../../../generated/api";
 import { readStored, writeStored } from "../../../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../../../types";
-import { dateTimeLabel, jobAttentionLabels, pipelineStageLabel, resourceWaitLabels, sourceLabel } from "../../../uiLabels";
+import { transferWatchLabel, dateTimeLabel, jobAttentionLabels, pipelineStageLabel, resourceWaitLabels, sourceLabel } from "../../../uiLabels";
 import { isFinishedJob, timeoutReason, jobDetailUrl, taskStateLabel } from "../presentation";
 import { DecisionInbox } from "../components/DecisionInbox";
 import { decisionHref, useDecisionInbox } from "../decisionInbox";
@@ -39,7 +39,7 @@ const buckets = [
   { key: "attention", label: "待我处理", states: "waiting_user,failed", counts: ["waitingUser", "failed"] },
   { key: "running", label: "进行中", states: "running,queued", counts: ["running", "queued"] },
   { key: "waiting", label: "等待中", states: "waiting_resource,waiting_retry", counts: ["waitingResource", "waitingRetry"] },
-  { key: "watch", label: "待核实", states: "waiting_user,failed", counts: [] },
+  { key: "watch", label: "转存记录", states: "waiting_user,failed", counts: [] },
   { key: "done", label: "处理记录", states: "succeeded,cancelled,failed", counts: ["succeeded", "cancelled", "failed"] },
 ] as const;
 
@@ -75,6 +75,7 @@ function JobProgress({ job }: { job: JobSummary }) {
 }
 
 function jobReason(job: JobSummary): string {
+  if (job.watchReason === "record") return "";
   if (job.watchReason === "no_selectable_source") return "当前来源均不可选，未重新下载";
   if (job.watchReason === "incomplete_history") return "历史清单不完整，无法核验原文件";
   return timeoutReason(job) || job.error?.message || job.error?.code || job.deliveryHoldReason
@@ -348,7 +349,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
           </div>}
           {bucket.key === "watch" && <p className="muted">查看记录不会重新下载。</p>}
           {isInboxSection && bucketTotal("watch") > 0 && <Link className="button-link quiet" to="/jobs/queue?state=watch">
-            查看待核实记录 · {bucketTotal("watch")}
+            查看转存记录 · {bucketTotal("watch")}
           </Link>}
           {(!canonical || bucket.key !== "attention") && (chips.length > 1 || activeFunction) && (
             <div className="job-chips" aria-label="按功能筛选">
@@ -416,7 +417,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
           ) : (
             <section className="job-list" ref={rowReturn.grid}>
               {jobs.map((job) => {
-                const state = job.watchReason ? "待核实" : taskStateLabel(job);
+                const state = transferWatchLabel(job.watchReason) ?? taskStateLabel(job);
                 const metadata = jobMetadata(job, state);
                 return (
                   <article className="job-card" key={job.id}>

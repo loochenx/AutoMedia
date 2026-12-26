@@ -17,6 +17,7 @@ from app.services.episode_gaps import searchable_tasks
 from app.services.gap_activity import ACTIVE, episode_activity
 from .transfer_observation import transfer_observation
 from .constants import (
+    CURRENT_DEMAND_SQL,
     FUNCTION_LABELS,
     PIPELINE_FUNCTIONS,
     PIPELINE_RUNNING_STATES,
@@ -157,20 +158,25 @@ class MediaJobProjection:
         transfer_type = candidate.get("transfer_type") or transfer_type_for_url(
             candidate.get("url") or ""
         )
+        # Use the same exact-request local observation as the episode read model.
+        # Never promote task state, ownership, or delivery based on a provider result.
+        from app.application.transfer_observations import confirmed_local
+        confirmed = confirmed_local(self.conn, task["id"]) if task.get("cloud_drive_id") else None
+        terminal = bool(confirmed and confirmed[0] in {"completed", "failed"})
         transfer_url = candidate.get("transfer_url") or candidate.get("url")
         return {
             "transferState": phase,
-            "providerState": transfer.get("provider_receive_state"),
-            "providerCode": transfer.get("provider_code"),
+            "providerState": confirmed[0] if confirmed else transfer.get("provider_receive_state"),
+            "providerCode": None if confirmed else transfer.get("provider_code"),
             "providerReceiveId": transfer.get("provider_receive_id"),
-            "providerProgress": transfer.get("provider_progress"),
-            "providerMessage": transfer.get("provider_message"),
+            "providerProgress": None if confirmed else transfer.get("provider_progress"),
+            "providerMessage": None if confirmed else transfer.get("provider_message"),
             "targetDir": transfer.get("target_dir"),
             "receiveDirectory": receive_directory,
             "historicalTransfer": historical,
-            "elapsedSeconds": elapsed,
-            "nextCheckAt": None if historical else transfer.get("provider_next_check_at") or task.get("next_run_at"),
-            "lastReceiveCheckedAt": transfer.get("last_checked_at") or transfer.get("last_receive_checked_at"),
+            "elapsedSeconds": None if terminal else elapsed,
+            "nextCheckAt": None if historical or terminal else transfer.get("provider_next_check_at") or task.get("next_run_at"),
+            "lastReceiveCheckedAt": confirmed[1] if confirmed else transfer.get("last_checked_at") or transfer.get("last_receive_checked_at"),
             "receiveCheckCount": int(transfer.get("receive_check_count") or 0),
             "unconfirmedChecks": int(transfer.get("provider_unconfirmed_checks") or 0),
             "sharedTransfer": related_count > 1,
@@ -325,6 +331,14 @@ class MediaJobProjection:
             reason = task.get("watch_reason") or watch_reasons(self.conn, [task["id"]]).get(task["id"])
             if reason == "no_selectable_source":
                 result.update(watchReason=reason, canSelectCandidate=False)
+                current_demand = task.get("current_demand")
+                if current_demand is None:
+                    current_demand = self.conn.execute(
+                        f"SELECT task.subscription_id IS NULL OR ({CURRENT_DEMAND_SQL}) FROM pipeline_task task WHERE task.id=?",
+                        (task["id"],),
+                    ).fetchone()[0]
+                if current_demand:
+                    result["state"] = "waiting_resource"
             elif reason:
                 result.update(watchReason=reason, canCancel=False, canRetry=False)
         if include_transfer:

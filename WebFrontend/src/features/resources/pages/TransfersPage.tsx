@@ -100,7 +100,7 @@ export function TransfersPage() {
                     <div>
                       <strong id={`batch-title-${encodeURIComponent(item.id)}`}>{formatTransferBatchTitle(item)}</strong>
                       <p>
-                        {storageStateLabel("transfers", item.state)}
+                        本地记录：{storageStateLabel("transfers", item.state)}
                         {(item.files ?? 0) > 0 ? " · " + item.files + " 个云端文件" : ""}
                         {((item.files ?? 0) > 0 || (item.delivered ?? 0) > 0) && item.delivered != null
                           ? " · " + item.delivered + " 个入库回执"

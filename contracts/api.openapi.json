@@ -3799,6 +3799,17 @@
             "title": "Cloud",
             "type": "string"
           },
+          "cloudObservedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cloudobservedat"
+          },
           "fileIdentity": {
             "enum": [
               "matched",
@@ -3857,6 +3868,17 @@
               }
             ],
             "title": "Lastproviderstate"
+          },
+          "linkedTransferId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Linkedtransferid"
           },
           "reason": {
             "enum": [
@@ -22285,7 +22307,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.6.1"
+    "version": "6.6.2"
   },
   "openapi": "3.1.0",
   "paths": {

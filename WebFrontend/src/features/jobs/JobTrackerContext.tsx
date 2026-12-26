@@ -13,7 +13,7 @@ import { configureApi, post, timedApi } from "../../api";
 import { ActionNotice, Empty, Loading, useConfirm } from "../../shared/ui";
 import type { AsyncJobResponse, JobSummary } from "../../types";
 import { isFinishedJob, episodeReviewAction, jobRetryLabel, requestJobRetry, subscriptionUrl, taskStateLabel } from "./presentation";
-import { pipelineStageLabel, stateLabel as localizedStateLabel } from "../../uiLabels";
+import { transferWatchLabel, pipelineStageLabel, stateLabel as localizedStateLabel } from "../../uiLabels";
 import { useAuth } from "../auth/AuthContext";
 import { useActionFeedback } from "../../hooks";
 import { readStored, writeStored } from "../../storage";
@@ -247,6 +247,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   };
 
   const groups = [
+    { states: ["watch_record"], label: "转存记录" },
     { states: ["failed", "waiting_user"], label: "待处理" },
     { states: ["queued", "running", "cancel_requested"], label: "在进行" },
     { states: ["waiting_resource", "waiting_retry"], label: "在等待" },
@@ -254,7 +255,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     { states: ["cancelled"], label: "已取消" },
   ];
   const followBreakdown = groups.flatMap(group => {
-    const count = sorted.filter(item => group.states.includes(item.state)).length;
+    const count = sorted.filter(item => group.states.includes(item.watchReason === "no_selectable_source" ? "waiting_resource" : transferWatchLabel(item.watchReason) ? "watch_record" : item.state)).length;
     return count ? [`${count} 项${group.label}`] : [];
   }).join("、");
   const summary = trackedIds.length ? [
@@ -270,7 +271,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
         {sorted.map(item => <article className="mini-job list-row" key={item.id}>
           <button className="mini-job-main" onClick={() => open(item)}>
             <strong>{item.title}</strong>
-            <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{isFinishedJob(item.state) || item.kind === "media_pipeline" || !item.stage ? taskStateLabel(item) : pipelineStageLabel(item.stage)}</span>
+            <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{transferWatchLabel(item.watchReason) ?? (isFinishedJob(item.state) || item.kind === "media_pipeline" || !item.stage ? taskStateLabel(item) : pipelineStageLabel(item.stage))}</span>
             {item.state === "running" && <progress aria-label="任务进度" max={100} value={item.progress?.percent ?? undefined} />}
           </button>
           {item.canRetry && !episodeReviewAction(item) && (

@@ -1,3 +1,4 @@
+import { EpisodeFactsDisclosure } from "../../jobs/components/TransferFacts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -173,6 +174,7 @@ export function SubscriptionGapsPage() {
                     }}
                     state={{ ...returnState, posterReturnKey: gapList.returnKey,
                         rowAnchor:{id:`record:${gapId(gap)}:${gap.taskId}`, url:gapListUrl(params), top:window.scrollY, pages:1} }}>查看任务记录</Link>}
+                {gap.taskId && <EpisodeFactsDisclosure taskId={gap.taskId}/>}
                 <SearchHistory gap={gap} />
               </article>;
             };

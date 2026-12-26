@@ -121,7 +121,8 @@ def episode_facts(conn: sqlite3.Connection, task_id: str, *, root_id: str | None
     tid = task.get("transfer_job_id")
     facts = dict(submission="unknown", cloud="unknown", reason="unconfirmed",
                  receiptAt=None, lastProviderState=None, lastProviderAt=None, fileIdentity="unknown", inventory="unverified",
-                 scope="request" if tid else "no_linked_request", inventoryCheckedAt=None)
+                 scope="request" if tid else "no_linked_request", inventoryCheckedAt=None,
+                 linkedTransferId=None, cloudObservedAt=None)
     linked = False
     if tid:
         row = conn.execute("""SELECT t.id,t.state,t.submitted_at,t.drive_id,t.url_hash,t.transfer_type,t.failure_code,
@@ -152,6 +153,12 @@ def episode_facts(conn: sqlite3.Connection, task_id: str, *, root_id: str | None
                 if (saved and transfer["provider_target_cid"] and transfer["provider_target_cid"] != saved["target_cid"]):
                     facts.update(cloud="unknown",reason="target_conflict",lastProviderAt=None,lastProviderState=None)
                 linked = True
+                facts["linkedTransferId"] = tid
+                if saved and facts["reason"] == "response":
+                    from app.application.transfer_observations import confirmed_local
+                    confirmed = confirmed_local(conn, task_id)
+                    if confirmed:
+                        facts["cloud"], facts["cloudObservedAt"] = confirmed
     try:
         ctx = validate_recorded_task_context(conn, task)
     except (ValueError, KeyError, TypeError):

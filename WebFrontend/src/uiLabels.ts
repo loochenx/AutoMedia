@@ -103,12 +103,19 @@ export const externalSourceErrors: Record<string, string> = {
   credentials_missing: "请重新填写地址和密钥",
 };
 
+export function transferWatchLabel(reason?: string | null): string | null {
+  if (reason === "no_selectable_source") return "等待其他来源";
+  if (reason === "incomplete_history") return "历史清单不完整";
+  if (reason === "record") return "转存记录";
+  return null;
+}
+
 export const gapGroupLabels = {
   all: "全部",
   waiting: "待补搜",
   unavailable: "暂无资源",
   review: "待核对",
-  protected: "待核实",
+  protected: "转存记录",
   processing: "处理中",
 };
 
@@ -149,7 +156,7 @@ const linkStateLabels: Record<string, string> = {
 export const transferReviewLabels = {
   prior_download: { action: "查找已有文件", reason: "同一资源有过下载记录，可检查能否复用" },
   timeout: { action: "检查下载目录", reason: "等待转存超时，需要确认文件是否已到达" },
-  record: { action: "查看转存记录", reason: "结果未确认，需到 115 核对" },
+  record: { action: "查看转存记录", reason: "原请求的处理结果未确认" },
   files: { action: "查看文件处理方式", reason: "查看原转存记录与可用操作" },
   unknown: { action: "查看转存情况", reason: "需要核对上次转存的结果" },
 } as const;

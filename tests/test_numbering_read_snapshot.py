@@ -67,11 +67,18 @@ def test_committed_numbering_evidence_on_fresh_http_requests(waiting, monkeypatc
                 before = conn.execute("PRAGMA data_version").fetchone()[0]
                 expected = "source_numbering" if fresh else "no_verified_resource"
                 summary = read("jobs/summary")
-                assert summary["attentionCount"] == (2 if fresh else 1)
+                # Only E31 has an actionable numbering choice. E05 stays held;
+                # its historical original-request record is not a human decision.
+                assert summary["attentionCount"] == (1 if fresh else 0)
+                assert sum(summary["watchFunctions"].values()) == summary["watchFunctions"]["transfer"] == 1
+                assert sum(summary["humanFunctions"].values()) == (1 if fresh else 0)
+                decisions = {row["id"]:row["reason"] for row in read("reviews/inbox")["items"]}
+                assert "media:"+ids[5] not in decisions
+                assert decisions.get("media:"+ids[31]) == ("episode_mapping" if fresh else None)
                 episodes = {row["episode"]: row for row in read("subscriptions/numbering-http")["episodes"]}
                 assert episodes[31]["resourceWait"]["reason"] == expected
                 assert episodes[7]["resourceWait"]["reason"] == "no_verified_resource"
-                assert episodes[5]["deliveryHeld"]
+                assert episodes[5]["deliveryHeld"] and episodes[5]["watchReason"] == "record"
                 key = "media:" + ids[31]
                 assert read("jobs/" + key)["resourceWait"]["reason"] == expected
                 assert read("jobs/track", ids=key)["items"][0]["resourceWait"]["reason"] == expected

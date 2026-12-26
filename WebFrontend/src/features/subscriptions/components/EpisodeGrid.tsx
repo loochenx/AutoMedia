@@ -1,3 +1,4 @@
+import { EpisodeFactsDisclosure } from "../../jobs/components/TransferFacts";
 import { type RefObject } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { usePosterListReturn } from "../../../shared/components/posterReturn";
@@ -5,7 +6,7 @@ import { Empty, FilterBar, SegmentedFilter, Status } from "../../../shared/ui";
 import { channelSearchHistory, episodeWorkActive, episodeWorkLabel } from "../../episodes/episodeWork";
 import { jobDetailUrl } from "../../jobs/presentation";
 import type { SubscriptionEpisode } from "../../../types";
-import { dateTimeLabel, episodeAliasLabel, episodeCode, episodeOutputLabel, episodeStatusLabel, pipelineStageLabel, resourceWaitLabels } from "../../../uiLabels";
+import { transferWatchLabel, dateTimeLabel, episodeAliasLabel, episodeCode, episodeOutputLabel, episodeStatusLabel, pipelineStageLabel, resourceWaitLabels } from "../../../uiLabels";
 
 const EPISODE_BUCKETS: Array<[value: string, label: string]> = [
   ["all", "全部"], ["attention", "需要处理"], ["waiting", "等待中"], ["running", "进行中"],
@@ -155,9 +156,9 @@ export function EpisodeCard({
   const taskId = episode.taskId;
   const { pathname, search, key, state } = useLocation();
   const originId = `task:${episode.season}x${episode.episode}:${taskId}`;
-  const statusLabel = episode.watchReason === "inactive" ? "暂不可处理" : episode.watchReason ? "待核实" : episodeStatusLabel(episode.deliveryHeld ? "delivery_held" : episode.status);
+  const statusLabel = episode.watchReason === "inactive" ? "暂不可处理" : transferWatchLabel(episode.watchReason) ?? episodeStatusLabel(episode.deliveryHeld ? "delivery_held" : episode.status);
   const stageLabel = episode.failureStage ? pipelineStageLabel(episode.failureStage) : "";
-  const failureMessage = episode.watchReason === "no_selectable_source" ? "当前来源均不可选，未重新下载" : episode.watchReason === "incomplete_history" ? "历史清单不完整，未重新下载" : episode.deliveryHeld ? episode.deliveryHoldReason : episode.failure?.message;
+  const failureMessage = episode.watchReason === "record" ? null : episode.watchReason === "no_selectable_source" ? "当前来源均不可选，未重新下载" : episode.watchReason === "incomplete_history" ? "历史清单不完整，未重新下载" : episode.deliveryHeld ? episode.deliveryHoldReason : episode.failure?.message;
   const resourceWait = episode.resourceWait;
   // Keep inventory evidence separate; do not repeat the same negative search as a
   // stage, badge, completed run and reason. An active run or real failure still shows.
@@ -203,6 +204,7 @@ export function EpisodeCard({
         {resourceWait.nextSearchAt && ` · 下次补搜计划 ${dateTimeLabel(resourceWait.nextSearchAt)}`}
         {resourceWait.retryAt && ` · 重试时间 ${dateTimeLabel(resourceWait.retryAt)}`}</p>}
       {!movie && episode.episodeWork && !previousEmptySearch && !channelSearchHistory(episode.episodeWork) && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
+      {taskId && episode.watchReason !== "inactive" && episode.inventoryState !== "present" && <EpisodeFactsDisclosure taskId={taskId}/>}
       {!movie && taskId && episode.inventoryState !== "present" &&
         <Link className="button-link" data-poster-id={originId}
           onClick={event => {

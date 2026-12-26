@@ -16,7 +16,7 @@ function operationId() {
   return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join("-");
 }
 
-export function TransferObservation({jobId, parentUpdatedAt, original}: {jobId:string;parentUpdatedAt:number;original:string}) {
+export function TransferObservation({jobId, parentUpdatedAt, original, observedAt}: {jobId:string;parentUpdatedAt:number;original:string;observedAt?:string|null}) {
   const path="/api/v1/jobs/"+encodeURIComponent(jobId)+"/transfer-observations";
   const key=["transfer-observation",jobId];
   const cache=useQueryClient();
@@ -40,6 +40,7 @@ export function TransferObservation({jobId, parentUpdatedAt, original}: {jobId:s
       await cache.cancelQueries({queryKey:key,exact:true});
       const next=await post<View>(path,{scopeKey:v.scopeKey,operationId:pending.current.op});
       cache.setQueryData(key,next); pending.current=null;
+      await Promise.all(["transfer-facts","job"].map(prefix=>cache.invalidateQueries({queryKey:[prefix,jobId],exact:true})));
     } catch {
       setError("未收到核对结果，已重新读取本地记录。");
       await refetch();
@@ -47,8 +48,8 @@ export function TransferObservation({jobId, parentUpdatedAt, original}: {jobId:s
   };
   const authoritative=v?.latest==="processing"||v?.latest==="completed"||v?.latest==="failed";
   return <>
-    <span>{v?.confirmed ? result[v.confirmed] : original}</span>
-    {v?.confirmedAt && <small> · 确认于 {dateTimeLabel(v.confirmedAt)}</small>}
+    <span>{original}</span>
+    {observedAt && <small> · 确认于 {dateTimeLabel(observedAt)}</small>}
     <div role="status">
       {v?.latest && !authoritative ? result[v.latest] : null}
       {v?.checkedAt && !authoritative && <small> · {dateTimeLabel(v.checkedAt)}</small>}
