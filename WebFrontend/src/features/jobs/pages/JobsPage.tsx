@@ -10,14 +10,14 @@ import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
 import type { components } from "../../../generated/api";
 import { readStored, writeStored } from "../../../storage";
 import type { CursorPage, JobCounts, JobSummary, JobSummaryResponse } from "../../../types";
-import { transferWatchLabel, dateTimeLabel, jobAttentionLabels, pipelineStageLabel, resourceWaitLabels, sourceLabel } from "../../../uiLabels";
-import { isFinishedJob, timeoutReason, jobDetailUrl, taskStateLabel } from "../presentation";
+import { transferWatchLabel, dateTimeLabel, jobAttentionLabels, resourceWaitLabels, sourceLabel } from "../../../uiLabels";
+import { currentJobStage, timeoutReason, jobDetailUrl, taskStateLabel } from "../presentation";
 import { DecisionInbox } from "../components/DecisionInbox";
 import { decisionHref, useDecisionInbox } from "../decisionInbox";
 import { ResourceReviewPanel } from "../../resources/components/ResourceReviewPanel";
 
 function jobMetadata(job: JobSummary, state: string) {
-  const stage = !isFinishedJob(job.state) && job.stage ? pipelineStageLabel(job.stage) : "";
+  const stage = currentJobStage(job);
   const action = job.functionLabel;
   const showAction = action && !job.title.includes(action) && !stage.includes(action);
   const labels = [showAction && action, stage, job.source && sourceLabel(job.source)];
@@ -55,6 +55,7 @@ function waitLabel(seconds: number): string {
 
 // 运行中显示进度条；中断状态仅显示已完成数量。
 function JobProgress({ job }: { job: JobSummary }) {
+  if (transferWatchLabel(job.watchReason)) return null;
   const total = job.progress?.total ?? null;
   const current = job.progress?.current ?? 0;
   const unit = job.progress?.unit || "";

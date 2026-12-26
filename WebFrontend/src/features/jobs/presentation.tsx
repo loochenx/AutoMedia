@@ -1,6 +1,6 @@
 import type { ConfirmRequest } from "../../shared/ui";
 import type { JobSummary } from "../../types";
-import { pipelineStageLabel, pipelineStageLabels, stateLabel, transferReviewLabels } from "../../uiLabels";
+import { pipelineStageLabel, pipelineStageLabels, stateLabel, transferReviewLabels, transferWatchLabel } from "../../uiLabels";
 
 // 将待办与执行状态合并为五个业务阶段。
 const phases: { stage: string; states: string[] }[] = [
@@ -63,6 +63,17 @@ export function requestJobRetry(job: RetryableJob, ask: (request: ConfirmRequest
 
 export function isFinishedJob(state: JobSummary["state"] | undefined) {
   return state != null && ["succeeded", "completed", "adopted", "failed", "cancelled"].includes(state);
+}
+
+/** State owns liveness. A task can retain its previous stage while queued or in backoff. */
+export function currentJobStage(job: Pick<JobSummary, "state" | "stage" | "watchReason" | "deliveryHeld">) {
+  const stage = job.stage;
+  if (!stage || job.deliveryHeld || transferWatchLabel(job.watchReason)) return "";
+  if (job.state === "running"
+    || (job.state === "queued" && (stage === "queued" || stage.startsWith("pending_")))
+    || (job.state === "waiting_user" && (stage === "awaiting_selection" || stage === "awaiting_delivery"))
+    || (job.state === "waiting_resource" && stage === "waiting_resource")) return pipelineStageLabel(stage);
+  return "";
 }
 
 /** UI translations only; preserve the original diagnostic and transfer outcome. */

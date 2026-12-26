@@ -36,6 +36,17 @@ describe("任务详情", () => {
     updatedAt: "2026-12-15T10:00:00Z", result: "部分渠道未完成检索",
   };
 
+  it("未识别的阶段不伪装成处理中；历史可使用明确的状态但不透出内部编码", async () => {
+    mountDetail({ id: "job-1", kind: "system", title: "目录维护", state: "waiting_retry", stage: "internal_phase",
+      events: [{ id: "a", stage: "failed", toState: "failed" }, { id: "b", stage: "internal_phase", toState: "internal_state" }] });
+    expect(await screen.findByText("待重试")).toBeVisible();
+    expect(document.querySelector(".detail-hero strong")).toBeNull();
+    fireEvent.click(screen.getByText("执行记录与任务信息"));
+    expect(document.querySelectorAll(".timeline strong")[0]).toHaveTextContent("失败");
+    expect(document.querySelectorAll(".timeline strong")[1]).toHaveTextContent("执行记录");
+    expect(document.querySelector(".timeline")).not.toHaveTextContent(/处理中|internal/);
+  });
+
   it("已接收的转存显示 115 处理状态和下次检查，补搜结果仅作历史", async () => {
     mountDetail({
       id: "media:transfer", kind: "media_pipeline", title: "示例剧集 S01E06",

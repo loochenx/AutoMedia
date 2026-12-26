@@ -61,6 +61,49 @@ afterEach(() => {
 
 describe("任务中心进度条", () => {
 
+  it.each([
+    ["record", "failed", "转存记录"],
+    ["incomplete_history", "transferring", "历史清单不完整"],
+    ["no_selectable_source", "searching", "等待其他来源"],
+  ])("观察记录 %s 不把旧步骤当作新进度", async (watchReason, stage, label) => {
+    const requests = mount([job({
+      title: "演示剧 E02", module: "media", kind: "media_pipeline", functionLabel: "转存", source: "subscription",
+      state: "waiting_user", watchReason, stage, progress: { current: 3, total: 11, unit: "阶段" },
+    })]);
+    await screen.findByRole("button", { name: new RegExp(label) });
+    expect(document.querySelector(".job-metadata")).toHaveTextContent(/^转存 · 订阅$/);
+    expect(document.querySelector("progress, .job-progress-note")).toBeNull();
+    expect(requests.mock.calls.every(([input]) => !String(input).includes("transfer-facts") && !String(input).includes("transfer-observations"))).toBe(true);
+  });
+
+  it.each([["transferring", "转存中 · 订阅"], ["new_stage", "转存 · 订阅"]])(
+    "执行中作业保留实际进度；只展示识别出的阶段 %s", async (stage, expected) => {
+      mount([job({ title: "演示剧 E03", state: "running", stage, functionLabel: "转存", source: "subscription",
+        progress: { current: 2, total: 4, unit: "项", percent: 50 } })]);
+      await screen.findByText("演示剧 E03");
+      expect(document.querySelector(".job-metadata")).toHaveTextContent(expected);
+      expect(screen.queryByText(/转存 · 处理中/)).toBeNull();
+      expect(screen.getByRole("progressbar")).toBeInTheDocument();
+      expect(screen.getByText("2/4 项")).toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    ["waiting_retry", "fetch", "待重试", ""],
+    ["waiting_retry", "sync", "待重试", ""],
+    ["queued", "fetch", "排队中", ""],
+    ["queued", "pending_transfer", "排队中", "待转存"],
+    ["waiting_user", "awaiting_selection", "待处理", "待选源"],
+    ["running", "fetch", "执行中", "检索中"],
+    ["running", "sync", "执行中", "同步中"],
+  ])("从状态判定活动阶段 %s/%s", async (state, stage, label, expectedStage) => {
+    mount([job({ title: "样本作业", state, stage, functionLabel: null, source: "scheduled",
+      nextRunAt: state === "waiting_retry" ? "2099-01-01T00:00:00Z" : null })]);
+    await screen.findByRole("button", { name: new RegExp(label) });
+    expect(document.querySelector(".job-metadata")?.textContent).toBe(expectedStage ? expectedStage + " · 定时" : "定时");
+    if (state === "waiting_retry") expect(screen.getByText(/重试时间/)).toBeVisible();
+  });
+
   it("只有正在跑的作业画进度条", async () => {
     mount([job({
       id: "job:running", state: "running",

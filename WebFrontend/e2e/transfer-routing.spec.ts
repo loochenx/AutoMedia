@@ -4,7 +4,8 @@ import {installMobileFixtures} from "./mobileFixtures";
 test("E182 连续刷新与返回只保留一份核实结果",async({page})=>{
   await installMobileFixtures(page);
   const id="media:r3-e182", writes:string[]=[];
-  const job={id,domainTaskId:"r3-e182",kind:"media_pipeline",module:"media",state:"failed",
+  const job={id,domainTaskId:"r3-e182",kind:"media_pipeline",module:"media",state:"waiting_user",stage:"failed",functionLabel:"转存",source:"subscription",
+    progress:{current:3,total:11,percent:27,unit:"阶段"},
     subscriptionId:"sub-1",season:1,episode:182,title:"一念永恒 E182",watchReason:"record",
     historicalTransfer:true,transferState:"failed",pipelineState:"failed",events:[],
     error:{code:"identity_original_transfer_review",message:"原转存可能已提交，请核对原请求的接收记录和文件"}, deliveryHeld:true, deliveryHoldReason:"原转存可能已提交，请核对原请求的接收记录和文件"};
@@ -15,6 +16,9 @@ test("E182 连续刷新与返回只保留一份核实结果",async({page})=>{
   page.on("request",r=>{if(r.method()!=="GET"&&r.url().includes("/api/")) writes.push(r.url());});
   await page.goto("/jobs/queue?state=watch");
   const row=page.getByRole("button",{name:/一念永恒 E182/});
+  const card=page.locator("article.job-card").filter({has:row});
+  await expect(card.locator(".job-metadata")).toHaveText("转存 · 订阅");
+  await expect(card.locator(".job-progress-note, progress")).toHaveCount(0);
   await expect(row).toBeVisible(); await expect(page.getByText(/请核对原请求的接收记录和文件/)).toHaveCount(0);
   await row.click();
   const facts=page.getByRole("region",{name:"核实结果"});
@@ -64,4 +68,26 @@ test("同一集的订阅、缺集、批次共用本地证据；旧批次不能�
     expect(reads.length).toBe(before+1);
   }
   expect(writes).toEqual([]);
+});
+
+test("退避的检索和同步不能冒充正在执行", async ({page}) => {
+  await installMobileFixtures(page);
+  const jobs = [
+    {id:"resource-fetch:backoff", title:"PanSou 检索 · 示例动画", stage:"fetch", kind:"pansou_candidate_fetch", functionLabel:"检索"},
+    {id:"telegram-sync:backoff", title:"Telegram 增量同步 · 频道", stage:"sync", kind:"telegram_sync", functionLabel:"同步与索引"},
+  ].map(job => ({...job, state:"waiting_retry", nextRunAt:"2099-09-01T00:00:00Z", source:"system", events:[]}));
+  await page.route("**/api/v1/jobs?*", route => route.fulfill({json:{items:jobs}}));
+  for (const job of jobs) {
+    await page.route(url => decodeURIComponent(url.pathname) === "/api/v1/jobs/"+job.id, route => route.fulfill({json:job}));
+  }
+  await page.goto("/jobs/queue?state=waiting");
+  for (const job of jobs) {
+    const card=page.locator("article.job-card").filter({hasText:job.title});
+    await expect(card).toContainText("待重试"); await expect(card).toContainText("重试时间");
+    await expect(card).not.toContainText(/检索中|同步中|处理中/);
+    await card.getByRole("button").click();
+    await expect(page.locator(".detail-hero")).toHaveText("待重试");
+    await page.getByRole("link",{name:"返回任务中心"}).click();
+    await expect(card).toBeVisible();
+  }
 });

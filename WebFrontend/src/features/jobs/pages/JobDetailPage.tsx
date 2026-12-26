@@ -14,13 +14,12 @@ import { useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ApiError, api, post, safeExternalUrl } from "../../../api";
 import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../../../shared/ui";
-import { stateLabel } from "../JobTrackerContext";
 import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
 import { channelSearchHistory, checkEpisodeSearch, episodeWorkActive, episodeWorkLabel, queueEpisodeSearch, refreshEpisodeViews } from "../../episodes/episodeWork";
-import { PipelineSteps, timeoutReason, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobDetailUrl, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../presentation";
+import { PipelineSteps, currentJobStage, timeoutReason, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobDetailUrl, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../presentation";
 import { gapOriginUrl, listUrl } from "../../../shared/lib/detailNav";
 import type { JobDetail } from "../../../types";
-import { transferWatchLabel, dateTimeLabel, episodeOutputLabel, pipelineStageLabel, providerStateLabel, resourceWaitLabels, transferStateLabel } from "../../../uiLabels";
+import { transferWatchLabel, dateTimeLabel, episodeOutputLabel, pipelineEventLabel, providerStateLabel, resourceWaitLabels, transferStateLabel } from "../../../uiLabels";
 
 function jobReturnUrl(state?: {jobListPath?: string; jobSearch?: string} | null) {
   const path = state?.jobListPath;
@@ -159,6 +158,7 @@ export function JobDetailPage() {
   const waitsAutomatically = job.resourceWait?.reason === "link_backoff";
   const currentReason = publicJobReason(job);
   const stateLabelText = transferWatchLabel(job.watchReason) ?? taskStateLabel(job);
+  const stage = job.kind !== "media_pipeline" ? currentJobStage(job) : "";
   const deliveryNote = job.watchReason !== "record" && semantics?.deliveryReason !== currentReason && semantics?.deliveryReason !== stateLabelText
     ? semantics?.deliveryReason : undefined;
   const decisionReturn = gapOriginUrl(new URLSearchParams(returnQuery), returnState?.gapSearch)
@@ -206,7 +206,7 @@ export function JobDetailPage() {
         <div className="detail-hero">
           <Status value={job.state} label={stateLabelText} />
           {/* 媒体任务由步骤条展示阶段，避免重复。 */}
-          {job.kind !== "media_pipeline" && !isFinishedJob(job.state) && <strong>{pipelineStageLabel(job.stage)}</strong>}
+          {stage && stage !== stateLabelText && <strong>{stage}</strong>}
         </div>
         {showReason && ((job.state === "failed" || job.error) && !job.episodeReviewResult
           ? <section className="failure-panel" role="alert"><p className="failure-message">{currentReason}</p></section>
@@ -325,7 +325,7 @@ export function JobDetailPage() {
           <ol className="timeline">
             {(job.events || []).map((event) => (
               <li key={event.id}>
-                <strong>{event.stage ? pipelineStageLabel(event.stage) : stateLabel(event.toState || "")}</strong>
+                <strong>{pipelineEventLabel(event.stage, event.toState)}</strong>
                 {/* 整理去重会写成多行：结论一行，留下/删除/判定依据各一行。
                     拆成一个个 <p> 而不是靠 CSS 的 pre-line——换行是内容的结构，
                     不该由一条随时可能被改掉的样式来兜。 */}
