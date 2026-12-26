@@ -654,3 +654,13 @@ def test_legacy_batch_lookup_cannot_query_or_walk_115(monkeypatch, tmp_path):
         assert http.post("/transfers/absent/recheck").status_code == 404
     assert not conn.execute("SELECT 1 FROM transfer_observation").fetchone()
     conn.close()
+
+
+def test_readonly_gap_cannot_resurrect_historical_user_instruction():
+    from unittest.mock import Mock
+    from app.services.gap_insights import review_gap
+    engine = Mock()
+    item = dict(group="protected", watchReason="record", requiresDecision=False, reason="已有转存记录，未重新提交")
+    review_gap(engine, {"id": "old"}, {}, item)
+    assert item["reason"] == "已有转存记录，未重新提交" and not item.get("decisionLabel")
+    engine.transfer_recovery.review.assert_not_called()

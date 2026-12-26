@@ -69,6 +69,10 @@ def recommendations(search: SearchStage, task: dict, subscription: dict) -> list
 
 
 def review_gap(engine: PipelineEngine, task: dict, subscription: dict, item: dict) -> None:
+    # A historical row is not a request for the user to fix the download.
+    # Do not replace the canonical record explanation with a recovery CTA.
+    if item.get("group") == "protected" and item.get("watchReason") and not item["requiresDecision"]:
+        return
     review = engine.transfer_recovery.review(task["id"])
     if review.can_replace_source:
         item["reason"] = "原转存清单确认缺少本集，换源需确认"

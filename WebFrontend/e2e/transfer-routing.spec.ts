@@ -49,7 +49,7 @@ test("同一集的订阅、缺集、批次共用本地证据；旧批次不能�
     const open=page.getByText("查看本集状态",{exact:true});await expect(open).toBeVisible();
     expect(reads.length).toBe(before); await expect(page.getByText(/请核对原请求的接收记录和文件/)).toHaveCount(0); await open.click();
     if(path.endsWith("old184")){
-      await expect(page.getByText("本批次未见入库回执",{exact:true})).toBeVisible();
+      await expect(page.getByRole("region",{name:"订阅交付"}).getByRole("listitem")).toContainText("本批次未见入库回执");
       await expect(page.getByText("任务执行失败，未交付")).toHaveCount(0);
       await expect(page.getByText("本集当前任务已不关联此批次。")).toBeVisible();
       await expect(page.getByRole("region",{name:"核实结果"})).toHaveCount(0);
