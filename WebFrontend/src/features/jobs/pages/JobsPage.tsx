@@ -75,6 +75,7 @@ function JobProgress({ job }: { job: JobSummary }) {
 }
 
 function jobReason(job: JobSummary): string {
+  if (job.watchReason === "record") return "";
   if (job.watchReason === "no_selectable_source") return "当前来源均不可选，未重新下载";
   if (job.watchReason === "incomplete_history") return "历史清单不完整，无法核验原文件";
   return timeoutReason(job) || job.error?.message || job.error?.code || job.deliveryHoldReason

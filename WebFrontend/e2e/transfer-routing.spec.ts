@@ -7,7 +7,7 @@ test("E182 连续刷新与返回只保留一份核实结果",async({page})=>{
   const job={id,domainTaskId:"r3-e182",kind:"media_pipeline",module:"media",state:"failed",
     subscriptionId:"sub-1",season:1,episode:182,title:"一念永恒 E182",watchReason:"record",
     historicalTransfer:true,transferState:"failed",pipelineState:"failed",events:[],
-    error:{code:"offline_unconfirmed",message:"本地超时"}};
+    error:{code:"identity_original_transfer_review",message:"原转存可能已提交，请核对原请求的接收记录和文件"}, deliveryHeld:true, deliveryHoldReason:"原转存可能已提交，请核对原请求的接收记录和文件"};
   await page.route(/\/api\/v1\/jobs\/media(?:%3A|:)r3-e182$/i,r=>r.fulfill({json:job}));
   await page.route("**/api/v1/jobs?*",(r)=>r.fulfill({json:{items:[job]}}));
   await page.route("**/transfer-facts",r=>r.fulfill({json:{scope:"request",submission:"accepted",cloud:"unknown",reason:"response",fileIdentity:"unknown",inventory:"missing"}}));
@@ -15,9 +15,10 @@ test("E182 连续刷新与返回只保留一份核实结果",async({page})=>{
   page.on("request",r=>{if(r.method()!=="GET"&&r.url().includes("/api/")) writes.push(r.url());});
   await page.goto("/jobs/queue?state=watch");
   const row=page.getByRole("button",{name:/一念永恒 E182/});
+  await expect(row).toBeVisible(); await expect(page.getByText(/请核对原请求的接收记录和文件/)).toHaveCount(0);
   await row.click();
   const facts=page.getByRole("region",{name:"核实结果"});
-  await expect(facts).toHaveCount(1);
+  await expect(facts).toHaveCount(1); await expect(page.getByText(/请核对原请求的接收记录和文件/)).toHaveCount(0);
   for(let i=0;i<3;i++){
     await page.getByRole("button",{name:"刷新本地记录"}).click();
     await expect(page.getByText("已刷新本地记录，未查询 115")).toBeVisible();
@@ -33,7 +34,7 @@ test("E182 连续刷新与返回只保留一份核实结果",async({page})=>{
 test("同一集的订阅、缺集、批次共用本地证据；旧批次不能借用新请求",async({page})=>{
   await installMobileFixtures(page);
   const task="fixture-e184", title="斗罗大陆2：绝世唐门", batch="batch184", writes:string[]=[], reads:string[]=[];
-  const ep={season:1,episode:184,taskId:task,watchReason:"record",status:"failed",aired:true,inventoryState:"missing"};
+  const ep={season:1,episode:184,taskId:task,watchReason:"record",status:"failed",aired:true,inventoryState:"missing",deliveryHeld:true,deliveryHoldReason:"原转存可能已提交，请核对原请求的接收记录和文件"};
   await page.route("**/api/v1/subscriptions/show-r3",r=>r.fulfill({json:{id:"show-r3",title,tmdbId:938501,kind:"tv",season:1,enabled:true,
     episodes:[ep],tasks:[],expectedCount:1,presentCount:0,missingCount:1,inventoryState:"current"}}));
   await page.route("**/api/v1/subscriptions/gaps?*",r=>r.fulfill({json:{total:1,inventoryBlocked:0,counts:{all:1,protected:1},outcomes:[],
@@ -46,7 +47,7 @@ test("同一集的订阅、缺集、批次共用本地证据；旧批次不能�
   for(const path of ["/subscriptions/show-r3?ep=waiting","/subscriptions/gaps?filter=protected","/resources/transfers/batch184","/resources/transfers/old184"]){
     const before=reads.length; await page.goto(path);
     const open=page.getByText("查看本集状态",{exact:true});await expect(open).toBeVisible();
-    expect(reads.length).toBe(before);await open.click();
+    expect(reads.length).toBe(before); await expect(page.getByText(/请核对原请求的接收记录和文件/)).toHaveCount(0); await open.click();
     if(path.endsWith("old184")){
       await expect(page.getByText("本批次未见入库回执",{exact:true})).toBeVisible();
       await expect(page.getByText("任务执行失败，未交付")).toHaveCount(0);

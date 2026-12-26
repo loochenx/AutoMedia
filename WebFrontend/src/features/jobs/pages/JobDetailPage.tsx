@@ -55,6 +55,7 @@ const providerOutcomes: Record<string, string> = {
 };
 
 function publicJobReason(job: JobDetail) {
+  if (job.watchReason === "record") return "";
   if (job.watchReason === "no_selectable_source") return "当前来源均不可选，未重新下载。";
   const message = job.error?.message;
   const businessError = timeoutReason(job) || (message !== job.providerMessage && message !== job.error?.code ? message : "");
@@ -158,7 +159,7 @@ export function JobDetailPage() {
   const waitsAutomatically = job.resourceWait?.reason === "link_backoff";
   const currentReason = publicJobReason(job);
   const stateLabelText = transferWatchLabel(job.watchReason) ?? taskStateLabel(job);
-  const deliveryNote = semantics?.deliveryReason !== currentReason && semantics?.deliveryReason !== stateLabelText
+  const deliveryNote = job.watchReason !== "record" && semantics?.deliveryReason !== currentReason && semantics?.deliveryReason !== stateLabelText
     ? semantics?.deliveryReason : undefined;
   const decisionReturn = gapOriginUrl(new URLSearchParams(returnQuery), returnState?.gapSearch)
     ?? (location.pathname + returnQuery);
