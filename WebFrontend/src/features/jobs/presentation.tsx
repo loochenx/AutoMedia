@@ -65,9 +65,15 @@ export function isFinishedJob(state: JobSummary["state"] | undefined) {
   return state != null && ["succeeded", "completed", "adopted", "failed", "cancelled"].includes(state);
 }
 
-/** An archived/blocked transfer is a record, not live pipeline progress. */
-export function currentJobStage(job: Pick<JobSummary, "state" | "stage" | "watchReason">) {
-  return isFinishedJob(job.state) || transferWatchLabel(job.watchReason) ? "" : pipelineStageLabel(job.stage);
+/** State owns liveness. A task can retain its previous stage while queued or in backoff. */
+export function currentJobStage(job: Pick<JobSummary, "state" | "stage" | "watchReason" | "deliveryHeld">) {
+  const stage = job.stage;
+  if (!stage || job.deliveryHeld || transferWatchLabel(job.watchReason)) return "";
+  if (job.state === "running"
+    || (job.state === "queued" && (stage === "queued" || stage.startsWith("pending_")))
+    || (job.state === "waiting_user" && (stage === "awaiting_selection" || stage === "awaiting_delivery"))
+    || (job.state === "waiting_resource" && stage === "waiting_resource")) return pipelineStageLabel(stage);
+  return "";
 }
 
 /** UI translations only; preserve the original diagnostic and transfer outcome. */

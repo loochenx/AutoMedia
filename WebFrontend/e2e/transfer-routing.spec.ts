@@ -69,3 +69,25 @@ test("同一集的订阅、缺集、批次共用本地证据；旧批次不能�
   }
   expect(writes).toEqual([]);
 });
+
+test("退避的检索和同步不能冒充正在执行", async ({page}) => {
+  await installMobileFixtures(page);
+  const jobs = [
+    {id:"resource-fetch:backoff", title:"PanSou 检索 · 示例动画", stage:"fetch", kind:"pansou_candidate_fetch", functionLabel:"检索"},
+    {id:"telegram-sync:backoff", title:"Telegram 增量同步 · 频道", stage:"sync", kind:"telegram_sync", functionLabel:"同步与索引"},
+  ].map(job => ({...job, state:"waiting_retry", nextRunAt:"2099-09-01T00:00:00Z", source:"system", events:[]}));
+  await page.route("**/api/v1/jobs?*", route => route.fulfill({json:{items:jobs}}));
+  for (const job of jobs) {
+    await page.route(url => decodeURIComponent(url.pathname) === "/api/v1/jobs/"+job.id, route => route.fulfill({json:job}));
+  }
+  await page.goto("/jobs/queue?state=waiting");
+  for (const job of jobs) {
+    const card=page.locator("article.job-card").filter({hasText:job.title});
+    await expect(card).toContainText("待重试"); await expect(card).toContainText("重试时间");
+    await expect(card).not.toContainText(/检索中|同步中|处理中/);
+    await card.getByRole("button").click();
+    await expect(page.locator(".detail-hero")).toHaveText("待重试");
+    await page.getByRole("link",{name:"返回任务中心"}).click();
+    await expect(card).toBeVisible();
+  }
+});

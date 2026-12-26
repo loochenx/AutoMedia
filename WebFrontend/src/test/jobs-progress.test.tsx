@@ -88,6 +88,22 @@ describe("任务中心进度条", () => {
     },
   );
 
+  it.each([
+    ["waiting_retry", "fetch", "待重试", ""],
+    ["waiting_retry", "sync", "待重试", ""],
+    ["queued", "fetch", "排队中", ""],
+    ["queued", "pending_transfer", "排队中", "待转存"],
+    ["waiting_user", "awaiting_selection", "待处理", "待选源"],
+    ["running", "fetch", "执行中", "检索中"],
+    ["running", "sync", "执行中", "同步中"],
+  ])("从状态判定活动阶段 %s/%s", async (state, stage, label, expectedStage) => {
+    mount([job({ title: "样本作业", state, stage, functionLabel: null, source: "scheduled",
+      nextRunAt: state === "waiting_retry" ? "2099-01-01T00:00:00Z" : null })]);
+    await screen.findByRole("button", { name: new RegExp(label) });
+    expect(document.querySelector(".job-metadata")?.textContent).toBe(expectedStage ? expectedStage + " · 定时" : "定时");
+    if (state === "waiting_retry") expect(screen.getByText(/重试时间/)).toBeVisible();
+  });
+
   it("只有正在跑的作业画进度条", async () => {
     mount([job({
       id: "job:running", state: "running",
