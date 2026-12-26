@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { JobTrackerProvider } from "../features/jobs/JobTrackerContext";
+import { JobTrackerProvider, useJobFollow } from "../features/jobs/JobTrackerContext";
 
 vi.mock("../features/auth/AuthContext", () => ({ useAuth: () => ({ authenticated: true }) }));
 
@@ -177,4 +177,20 @@ it("单条订阅核对退避时降频，完成时只刷新当前订阅的详情"
   await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
   expect(invalidate).toHaveBeenCalledTimes(count);
   client.clear();
+});
+
+
+it("只读旧记录不归入本浏览器待处理，真正的选择仍在待处理", async()=>{
+  const ids=["media:old","media:select","media:blocked"];
+  vi.stubGlobal("localStorage",{getItem:(key:string)=>key==="automedia.activeJobs.v1"?JSON.stringify(ids.map(id=>({id,addedAt:Date.now()}))):null,setItem:vi.fn()});
+  vi.stubGlobal("fetch", vi.fn(async()=>new Response(JSON.stringify({items:[
+    {id:ids[0],state:"failed",watchReason:"record",kind:"media_pipeline",title:"旧记录"},
+    {id:ids[1],state:"waiting_user",kind:"media_pipeline",canSelectCandidate:true,title:"要选源"},
+    {id:ids[2],state:"waiting_resource",watchReason:"no_selectable_source",kind:"media_pipeline",title:"暂时无源"}
+  ],missingIds:[]}),{headers:{"Content-Type":"application/json"}})));
+  function Follow(){const follow=useJobFollow();return <><p>{follow.summary}</p>{follow.content}</>}
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><JobTrackerProvider><Follow/></JobTrackerProvider></MemoryRouter></QueryClientProvider>);
+  await act(async()=>{await vi.advanceTimersByTimeAsync(0)});
+  expect(screen.getByText(/本浏览器跟进 3 项任务/)).toHaveTextContent("1 项转存记录、1 项待处理、1 项在等待");
+  expect(screen.getByRole("button",{name:/旧记录.*转存记录/}).textContent).toContain("转存记录");
 });

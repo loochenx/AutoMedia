@@ -45,7 +45,10 @@ task.id IN (SELECT value FROM json_each(?)) AS source_numbering_wait,
 CASE WHEN task.state NOT IN ('failed','awaiting_selection','waiting_resource') AND task.delivery_hold_reason IS NULL
      THEN 1 WHEN task.subscription_id IS NULL THEN 1 ELSE ({CURRENT_DEMAND_SQL}) END AS current_demand
 """
-_MEDIA_JOB_STATE_SQL = f"CASE WHEN source_numbering_wait THEN 'waiting_user' WHEN current_demand AND watch_reason='no_selectable_source' THEN 'waiting_resource' ELSE {PIPELINE_STATE_SQL} END"
+# Resource-numbering authorization queries intentionally project only raw state
+# and source_numbering_wait. Never make them depend on display-only watch columns.
+_MEDIA_JOB_STATE_SQL = f"CASE WHEN source_numbering_wait THEN 'waiting_user' ELSE {PIPELINE_STATE_SQL} END"
+_MEDIA_LIST_STATE_SQL = f"CASE WHEN source_numbering_wait THEN 'waiting_user' WHEN current_demand AND watch_reason='no_selectable_source' THEN 'waiting_resource' ELSE {PIPELINE_STATE_SQL} END"
 
 # Keep the three filter options aligned with the console's recovery links.
 _ATTENTION_SQL = f"""
@@ -180,7 +183,7 @@ class JobReadModel:
                      WHERE {PIPELINE_VISIBLE_SQL}
                 ), mapped AS (
                     SELECT base.*,
-                           {_MEDIA_JOB_STATE_SQL} AS state_group,
+                           {_MEDIA_LIST_STATE_SQL} AS state_group,
                            {PIPELINE_FUNCTION_SQL} AS function_group
                       FROM base
                 )
@@ -188,6 +191,7 @@ class JobReadModel:
                        SUM(state IN ('adopted','cancelled','completed')
                            AND COALESCE(completed_at, updated_at) <= ?) AS clearable_count,
                        SUM(current_demand AND watch_reason IN ('record','incomplete_history')) AS watch_count,
+                       SUM(state_group IN ('waiting_user','failed') AND current_demand AND watch_reason IN ('record','incomplete_history')) AS watch_attention,
                        SUM(dismissible) AS failed_count, SUM({_HUMAN_MEDIA_SQL}) AS human_count,
                        SUM((state_group IN ('completed','adopted','succeeded','cancelled','failed') OR (state_group='waiting_user' AND NOT current_demand))
                            AND NOT (current_demand AND watch_reason IS NOT NULL)
@@ -198,7 +202,9 @@ class JobReadModel:
         ).fetchall()
         clearable_failed = 0
         clearable_media = 0
+        watch_attention = 0
         for row in pipeline_rows:
+            watch_attention += int(row["watch_attention"] or 0)
             clearable_media += int(row["clearable_count"] or 0)
             clearable_failed += int(row["failed_count"])
             watch[row["function_group"]] += int(row["watch_count"] or 0)
@@ -254,7 +260,7 @@ class JobReadModel:
             "attentionCount": sum(
                 values["waitingUser"] + values["failed"]
                 for values in result.values()
-            ) - sum(watch.values()),
+            ) - watch_attention,
             "clearableCount": clearable_jobs + clearable_media,
             "clearableFailedCount": clearable_failed,
         }
@@ -493,7 +499,7 @@ class JobReadModel:
                        WHERE {PIPELINE_VISIBLE_SQL}
                     ), mapped AS (
                       SELECT base.*,
-                             {_MEDIA_JOB_STATE_SQL} AS state_group,
+                             {_MEDIA_LIST_STATE_SQL} AS state_group,
                              {PIPELINE_FUNCTION_SQL} AS function_group
                         FROM base
                     ),

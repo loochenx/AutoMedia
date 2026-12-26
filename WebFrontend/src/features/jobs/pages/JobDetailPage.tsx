@@ -221,7 +221,7 @@ export function JobDetailPage() {
         {(showRecord || job.watchReason === "no_selectable_source") && <TransferFacts key={`facts:${job.id}`} jobId={job.id} parentUpdatedAt={detail.dataUpdatedAt} />}
         {showRecord && <TransferRecord key={`record:${job.id}`} job={job} />}
         {providerIsProcessing && <p role="status">
-          115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
+          上次记录：115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
         </p>}
         {job.kind === "temp_import_run" && job.state === "failed" && !job.canRetry && <Link to="/library/import">前往人工入库，重新核对范围</Link>}
         {job.nextOperationAt && <p className="muted">同一计划下次执行 · {dateTimeLabel(job.nextOperationAt)}</p>}
@@ -287,7 +287,7 @@ export function JobDetailPage() {
           {factsFor === job.id && !showRecord && job.watchReason !== "no_selectable_source" && <TransferFacts jobId={job.id} parentUpdatedAt={detail.dataUpdatedAt} />}
           <div className="detail-grid">
             {historicalTransfer && <><span>本地流程记录</span><strong>{transferStateLabel(job.transferState)}</strong></>}
-            <span>{historicalTransfer || review?.record ? "上次记录的 115 状态" : "115 状态"}</span><strong>{historicalTransfer && !job.providerState ? "未记录" : providerStateLabel(job.providerState)}</strong>
+            <span>上次记录的 115 状态</span><strong>{historicalTransfer && !job.providerState ? "未记录" : providerStateLabel(job.providerState)}</strong>
             {job.providerCode && <><span>115 返回码</span><strong>{job.providerCode}</strong></>}
             {!historicalTransfer && job.providerReceiveId && !showRecord && <><span>接收任务</span><strong>{job.providerReceiveId}</strong></>}
             {!historicalTransfer && job.providerProgress != null && <><span>处理进度</span><strong>{job.providerProgress}%</strong></>}

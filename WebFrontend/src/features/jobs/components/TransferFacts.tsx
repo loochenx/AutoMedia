@@ -43,7 +43,7 @@ export function TransferFacts({jobId, parentUpdatedAt, readOnly=false, batchId}:
   return <section aria-label="核实结果">
     <dl className="detail-grid">
       <dt>原请求</dt><dd>{f.scope === "no_linked_request" ? "本集未关联转存请求" : f.reason === "duplicate" ? "已有相同请求，未证实本次受理" : submission[f.submission]}</dd>
-      <dt>115 处理结果</dt><dd>{readOnly ? <>{cloudLabel}{f.cloudObservedAt && <small> · 确认于 {dateTimeLabel(f.cloudObservedAt)}</small>}</> : <TransferObservation key={jobId} jobId={jobId} parentUpdatedAt={parentUpdatedAt} original={cloudLabel} />}</dd>
+      <dt>115 处理结果</dt><dd>{readOnly ? <>{cloudLabel}{f.cloudObservedAt && <small> · 确认于 {dateTimeLabel(f.cloudObservedAt)}</small>}</> : <TransferObservation key={jobId} jobId={jobId} parentUpdatedAt={parentUpdatedAt} original={cloudLabel} observedAt={f.cloudObservedAt} />}</dd>
       <dt>本集文件</dt><dd>{file[f.fileIdentity]}</dd>
       <dt>NAS 库存</dt><dd>{inventory[f.inventory]}{f.inventoryCheckedAt && <small> · {dateTimeLabel(f.inventoryCheckedAt)}</small>}</dd>
     </dl>

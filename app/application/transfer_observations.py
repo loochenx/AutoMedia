@@ -151,7 +151,7 @@ def _guarded(conn: sqlite3.Connection, s: Scope, now: float) -> bool:
 
 def _proof(conn: sqlite3.Connection, scope: Scope) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT outcome,finished FROM transfer_observation WHERE scope_key=? AND outcome IN ('processing','completed','failed') ORDER BY started DESC LIMIT 1",
+        "SELECT outcome,finished FROM transfer_observation WHERE scope_key=? AND dispatched=1 AND finished IS NOT NULL AND outcome IN ('processing','completed','failed') ORDER BY started DESC LIMIT 1",
         (scope.key,),
     ).fetchone()
 

@@ -609,6 +609,8 @@ def test_four_facts_follow_bound_observations_not_assumptions(monkeypatch, tmp_p
     conn, task, _ = setup_case(monkeypatch, tmp_path)
     def facts():
         return episode_facts(conn, task, root_id=None, binding_version=None, local_path=None)
+    with conn:
+        conn.execute("UPDATE transfer_job SET provider_receive_state='processing' WHERE id=(SELECT transfer_job_id FROM pipeline_task WHERE id=?)",(task,))
     before = facts()
     assert (before["submission"], before["cloud"], before["fileIdentity"], before["inventory"]) == (
         "accepted", "unknown", "unknown", "unverified")
@@ -619,6 +621,13 @@ def test_four_facts_follow_bound_observations_not_assumptions(monkeypatch, tmp_p
     with conn:
         conn.execute("INSERT INTO transfer_observation VALUES(?,?,?,?,?,?,?,1)",
                      ("once", proof.key, task, proof.account, now-1, outcome, now))
+    # An older background snapshot must not masquerade as current provider state.
+    from app.job_center.read_model import JobReadModel
+    from app.job_center.store import JobStore
+    detail = JobReadModel(conn, JobStore(conn)).detail("media:"+task)
+    assert detail["providerState"] == outcome
+    if outcome in ("completed","failed"):
+        assert detail["nextCheckAt"] is None and detail["providerProgress"] is None
     observed = facts()
     assert observed["cloud"] == outcome and observed["cloudObservedAt"]
     assert {k:v for k,v in observed.items() if k not in ("cloud","cloudObservedAt")} == {

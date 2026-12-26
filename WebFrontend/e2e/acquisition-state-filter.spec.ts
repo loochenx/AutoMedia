@@ -25,7 +25,7 @@ test("获取记录按实际批次状态筛选，取消记录详情返回保留�
   for (const [state, label] of states) {
     await select.selectOption({ label });
     await expect(list.getByRole("listitem")).toHaveCount(1);
-    await expect(list.getByText(label, { exact: true })).toBeVisible();
+    await expect(list.getByText("本地记录："+label, { exact: true })).toBeVisible();
     await expect(list.getByRole("link")).toHaveAttribute("href", "/resources/transfers/sample-" + state + "?state=" + state);
   }
   await list.getByRole("link", { name: "查看批次详情" }).click();

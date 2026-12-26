@@ -102,7 +102,7 @@ test("斗罗大陆2 E184：核对单条状态，受理、云端完成与缺集�
     let data:Record<string,unknown>={};
     if(path.endsWith("/auth/session")) data={authenticated:true,csrfToken:"test"};
     if(path.endsWith(id)) data={id,kind:"media_pipeline",module:"media",title:"斗罗大陆2：绝世唐门 E184",state:"failed",historicalTransfer:true,transferState:"failed",events:[]};
-    if(path.endsWith("/transfer-facts")) data={scope:"request",submission:"accepted",reason:"response",cloud:"unknown",fileIdentity:"unknown",inventory:"missing"};
+    if(path.endsWith("/transfer-facts")) data={scope:"request",submission:"accepted",reason:"response",cloud:checked?"completed":"unknown",cloudObservedAt:checked?at:null,fileIdentity:"unknown",inventory:"missing"};
     if(path.endsWith("/transfer-observations")){
       if(req.method()==="POST"){
         writes.push(path);expect(req.postDataJSON().scopeKey).toBe(key);expect(req.headers()["x-csrf-token"]).toBe("test");

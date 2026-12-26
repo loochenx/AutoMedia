@@ -46,13 +46,7 @@ const title = (path: string) => path.split("/").filter(Boolean).at(-1) || path;
 const subscriptionState = (item: Batch["linked"][number]) =>
   item.delivery_receipt_id
     ? "已交付，有 STRM 回执"
-    : item.failure_code && /unconfirmed|ambiguous|conflict/.test(item.failure_code)
-      ? "未见交付回执"
-      : item.state === "completed"
-        ? "任务已完成，未见 STRM 回执"
-        : item.state === "failed"
-          ? "任务执行失败，未交付"
-          : "尚未交付";
+    : "本批次未见入库回执";
 
 export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id: string; onRun?: (run: string) => void; initiallyOpen?: boolean }) {
   const [open, setOpen] = useState(initiallyOpen);
