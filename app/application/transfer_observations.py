@@ -81,7 +81,17 @@ def _scope(conn: sqlite3.Connection, task: str) -> Scope | None:
     else:
         return None
     ref = r["provider_ref"] or ""
-    if not remote.REF.fullmatch(source) or (ref and not remote.REF.fullmatch(ref)):
+    if not remote.REF.fullmatch(source) or not remote.stable_ref(ref, source):
+        return None
+    # A single provider fact must never be claimed by two original submissions.
+    # Treat stable ids as unique per account and endpoint, even across 115 drive aliases.
+    # Historical records on this same drive lacking principal evidence are also blockers.
+    if conn.execute(
+        """SELECT 1 FROM transfer_request_evidence
+        WHERE provider_ref=? AND (account_key=? OR drive_id=?)
+        AND (kind='share')=(?='share') AND NOT (transfer_id=? AND attempt_at=?) LIMIT 1""",
+        (ref, key, r["drive_id"], r["transfer_type"], r["id"], r["submitted_at"]),
+    ).fetchone():
         return None
     match = remote.Match(r["transfer_type"], ref, source, cid, r["submitted_at"])
     parts = [

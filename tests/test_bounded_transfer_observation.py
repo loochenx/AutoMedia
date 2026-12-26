@@ -81,7 +81,7 @@ def off(*rows):
         (S, pg(share(data={"receiveId": "another"})), "unconfirmed"),
         (O, off(offline(), offline(task_id="unrelated", id="other", status=9)), "completed"),
         (S, pg(*(share() for _ in range(bounded.LIMIT + 1))), "unconfirmed"),
-        (bounded.Match("share", "", "alpha", "333", T), pg(share()), "completed"),
+        (bounded.Match("share", "", "alpha", "333", T), pg(share()), "unconfirmed"),
         (
             bounded.Match("share", "", "alpha", "333", T),
             {**pg(share()), "count": 90},
@@ -443,3 +443,52 @@ def test_concrete_streaming_transport_has_one_attempt_and_bounded_body(
             conn.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {**pg(share()), "error_code": 911},
+        {**pg(share()), "errCode": 405},
+        {"state": True, "data": {"state": False, "list": [share()]}},
+        {"state": True, "data": {"success": False, "list": [share()]}},
+        {**pg(share()), "status": "error"},
+        {**pg(share()), "message": "permission denied"},
+        pg(share(data={"success": False})),
+        pg(share(state=False)),
+    ],
+)
+def test_failed_or_contradictory_envelope_never_confirms_stale_row(data):
+    assert bounded.page_result(data, S) == "unconfirmed"
+
+
+@pytest.mark.parametrize("ref", ["", "testsource", "collided"])
+def test_two_originals_cannot_claim_one_remote_result(monkeypatch, tmp_path, ref):
+    conn, tid, _ = setup_case(monkeypatch, tmp_path)
+    stored = service.view(conn, tid)
+    assert stored["availability"] == "available"
+    with conn:
+        if ref != "collided":
+            conn.execute("UPDATE transfer_request_evidence SET provider_ref=?", (ref,))
+        else:
+            # Second durable original, also returned the same provider id (even if it belongs to the same transfer_job).
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(transfer_request_evidence)")]
+            values = dict(conn.execute("SELECT * FROM transfer_request_evidence").fetchone())
+            values["attempt_at"] = "2026-12-26T00:00:00+00:00"
+            conn.execute(
+                "INSERT INTO transfer_request_evidence("
+                + ",".join(cols)
+                + ") VALUES("
+                + ",".join("?" for _ in cols)
+                + ")",
+                [values[k] for k in cols],
+            )
+    assert service.view(conn, tid)["availability"] == "unbound"
+    with pytest.raises(service.ScopeChanged):
+        asyncio.run(
+            service.check(
+                conn, tid, stored["scopeKey"], str(uuid4()), lambda _: pytest.fail("no remote read")
+            )
+        )
+    assert not conn.execute("SELECT 1 FROM transfer_observation").fetchone()
+    conn.close()

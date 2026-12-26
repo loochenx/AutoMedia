@@ -22,4 +22,7 @@ def apply(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX transfer_obs_account ON transfer_observation(account_key,started DESC)"
     )
+    conn.execute(
+        "CREATE INDEX transfer_original_provider_ref ON transfer_request_evidence(provider_ref) WHERE provider_ref IS NOT NULL"
+    )
     conn.execute("INSERT INTO schema_migration VALUES(?,?)", (VERSION, utc_stamp()))

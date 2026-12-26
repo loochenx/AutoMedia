@@ -85,6 +85,55 @@ def _state(rows: list[dict], offline: bool) -> str:
     return "unconfirmed"
 
 
+def stable_ref(ref: str, source: str) -> bool:
+    # A share code or magnet/eD2k content hash identifies the source, not the operation.
+    return bool(REF.fullmatch(ref)) and ref.lower() != source.lower()
+
+
+def _envelope_ok(row: dict, *, wrapper: bool) -> bool:
+    """Reject contradictions at every parsed level, even when an old result row looks successful."""
+    for key, value in row.items():
+        name = str(key).replace("_", "").lower()
+        if name in {"error", "errno", "errcode", "errorcode", "errormsg", "errormessage"} or (
+            wrapper and name in {"code", "err"}
+        ):
+            if value is not None and not (
+                (type(value) is int and value == 0)
+                or (type(value) is str and value in ("", "0"))
+                or value is False
+            ):
+                return False
+        elif name in {"success", "ok", "issuccess"} or (wrapper and name == "state"):
+            if type(value) not in (bool, int) or value != 1:
+                return False
+        elif not wrapper and name in {"state", "status", "result"} and value is False:
+            return False
+        elif (
+            wrapper
+            and name in {"msg", "message", "detail", "description"}
+            and value not in (None, "")
+        ):
+            if type(value) is not str or value.strip().lower() not in {
+                "ok",
+                "success",
+                "succeeded",
+                "成功",
+                "操作成功",
+                "请求成功",
+            }:
+                return False
+        elif wrapper and name in {"status", "result"} and value not in (None, ""):
+            if type(value) not in (bool, int, str) or str(value).strip().lower() not in (
+                "true",
+                "1",
+                "ok",
+                "success",
+                "200",
+            ):
+                return False
+    return True
+
+
 def page_result(payload: Any, expected: Match) -> str:
     unknown = "unconfirmed"
     if (
@@ -96,15 +145,10 @@ def page_result(payload: Any, expected: Match) -> str:
     offline = expected.kind != "share"
     data = payload.get("data")
     envelope = data if isinstance(data, dict) else {}
-    for wrapper in (payload, envelope):
-        if any(
-            wrapper.get(k) not in (None, "", 0, "0", False)
-            for k in ("errno", "errNo", "error", "errcode")
-        ) or (
-            "success" in wrapper
-            and (type(wrapper["success"]) not in (bool, int) or wrapper["success"] != 1)
-        ):
-            return unknown
+    if not stable_ref(expected.ref, expected.source) or not all(
+        _envelope_ok(x, wrapper=True) for x in (payload, envelope)
+    ):
+        return unknown
     if offline:
         rows = payload.get("tasks")
         if _nonnegative_provider_int(payload.get("page")) != 1:
@@ -112,7 +156,6 @@ def page_result(payload: Any, expected: Match) -> str:
         page_count = _nonnegative_provider_int(payload.get("page_count"))
         if "page_count" in payload and not page_count:
             return unknown
-        complete = page_count == 1
     else:
         if any(_nonnegative_provider_int(e.get("offset", 0)) != 0 for e in (payload, envelope)):
             return unknown
@@ -133,11 +176,7 @@ def page_result(payload: Any, expected: Match) -> str:
             or len(set(counts)) != 1
         ):
             return unknown
-        complete = bool(counts) and isinstance(rows, list) and counts[0] == len(rows)
     if not isinstance(rows, list) or len(rows) > LIMIT:
-        return unknown
-    # Without an immutable provider task id a partial page cannot establish uniqueness.
-    if not expected.ref and not complete:
         return unknown
     original = _parse_provider_timestamp(expected.submitted)
     if original is None:
@@ -167,24 +206,15 @@ def page_result(payload: Any, expected: Match) -> str:
         )
         if offline:
             sources = {s.lower() for s in sources}
-        if expected.ref:
-            # Some offline ACKs refer to the source hash, not a provider-generated task id.
-            source_ref = offline and expected.ref.lower() == expected.source
-            if not source_ref and not ids and sources == {expected.source}:
-                return unknown
-            if (not source_ref and expected.ref not in ids) or (
-                source_ref and expected.source not in sources
-            ):
-                continue
-            if (not source_ref and len(ids) != 1) or (source_ref and not complete):
-                return unknown
-        elif not sources:
+        if not ids and sources == {expected.source}:
             return unknown
-        elif expected.source not in sources:
+        if expected.ref not in ids:
             continue
-        if sources != {expected.source}:
-            return unknown
-        if not expected.ref and len(ids) != 1:
+        if (
+            ids != {expected.ref}
+            or sources != {expected.source}
+            or not all(_envelope_ok(x, wrapper=False) for x in values)
+        ):
             return unknown
         targets = _values(
             values,
