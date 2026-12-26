@@ -10,7 +10,7 @@ def apply(conn: sqlite3.Connection) -> None:
     conn.execute("""CREATE TABLE transfer_request_evidence (
         transfer_id TEXT NOT NULL REFERENCES transfer_job(id) ON DELETE CASCADE,
         attempt_at TEXT NOT NULL, drive_id TEXT NOT NULL, source_hash TEXT NOT NULL,
-        target_cid TEXT NOT NULL, kind TEXT NOT NULL,
+        target_cid TEXT NOT NULL, kind TEXT NOT NULL, operation_sha256 TEXT NOT NULL,
         submission TEXT NOT NULL CHECK(submission IN('prepared','accepted','rejected','unknown')),
         receipt_state TEXT NOT NULL CHECK(receipt_state IN('unknown','processing','completed','failed')),
         reason TEXT NOT NULL CHECK(reason IN('prepared','response','duplicate','refused','unconfirmed','target_conflict')),

@@ -53,13 +53,18 @@ def _store_direct_link(instance_id: str, pickcode: str, agent: str, url: str) ->
 class Pan115ShareInvalidError(RuntimeError):
     """The selected share cannot be accepted and must not enter transfer polling."""
 
-    def __init__(self, message: str, code: str = "share_expired"):
+    def __init__(self, message: str, code: str = "share_expired", *, receive_rejected: bool = False):
+        self.receive_rejected = receive_rejected
         super().__init__(message)
         self.code = code
 
 
 class Pan115AccessCodeError(RuntimeError):
     """The share exists but this particular origin supplied a wrong access code."""
+
+    def __init__(self, message: str, *, receive_rejected: bool = False):
+        self.receive_rejected = receive_rejected
+        super().__init__(message)
 
 
 class Pan115ShareUncertainError(RuntimeError):
@@ -1855,10 +1860,10 @@ class Pan115Client:
             failure = classify_share_failure(r)
             if failure == "access_code_invalid":
                 logger.warning("115 share receive rejected because its access code is invalid")
-                raise Pan115AccessCodeError("115 分享访问码无效")
+                raise Pan115AccessCodeError("115 分享访问码无效", receive_rejected=True)
             if failure in {"share_expired", "share_cancelled"}:
                 logger.warning("115 share receive rejected because the selected share is unavailable")
-                raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure)
+                raise Pan115ShareInvalidError("115 分享链接已明确失效或取消", failure, receive_rejected=True)
             code = normalized.get("providerCode") or safe_share_response_code(r)
             suffix = share_failure_suffix(r, code)
             if code in NOT_RECEIVABLE_ERRNOS:

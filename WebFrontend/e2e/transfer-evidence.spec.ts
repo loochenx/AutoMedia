@@ -73,3 +73,22 @@ test("新番两集的本地流程、原请求、云端和 NAS 不混淆，刷新
   await expect(page.getByRole("region",{name:"核实结果"}).getByText("已匹配")).toBeVisible();
   expect(writes).toEqual([]);
 });
+
+test("same mounted active transfer sees updated original receipt when job polls", async ({page})=>{
+  const id="media:active-r1"; let facts=0, jobs=0, done=false;
+  await page.route("**/api/v1/**",async r=>{
+    const path=decodeURIComponent(new URL(r.request().url()).pathname);
+    let data:any={};
+    if(path.endsWith("auth/session")) data={authenticated:true,csrfToken:"test"};
+    if(path.endsWith(id)){ jobs++; data={id,kind:"media_pipeline",module:"media",title:"临时 E01",state:"running",domainTaskId:"active-r1",pipelineState:"transferring",historicalTransfer:false,transferState:"transferring",providerState:"pending",events:[]};}
+    if(path.endsWith("/transfer-facts")){facts++; data={scope:"request",submission:done?"accepted":"prepared",cloud:"unknown",reason:done?"response":"prepared",fileIdentity:"unknown",inventory:"unverified"};}
+    await r.fulfill({json:data});
+  });
+  await page.goto("/jobs/"+encodeURIComponent(id));
+  await page.locator("details.transfer-status > summary").click();
+  const reg=page.getByRole("region",{name:"核实结果"});
+  await expect(reg.getByText("已准备，未见受理回执")).toBeVisible();
+  done=true;
+  await expect.poll(()=>jobs,{timeout:25000}).toBeGreaterThan(1);
+  await expect(reg.getByText("115 已受理"),"facts request count after parent refreshed "+facts).toBeVisible({timeout:2000});
+});

@@ -9,7 +9,7 @@ import os
 from app.retry_after import bounded_seconds, not_before
 from app.repositories import write_transaction
 from app.application import acquisition
-from app.application.transfer_evidence import normalized_receipt, receipt
+from app.application.transfer_evidence import normalized_receipt, receipt, target_conflict
 from app.pipeline_store.common import TransferAlreadySubmittedError
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -840,10 +840,11 @@ class TransferStage:
                 raise Pan115ShareUncertainError("115 未返回转存结果")
             return result
         except Pan115AccessCodeError as exc:
-            self._fail_access_code(task, transfer, candidate, exc)
+            self._fail_access_code(task, transfer, candidate, exc, cid=cid)
             return None
         except Pan115ShareInvalidError as exc:
-            self.store.update_transfer(transfer["id"], state="failed", failure_code=exc.code)
+            self.store.update_transfer(transfer["id"], state="failed", failure_code=exc.code,
+                request_receipt=(transfer["submitted_at"],cid,receipt("rejected",reason="refused") if exc.receive_rejected else receipt("unknown",reason="unconfirmed")))
             await self._retire_share_if_corroborated(candidate, exc.code, str(exc))
             schedule_invalid_share_retry(self.store, task, str(exc))
             return None
@@ -992,7 +993,7 @@ class TransferStage:
                 transfer["id"],
                 state="failed",
                 failure_code="provider_target_mismatch",
-                request_receipt=(transfer["submitted_at"], requested_cid, receipt("unknown", reason="target_conflict")),
+                request_receipt=(transfer["submitted_at"], requested_cid, target_conflict(result)),
                 receive_phase="failed",
                 **{
                     **self._provider_transfer_fields(result, result.get("target_cid")),
@@ -1105,10 +1106,11 @@ class TransferStage:
             run_at,
         )
 
-    def _fail_access_code(self, task, transfer, candidate, error: Pan115AccessCodeError) -> None:
+    def _fail_access_code(self, task, transfer, candidate, error: Pan115AccessCodeError, *, cid: str | None = None) -> None:
         if candidate.get("origin_id"):
             self.resources.mark_origin_access_error(candidate["origin_id"], str(error))
-        self.store.update_transfer(transfer["id"], state="failed", failure_code="access_code_invalid")
+        self.store.update_transfer(transfer["id"], state="failed", failure_code="access_code_invalid",
+            request_receipt=((transfer["submitted_at"],cid,receipt("rejected",reason="refused") if error.receive_rejected else receipt("unknown",reason="unconfirmed")) if cid and transfer.get("submitted_at") else None))
         self.store.fail(
             task["id"], "transfer", "access_code_invalid",
             "该来源访问码无效，已禁用此来源" if candidate.get("origin_id") else "访问码无效，请核对后重试",

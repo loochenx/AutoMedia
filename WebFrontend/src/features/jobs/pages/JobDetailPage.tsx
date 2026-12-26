@@ -181,7 +181,7 @@ export function JobDetailPage() {
     <button className={review?.record ? "primary" : undefined} disabled={action.busy}
       onClick={() => void action.run(() => Promise.all([
         detail.refetch({ throwOnError: true }),
-        queryClient.invalidateQueries({queryKey:["transfer-facts", job.id], exact:true}),
+        queryClient.invalidateQueries({queryKey:["transfer-facts", job.id], exact:true},{throwOnError:true}),
         queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
       ]), "已刷新本地记录，未查询 115")}>刷新本地记录</button>
   );
@@ -218,7 +218,7 @@ export function JobDetailPage() {
               queryClient.invalidateQueries({queryKey: ["decision-inbox"]})]);
           }} />}
         </details>}
-        {(showRecord || job.watchReason === "no_selectable_source") && <TransferFacts key={job.id} jobId={job.id} />}
+        {(showRecord || job.watchReason === "no_selectable_source") && <TransferFacts key={job.id} jobId={job.id} parentUpdatedAt={detail.dataUpdatedAt} />}
         {showRecord && <TransferRecord key={job.id} job={job} />}
         {providerIsProcessing && <p role="status">
           115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
@@ -284,7 +284,7 @@ export function JobDetailPage() {
         </div>}
         {job.transferState && <details className="transfer-status panel secondary-details" onToggle={event => setFactsFor(event.currentTarget.open ? job.id : "")}>
           <summary>{historicalTransfer ? "历史转存记录" : (job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")) + "详情"}<span className="disclosure-meta">{!historicalTransfer && transferStateLabel(job.transferState)}</span></summary>
-          {factsFor === job.id && !showRecord && job.watchReason !== "no_selectable_source" && <TransferFacts jobId={job.id} />}
+          {factsFor === job.id && !showRecord && job.watchReason !== "no_selectable_source" && <TransferFacts jobId={job.id} parentUpdatedAt={detail.dataUpdatedAt} />}
           <div className="detail-grid">
             {historicalTransfer && <><span>本地流程记录</span><strong>{transferStateLabel(job.transferState)}</strong></>}
             <span>{historicalTransfer || review?.record ? "上次记录的 115 状态" : "115 状态"}</span><strong>{historicalTransfer && !job.providerState ? "未记录" : providerStateLabel(job.providerState)}</strong>

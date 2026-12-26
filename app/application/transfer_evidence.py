@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, TypedDict
 import sqlite3
+import hashlib
 import json
 import re
 
@@ -41,22 +42,47 @@ def normalized_receipt(result: dict) -> Receipt:
     return fact
 
 
+def target_conflict(result: dict) -> Receipt:
+    fact = normalized_receipt(result)
+    # The server can accept the request but return an unexpected directory.
+    # Keep the explicit ACK, not a terminal result for the selected directory.
+    fact["cloud"] = "unknown"
+    fact["reason"] = "target_conflict"
+    return fact
+
+
+def operation_digest(row: dict) -> str:
+    # Fingerprint the actual directory and file selection at preparation, not
+    # the results discovered later. Do not copy file names or cloud paths.
+    parts = [row.get(k) for k in ("target_dir","selected_file_ids_json","bound_drive","bound_path","bound_cid","bound_files")]
+    return hashlib.sha256(json.dumps(parts, separators=(",",":")).encode()).hexdigest()
+
+
+_SCOPE_SQL = """SELECT t.submitted_at,t.drive_id,t.url_hash,t.transfer_type,t.target_dir,t.selected_file_ids_json,b.drive_id AS bound_drive, b.path AS bound_path,
+       b.cid AS bound_cid, b.expected_json AS bound_files FROM transfer_job AS t
+       LEFT JOIN transfer_target_binding AS b ON b.transfer_id=t.id WHERE t.id=?"""
+
+
 def save_receipt(conn: sqlite3.Connection, transfer_id: str, attempt: str, cid: str | None,
                  fact: Receipt, observed_at: str) -> None:
-    # Same writer transaction as transfer_job; late results cannot overwrite a
-    # replacement attempt. Store no URL, cookie, response text or file names.
-    conn.execute("""INSERT INTO transfer_request_evidence
-        (transfer_id,attempt_at,drive_id,source_hash,target_cid,kind,submission,receipt_state,reason,provider_ref,observed_at)
-        SELECT id,submitted_at,drive_id,url_hash,?,transfer_type,?,?,?,?,? FROM transfer_job
-        WHERE id=? AND submitted_at=? AND submitted_at IS NOT NULL
-        ON CONFLICT(transfer_id,attempt_at) DO UPDATE SET
-            submission=excluded.submission, receipt_state=excluded.receipt_state,
-            reason=excluded.reason, provider_ref=excluded.provider_ref, observed_at=excluded.observed_at
-        WHERE transfer_request_evidence.reason='prepared'
-          AND transfer_request_evidence.drive_id=excluded.drive_id
-          AND transfer_request_evidence.source_hash=excluded.source_hash
-          AND transfer_request_evidence.target_cid=excluded.target_cid""",
-        (cid or "", fact["submission"], fact["cloud"], fact["reason"], fact["provider_ref"], observed_at, transfer_id, attempt))
+    # The ACK may arrive after a new attempt/target/selection. Only preparation
+    # creates a frozen scope; a later response is never allowed to create one.
+    job = conn.execute(_SCOPE_SQL,(transfer_id,)).fetchone()
+    if not job or not attempt or job["submitted_at"] != attempt:
+        return
+    digest = operation_digest(dict(job))
+    if fact["reason"] == "prepared":
+        conn.execute("""INSERT INTO transfer_request_evidence
+          (transfer_id,attempt_at,drive_id,source_hash,target_cid,kind,operation_sha256,submission,receipt_state,reason,provider_ref,observed_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(transfer_id,attempt_at) DO NOTHING""",
+          (transfer_id,attempt,job["drive_id"],job["url_hash"],cid or "",job["transfer_type"],digest,
+           fact["submission"],fact["cloud"],fact["reason"],fact["provider_ref"],observed_at))
+    else:
+        conn.execute("""UPDATE transfer_request_evidence SET submission=?,receipt_state=?,reason=?,provider_ref=?,observed_at=?
+          WHERE transfer_id=? AND attempt_at=? AND drive_id=? AND source_hash=? AND target_cid=? AND kind=?
+          AND operation_sha256=? AND reason='prepared'""",
+          (fact["submission"],fact["cloud"],fact["reason"],fact["provider_ref"],observed_at,transfer_id,attempt,
+           job["drive_id"],job["url_hash"],cid or "",job["transfer_type"],digest))
 
 
 def request_facts(transfer: dict, saved: dict | None) -> dict[str, Any]:
@@ -68,7 +94,7 @@ def request_facts(transfer: dict, saved: dict | None) -> dict[str, Any]:
     elif transfer.get("failure_code") in ("share_receive_rejected", "offline_link_rejected"):
         original = receipt("rejected", reason="refused")
     elif transfer.get("failure_code") == "provider_target_mismatch":
-        original = receipt("unknown", reason="target_conflict")
+        original = target_conflict(result or {})
     elif not result and transfer.get("state") == "submitting" and transfer.get("submitted_at"):
         original = receipt("prepared", reason="prepared")
     # Older background checks did not always correlate provider history to
@@ -96,25 +122,34 @@ def episode_facts(conn: sqlite3.Connection, task_id: str, *, root_id: str | None
     facts = dict(submission="unknown", cloud="unknown", reason="unconfirmed",
                  receiptAt=None, lastProviderState=None, lastProviderAt=None, fileIdentity="unknown", inventory="unverified",
                  scope="request" if tid else "no_linked_request", inventoryCheckedAt=None)
+    linked = False
     if tid:
-        row = conn.execute("""SELECT id,state,submitted_at,drive_id,url_hash,transfer_type,failure_code,
-          provider_checked_at,provider_receive_state,provider_target_cid,
-          CASE WHEN length(CAST(submit_result_json AS BLOB)) <= 262144 THEN
-            CASE WHEN json_valid(submit_result_json) THEN json_extract(submit_result_json, '$.result') END
-          END original FROM transfer_job WHERE id=?""",(tid,)).fetchone()
-        if not row:
-            return facts
-        transfer = dict(row)
-        if isinstance(transfer["original"],str):
-            try:
-                transfer["submit_result"] = {"result":json.loads(transfer["original"])}
-            except (ValueError, RecursionError):
-                pass
-        saved = conn.execute("""SELECT * FROM transfer_request_evidence
-          WHERE transfer_id=? AND attempt_at=? AND drive_id=? AND source_hash=? AND kind=?""",
-                             (tid, transfer.get("submitted_at"), transfer["drive_id"],
-                              transfer["url_hash"], transfer["transfer_type"])).fetchone()
-        facts.update(request_facts(transfer, dict(saved) if saved else None))
+        row = conn.execute("""SELECT t.id,t.state,t.submitted_at,t.drive_id,t.url_hash,t.transfer_type,t.failure_code,
+          t.target_dir,t.selected_file_ids_json,t.provider_checked_at,t.provider_receive_state,t.provider_target_cid,
+          b.drive_id AS bound_drive,b.path AS bound_path,b.cid AS bound_cid,b.expected_json AS bound_files,
+          CASE WHEN length(CAST(t.submit_result_json AS BLOB)) <= 262144 THEN
+            CASE WHEN json_valid(t.submit_result_json) THEN json_extract(t.submit_result_json, '$.result') END
+          END original FROM transfer_job t JOIN transfer_job_task l ON l.transfer_job_id=t.id AND l.task_id=?
+          LEFT JOIN transfer_target_binding b ON b.transfer_id=t.id WHERE t.id=?""",(task_id,tid)).fetchone()
+        if row and (not task.get("cloud_drive_id") or task["cloud_drive_id"] == row["drive_id"]):
+            transfer = dict(row)
+            if isinstance(transfer["original"],str):
+                try:
+                    transfer["submit_result"] = {"result":json.loads(transfer["original"])}
+                except (ValueError, RecursionError):
+                    pass
+            saved = conn.execute("""SELECT * FROM transfer_request_evidence
+              WHERE transfer_id=? AND attempt_at=? AND drive_id=? AND source_hash=? AND kind=? AND operation_sha256=?""",
+              (tid,transfer["submitted_at"],transfer["drive_id"],transfer["url_hash"],transfer["transfer_type"],
+               operation_digest(transfer))).fetchone()
+            typed = conn.execute("SELECT 1 FROM transfer_request_evidence WHERE transfer_id=? LIMIT 1",(tid,)).fetchone()
+            if saved and saved["reason"] != "target_conflict" and any(
+                c and c != saved["target_cid"] for c in (transfer["bound_cid"],transfer["provider_target_cid"])
+            ):
+                saved = None
+            if not typed or saved:
+                facts.update(request_facts(transfer, dict(saved) if saved else None))
+                linked = True
     try:
         ctx = validate_recorded_task_context(conn, task)
     except (ValueError, KeyError, TypeError):
@@ -128,7 +163,7 @@ def episode_facts(conn: sqlite3.Connection, task_id: str, *, root_id: str | None
             facts.update(inventory="present" if found else "missing", inventoryCheckedAt=generation["last_complete_at"])
         except (ValueError, KeyError, OSError):
             pass  # An unbound/unavailable inventory must never establish absence.
-    if not tid or not isinstance(ctx, FrozenDeliveryContextV2):
+    if not linked or facts["reason"] == "target_conflict" or not isinstance(ctx, FrozenDeliveryContextV2):
         return facts
     observed = conn.execute("""SELECT 1 FROM episode_task_file_evidence e
       JOIN episode_original_file_observation o ON o.id=e.observation_id
