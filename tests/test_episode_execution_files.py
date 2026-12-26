@@ -348,3 +348,28 @@ def test_organizer_directory_fence_uses_callers_sqlite_snapshot(bound, monkeypat
     assert not conn.in_transaction
     assert conn.execute('SELECT count(*) FROM delivery_transfer_submit_guard WHERE transfer_job_id=?',
                         (transfer,)).fetchone()[0] == 1
+
+
+def test_transfer_facts_api_file_proof_is_independent_of_cloud_and_inventory(bound):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.db import Database
+    from app.routes.jobs import create_router
+
+    conn, task, _, _ = received(bound)
+    assert asyncio.run(settle_received_files_async(conn, task["id"], lambda: None))
+    app = FastAPI()
+    app.include_router(create_router(SimpleNamespace(
+        config=SimpleNamespace(inventory={}, localMediaRoot="/not-mounted"),
+        db_conn=SimpleNamespace(connection=Database.get_connection),
+    )))
+    before = conn.total_changes
+    with TestClient(app) as client:
+        for _ in range(2):
+            response = client.get(f"/api/v1/jobs/media:{task['id']}/transfer-facts")
+            assert response.status_code == 200, response.text
+            data=response.json()
+            assert (data["fileIdentity"],data["inventory"],data["cloud"]) == ("matched","unverified","unknown")
+            assert response.headers["Cache-Control"] == "no-store"
+        assert client.get("/api/v1/jobs/media:missing/transfer-facts").status_code == 404
+    assert conn.total_changes == before

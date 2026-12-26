@@ -4,6 +4,7 @@ import { jobLogWindow } from "../jobLogWindow";
 import { relatedJobOrigin } from "../jobListOrigin";
 import { decisionHref,useDecisionLinks } from "../decisionInbox";
 import { BlockedSources } from "../components/BlockedSources";
+import { TransferFacts } from "../components/TransferFacts";
 import { TransferRecord } from "../components/TransferRecord";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -82,6 +83,7 @@ export function JobDetailPage() {
   const confirmation = useConfirm();
   const [uncertainJob, setUncertainJob] = useState<string | null>(null);
   const [accepted, setAccepted] = useState<{ owner: string; id: string } | null>(null);
+  const [factsFor, setFactsFor] = useState("");
   const [sourcesFor, setSourcesFor] = useState("");
   const checkOnly = uncertainJob === jobId;
   const acceptedSearch = accepted?.owner === jobId ? accepted.id : null;
@@ -179,6 +181,7 @@ export function JobDetailPage() {
     <button className={review?.record ? "primary" : undefined} disabled={action.busy}
       onClick={() => void action.run(() => Promise.all([
         detail.refetch({ throwOnError: true }),
+        queryClient.invalidateQueries({queryKey:["transfer-facts", job.id], exact:true}),
         queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
       ]), "已刷新本地记录，未查询 115")}>刷新本地记录</button>
   );
@@ -215,6 +218,7 @@ export function JobDetailPage() {
               queryClient.invalidateQueries({queryKey: ["decision-inbox"]})]);
           }} />}
         </details>}
+        {(showRecord || job.watchReason === "no_selectable_source") && <TransferFacts key={job.id} jobId={job.id} />}
         {showRecord && <TransferRecord key={job.id} job={job} />}
         {providerIsProcessing && <p role="status">
           115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
@@ -278,10 +282,11 @@ export function JobDetailPage() {
             </div>
           </details>}
         </div>}
-        {job.transferState && <details className="transfer-status panel secondary-details">
+        {job.transferState && <details className="transfer-status panel secondary-details" onToggle={event => setFactsFor(event.currentTarget.open ? job.id : "")}>
           <summary>{historicalTransfer ? "历史转存记录" : (job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")) + "详情"}<span className="disclosure-meta">{!historicalTransfer && transferStateLabel(job.transferState)}</span></summary>
+          {factsFor === job.id && !showRecord && job.watchReason !== "no_selectable_source" && <TransferFacts jobId={job.id} />}
           <div className="detail-grid">
-            {historicalTransfer && <><span>历史转存结果</span><strong>{transferStateLabel(job.transferState)}</strong></>}
+            {historicalTransfer && <><span>本地流程记录</span><strong>{transferStateLabel(job.transferState)}</strong></>}
             <span>{historicalTransfer || review?.record ? "上次记录的 115 状态" : "115 状态"}</span><strong>{historicalTransfer && !job.providerState ? "未记录" : providerStateLabel(job.providerState)}</strong>
             {job.providerCode && <><span>115 返回码</span><strong>{job.providerCode}</strong></>}
             {!historicalTransfer && job.providerReceiveId && !showRecord && <><span>接收任务</span><strong>{job.providerReceiveId}</strong></>}

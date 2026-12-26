@@ -99,6 +99,19 @@ class ConfirmedTransferPack(TransportModel):
     canReuse: bool = False
 
 
+class EpisodeTransferFacts(BaseModel):
+    scope: Literal["request", "no_linked_request"]
+    submission: Literal["prepared", "accepted", "rejected", "unknown"]
+    reason: Literal["prepared", "response", "duplicate", "refused", "unconfirmed", "target_conflict"]
+    cloud: Literal["processing", "completed", "failed", "unknown"]
+    receiptAt: str | None
+    lastProviderState: Literal["pending", "processing", "queued", "failed", "completed"] | None
+    lastProviderAt: str | None
+    fileIdentity: Literal["matched", "excludes_episode", "conflict", "unknown"]
+    inventory: Literal["present", "missing", "unverified"]
+    inventoryCheckedAt: str | None
+
+
 class TransferFileCheckOutcome(TransportModel):
     status: Literal["pending", "failed", "unknown", "temporary"]
     providerStatus: str | None = None

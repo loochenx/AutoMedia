@@ -9,6 +9,7 @@ import os
 from app.retry_after import bounded_seconds, not_before
 from app.repositories import write_transaction
 from app.application import acquisition
+from app.application.transfer_evidence import normalized_receipt, receipt
 from app.pipeline_store.common import TransferAlreadySubmittedError
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -750,6 +751,7 @@ class TransferStage:
                     "snapshotTruncated": baseline.truncated,
                 },
                 submitted_at=iso(now),
+                request_receipt=(iso(now), cid, receipt("prepared", reason="prepared")),
                 deadline_at=iso(now + timedelta(seconds=TRANSFER_CONFIRMATION_DEADLINE_SECONDS)),
                 last_checked_at=iso(now),
                 receive_phase="submitted",
@@ -796,7 +798,7 @@ class TransferStage:
                 return
             if physical_dir != target_dir:
                 result = {**result, "target_cid": cid}
-            recorded = self._record_submission(task, transfer, candidate, result, baseline)
+            recorded = self._record_submission(task, transfer, candidate, result, baseline, cid)
             if recorded is None:
                 return
             transfer = recorded
@@ -851,6 +853,7 @@ class TransferStage:
                 transfer["id"],
                 state="failed",
                 failure_code="share_not_receivable",
+                request_receipt=(transfer["submitted_at"], cid, receipt("rejected", reason="refused")),
                 receive_phase="failed",
                 provider_code=exc.provider_code,
                 provider_message=detail,
@@ -878,6 +881,7 @@ class TransferStage:
                 transfer["id"],
                 state="failed",
                 failure_code="share_receive_rejected",
+                request_receipt=(transfer["submitted_at"], cid, receipt("rejected", reason="refused")),
                 receive_phase="failed",
                 provider_code=exc.provider_code,
                 provider_message=detail,
@@ -905,6 +909,7 @@ class TransferStage:
                 transfer["id"],
                 state="failed",
                 failure_code="offline_link_rejected",
+                request_receipt=(transfer["submitted_at"], cid, receipt("rejected", reason="refused")),
                 receive_phase="failed",
                 provider_code=exc.provider_code,
                 provider_message=detail,
@@ -926,6 +931,7 @@ class TransferStage:
             self.store.update_transfer(
                 transfer["id"],
                 state="failed",
+                request_receipt=(transfer["submitted_at"], cid, receipt("unknown", reason="unconfirmed")),
                 failure_code="offline_unconfirmed"
                 if offline
                 else "share_unavailable_uncertain",
@@ -966,7 +972,7 @@ class TransferStage:
             return None
 
     def _record_submission(
-        self, task: dict, transfer: dict, candidate: dict, result: dict, baseline: TempSnapshot,
+        self, task: dict, transfer: dict, candidate: dict, result: dict, baseline: TempSnapshot, requested_cid: str | None,
     ) -> dict | None:
         self.resources.clear_share_suspicion(
             candidate.get("share_hash") or resource_share_hash(candidate["url"]),
@@ -979,12 +985,14 @@ class TransferStage:
             or None
         )
         target_cid = str(result.get("target_cid") or "").strip()
-        if provider_target and target_cid and (provider_target != target_cid):
+        if ((provider_target and target_cid and provider_target != target_cid) or
+                (requested_cid and any(target and target != requested_cid for target in (provider_target, target_cid)))):
             detail = "115 返回的目标目录与本次选择不一致"
             self.store.update_transfer(
                 transfer["id"],
                 state="failed",
                 failure_code="provider_target_mismatch",
+                request_receipt=(transfer["submitted_at"], requested_cid, receipt("unknown", reason="target_conflict")),
                 receive_phase="failed",
                 **{
                     **self._provider_transfer_fields(result, result.get("target_cid")),
@@ -1006,6 +1014,7 @@ class TransferStage:
                 transfer["id"],
                 state="failed",
                 failure_code="provider_receive_failed",
+                request_receipt=(transfer["submitted_at"], requested_cid, normalized_receipt(result)),
                 receive_phase="failed",
                 provider_terminal_at=iso(),
                 **self._provider_transfer_fields(result, result.get("target_cid")),
@@ -1043,6 +1052,7 @@ class TransferStage:
         return self.store.update_transfer(
             transfer["id"],
             state="transferring",
+            request_receipt=(transfer["submitted_at"], requested_cid, normalized_receipt(result)),
             submit_result={
                 "result": result,
                 "baselineIds": [item["id"] for item in baseline.files],

@@ -1052,6 +1052,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/jobs/{job_id}/transfer-facts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Transfer Facts */
+        get: operations["transfer_facts_api_v1_jobs__job_id__transfer_facts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/library": {
         parameters: {
             query?: never;
@@ -5046,6 +5063,47 @@ export interface components {
             targets?: components["schemas"]["EpisodeNumberingTarget"][];
             /** Worktitle */
             workTitle: string;
+        };
+        /** EpisodeTransferFacts */
+        EpisodeTransferFacts: {
+            /**
+             * Cloud
+             * @enum {string}
+             */
+            cloud: "processing" | "completed" | "failed" | "unknown";
+            /**
+             * Fileidentity
+             * @enum {string}
+             */
+            fileIdentity: "matched" | "excludes_episode" | "conflict" | "unknown";
+            /**
+             * Inventory
+             * @enum {string}
+             */
+            inventory: "present" | "missing" | "unverified";
+            /** Inventorycheckedat */
+            inventoryCheckedAt: string | null;
+            /** Lastproviderat */
+            lastProviderAt: string | null;
+            /** Lastproviderstate */
+            lastProviderState: ("pending" | "processing" | "queued" | "failed" | "completed") | null;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "prepared" | "response" | "duplicate" | "refused" | "unconfirmed" | "target_conflict";
+            /** Receiptat */
+            receiptAt: string | null;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "request" | "no_linked_request";
+            /**
+             * Submission
+             * @enum {string}
+             */
+            submission: "prepared" | "accepted" | "rejected" | "unknown";
         };
         /** EpisodeWork */
         EpisodeWork: {
@@ -12379,6 +12437,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    transfer_facts_api_v1_jobs__job_id__transfer_facts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EpisodeTransferFacts"];
                 };
             };
             /** @description Validation Error */

@@ -472,3 +472,30 @@ def test_postpublish_change_or_absent_proof_denies_previous_display(bound, monke
     with pytest.raises(InventoryUnavailable):
         library.previous_subscription_presence({("tv", 987654)})
     assert first != second and conn.execute("SELECT COUNT(*) FROM asset_delivery_receipt").fetchone()[0] == 0
+
+
+def test_transfer_facts_nas_proof_revalidates_selected_binding_and_generation(bound, monkeypatch):
+    from app.application.transfer_evidence import episode_facts
+    conn,engine,old,subscription,_ = enable(bound, monkeypatch)
+    with conn:
+        conn.execute("UPDATE pipeline_task SET state='cancelled' WHERE id=?", (old["id"],))
+    task, created = engine.store.create_task(subscription, 2, 1)
+    assert created
+    library = engine.snapshots.local_reader()
+    def facts():
+        with library.catalog.snapshot():
+            return episode_facts(conn,task["id"],root_id=library.root_id,
+                                 binding_version=library.binding_version,local_path=library.configured_path)
+    # The new task and metadata alone cannot establish delivery.
+    _file(engine,987654,2,2)
+    scan=_scan(conn,library)
+    backfill_inventory_page(conn,library.root_id,scan,checkpoint=lambda:None)
+    assert facts()["inventory"]=="missing"
+    _file(engine,987654,2,1)
+    scan=_scan(conn,library)
+    backfill_inventory_page(conn,library.root_id,scan,checkpoint=lambda:None)
+    result=facts()
+    assert (result["inventory"],result["scope"],result["fileIdentity"])==("present","no_linked_request","unknown")
+    assert result["inventoryCheckedAt"]
+    with library.catalog.snapshot():
+        assert episode_facts(conn,task["id"],root_id=library.root_id,binding_version=999,local_path=library.configured_path)["inventory"] == "unverified"

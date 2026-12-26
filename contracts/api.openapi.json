@@ -3787,6 +3787,134 @@
         "title": "EpisodeSourceResolution",
         "type": "object"
       },
+      "EpisodeTransferFacts": {
+        "properties": {
+          "cloud": {
+            "enum": [
+              "processing",
+              "completed",
+              "failed",
+              "unknown"
+            ],
+            "title": "Cloud",
+            "type": "string"
+          },
+          "fileIdentity": {
+            "enum": [
+              "matched",
+              "excludes_episode",
+              "conflict",
+              "unknown"
+            ],
+            "title": "Fileidentity",
+            "type": "string"
+          },
+          "inventory": {
+            "enum": [
+              "present",
+              "missing",
+              "unverified"
+            ],
+            "title": "Inventory",
+            "type": "string"
+          },
+          "inventoryCheckedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inventorycheckedat"
+          },
+          "lastProviderAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastproviderat"
+          },
+          "lastProviderState": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "processing",
+                  "queued",
+                  "failed",
+                  "completed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lastproviderstate"
+          },
+          "reason": {
+            "enum": [
+              "prepared",
+              "response",
+              "duplicate",
+              "refused",
+              "unconfirmed",
+              "target_conflict"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "receiptAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receiptat"
+          },
+          "scope": {
+            "enum": [
+              "request",
+              "no_linked_request"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "submission": {
+            "enum": [
+              "prepared",
+              "accepted",
+              "rejected",
+              "unknown"
+            ],
+            "title": "Submission",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "submission",
+          "reason",
+          "cloud",
+          "receiptAt",
+          "lastProviderState",
+          "lastProviderAt",
+          "fileIdentity",
+          "inventory",
+          "inventoryCheckedAt"
+        ],
+        "title": "EpisodeTransferFacts",
+        "type": "object"
+      },
       "EpisodeWork": {
         "properties": {
           "jobId": {
@@ -22039,7 +22167,7 @@
   },
   "info": {
     "title": "AutoMedia API contracts",
-    "version": "6.5.5"
+    "version": "6.6.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -25253,6 +25381,45 @@
           }
         },
         "summary": "Retry"
+      }
+    },
+    "/api/v1/jobs/{job_id}/transfer-facts": {
+      "get": {
+        "operationId": "transfer_facts_api_v1_jobs__job_id__transfer_facts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeTransferFacts"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Transfer Facts"
       }
     },
     "/api/v1/library": {
