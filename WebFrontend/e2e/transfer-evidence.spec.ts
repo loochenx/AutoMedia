@@ -78,7 +78,7 @@ test("same mounted active transfer sees updated original receipt when job polls"
   const id="media:active-r1"; let facts=0, jobs=0, done=false;
   await page.route("**/api/v1/**",async r=>{
     const path=decodeURIComponent(new URL(r.request().url()).pathname);
-    let data:any={};
+    let data:Record<string,unknown>={};
     if(path.endsWith("auth/session")) data={authenticated:true,csrfToken:"test"};
     if(path.endsWith(id)){ jobs++; data={id,kind:"media_pipeline",module:"media",title:"临时 E01",state:"running",domainTaskId:"active-r1",pipelineState:"transferring",historicalTransfer:false,transferState:"transferring",providerState:"pending",events:[]};}
     if(path.endsWith("/transfer-facts")){facts++; data={scope:"request",submission:done?"accepted":"prepared",cloud:"unknown",reason:done?"response":"prepared",fileIdentity:"unknown",inventory:"unverified"};}
