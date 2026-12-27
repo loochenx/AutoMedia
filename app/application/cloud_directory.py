@@ -16,13 +16,34 @@ from app.services.pan115 import (
     Pan115DirectoryAlreadyExistsError,
     Pan115DirectoryPendingError,
     Pan115DirectoryResponseError,
+    Pan115WashParentOverflowError,
 )
+from app.services.wash_request_fence import strict_selection
+
+
+async def _resolve_exact_child(client: Any, parent: str, cid: str, child: str) -> str | None:
+    if await client._get_dir_id(parent, fresh=True) != cid:
+        raise Pan115DirectoryError("上级目录绑定已变化")
+    try:
+        resolved = await client._get_dir_id(child, fresh=True)
+    except FileNotFoundError:
+        return None
+    if not resolved or resolved == "0" or resolved == cid:
+        raise Pan115DirectoryError("目录 CID 与上级绑定冲突")
+    return resolved
 
 
 async def _child(client: Any, parent: str, cid: str, name: str) -> str | None:
+    if strict_selection() and (parent == "/" or cid == "0"):
+        return await _resolve_exact_child(client, parent, cid, str(PurePosixPath(parent) / name))
     if await client._get_dir_id(parent, fresh=True) != cid:
         raise Pan115DirectoryError("上级目录绑定已变化")
-    rows = await client.list_bound_directory(parent, cid, max_items=2000)
+    try:
+        rows = await client.list_bound_directory(parent, cid, max_items=2000)
+    except Pan115WashParentOverflowError:
+        if not strict_selection():
+            raise
+        return await _resolve_exact_child(client, parent, cid, str(PurePosixPath(parent) / name))
     if len(rows) >= 2000:
         raise Pan115DirectoryError("上级目录清单达核对上限")
     same = [row for row in rows if row.name.casefold() == name.casefold()]

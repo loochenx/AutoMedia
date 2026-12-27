@@ -185,7 +185,8 @@ def episode_facts(conn: sqlite3.Connection, task_id: str, *, root_id: str | None
             pass
     conflict = conn.execute("""SELECT 1 FROM episode_acquisition_conflict c
       JOIN episode_original_file_observation o ON o.id=c.observation_id AND o.resource_id=c.resource_id
-      WHERE c.episode_id=? AND c.state='open' AND o.transfer_job_id=?""", (ctx.episode_identity_id,tid)).fetchone()
+      WHERE c.episode_id=? AND c.state='open' AND o.transfer_job_id=?
+        AND COALESCE(c.error_code,'') <> 'complete_files_do_not_contain_target'""", (ctx.episode_identity_id,tid)).fetchone()
     if conflict:
         facts["fileIdentity"] = "conflict"
     elif facts["fileIdentity"] == "unknown":
@@ -193,4 +194,19 @@ def episode_facts(conn: sqlite3.Connection, task_id: str, *, root_id: str | None
         annotate_file_reviews(conn, [item])
         if item.get("fileEvidence") == "excludes_episode":
             facts["fileIdentity"] = "excludes_episode"
+        else:
+            from app.application.held_transfer import verify_inherited_absence
+            from app.services.episode_identity.execution_files import received_files_exclude_target
+
+            transfer_row = conn.execute("SELECT * FROM transfer_job WHERE id=?", (tid,)).fetchone()
+            if transfer_row is not None:
+                try:
+                    verify_inherited_absence(conn, task, dict(transfer_row))
+                    facts["fileIdentity"] = "excludes_episode"
+                except (ValueError, KeyError, TypeError):
+                    try:
+                        if received_files_exclude_target(conn, task, dict(transfer_row)):
+                            facts["fileIdentity"] = "excludes_episode"
+                    except (ValueError, KeyError, TypeError):
+                        pass
     return facts

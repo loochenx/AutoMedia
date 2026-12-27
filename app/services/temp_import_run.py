@@ -981,6 +981,12 @@ class TempImportRun:
                     if not left_year or not right_year or left_year == right_year:
                         collisions.update((left_id, right_id))
         for group_id in collisions:
+            current = self.conn.execute(
+                "SELECT status FROM temp_import_group WHERE run_id=? AND group_id=?",
+                (run_id, group_id),
+            ).fetchone()
+            if current and current["status"] == "unsupported":
+                continue
             self._set_status(
                 run_id, group_id, "needs_identification", "Temp 内有同一作品或同集的多个版本"
             )

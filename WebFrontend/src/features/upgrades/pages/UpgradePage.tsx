@@ -181,9 +181,10 @@ function UpgradeWorkspace() {
   const action = useMutation({
     mutationFn: ({ url, body, method = "POST" }: { url: string; body?: object; method?: string }) =>
       api<{ id: string; state?: string }>(UPGRADE_API_BASE + url, { method, body: body ? JSON.stringify(body) : undefined }),
-    onSuccess: async (_, { url, method }) => {
+    onSuccess: async (data, { url, method }) => {
       setSelection([]);
       if (url === "upgrade-rules" || (url.startsWith("upgrade-rules/") && method === "PATCH")) setRuleDraft(null);
+      if (url === "upgrade-runs" && data?.id) openView("upgrade-runs", data.id);
       await Promise.all([
         client.invalidateQueries({ queryKey: ["upgrade"] }),
         client.invalidateQueries({ queryKey: ["decision-inbox"] }),
@@ -595,10 +596,7 @@ function UpgradeWorkspace() {
                     <button
                       className="primary"
                       disabled={busy || !canPreview || !(resolution || depth || dynamic.length)}
-                      onClick={() => action.mutate(
-                        { url: "upgrade-runs", body: { ...upgradeCommand(), policy, scopeMode, assets: pickEpisodes ? validIds : [] } },
-                        { onSuccess: response => { if (response.id) openView("upgrade-runs", response.id); } },
-                      )}
+                      onClick={() => send("upgrade-runs", { ...upgradeCommand(), policy, scopeMode, assets: pickEpisodes ? validIds : [] })}
                     >
                       预览洗版
                     </button>

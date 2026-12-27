@@ -79,7 +79,7 @@ def _library_context(services: Any, item: Dict[str, Any]) -> Dict[str, Any]:
             start = max(1, int(sub.get("start_episode") or 1))
             namespace = int(sub['tmdb_id'])
             for s,e in aired_by_tmdb.get(namespace,()):
-                if (season is None or s == int(season)) and e >= start:
+                if (s > 0 if season is None else s == int(season)) and e >= start:
                     target = coordinates.get((namespace,s,e),(namespace,s,e))
                     if target[0] == tmdb_id:
                         expected.add(target[1:])

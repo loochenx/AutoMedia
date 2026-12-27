@@ -382,7 +382,7 @@ export const subscriptionInventoryBlockLabels = {
 };
 export const assetScanLabels: Record<string, string> = {
   running: "正在扫描", staged: "等待发布", published: "已发布", incomplete: "扫描不完整",
-  rejected: "未发布", abandoned: "扫描已中断", delivery: "交付登记",
+  rejected: "未发布", abandoned: "扫描已中断", failed: "扫描失败", cancelled: "已取消", delivery: "交付登记",
 };
 export const assetObservationLabels: Record<string, string> = {
   foreign: "外部来源", unsigned: "未签名", unknown_signature: "签名未知", unverified: "未核验",

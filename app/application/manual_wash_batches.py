@@ -463,7 +463,14 @@ def get(conn, cfg, identifier) -> WashBatchReceipt:
                 or (
                     m["state"] == "waiting"
                     and m["reason"] in {"inventory_wait", "provider_wait"}
-                    and m["group_action"] == "reuse"
+                    and (
+                        m["group_action"] == "reuse"
+                        or json.loads(m["execution_json"] or "{}")
+                        .get("source", {})
+                        .get("file", {})
+                        .get("id")
+                        is not None
+                    )
                     and not m["lease_token"]
                 )
             )
@@ -587,7 +594,12 @@ def cancel(conn, cfg, identifier, cmd: WashCancel):
         # reservation. Other members remain independently observable.
         eligible = conn.execute(
             """SELECT m.id FROM wash_member m JOIN wash_group g ON g.id=m.group_id WHERE m.batch_id=?
-            AND (m.state='queued' OR (m.state='waiting' AND m.reason IN ('inventory_wait','provider_wait') AND g.action='reuse' AND m.lease_token IS NULL))
+            AND (m.state='queued' OR (
+                m.state='waiting'
+                AND m.reason IN ('inventory_wait','provider_wait')
+                AND (g.action='reuse' OR json_extract(m.execution_json,'$.source.file.id') IS NOT NULL)
+                AND m.lease_token IS NULL
+            ))
             AND m.legacy_item_id IS NULL AND m.receipt_id IS NULL""",
             (identifier,),
         ).fetchall()
@@ -646,7 +658,12 @@ def settle_expired_unused(conn, cfg, *, now=None):
         rows = conn.execute(
             """SELECT m.id,m.batch_id FROM wash_member m JOIN wash_batch b ON b.id=m.batch_id
             JOIN wash_group g ON g.id=m.group_id
-            WHERE (m.state='queued' OR (m.state='waiting' AND m.reason IN ('inventory_wait','provider_wait') AND g.action='reuse' AND m.lease_token IS NULL))
+            WHERE (m.state='queued' OR (
+                m.state='waiting'
+                AND m.reason IN ('inventory_wait','provider_wait')
+                AND (g.action='reuse' OR json_extract(m.execution_json,'$.source.file.id') IS NOT NULL)
+                AND m.lease_token IS NULL
+            ))
               AND m.legacy_item_id IS NULL AND m.receipt_id IS NULL
             AND b.root_id=? AND b.binding_version=? AND julianday(b.deadline_at)<=julianday(?)""",
             (root, binding, when.isoformat()),

@@ -32,6 +32,8 @@ def retry_seconds(value: object, now: datetime) -> int | None:
         return None
     try:
         until = parsedate_to_datetime(value.strip())
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=timezone.utc)
         return max(0, ceil((until - now).total_seconds()))
     except (TypeError, ValueError, OverflowError):
         return None

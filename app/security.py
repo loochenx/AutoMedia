@@ -19,6 +19,7 @@ from app.config import AppPaths, env_setting
 
 
 SESSION_COOKIE = "automedia_session"
+_SESSION_KEY_LOCK = threading.Lock()
 SESSION_TTL_SECONDS = 24 * 60 * 60
 REMEMBER_TTL_SECONDS = 30 * SESSION_TTL_SECONDS
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -61,11 +62,13 @@ class LoginRateLimiter:
 
     def _prune(self, key: str, now: float) -> Deque[float]:
         if key not in self._attempts and len(self._attempts) >= 4096:
-            # Use a shared bucket while all tracked clients are still active.
-            oldest = next(iter(self._attempts))
-            if not self._attempts[oldest] or now - self._attempts[oldest][-1] >= self.window_seconds:
-                del self._attempts[oldest]
-            else:
+            expired = [
+                k for k, v in self._attempts.items()
+                if not v or now - v[-1] >= self.window_seconds
+            ]
+            for k in expired:
+                del self._attempts[k]
+            if len(self._attempts) >= 4096:
                 key = "<overflow>"
         attempts = self._attempts[key]
         while attempts and now - attempts[0] >= self.window_seconds:
@@ -130,27 +133,43 @@ class SecurityManager:
         self._ensure_session_key()
 
     def _ensure_session_key(self) -> bytes:
-        if self._session_key is not None:
-            return self._session_key
-        AppPaths.ensure()
-        path: Path = AppPaths.SESSION_KEY
-        if path.exists():
-            key = path.read_bytes()
-            if len(key) < 32:
-                raise RuntimeError("Invalid session signing key")
-        else:
-            key = secrets.token_bytes(32)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(key)
-                handle.flush()
-                os.fsync(handle.fileno())
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass
-        self._session_key = key
-        return key
+        with _SESSION_KEY_LOCK:
+            if self._session_key is not None:
+                return self._session_key
+            AppPaths.ensure()
+            path: Path = AppPaths.SESSION_KEY
+            if path.exists():
+                key = path.read_bytes()
+                if len(key) < 32:
+                    raise RuntimeError("Invalid session signing key")
+            else:
+                key = secrets.token_bytes(32)
+                tmp_path = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+                fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(key)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    try:
+                        os.link(tmp_path, path)
+                    except FileExistsError:
+                        key = path.read_bytes()
+                        if len(key) < 32:
+                            raise RuntimeError("Invalid session signing key") from None
+                    except OSError:
+                        os.replace(tmp_path, path)
+                finally:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
+            self._session_key = key
+            return key
 
     def verified_account(self, username: str, password: str) -> Optional[Account]:
         account = current_account()

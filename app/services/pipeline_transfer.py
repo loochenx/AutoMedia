@@ -272,6 +272,9 @@ class TransferStage:
             if state == "completed" and transfer.get("receive_phase") == "completed":
                 outcome = "completed"
             elif state in {"failed", "cancelled"}:
+                reservation = DeliveryReservationService(self.conn).get(reservation_id)
+                if reservation.submit_attempt_count == 0:
+                    return
                 outcome = "failed"
             elif state == "transferring":
                 outcome = "accepted"
@@ -298,6 +301,19 @@ class TransferStage:
             # the reservation in reconcile_required, which is the safe state;
             # never mask the transfer stage's original result from the worker.
             logger.exception("转存预留结果回写失败：%s", task_id)
+
+    def _record_preflight_reservation_failure(self, task_id: str) -> None:
+        try:
+            task = self.store.get_task(task_id)
+            reservation_id = str(task.get("delivery_reservation_id") or "").strip()
+            transfer_id = str(task.get("transfer_job_id") or "").strip()
+            if not reservation_id or not transfer_id:
+                return
+            DeliveryReservationService(self.conn).record_preflight_failure(
+                reservation_id, transfer_id,
+            )
+        except (DeliveryReservationError, KeyError, ValueError):
+            logger.exception("转存预检失败回写预留状态失败：%s", task_id)
 
     @staticmethod
     def _transfer_terms(url: Optional[str]) -> Tuple[str, str]:
@@ -674,13 +690,25 @@ class TransferStage:
                     self.store.update_transfer(transfer["id"], state="failed", failure_code=exc.code)
                     await self._retire_share_if_corroborated(candidate, exc.code, str(exc))
                     schedule_invalid_share_retry(self.store, task, str(exc))
+                    self._record_preflight_reservation_failure(task["id"])
                     return
                 except Pan115AccessCodeError as exc:
                     self._fail_access_code(task, transfer, candidate, exc)
+                    self._record_preflight_reservation_failure(task["id"])
                     return
                 except Pan115ShareUncertainError as exc:
+                    detail = safe_error_text(exc)
+                    self.store.update_transfer(
+                        transfer["id"],
+                        state="failed",
+                        failure_code="share_preflight_failed",
+                        receive_phase="failed",
+                        provider_message=detail,
+                        provider_terminal_at=iso(),
+                    )
                     self.store.fail(task["id"], "transfer", "share_preflight_failed",
-                                    safe_error_text(exc), True, TaskState.PENDING_SEARCH)
+                                    detail, True, TaskState.PENDING_SEARCH)
+                    self._record_preflight_reservation_failure(task["id"])
                     return
                 current = self.store.get_task(task["id"])
                 if current["state"] == TaskState.CANCELLED.value or current.get("delivery_hold_reason"):
@@ -966,6 +994,11 @@ class TransferStage:
                 transfer["id"],
                 state="failed",
                 failure_code=exc.code,
+                request_receipt=(
+                    (transfer["submitted_at"], cid, receipt("unknown", reason="unconfirmed"))
+                    if transfer.get("submitted_at")
+                    else None
+                ),
                 receive_phase="failed",
                 provider_message=detail,
                 provider_terminal_at=iso(),
@@ -1996,20 +2029,32 @@ class TransferStage:
                     failure_code='provider_unconfirmed',last_checked_at=?,updated_at=?,
                     receive_check_count=coalesce(receive_check_count,0)+1,submit_result_json=?,
                     discovered_files_json=CASE WHEN ? THEN ? ELSE discovered_files_json END
-                    WHERE id=? AND state='transferring' AND updated_at=?""",
+                    WHERE id=? AND state IN ('submitting', 'transferring') AND updated_at=?""",
                     (now, now, json.dumps(evidence), verified, json.dumps(files), transfer["id"], transfer["updated_at"]))
             if saved.rowcount:
                 self.store.fail(task["id"], "transfer", "provider_unconfirmed",
                                 message + "，未重复提交", False, TaskState.PENDING_TRANSFER)
+            else:
+                self.store.release(task["id"], utcnow() + timedelta(seconds=30))
             return False
         now=iso()
+        next_state = (
+            "completed"
+            if complete
+            else ("transferring" if (files or transfer["state"] == "transferring") else "submitting")
+        )
+        next_receive_state = (
+            "completed"
+            if complete
+            else ("pending" if (files or transfer["state"] == "transferring") else transfer.get("provider_receive_state"))
+        )
         with self.conn:
             updated=self.conn.execute("""UPDATE transfer_job SET state=?,receive_phase=?,last_checked_at=?,
                 receive_check_count=coalesce(receive_check_count,0)+1,stable_observations=?,discovered_files_json=?,
                 submit_result_json=?,updated_at=?,provider_receive_state=?
-                WHERE id=? AND state='transferring' AND updated_at=?""",
-                ("completed" if complete else "transferring","completed" if complete else "discovered" if files else "waiting_confirmation",
-                 now,int(complete),json.dumps(files),json.dumps(evidence),now,"completed" if complete else "pending",
+                WHERE id=? AND state IN ('submitting', 'transferring') AND updated_at=?""",
+                (next_state,"completed" if complete else "discovered" if files else "waiting_confirmation",
+                 now,int(complete),json.dumps(files),json.dumps(evidence),now,next_receive_state,
                  transfer["id"],transfer["updated_at"]))
             if updated.rowcount and complete:
                 if "legacy" not in binding.keys():

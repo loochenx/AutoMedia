@@ -285,7 +285,9 @@ export function SystemUpdatesPage() {
     disabled={!fresh || !previewReady || !value?.available || !eligible.length || running || action.busy || !!unconfirmedAt}
     aria-busy={submitting === "update" || (running && operation === "update")}
     aria-describedby={preview ? "install-preview" : undefined}
-    onClick={() => submit("run", { services: eligible, planToken: value?.planToken ?? undefined })}>
+    onClick={() => submit("run", eligible.length === 1 && eligible[0] === "automedia"
+      ? { services: eligible, planToken: value?.planToken ?? undefined }
+      : { services: eligible })}>
     {(submitting === "update" || (running && operation === "update")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
     {applicationUpdate ? method === "web" ? "安装网页更新" : "安装并重启应用" : "安装组件更新"}
   </button>;

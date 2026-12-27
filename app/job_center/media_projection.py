@@ -203,6 +203,7 @@ class MediaJobProjection:
                     "share_invalid",
                     "share_expired",
                     "share_cancelled",
+                    "share_preflight_failed",
                 }
             )
             and not (
@@ -227,12 +228,18 @@ class MediaJobProjection:
             and task.get("completion_policy") not in {"legacy_emby", "legacy_dual"}
             and pipeline_state not in {"completed", "adopted", "cancelled"}
         )
+        episode_held = (
+            bool(task.get("episode_hold_reason"))
+            and pipeline_state not in {"completed", "adopted", "cancelled"}
+        )
         source_review = requires_episode_source_review(task)
         reservation_retry_blocked = source_review or DeliveryReservationService.requires_manual_reconciliation(task)
         if resource_wait is _UNFETCHED:
             resource_wait = resource_waits(self.conn, [task], automatic_search=self.automatic_search()).get(task["id"])
         if delivery_held:
             state = "waiting_user"
+        elif episode_held:
+            state = "waiting_resource"
         elif pipeline_state in {"completed", "adopted"}:
             state = "succeeded"
         elif pipeline_state == "failed":

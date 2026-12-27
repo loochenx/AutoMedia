@@ -35,6 +35,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [reconnectInfo, setReconnectInfo] = useState<{ problem?: number; next?: number }>({});
   const [notice, setNotice] = useState("");
   const [reconnecting, setReconnecting] = useState(false);
+  const generationRef = useRef(0);
+  const controllerRef = useRef<AbortController | null>(null);
+  const retryRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const cancelSessionCheck = useCallback(() => {
+    generationRef.current += 1;
+    clearTimeout(retryRef.current);
+    retryRef.current = undefined;
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+  }, []);
 
   const signedOut = useCallback(() => {
     configureApi({ csrf: null });
@@ -48,25 +59,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     configureApi({ onUnauthorized: signedOut });
     let disposed = false;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    let controller: AbortController;
-    let generation = 0;
     let backoff = 1000;
     let minimumRetry = 0;
     const check = async () => {
-      clearTimeout(retry);
+      clearTimeout(retryRef.current);
       if (minimumRetry > Date.now()) {
-        retry = setTimeout(() => void check(), Math.min(minimumRetry - Date.now(), 2_147_000_000));
+        retryRef.current = setTimeout(() => void check(), Math.min(minimumRetry - Date.now(), 2_147_000_000));
         return;
       }
-      const request = ++generation;
-      controller?.abort();
+      const request = ++generationRef.current;
+      controllerRef.current?.abort();
       const current = new AbortController();
-      controller = current;
+      controllerRef.current = current;
       const timeout = setTimeout(() => current.abort(), 8000);
       try {
-        const session = await api<SessionStatus>("/api/v1/auth/session", { signal: controller.signal });
-        if (disposed || generation !== request) return;
+        const session = await api<SessionStatus>("/api/v1/auth/session", { signal: current.signal });
+        if (disposed || generationRef.current !== request) return;
         backoff = 1000;
         if (session?.authenticated === true && typeof session.csrfToken === "string" && session.csrfToken) {
           configureApi({ csrf: session.csrfToken });
@@ -75,7 +83,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } else if (session?.authenticated === false) signedOut();
         else throw new ApiError(502, "暂时无法读取登录状态");
       } catch (error) {
-        if (disposed || generation !== request) return;
+        if (disposed || generationRef.current !== request) return;
         if (error instanceof ApiError && error.status === 401) {
           signedOut();
         } else {
@@ -89,13 +97,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           minimumRetry = transient && wait !== null ? Math.min(Number.MAX_SAFE_INTEGER, Date.now() + wait) : 0;
           setReconnectInfo(transient ? { next: minimumRetry || undefined } : { problem: status });
           if (transient) {
-            retry = setTimeout(() => void check(), Math.min(2_147_000_000, Math.max(backoff, minimumRetry - Date.now())));
+            retryRef.current = setTimeout(() => void check(), Math.min(2_147_000_000, Math.max(backoff, minimumRetry - Date.now())));
             backoff = Math.min(backoff * 2, 30_000);
           }
         }
       } finally {
         clearTimeout(timeout);
-        if (!disposed && generation === request) setLoading(false);
+        if (!disposed && generationRef.current === request) setLoading(false);
       }
     };
     const refresh = () => void check();
@@ -107,30 +115,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     refresh();
     return () => {
       disposed = true;
-      clearTimeout(retry);
-      controller?.abort();
+      cancelSessionCheck();
       window.removeEventListener("storage", changed);
       window.removeEventListener("automedia:refresh-session", refresh);
     };
-  }, [signedOut]);
+  }, [signedOut, cancelSessionCheck]);
 
   const login = async (username: string, password: string, remember: boolean) => {
+    cancelSessionCheck();
     const session = await post<LoginResult>("/api/v1/auth/login", { username, password, ...(remember ? { remember: true } : {}) });
+    cancelSessionCheck();
     client.clear();
     setNotice("");
+    setReconnecting(false);
     configureApi({ csrf: session.csrfToken });
     setAuthenticated(true);
+    setLoading(false);
     writeStored("automedia.auth.changed", String(Date.now()));
   };
 
   const updateAccount = async (username: string, currentPassword: string, newPassword: string | null) => {
+    cancelSessionCheck();
     await post("/api/v1/auth/account", { username, currentPassword, newPassword });
+    cancelSessionCheck();
     setNotice("账号已更新，请重新登录。");
     signedOut();
     writeStored("automedia.auth.changed", String(Date.now()));
   };
 
   const logout = async () => {
+    cancelSessionCheck();
     try {
       await timedApi("/api/v1/auth/logout", { method: "POST" });
     } catch (error) {
@@ -138,6 +152,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new Error("退出结果未确认，请重试。", { cause: error });
       }
     }
+    cancelSessionCheck();
     signedOut();
     writeStored("automedia.auth.changed", String(Date.now()));
   };

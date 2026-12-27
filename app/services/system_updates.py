@@ -252,7 +252,7 @@ class SystemUpdates:
             try:
                 result = self._submit(operation, services, automatic=automatic, request_id=request_id,
                                       plan_token=plan_token, check_first=check_first)
-            except (UpdateUnavailable, UpdateConflict):
+            except (UpdateUnavailable, UpdateConflict, ValueError):
                 store.write(request_id, {"state": "not_received"})
                 raise
             store.write(request_id, {"state": "accepted", "payload": payload})
@@ -276,10 +276,13 @@ class SystemUpdates:
         elif operation == "update":
             if plan_token is not None and (plan_token != status.planToken or selected != ["automedia"]):
                 raise UpdatePlanChanged(INSTALL_PLAN_CHANGED)
-            if ("planToken" in status.model_fields_set and status.planToken is None
-                    and any(c.id in selected and c.canUpdate and c.updateAvailable for c in status.components)):
-                raise UpdatePlanChanged("安装预览暂不可用，请重新检查更新。")
-            plan_token = status.planToken
+            if selected == ["automedia"]:
+                if ("planToken" in status.model_fields_set and status.planToken is None
+                        and any(c.id == "automedia" and c.canUpdate and c.updateAvailable for c in status.components)):
+                    raise UpdatePlanChanged("安装预览暂不可用，请重新检查更新。")
+                plan_token = status.planToken
+            else:
+                plan_token = None
             allowed = {component.id for component in status.components
                        if component.canUpdate and component.id in MANAGED_UPDATE_SERVICES}
             if not selected or any(service not in allowed for service in selected):

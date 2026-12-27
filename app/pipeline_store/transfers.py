@@ -363,6 +363,22 @@ class PipelineStoreTransfers:
         digest = resource_url_hash(url)
         share_digest = resource_share_hash(url)
         transfer_type = transfer_type_for_url(url)
+        has_upgrade_acquisition = (
+            self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='upgrade_acquisition'"
+            ).fetchone()
+            is not None
+        )
+        no_upgrade_clause_1 = (
+            "AND NOT EXISTS (SELECT 1 FROM upgrade_acquisition ua WHERE ua.transfer_id = transfer_job.id)"
+            if has_upgrade_acquisition
+            else ""
+        )
+        no_upgrade_clause_2 = (
+            "AND NOT EXISTS (SELECT 1 FROM upgrade_acquisition ua WHERE ua.transfer_id = transfer.id)"
+            if has_upgrade_acquisition
+            else ""
+        )
         row = self.conn.execute(
             # 未确认的失败记录可以被重试接手——但同一分享、同一目录后来已经转存
             # 成功，就说明那次接收其实完成了，这条失败只是履历。留着它，新任务
@@ -373,9 +389,10 @@ class PipelineStoreTransfers:
             # 各问一遍——同样的分享、同样的目录，答案不会变。但它也不是永久判决,
             # 115 隔一阵子会改口，所以只在这句话还新鲜的时候共享；过了窗口就让下
             # 一个任务重新问一次。
-            """SELECT * FROM transfer_job
+            f"""SELECT * FROM transfer_job
                WHERE COALESCE(share_hash, url_hash)=? AND drive_id=? AND target_dir=? AND transfer_type=?
                  AND id<>?
+                 {no_upgrade_clause_1}
                AND (
                  state NOT IN ('completed','failed','cancelled') OR (
                    state='failed' AND (
@@ -404,11 +421,12 @@ class PipelineStoreTransfers:
         ).fetchone()
         if row is None:
             row = self.conn.execute(
-                """SELECT transfer.* FROM transfer_job transfer
+                f"""SELECT transfer.* FROM transfer_job transfer
                    WHERE COALESCE(transfer.share_hash, transfer.url_hash) = ?
                      AND transfer.id <> ?
                      AND transfer.drive_id = ? AND transfer.target_dir = ?
                      AND transfer.transfer_type = ?
+                     {no_upgrade_clause_2}
                      AND (
                        (? = 1 AND transfer.state = 'completed') OR (
                        transfer.state = 'failed' AND (

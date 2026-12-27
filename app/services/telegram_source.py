@@ -1136,6 +1136,8 @@ class TelegramSourceService:
             scanned += 1
             await _yield_to_event_loop(scanned)
             if self._is_deleted_message(message):
+                if getattr(message, "id", None) is not None:
+                    next_cursor = int(message.id)
                 self._mark_explicitly_deleted_message(run["channel_id"], message)
                 continue
             message_date = getattr(message, "date", None)
@@ -1227,7 +1229,7 @@ class TelegramSourceService:
                 unique_resources += int(existed is None)
                 duplicates += int(existed is not None or not inserted)
         cancelled = bool(cancel_check and cancel_check())
-        completed = (reached_cutoff or processed < RECENT_INDEX_BATCH_SIZE) and not cancelled
+        completed = (reached_cutoff or scanned < RECENT_INDEX_BATCH_SIZE) and not cancelled
         with self.conn:
             self.conn.execute(
                 """UPDATE telegram_recent_index_channel SET state = ?, cursor_max_id = ?,
@@ -2136,6 +2138,24 @@ class TelegramSourceService:
             if str(exc) == "Telegram 用户账号未登录":
                 return {"state": "waiting_user", "errorCode": "telegram_not_authorized",
                         "cursor": cursor, **stats}
+            raise
+        except Exception as exc:
+            kind, code = self._classify_sync_error(exc)
+            if kind == "auth":
+                return {"state": "waiting_user", "errorCode": code,
+                        "cursor": cursor, **stats}
+            if kind == "temporary":
+                delay = getattr(exc, "seconds", None)
+                try:
+                    delay_seconds = max(5, int(delay)) if delay is not None else 300
+                except (TypeError, ValueError):
+                    delay_seconds = 300
+                return {
+                    "state": "waiting_retry", "errorCode": code,
+                    "nextRunAt": iso(utcnow() + timedelta(seconds=delay_seconds)),
+                    "cursor": cursor, **stats,
+                }
+            stats["failed"] += 1
             raise
 
     async def process_access_code_reconcile(
