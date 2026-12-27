@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../../../api";
 import type { components } from "../../../generated/api";
@@ -53,6 +53,13 @@ function UpgradeWorkspace() {
   const canonical = useDecisionLinks();
   const confirmation = useConfirm();
   const [params, setParams] = useSearchParams();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const { state } = useLocation();
   const reviewSearch = new URLSearchParams(typeof state?.jobSearch === "string" ? state.jobSearch : "");
   reviewSearch.set("view", "reviews");
@@ -181,9 +188,10 @@ function UpgradeWorkspace() {
   const action = useMutation({
     mutationFn: ({ url, body, method = "POST" }: { url: string; body?: object; method?: string }) =>
       api<{ id: string; state?: string }>(UPGRADE_API_BASE + url, { method, body: body ? JSON.stringify(body) : undefined }),
-    onSuccess: async (_, { url, method }) => {
+    onSuccess: async (data, { url, method }) => {
       setSelection([]);
       if (url === "upgrade-rules" || (url.startsWith("upgrade-rules/") && method === "PATCH")) setRuleDraft(null);
+      if (url === "upgrade-runs" && data?.id && mountedRef.current) openView("upgrade-runs", data.id);
       await Promise.all([
         client.invalidateQueries({ queryKey: ["upgrade"] }),
         client.invalidateQueries({ queryKey: ["decision-inbox"] }),
@@ -595,10 +603,7 @@ function UpgradeWorkspace() {
                     <button
                       className="primary"
                       disabled={busy || !canPreview || !(resolution || depth || dynamic.length)}
-                      onClick={() => action.mutate(
-                        { url: "upgrade-runs", body: { ...upgradeCommand(), policy, scopeMode, assets: pickEpisodes ? validIds : [] } },
-                        { onSuccess: response => { if (response.id) openView("upgrade-runs", response.id); } },
-                      )}
+                      onClick={() => send("upgrade-runs", { ...upgradeCommand(), policy, scopeMode, assets: pickEpisodes ? validIds : [] })}
                     >
                       预览洗版
                     </button>

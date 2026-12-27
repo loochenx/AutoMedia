@@ -84,7 +84,7 @@ END
 
 # A failed task needs a person only when a supported next step exists. A
 # completed receive being checked by the scheduler does not ask for a second action.
-_HUMAN_MEDIA_SQL = f"""(current_demand AND watch_reason IS NULL AND (
+_HUMAN_MEDIA_SQL = f"""(current_demand AND watch_reason IS NULL AND episode_hold_reason IS NULL AND (
     state_group='waiting_user' OR (
         state_group='failed' AND (
             ({_ATTENTION_SQL}) IS NOT NULL OR
@@ -98,6 +98,12 @@ _HUMAN_MEDIA_SQL = f"""(current_demand AND watch_reason IS NULL AND (
         )
     )
 ))"""
+_HISTORY_MEDIA_SQL = f"""(
+    (state_group IN ('completed','adopted','succeeded','cancelled','failed')
+     OR (state_group='waiting_user' AND NOT current_demand))
+    AND NOT (current_demand AND watch_reason IS NOT NULL)
+    AND NOT {_HUMAN_MEDIA_SQL}
+)"""
 _HUMAN_JOB_SQL = """(state='waiting_user' OR (
     state='failed' AND source='manual' AND retired_at IS NULL
     AND kind NOT IN ('emby_sync','presentation_observe','episode_gap_search','episode_gap_review')
@@ -193,9 +199,7 @@ class JobReadModel:
                        SUM(current_demand AND watch_reason IN ('record','incomplete_history')) AS watch_count,
                        SUM(state_group IN ('waiting_user','failed') AND current_demand AND watch_reason IN ('record','incomplete_history')) AS watch_attention,
                        SUM(dismissible) AS failed_count, SUM({_HUMAN_MEDIA_SQL}) AS human_count,
-                       SUM((state_group IN ('completed','adopted','succeeded','cancelled','failed') OR (state_group='waiting_user' AND NOT current_demand))
-                           AND NOT (current_demand AND watch_reason IS NOT NULL)
-                           AND NOT {_HUMAN_MEDIA_SQL}) AS history_count
+                       SUM({_HISTORY_MEDIA_SQL}) AS history_count
                   FROM mapped mapped_task
                  GROUP BY state_group, function_group""",
             (numbering_ids, blocked_ids, iso()),
@@ -450,9 +454,13 @@ class JobReadModel:
                     for item in selected
                     for name in MEDIA_STATE_ALIASES.get(item, (item,))
                 })
-                filters.append(
-                    f"state_group IN ({','.join('?' for _ in expanded)})"
-                )
+                state_clause = f"state_group IN ({','.join('?' for _ in expanded)})"
+                if (
+                    disposition == "history"
+                    and {"succeeded", "cancelled", "failed"}.issubset(set(selected))
+                ):
+                    state_clause = f"({state_clause} OR (state_group='waiting_user' AND NOT current_demand))"
+                filters.append(state_clause)
                 values.extend(expanded)
             if function:
                 filters.append("function_group = ?")
@@ -463,7 +471,7 @@ class JobReadModel:
             if disposition:
                 watch = "(current_demand AND COALESCE(watch_reason,'') IN ('record','incomplete_history'))"
                 filters.append({"human": _HUMAN_MEDIA_SQL, "watch": watch,
-                                "history": f"NOT {_HUMAN_MEDIA_SQL} AND NOT {watch}"}[disposition])
+                                "history": _HISTORY_MEDIA_SQL}[disposition])
             if updated_after:
                 filters.append("updated_at > ?")
                 values.append(updated_after)
@@ -535,7 +543,11 @@ class JobReadModel:
                     "resources" if job_function == "search" else job_function
                 )
             if disposition:
-                clauses.append(_HUMAN_JOB_SQL if disposition == "human" else f"NOT {_HUMAN_JOB_SQL}")
+                clauses.append(
+                    _HUMAN_JOB_SQL
+                    if disposition == "human"
+                    else f"(state IN ('succeeded','cancelled','failed') AND NOT {_HUMAN_JOB_SQL})"
+                )
             if selected:
                 clauses.append(
                     f"state IN ({','.join('?' for _ in selected)})"

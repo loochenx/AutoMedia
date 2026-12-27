@@ -121,7 +121,7 @@ class TMDBClient:
     ):
         self.api_key = api_key
         self.base_url = (base_url or DEFAULT_TMDB_API_BASE_URL).strip().rstrip("/")
-        self.proxy = proxy
+        self.proxy = (proxy or "").strip() or None
         self.tv_details_cache: Dict[int, TMDBTVDetailsResult] = {}
         self.tv_details_expiry: dict[int, float] = {}
         self.cache_lock = asyncio.Lock()
@@ -460,10 +460,10 @@ class TMDBClient:
             ],
         }
 
-    async def ping(self) -> bool:
+    async def ping(self, *, reuse: bool = True) -> bool:
         params = {"api_key": self.api_key}
         try:
-            async with service_client("tmdb", self.proxy, self._httpx_client) as client:
+            async with service_client("tmdb", self.proxy, self._httpx_client, reuse=reuse) as client:
                 resp = await client.get(f"{self.base_url}/configuration", params=params, timeout=5.0)
                 return resp.status_code == 200
         except Exception:

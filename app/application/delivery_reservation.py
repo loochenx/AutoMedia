@@ -41,6 +41,7 @@ _CONFIRMED_NO_EFFECT_FAILURES = {
     "share_invalid": None,
     "share_expired": None,
     "share_cancelled": None,
+    "share_preflight_failed": None,
 }
 TRANSFER_RECONCILIATION_CODES = frozenset({
     "share_unavailable_uncertain",
@@ -51,6 +52,8 @@ TRANSFER_RECONCILIATION_CODES = frozenset({
     "provider_target_mismatch",
     "provider_completed_no_files",
     "transfer_timeout",
+    "provider_rejected",
+    "offline_provider_failed",
     "reservation_reconciliation_required",
     "identity_prior_acquisition_requires_reconciliation",
     "identity_equivalent_reservation_requires_reconciliation",
@@ -773,6 +776,53 @@ class DeliveryReservationService:
                     phase, transfer["failure_code"] if phase == "failed" else None,
                     stamp, phase, phase, reservation_id,
                 ),
+            )
+            return self._decision(self.get(reservation_id))
+
+    def record_preflight_failure(
+        self, reservation_id: str, transfer_job_id: str,
+        *, now: datetime | None = None,
+    ) -> ReservationDecision:
+        """Close a bound reservation when share preflight fails before any submit permit."""
+        stamp = _stamp(now)
+        with _transaction(self.conn):
+            reservation = self.get(reservation_id)
+            if reservation.transfer_job_id != transfer_job_id:
+                raise DeliveryReservationError("reservation_transfer_conflict")
+            if reservation.phase == "failed" and reservation.submit_attempt_count == 0:
+                return self._decision(reservation)
+            if reservation.phase != "bound" or reservation.submit_attempt_count != 0:
+                raise DeliveryReservationError("reservation_submit_already_started")
+            guard = self.conn.execute(
+                "SELECT 1 FROM delivery_transfer_submit_guard WHERE transfer_job_id=?",
+                (transfer_job_id,),
+            ).fetchone()
+            if guard is not None:
+                raise DeliveryReservationError("reservation_submit_already_started")
+            transfer = self.conn.execute(
+                "SELECT * FROM transfer_job WHERE id=?", (transfer_job_id,),
+            ).fetchone()
+            if transfer is None:
+                raise DeliveryReservationError("reservation_transfer_missing")
+            if transfer["state"] not in {"failed", "cancelled"}:
+                raise DeliveryReservationError("reservation_transfer_state_conflict")
+            transfer_keys = set(transfer.keys())
+            remote_facts = bool(
+                transfer["provider_receive_id"]
+                or self._json_values(transfer["provider_file_refs_json"])
+                or self._json_values(transfer["discovered_files_json"])
+                or self._submit_remote_identity(transfer["submit_result_json"])
+                or (
+                    "request_receipt_json" in transfer_keys
+                    and transfer["request_receipt_json"]
+                )
+            )
+            if remote_facts:
+                raise DeliveryReservationError("reservation_remote_fact_present")
+            self.conn.execute(
+                """UPDATE delivery_reservation
+                   SET phase='failed',last_error_code=?,updated_at=? WHERE id=?""",
+                (transfer["failure_code"], stamp, reservation_id),
             )
             return self._decision(self.get(reservation_id))
 

@@ -118,6 +118,20 @@ def catalog(conn, cfg, folder, req, worker_ready=False):
                        AND (o.stale_at IS NULL OR julianday(o.stale_at)>julianday('now'))""",
                     (s["origin_id"], s["resource_id"]),
                 ).fetchone()
+                or (
+                    req.kind == "movie"
+                    and len(
+                        conn.execute(
+                            """SELECT b.id FROM resource_media_binding b
+                               JOIN catalog_media m ON m.id=b.media_id
+                               WHERE b.resource_id=? AND m.tmdb_id=? AND m.media_kind='movie'
+                                 AND b.match_state='confirmed'
+                                 AND m.release_date GLOB '[0-9][0-9][0-9][0-9]-*'""",
+                            (s["resource_id"], req.tmdbId),
+                        ).fetchall()
+                    )
+                    != 1
+                )
             ):
                 continue
             key = (
@@ -193,11 +207,15 @@ def catalog(conn, cfg, folder, req, worker_ready=False):
 def _make_run(conn, root, req, g):
     # Local read-only-origin run anchors exact existing catalog primitives. No rule,
     # implicit acquisition/permission, replacement item or task is created here.
-    target = upgrades.Policy(
-        kind=req.kind,
-        tmdbId=req.tmdbId,
-        season=req.season,
-        resolution=2160 if req.goal == "4k_hdr10_hevc" else 1080,
+    target = upgrades.Policy.model_validate(
+        {
+            "kind": req.kind,
+            "tmdbId": req.tmdbId,
+            "season": req.season,
+            "resolution": 2160 if req.goal == "4k_hdr10_hevc" else 1080,
+            "codec": planning.GOALS[req.goal][1],
+            "dynamic": ["HDR" if planning.GOALS[req.goal][2] == "HDR10" else planning.GOALS[req.goal][2]],
+        }
     )
     run = str(uuid4())
     conn.execute(
@@ -211,7 +229,22 @@ def _make_run(conn, root, req, g):
             "INSERT INTO upgrade_item(id,run_id,asset_id,version_id,state,reason) VALUES(?,?,?,?,'search','manual_source_check')",
             (item, run, asset, version),
         )
-        saved, url = acq._current(conn, root, run, item, g["resource"])
+        old = conn.execute(
+            """SELECT f.id FROM cloud_file_reference ref
+               JOIN cloud_file f ON f.id=ref.file_id
+               WHERE ref.owner=? AND ref.kind='asset' AND ref.active=1""",
+            (version,),
+        ).fetchone()
+        fmt = planning._format(conn, old["id"]) if old else None
+        saved, url = acq._current(
+            conn,
+            root,
+            run,
+            item,
+            g["resource"],
+            manual_wash_goal=req.goal,
+            current_format=fmt,
+        )
         if saved["drive_id"] != g["drive"] or url != g["url"]:
             raise ValueError("候选账号或来源变化")
         scopes.append(saved)

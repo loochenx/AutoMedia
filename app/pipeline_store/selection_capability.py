@@ -5,7 +5,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Literal
 
-from app.domain import resource_share_hash, resource_url_hash, resource_url_with_access, transfer_type_for_url
+from app.domain import resource_access_code, resource_share_hash, resource_url_hash, resource_url_with_access, transfer_type_for_url
 from app.pipeline_store.common import iso
 
 
@@ -45,7 +45,11 @@ def _share_health_key(candidate) -> str | None:
     if (candidate["transfer_type"] or transfer_type_for_url(candidate["url"])) != "share":
         return None
     # Candidate.url_hash may be an old link-check snapshot or use a different code.
-    return resource_url_hash(resource_url_with_access(candidate["url"], candidate["_access_code"]))
+    access_code = (
+        (candidate["_access_code"] if "_access_code" in candidate.keys() else None)
+        or resource_access_code(candidate["url"])
+    )
+    return resource_url_hash(resource_url_with_access(candidate["url"], access_code))
 
 
 def bad_share(conn, candidate):

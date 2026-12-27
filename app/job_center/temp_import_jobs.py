@@ -64,6 +64,7 @@ from app.services.temp_import import (
 from app.file_work import filesystem_work
 
 from .constants import (
+    _CancelledAtCheckpoint,
     _JobDeferred,
     _json,
 )
@@ -606,7 +607,7 @@ class TempImportJobs:
                             "actualPickcode": result.get("pickcode") or source.pickcode,
                             "removed": removed, "error": None})
                 save()
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, _CancelledAtCheckpoint):
                 raise
             except Exception as exc:
                 if row.get("writeAttempted"):
@@ -643,6 +644,7 @@ class TempImportJobs:
         touched: Dict[str, Dict[str, Any]] = {}
         local_root = Path(str(config.localMediaRoot))
         for row in successful:
+            self.dependencies.checkpoint(job["id"])
             group = groups[row["groupId"]]
             if row.get("removed"):
                 raise ValueError("原入库记录涉及替换，请核对原文件")
@@ -696,12 +698,15 @@ class TempImportJobs:
                 row["bindingVersion"] = writes.root["binding_version"] if writes.root else None
                 row.pop("postprocessError", None)
                 save()
+            except (asyncio.CancelledError, _CancelledAtCheckpoint):
+                raise
             except Exception as exc:
                 row["postprocessError"] = safe_error_text(exc)
                 failures += 1
                 save()
 
         for group_id, info in touched.items():
+            self.dependencies.checkpoint(job["id"])
             if data["postprocess"].get(group_id) == "scraped":
                 continue
             if any(row["status"] == "moved" and not row.get("strmDone")
@@ -714,7 +719,7 @@ class TempImportJobs:
                 await self.dependencies.scrape_metadata(scrape_job)
                 data["postprocess"][group_id] = "scraped"
                 save()
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, _CancelledAtCheckpoint):
                 raise
             except Exception as exc:
                 data["postprocess"][group_id] = "failed"

@@ -19,6 +19,7 @@ from app.retry_after import not_before
 from app.application import acquisition, upgrades
 from app.domain import is_115_share, normalize_title, resource_share_hash, resource_url_hash
 from app.repositories import require_drive_for_binding, write_transaction
+from app.services.library_inventory import InventoryUnavailable
 from app.services.pan115 import Pan115Client
 from app.services.resource_parsing import parse_resource_structure
 
@@ -59,9 +60,25 @@ class ShareFile:
 
 
 def _current(
-    conn: sqlite3.Connection, root_id: str, run_id: str, item_id: str, resource_id: str, *, automatic=False
+    conn: sqlite3.Connection,
+    root_id: str,
+    run_id: str,
+    item_id: str,
+    resource_id: str,
+    *,
+    automatic=False,
+    manual_wash_goal: str | None = None,
+    current_format=None,
 ) -> tuple[dict, str]:
-    work, sources = upgrades.catalog_source_rows(conn, run_id, item_id, root_id, automatic=automatic)
+    work, sources = upgrades.catalog_source_rows(
+        conn,
+        run_id,
+        item_id,
+        root_id,
+        automatic=automatic,
+        manual_wash_goal=manual_wash_goal,
+        current_format=current_format,
+    )
     if automatic:
         sources = [s for s in sources if s["reason"] == "upgrade" and s.get("high_confidence")
                    and not s.get("auto_excluded") and s.get("transfer_type") == "share"
@@ -705,6 +722,8 @@ async def advance(conn: sqlite3.Connection, key: str, client: Any, *, wash_guard
             url, path, cid = consume(conn, key, selection, wash_guard=wash_guard)
         except Pan115DirectoryPendingError:
             return "authorized"  # Resume read-only directory checks; no transfer was submitted.
+        except InventoryUnavailable:
+            raise
         except (ValueError, Pan115DirectoryError):
             # Only cancel a not-yet-consumed permit; another runner could have
             # committed the claim already, including if its response is delayed.

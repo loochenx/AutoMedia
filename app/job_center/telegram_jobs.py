@@ -132,8 +132,14 @@ class TelegramJobs:
         items = list(metadata.get("items") or [])
         cursor = max(0, min(int(metadata.get("cursor") or 0), len(items)))
 
+        keys = ("processed", "recovered", "noCode", "unavailable", "failed")
+        base = {key: int(metadata.get(key) or 0) for key in keys}
+
         def checkpoint(next_cursor: int, stats: Dict[str, int]) -> None:
-            metadata.update({"cursor": next_cursor, **stats})
+            metadata.update({
+                "cursor": next_cursor,
+                **{key: base[key] + int(stats.get(key) or 0) for key in keys},
+            })
             self.dependencies.jobs.update_metadata(job["id"], metadata)
             self.dependencies.jobs.progress(
                 job["id"], "read", "正在回读 Telegram 原消息",
@@ -146,11 +152,7 @@ class TelegramJobs:
         )
         metadata.update({
             "cursor": int(result.get("cursor") or cursor),
-            "processed": int(result.get("processed") or metadata.get("processed") or 0),
-            "recovered": int(result.get("recovered") or metadata.get("recovered") or 0),
-            "noCode": int(result.get("noCode") or metadata.get("noCode") or 0),
-            "unavailable": int(result.get("unavailable") or metadata.get("unavailable") or 0),
-            "failed": int(result.get("failed") or metadata.get("failed") or 0),
+            **{key: base[key] + int(result.get(key) or 0) for key in keys},
         })
         self.dependencies.jobs.update_metadata(job["id"], metadata)
         state = result.get("state")
@@ -183,8 +185,14 @@ class TelegramJobs:
         items = list(metadata.get("items") or [])
         cursor = max(0, min(int(metadata.get("cursor") or 0), len(items)))
 
+        keys = ("processed", "corrected", "cleared", "review", "unavailable", "failed")
+        base = {key: int(metadata.get(key) or 0) for key in keys}
+
         def checkpoint(next_cursor: int, stats: Dict[str, int]) -> None:
-            metadata.update({"cursor": next_cursor, **stats})
+            metadata.update({
+                "cursor": next_cursor,
+                **{key: base[key] + int(stats.get(key) or 0) for key in keys},
+            })
             self.dependencies.jobs.update_metadata(job["id"], metadata)
             self.dependencies.jobs.progress(
                 job["id"], "read", "正在复核 Telegram 多网盘访问码",
@@ -195,8 +203,8 @@ class TelegramJobs:
             items, cursor, checkpoint,
             cancel_check=lambda: self.dependencies.jobs.cancelled(job["id"]),
         )
-        for key in ("processed", "corrected", "cleared", "review", "unavailable", "failed"):
-            metadata[key] = int(result.get(key) or metadata.get(key) or 0)
+        for key in keys:
+            metadata[key] = base[key] + int(result.get(key) or 0)
         metadata["cursor"] = int(result.get("cursor") or cursor)
         self.dependencies.jobs.update_metadata(job["id"], metadata)
         state = result.get("state")

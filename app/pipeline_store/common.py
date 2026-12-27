@@ -20,7 +20,7 @@ SHARED_NOT_RECEIVABLE_WINDOW = timedelta(hours=6)
 # 重试这两类失败时，要回到「换个源」而不是「把同一份包再收一次」：115 拒收过的
 # 分享再问一遍多半还是拒收；已经完整收在手里、一个文件也对不上的包，再收一次收到
 # 的还是同样几个文件。
-_RETRY_FROM_SEARCH_CODES = {"share_not_receivable", "file_not_matched"}
+_RETRY_FROM_SEARCH_CODES = {"share_not_receivable", "file_not_matched", "share_preflight_failed"}
 
 
 class TransferAlreadySubmittedError(RuntimeError):

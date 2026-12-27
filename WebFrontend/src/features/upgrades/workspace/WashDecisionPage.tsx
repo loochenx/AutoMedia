@@ -95,7 +95,7 @@ export function WashDecisionPage({id,modal=false}:{id:string;modal?:boolean}){
       setParams(prev=>{const next=new URLSearchParams(prev);next.set("batch",batchId);return next;},{replace:true,state:location.state});
   },[batchId,params,setParams,location.state]);
   const back=origin||"/jobs/inbox";
-  const fromWash=origin&&/^\/library\/[\w-]+\/wash/.test(origin);
+  const fromWash=origin&&/^\/library\/[\w%:-]+\/wash(?:\?|$)/.test(origin);
   const nav=fromWash?<DetailBackLink to={origin!}>返回洗版</DetailBackLink>:location.state?.decision?
     <ReviewNextLink inline={modal} compact={modal}/>:<DetailBackLink to={back} state={{reviewFocus:id}}>返回待办</DetailBackLink>;
   const wrap=(body:ReactNode)=><div className="wash-space">{modal?<Dialog title="核对版本" className="decision-dialog" onClose={()=>navigate(back,{replace:true})}>{body}</Dialog>:
@@ -111,7 +111,8 @@ function WashDecisionBody({batchId,memberId,origin,inboxTitle}:{batchId:string;m
   const query=useQuery({queryKey:["wash-decision",batchId,memberId],queryFn:({signal})=>readWashDecision(batchId,memberId,signal),
     retry:false,staleTime:0,refetchOnMount:"always"});
   const [clock,setClock]=useState(Date.now);
-  const mediaId=origin?.match(/^\/library\/([\w-]+)\/wash(?:\?|$)/)?.[1];
+  const rawMediaId=origin?.match(/^\/library\/([\w%:-]+)\/wash(?:\?|$)/)?.[1];
+  const mediaId=rawMediaId?(()=>{try{return decodeURIComponent(rawMediaId);}catch{return rawMediaId;}})():undefined;
   const library=useQuery({queryKey:["library-item",mediaId],enabled:!!mediaId,queryFn:({signal})=>api<LibraryDetail>("/api/v1/library/"+encodeURIComponent(mediaId!),{signal})});
   useEffect(()=>{
     const expires=query.data&&Date.parse(query.data.expiresAt);
@@ -132,7 +133,7 @@ function WashDecisionBody({batchId,memberId,origin,inboxTitle}:{batchId:string;m
     </div>}
     {done?<div role="status" className="wash-line"><strong>{done.choice==="keep"?"已保留原版":"已确认换用此版"}</strong>
       {done.choice==="accept"&&<p className="muted">换版结果请查看原批次。</p>}
-      {origin&&/^\/library\/[\w-]+\/wash/.test(origin)&&<Link className="button-link" to={origin} replace>查看洗版结果</Link>}
+      {origin&&/^\/library\/[\w%:-]+\/wash(?:\?|$)/.test(origin)&&<Link className="button-link" to={origin} replace>查看洗版结果</Link>}
     </div>:query.isPending?<Loading>正在核对待办…</Loading>:query.error?<ErrorState error={query.error}/>:d&&<>
       <div className="wash-line">
         {title&&title!=="洗版"&&<p className="muted">{title}</p>}

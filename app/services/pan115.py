@@ -165,6 +165,15 @@ class Pan115DirectoryAlreadyExistsError(Pan115DirectoryError):
         super().__init__("115 返回目录已存在")
 
 
+class Pan115WashParentOverflowError(Pan115DirectoryError):
+    """A parent directory exceeds the bounded strict wash listing window."""
+
+    code = "directory_parent_overflow"
+
+    def __init__(self, detail: str = "上级目录条目超过单页核对上限"):
+        super().__init__(detail)
+
+
 PERMANENT_SHARE_CODES = {
     "share_expired": "share_expired",
     "expired": "share_expired",
@@ -1020,8 +1029,11 @@ class Pan115Client:
                 count = _nonnegative_provider_int(r.get("count"))
                 response_offset = r.get("offset")
                 response_cid = r.get("cid")
-                if (count is None or (wash_read and (len(rows) > page_limit or count > page_limit))
-                        or expected_total not in (None, count)
+                if count is None:
+                    raise Pan115DirectoryError("原转存目录分页结果不完整或已变化")
+                if wash_read and (len(rows) > page_limit or count > page_limit):
+                    raise Pan115WashParentOverflowError()
+                if (expected_total not in (None, count)
                         or (response_offset is not None and _nonnegative_provider_int(response_offset) != offset)
                         or (response_cid not in (None, "") and str(response_cid) != cid)
                         or offset + len(rows) > count

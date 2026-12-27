@@ -172,7 +172,7 @@ export function UpgradeRunDetail({
                       onClick={() =>
                         onSend("upgrade-runs", {
                           ...upgradeCommand(),
-                          policy: result.policy,
+                          policy: { ...result.policy, autoAcquire: false, autoReplace: false },
                           scopeMode: "selected",
                           assets: [i.asset_id],
                         })

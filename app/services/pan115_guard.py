@@ -546,6 +546,8 @@ class Pan115RequestCoordinator:
                 retry_after=retry_after,
             )
         if status >= 400:
+            if retry_after is not None or RISK_PATTERN.search(_response_message_text(response)):
+                raise Pan115RiskError("115 返回请求频率限制", retry_after)
             raise Pan115PermanentError(
                 f"115 拒绝了这次请求（HTTP {status}）",
                 status_code=status,
@@ -640,10 +642,7 @@ class Pan115GuardRegistry:
         return [coordinator.status() for coordinator in cls._coordinators.values()]
 
     @classmethod
-    async def reset(cls, drive_id: str) -> None:
-        coordinator = cls._coordinators.pop(drive_id, None)
-        if coordinator:
-            await coordinator.close()
+    def _clear_runtime_state(cls, drive_id: str) -> None:
         conn = Database.connect()
         try:
             with conn:
@@ -654,6 +653,14 @@ class Pan115GuardRegistry:
                 )
         finally:
             conn.close()
+
+    @classmethod
+    async def reset(cls, drive_id: str) -> None:
+        cls._clear_runtime_state(drive_id)
+        coordinator = cls._coordinators.pop(drive_id, None)
+        if coordinator:
+            await coordinator.close()
+        cls._clear_runtime_state(drive_id)
 
     @classmethod
     async def close_all(cls) -> None:

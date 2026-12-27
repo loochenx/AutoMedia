@@ -41,12 +41,12 @@ export function useDecisionLinks(needCapabilities=false){
 export function decisionOrigin(raw:unknown):string|null{
   if(typeof raw!=="string" || raw.length>1600 || !raw.startsWith("/") || raw.startsWith("//") || /[\\#]/.test(raw))return null;
   const u=new URL(raw,"https://return.invalid");
-  if(u.origin!=="https://return.invalid" || !/^\/(?:subscriptions(?:\/(?:gaps|archived|[\w-]+))?|library\/(?:import|upgrades|[\w-]+\/wash)|resources(?:\/(?:files|transfers|recycle|[\w-]+))?|jobs(?:\/(?:inbox|queue|follow|[\w%:-]+))?)$/.test(u.pathname))return null;
+  if(u.origin!=="https://return.invalid" || !/^\/(?:subscriptions(?:\/(?:gaps|archived|[\w-]+))?|library\/(?:import|upgrades|[\w%:-]+\/wash)|resources(?:\/(?:files|transfers|recycle|[\w-]+))?|jobs(?:\/(?:inbox|queue|follow|[\w%:-]+))?)$/.test(u.pathname))return null;
   const params=new URLSearchParams();
   for(const key of ["subscriptionId","season","episode","filter","offset","receipt","ep","query","kind","state","scope","after","view","status","run","group","item","entry","function","attention"]){
     const value=u.searchParams.get(key);if(value!==null && value.length<=768)params.set(key,value);
   }
-  if(/^\/library\/[\w-]+\/wash$/.test(u.pathname)){
+  if(/^\/library\/[\w%:-]+\/wash$/.test(u.pathname)){
     const allowed=new URLSearchParams();
     for(const key of ["query","kind","libraryId","status","season","washPreview","view","run","ep"]){
       const value=u.searchParams.get(key);if(value!==null&&value.length<=768)allowed.set(key,value);

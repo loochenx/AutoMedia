@@ -106,7 +106,7 @@ function ScopedWorkspace({ title, work, scope, seasons, select, tab, setTab, adm
     enabled:!!stock.data && !stock.error,retry:false,refetchInterval:q=>q.state.data?.some(isActive)?3000:false});
   const oldApi = batches.error instanceof ApiError && [404,405].includes(batches.error.status);
   const enabled = !oldApi && (batches.isSuccess || !!stock.data && !!readPlanHash(stock.data));
-  const focus = useQuery({queryKey:["wash-batches","detail",work,focusBatch],enabled:!!focusBatch&& /^[\w-]{1,100}$/.test(focusBatch) && !!stock.data &&
+  const focus = useQuery({queryKey:["wash-batches","detail",work,scope,focusBatch],enabled:!!focusBatch&& /^[\w-]{1,100}$/.test(focusBatch) && !!stock.data &&
       batches.isSuccess && !batches.data?.some(b=>b.id===focusBatch),
     queryFn:async({signal})=>{
       const b=await readBatch(focusBatch!,signal);
@@ -115,7 +115,8 @@ function ScopedWorkspace({ title, work, scope, seasons, select, tab, setTab, adm
     },retry:false,refetchInterval:q=>q.state.data&&isActive(q.state.data)?3000:false});
   const receipt = admission.receipt && batchIntersects(scope,admission.receipt) ? admission.receipt : null;
   const allBatches=batches.data?batches.data.filter(b=>batchIntersects(scope,b)):undefined;
-  const historyBatches=allBatches&&focus.data&&!allBatches.some(b=>b.id===focus.data!.id)?[focus.data,...allBatches]:allBatches;
+  const focusItem=focus.data&&batchIntersects(scope,focus.data)?focus.data:undefined;
+  const historyBatches=allBatches&&focusItem&&!allBatches.some(b=>b.id===focusItem.id)?[focusItem,...allBatches]:allBatches;
   const historyProps={title,batches:historyBatches,receipt,loading:batches.isFetching||focus.isFetching,error:oldApi?null:batches.error||focus.error,enabled,admission,
     onRefresh:()=>{void batches.refetch();if(focus.isError)void focus.refetch();},focusBatch,focusEpisode};
   const known = [...new Set([...seasons, ...(stock.data?.seasons ?? []), ...(!stock.data && scope.scope === "season" ? [scope.season] : [])])].sort((a,b) => a-b);

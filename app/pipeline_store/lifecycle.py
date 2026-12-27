@@ -750,6 +750,15 @@ class PipelineStoreLifecycle:
                 DeliveryReservationService(self.conn).prepare_confirmed_no_effect_retry(task_id, commit=False)
             elif DeliveryReservationService.requires_manual_reconciliation(task):
                 raise ValueError("原转存结果仍需人工核对，不能再次提交 115")
+            else:
+                reservation = DeliveryReservationService(self.conn).get(
+                    task["delivery_reservation_id"],
+                )
+                if (
+                    reservation.submit_attempt_count > 0
+                    or reservation.phase in {"reconcile_required", "submitted", "completed"}
+                ):
+                    raise ValueError("原转存结果仍需人工核对，不能再次提交 115")
         # A season-pack transfer is one provider operation shared by several
         # episode tasks.  Retry the group once instead of letting every failed
         # episode submit the same 115 share independently.

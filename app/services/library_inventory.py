@@ -566,7 +566,7 @@ class FilesystemLibrary(EpisodeCache):
                 for sub in subscriptions:
                     source_tmdb = sub["tmdb_id"]
                     for season, episode in aired_by_id.get(source_tmdb, ()):
-                        if (sub["season"] is not None and season != sub["season"]) or episode < (sub["start_episode"] or 1):
+                        if (season <= 0 if sub["season"] is None else season != sub["season"]) or episode < (sub["start_episode"] or 1):
                             continue
                         source = (source_tmdb, season, episode)
                         target_tmdb, target_season, target_episode = coordinates.get(source, source)

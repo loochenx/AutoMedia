@@ -892,6 +892,7 @@ def _issued(conn, item):
 def _defer(conn, claim, reason, delay):
     with write_transaction(conn):
         row = _member(conn, claim["id"], claim["token"])
+        issued = _issued(conn, row["legacy_item_id"])
         pending = (
             row["legacy_item_id"]
             and conn.execute(
@@ -900,7 +901,13 @@ def _defer(conn, claim, reason, delay):
                 (row["legacy_item_id"],),
             ).fetchone()
         )
-        if pending:
+        if batches._timestamp(row["deadline_at"]) <= now():
+            if issued or pending:
+                _stop_ambiguous_locked(conn, row, claim)
+            else:
+                _fail_unused_locked(conn, row, claim, "authorization_expired")
+            return
+        if pending or issued:
             progress = json.loads(row["execution_json"] or "{}")
             attempts = int(progress.get("originalObservationFailures", 0)) + 1
             progress["originalObservationFailures"] = attempts
@@ -908,10 +915,7 @@ def _defer(conn, claim, reason, delay):
                 "UPDATE wash_member SET execution_json=? WHERE id=?",
                 (json.dumps(progress), row["id"]),
             )
-            if (
-                attempts > len(OBSERVE_BACKOFF_MINUTES)
-                or batches._timestamp(row["deadline_at"]) <= now()
-            ):
+            if attempts > len(OBSERVE_BACKOFF_MINUTES):
                 _stop_ambiguous_locked(conn, row, claim)
                 return
             delay = max(delay, OBSERVE_BACKOFF_MINUTES[attempts - 1] * 60)
@@ -981,53 +985,56 @@ def _stop_ambiguous(conn, claim):
         _stop_ambiguous_locked(conn, _member(conn, claim["id"], claim["token"]), claim)
 
 
+def _fail_unused_locked(conn, row, claim, reason):
+    if _issued(conn, row["legacy_item_id"]):
+        return False  # An uncertain original operation must not be released.
+    if row["legacy_item_id"]:
+        identifier = row["legacy_item_id"]
+        conn.execute(
+            "UPDATE organize_plan SET state='cancelled',version=version+1 WHERE id=? AND intent='manual_wash'",
+            (identifier,),
+        )
+        conn.execute(
+            "UPDATE upgrade_item SET state='cancelled',reason=? WHERE id=?",
+            (reason, identifier),
+        )
+        conn.execute(
+            "UPDATE upgrade_run SET state='cancelled',version=version+1 WHERE id=(SELECT run_id FROM upgrade_item WHERE id=?)",
+            (identifier,),
+        )
+        conn.execute(
+            "UPDATE cloud_file_reference SET active=0 WHERE kind='upgrade' AND owner=?",
+            (identifier,),
+        )
+        frozen = json.loads(row["frozen_json"])
+        if frozen.get("undo"):
+            conn.execute(
+                """UPDATE recycle_entry SET state=?,version=version+1
+                WHERE id=? AND version=? AND state='restoring'""",
+                (
+                    frozen.get("entry_state", "protected"),
+                    frozen["entry"],
+                    frozen["entry_version"] + 1,
+                ),
+            )
+            if reason == "protected_file_unavailable":
+                conn.execute(
+                    "UPDATE cloud_file SET state='unknown' WHERE id=? AND state='protected'",
+                    (frozen["source"]["file"]["id"],),
+                )
+    conn.execute(
+        """UPDATE wash_member SET state='failed',reason=?,lease_token=NULL,lease_until=NULL,
+        next_at=NULL,updated_at=? WHERE id=? AND lease_token=?""",
+        (reason, now().isoformat(), row["id"], claim["token"]),
+    )
+    batches.event(conn, row["batch_id"], "failed", {"reason": reason}, member_id=row["id"])
+    batches._release_groups(conn, row["batch_id"])
+    return True
+
+
 def _fail_unused(conn, claim, reason):
     with write_transaction(conn):
-        row = _member(conn, claim["id"], claim["token"])
-        if _issued(conn, row["legacy_item_id"]):
-            return False  # An uncertain original operation must not be released.
-        if row["legacy_item_id"]:
-            identifier = row["legacy_item_id"]
-            conn.execute(
-                "UPDATE organize_plan SET state='cancelled',version=version+1 WHERE id=? AND intent='manual_wash'",
-                (identifier,),
-            )
-            conn.execute(
-                "UPDATE upgrade_item SET state='cancelled',reason=? WHERE id=?",
-                (reason, identifier),
-            )
-            conn.execute(
-                "UPDATE upgrade_run SET state='cancelled',version=version+1 WHERE id=(SELECT run_id FROM upgrade_item WHERE id=?)",
-                (identifier,),
-            )
-            conn.execute(
-                "UPDATE cloud_file_reference SET active=0 WHERE kind='upgrade' AND owner=?",
-                (identifier,),
-            )
-            frozen = json.loads(row["frozen_json"])
-            if frozen.get("undo"):
-                conn.execute(
-                    """UPDATE recycle_entry SET state=?,version=version+1
-                    WHERE id=? AND version=? AND state='restoring'""",
-                    (
-                        frozen.get("entry_state", "protected"),
-                        frozen["entry"],
-                        frozen["entry_version"] + 1,
-                    ),
-                )
-                if reason == "protected_file_unavailable":
-                    conn.execute(
-                        "UPDATE cloud_file SET state='unknown' WHERE id=? AND state='protected'",
-                        (frozen["source"]["file"]["id"],),
-                    )
-        conn.execute(
-            """UPDATE wash_member SET state='failed',reason=?,lease_token=NULL,lease_until=NULL,
-            next_at=NULL,updated_at=? WHERE id=? AND lease_token=?""",
-            (reason, now().isoformat(), row["id"], claim["token"]),
-        )
-        batches.event(conn, row["batch_id"], "failed", {"reason": reason}, member_id=row["id"])
-        batches._release_groups(conn, row["batch_id"])
-        return True
+        return _fail_unused_locked(conn, _member(conn, claim["id"], claim["token"]), claim, reason)
 
 
 def _settle_known_unapplied(conn, claim, reason):

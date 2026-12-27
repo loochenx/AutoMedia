@@ -158,7 +158,7 @@ def create_router(services: Any) -> APIRouter:
                      and (not payload.httpProxy or payload.httpProxy == services.http_proxy))
         key = (payload.tmdbAPIKey or (CredentialStore.get("tmdb.api_key") if use_saved else "") or "").strip()
         if not key: raise HTTPException(400, "TMDB API Key 不能为空")
-        if not await TMDBClient(key, payload.httpProxy, base_url).ping(): raise HTTPException(400, "TMDB 连接或密钥验证失败")
+        if not await TMDBClient(key, payload.httpProxy, base_url).ping(reuse=False): raise HTTPException(400, "TMDB 连接或密钥验证失败")
         return {"status": "success", "message": "TMDB 连接成功"}
 
     @router.post("/test/pansou", response_model=PansouTestResult, response_model_exclude_unset=True)
@@ -166,10 +166,10 @@ def create_router(services: Any) -> APIRouter:
         if not payload.pansouAPIAddress.strip(): raise HTTPException(400, "盘搜地址不能为空")
         same_address = payload.pansouAPIAddress.strip().rstrip("/") == (services.config.pansouAPIAddress or "").strip().rstrip("/")
         token = (payload.pansouToken or (CredentialStore.get("pansou.api_token") if same_address else "") or "").strip()
-        engine = PansouSearchEngine(payload.pansouAPIAddress.strip(), None, token)
+        engine = PansouSearchEngine(payload.pansouAPIAddress.strip(), services.http_proxy, token)
         try:
             async with asyncio.timeout(10):
-                health = await engine.health()
+                health = await engine.health(reuse=False)
                 result = health.get("data", health)
                 if not isinstance(result, dict):
                     raise ValueError("invalid health response")

@@ -49,9 +49,13 @@ class SearchStage:
         ):
             return
         transfer = self.store.get_transfer(task["transfer_job_id"])
-        if transfer.get("selected_file_ids") or (
-            task["failure_code"] == "share_receive_rejected"
-            and not self.store.known_invalid_resource(transfer["url"])
+        if (
+            transfer.get("selected_file_ids")
+            or task["failure_code"] == "share_preflight_failed"
+            or (
+                task["failure_code"] == "share_receive_rejected"
+                and not self.store.known_invalid_resource(transfer["url"])
+            )
         ):
             return
         subscription = self.dependencies.subscription(task["subscription_id"])

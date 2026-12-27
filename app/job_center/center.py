@@ -1350,6 +1350,7 @@ class JobCenter:
             "resource_link_check",
             "resource_permanent_recheck",
             "subscription_restart",
+            "upgrade_catalog_search",
         }
         # 计时分两层：外层是这类作业端到端花了多久，内层单独把等进程级锁
         # 的时间摘出来。两者差得远就说明慢在跨 lane 抢锁，而不是作业本身。

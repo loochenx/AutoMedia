@@ -64,6 +64,8 @@ class ExternalSourceError(RuntimeError):
 def _check_feed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
+    if ip.is_loopback:
+        return
     if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
         raise ExternalSourceError("invalid_address")
 
@@ -426,7 +428,8 @@ class FeedClient:
     def __init__(self, source: ExternalSourceTest, proxy: str | None, checkpoint: Callable[[], None] | None):
         address = public_address(source)
         self.source = source
-        self.proxy = None if PansouSearchEngine._is_private_endpoint(address) else proxy or None
+        normalized_proxy = (proxy or "").strip() or None
+        self.proxy = None if PansouSearchEngine._is_private_endpoint(address) else normalized_proxy
         self.checkpoint = checkpoint
 
     async def _get(

@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from http.cookiejar import DefaultCookiePolicy
 from typing import Any
 
+import anyio
 import httpx
 
 
@@ -45,7 +46,8 @@ class ClientSlot:
             if not self._users[client]:
                 del self._users[client]
                 if client is not self._client:
-                    await client.aclose()
+                    with anyio.CancelScope(shield=True):
+                        await client.aclose()
 
     async def close(self) -> None:
         client, self._client = self._client, None

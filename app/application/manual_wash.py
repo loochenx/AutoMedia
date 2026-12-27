@@ -122,9 +122,9 @@ def _declared(name, goal, current, *, partial=False):
     if "4K" in words or "UHD" in words:
         res.add(2160)
     codecs = set()
-    if re.search(r"\b[HX][. ]?265\b", name, re.I) or "HEVC" in words or "X265" in words:
+    if re.search(r"(?:^|[^A-Za-z0-9])[HX][. ]?265(?=$|[^A-Za-z0-9])", name, re.I) or "HEVC" in words or "X265" in words or "H265" in words:
         codecs.add("H.265")
-    if words & {"H264", "X264", "AVC", "AV1", "VP9"} or re.search(r"\bH\.264\b", name, re.I):
+    if words & {"H264", "X264", "AVC", "AV1", "VP9"} or re.search(r"(?:^|[^A-Za-z0-9])H\.264(?=$|[^A-Za-z0-9])", name, re.I):
         codecs.add("other")
     dynamic = words & {"SDR", "HDR10", "DV", "HLG", "DOVI"}
     if re.search(r"HDR10\s*(?:\+|PLUS)|DOLBY[ ._-]*VISION", name, re.I):
@@ -705,7 +705,7 @@ def _cached_sources(conn, req, root, eligible, pool):
                 continue
             entry = _source(
                 pool,
-                (m["drive_id"], m["share_hash"]),
+                (m["drive_id"], m["share_hash"], m["run_id"]),
                 title,
                 "acquire",
                 "declared",

@@ -139,6 +139,12 @@ def compare(policy: Policy, old: dict, new: dict, name: str, size: int) -> str:
             return "downgrade"
         elif goal and a < goal and b > a:
             better = True
+    if policy.codec:
+        old_codec = old.get("codec")
+        if old_codec is None:
+            return "unknown"
+        if old_codec != policy.codec:
+            better = True
     return "upgrade" if better else "unchanged"
 
 
@@ -315,7 +321,16 @@ def select_frozen_option(conn, run_id: str, item_id: str, file_id: str, version_
     conn.execute("UPDATE upgrade_item SET file_id=?,reason=? WHERE id=?", (file_id, candidate["reason"], item_id))
 
 
-def catalog_source_rows(conn, run_id: str, item_id: str, root_id: str, *, automatic=False) -> tuple[dict, list[dict]]:
+def catalog_source_rows(
+    conn,
+    run_id: str,
+    item_id: str,
+    root_id: str,
+    *,
+    automatic: bool = False,
+    manual_wash_goal: str | None = None,
+    current_format=None,
+) -> tuple[dict, list[dict]]:
     """Private exact catalog look-up; results contain provider credentials."""
     from app.resource_catalog import ResourceCatalog
     from app.domain import has_auto_exclusion
@@ -374,12 +389,21 @@ def catalog_source_rows(conn, run_id: str, item_id: str, root_id: str, *, automa
         ).fetchone():
             continue
         value = specs(source["title"])
-        reason = compare(policy, old, value, source["title"], 0)
-        if reason not in {"upgrade", "unknown"}:
-            continue
+        if manual_wash_goal is not None and current_format is not None:
+            from app.application import manual_wash
+
+            if not manual_wash._declared(source["title"], manual_wash_goal, current_format, partial=True):
+                continue
+            reason = "upgrade"
+        else:
+            reason = compare(policy, old, value, source["title"], 0)
+            if reason not in {"upgrade", "unknown"}:
+                continue
         result.append({**source, "specs": value, "reason": reason})
     # An automatic caller must see every candidate from the bounded search, and
     # refuse a saturated page instead of assuming it contains the only source.
+    if manual_wash_goal is not None:
+        return {**dict(work), "identity": identity}, result
     return {**dict(work), "identity": identity}, (
         result if automatic and len(sources) < 30 else ([] if automatic else result[:MAX_PREVIEW_OPTIONS])
     )

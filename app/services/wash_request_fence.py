@@ -88,10 +88,10 @@ def capture_read_budget(method: str) -> Callable[[], None] | None:
     remaining, authorize = budget
 
     def check():
-        if authorize is not None:
-            authorize()
         if remaining[0] <= 0:
             raise WashReadBudgetExceeded("换版本轮核对次数已达上限")
+        if authorize is not None:
+            authorize()
         remaining[0] -= 1
 
     return check

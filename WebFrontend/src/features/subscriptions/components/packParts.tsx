@@ -379,9 +379,17 @@ export function PackFillDialog({
               if (button.isConnected) {
                 if (!scanId) onClose(result.transferId);
                 else {
-                  const updated = await scan.refetch();
-                  if (button.isConnected && updated.isSuccess && !updated.data?.preview?.rows.some(row => row.options.length)) onClose(result.transferId);
-                  else if (updated.isSuccess) setPosted("");
+                  setParams(previous => {
+                    const next = new URLSearchParams(previous);
+                    setPackOperation(next, scope, null);
+                    return next;
+                  }, { replace: true });
+                  try {
+                    const updated = await scan.refetch();
+                    if (button.isConnected && updated.isSuccess && !updated.data?.preview?.rows.some(row => row.options.length)) onClose(result.transferId);
+                  } finally {
+                    if (button.isConnected) setPosted("");
+                  }
                 }
               }
               return result;

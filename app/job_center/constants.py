@@ -34,7 +34,7 @@ LANE_KINDS = {
         "episode_gap_search", "episode_gap_review", "resource_feed_sync", "resource_prewarm", "subscription_resource_refresh", "pansou_search",
         "resource_link_check", "resource_permanent_recheck", "share_cherry_pick",
         "season_alias_probe", "episode_metadata_sync", "episode_source_projection",
-        "resource_reparse",
+        "resource_reparse", "upgrade_track_probe", "upgrade_catalog_search",
     },
     "sync": {
         "telegram_sync", "telegram_recent_index",
@@ -258,6 +258,8 @@ CASE
   WHEN delivery_hold_reason IS NOT NULL
        AND COALESCE(completion_policy, '') NOT IN ('legacy_emby', 'legacy_dual')
        AND state NOT IN ('completed', 'adopted', 'cancelled') THEN 'waiting_user'
+  WHEN episode_hold_reason IS NOT NULL
+       AND state NOT IN ('completed', 'adopted', 'cancelled') THEN 'waiting_resource'
   WHEN state = 'failed' THEN 'failed'
   -- 终态先判。走到头的任务身上常留着上一轮排期的 next_run_at，谁也不会去清它；
   -- 把 next_run_at 的分支放在前面，已入库的一集就会被报成「等待重试」。

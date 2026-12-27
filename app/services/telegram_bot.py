@@ -292,7 +292,11 @@ class TelegramBotInbox:
         self.conn = conn
         # 读作业状态走自己的连接。API 的那条是给 HTTP 请求的，后台任务不借——
         # test_runtime_owners_use_distinct_sqlite_connections 守着这条。
-        self.jobs = JobReadModel(conn, JobStore(conn))
+        self.jobs = JobReadModel(
+            conn,
+            JobStore(conn),
+            manual_pack_gaps=lambda sub_id: self.pipeline.manual_pack_gaps(sub_id),
+        )
         self.subscription_queries = SubscriptionQueries(conn, lambda: self.services.config)
         self.task: Optional[asyncio.Task] = None
         self.scan_task: Optional[asyncio.Task] = None
@@ -504,7 +508,12 @@ class TelegramBotInbox:
                         raise
                     except Exception:
                         logger.exception("Telegram 更新处理失败")
-                await self._flush_groups()
+                try:
+                    await self._flush_groups()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Telegram 媒体组刷新失败")
         finally:
             await self._close_poll_client()
 
@@ -519,7 +528,8 @@ class TelegramBotInbox:
                     raise
                 except Exception:
                     logger.exception("补集扫描跟进失败：%s", watch.job_id)
-                    self.watches.remove(watch)
+                    if watch in self.watches:
+                        self.watches.remove(watch)
 
     # ---------- 分发 ----------
 
@@ -554,10 +564,15 @@ class TelegramBotInbox:
             if slot["due"] > now:
                 continue
             del self._groups[key]
-            await self._on_text(
-                str(slot["chat_id"]),
-                "\n".join(part for part in slot["parts"] if part),
-            )
+            try:
+                await self._on_text(
+                    str(slot["chat_id"]),
+                    "\n".join(part for part in slot["parts"] if part),
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Telegram 媒体组消息处理失败：%s", key)
 
     # ---------- 第一屏 ----------
 
@@ -714,7 +729,8 @@ class TelegramBotInbox:
         state = str(scan.get("state") or "")
         if state in {"queued", "running"}:
             return
-        self.watches.remove(watch)
+        if watch in self.watches:
+            self.watches.remove(watch)
         if state != "succeeded" or not scan.get("preview"):
             await self._send(
                 watch.chat_id, render_scan_failure(watch.title, scan.get("error")),
@@ -727,7 +743,7 @@ class TelegramBotInbox:
             watch.title, watch.preview, watch.token,
         )
         watch.card_message_id = await self._send(watch.chat_id, body, markup)
-        if not (markup.get("inline_keyboard") or [[]])[0]:
+        if not (markup.get("inline_keyboard") or [[]])[0] and watch in self.watches:
             self.watches.remove(watch)
 
     async def _on_take_all(self, watch: ScanWatch, message_id: Optional[int]) -> None:
