@@ -44,6 +44,7 @@ test.beforeEach(async ({ page }) => {
       if (pathname === "/api/v1/jobs/job-1") return job;
       if (pathname === "/api/v1/telegram/stats") return { channelCount: 2, channelHealth: "ok" };
       // 配置中心那三处是「一行一个」的溢出菜单，一行不够，得有好几行才试得出来。
+      if (pathname === "/api/v1/drives/115/risk-status") return [];
       if (pathname === "/api/v1/drives") {
         return [
           { id: "d1", name: "我的115网盘", loginApp: "web", credentialConfigured: true, capabilities: null },
