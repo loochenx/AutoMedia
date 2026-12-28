@@ -156,6 +156,15 @@ class TransferRecoveryReview(TransportModel):
     fileCheckOutcome: TransferFileCheckOutcome | None = None
 
 
+class ExactPriorFilePreflight(TransportModel):
+    # Local eligibility is NOT authorization, a cloud observation, or delivery.
+    localCandidate: bool
+    canImport: Literal[False]
+    reasonCode: Literal["no_local_candidate", "placeholder_changed",
+                        "original_account_unproven", "exact_reader_unavailable"]
+    reason: str
+
+
 class TransferRemoteCheck(TransportModel):
     status: Literal["not_found", "incomplete", "unconfirmed", "matched", "unmatched"]
     reason: str

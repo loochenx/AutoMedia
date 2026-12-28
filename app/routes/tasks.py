@@ -15,7 +15,7 @@ from app.contracts.api_console import (
     TaskActionResult,
     TaskCandidateItem,
 )
-from app.contracts.api_responses import TaskResponse, TransferFilePage
+from app.contracts.api_responses import ExactPriorFilePreflight, TaskResponse, TransferFilePage
 from app.services.pan115 import Pan115DirectoryError
 from app.services.pan115_guard import (
     Pan115CircuitOpenError, Pan115CredentialError, Pan115PermanentError,
@@ -160,6 +160,12 @@ def create_router(services: Any) -> APIRouter:
             "skippedTransferTypes": sorted({item.get("transfer_type") for item in skipped}),
             "candidates": to_camel(services.api_pipeline.store.candidates(task_id)),
         }
+
+    @router.get("/tasks/{task_id}/prior-file-preflight", response_model=ExactPriorFilePreflight)
+    async def exact_prior_file_preflight(task_id: str):
+        """单文件复用的本地预检；不访问 115、不发放入库授权、不回退目录扫描。"""
+        with _transfer_file_errors():
+            return services.api_pipeline.transfer_recovery.exact_prior_file_preflight(task_id)
 
     @router.get("/tasks/{task_id}/transfer-files", response_model=TransferFilePage, response_model_exclude_unset=True)
     async def transfer_files(task_id: str, verify: bool = False):

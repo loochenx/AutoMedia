@@ -2794,6 +2794,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{task_id}/prior-file-preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Exact Prior File Preflight
+         * @description 单文件复用的本地预检；不访问 115、不发放入库授权、不回退目录扫描。
+         */
+        get: operations["exact_prior_file_preflight_api_v1_tasks__task_id__prior_file_preflight_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{task_id}/recheck-transfer-files": {
         parameters: {
             query?: never;
@@ -5178,6 +5198,25 @@ export interface components {
             revision: number;
             /** Seriesid */
             seriesId: string;
+        };
+        /** ExactPriorFilePreflight */
+        ExactPriorFilePreflight: {
+            /**
+             * Canimport
+             * @constant
+             */
+            canImport: false;
+            /** Localcandidate */
+            localCandidate: boolean;
+            /** Reason */
+            reason: string;
+            /**
+             * Reasoncode
+             * @enum {string}
+             */
+            reasonCode: "no_local_candidate" | "placeholder_changed" | "original_account_unproven" | "exact_reader_unavailable";
+        } & {
+            [key: string]: unknown;
         };
         /** ExternalSourceCreate */
         ExternalSourceCreate: {
@@ -15877,6 +15916,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskActionResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exact_prior_file_preflight_api_v1_tasks__task_id__prior_file_preflight_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExactPriorFilePreflight"];
                 };
             };
             /** @description Validation Error */

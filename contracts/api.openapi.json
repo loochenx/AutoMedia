@@ -4093,6 +4093,42 @@
         "title": "EpisodeWorkView",
         "type": "object"
       },
+      "ExactPriorFilePreflight": {
+        "additionalProperties": true,
+        "properties": {
+          "canImport": {
+            "const": false,
+            "title": "Canimport",
+            "type": "boolean"
+          },
+          "localCandidate": {
+            "title": "Localcandidate",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "reasonCode": {
+            "enum": [
+              "no_local_candidate",
+              "placeholder_changed",
+              "original_account_unproven",
+              "exact_reader_unavailable"
+            ],
+            "title": "Reasoncode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "localCandidate",
+          "canImport",
+          "reasonCode",
+          "reason"
+        ],
+        "title": "ExactPriorFilePreflight",
+        "type": "object"
+      },
       "ExternalSourceCreate": {
         "additionalProperties": false,
         "properties": {
@@ -30543,6 +30579,46 @@
           }
         },
         "summary": "Confirm Prior File"
+      }
+    },
+    "/api/v1/tasks/{task_id}/prior-file-preflight": {
+      "get": {
+        "description": "单文件复用的本地预检；不访问 115、不发放入库授权、不回退目录扫描。",
+        "operationId": "exact_prior_file_preflight_api_v1_tasks__task_id__prior_file_preflight_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExactPriorFilePreflight"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Exact Prior File Preflight"
       }
     },
     "/api/v1/tasks/{task_id}/recheck-transfer-files": {

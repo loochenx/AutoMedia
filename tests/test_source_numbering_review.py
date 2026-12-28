@@ -391,6 +391,53 @@ def test_original_acquisition_preview_uses_current_numbering_without_writes(
     assert recovery.review(task_id).reason_code == PRIOR_ACQUISITION
     history = engine.store.get_task(original["id"])
     old_evidence = engine.store.get_transfer(transfer["id"])
+    # The daily/exact-only route must never use the ordinary directory verification
+    # path, including on refresh or when a client mistakenly POSTs to it.
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes.tasks import create_router
+
+    exact_app = FastAPI()
+    exact_app.include_router(create_router(SimpleNamespace(api_pipeline=engine)))
+    endpoint = f"/tasks/{task_id}/prior-file-preflight"
+    changes = conn.total_changes
+    with TestClient(exact_app) as http:
+        view = http.get(endpoint)
+        assert view.status_code == 200
+        assert http.get(endpoint).json() == view.json()
+        assert view.json()["canImport"] is False
+        assert view.json()["localCandidate"] is (scenario != "partial")
+        assert view.json()["reasonCode"] == (
+            "no_local_candidate" if scenario == "partial" else "original_account_unproven"
+        )
+        assert "reuseToken" not in view.json() and "mock-pc" not in view.text
+        assert http.post(endpoint, json={"operationId": "unexpected"}).status_code == 405
+    fake_drive.list.assert_not_awaited()
+    fake_drive.offload.assert_not_awaited()
+    assert conn.total_changes == changes
+    if scenario == "matched":
+        from app.application.transfer_evidence import receipt, save_receipt
+        # Even excellent local provenance must not activate the directory reader.
+        conn.execute("SAVEPOINT test_bound_attempt")
+        try:
+            save_receipt(conn, transfer["id"], timing, None,
+                         receipt("prepared", reason="prepared"), timing, "synthetic-account")
+            save_receipt(conn, transfer["id"], timing, None, receipt("accepted"), timing)
+            assert recovery.exact_prior_file_preflight(task_id) == {
+                "localCandidate": True, "canImport": False, "reasonCode": "exact_reader_unavailable",
+                "reason": "已匹配历史文件，但当前不支持按文件 ID 核验。",
+            }
+            # The original accepted response must not be assigned to a later attempt.
+            conn.execute("UPDATE transfer_request_evidence SET attempt_at='other-attempt' WHERE transfer_id=?",
+                         (transfer["id"],))
+            assert recovery.exact_prior_file_preflight(task_id)["reasonCode"] == "original_account_unproven"
+            conn.execute("UPDATE delivery_reservation SET submit_attempt_count=1 WHERE id=?", (reservation.id,))
+            assert recovery.exact_prior_file_preflight(task_id)["reasonCode"] == "placeholder_changed"
+        finally:
+            conn.execute("ROLLBACK TO test_bound_attempt")
+            conn.execute("RELEASE test_bound_attempt")
+        fake_drive.list.assert_not_awaited()
+        fake_drive.offload.assert_not_awaited()
     if scenario in {"different_file", "changed_numbering"}:
         with pytest.raises(ValueError):
             asyncio.run(recovery.inspect_remote(task_id))

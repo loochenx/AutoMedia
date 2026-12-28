@@ -855,6 +855,35 @@ class CompletedTransferRecovery:
         ).fetchone()
         return tuple(row) if row is not None else None
 
+    def exact_prior_file_preflight(self, task_id: str) -> Row:
+        """Local-only assessment. Never obtain a drive client or issue a legacy reuse token."""
+        from app.services.filesystem_catalog.query import CatalogQuery
+
+        def result(candidate: bool, code: str, reason: str) -> Row:
+            return dict(localCandidate=candidate, canImport=False, reasonCode=code, reason=reason)
+
+        with CatalogQuery(self.conn).snapshot():
+            proposal = self._prior_file_snapshot(task_id)
+            if proposal is None:
+                return result(False, "no_local_candidate", "没有可唯一匹配本集的原文件记录。")
+            if self._unused_placeholder(task_id, proposal) is None:
+                return result(True, "placeholder_changed", "当前任务已变化，不能复用历史文件。")
+            # A drive configuration ID can be reused across accounts. Only the
+            # accepted original attempt can supply evidence of its principal.
+            bound = self.conn.execute(
+                """SELECT 1 FROM transfer_request_evidence e JOIN transfer_job t
+                   ON t.id=e.transfer_id AND t.submitted_at=e.attempt_at AND t.drive_id=e.drive_id
+                   AND t.url_hash=e.source_hash AND t.transfer_type=e.kind
+                   WHERE t.id=? AND e.drive_id=? AND e.submission='accepted' AND e.reason='response'
+                   AND length(trim(e.account_key))>0""",
+                (proposal.transfer_id, proposal.drive_id),
+            ).fetchone()
+            if not bound:
+                return result(True, "original_account_unproven", "已匹配历史文件，但无法确认原转存账号。")
+            # Do not substitute the transfer-status endpoint, a directory listing,
+            # or another credential. This adapter currently lacks an exact file lookup.
+            return result(True, "exact_reader_unavailable", "已匹配历史文件，但当前不支持按文件 ID 核验。")
+
     async def confirm_prior_file(self, task_id: str, operation_id: str, token: str) -> Row:
         from app.application.acquisition import register_files
         from app.services.episode_identity.files import attach_task_file_evidence, record_original_observation
