@@ -160,6 +160,12 @@ test("通知面板适配窄屏，清空后即时更新列表和未读数", async
     }
 
     await panel.getByRole("button", { name: "清空通知" }).click();
+    const confirmation = page.getByRole("dialog", { name: "清空通知？" });
+    await confirmation.getByRole("button", { name: "取消" }).click();
+    expect(cleared).toBe(false);
+    await expect(panel.getByRole("button", { name: "清空通知" })).toBeFocused();
+    await panel.getByRole("button", { name: "清空通知" }).click();
+    await confirmation.getByRole("button", { name: "确认清空" }).click();
     await expect(panel.getByText("暂无通知")).toBeVisible();
     await expect(page.locator(".notify-bell")).toHaveAccessibleName("通知");
     await expect.poll(() => reconcileReads).toBe(1);
