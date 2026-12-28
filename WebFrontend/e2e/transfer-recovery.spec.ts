@@ -47,6 +47,8 @@ for (const mode of ["resume", "timeout", "adopt"] as const) {
     });
     await page.goto(`/subscriptions/sub-recovery?episode=1x3&task=task-recovery&action=${timeout ? "check-transfer" : "files"}`);
     if (timeout) {
+      expect(checks).toBe(0);
+      await page.getByRole("button",{name:"查询 115 目录"}).click();
       await expect(page.getByRole("dialog")).toContainText("原远端提交结果仍需核实");
       await expect(page.getByRole("button", { name: "确认用于本集" })).toHaveCount(0);
       expect(confirms).toBe(0);

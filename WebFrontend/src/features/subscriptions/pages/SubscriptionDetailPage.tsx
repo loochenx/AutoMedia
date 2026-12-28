@@ -26,7 +26,9 @@ import { SubscriptionInventoryNotice } from "../components/SubscriptionInventory
 import { SubscriptionPreferences, type PreferenceChanges } from "../components/SubscriptionPreferences";
 import { readJobSubscriptionVisit } from "../../jobs/jobSubscriptionVisit";
 import { jobDetailUrl } from "../../jobs/presentation";
-import { candidateDialogTitle, fileReviewSuccessMessage, SubscriptionCandidates, TransferFileDialog } from "../components/TransferFilePicker";
+import { PriorFileRecord } from "../../jobs/components/PriorFileRecord";
+import { fileReviewSuccessMessage, mediaReceiptId } from "../../jobs/fileReviewReceipt";
+import { candidateDialogTitle, SubscriptionCandidates, TransferFileDialog } from "../components/TransferFilePicker";
 
 const refreshResultLabels: Record<string, string> = {
   eligible: "等待刷新",
@@ -183,15 +185,20 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   if (!detail.data) return <>{back}<Empty>订阅不存在或已被清理</Empty></>;
 
   if(episodeAction && canonical===undefined) return <>{back}<Loading /></>;
+  const matchingEpisodes = [...(detail.data.episodes || []), ...(detail.data.movieTask ? [detail.data.movieTask] : [])].filter(row =>
+    row.taskId && (!candidateTaskId || row.taskId === candidateTaskId) && (!focusEpisode || row.season + "x" + row.episode === focusEpisode));
+  const exactEpisode = matchingEpisodes.length === 1 && (candidateTaskId || focusEpisode) ? matchingEpisodes[0] : null;
+  const priorFile = exactEpisode?.failure?.code === "identity_prior_acquisition_requires_reconciliation" || exactEpisode?.watchReason === "incomplete_history";
+  if (episodeAction && candidateTaskId && !exactEpisode) return <>{back}<Empty>这项待办已结束或无法对应到本集</Empty><Button variant="outline" onClick={closeCandidates}>查看订阅</Button></>;
   if(episodeAction && canonical){
-    const candidates=[...(detail.data.episodes || []),...(detail.data.movieTask?[detail.data.movieTask]:[])].filter(row=>
-      row.taskId && (!candidateTaskId || row.taskId===candidateTaskId) &&
-      (!focusEpisode || row.season+"x"+row.episode===focusEpisode));
+    const candidates=matchingEpisodes;
     const origin=new URLSearchParams(params);
     origin.delete("action");origin.delete("task");
     const to=location.pathname+(origin.size?"?"+origin:"");
     if(candidates.length!==1 || (!candidateTaskId && !focusEpisode))
       return <>{back}<Empty>这项待办已结束或无法对应到本集</Empty><Link to={to}>查看订阅</Link></>;
+    if (priorFile && candidates[0].taskId) return <Navigate replace to={jobDetailUrl("media:" + candidates[0].taskId)}
+      state={{ subscriptionBack: to, subscriptionParentState: returnState, showPriorFile: candidates[0].taskId }} />;
     if (urlAction === "candidates" && candidates[0].watchReason === "no_selectable_source")
       return <Navigate replace to={jobDetailUrl("media:" + candidates[0].taskId)} state={{ subscriptionBack: to }} />;
     return <Navigate replace to={decisionHref("media:"+candidates[0].taskId,undefined,undefined,to)} state={{
@@ -376,6 +383,11 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     <>
       {back}
       <ReviewNextLink/>
+      {returnState?.fileReview?.subscription === subscriptionId && returnState.fileReview.episode === focusEpisode &&
+        <p className="action-notice success" role="status">{fileReviewSuccessMessage(returnState.fileReview.kind)}{" "}
+          {mediaReceiptId(returnState.fileReview.jobId) && <Link to={jobDetailUrl(returnState.fileReview.jobId)}
+          state={{ fileReceiptOrigin: { result: returnState.fileReview.jobId, task: returnState.fileReview.source,
+            parent: { subscriptionBack: location.pathname + location.search } }, subscriptionBack: location.pathname + location.search }}>查看任务结果</Link>}</p>}
       <PageHeader title={detail.data.title || "订阅详情"} actions={compact ? [] : actions} />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
@@ -523,6 +535,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         </Dialog>
       )}
       {["files", "check-transfer"].includes(params.get("action") || "") && candidateTaskId && (
+        (priorFile || (urlAction === "check-transfer" && exactEpisode?.failure?.code !== "transfer_timeout")) ?
+          <Dialog title="旧文件记录" onClose={closeCandidates}><PriorFileRecord taskId={candidateTaskId} /></Dialog> :
         <TransferFileDialog
           key={candidateTaskId}
           taskId={candidateTaskId}
@@ -531,8 +545,11 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
           onClose={closeCandidates}
           onDone={refresh}
           onConfirmed={result => {
-            closeCandidates();
-            action.report({ tone: "success", message: fileReviewSuccessMessage(result) });
+            const next = new URLSearchParams(params);
+            next.delete("action");next.delete("task");next.delete("scan");
+            setSearchParams(next, { replace: true, state: { ...returnState, fileReview: { ...result,
+              source: "media:" + candidateTaskId, subscription: subscriptionId, episode: focusEpisode } } });
+            action.clearFeedback();
           }}
         />
       )}

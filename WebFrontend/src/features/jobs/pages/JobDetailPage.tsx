@@ -7,6 +7,8 @@ import { relatedJobOrigin } from "../jobListOrigin";
 import { decisionHref,useDecisionLinks } from "../decisionInbox";
 import { BlockedSources } from "../components/BlockedSources";
 import { TransferFacts } from "../components/TransferFacts";
+import { mediaReceiptId } from "../fileReviewReceipt";
+import { PriorFileRecord } from "../components/PriorFileRecord";
 import { TransferRecord } from "../components/TransferRecord";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -85,6 +87,7 @@ export function JobDetailPage() {
   const confirmation = useConfirm();
   const [uncertainJob, setUncertainJob] = useState<string | null>(null);
   const [accepted, setAccepted] = useState<{ owner: string; id: string } | null>(null);
+  const [priorFor, setPriorFor] = useState(() => typeof returnState?.showPriorFile === "string" ? "media:" + returnState.showPriorFile : "");
   const [factsFor, setFactsFor] = useState("");
   const [sourcesFor, setSourcesFor] = useState("");
   const checkOnly = uncertainJob === jobId;
@@ -175,12 +178,14 @@ export function JobDetailPage() {
     state: { ...returnState, episodeActionBack: `${jobDetailUrl(job.id)}${returnQuery}`, jobReturnState: returnState },
   });
   const canCancel = job.canCancel && !workPending && !review;
-  const canResume = review && job.deliveryHeld && job.canRetry && !workPending;
-  const showRecord = review?.record && !workPending;
+  const canResume = review && review.code !== "prior_file" && job.deliveryHeld && job.canRetry && !workPending;
+  const showRecord = review?.record && review.code !== "prior_file" && !workPending;
   const showReason = currentReason && currentReason !== stateLabelText && !workPending &&
     !(showRecord && ["provider_unconfirmed", "offline_unconfirmed", "identity_original_transfer_review"].includes(job.error?.code || ""));
   const showMore = canCancel || canResume || (originalTransferReview && !review?.record);
-  const readRecord = originalTransferReview && (
+  const prior = review?.code === "prior_file";
+  const readRecord = prior && job.domainTaskId ? <Button type="button" variant="outline" aria-expanded={priorFor === job.id}
+    onClick={() => setPriorFor(priorFor === job.id ? "" : job.id)}>{review.label}</Button> : originalTransferReview && (
     <Button variant={review?.record ? "default" : "outline"} disabled={action.busy}
       onClick={() => void action.run(() => Promise.all([
         detail.refetch({ throwOnError: true }),
@@ -285,9 +290,10 @@ export function JobDetailPage() {
             </div>
           </details>}
         </div>}
+        {prior && priorFor === job.id && job.domainTaskId && <PriorFileRecord key={job.id} taskId={job.domainTaskId} />}
         {job.transferState && <details className="transfer-status panel secondary-details" onToggle={event => setFactsFor(event.currentTarget.open ? job.id : "")}>
           <summary>{historicalTransfer ? "历史转存记录" : (job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")) + "详情"}<span className="disclosure-meta">{!historicalTransfer && transferStateLabel(job.transferState)}</span></summary>
-          {factsFor === job.id && !showRecord && job.watchReason !== "no_selectable_source" && <TransferFacts jobId={job.id} parentUpdatedAt={detail.dataUpdatedAt} />}
+          {factsFor === job.id && !showRecord && job.watchReason !== "no_selectable_source" && <TransferFacts jobId={job.id} readOnly={prior} parentUpdatedAt={detail.dataUpdatedAt} />}
           <div className="detail-grid">
             {historicalTransfer && <><span>本地流程记录</span><strong>{transferStateLabel(job.transferState)}</strong></>}
             <span>上次记录的 115 状态</span><strong>{historicalTransfer && !job.providerState ? "未记录" : providerStateLabel(job.providerState)}</strong>
@@ -315,7 +321,7 @@ export function JobDetailPage() {
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
         {originalTransfer && <Button asChild variant="outline"><Link to={`/jobs/${encodeURIComponent(originalTransfer.id)}`}>{originalTransfer.title}</Link></Button>}
         {logWindow.query && <Button asChild variant="outline"><Link className="job-log-link" to={`/manage?${logWindow.query}`}>查看同期运行日志</Link></Button>}
-        <DiagnosticDetails key={`${job.id}:${originalTransferReview}`} url={diagnosticUrl} showOriginalTransfer={originalTransferReview} />
+        <DiagnosticDetails key={`${job.id}:${originalTransferReview}`} url={diagnosticUrl} showOriginalTransfer={originalTransferReview || prior} />
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>
           {logWindow.note && <p className="muted">{logWindow.note}</p>}
@@ -350,6 +356,9 @@ export function JobDetailPage() {
 function BackLink() {
   const { state, search: locationSearch } = useLocation();
   const {jobId = ""} = useParams();
+  const source = state?.fileReceiptOrigin;
+  if (source?.result === jobId && mediaReceiptId(source.task) && source.task !== jobId)
+    return <DetailBackLink to={jobDetailUrl(source.task)} state={source.parent}>返回原任务</DetailBackLink>;
   const inbox = readInboxReturn(state?.inboxReturn, jobId);
   if (inbox) return <DetailBackLink to={inbox.inboxPath+(inbox.search ? "?"+inbox.search : "")} state={{reviewFocus:inbox.originId,reviewFocusExact:true}}>返回待办</DetailBackLink>;
   const gaps = gapOriginUrl(new URLSearchParams(locationSearch), state?.gapSearch);

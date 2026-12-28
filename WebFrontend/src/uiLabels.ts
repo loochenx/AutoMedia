@@ -154,7 +154,7 @@ const linkStateLabels: Record<string, string> = {
 };
 
 export const transferReviewLabels = {
-  prior_download: { action: "查找已有文件", reason: "同一资源有过下载记录，可检查能否复用" },
+  prior_download: { action: "查看旧文件记录", reason: "同一资源有过下载记录，尚未核实能否用于本集" },
   timeout: { action: "检查下载目录", reason: "等待转存超时，需要确认文件是否已到达" },
   record: { action: "查看转存记录", reason: "原请求的处理结果未确认" },
   files: { action: "查看文件处理方式", reason: "查看原转存记录与可用操作" },

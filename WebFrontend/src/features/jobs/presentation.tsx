@@ -158,8 +158,15 @@ const originalTransferReviewCodes = new Set([
 type ReviewJob = Pick<JobSummary, "watchReason" | "canReviewHeldTransfer" | "kind" | "state" | "error" | "deliveryHeld" | "deliveryHoldCode" |
   "subscriptionId" | "season" | "episode" | "domainTaskId" | "id">;
 
+export function isPriorFileJob(job: Pick<JobSummary, "kind" | "watchReason" | "error">) {
+  return job.kind === "media_pipeline" && (job.watchReason === "incomplete_history"
+    || job.error?.code === "identity_prior_acquisition_requires_reconciliation");
+}
+
 export function episodeReviewAction(job: ReviewJob) {
   if (job.kind !== "media_pipeline") return null;
+  if (isPriorFileJob(job)) return { code: "prior_file" as const, label: transferReviewLabels.prior_download.action,
+    href: jobDetailUrl(job.id), record: true };
   if (job.watchReason === "no_selectable_source") return null;
   if (job.watchReason) return { code: "original_request" as const, label: "查看转存记录", href: jobDetailUrl(job.id), record: true };
   if (job.canReviewHeldTransfer && job.deliveryHeld && job.subscriptionId && job.domainTaskId) {
@@ -173,9 +180,6 @@ export function episodeReviewAction(job: ReviewJob) {
     return { code: "numbering" as const, label: "核对编号", href: subscriptionUrl(job, "mapping"), record: false };
   }
   if (job.state === "failed" && !job.deliveryHeld && job.subscriptionId && job.domainTaskId) {
-    if (code === "identity_prior_acquisition_requires_reconciliation") {
-      return { code: "original_request" as const, label: transferReviewLabels.prior_download.action, href: subscriptionUrl(job, "check-transfer"), record: false };
-    }
     if (code === "transfer_timeout") {
       return { code: "original_request" as const, label: transferReviewLabels.timeout.action, href: subscriptionUrl(job, "check-transfer"), record: false };
     }
@@ -187,7 +191,7 @@ export function episodeReviewAction(job: ReviewJob) {
 }
 
 export function tracksOriginalTransfer(job: ReviewJob) {
-  return job.kind === "media_pipeline" &&
+  return job.kind === "media_pipeline" && !isPriorFileJob(job) &&
     (episodeReviewAction(job)?.record === true || job.error?.code === "transfer_timeout");
 }
 

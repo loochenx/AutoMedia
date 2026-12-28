@@ -120,6 +120,8 @@ test("待办区分本地记录、115 目录和本集文件，读取记录不访�
     const items = rows.filter(row => !key || row.id === key);
     return r.fulfill({ json: { items, total: items.length, nextCursor: null, asOf: "now" } });
   });
+  await page.route("**/api/v1/tasks/prior_download/prior-file-preflight", r=>r.fulfill({
+    json:{localCandidate:true,canImport:false,reasonCode:"original_account_unproven",reason:"账号证据缺失"}}));
   let received = false;
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", {
@@ -157,9 +159,9 @@ test("待办区分本地记录、115 目录和本集文件，读取记录不访�
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText(path)).toBeVisible();
   await page.getByRole("link", { name: "返回待办" }).click();
-  await page.getByRole("link", { name: "查找已有文件" }).click();
-  await expect(dialog.getByText(/先查本地清单/)).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "核验历史文件" })).toBeVisible();
+  await page.getByRole("link", { name: "查看旧文件记录" }).click();
+  await expect(dialog.getByText(/无法确认原下载账号/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "核验历史文件" })).toHaveCount(0);
   expect(unexpected).toEqual([]);
 });
 

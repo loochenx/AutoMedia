@@ -4,11 +4,14 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { useLatestMutation } from "../../../shared/useLatestMutation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
-import { useRef, useState } from "react";
-import { api, post } from "../../../api";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { PriorFileRecord } from "../../jobs/components/PriorFileRecord";
+import { fileReviewSuccessMessage, mediaReceiptId, receiptFor, type FileReviewKind, type FileReviewReceipt } from "../../jobs/fileReviewReceipt";
+import { jobDetailUrl } from "../../jobs/presentation";
+import { api, ApiError, post } from "../../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading } from "../../../shared/ui";
 import { useActionFeedback } from "../../../hooks";
-import { createRequestId } from "../../../requestId";
 import type { components } from "../../../generated/api";
 import type { TaskCandidate } from "../../../types";
 import { dateTimeLabel, linkStateLabel, sourceLabel, episodeCode, episodeOutputLabel, fileSizeLabel } from "../../../uiLabels";
@@ -28,17 +31,7 @@ function filesDialogTitle(episode: string | null) {
 
 type ReviewTask = components["schemas"]["TransferFileReviewTask"];
 type ReviewTarget = { task: ReviewTask; transferId: string };
-type ReviewResult = "adopted" | "replaced" | "pack_replaced" | "pack_reused" | "prior_reused";
 const manifestSavedMessage = "已保存原下载清单";
-
-export function fileReviewSuccessMessage(result?: ReviewResult) {
-  if (result === "adopted") return "已核验并使用已有文件";
-  if (result === "replaced") return "已排队重新找源";
-  if (result === "prior_reused") return "已排队复用原下载，等待整理入库";
-  if (result === "pack_reused") return "已排队复用已有转存";
-  if (result === "pack_replaced") return "已排队用所选合集补本集";
-  return "文件已确认，整理中";
-}
 
 export function TransferFileDialog({
   taskId, episode, verify, onClose, onDone, onConfirmed, single = false,
@@ -48,17 +41,22 @@ export function TransferFileDialog({
   verify: boolean;
   onClose: () => void;
   onDone: (task?: ReviewTask) => Promise<void>;
-  onConfirmed: (result?: ReviewResult) => void;
+  onConfirmed: (receipt: FileReviewReceipt) => void;
 }) {
   const [target, setTarget] = useState<ReviewTarget>();
-  const [notice, setNotice] = useState("");
+  const [last, setLast] = useState<{ receipt: FileReviewReceipt; source: string }>();
+  const [readDirectory, setReadDirectory] = useState(false);
   const activeTask = target?.task;
   const activeTaskId = activeTask?.taskId ?? taskId;
   const coordinate = activeTask ? (activeTask.episode ? `${activeTask.season}x${activeTask.episode}` : null) : episode;
   const title = verify ? "核对原下载目录" : filesDialogTitle(coordinate);
   return (
     <Dialog title={activeTask ? `${activeTask.title} · ${title}` : title} onClose={onClose}>
-      {notice && <p className="action-notice success" role="status">{notice}</p>}
+      {last && <p className="action-notice success" role="status">{fileReviewSuccessMessage(last.receipt.kind)}{" "}
+        {mediaReceiptId(last.receipt.jobId) && <Link to={jobDetailUrl(last.receipt.jobId)}
+          state={{ fileReceiptOrigin: { result: last.receipt.jobId, task: last.source } }}>查看任务结果</Link>}
+      </p>}
+      {verify && !readDirectory ? <Button variant="outline" onClick={() => setReadDirectory(true)}>查询 115 目录</Button> :
       <TransferFilePicker
         key={activeTaskId}
         taskId={activeTaskId} single={single}
@@ -66,7 +64,7 @@ export function TransferFileDialog({
         verify={verify}
         onDone={() => onDone(activeTask)}
         onSelectTask={next => {
-          setNotice("");
+          setLast(undefined);
           setTarget(next);
         }}
         onConfirmed={(result, next) => {
@@ -74,10 +72,10 @@ export function TransferFileDialog({
             onConfirmed(result);
             return;
           }
-          setNotice(fileReviewSuccessMessage(result));
+          setLast({receipt: result, source: "media:" + activeTaskId});
           setTarget(next);
         }}
-      />
+      />}
     </Dialog>
   );
 }
@@ -95,7 +93,7 @@ export function TransferFilePicker({
   expectedTransferId?: string;single?:boolean;
   onDone: () => Promise<void>;
   onSelectTask: (next: ReviewTarget) => void;
-  onConfirmed: (result?: ReviewResult, next?: ReviewTarget) => void;
+  onConfirmed: (receipt: FileReviewReceipt, next?: ReviewTarget) => void;
 }) {
   const files = useQuery({
     queryKey: ["transfer-files", taskId, verify],
@@ -110,7 +108,49 @@ export function TransferFilePicker({
     retry: false,
   });
   const action = useActionFeedback();
-  const reuseOperation = useRef<{ token: string; id: string } | null>(null);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const mounted = useRef(false);
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const locked = useRef(false);
+  const [uncertain, setUncertain] = useState(false);
+  const source = "media:" + taskId;
+  const submit = (op: string, body: unknown, kind: FileReviewKind, next?: ReviewTarget) => {
+    if (locked.current || uncertain || location.state?.uncertainFileAction === taskId) return;
+    locked.current = true;
+    // If the tab reloads while POST is in flight, this history entry can only
+    // read the task. An unacknowledged response must not re-enable the POST.
+    const page = location.pathname + location.search;
+    navigate(page, { replace: true, state: { ...location.state, uncertainFileAction: taskId } });
+    void action.run(async () => {
+      let result: components["schemas"]["TaskActionResult"];
+      try {
+        result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/${op}`, body);
+      } catch (error) {
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+          locked.current = false; // Explicit rejection, not an accepted command.
+          if (mounted.current) navigate(page, { replace: true, state: { ...location.state, uncertainFileAction: null } });
+          throw error;
+        }
+        if (mounted.current) {
+          setUncertain(true);
+          navigate(location.pathname + location.search, { replace: true,
+            state: { ...location.state, uncertainFileAction: taskId } });
+        }
+        return;
+      }
+      if (result?.state === "failed") {
+        locked.current = false;
+        if (mounted.current) navigate(page, { replace: true, state: { ...location.state, uncertainFileAction: null } });
+        throw new Error("原文件仍待核对");
+      }
+      const receipt = receiptFor(source, kind, result?.jobId);
+      if (mounted.current) onConfirmed(receipt, next);
+      // Settlement is independent of rendering the next snapshot. Never enable a
+      // duplicate command or report failure if a later cache refresh fails.
+      await Promise.resolve().then(() => onDone()).catch(() => undefined);
+    });
+  };
   type RecheckResult = { manifestSaved: true } | { manifestSaved: false; error: unknown };
   const [pendingRecheckRead, setPendingRecheckRead] = useState<RecheckResult | null>(null);
   const [selectedPack, setSelectedPack] = useState("");
@@ -119,6 +159,10 @@ export function TransferFilePicker({
     setPendingRecheckRead(null);
     if (!result.manifestSaved) throw result.error;
   };
+  if (uncertain || (!locked.current && location.state?.uncertainFileAction === taskId)) return <section>
+    <p role="status">未收到提交结果。请先查看原任务，不要重复提交。</p>
+    <Button asChild variant="outline"><Link to={jobDetailUrl(source)}>查看原任务</Link></Button>
+  </section>;
   if (files.isLoading) return <Loading />;
   if (files.error) {
     if (verify) return <section>
@@ -138,6 +182,8 @@ export function TransferFilePicker({
   }
   const rows = files.data?.files || [];
   const recovery = files.data?.recovery;
+  if (!verify && !recovery) return <Empty>没有可执行的文件核对记录</Empty>;
+  if (recovery?.reasonCode === "identity_prior_acquisition_requires_reconciliation") return <PriorFileRecord taskId={taskId} />;
   if (expectedTransferId && recovery?.transferId !== expectedTransferId) {
     return <Empty hint="请从任务中心重新打开本集。">本集的原转存已变化</Empty>;
   }
@@ -199,32 +245,8 @@ export function TransferFilePicker({
         {remote?.matchedFileName && <p className="break-all">候选文件：{remote.matchedFileName}</p>}
         <p className="muted">{remote?.status === "unmatched" && !remote.directoryCount && !remote.fileCount
           ? "未向 115 发起查询。"
-          : remote?.reuseToken && remote.status === "matched" && recovery?.reasonCode === "identity_prior_acquisition_requires_reconciliation"
-          ? "仅查询了 115 目录，尚未使用任何文件。"
           : "本次仅核对原目录，未重新转存。请在 115 查看下载记录，确认结果前不要重复提交。"}</p>
       </div>
-      {remote?.reuseToken && remote.status === "matched" && recovery?.reasonCode === "identity_prior_acquisition_requires_reconciliation" && <>
-        <p className="muted">确认后用这个旧文件补齐本集。不会重新下载，也不会替换已有媒体。</p>
-        <div className="button-row">
-          <Button type="button" disabled={busy} onClick={() => void (async () => {
-            const token = remote.reuseToken;
-            if (!token) return;
-            if (reuseOperation.current?.token !== token) {
-              reuseOperation.current = { token, id: createRequestId() };
-            }
-            const operationId = reuseOperation.current.id;
-            const accepted = await action.run(async () => {
-              await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/confirm-prior-file`, { operationId, reuseToken: token });
-              // An accepted command must never appear to have failed just
-              // because a follow-up UI query couldn't refresh.
-              await onDone().catch(() => undefined);
-              return true;
-            }, "已排队复用原下载，等待整理入库");
-            if (accepted) onConfirmed("prior_reused");
-          })()}>{action.busy ? "正在确认…" : "确认复用这个文件"}</Button>
-        </div>
-        <ActionNotice feedback={action.feedback} />
-      </>}
     </section>;
   }
   if (recovery?.status === "adopt_existing") {
@@ -237,18 +259,11 @@ export function TransferFilePicker({
         </div>
       </div>
       <div className="button-row">
-        <Button type="button" disabled={busy} onClick={() => void (async () => {
-          const outcome = await action.run(async () => {
-            await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/adopt-existing`, {
-              fileId: recovery.suggestedFileId, taskVersion: recovery.taskVersion,
-              transferVersion: recovery.transferVersion, assetId: recovery.localAssetId,
-              assetVersionId: recovery.localAssetVersionId,
-            });
-            await onDone();
-            return true;
-          });
-          if (outcome) onConfirmed("adopted", next);
-        })()}>核验并使用已有文件</Button>
+        <Button type="button" disabled={busy} onClick={() => submit("adopt-existing", {
+          fileId: recovery.suggestedFileId, taskVersion: recovery.taskVersion,
+          transferVersion: recovery.transferVersion, assetId: recovery.localAssetId,
+          assetVersionId: recovery.localAssetVersionId,
+        }, "adopted", next)}>核验并使用已有文件</Button>
       </div>
       <ActionNotice feedback={action.feedback} />
     </section>;
@@ -274,20 +289,10 @@ export function TransferFilePicker({
         {pack && <p>{pack.canReuse
           ? "只复用已完成的转存；证据变化时停下，不会重新转存。"
           : "未找到可复用的文件。新转存可能转入整包，仍只为当前集建任务。"}</p>}
-        <Button type="button" variant="outline" disabled={busy || !pack} onClick={() => void (async () => {
-          if (!pack) return;
-          const outcome = await action.run(async () => {
-            await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/replace-source`, {
-              taskVersion: recovery.taskVersion,
-              transferVersion: recovery.transferVersion,
-              confirmedPackResourceId: pack.resourceId,
-              reuseOnly: Boolean(pack.canReuse),
-            });
-            await onDone();
-            return true;
-          });
-          if (outcome) onConfirmed(pack.canReuse ? "pack_reused" : "pack_replaced", next);
-        })()}>{pack ? (pack.canReuse ? "复用已有转存" : "新转存补本集") : "选择合集后继续"}</Button>
+        <Button type="button" variant="outline" disabled={busy || !pack} onClick={() => pack && submit("replace-source", {
+          taskVersion: recovery.taskVersion, transferVersion: recovery.transferVersion,
+          confirmedPackResourceId: pack.resourceId, reuseOnly: Boolean(pack.canReuse),
+        }, pack.canReuse ? "pack_reused" : "pack_replaced", next)}>{pack ? (pack.canReuse ? "复用已有转存" : "新转存补本集") : "选择合集后继续"}</Button>
       </>}
       <ActionNotice feedback={action.feedback} />
     </section>;
@@ -330,18 +335,10 @@ export function TransferFilePicker({
             ? <span className="muted">与本集不匹配</span>
             : !held && <Button type="button"
             disabled={busy || (recovery != null && !["ready", "choose_file"].includes(recovery.status))}
-            onClick={() => void (async () => {
-              const outcome = await action.run(async () => {
-                const result = await post<components["schemas"]["TaskActionResult"]>(`/api/v1/tasks/${encodeURIComponent(taskId)}/confirm-file`, {
-                  fileId: file.fileId, taskVersion: recovery?.taskVersion,
-                  transferVersion: recovery?.transferVersion ?? undefined,
-                });
-                await onDone();
-                if (result?.state === "failed") throw new Error("原文件仍待核对");
-                return true;
-              });
-              if (outcome) onConfirmed(undefined, next);
-            })()}
+            onClick={() => submit("confirm-file", {
+              fileId: file.fileId, taskVersion: recovery?.taskVersion,
+              transferVersion: recovery?.transferVersion ?? undefined,
+            }, "confirmed", next)}
           >
             确认用于本集
           </Button>}
@@ -349,17 +346,9 @@ export function TransferFilePicker({
       ))}
       {recovery?.canReplaceSource && recovery.transferVersion && <>
         <p>{held ? "将按当前目录为本集创建新任务，可能触发 115 转存。原文件和记录会保留。" : "为本集重新找资源，可能发起新的 115 转存。原记录会保留。"}</p>
-        <Button type="button" variant="outline" disabled={busy} onClick={() => void (async () => {
-          const outcome = await action.run(async () => {
-            await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/replace-source`, {
-              taskVersion: recovery.taskVersion,
-              transferVersion: recovery.transferVersion,
-            });
-            await onDone();
-            return true;
-          });
-          if (outcome) onConfirmed("replaced");
-        })()}>换源补集</Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => submit("replace-source", {
+          taskVersion: recovery.taskVersion, transferVersion: recovery.transferVersion,
+        }, "replaced")}>换源补集</Button>
       </>}
       <ActionNotice feedback={action.feedback} />
       {excludedBatch && <details><summary>查看原文件（{rows.length}）</summary>
@@ -412,7 +401,7 @@ export function SubscriptionCandidates({
         expectedDecisionAt,
       });
     },
-    onSuccess: () => { void onDone(); },
+    onSuccess: () => { void Promise.resolve().then(() => onDone()).catch(() => undefined); },
   });
   const select = (item: TaskCandidate) => {
     if (client.isMutating({ mutationKey: taskKey })) return;
