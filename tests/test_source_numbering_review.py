@@ -418,21 +418,66 @@ def test_original_acquisition_preview_uses_current_numbering_without_writes(
     if scenario == "matched":
         from app.application.transfer_evidence import receipt, save_receipt
         # Even excellent local provenance must not activate the directory reader.
+        account, cid = "a" * 64, "10101"
+        original_selection = conn.execute("SELECT selected_file_ids_json FROM transfer_job WHERE id=?",
+                                          (transfer["id"],)).fetchone()[0]
+
+        def preflight(code):
+            changes = conn.total_changes
+            with TestClient(exact_app) as http:
+                response = http.get(endpoint)
+                assert response.status_code == 200
+                assert response.json() == http.get(endpoint).json()
+                assert response.json()["localCandidate"] is True
+                assert response.json()["canImport"] is False
+                assert response.json()["reasonCode"] == code
+                assert set(response.json()) == {"localCandidate", "canImport", "reasonCode", "reason"}
+                for secret in (account, cid, "mock-pc", "synthetic-file", "different-selection"):
+                    assert secret not in response.text
+            assert conn.total_changes == changes
+
         conn.execute("SAVEPOINT test_bound_attempt")
         try:
-            save_receipt(conn, transfer["id"], timing, None,
-                         receipt("prepared", reason="prepared"), timing, "synthetic-account")
-            save_receipt(conn, transfer["id"], timing, None, receipt("accepted"), timing)
-            assert recovery.exact_prior_file_preflight(task_id) == {
-                "localCandidate": True, "canImport": False, "reasonCode": "exact_reader_unavailable",
-                "reason": "已匹配历史文件，但当前不支持按文件 ID 核验。",
-            }
+            conn.execute("UPDATE transfer_job SET provider_target_cid=? WHERE id=?", (cid, transfer["id"]))
+            # The request can be accepted for the same transfer ID and attempt
+            # but a different file selection. Restoring the original local file
+            # proof must not transplant that other operation's account binding.
+            conn.execute("UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?",
+                         ('["different-selection"]', transfer["id"]))
+            save_receipt(conn, transfer["id"], timing, cid,
+                         receipt("prepared", reason="prepared"), timing, account)
+            save_receipt(conn, transfer["id"], timing, cid, receipt("accepted"), timing)
+            conn.execute("UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?",
+                         (original_selection, transfer["id"]))
+            preflight("original_account_unproven")
+
+            # Build a correctly frozen receipt in this synthetic fixture only.
+            conn.execute("DELETE FROM transfer_request_evidence WHERE transfer_id=?", (transfer["id"],))
+            save_receipt(conn, transfer["id"], timing, cid,
+                         receipt("prepared", reason="prepared"), timing, account)
+            save_receipt(conn, transfer["id"], timing, cid, receipt("accepted"), timing)
+            preflight("exact_reader_unavailable")
+            for statement, args in (
+                ("UPDATE transfer_request_evidence SET operation_sha256=? WHERE transfer_id=?", ("f" * 64, transfer["id"])),
+                ("UPDATE transfer_request_evidence SET target_cid=? WHERE transfer_id=?", ("99999", transfer["id"])),
+                ("UPDATE transfer_job SET provider_target_cid=? WHERE id=?", ("99999", transfer["id"])),
+                ("UPDATE transfer_job SET provider_target_cid=NULL WHERE id=?", (transfer["id"],)),
+                ("UPDATE transfer_request_evidence SET account_key=NULL WHERE transfer_id=?", (transfer["id"],)),
+            ):
+                conn.execute("SAVEPOINT altered_frozen_scope")
+                try:
+                    conn.execute(statement, args)
+                    preflight("original_account_unproven")
+                finally:
+                    conn.execute("ROLLBACK TO altered_frozen_scope")
+                    conn.execute("RELEASE altered_frozen_scope")
+                preflight("exact_reader_unavailable")
             # The original accepted response must not be assigned to a later attempt.
             conn.execute("UPDATE transfer_request_evidence SET attempt_at='other-attempt' WHERE transfer_id=?",
                          (transfer["id"],))
-            assert recovery.exact_prior_file_preflight(task_id)["reasonCode"] == "original_account_unproven"
+            preflight("original_account_unproven")
             conn.execute("UPDATE delivery_reservation SET submit_attempt_count=1 WHERE id=?", (reservation.id,))
-            assert recovery.exact_prior_file_preflight(task_id)["reasonCode"] == "placeholder_changed"
+            preflight("placeholder_changed")
         finally:
             conn.execute("ROLLBACK TO test_bound_attempt")
             conn.execute("RELEASE test_bound_attempt")

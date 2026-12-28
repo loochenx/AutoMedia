@@ -58,9 +58,38 @@ def operation_digest(row: dict) -> str:
     return hashlib.sha256(json.dumps(parts, separators=(",",":")).encode()).hexdigest()
 
 
-_SCOPE_SQL = """SELECT t.submitted_at,t.drive_id,t.url_hash,t.transfer_type,t.target_dir,t.selected_file_ids_json,b.drive_id AS bound_drive, b.path AS bound_path,
+_SCOPE_SQL = """SELECT t.submitted_at,t.drive_id,t.url_hash,t.transfer_type,t.target_dir,t.selected_file_ids_json,
+       t.provider_target_cid,b.drive_id AS bound_drive,b.path AS bound_path,
        b.cid AS bound_cid, b.expected_json AS bound_files FROM transfer_job AS t
        LEFT JOIN transfer_target_binding AS b ON b.transfer_id=t.id WHERE t.id=?"""
+
+
+def has_frozen_original_account(conn: sqlite3.Connection, transfer_id: str, drive_id: str) -> bool:
+    """Check local provenance against the original accepted operation, not today's credential.
+
+    This is necessary evidence for exact-file preflight, not permission to make a request.
+    """
+    job = conn.execute(_SCOPE_SQL, (transfer_id,)).fetchone()
+    if not job or not job["submitted_at"] or job["drive_id"] != drive_id:
+        return False
+    saved = conn.execute("""SELECT target_cid,account_key FROM transfer_request_evidence
+      WHERE transfer_id=? AND attempt_at=? AND drive_id=? AND source_hash=? AND kind=?
+      AND operation_sha256=? AND submission='accepted' AND reason='response'""",
+        (transfer_id, job["submitted_at"], drive_id, job["url_hash"], job["transfer_type"],
+         operation_digest(dict(job))),
+    ).fetchone()
+    if not saved:
+        return False
+    targets = [v for v in (job["bound_cid"], job["provider_target_cid"]) if v]
+    cid, account = saved["target_cid"], saved["account_key"]
+    # With no corroborating local target, a historical ACK alone cannot prove
+    # that this selected file belonged to its original receive directory.
+    return bool(
+        isinstance(account, str) and re.fullmatch(r"[0-9a-f]{64}", account)
+        and isinstance(cid, str) and cid.strip() == cid and cid not in ("", "0")
+        and targets and all(v == cid for v in targets)
+        and (not job["bound_drive"] or job["bound_drive"] == drive_id)
+    )
 
 
 def save_receipt(conn: sqlite3.Connection, transfer_id: str, attempt: str, cid: str | None,
