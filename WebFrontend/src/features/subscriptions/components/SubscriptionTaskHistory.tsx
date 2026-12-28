@@ -35,17 +35,15 @@ export function SubscriptionTaskHistory({ subscriptionId, isSeries }: { subscrip
   return <details className="secondary-details" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>{title}</summary>
     {open && <ReadPanelBoundary key={offset} title={title} retry={retry} busy={history.isFetching}>
-      {() => history.isPending ? <Loading /> : <>
-        {history.isError && <PanelReadError error={history.error} retry={retry} busy={history.isFetching} />}
-        {history.data && <>
-          {history.data.partial && !history.isError && <PanelReadError partial error={new Error("任务历史数据不完整")} retry={retry} busy={history.isFetching} />}
-          {history.data.items.length > 0 ? <ul>{history.data.items.map((task, i) => <li key={task.id + ":" + i}>
-            {isSeries && `${episodeCode(task.season, task.episode)} · `}
-            {Object.hasOwn(episodeStatusLabels, task.state) ? episodeStatusLabel(task.state) : "未知"} · {dateTimeLabel(task.updatedAt)}
-            {task.episodeOutput && <span className="muted"> · 任务整理编号 {episodeOutputLabel(task.episodeOutput)}</span>}
-          </li>)}</ul> : !history.data.partial && !history.isError && <Empty>{offset ? "本页暂无任务" : "暂无任务历史"}</Empty>}
-        </>}
-        <OffsetPager label="任务历史分页" limit={limit} offset={offset} hasNext={!!history.data?.hasNext} onChange={setOffset} />
+      {() => history.isPending ? <Loading /> : history.isError ?
+        <PanelReadError error={history.error} retry={retry} busy={history.isFetching} /> : history.data && <>
+        {history.data.partial && <PanelReadError partial error={new Error("任务历史数据不完整")} retry={retry} busy={history.isFetching} />}
+        {history.data.items.length > 0 ? <ul>{history.data.items.map((task, i) => <li key={task.id + ":" + i}>
+          {isSeries && `${episodeCode(task.season, task.episode)} · `}
+          {Object.hasOwn(episodeStatusLabels, task.state) ? episodeStatusLabel(task.state) : "未知"} · {dateTimeLabel(task.updatedAt)}
+          {task.episodeOutput && <span className="muted"> · 任务整理编号 {episodeOutputLabel(task.episodeOutput)}</span>}
+        </li>)}</ul> : !history.data.partial && <Empty>{offset ? "本页暂无任务" : "暂无任务历史"}</Empty>}
+        <OffsetPager label="任务历史分页" limit={limit} offset={offset} hasNext={history.data.hasNext} onChange={setOffset} />
       </>}
     </ReadPanelBoundary>}
   </details>;

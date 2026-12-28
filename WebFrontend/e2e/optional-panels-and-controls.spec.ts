@@ -18,7 +18,7 @@ for (const history of [false, true]) {
     const good = history ? validTask : validEntry;
     const wrap = (value: unknown) => history ? { [field]: value, nextOffset: null } : { [field]: value };
     const badRow = history ? { ...validTask, episodeOutput: { episode: "?", season: 1 } } : { ...validEntry, state: {} };
-    const responses = [{}, null, wrap(null), wrap({}), wrap([null, badRow]), wrap([badRow, good]), wrap([])];
+    const responses = [{}, null, wrap(null), wrap({}), wrap([null, badRow]), wrap([badRow, good]), null, wrap([])];
     let reads = 0;
     await page.route("**/api/v1/jobs/panel-test", route => route.fulfill({ json: {
       id: "panel-test", kind: "fixture", title: "可恢复的测试作业", state: "completed", module: "media", events: [],
@@ -39,6 +39,11 @@ for (const history of [false, true]) {
         await expect(panel.getByText(history ? /S01E42/ : "diag-42")).toBeVisible();
         await testInfo.attach(title + "-部分记录", { body: await panel.screenshot({path:testInfo.outputPath("partial.png")}), contentType: "image/png" });
       }
+      if (i === 6) {
+        // A later malformed read cannot reuse the successful partial response.
+        await expect(panel.getByText(history ? /S01E42/ : "diag-42")).toHaveCount(0);
+        await expect(panel.getByRole("link", {name:"导出脱敏诊断"})).toHaveCount(0);
+      }
       await panel.getByRole("button", { name: "重新读取" }).click();
       await expect.poll(() => reads).toBe(i + 2);
     }
@@ -46,6 +51,37 @@ for (const history of [false, true]) {
     await expect(panel.getByRole("alert")).toHaveCount(0);
     expect(signals).toEqual({ errors: [], writes: [] });
   });
+}
+
+for (const history of [false, true]) {
+  for (const status of [401, 403, 404]) {
+    test(`${history ? "历史" : "诊断"}重新读取 ${status} 后不展示之前的数据或操作`, async ({ page }) => {
+      const { writes, errors } = await fixture(page);
+      const title = history ? "任务历史" : "关联诊断";
+      const endpoint = history ? "**/api/v1/subscriptions/sub-1/history?*" : "**/api/v1/jobs/panel-test/diagnostics";
+      await page.route("**/api/v1/jobs/panel-test", route => route.fulfill({json:{
+        id:"panel-test", kind:"fixture", title:"测试记录", state:"completed", module:"media", events:[],
+      }}));
+      let reads = 0;
+      await page.route(endpoint, route => {
+        reads++;
+        return reads === 1 ? route.fulfill({json:history
+          ? {items:[null, validTask], nextOffset:25} : {entries:[null,validEntry]}})
+          : route.fulfill({status, json:{detail:"记录无法读取"}});
+      });
+      await page.goto(history ? "/subscriptions/sub-1" : "/jobs/panel-test");
+      await page.getByText(title,{exact:true}).click();
+      const panel=page.locator("details").filter({has:page.locator("summary",{hasText:new RegExp("^"+title+"$")})}).last();
+      const row=panel.getByText(history ? /S01E42/ : "diag-42");
+      const control=history ? panel.getByRole("navigation",{name:"任务历史分页"}) : panel.getByRole("link",{name:"导出脱敏诊断"});
+      await expect(row).toBeVisible(); await expect(control).toBeVisible();
+      await panel.getByRole("button",{name:"重新读取"}).click();
+      await expect.poll(()=>reads).toBe(2);
+      await expect(row).toHaveCount(0); await expect(control).toHaveCount(0);
+      if(status!==401) await expect(panel.getByRole("button",{name:"重新读取"})).toBeVisible();
+      expect(writes).toEqual([]); expect(errors).toEqual([]);
+    });
+  }
 }
 
 test("日志分类保留自由输入、常用候选和级别；更换登录不触发网盘请求", async ({ page }, testInfo) => {
