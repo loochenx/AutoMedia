@@ -269,7 +269,14 @@ class SearchStage:
                     quiet=self.store.last_event_detail(task["id"]) == detail,
                 )
             return
-        usable = [item for item in candidates if not item.get("auto_excluded")]
+        # Do not select an old whole-source receipt only to hit the duplicate
+        # guard. A new catalog entry wakes WAITING_RESOURCE normally.
+        if all(item.get("prior_download_warning") for item in candidates):
+            detail = "现有候选均有历史下载记录，等待其他来源"
+            self.store.transition(task["id"], TaskState.WAITING_RESOURCE, "search", detail,
+                                  quiet=self.store.last_event_detail(task["id"]) == detail)
+            return
+        usable = [item for item in candidates if not item.get("auto_excluded") and not item.get("prior_download_warning")]
         if not usable:
             self.store.transition(
                 task["id"],

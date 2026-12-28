@@ -74,7 +74,7 @@ CASE
       ) THEN 'original_transfer'
       WHEN subscription_id IS NOT NULL THEN CASE
           WHEN episode>0 AND failure_code='season_unknown' THEN 'episode_mapping'
-          WHEN failure_code IN ('transfer_timeout','identity_prior_acquisition_requires_reconciliation') THEN 'original_transfer'
+          WHEN failure_code='transfer_timeout' THEN 'original_transfer'
           WHEN failure_code IN ('file_not_matched', 'file_identity_unconfirmed', 'file_target_conflict') THEN 'original_file'
       END
   END

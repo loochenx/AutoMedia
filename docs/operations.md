@@ -181,4 +181,4 @@ v141 增量迁移改变运行时兼容标识；不能从旧版热切换或热回
 
 按集检查历史转存候选时，请读取 `GET /api/v1/tasks/{task_id}/prior-file-preflight`。这是本地只读预检，不访问 115、不扫描目录、不产生复用令牌或修改任务。服务端尚无已验证的按文件 ID 核验接口，`localCandidate: true` 仅表示账本文件和集号吻合；`canImport: false` 不允许执行入库。`original_account_unproven` 表示无法从同一次提交、同一来源、同一文件选择、同一目标及其受理回执确定当时的账号与请求范围，不能用现有账号补写；`exact_reader_unavailable` 表示原账号与原请求范围的本地证据一致，也仍无法定点核验。
 
-如旧服务不支持此入口，或预检无法确认，停止该集，**不要回退**到 `transfer-files?verify=true` 或 `confirm-prior-file`。它们属于不同的人工目录核对流程，可能列出整个父目录。预检结果不是入库回执；仅以新的 NAS STRM 库存证明已补齐。
+如旧服务不支持此入口，或预检无法确认，停止该集，**不要回退**到 `transfer-files?verify=true` 或 `confirm-prior-file`。本版本针对历史复用拒绝这两个旧入口（HTTP 409）；非历史复用的人工文件整理仍使用原流程。预检结果不是入库回执；仅以新的 NAS STRM 库存证明已补齐。

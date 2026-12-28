@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 from collections import Counter, deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 import json
 from datetime import datetime
 from pathlib import PurePosixPath
@@ -15,13 +15,14 @@ from typing import Any
 
 from app.application.pipeline_delivery_context import (
     DeliveryContextError, FrozenDeliveryContext, FrozenDeliveryContextV2, frozen_episode_output, output_task_projection,
+    validate_recorded_task_context,
 )
 from app.application.held_transfer import (
     held_file_review, replacement_context, retire_held_task, verify_inherited_absence,
 )
 from app.application.completed_transfer_adoption import CompletedTransferAdoption
 from app.application.completed_transfer_manifest import RecoveryDrive, verify_completed_manifest
-from app.contracts.episode_identity import SourceClaim, digest
+from app.contracts.episode_identity import SourceClaim
 from app.contracts.episode_source import ObservedFileMatch, OriginalFileObservation
 from app.domain import TaskState, resource_share_hash
 from app.pipeline_store import PipelineStore, iso, parse_iso, utcnow
@@ -41,6 +42,7 @@ from app.services.pan115_guard import (
 Row = dict[str, Any]
 PRIOR_ACQUISITION = "identity_prior_acquisition_requires_reconciliation"
 FILE_REVIEW_FAILURES = ("file_not_matched", "file_identity_unconfirmed", "file_target_conflict")
+PRIOR_FILE_READ_ONLY = "历史文件仅可查看本地记录，不能核验或入库。请刷新后查看转存记录。"
 NUMBERING_WARNING = "原转存季号与入库编号冲突，请先核对剧集映射"
 _manifest_checks: set[str] = set()
 
@@ -96,9 +98,6 @@ class PriorFileProof:
     original_file: OriginalFileObservation
     file: Row = field(repr=False)
     parent_cid: str | None = None
-
-    def token(self, task_id: str, placeholder: tuple[str, ...]) -> str:
-        return digest(["prior-download-reuse-v1", task_id, placeholder, asdict(self)])
 
 
 def isolated_historical_pack(binding: Row, transfer: Row, listed: list[Row]) -> bool:
@@ -188,6 +187,16 @@ async def verify_source(client: RecoveryDrive, source: Row, *, parent_cid: str |
               "size": item.size, "pickcode": item.pickcode}
     if _proof(actual) != source:
         raise ValueError("原文件内容或身份已变化，请重新核对")
+
+
+def require_prior_file_reader(conn: sqlite3.Connection, task: Row) -> None:
+    # Pre-upgrade receipts remain immutable. Do not start a new directory
+    # lookup for a prior reuse accepted by an older app. A persisted organizer
+    # journal is already in flight; its own idempotent recovery owns the move.
+    if task.get("organizer_intent_json"):
+        return
+    if conn.execute("SELECT 1 FROM episode_prior_download_reuse WHERE task_id=?", (task["id"],)).fetchone():
+        raise DeliveryContextError("identity_original_transfer_review")
 
 
 async def verify_recovered_source(conn: sqlite3.Connection, task: Row, client: RecoveryDrive) -> None:
@@ -324,8 +333,8 @@ class CompletedTransferRecovery:
             return RecoveryReview(*common, "choose_source", "季号或作品证据不足，请选择正确来源", "season_unknown")
         if task.get("failure_code") == PRIOR_ACQUISITION:
             return RecoveryReview(
-                task_id, task["updated_at"], None, None, "reconcile",
-                "同一来源已有历史获取。只核对原请求和文件，不会重新提交。", PRIOR_ACQUISITION,
+                task_id, task["updated_at"], None, None, "blocked",
+                PRIOR_FILE_READ_ONLY, PRIOR_ACQUISITION,
             )
         if task.get("failure_code") == "transfer_timeout":
             return RecoveryReview(*common, "reconcile", "先核对原下载与目标目录，不要重复提交转存", "transfer_timeout")
@@ -727,7 +736,11 @@ class CompletedTransferRecovery:
                 or not subscription_wants_task(self.conn, task_id)
             ):
                 return None
-            context = self.context(task)
+            # Historical preflight is not a live command: never fetch today's
+            # drive configs, signing keys or credentials to establish its owner.
+            context = validate_recorded_task_context(self.conn, task)
+            if task.get("cloud_drive_id") not in {None, context.drive_id}:
+                return None
             candidate = self.store.selected_candidate(task_id)
             if not isinstance(context, FrozenDeliveryContextV2) or not candidate:
                 return None
@@ -738,7 +751,8 @@ class CompletedTransferRecovery:
                     self.conn, episode_id, context.output_tmdb_id, context.output_season,
                     context.output_episode,
                 ) != AirState.DUE
-                or replacement_target_present(self.conn, task, context)
+                or FilesystemLibrary(self.conn, context.root_id, context.binding_version, context.local_root)
+                    .verified_episode_file(context.output_tmdb_id, episode_id) is not None
             ):
                 return None
             # One exact old request, not the newly allocated local placeholder.
@@ -864,7 +878,17 @@ class CompletedTransferRecovery:
             return dict(localCandidate=candidate, canImport=False, reasonCode=code, reason=reason)
 
         with CatalogQuery(self.conn).snapshot():
-            proposal = self._prior_file_snapshot(task_id)
+            from app.contracts.episode_identity import EpisodeIdentityError
+            from app.services.library_inventory import InventoryUnavailable
+
+            try:
+                proposal = self._prior_file_snapshot(task_id)
+            except (EpisodeIdentityError, DeliveryContextError):
+                # Revoked mappings or changed selected files no longer prove
+                # local identity. Do not expose a stale claim or raw code.
+                proposal = None
+            except InventoryUnavailable:
+                raise ValueError("当前库存无法核实，请稍后查看记录。") from None
             if proposal is None:
                 return result(False, "no_local_candidate", "没有可唯一匹配本集的原文件记录。")
             if self._unused_placeholder(task_id, proposal) is None:
@@ -878,131 +902,25 @@ class CompletedTransferRecovery:
             return result(True, "exact_reader_unavailable", "已匹配历史文件，但当前不支持按文件 ID 核验。")
 
     async def confirm_prior_file(self, task_id: str, operation_id: str, token: str) -> Row:
-        from app.application.acquisition import register_files
-        from app.services.episode_identity.files import attach_task_file_evidence, record_original_observation
-
-        def replay() -> Row | None:
-            seen = self.conn.execute(
-                "SELECT * FROM episode_prior_download_reuse WHERE operation_id=? OR task_id=?",
-                (operation_id, task_id),
-            ).fetchall()
-            if not seen:
-                return None
-            if len(seen) != 1 or (
-                seen[0]["task_id"], seen[0]["operation_id"], seen[0]["preview_sha256"]
-            ) != (task_id, operation_id, token):
-                raise ValueError("该任务或操作已有复用授权，请刷新")
-            return self.store.get_task(task_id)
-
-        if (previous := replay()) is not None:
-            return previous
-        proposal = self._prior_file_snapshot(task_id)
-        placeholder = self._unused_placeholder(task_id, proposal) if proposal is not None else None
-        if proposal is None or placeholder is None or proposal.token(task_id, placeholder) != token:
-            raise ValueError("原文件、编号或任务已变化，请重新核对")
-        _, client = self.drive(proposal.drive_id)
-        await verify_source(client, proposal.file, parent_cid=proposal.parent_cid)
-        with write_transaction(self.conn):
-            if (previous := replay()) is not None:
-                return previous
-            if (
-                self._prior_file_snapshot(task_id) != proposal
-                or self._unused_placeholder(task_id, proposal) != placeholder
-            ):
-                raise ValueError("确认期间原文件、编号或任务已变化，请重新核对")
-            reservation_id, empty_id, _, _ = placeholder
-            old = self.store.get_transfer(proposal.transfer_id)
-            f = proposal.file
-            recovered_source = dict(f, parent_cid=proposal.parent_cid) if proposal.parent_cid else f
-            now = iso()
-            observation = record_original_observation(
-                self.conn, proposal.claim, (proposal.original_file,), stage="received",
-                complete=False, transfer_job_id=proposal.transfer_id,
-            )
-            self.conn.execute(
-                """INSERT INTO episode_prior_download_reuse VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (task_id, operation_id, token, empty_id, proposal.transfer_id,
-                 proposal.transfer_version, proposal.request_sha256, proposal.drive_id, f["id"],
-                 observation, digest(asdict(proposal.claim)), now),
-            )
-            register_files(self.conn, old, [f])
-            current = self.store.get_task(task_id)
-            output = output_task_projection(current, self.context(current))
-            identity = json.dumps(dict(
-                kind="tv", tmdb_id=output["tmdb_id"], season=output["season"], episode=output["episode"],
-            ), sort_keys=True)
-            held = self.conn.execute(
-                """UPDATE cloud_file SET identity_json=?,state='organizing'
-                   WHERE drive_id=? AND fid=? AND transfer_id=?
-                   AND state='candidate' AND ownership='system' AND path=?
-                   AND (identity_json IS NULL OR identity_json=?) RETURNING id""",
-                (identity, proposal.drive_id, f["id"], proposal.transfer_id, f["path"], identity),
-            ).fetchone()
-            if held is None:
-                raise ValueError("历史文件已有其他身份或状态，请先核对")
-            self.conn.execute(
-                "INSERT INTO cloud_file_reference VALUES(?,'task',?,1)", (held["id"], task_id),
-            )
-            self.conn.execute(
-                "UPDATE transfer_job_task SET transfer_job_id=? WHERE transfer_job_id=? AND task_id=?",
-                (proposal.transfer_id, empty_id, task_id),
-            )
-            self.conn.execute(
-                """UPDATE delivery_reservation SET transfer_job_id=?,phase='completed',updated_at=?
-                   WHERE id=? AND transfer_job_id=?""",
-                (proposal.transfer_id, now, reservation_id, empty_id),
-            )
-            self.conn.execute(
-                "UPDATE transfer_job SET state='cancelled',receive_phase='superseded',updated_at=? WHERE id=?",
-                (now, empty_id),
-            )
-            self.conn.execute(
-                """INSERT INTO completed_transfer_recovery
-                   (task_id,task_version,transfer_id,transfer_version,drive_id,file_id,source_json,created_at)
-                   VALUES (?,?,?,?,?,?,?,?)""",
-                (task_id, proposal.task_version, proposal.transfer_id, proposal.transfer_version,
-                 proposal.drive_id, f["id"], json.dumps(recovered_source, sort_keys=True), now),
-            )
-            result = self.store.transition(
-                task_id, TaskState.PENDING_ORGANIZE, "transfer",
-                "已确认复用原下载，等待整理；未重新请求 115",
-                dict(transfer_job_id=proposal.transfer_id, cloud_drive_id=proposal.drive_id,
-                     cloud_file_id=f["id"], transferred_cloud_file_id=f["id"], cloud_path=f["path"],
-                     pickcode=f["pickcode"], attempt_count=0, resume_state=None),
-                utcnow(), commit=False,
-            )
-            attach_task_file_evidence(self.conn, task_id, observation, f["id"])
-            return result
-
-    async def _inspect_prior_file(self, task_id: str) -> RecoveryRemoteCheck:
-        proposal = self._prior_file_snapshot(task_id)
-        if proposal is None:
-            return RecoveryRemoteCheck(
-                "unmatched", "本地记录不足，未查询 115，也未重新提交或入库。", 0, 0, False,
-            )
-        placeholder = self._unused_placeholder(task_id, proposal)
-        _, client = self.drive(proposal.drive_id)
-        file = proposal.file
-        await verify_source(client, file, parent_cid=proposal.parent_cid)
-        if self._prior_file_snapshot(task_id) != proposal or self._unused_placeholder(task_id, proposal) != placeholder:
-            raise ValueError("核对期间文件、任务或编号已变化，请重新核对")
-        return RecoveryRemoteCheck(
-            "matched", "历史文件及当前集号已核验。此操作未入库，也未向 115 提交。",
-            1, 1, False, file["id"], file["name"], True,
-            proposal.token(task_id, placeholder) if placeholder is not None else None,
-        )
+        # Kept for older clients: even a token issued by the previous version
+        # cannot authorize a directory scan or mutate an existing reservation.
+        self.store.get_task(task_id)  # Preserve the not-found contract.
+        raise ValueError(PRIOR_FILE_READ_ONLY)
 
     async def inspect_remote(self, task_id: str) -> RecoveryRemoteCheck:
         """Bounded read only: finding a file cannot settle an uncertain submit."""
         task = self.store.get_task(task_id)
         if task.get("failure_code") == PRIOR_ACQUISITION:
-            return await self._inspect_prior_file(task_id)
+            raise ValueError(PRIOR_FILE_READ_ONLY)
         if task['state'] != 'failed' or task.get('failure_stage') != 'transfer' or not task.get('transfer_job_id'):
             raise ValueError('当前任务没有可核对的失败转存')
         context = self.context(task)
         transfer = self.store.get_transfer(task['transfer_job_id'])
         if transfer['drive_id'] != context.drive_id or transfer['target_dir'] != context.transfer_target_dir:
             raise ValueError('原转存账号或目标目录与冻结配置不一致')
+        from app.application.transfer_evidence import unsubmitted_placeholder
+        if unsubmitted_placeholder(self.conn, task_id, transfer["id"]):
+            raise ValueError("本任务未提交转存，不能按目录核验历史文件。")
         _, client = self.drive(context.drive_id)
         root = physical_root(self.conn,transfer)
         queue = deque([root])

@@ -64,6 +64,21 @@ _SCOPE_SQL = """SELECT t.submitted_at,t.drive_id,t.url_hash,t.transfer_type,t.ta
        LEFT JOIN transfer_target_binding AS b ON b.transfer_id=t.id WHERE t.id=?"""
 
 
+def unsubmitted_placeholder(conn: sqlite3.Connection, task_id: str, transfer_id: str) -> bool:
+    """A local empty, pre-permit transfer is not a provider request."""
+    return conn.execute("""
+        SELECT 1 FROM pipeline_task q
+        JOIN delivery_reservation r ON r.id=q.delivery_reservation_id AND r.transfer_job_id=q.transfer_job_id
+        JOIN transfer_job t ON t.id=r.transfer_job_id
+        WHERE q.id=? AND t.id=? AND r.submit_attempt_count=0 AND r.submission_started_at IS NULL
+          AND t.state='pending' AND t.submitted_at IS NULL AND t.submit_result_json IS NULL
+          AND t.provider_receive_id IS NULL AND t.provider_receive_state IS NULL
+          AND t.discovered_files_json IS NULL AND t.provider_file_refs_json IS NULL
+          AND NOT EXISTS (SELECT 1 FROM delivery_transfer_submit_guard g WHERE g.transfer_job_id=t.id)
+          AND NOT EXISTS (SELECT 1 FROM transfer_request_evidence e WHERE e.transfer_id=t.id)
+    """, (task_id, transfer_id)).fetchone() is not None
+
+
 def has_frozen_original_account(conn: sqlite3.Connection, transfer_id: str, drive_id: str) -> bool:
     """Check local provenance against the original accepted operation, not today's credential.
 
@@ -148,6 +163,9 @@ def episode_facts(conn: sqlite3.Connection, task_id: str, *, root_id: str | None
 
     task = PipelineStore(conn).get_task(task_id)
     tid = task.get("transfer_job_id")
+    if (tid and task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation"
+            and unsubmitted_placeholder(conn, task_id, tid)):
+        tid = None
     facts = dict(submission="unknown", cloud="unknown", reason="unconfirmed",
                  receiptAt=None, lastProviderState=None, lastProviderAt=None, fileIdentity="unknown", inventory="unverified",
                  scope="request" if tid else "no_linked_request", inventoryCheckedAt=None,

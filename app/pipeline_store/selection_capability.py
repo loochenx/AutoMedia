@@ -21,21 +21,37 @@ def selection_snapshot(conn: sqlite3.Connection):
             conn.rollback()
 
 
-def prior_download_warning(conn: sqlite3.Connection, task_id: str, url: str) -> str | None:
-    prior = conn.execute("""
-        SELECT old.season, old.episode FROM pipeline_task task
-        JOIN episode_transfer_submission s ON s.drive_id=json_extract(task.delivery_context_json,'$.drive_id')
-        JOIN pipeline_task old ON old.id=s.task_id AND old.tmdb_id=task.tmdb_id
+def _prior_warnings(conn: sqlite3.Connection, task_id: str, urls) -> dict[str, str]:
+    """Batch indexed lookups of the original *whole source* on this task's drive.
+
+    A released/no-effect reservation or a different source must stay selectable.
+    No name matching, current account or provider reads.
+    """
+    hashes = {resource_share_hash(url) for url in urls}
+    if not hashes:
+        return {}
+    results: dict[str, str] = {}
+    for key, season, episode, truncated in conn.execute("""
+        SELECT s.source_sha256, old.season, old.episode,
+               CASE WHEN json_valid(j.submit_result_json)
+                    THEN json_type(j.submit_result_json,'$.snapshotTruncated') END IS NOT 'false'
+        FROM pipeline_task task
+        JOIN episode_transfer_submission s ON s.drive_id=CASE WHEN json_valid(task.delivery_context_json) THEN json_extract(task.delivery_context_json,'$.drive_id') END
+        JOIN pipeline_task old ON old.id=s.task_id AND old.tmdb_id=task.tmdb_id AND old.media_kind=task.media_kind
         JOIN transfer_job j ON j.id=s.transfer_job_id
-        WHERE task.id=? AND s.source_sha256=? AND s.no_effect_at IS NULL AND s.whole_pack=1
-          AND task.media_kind='tv' AND (old.season,old.episode)<>(task.season,task.episode)
-          AND j.state='completed' AND json_valid(j.submit_result_json)
-          AND json_type(j.submit_result_json,'$.snapshotTruncated')='true'
-        ORDER BY j.updated_at DESC LIMIT 1""", (task_id, resource_share_hash(url))).fetchone()
-    if prior:
-        return (f"同一资源已用于 S{prior[0]:02d}E{prior[1]:02d}，历史清单不完整。"
-                "无法确认原文件，未重新下载。")
-    return None
+        WHERE task.id=? AND task.media_kind='tv' AND json_valid(task.delivery_context_json)
+          AND s.source_sha256 IN (SELECT value FROM json_each(?)) AND s.no_effect_at IS NULL AND s.whole_pack=1
+          AND j.state='completed' AND old.id<>task.id
+        ORDER BY j.updated_at DESC, j.id
+    """, (task_id, json.dumps(sorted(hashes)))):
+        label = "历史清单不完整" if truncated else "历史文件暂不能按文件核验"
+        old_label = f"已用于 S{season:02d}E{episode:02d}" if isinstance(season,int) and isinstance(episode,int) else "已有下载记录"
+        results.setdefault(key, f"同一资源{old_label}，{label}。未重新下载。")
+    return results
+
+
+def prior_download_warning(conn: sqlite3.Connection, task_id: str, url: str) -> str | None:
+    return _prior_warnings(conn, task_id, [url]).get(resource_share_hash(url))
 
 
 _LIVE_BAD_SQL = "state='bad' AND (expires_at IS NULL OR expires_at>?)"
@@ -66,7 +82,8 @@ class SourceChoice:
     reason: str | None = None
 
 
-def manual_gate(conn, task, candidate, confirm_reviewed_numbering: bool) -> SourceChoice:
+def manual_gate(conn, task, candidate, confirm_reviewed_numbering: bool, *,
+                prior: dict[str, str] | None = None) -> SourceChoice:
     """The same factual guards are evaluated again inside the selection write transaction."""
     reviewed = False
     if task['media_kind'] == 'tv':
@@ -91,8 +108,13 @@ def manual_gate(conn, task, candidate, confirm_reviewed_numbering: bool) -> Sour
             return SourceChoice(None, "numbering", "来源记录不完整，无法确认本集")
         if reviewed and not confirm_reviewed_numbering:
             return SourceChoice(True, "confirmation", "来源编号已确认，请单独确认提交 115 转存")
-    if reviewed and (warning := prior_download_warning(conn, task['id'], candidate["url"])):
-        return SourceChoice(True, "prior_download", warning)
+        # This exactly matches an already-consumed full source, not an
+        # alternative selected resource. An explicit confirmation does not
+        # create a safe single-file reader or a new submission permit.
+        warning = (prior_download_warning(conn, task['id'], candidate["url"]) if prior is None
+                   else prior.get(resource_share_hash(candidate["url"])))
+        if warning:
+            return SourceChoice(reviewed, "prior_download", warning)
     if bad_share(conn, candidate):
         return SourceChoice(reviewed, "bad_link", "已确认失效的分享链接不能转存")
     return SourceChoice(reviewed)
@@ -111,7 +133,9 @@ def _all_blocked(conn, task, rows) -> bool:
             f"SELECT url_hash FROM resource_link_health WHERE url_hash IN "
             f"(SELECT value FROM json_each(?)) AND {_LIVE_BAD_SQL}", (json.dumps(unique), iso())
         )} if unique else set()
-        if any(key not in bad and manual_gate(conn, task, row, True).block is None
+        priors = _prior_warnings(conn, task["id"], (r["url"] for r in batch)) if task["media_kind"] == "tv" else {}
+        if any(key not in bad and resource_share_hash(row["url"]) not in priors
+               and manual_gate(conn, task, row, True, prior=priors).block is None
                for key, row in zip(keys, batch, strict=True)):
             return False
     return found

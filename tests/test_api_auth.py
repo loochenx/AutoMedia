@@ -54,6 +54,8 @@ def test_public_health_and_protected_management_api(monkeypatch):
         assert {"default-src 'self'", "script-src 'self'"} <= directives
         assert health.headers["x-content-type-options"] == "nosniff"
         assert client.get("/api/v1/settings").status_code == 401
+        assert client.get("/api/v1/tasks/unknown/prior-file-preflight").status_code == 401
+        assert client.post("/api/v1/tasks/unknown/confirm-prior-file").status_code == 401
         assert client.post("/api/v1/auth/login", json={"username": "automedia", "password": "wrong-password"}).status_code == 401
 
 

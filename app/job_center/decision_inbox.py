@@ -148,7 +148,6 @@ def _decision_page_snapshot(conn: sqlite3.Connection, root_id: str, scope: str, 
                         mode = "files"
                     elif not ref["delivery_hold_reason"] and ref["subscription_id"]:
                         mode = {
-                            "identity_prior_acquisition_requires_reconciliation": "prior_download",
                             "transfer_timeout": "timeout",
                         }.get(ref["failure_code"], "record")
                     row["transferReview"] = mode

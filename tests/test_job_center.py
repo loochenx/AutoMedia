@@ -4628,7 +4628,6 @@ def test_reconcile_cancel_during_network_failure_does_not_queue_retry(tmp_path):
 
 
 @pytest.mark.parametrize("code,reason", [
-    ("identity_prior_acquisition_requires_reconciliation", "original_transfer"),
     ("file_not_matched", "original_file"),
     ("file_identity_unconfirmed", "original_file"),
     ("file_target_conflict", "original_file"),
@@ -4656,7 +4655,6 @@ def test_unresolved_review_survives_history_clear_and_old_dismissal(tmp_path, co
             assert page["items"] == exact["items"]
             assert exact["items"][0]["reason"] == reason
             assert exact["items"][0].get("transferReview") == {
-                "identity_prior_acquisition_requires_reconciliation": "prior_download",
                 "transfer_timeout": "timeout",
             }.get(code)
         assert pipeline.get_task(task["id"]) == before
@@ -4703,4 +4701,43 @@ def test_dismissed_file_review_stays_hidden_only_for_current_inventory(tmp_path)
     assert decision_page(conn, "", "all", 1, None)["items"][0]["reason"] == "original_file"
     assert read.summary()["clearableFailedCount"] == 0
     assert store.clear_failed()["hiddenMediaTasks"] == 0
+    conn.close()
+
+
+def test_readonly_prior_acquisitions_never_become_todos_or_per_row_lookups(tmp_path):
+    from app.application.subscription_attention import watch_reasons
+    from app.application.transfer_recovery import PRIOR_ACQUISITION
+    from app.job_center.decision_inbox import decision_page
+
+    conn, pipeline, store, read = _notification_fixture(tmp_path)
+    sub = SubscriptionRepo(conn).fetch_all()[0]
+    ids = [pipeline.create_task(sub,1,n)[0]["id"] for n in (42,43,67,*range(70,120))]
+    choice = pipeline.create_task(sub,1,69)[0]["id"]
+    pipeline.set_fields(choice, state="awaiting_selection")
+    for key in ids:
+        pipeline.set_fields(key,state="failed",failure_code=PRIOR_ACQUISITION,retryable=True)
+    changes = conn.total_changes
+    for scope in [ids[:1],ids]:
+        statements = []
+        conn.set_trace_callback(statements.append)
+        try:
+            assert watch_reasons(conn,scope) == dict.fromkeys(scope,"record")
+        finally:
+            conn.set_trace_callback(None)
+        # One scoped batch for all failed tasks, not one preflight/episode.
+        assert len([s for s in statements if s.lstrip().upper().startswith("SELECT")]) <= 2
+    key = "media:"+choice
+    summary = read.summary()
+    assert summary["attentionCount"] == sum(summary["humanFunctions"].values()) == 1
+    assert sum(summary["watchFunctions"].values()) == len(ids)
+    assert store.clear_failed()["hiddenMediaTasks"] == 0
+    # Deliberate manual source choice remains the only task in both inboxes.
+    for inbox in ["all","resources"]:
+        page = decision_page(conn,"",inbox,1,None)
+        assert page["nextCursor"] is None
+        assert [r["id"] for r in page["items"]] == [key]
+        assert page["items"][0]["reason"] == "source_choice"
+    assert {r["id"] for r in read.list(disposition="watch",limit=100)["items"]} == {"media:"+i for i in ids}
+    assert [r["id"] for r in read.list(disposition="human")["items"]] == [key]
+    assert conn.total_changes == changes
     conn.close()
