@@ -10,7 +10,7 @@ const cases = [
 ];
 
 test.beforeEach(async ({ page, context, baseURL }) => {
-  // Block external networks for all tabs, including new-tab navigation. Never use production.
+  // Keep this wall fixture local. Native new-tab gestures run against the dedicated loopback fixture.
   const origin = new URL(baseURL!).origin;
   await context.route("**/*", route => {
     const url = new URL(route.request().url());
@@ -68,24 +68,6 @@ for (const sample of cases) test("海报原生链接及返回定位 " + sample.i
   await expect(link).toBeFocused();
   expect(await ids()).toEqual(order);
   expect(writes).toEqual([]);
-});
-
-for (const gesture of ["中键", "快捷键"] as const) test(gesture + "打开新标签不改变原海报墙", async ({ page, context, browserName, hasTouch }) => {
-  // The desktop WK runner honors modifier-click, but emits no new-page event for a middle click.
-  test.skip(hasTouch || (browserName === "webkit" && gesture === "中键"), "仅测桌面浏览器外壳支持的新标签手势");
-  await page.goto("/library?kind=tv");
-  const link = page.locator('a[data-poster-id="media-1"]');
-  const url = page.url();
-  await expect(link).toBeVisible();
-  const expected = new URL(await link.getAttribute("href") ?? "", url).href;
-  await page.bringToFront();
-  const [child] = await Promise.all([
-    context.waitForEvent("page"),
-    link.click(gesture === "中键" ? { button: "middle" } : { modifiers: ["ControlOrMeta"] }),
-  ]);
-  await expect(child).toHaveURL(expected);
-  await expect(page).toHaveURL(url);
-  await child.close();
 });
 
 test("浏览器原生右键命中可复制的链接，不截获菜单", async ({ page, hasTouch }) => {
