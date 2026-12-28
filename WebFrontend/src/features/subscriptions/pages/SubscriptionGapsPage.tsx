@@ -2,7 +2,7 @@ import { Table } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { EpisodeFactsDisclosure } from "../../jobs/components/TransferFacts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
 import { JobReceipt, useJobReceipt } from "../../jobs/components/JobReceipt";
@@ -15,6 +15,8 @@ import { useActionFeedback } from "../../../hooks";
 import { dateTimeLabel, episodeCoordinateLabel, gapGroupLabels, linkKindLabel, sourceLabel } from "../../../uiLabels";
 import { usePosterListReturn } from "../../../shared/components/posterReturn";
 import { gapListUrl, withGapOrigin } from "../../../shared/lib/detailNav";
+
+import { MessageIntakeModal, withoutIntakeParams } from "../../resources/components/messageIntake";
 
 type Gap = components["schemas"]["GapItem"];
 type GapPage = components["schemas"]["GapPage"];
@@ -46,6 +48,26 @@ export function SubscriptionGapsPage() {
   const navigate = useNavigate();
   const canonical=useDecisionLinks();
   const [params, setParams] = useSearchParams();
+  const intakeTrigger = useRef<HTMLButtonElement>(null);
+  const openedHere = useRef(false);
+  const intakeOpen = params.get("action") === "message";
+  const openIntake = () => {
+    openedHere.current = true;
+    intakeTrigger.current?.focus({ preventScroll: true });
+    const next = withoutIntakeParams(params);
+    next.set("action", "message");
+    setParams(next, { preventScrollReset: true, state: location.state });
+  };
+  const closeIntake = () => {
+    if (openedHere.current) {
+      openedHere.current = false;
+      void navigate(-1);
+    } else {
+      // A bookmarked or refreshed dialog has no known previous gap-list entry.
+      setParams(withoutIntakeParams, { replace: true, preventScrollReset: true, state: location.state });
+    }
+    requestAnimationFrame(() => intakeTrigger.current?.focus({ preventScroll: true }));
+  };
   const filter = filters.find(key => key === params.get("filter")) ?? "all";
   const subscriptionId = params.get("subscriptionId");
   const season = params.get("season");
@@ -102,16 +124,19 @@ export function SubscriptionGapsPage() {
   }
 
   return <>
-    <PageHeader title="缺集管理" actions={[...(filter === "waiting" ? [{
+    <PageHeader title="缺集管理" extra={
+      <Button type="button" variant="outline" ref={intakeTrigger} onClick={openIntake}>从消息批量补集</Button>
+    } actions={filter === "waiting" ? [{
       key: "refresh", label: "补搜本页", primary: true,
       disabled: action.busy || !!list.error || !batchIds.length,
       onSelect: () => confirmation.ask({
         title: "补搜本页", message: `只处理本页可补搜的 ${batchIds.length} 集，不提交新转存。`,
         confirmLabel: "开始补搜", danger: false, onConfirm: () => refresh(batchIds),
       }),
-    }] : []), { key: "intake", label: "从消息批量补集", overflow: true,
-      onSelect: () => navigate("/resources?action=message", { state: returnState }),
-    }]} />
+    }] : []} />
+    {intakeOpen && <MessageIntakeModal onClose={closeIntake} onDone={async () => {
+      await refreshEpisodeViews(client);
+    }} />}
     {confirmation.element}
     {(!scopeValid || wrongScope) && <p role="alert">无法确认此缺集范围。未展示其他订阅或剧集。</p>}
     {list.error && <ErrorState error={list.error} />}

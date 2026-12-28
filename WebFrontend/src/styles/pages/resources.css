@@ -95,3 +95,20 @@
   .candidate > div { min-width: 0; overflow-wrap: anywhere; }
 }
 
+
+/* Desktop filters expand in the list flow. Narrow screens already use a
+   native modal sheet with draft choices and a single apply action. */
+@media (min-width: 768px) {
+  .resource-filters .filter-bar {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .resource-filters .more-filters { display: contents; }
+  .resource-filters .more-filters > button { grid-column: 2; width: auto; }
+  .resource-filters :is(.applied-filters, .more-filters-panel) { grid-column: 1 / -1; }
+  .resource-filters .more-filters-panel {
+    position: static; min-width: 0; max-width: none; width: auto; box-shadow: none;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+    align-items: start;
+  }
+  .resource-filters .more-filters-panel > button { grid-column: 1 / -1; justify-self: start; }
+}

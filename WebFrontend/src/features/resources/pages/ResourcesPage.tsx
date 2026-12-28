@@ -5,14 +5,13 @@ import { AlertTriangle } from "lucide-react";
 import { useLayoutEffect } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
-import { Dialog, Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, Status } from "../../../shared/ui";
+import { Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, Status } from "../../../shared/ui";
 import { useDebouncedValue, useFilters } from "../../../hooks";
 import type { CursorPage, ResourceListItem, ResourceStats } from "../../../types";
 import { linkStateLabel, sourceLabel } from "../../../uiLabels";
-import { useIgnoreDraftParams } from "../../../app/navigation/DraftContext";
 import { usePosterListReturn } from "../../../shared/components/posterReturn";
 import { listUrl, detailUrl, legacyDetailUrl } from "../../../shared/lib/detailNav";
-import { MessageIntakeDialog } from "../components/messageIntake";
+import { MessageIntakeModal, withoutIntakeParams } from "../components/messageIntake";
 import { resourceDate, resourceKind, transferLabel } from "../model/resourceParts";
 
 type TelegramStats = {
@@ -42,7 +41,6 @@ function ResourceSearchPage() {
   const navigate = useNavigate();
   const { state: origin, hash } = useLocation();
   const [params, setParams] = useSearchParams();
-  useIgnoreDraftParams(["intakeOp", "packOp"], params.get("action") === "message");
   const [filters, update, reset, applyFilters] = useFilters({ query: "", cloudType: "", transferType: "", provider: "", linkState: "" });
   const hasFilters = Object.values(filters).some(Boolean);
   const legacyId = params.get("id");
@@ -100,19 +98,9 @@ function ResourceSearchPage() {
     position.open(resourceId, detailUrl("/resources", resourceId, params));
   };
 
-  const setAction = (next: string | null) => setParams((current) => {
-    const value = new URLSearchParams(current);
-    if (next) value.set("action", next);
-    else value.delete("action");
-    // 关掉弹窗就得把它在地址里存的那点位置一起带走：这一批要挑哪几部、当前
-    // 挑到哪一部、读的是哪次扫描。留着的话，下次点开会直接落回挑集那一屏。
-    if (!next) ["works", "sub", "scan", "batchScan", "intakeOp", "packOp"].forEach((name) => value.delete(name));
-    return value;
-  });
-
   const closeIntake = () => typeof origin?.gapSearch === "string"
     ? navigate({ pathname: "/subscriptions/gaps", search: origin.gapSearch }, { replace: true })
-    : setAction(null);
+    : setParams(withoutIntakeParams, { replace: true });
   if (legacyId) return <Navigate replace to={legacyDetailUrl("/resources", params)} />;
 
   return (
@@ -136,7 +124,7 @@ function ResourceSearchPage() {
           <Button variant="outline" type="button" onClick={() => navigate("/system/config/channels")}>检查资源频道</Button>
         </AlertBanner>
       )}
-      <FilterBar
+      <div className="resource-filters"><FilterBar
         onApplyFilters={applyFilters}
         search={{
           trackHistory: true,
@@ -151,7 +139,7 @@ function ResourceSearchPage() {
           { key: "linkState", segmented: true, label: "链接状态", value: filters.linkState, onChange: (value) => update("linkState", value), options: [["", "全部状态"], ["ok", "可用"], ["unchecked", "待检测"], ["suspected_invalid", "疑似失效"], ["permanent_invalid", "永久失效"]] },
         ]}
         showApplied
-      />
+      /></div>
       {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty action={hasFilters
         ? <Button variant="outline" type="button" onClick={reset}>清除筛选</Button>
         : <Button variant="outline" type="button" onClick={() => navigate("/system/config/sources")}>查看外部来源</Button>}>
@@ -167,17 +155,7 @@ function ResourceSearchPage() {
         onMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined}
       />
       {params.get("action") === "message" && (
-        <Dialog
-          title="批量补集"
-          // 第一屏要做的就是把消息贴进来，焦点先落在那个框上。
-          initialFocus="#message-text"
-          onClose={closeIntake}
-        >
-          <MessageIntakeDialog
-            onClose={closeIntake}
-            onDone={async () => { await list.refetch(); }}
-          />
-        </Dialog>
+        <MessageIntakeModal onClose={closeIntake} onDone={async () => { await list.refetch(); }} />
       )}
     </>
   );

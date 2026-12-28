@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { installMobileFixtures } from "./mobileFixtures";
 
-test("剪贴板两种方式均被拒绝，只有明确打开才显示不含追踪器的手动复制地址",async({page})=>{
+test("用户点击复制且授权被拒时，直接显示不含追踪器的手动复制地址",async({page})=>{
   await installMobileFixtures(page);
   const hash="0123456789abcdef".repeat(2)+"01234567";
   const magnet="magnet:?xt=urn:btih:"+hash+"&xt=urn:btmh:1220"+"8a".repeat(32);
@@ -25,14 +25,11 @@ test("剪贴板两种方式均被拒绝，只有明确打开才显示不含追�
   }}));
   await page.goto("/resources/clipboard-test");
   await expect(page.locator("main")).not.toContainText(hash);
-  await page.getByRole("button",{name:"复制链接",exact:true}).click();
+  const copy=page.getByRole("button",{name:"复制链接",exact:true});
+  await copy.click();
   await expect(page.locator("body")).toHaveAttribute("data-clipboard-api","denied");
-  await expect(page.locator("body")).toHaveAttribute("data-legacy-clipboard","denied");
-  await expect(page.getByText("剪贴板不可用",{exact:true})).toBeVisible();
-  await expect(page.getByRole("textbox",{name:"链接",exact:true})).toHaveCount(0);
-  const manual=page.getByRole("button",{name:"手动复制链接",exact:true});
-  await manual.focus();
-  await manual.press("Enter");
+  await expect(page.locator("body")).not.toHaveAttribute("data-legacy-clipboard","denied");
+  await expect(page.getByText("剪贴板不可用",{exact:true})).toHaveCount(0);
   const dialog=page.getByRole("dialog",{name:"手动复制链接"});
   await expect(dialog.getByRole("textbox",{name:"链接",exact:true})).toHaveValue(magnet);
   await expect(dialog).toContainText("不含追踪器参数");
@@ -44,7 +41,7 @@ test("剪贴板两种方式均被拒绝，只有明确打开才显示不含追�
   expect(persisted).not.toContain(hash);
   await dialog.getByRole("button",{name:"关闭"}).click();
   await expect(dialog).toHaveCount(0);
-  await expect(manual).toBeFocused();
+  await expect(copy).toBeFocused();
   await expect(page.getByRole("textbox",{name:"链接",exact:true})).toHaveCount(0);
   expect(writes).toEqual([]);
 });
@@ -192,7 +189,6 @@ test("电驴链接保留文件名空格，手动复制隐藏附加字段，拒�
   await copy.click();
   await expect(page.locator("body")).toHaveAttribute("data-copied", full);
   await copy.click();
-  await page.getByRole("button", {name: "手动复制链接"}).click();
   await expect(page.getByRole("textbox", {name: "链接"})).toHaveValue(base + "/");
   link = full.replace(" ", "\n");
   await page.reload();
