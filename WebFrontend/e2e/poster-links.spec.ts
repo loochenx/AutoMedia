@@ -70,7 +70,7 @@ for (const sample of cases) test("海报原生链接及返回定位 " + sample.i
   expect(writes).toEqual([]);
 });
 
-test("浏览器原生新标签不改变原海报墙", async ({ page, context, browserName }) => {
+for (const gesture of ["中键", "快捷键"] as const) test(gesture + "打开新标签不改变原海报墙", async ({ page, context, browserName }) => {
   // WK's automation shell does not implement a browser chrome tab strip for modifier clicks.
   test.skip(browserName !== "chromium", "浏览器外壳的原生新标签页手势只在 Chromium 实测");
   await page.goto("/library?kind=tv");
@@ -78,14 +78,14 @@ test("浏览器原生新标签不改变原海报墙", async ({ page, context, br
   const url = page.url();
   await expect(link).toBeVisible();
   const expected = new URL(await link.getAttribute("href") ?? "", url).href;
-  for (const gesture of [{ button: "middle" } as const, { modifiers: ["ControlOrMeta"] as Array<"ControlOrMeta"> }]) {
-    const popup = context.waitForEvent("page");
-    await link.click(gesture);
-    const child = await popup;
-    await expect(child).toHaveURL(expected);
-    await expect(page).toHaveURL(url);
-    await child.close();
-  }
+  await page.bringToFront();
+  const [child] = await Promise.all([
+    context.waitForEvent("page"),
+    link.click(gesture === "中键" ? { button: "middle" } : { modifiers: ["ControlOrMeta"] }),
+  ]);
+  await expect(child).toHaveURL(expected);
+  await expect(page).toHaveURL(url);
+  await child.close();
 });
 
 test("浏览器原生右键命中可复制的链接，不截获菜单", async ({ page }) => {
