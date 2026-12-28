@@ -1,13 +1,16 @@
-from typing import Any, List, Optional
+from typing import Annotated, Any, List, Optional
+from uuid import UUID
 from dataclasses import asdict
 from contextlib import contextmanager
 
-from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Header, HTTPException, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, UUID4
 
 from app.api_utils import redacted_http_error, to_camel
 from app.application.pipeline_delivery_context import frozen_episode_output
 from app.application.transfer_recovery import PRIOR_ACQUISITION
+from app.application.transfer_evidence import FileReviewNotSubmitted
 from app.contracts.api_console import (
     AsyncJobAccepted,
     CandidateCheckResult,
@@ -15,12 +18,26 @@ from app.contracts.api_console import (
     TaskActionResult,
     TaskCandidateItem,
 )
-from app.contracts.api_responses import ExactPriorFilePreflight, TaskResponse, TransferFilePage
+from app.contracts.api_responses import (
+    ExactPriorFilePreflight, FileReviewConflict, FileReviewOperation, FileReviewRejection, TaskResponse, TransferFilePage,
+)
 from app.services.pan115 import Pan115DirectoryError
 from app.services.pan115_guard import (
     Pan115CircuitOpenError, Pan115CredentialError, Pan115PermanentError,
     Pan115RiskError, Pan115TransientError,
 )
+
+
+ReviewRequest = Annotated[UUID4 | None, Header(alias="X-AutoMedia-Review-Request")]
+
+
+def _file_review_rejected(task_id: str, operation: FileReviewOperation, request_id: UUID | None,
+                          exc: FileReviewNotSubmitted) -> JSONResponse:
+    error = redacted_http_error(409, exc)
+    proof = FileReviewRejection(outcome="not_submitted", taskId=task_id, operation=operation,
+                                requestId=str(request_id)) if request_id else None
+    body = FileReviewConflict(detail=str(error.detail), reviewRejection=proof)
+    return JSONResponse(status_code=409, content=body.model_dump(exclude_none=True), headers={"Cache-Control": "no-store"})
 
 
 class SelectCandidate(BaseModel):
@@ -211,8 +228,9 @@ def create_router(services: Any) -> APIRouter:
             )
             return Response(status_code=204)
 
-    @router.post("/tasks/{task_id}/confirm-file", response_model=TaskActionResult, response_model_exclude_unset=True)
-    async def confirm_transfer_file(task_id: str, payload: ConfirmTransferFile):
+    @router.post("/tasks/{task_id}/confirm-file", response_model=TaskActionResult, response_model_exclude_unset=True,
+                 responses={409: {"model": FileReviewConflict}})
+    async def confirm_transfer_file(task_id: str, payload: ConfirmTransferFile, review_request: ReviewRequest = None):
         """自动比对拦下之后的唯一放行口：由人指认包里的某个文件。
 
         文件必须出现在这次转存自己记下的清单里，所以这里放行的只是「选哪一个」，
@@ -228,6 +246,8 @@ def create_router(services: Any) -> APIRouter:
             return {**task, "jobId": f"media:{task_id}"}
         except KeyError:
             raise HTTPException(404, "任务不存在") from None
+        except FileReviewNotSubmitted as exc:
+            return _file_review_rejected(task_id, "confirm-file", review_request, exc)
         except ValueError as exc:
             raise redacted_http_error(409, exc) from None
         except Pan115CircuitOpenError as exc:
@@ -240,8 +260,9 @@ def create_router(services: Any) -> APIRouter:
         except (Pan115RiskError, Pan115TransientError):
             raise HTTPException(503, "115 暂时无法核对原文件，请稍后重试") from None
 
-    @router.post("/tasks/{task_id}/adopt-existing", response_model=TaskActionResult, response_model_exclude_unset=True)
-    async def adopt_existing(task_id: str, payload: AdoptExistingFile):
+    @router.post("/tasks/{task_id}/adopt-existing", response_model=TaskActionResult, response_model_exclude_unset=True,
+                 responses={409: {"model": FileReviewConflict}})
+    async def adopt_existing(task_id: str, payload: AdoptExistingFile, review_request: ReviewRequest = None):
         try:
             task = await services.api_pipeline.transfer_recovery.local_adoption.adopt(
                 task_id,payload.fileId,task_version=payload.taskVersion,transfer_version=payload.transferVersion,
@@ -250,11 +271,14 @@ def create_router(services: Any) -> APIRouter:
             return {**to_camel(task),'jobId':f'media:{task_id}'}
         except KeyError:
             raise HTTPException(404,'任务或库存证据不存在') from None
+        except FileReviewNotSubmitted as exc:
+            return _file_review_rejected(task_id, "adopt-existing", review_request, exc)
         except ValueError as exc:
             raise redacted_http_error(409,exc) from None
 
-    @router.post("/tasks/{task_id}/replace-source", status_code=202, response_model=TaskActionResult, response_model_exclude_unset=True)
-    async def replace_source(task_id: str, payload: ReplaceTransferSource):
+    @router.post("/tasks/{task_id}/replace-source", status_code=202, response_model=TaskActionResult, response_model_exclude_unset=True,
+                 responses={409: {"model": FileReviewConflict}})
+    async def replace_source(task_id: str, payload: ReplaceTransferSource, review_request: ReviewRequest = None):
         try:
             replacement = services.api_pipeline.transfer_recovery.replace_source(
                 task_id, task_version=payload.taskVersion, transfer_version=payload.transferVersion,
@@ -263,6 +287,8 @@ def create_router(services: Any) -> APIRouter:
             return {**to_camel(replacement), "jobId": f"media:{replacement['id']}"}
         except KeyError:
             raise HTTPException(404, "任务不存在") from None
+        except FileReviewNotSubmitted as exc:
+            return _file_review_rejected(task_id, "replace-source", review_request, exc)
         except ValueError as exc:
             raise redacted_http_error(409, exc) from None
 

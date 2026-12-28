@@ -12,6 +12,10 @@ Cloud = Literal["processing", "completed", "failed", "unknown"]
 Reason = Literal["prepared", "response", "duplicate", "refused", "unconfirmed", "target_conflict"]
 
 
+class FileReviewNotSubmitted(ValueError):
+    """Local pre-admission check: this particular invocation performed no external read or write."""
+
+
 class Receipt(TypedDict):
     submission: Submission
     cloud: Cloud

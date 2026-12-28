@@ -7,8 +7,9 @@ import { RefreshCw } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { PriorFileRecord } from "../../jobs/components/PriorFileRecord";
-import { fileReviewSuccessMessage, mediaReceiptId, parseFileReceipt, type FileReviewKind, type FileReviewReceipt } from "../../jobs/fileReviewReceipt";
+import { fileReviewSuccessMessage, matchesFileRejection, mediaReceiptId, parseFileReceipt, type FileReviewKind, type FileReviewReceipt } from "../../jobs/fileReviewReceipt";
 import { jobDetailUrl } from "../../jobs/presentation";
+import { createRequestId } from "../../../requestId";
 import { api, ApiError, post } from "../../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading } from "../../../shared/ui";
 import { useActionFeedback } from "../../../hooks";
@@ -129,21 +130,19 @@ export function TransferFilePicker({
         navigate(page, { replace:true, state:{ ...location.state, uncertainFileAction:taskId } });
       };
       let result: components["schemas"]["TaskActionResult"];
+      const requestId = createRequestId();
       try {
-        result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/${op}`, body);
+        result = await api(`/api/v1/tasks/${encodeURIComponent(taskId)}/${op}`, {
+          method: "POST", headers: { "X-AutoMedia-Review-Request": requestId }, body: JSON.stringify(body),
+        }, value => parseFileReceipt(source, kind, value) !== null);
       } catch (error) {
-        if (error instanceof ApiError && [400,401,403,404,409,422].includes(error.status)) {
+        if (error instanceof ApiError && matchesFileRejection(error.status, error.reviewRejection, taskId, op, requestId)) {
           locked.current = false; // Explicit rejection, not an accepted command.
           if (mounted.current) navigate(page, { replace: true, state: { ...location.state, uncertainFileAction: null } });
           throw error;
         }
         unknownResult();
         return;
-      }
-      if (result?.state === "failed") {
-        locked.current = false;
-        if (mounted.current) navigate(page, { replace: true, state: { ...location.state, uncertainFileAction: null } });
-        throw new Error("原文件仍待核对");
       }
       const receipt = parseFileReceipt(source, kind, result);
       if (!receipt) { unknownResult(); return; }

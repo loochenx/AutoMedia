@@ -13,6 +13,7 @@ import sqlite3
 from app.application.acquisition import physical_root
 from typing import Any
 
+from app.application.transfer_evidence import FileReviewNotSubmitted
 from app.application.pipeline_delivery_context import (
     DeliveryContextError, FrozenDeliveryContext, FrozenDeliveryContextV2, frozen_episode_output, output_task_projection,
     validate_recorded_task_context,
@@ -643,7 +644,7 @@ class CompletedTransferRecovery:
         from app.services.episode_identity.execution_files import strictly_reusable_pack
         from app.services.episode_identity.store import EpisodeIdentityStore
         if reuse_only and confirmed_pack is None:
-            raise ValueError("仅复用时必须选择经核验的合集")
+            raise FileReviewNotSubmitted("仅复用时必须选择经核验的合集")
         identities = EpisodeIdentityStore(self.conn)
         with write_transaction(self.conn), identities.write():
             existing = self.conn.execute(
@@ -666,7 +667,7 @@ class CompletedTransferRecovery:
             else:
                 task, transfer, context = self._state(task_id)
             if task["updated_at"] != task_version or transfer["updated_at"] != transfer_version:
-                raise ValueError("任务或转存结果已变化，请刷新后重新核对")
+                raise FileReviewNotSubmitted("任务或转存结果已变化，请刷新后重新核对")
             if held:
                 retire_held_task(self.conn, task)
                 self.store._add_event_locked(task_id, task["subscription_id"], "transfer", "transferring", "failed",
@@ -990,10 +991,10 @@ class CompletedTransferRecovery:
         task, transfer, context = self._file_confirmation_state(task_id, file_id=file_id)
         if ((task_version is not None and task_version != task["updated_at"])
                 or (transfer_version is not None and transfer_version != transfer["updated_at"])):
-            raise ValueError("任务或转存结果已变化，请刷新后重新核对")
+            raise FileReviewNotSubmitted("任务或转存结果已变化，请刷新后重新核对")
         matches = [item for item in transfer.get("discovered_files") or [] if item.get("id") == file_id]
         if len(matches) != 1:
-            raise ValueError("这个文件不在本次转存的唯一文件清单里")
+            raise FileReviewNotSubmitted("这个文件不在本次转存的唯一文件清单里")
         source = _proof(matches[0])
         if not source["path"].startswith(physical_root(self.conn,transfer).rstrip("/") + "/"):
             raise ValueError("原文件不在冻结的转存目录内")

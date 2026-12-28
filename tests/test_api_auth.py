@@ -934,3 +934,31 @@ def test_transfer_observation_requires_session_csrf_and_bound_payload(monkeypatc
         assert client.post(url, json=body, headers={"X-CSRF-Token": csrf}).status_code == 409
     finally:
         client.__exit__(None, None, None)
+
+def test_file_review_refusal_is_only_proven_for_this_pre_admission_invocation(monkeypatch):
+    client, csrf = authenticated_client(monkeypatch)
+    request_id = str(uuid.uuid4())
+    url = "/api/v1/tasks/fixture-a/replace-source"
+    body = {"taskVersion": "one", "transferVersion": "two", "reuseOnly": True}
+    headers = {"X-CSRF-Token": csrf, "X-AutoMedia-Review-Request": request_id}
+    try:
+        # Invalid combination is rejected locally before reading any source or creating a task.
+        result = client.post(url, json=body, headers=headers)
+        assert result.status_code == 409
+        assert result.json()["reviewRejection"] == {
+            "outcome": "not_submitted", "taskId": "fixture-a",
+            "operation": "replace-source", "requestId": request_id,
+        }
+        assert result.headers["cache-control"] == "no-store"
+        # Legacy clients still get their original JSON detail, no pretend receipt.
+        original = client.post(url, json=body, headers={"X-CSRF-Token": csrf})
+        assert original.status_code == 409 and original.json() == {"detail": result.json()["detail"]}
+        for response, status in [
+            (client.post(url, json={**body, "reuseOnly": False}, headers=headers), 404),
+            (client.post(url, json={}, headers=headers), 422),
+            (client.post(url, json=body, headers={**headers, "X-AutoMedia-Review-Request": "not-an-id"}), 422),
+            (client.post(url, json=body), 403),
+        ]:
+            assert response.status_code == status and "reviewRejection" not in response.json()
+    finally:
+        client.__exit__(None, None, None)

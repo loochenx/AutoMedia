@@ -5329,6 +5329,29 @@ export interface components {
              */
             skip?: boolean;
         };
+        /** FileReviewConflict */
+        FileReviewConflict: {
+            /** Detail */
+            detail: string;
+            reviewRejection?: components["schemas"]["FileReviewRejection"] | null;
+        };
+        /** FileReviewRejection */
+        FileReviewRejection: {
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "confirm-file" | "adopt-existing" | "replace-source";
+            /**
+             * Outcome
+             * @constant
+             */
+            outcome: "not_submitted";
+            /** Requestid */
+            requestId: string;
+            /** Taskid */
+            taskId: string;
+        };
         /** GapAlternative */
         GapAlternative: {
             /** Kind */
@@ -15703,7 +15726,9 @@ export interface operations {
     adopt_existing_api_v1_tasks__task_id__adopt_existing_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-AutoMedia-Review-Request"?: string | null;
+            };
             path: {
                 task_id: string;
             };
@@ -15722,6 +15747,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskActionResult"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileReviewConflict"];
                 };
             };
             /** @description Validation Error */
@@ -15862,7 +15896,9 @@ export interface operations {
     confirm_transfer_file_api_v1_tasks__task_id__confirm_file_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-AutoMedia-Review-Request"?: string | null;
+            };
             path: {
                 task_id: string;
             };
@@ -15881,6 +15917,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskActionResult"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileReviewConflict"];
                 };
             };
             /** @description Validation Error */
@@ -15996,7 +16041,9 @@ export interface operations {
     replace_source_api_v1_tasks__task_id__replace_source_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-AutoMedia-Review-Request"?: string | null;
+            };
             path: {
                 task_id: string;
             };
@@ -16015,6 +16062,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskActionResult"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileReviewConflict"];
                 };
             };
             /** @description Validation Error */

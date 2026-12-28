@@ -19,6 +19,7 @@ export class ApiError extends Error {
     public status: number,
     message: string,
     public retryAfterMs: number | null = null,
+    public reviewRejection: unknown = null,
   ) {
     super(message);
   }
@@ -34,6 +35,7 @@ function retryAfter(value: string | null): number | null {
 export async function api<T>(
   path: string,
   init: RequestInit = {},
+  canTrackJob?: (payload: T) => boolean,
 ): Promise<T> {
   const requestSession = csrfToken;
   const method = (init.method || "GET").toUpperCase();
@@ -68,13 +70,14 @@ export async function api<T>(
         : response.status === 422 ? "请求参数无效，请检查填写内容"
         : `请求失败（${response.status}）`,
       retryAfter(response.headers.get("Retry-After")),
+      contentType.includes("application/json") && typeof payload?.detail === "string" ? payload.reviewRejection : null,
     );
   }
   if (requestSession && requestSession !== csrfToken) throw new Error("会话已变更");
   if (
     mutation && requestSession === csrfToken && payload &&
     typeof payload === "object" &&
-    typeof payload.jobId === "string"
+    typeof payload.jobId === "string" && (!canTrackJob || canTrackJob(payload))
   ) {
     jobHandler?.(payload as AsyncJobResponse);
   }

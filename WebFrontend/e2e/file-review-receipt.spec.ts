@@ -2,7 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { installMobileFixtures } from "./mobileFixtures";
 
 const A="media:task-a",B="media:task-b";
-async function fixture(page:Page, mode:"ok"|"reject"|"unknown"|"html"|"timeout") {
+const uncertainCases = ["unknown","html","timeout","gateway-409","legacy-409","wrong-task","wrong-op","old-click","failed-missing","failed-other","failed-self"] as const;
+async function fixture(page:Page, mode:"ok"|"reject"|typeof uncertainCases[number]) {
   await installMobileFixtures(page);
   const flags={decisionInbox:true,decisionDeepLinks:true};
   let accepted=false;
@@ -21,7 +22,17 @@ async function fixture(page:Page, mode:"ok"|"reject"|"unknown"|"html"|"timeout")
     if(mode==="html")return r.fulfill({status:200,contentType:"text/html",body:"<html>请登录</html>"});
     if(mode==="timeout")return r.fulfill({status:408,json:{detail:"网关请求超时"}});
     if(mode==="unknown")return r.abort("failed");
-    if(mode==="reject")return r.fulfill({status:409,json:{detail:"原任务已变化，未创建新任务"}});
+    if(mode==="gateway-409")return r.fulfill({status:409,contentType:"text/html",body:"<html>Gateway error</html>"});
+    if(mode==="legacy-409")return r.fulfill({status:409,json:{detail:"旧协议，没有本次请求凭据"}});
+    if(mode.startsWith("failed-"))return r.fulfill({status:200,json:{state:"failed",
+      ...(mode==="failed-other"?{id:"other",jobId:"media:other"}:mode==="failed-self"?{id:"task-a",jobId:A}:{})}});
+    if(["reject","wrong-task","wrong-op","old-click"].includes(mode)){
+      const proof={outcome:"not_submitted",taskId:mode==="wrong-task"?"task-z":"task-a",
+        operation:mode==="wrong-op"?"adopt-existing":"replace-source",
+        requestId:mode==="old-click"?"old-click":r.request().headers()["x-automedia-review-request"]};
+      expect(proof.requestId).toBeTruthy();
+      return r.fulfill({status:409,json:{detail:"原任务已变化，未创建新任务",reviewRejection:proof}});
+    }
     accepted=true;
     return r.fulfill({status:202,json:{jobId:B,id:"task-b",state:"pending_search"}});
   });
@@ -54,9 +65,10 @@ test("409 明确拒绝，不显示排队回执",async({page})=>{
   await page.getByRole("button",{name:"换源补集"}).click();
   await expect(page.getByText("原任务已变化，未创建新任务")).toBeVisible();
   await expect(page.getByRole("link",{name:"查看任务结果"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"换源补集"})).toBeEnabled();
   expect(writes).toEqual(["POST"]);
 });
-for (const mode of ["unknown","html","timeout"] as const) test("提交回执不确定（"+mode+"），刷新仍只能查原任务，不会重发",async({page})=>{
+for (const mode of uncertainCases) test("提交回执不确定（"+mode+"），刷新仍只能查原任务，不会重发",async({page})=>{
   const writes=await fixture(page,mode);
   await page.getByRole("button",{name:"换源补集"}).click();
   await expect(page.getByText(/未收到提交结果/)).toBeVisible();

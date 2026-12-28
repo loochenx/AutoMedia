@@ -92,3 +92,14 @@ it("查看历史作业不登记作业，提交新作业只登记一次", async (
     configureApi({ onJob: null });
   }
 });
+
+it("需要动作凭据的调用不会把不可信的任务编号送进全局任务追踪", async () => {
+  const onJob=vi.fn();
+  configureApi({onJob});
+  try {
+    vi.stubGlobal("fetch",vi.fn(async()=>new Response(JSON.stringify({jobId:"media:unrelated",state:"failed"}),
+      {status:200,headers:{"Content-Type":"application/json"}})));
+    await api("/api/v1/tasks/A/replace-source",{method:"POST"},()=>false);
+    expect(onJob).not.toHaveBeenCalled();
+  } finally { configureApi({onJob:null}); }
+});

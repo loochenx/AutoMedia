@@ -4489,6 +4489,63 @@
         "title": "FileOverride",
         "type": "object"
       },
+      "FileReviewConflict": {
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "reviewRejection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FileReviewRejection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "FileReviewConflict",
+        "type": "object"
+      },
+      "FileReviewRejection": {
+        "properties": {
+          "operation": {
+            "enum": [
+              "confirm-file",
+              "adopt-existing",
+              "replace-source"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "outcome": {
+            "const": "not_submitted",
+            "title": "Outcome",
+            "type": "string"
+          },
+          "requestId": {
+            "title": "Requestid",
+            "type": "string"
+          },
+          "taskId": {
+            "title": "Taskid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "taskId",
+          "operation",
+          "requestId"
+        ],
+        "title": "FileReviewRejection",
+        "type": "object"
+      },
       "GapAlternative": {
         "properties": {
           "kind": {
@@ -30285,6 +30342,23 @@
               "title": "Task Id",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "X-AutoMedia-Review-Request",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid4",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Automedia-Review-Request"
+            }
           }
         ],
         "requestBody": {
@@ -30307,6 +30381,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileReviewConflict"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "content": {
@@ -30495,6 +30579,23 @@
               "title": "Task Id",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "X-AutoMedia-Review-Request",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid4",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Automedia-Review-Request"
+            }
           }
         ],
         "requestBody": {
@@ -30517,6 +30618,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileReviewConflict"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "content": {
@@ -30675,6 +30786,23 @@
               "title": "Task Id",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "X-AutoMedia-Review-Request",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid4",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Automedia-Review-Request"
+            }
           }
         ],
         "requestBody": {
@@ -30697,6 +30825,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileReviewConflict"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "content": {
