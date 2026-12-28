@@ -76,14 +76,15 @@ function DecisionNext({
   const [status, setStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
-  const backParams = new URLSearchParams(search || (context.scope === "resources" ? "state=attention&scope=resources" : "state=attention"));
-  if (context.previousCursor) backParams.set("after", context.previousCursor);
   const path = context.inboxPath === "/jobs/inbox" ? "/jobs/inbox" : "/jobs";
+  const backParams = new URLSearchParams(search || (path === "/jobs" ? "state=attention" : ""));
+  const cursor = context.previousCursor || context.pageCursor;
+  if (cursor) backParams.set("after", cursor);
   if (context.scope === "resources") {
     backParams.set("scope", "resources");
     if (path === "/jobs") backParams.set("state", "attention");
   }
-  const back = path + "?" + backParams.toString();
+  const back = path + (backParams.size ? "?" + backParams : "");
   const next = async () => {
     if (request.current) return;
     const controller = new AbortController();
@@ -100,13 +101,18 @@ function DecisionNext({
       // The global draft guard can keep this screen mounted if the user stays.
       setStatus("idle");
       const keepModal = Boolean(backgroundLocation && context.canonical && opensInModal(item));
+      const nextReturn = new URLSearchParams(backParams);
+      nextReturn.set("after", context.cursor);
       navigate(
         item.kind==="wash"?decisionHref(item.id,item.updatedAt,undefined,back,item.ownerId):context.canonical ? decisionHref(item.id, item.updatedAt) : decisionTarget(item, context.scope).href,
         {
           replace: inline && keepModal,
           state: {
             jobSearch: search,
-            ...(keepModal ? { backgroundLocation } : {}),
+            ...(keepModal ? {
+              backgroundLocation, decisionReturn: path + "?" + nextReturn,
+              decisionReturnState: { reviewFocus: item.id, reviewFocusExact: true },
+            } : {}),
             decision: {
               canonical: context.canonical,
               inboxPath: context.inboxPath,
@@ -128,9 +134,9 @@ function DecisionNext({
   return (
     <div className={compact ? "row-actions" : "review-nav-bar"}>
       {compact ? (
-        <Button asChild variant="ghost"><Link to={back} replace state={{ reviewFocus: context.originId }}>返回待办</Link></Button>
+        <Button asChild variant="ghost"><Link to={back} replace state={{ reviewFocus: context.originId, reviewFocusExact: true }}>返回待办</Link></Button>
       ) : (
-        <DetailBackLink to={back} state={{ reviewFocus: context.originId }}>返回待办</DetailBackLink>
+        <DetailBackLink to={back} state={{ reviewFocus: context.originId, reviewFocusExact: true }}>返回待办</DetailBackLink>
       )}
       {context.hasMore && status !== "done" && (
         <Button variant={compact ? "ghost" : "outline"} type="button" disabled={status === "loading"} onClick={() => void next()}>

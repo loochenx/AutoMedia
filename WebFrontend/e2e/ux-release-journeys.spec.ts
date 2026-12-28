@@ -142,7 +142,7 @@ test("待办旧入口与主入口指向相同决定，原页面不放第二个�
     await expect(page).toHaveURL(u =>
       url.includes("reviews")
         ? u.pathname === "/jobs/inbox" && u.searchParams.get("scope") === "resources"
-        : u.pathname === "/jobs" && u.searchParams.get("state") === "attention"
+        : u.pathname === "/jobs/inbox" && !u.searchParams.has("state")
     );
     const href = await item.getAttribute("href");
     expect(href).toBeTruthy();

@@ -44,7 +44,7 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
   const start = new URLSearchParams(search);
   start.delete("after");
   const inboxPath = location.pathname === "/jobs/inbox" ? "/jobs/inbox" : "/jobs";
-  const firstPage = inboxPath + "?" + start.toString();
+  const firstPage = inboxPath + (start.size ? "?" + start : "");
   const items = [...new Map(inbox.data?.pages.flatMap(page => page.items).map(item => [item.id, item])).values()];
   // Going through a task and a hard reload can evict older pages. Keep the
   // cursor that *opened* the clicked row's page, not the cursor after the row.
@@ -113,6 +113,11 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
               ? item.title.replace(/ · S[0-9]+E[0-9]+$/, "") + ` · 第 ${item.season} 季第 ${Math.min(...eps)}–${Math.max(...eps)} 集`
               : item.title;
             const useModal = canonical && opensInModal(item);
+            const returnParams = new URLSearchParams(search);
+            const cursor = pageStart.get(item.id);
+            const pageCursor = typeof cursor === "string" ? cursor : undefined;
+            if (pageCursor) returnParams.set("after", pageCursor);
+            const returnTo = inboxPath + (returnParams.size ? "?" + returnParams : "");
             const subtitle = proposal
               ? `${proposal.releaseLabel} · 确认编号不会转存`
               : issue !== target.action || !canonical
@@ -136,13 +141,16 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
                   }}
                   state={{
                     jobSearch: search,
-                    ...(useModal ? { backgroundLocation: location } : {}),
+                    ...(useModal ? {
+                      backgroundLocation: location, decisionReturn: returnTo,
+                      decisionReturnState: { reviewFocus: item.id, reviewFocusExact: true },
+                    } : {}),
                     decision: {
                       inboxPath,
                       scope,
                       canonical,
                       cursor: last.cursor,
-                      pageCursor: pageStart.get(item.id),
+                      pageCursor,
                       originId: item.id,
                       hasMore: index < cards.length - 1 || inbox.hasNextPage,
                     },

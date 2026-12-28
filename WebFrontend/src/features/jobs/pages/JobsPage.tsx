@@ -17,6 +17,7 @@ import { transferWatchLabel, dateTimeLabel, jobAttentionLabels, resourceWaitLabe
 import { currentJobStage, timeoutReason, jobDetailUrl, taskStateLabel } from "../presentation";
 import { DecisionInbox } from "../components/DecisionInbox";
 import { decisionHref, useDecisionInbox } from "../decisionInbox";
+import { taskRedirectState, taskSectionRedirect } from "../taskNavigation";
 import { ResourceReviewPanel } from "../../resources/components/ResourceReviewPanel";
 
 function jobMetadata(job: JobSummary, state: string) {
@@ -88,14 +89,28 @@ function jobReason(job: JobSummary): string {
 }
 
 export function JobsPage({ section }: { section?: "inbox" | "queue" | "follow" } = {}) {
-  const { search, hash, state } = useLocation();
+  const { pathname, search, hash, state } = useLocation();
   const params = new URLSearchParams(search);
   if (params.get("view") === "logs") {
     params.delete("view");
     return <Navigate replace to={{ pathname: "/system/logs", search: params.toString(), hash }} state={state} />;
   }
   if (section === "follow" || params.get("follow") === "1") return <JobsFollowPage />;
-  return <JobsQueuePage section={section} />;
+  const job = params.get("job") || params.get("task");
+  if (job) {
+    params.delete("job");
+    params.delete("task");
+    const listParams = new URLSearchParams();
+    for (const key of ["state", "history", "function", "attention", "scope", "after", "view"]) {
+      const value = params.get(key);
+      if (value && (key !== "view" || value === "reviews")) listParams.set(key, value);
+    }
+    // Only carry read-only list filters; never forward an action to a job.
+    return <Navigate replace to={{ pathname: jobDetailUrl(job), hash }} state={{
+      ...state, jobListPath: pathname, jobSearch: listParams.toString(),
+    }} />;
+  }
+  return <JobsSectionGate section={section} />;
 }
 
 function JobsFollowPage() {
@@ -106,7 +121,40 @@ function JobsFollowPage() {
   </>;
 }
 
-function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
+function useJobSummary(view: string | null) {
+  return useQuery({
+    queryKey: ["job-summary"],
+    queryFn: async ({ signal }) => {
+      const result = await api<JobSummaryResponse>("/api/v1/jobs/summary", { signal });
+      if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("任务中心暂未返回有效数据");
+      return result;
+    },
+    staleTime: 3000,
+    refetchInterval: () => document.hidden || view === "reviews" ? false : 3000,
+  });
+}
+
+function JobsSectionGate({ section }: { section?: "inbox" | "queue" }) {
+  const location = useLocation();
+  const summary = useJobSummary(new URLSearchParams(location.search).get("view"));
+  // An absent response (including a transient failure) says nothing about
+  // capabilities. Never flash legacy decision controls or fetch human jobs.
+  if (!summary.data) {
+    if (summary.isError || summary.isPaused) return <>
+      <p role="alert">暂时无法读取任务中心</p>
+      <Button variant="outline" disabled={summary.isFetching} onClick={() => void summary.refetch()}>重新读取</Button>
+    </>;
+    return <Loading role="status">正在加载任务中心…</Loading>;
+  }
+  if (summary.data.decisionInbox === true && summary.data.decisionDeepLinks === true) {
+    const target = taskSectionRedirect(location.pathname, location.search);
+    if (target) return <Navigate replace to={target + location.hash}
+      state={taskRedirectState(location.state, location.pathname + location.search, target)} />;
+  }
+  return <JobsQueuePage section={section} summary={summary} />;
+}
+
+function JobsQueuePage({ section, summary }: { section?: "inbox" | "queue"; summary: ReturnType<typeof useJobSummary> }) {
   const follow = useJobFollow();
   const location = useLocation();
   const [params, setParams] = useSearchParams();
@@ -117,24 +165,18 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
   // 功能筛选按当前分段重置。旧链接的 module 值无法对应到当前功能，落到默认视图。
   const activeFunction = params.get("function") || "";
   const reason = params.get("attention") || "";
-  // 兼容旧书签和任务追踪器发出的详情链接。
-  const legacyJobId = params.get("job") || params.get("task");
   const queryClient = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
-  const summary = useQuery({
-    queryKey: ["job-summary"],
-    queryFn: () => api<JobSummaryResponse>("/api/v1/jobs/summary"),
-    refetchInterval: () => document.hidden || view !== "jobs" ? false : 3000,
-  });
-  const canonical = summary.data?.decisionDeepLinks === true;
+  const canonical = summary.data?.decisionInbox === true && summary.data?.decisionDeepLinks === true;
   const isInboxSection = section === "inbox";
   const isQueueSection = section === "queue";
   const inboxScope = view === "reviews" || canonical && (isInboxSection || requestedBucket === "attention") && params.get("scope") === "resources" ? "resources" : "all";
   const canReadInbox = summary.data?.decisionInbox === true;
-  const inbox = useDecisionInbox(inboxScope, canReadInbox, params.get("after") || "");
-  const allInbox = useDecisionInbox("all", canReadInbox && canonical && inboxScope === "resources");
-  const inboxTotal = canonical && inboxScope === "resources" ? allInbox.data?.pages[0]?.total : inbox.data?.pages[0]?.total;
+  const filteredInbox = !!activeFunction || Object.hasOwn(jobAttentionLabels, reason);
+  const needsInbox = canReadInbox && (!canonical || (isInboxSection && !filteredInbox));
+  const inbox = useDecisionInbox(inboxScope, needsInbox, params.get("after") || "");
+  const inboxTotal = inbox.data?.pages[0]?.total;
   const countOf = (functionName: string, keys: readonly (keyof JobCounts)[]) => {
     const values = summary.data?.functions?.[functionName];
     return keys.reduce<number>((total, key) => {
@@ -162,7 +204,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
   const bucket = isInboxSection
     ? buckets[0]
     : explicitBucket || (requestedBucket ? visibleBuckets[0] : implicitBucket);
-  const chooseDefault = !isInboxSection && view === "jobs" && !requestedBucket && !legacyJobId;
+  const chooseDefault = !isInboxSection && view === "jobs" && !requestedBucket;
   const loadingDefault = chooseDefault && (summary.isPending || (!isQueueSection && canReadInbox && inbox.isPending));
   useEffect(() => {
     if (!chooseDefault || loadingDefault) return;
@@ -287,14 +329,6 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
     }
   }, [originRow, pages, hasOrigin, hasNextPage, isFetching, isError, fetchNextPage]);
   const rowReturn = usePosterListReturn(currentReturn, jobs.length, ["jobs", bucket.key, activeFunction, attention, failuresOnly]);
-  if (canonical && view === "reviews") {
-    const canonicalParams = new URLSearchParams(params);
-    canonicalParams.delete("view");
-    canonicalParams.set("scope", "resources");
-    return <Navigate replace to={"/jobs/inbox?" + canonicalParams} />;
-  }
-  if (legacyJobId) return <Navigate replace to={jobDetailUrl(legacyJobId)} />;
-
 
   return (
     <>
@@ -402,7 +436,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
               </Label>
             </div>
           )}
-          {backlog.map((queue) => (
+          {(!canonical || isQueueSection) && backlog.map((queue) => (
             <p className="queue-alert" role="status" key={queue.label}>
               <AlertTriangle size={15} />
               {queue.label}：{queue.queued} 个作业已等待 {waitLabel(queue.oldestWaitSeconds)}
@@ -413,7 +447,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
           {showInbox ? <DecisionInbox inbox={inbox} scope={inboxScope} canonical={canonical} search={params.toString()} /> : loadingDefault || list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !jobs.length ? (
             <Empty action={activeFunction || attention
               ? <Button variant="outline" type="button" onClick={() => selectFilters("", "")}>清除筛选</Button>
-              : bucket.key !== "attention" && hasAttention
+              : !canonical && bucket.key !== "attention" && hasAttention
                 ? <Button variant="outline" type="button" onClick={() => selectBucket("attention")}>查看待办</Button>
                 : undefined}>
               {activeFunction || attention ? "没有匹配的任务" : "暂无任务"}
@@ -428,7 +462,14 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
                     <div className="job-card-body">
                       <Button variant="ghost" type="button" className="job-card-main job-title" data-poster-id={job.id} onClick={() => {
                         rowReturn.remember(job.id);
-                        navigate(canonical && bucket.key === "attention" ? decisionHref(job.id) : jobDetailUrl(job.id), { state: { jobSearch: params.toString(), jobListPath: location.pathname, posterReturnKey: rowReturn.returnKey, rowAnchor: { id: job.id, url: currentReturn, top: window.scrollY, pages }, decisionReturn: currentReturn, ...(canonical && bucket.key === "attention" ? { backgroundLocation: location } : {}) } });
+                        const origin = { posterReturnKey: rowReturn.returnKey,
+                          rowAnchor: { id: job.id, url: currentReturn, top: window.scrollY, pages } };
+                        const showDecision = canonical && bucket.key === "attention";
+                        navigate(showDecision ? decisionHref(job.id) : jobDetailUrl(job.id), { state: {
+                          jobSearch: params.toString(), jobListPath: location.pathname, ...origin,
+                          decisionReturn: currentReturn,
+                          ...(showDecision ? { backgroundLocation: location, decisionReturnState: origin } : {}),
+                        } });
                       }}>
                         <strong>{job.title}</strong><Status value={job.state} label={state} />
                       </Button>
