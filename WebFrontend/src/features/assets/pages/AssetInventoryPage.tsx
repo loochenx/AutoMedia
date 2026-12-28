@@ -1,3 +1,5 @@
+import { Label } from "@/components/ui/label";
+import { CardSection } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -127,23 +129,23 @@ export function AssetInventoryPage() {
     {overview.data && overview.data.inventorySource !== "filesystem" &&
       <p className="muted">当前库存仅供核对，不参与补集。</p>}
     {overview.isLoading ? <Loading /> : overview.error && !overview.data ? <ErrorState error={overview.error} /> : <div className="panel-stack asset-report">
-      {!roots.some((item) => item.path === overview.data?.configuredPath) && <section className="panel">
+      {!roots.some((item) => item.path === overview.data?.configuredPath) && <CardSection>
         <h2>登记媒体目录</h2>
         <p className="break-all">{overview.data?.configuredPath}</p>
         <p className="muted">确认挂载并登记后开始首次扫描；周期刷新默认关闭。</p>
         {registration ? <Button asChild variant="ghost"><Link to={`/jobs/${encodeURIComponent(registration.id)}`}>查看登记作业 · {stateLabel(registration.state)}</Link></Button>
           : <Button disabled={action.busy} onClick={register}>确认并登记</Button>}
-      </section>}
+      </CardSection>}
       {root && <>
-        <section className="panel">
+        <CardSection>
           <div className="panel-head"><h2>目录</h2></div>
-          {roots.length > 1 && <label>选择目录<NativeSelect aria-label="选择媒体目录" value={root.id} onChange={(event) => {
+          {roots.length > 1 && <Label>选择目录<NativeSelect aria-label="选择媒体目录" value={root.id} onChange={(event) => {
             const next = new URLSearchParams(params);
             next.set("root", event.target.value);
             setParams(next, { replace: true });
           }}>
             {roots.map((item) => <option value={item.id} key={item.id}>{item.path}</option>)}
-          </NativeSelect></label>}
+          </NativeSelect></Label>}
           {roots.length===1 && <p className="break-all">{root.path}</p>}
           <div className="row-actions">
             {root.health !== "healthy" && <Status value="warning" label={assetRootHealthLabels[root.health] || "待核对"} />}
@@ -179,7 +181,7 @@ export function AssetInventoryPage() {
               onClick={()=>setHistoryRoot(historyOpen ? "" : root.id)}>扫描历史</Button>
           </div>
           <InventoryScheduleSummary root={root} />
-        </section>
+        </CardSection>
         {(showScanIssues || historyOpen) && <section id="inventory-scan-issues">
           {showScanIssues && <h2>扫描问题</h2>}
           {historyOpen && (scans.isLoading ? <Loading /> : scans.data?.length

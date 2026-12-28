@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useRetainPosterPages } from "../../../shared/components/posterReturn";
@@ -459,8 +460,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
               startEpisode: Number(values.get("startEpisode")),
             }), "已保存订阅范围", { commitDraft: true, target: event.currentTarget });
           }}>
-            <label>订阅季<Input type="number" min="0" name="season" placeholder="整剧" defaultValue={season ?? ""} /></label>
-            <label>起始集<Input type="number" min="1" name="startEpisode" required defaultValue={startEpisode || 1} /></label>
+            <Label>订阅季<Input type="number" min="0" name="season" placeholder="整剧" defaultValue={season ?? ""} /></Label>
+            <Label>起始集<Input type="number" min="1" name="startEpisode" required defaultValue={startEpisode || 1} /></Label>
             <Button variant="outline" type="submit" disabled={action.busy}>保存范围</Button>
           </form>}
           {canEdit ? <SubscriptionPreferences subscription={detail.data} onSave={updateSubscription} />

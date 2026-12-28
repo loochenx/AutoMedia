@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { NativeCheckbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
@@ -56,7 +57,7 @@ export function SwitchField({
   onChange: (checked: boolean) => void;
 }) {
   return (
-    <label className="switch-field">
+    <Label className="switch-field">
       <span>{label}</span>
       <NativeCheckbox
         className="switch"
@@ -66,7 +67,7 @@ export function SwitchField({
         disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}
       />
-    </label>
+    </Label>
   );
 }
 

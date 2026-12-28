@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { useState } from "react";
@@ -35,12 +36,12 @@ export function UpgradeBatchAcquisition({run,disabled,onAuthorize}:{run:string;d
       {groups.error && <p role="alert">{groups.error.message}</p>}
       {groups.data?.length===0 && <p>没有可安全合并的同分享候选。可以缩小到一季或逐集核对。</p>}
       {!ticket && !!groups.data?.length && <div className="button-row">
-        <label>选择同分享候选 <NativeSelect value={picked} disabled={preview.isPending} onChange={event=>{
+        <Label>选择同分享候选 <NativeSelect value={picked} disabled={preview.isPending} onChange={event=>{
           preview.reset();setPicked(event.target.value);
         }}>
           <option value="">请选择</option>
           {groups.data.map(group=><option key={group.id} value={group.id}>{group.title} · {group.count} 集</option>)}
-        </NativeSelect></label>
+        </NativeSelect></Label>
         <Button variant="outline" disabled={!picked || preview.isPending} onClick={()=>preview.mutate(picked)}>核对整批文件</Button>
       </div>}
       {preview.isPending && <p role="status">正在核对每集文件，没有提交获取。</p>}

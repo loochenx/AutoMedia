@@ -1,3 +1,5 @@
+import { Label } from "@/components/ui/label";
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -70,7 +72,7 @@ export function Drives() {
   };
   if (drives.isLoading) return <Loading />;
   return (
-    <section className="panel">
+    <CardSection>
       <div className="panel-head">
         <h2>115 网盘</h2>
         <Button type="button" onClick={() => setAdding(true)}><Plus size={16} />添加网盘</Button>
@@ -169,7 +171,7 @@ export function Drives() {
             onUnconfirmed={() => setTransferUnconfirmed(true)} />
         </Dialog>
       )}
-    </section>
+    </CardSection>
   );
 }
 
@@ -187,12 +189,12 @@ function DriveForm({ onDone }: { onDone: () => void }) {
   return (
     <>
       <div className="stack-form">
-        <label>云盘名称<Input disabled={qr.scanning} value={name} onChange={(event) => setName(event.target.value)} /></label>
-        <label>登录端
+        <Label>云盘名称<Input disabled={qr.scanning} value={name} onChange={(event) => setName(event.target.value)} /></Label>
+        <Label>登录端
           <NativeSelect value={loginApp} disabled={qr.scanning} onChange={(event) => setLoginApp(event.target.value)}>
             {qrApps.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </NativeSelect>
-        </label>
+        </Label>
         <p className="form-hint">扫码时保持页面打开；同端登录可能使旧会话失效。</p>
         <Button variant="outline" type="button" disabled={qr.action.busy || qr.scanning} onClick={qr.start}><QrCode size={16} />扫码登录</Button>
         <Pan115QrBox
@@ -276,8 +278,8 @@ function TransferTestForm({ drive, onAccepted, onPending, onUnconfirmed }: {
         });
       }}
     >
-      <label>分享 / ed2k / magnet 链接<Input name="shareUrl" value={shareUrl} onChange={(event) => setShareUrl(event.target.value)} placeholder="https://115.com/s/… 、ed2k://… 或 magnet:?…" /></label>
-      <label>目标目录 ID<Input name="targetCid" inputMode="numeric" value={targetCid} onChange={(event) => setTargetCid(event.target.value)} placeholder="115 中已存在的目录 ID" /></label>
+      <Label>分享 / ed2k / magnet 链接<Input name="shareUrl" value={shareUrl} onChange={(event) => setShareUrl(event.target.value)} placeholder="https://115.com/s/… 、ed2k://… 或 magnet:?…" /></Label>
+      <Label>目标目录 ID<Input name="targetCid" inputMode="numeric" value={targetCid} onChange={(event) => setTargetCid(event.target.value)} placeholder="115 中已存在的目录 ID" /></Label>
       <p className="form-hint">提交真实测试任务，失败不自动重试。</p>
       <Button type="submit" disabled={action.busy || !ready}>提交测试</Button>
       {action.busy && <p role="status">正在提交测试，请稍候。</p>}

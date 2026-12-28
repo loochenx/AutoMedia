@@ -1,3 +1,4 @@
+import { Table } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { EpisodeFactsDisclosure } from "../../jobs/components/TransferFacts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -191,13 +192,13 @@ export function SubscriptionGapsPage() {
         onChange={next => setPage({ filter, offset: String(next) })} />
       {!!data.outcomes?.length && <details className="gap-outcomes">
         <summary>渠道补集效果</summary>
-        <table>
+        <Table>
           <thead><tr><th>来源</th><th>当前覆盖</th><th>累计补齐</th></tr></thead>
           <tbody>{data.outcomes.map((row, index) => <tr key={index}>
             <th scope="row">{[sourceLabel(row.source), row.name].filter(Boolean).join(" · ")}</th>
             <td>{row.indexed} 集</td><td>{row.delivered} 集</td>
           </tr>)}</tbody>
-        </table>
+        </Table>
         <p>当前覆盖按缺集索引统计。累计补齐仅计有交付回执的补搜或换源剧集，各来源分别去重。</p>
       </details>}
       {!scoped && <NumberingAudit returnState={returnState} />}

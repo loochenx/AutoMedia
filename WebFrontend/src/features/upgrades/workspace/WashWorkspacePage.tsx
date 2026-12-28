@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { useQuery } from "@tanstack/react-query";
@@ -74,10 +75,10 @@ function WashWorkspaceEntry({ mediaId }: { mediaId: string }) {
   </div>;
 }
 function ScopeSelect({ value, seasons, select }: { value: string; seasons: number[]; select: (value: string) => void }) {
-  return <label className="wash-select"><span>洗版范围</span><NativeSelect value={value} onChange={e => select(e.target.value)}>
+  return <Label className="wash-select"><span>洗版范围</span><NativeSelect value={value} onChange={e => select(e.target.value)}>
     {!value && <option value="">选择范围</option>}
     {seasons.map(s => <option key={s} value={s}>{scopeLabel(s)}</option>)}<option value="all">整剧</option>
-  </NativeSelect></label>;
+  </NativeSelect></Label>;
 }
 function WorkWorkspace({ title, work, scope, seasons, select }: {
   title:string;work:Work;scope:Scope;seasons:number[];select:(value:string)=>void;
@@ -135,9 +136,9 @@ function ScopedWorkspace({ title, work, scope, seasons, select, tab, setTab, adm
     {stock.error ? <ErrorState error={stock.error} /> : stock.data ? <Inventory facts={stock.data} /> : <Loading>正在核对库存…</Loading>}
     <Tabs label="洗版工作区" items={[{key:"work",label:"洗版"},{key:"history",label:"洗版记录"}]} value={tab} onChange={setTab}>
       {tab === "history" ? <WashBatchHistory history {...historyProps}/> : <>
-        <label className="wash-select"><span>目标版本</span><NativeSelect value={goal} onChange={e => setGoal(e.target.value as Target | "")}>
+        <Label className="wash-select"><span>目标版本</span><NativeSelect value={goal} onChange={e => setGoal(e.target.value as Target | "")}>
           <option value="">选择版本</option>{Object.entries(washTargets).map(([id,name]) => <option key={id} value={id}>{name}</option>)}
-        </NativeSelect></label>
+        </NativeSelect></Label>
         {goal && stock.data && !stock.error && <Planning key={goal} title={title} request={{ ...base, goal, mode: "recommended" }} admission={admission} blockNew={!!batches.error || !enabled || batches.isPending} />}
         <WashBatchHistory history={false} {...historyProps}/>
       </>}

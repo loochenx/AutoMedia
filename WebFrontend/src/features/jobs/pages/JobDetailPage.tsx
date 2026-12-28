@@ -1,3 +1,4 @@
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { readInboxReturn } from "../jobSubscriptionVisit";
 import { JobSubscriptionLink } from "../components/JobSubscriptionLink";
@@ -304,13 +305,13 @@ export function JobDetailPage() {
             {job.sharedTransfer && <><span>共享季包</span><strong>{`${job.relatedEpisodeCount || 0} 集共用一次转存`}</strong></>}
           </div>
         </details>}
-        {(semantics?.deliveryAt || deliveryNote) && <section className="panel">
+        {(semantics?.deliveryAt || deliveryNote) && <CardSection>
           <div className="panel-head"><h3>交付依据</h3></div>
           <div className="detail-grid">
             {semantics?.deliveryAt && <><span>交付时间</span><strong>{dateTimeLabel(semantics.deliveryAt)}</strong></>}
             {deliveryNote && <><span>交付说明</span><strong>{deliveryNote}</strong></>}
           </div>
-        </section>}
+        </CardSection>}
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
         {originalTransfer && <Button asChild variant="outline"><Link to={`/jobs/${encodeURIComponent(originalTransfer.id)}`}>{originalTransfer.title}</Link></Button>}
         {logWindow.query && <Button asChild variant="outline"><Link className="job-log-link" to={`/manage?${logWindow.query}`}>查看同期运行日志</Link></Button>}

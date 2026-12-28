@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeCheckbox } from "@/components/ui/checkbox";
@@ -127,7 +128,7 @@ export function EpisodeIdentityPanel({ work, onAssociationResult }: {
     {work.associationsTruncated && <p role="status">关联较多，请从对应条目继续核对。</p>}
     {!work.commandsEnabled && <p role="status">当前为兼容或准备状态，可查看已同步资料，尚未开放关联修改。</p>}
     {primaryId && <>
-      <div className="button-row"><label>另一条目的 TMDB ID<Input inputMode="numeric" value={input} onChange={event => setInput(event.target.value)} disabled={action.busy} /></label>
+      <div className="button-row"><Label>另一条目的 TMDB ID<Input inputMode="numeric" value={input} onChange={event => setInput(event.target.value)} disabled={action.busy} /></Label>
         <Button type="button" variant="outline" disabled={action.busy || !/^[1-9]\d{0,14}$/.test(input) || Number(input) === primaryId} onClick={() => {
           setSecondaryId(Number(input)); setPairs([]); setSource(null); setTarget(null); resetReview();
         }}>读取另一条目</Button></div>
@@ -149,11 +150,11 @@ export function EpisodeIdentityPanel({ work, onAssociationResult }: {
             setPairs(pairs.filter((_, i) => i !== index)); resetReview();
           }}>移除该集对应</Button>
         </li>)}</ul> : <p>尚未选择逐集对应。仅确认同一作品不会自动认定所有集相同。</p>}
-        <label className="checkbox-row"><NativeCheckbox checked={Boolean(reviewed)} disabled={!ready || !pairsCurrent || action.busy} onChange={event => {
+        <Label className="checkbox-row"><NativeCheckbox checked={Boolean(reviewed)} disabled={!ready || !pairsCurrent || action.busy} onChange={event => {
           command.current = null;
           setReviewed(event.target.checked && primaryId ? { primary: primaryId, secondary: secondaryId,
             primaryRevision: work.revision, secondaryRevision: other.revision } : null);
-        }} />我确认属于同一作品，保留主 TMDB {primaryId}，仅关联明确列出的集或相同的提供方集 ID。</label>
+        }} />我确认属于同一作品，保留主 TMDB {primaryId}，仅关联明确列出的集或相同的提供方集 ID。</Label>
         {reviewed && !current && <p role="alert">资料已变化，请重新查看并确认主 TMDB 和逐集对应。</p>}
         <Button type="button" disabled={action.busy || !ready || !pairsCurrent || !current} onClick={() => void save()}>保存作品关联</Button>
       </>)}
@@ -176,8 +177,8 @@ function NativeEpisodePicker({ tmdbId, title, disabled, selected, onSelect }: {
   const rows = pages.data?.pages.flatMap(page => (page.items || []).map(item => ({ item, revision: page.workRevision }))) || [];
   const filterValid = (season === "" || /^\d{1,6}$/.test(season)) && (episode === "" || /^[1-9]\d{0,5}$/.test(episode));
   return <section className="episode-native-picker" aria-label={title}><h3>{title} · TMDB {tmdbId}</h3>
-    <div className="button-row"><label>季号<Input inputMode="numeric" value={season} onChange={event => setSeason(event.target.value)} /></label>
-      <label>集号<Input inputMode="numeric" value={episode} onChange={event => setEpisode(event.target.value)} /></label>
+    <div className="button-row"><Label>季号<Input inputMode="numeric" value={season} onChange={event => setSeason(event.target.value)} /></Label>
+      <Label>集号<Input inputMode="numeric" value={episode} onChange={event => setEpisode(event.target.value)} /></Label>
       <Button type="button" variant="outline" disabled={!filterValid} onClick={() => {
         const params = new URLSearchParams(); if (season !== "") params.set("season", season); if (episode !== "") params.set("episode", episode);
         setFilter(params.toString());

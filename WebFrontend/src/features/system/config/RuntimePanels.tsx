@@ -1,3 +1,5 @@
+import { Label } from "@/components/ui/label";
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -122,7 +124,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
     <>
-      <section className="panel"><form className={`settings-form field-group${tab === "resources" ? " resource-policy" : ""}`} onSubmit={save}>
+      <CardSection><form className={`settings-form field-group${tab === "resources" ? " resource-policy" : ""}`} onSubmit={save}>
         {tab === "paths" && (
           <PathsTab form={form} set={set} canChoose115Folder={canChoose115Folder} drivesLoading={drives.isLoading} onPick={setPicking} />
         )}
@@ -141,7 +143,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
           {tab === "paths" && params.get("return") === "manual-import" && settings.data?.tempDir &&
             <Link to="/library/import">返回人工入库</Link>}
         </div>
-      </form></section>
+      </form></CardSection>
       {confirmation.element}
       {picking && (
         <CloudFolderPicker
@@ -202,7 +204,7 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
       </div>
       <SettingsGroup title="TMDB 元数据">
         <div className="field-group">
-          <label>TMDB API Key
+          <Label>TMDB API Key
             <Input
               type="password"
               autoComplete="off"
@@ -210,7 +212,7 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
               onChange={(event) => onTmdbKey(event.target.value)}
               placeholder={form.tmdbAPIKeyConfigured ? "留空保留现有 Key" : "在 themoviedb.org 账号设置里申请"}
             />
-          </label>
+          </Label>
           {form.tmdbAPIKeyConfigured && (
             <div className="button-row">
               <Button variant="destructive" type="button" onClick={onClearTmdbKey}>清除 Key</Button>
@@ -307,13 +309,13 @@ function NumberChoices({ label, value, options, format, onChange }: {
 }) {
   const compact = useCompactHeader();
   if (compact) {
-    return <label>
+    return <Label>
       <span>{label}</span>
       <NativeSelect value={value} onChange={event => onChange(Number(event.target.value))}>
         {!options.includes(value) && <option value={value}>{format(value)}</option>}
         {options.map(option => <option key={option} value={option}>{format(option)}</option>)}
       </NativeSelect>
-    </label>;
+    </Label>;
   }
   return (
     <SegmentedFilter
@@ -327,11 +329,11 @@ function NumberChoices({ label, value, options, format, onChange }: {
 }
 
 function Field({ label, value, onChange, placeholder, describedBy }: { label: string; value?: string | null; onChange: (value: string) => void; placeholder?: string; describedBy?: string }) {
-  return <label>{label}<Input value={value || ""} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} aria-describedby={describedBy} /></label>;
+  return <Label>{label}<Input value={value || ""} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} aria-describedby={describedBy} /></Label>;
 }
 
 function TmdbHostField({ label, value, options, onChange }: { label: string; value?: string | null; options: string[]; onChange: (value: string) => void }) {
-  return <label>{label}<NativeSelect value={value || ""} onChange={(event) => onChange(event.target.value)}>{options.map((option) => <option key={option} value={option}>{tmdbHostLabel(option)}</option>)}</NativeSelect></label>;
+  return <Label>{label}<NativeSelect value={value || ""} onChange={(event) => onChange(event.target.value)}>{options.map((option) => <option key={option} value={option}>{tmdbHostLabel(option)}</option>)}</NativeSelect></Label>;
 }
 
 function CloudPathField({ label, value, disabled, onChoose, onClear }: { label: string; value?: string | null; disabled: boolean; onChoose: () => void; onClear: () => void }) {

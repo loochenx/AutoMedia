@@ -156,7 +156,7 @@
 .filter-search > svg { pointer-events: none; flex: none; }
 
 .filter-search input::-webkit-search-cancel-button { appearance: none; }
-.filter-search .icon-button { flex: none; margin-right: calc(-1 * var(--s-3)); border-color: transparent; }
+.filter-search [data-slot="button"][data-size="icon"] { flex: none; margin-right: calc(-1 * var(--s-3)); border-color: transparent; }
 .filter-search input { min-width: 0; border: 0; padding-inline: 0; box-shadow: none; }
 
 .filter-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
@@ -233,7 +233,7 @@
   .mobile-nav a.active { color: var(--text); background: var(--raised); border-radius: 12px; }
   .filter-bar { gap: var(--s-3); }
   .filter-bar > * { min-width: 0; width: 100%; }
-  .filter-bar:not(:where(dialog *)) > :is(button, .button-link, [data-slot="button"]) { min-width: 44px; width: auto; }
+  .filter-bar:not(:where(dialog *)) > [data-slot="button"] { min-width: 44px; width: auto; }
   .filter-bar .filter-search { flex: 1 1 100%; }
   .filter-bar > .segmented { flex: 1 1 100%; width: 100%; }
   .filter-bar > .more-filters { width: auto; }

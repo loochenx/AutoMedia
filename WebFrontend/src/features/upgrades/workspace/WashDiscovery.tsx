@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { NativeRadio } from "@/components/ui/checkbox";
 import { useQueryClient } from "@tanstack/react-query";
@@ -177,12 +178,12 @@ export function WashDiscovery({request,primary,blocked,onBusyChange,onReady}:{
         {catalog.items.length>0&&<fieldset className="wash-options" aria-label="待核实资源">
           {catalog.items.map(source=>{
             const checked=verified&&source.id===ready!.sourceId;
-            return <label className="wash-source" key={source.id}>
+            return <Label className="wash-source" key={source.id}>
               <NativeRadio name="wash-catalog-source" checked={selected===source.id} disabled={unavailable||checked||!canCheck(source)}
                 onChange={()=>setSelected(source.id)}/>
               <span><strong>{source.name}</strong>{checked?<small>文件范围已核实</small>:!canCheck(source)&&<small>{disabledLabel(source)}</small>}</span>
               <span className="wash-cost">{checked?ready!.result.verifiedEpisodes+unit:"可能覆盖"+source.possibleEpisodes+unit}</span>
-            </label>;
+            </Label>;
           })}
           {catalog.limited&&<p className="muted">仅展示部分资源。</p>}
         </fieldset>}

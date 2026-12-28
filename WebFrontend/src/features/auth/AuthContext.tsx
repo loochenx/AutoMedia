@@ -1,3 +1,5 @@
+import { Label } from "@/components/ui/label";
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeCheckbox } from "@/components/ui/checkbox";
@@ -180,14 +182,14 @@ export function useAuth() {
 export function UpdateSessionReconnect() {
   const { reconnectInfo } = useAuth();
   const saved = ["/system/updates", "/manage/updates"].includes(window.location.pathname) ? readSavedRun() : null;
-  return <main className="login-shell"><section className="login-content panel" role="status">
+  return <main className="login-shell"><CardSection className="login-content" role="status">
     <h1>{reconnectInfo.problem ? "无法验证登录状态" : "正在重新连接"}</h1>
     {reconnectInfo.problem && <p>访问未成功（{reconnectInfo.problem}），请稍后重试。</p>}
     {saved && <p>最后进度：{runHeading(saved.run, saved.operation)}</p>}
     {saved && <p className="muted">会话恢复后继续跟踪。</p>}
     {reconnectInfo.next ? <p>服务暂不可用，稍后会自动重试。</p> :
       <Button variant="outline" type="button" onClick={() => window.dispatchEvent(new Event("automedia:refresh-session"))}>重新连接</Button>}
-  </section></main>;
+  </CardSection></main>;
 }
 
 export function LoginPage() {
@@ -240,7 +242,7 @@ export function LoginPage() {
         <form className="login-card" onSubmit={submit}>
           {notice && <p role="status">{notice}</p>}
           <div className="login-field">
-            <label htmlFor="login-username">用户名</label>
+            <Label htmlFor="login-username">用户名</Label>
             <Input id="login-username" name="username" placeholder="automedia" autoComplete="username" autoCapitalize="none"
               autoFocus={typeof window.matchMedia === "function" && window.matchMedia("(hover: hover) and (pointer: fine)").matches}
               spellCheck={false} value={username} onChange={event => setUsername(event.target.value)}
@@ -248,7 +250,7 @@ export function LoginPage() {
               aria-describedby="login-error" enterKeyHint="next" />
           </div>
           <div className="login-field">
-            <label htmlFor="login-password">密码</label>
+            <Label htmlFor="login-password">密码</Label>
             <div className="login-password">
               <Input
                 id="login-password" name="password"
@@ -274,8 +276,8 @@ export function LoginPage() {
                 播得出来；顺带它占的位置不会随着报错出现把整张卡往上顶一格。 */}
             <span className="form-error" id="login-error" role="alert">{error}</span>
           </div>
-          <label className="remember-login"><NativeCheckbox checked={remember}
-            onChange={e => setRemember(e.target.checked)} />记住登录（30 天）</label>
+          <Label className="remember-login"><NativeCheckbox checked={remember}
+            onChange={e => setRemember(e.target.checked)} />记住登录（30 天）</Label>
           <Button type="submit" disabled={busy}>
             {busy ? "正在登录…" : "登录"}
           </Button>

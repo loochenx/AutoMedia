@@ -1,3 +1,5 @@
+import { Label } from "@/components/ui/label";
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -42,7 +44,7 @@ export function ExternalSources() {
   }, message);
 
   return (
-    <section className="panel">
+    <CardSection>
       <div className="panel-head">
         <h2>外部来源</h2>
         <Button type="button" disabled={action.busy} onClick={() => setEditor("new")}>添加来源</Button>
@@ -91,7 +93,7 @@ export function ExternalSources() {
           void list.refetch();
         }} />}
       {confirmation.element}
-    </section>
+    </CardSection>
   );
 }
 
@@ -134,12 +136,12 @@ function SourceEditor({ source, onClose, onSave }: { source?: Source; onClose: (
           if (saved) onSave();
         });
       }}>
-        <label>名称<Input name="name" maxLength={80} required value={name} onChange={event => setName(event.target.value)} /></label>
-        <label>类型<NativeSelect value={kind} disabled={!!source} onChange={event => setKind(event.target.value as Source["kind"])}>
+        <Label>名称<Input name="name" maxLength={80} required value={name} onChange={event => setName(event.target.value)} /></Label>
+        <Label>类型<NativeSelect value={kind} disabled={!!source} onChange={event => setKind(event.target.value as Source["kind"])}>
           <option value="torznab">Torznab</option>
           <option value="rss">RSS / Atom</option>
-        </NativeSelect></label>
-        <label>完整地址<Input type="url" maxLength={2048} required={!source} value={url} spellCheck={false}
+        </NativeSelect></Label>
+        <Label>完整地址<Input type="url" maxLength={2048} required={!source} value={url} spellCheck={false}
           placeholder={source ? `留空保留 · ${source.address}` : "https://…"}
           onChange={event => {
             if (url.trim() !== event.target.value.trim()) {
@@ -148,11 +150,11 @@ function SourceEditor({ source, onClose, onSave }: { source?: Source; onClose: (
             }
             setUrl(event.target.value);
             setClearToken(false);
-          }} /></label>
+          }} /></Label>
         {source?.tokenConfigured && url.trim() && <span className="text-warning">修改地址会移除原密钥。如需鉴权，请重新填写。</span>}
-        <label>{kind === "torznab" ? "API Key" : "Bearer Token"}<Input type="password" autoComplete="new-password" maxLength={1024}
+        <Label>{kind === "torznab" ? "API Key" : "Bearer Token"}<Input type="password" autoComplete="new-password" maxLength={1024}
           value={token} disabled={clearToken} placeholder={keepToken && !clearToken ? "留空保留" : "可留空"}
-          onChange={event => setToken(event.target.value)} /></label>
+          onChange={event => setToken(event.target.value)} /></Label>
         {keepToken && !token.trim() && <SwitchField label="清除原密钥" checked={clearToken} onChange={setClearToken} />}
         {!source && <SwitchField label="启用" checked={enabled} onChange={setEnabled} />}
         {source?.enclosureEnabled && url.trim() && <span className="text-warning">
@@ -165,12 +167,12 @@ function SourceEditor({ source, onClose, onSave }: { source?: Source; onClose: (
             <SwitchField label="读取种子附件的文件清单" checked={enclosureOn} disabled={action.busy}
               onChange={checked => { setEnclosure(checked); if (!checked) setEnclosurePath(""); }} />
             {enclosureOn && <>
-              <label>允许的附件路径
+              <Label>允许的附件路径
                 <Input type="text" name="enclosure-path" maxLength={512} spellCheck={false} autoComplete="off"
                   placeholder={retainEnclosure ? "留空保留" : undefined}
                   value={enclosurePath} required={!retainEnclosure} aria-invalid={Boolean(path && invalidPath)}
                   aria-describedby="enclosure-path-hint" onChange={event => setEnclosurePath(event.target.value)} />
-              </label>
+              </Label>
               <small id="enclosure-path-hint" className={path && invalidPath ? "text-warning" : "muted"}>
                 只填一个精确路径，例如 /download。不填域名或参数。
               </small>

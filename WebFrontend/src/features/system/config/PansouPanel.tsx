@@ -1,3 +1,5 @@
+import { Label } from "@/components/ui/label";
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useQuery } from "@tanstack/react-query";
@@ -23,7 +25,7 @@ export function Pansou() {
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
-    <section className="panel">
+    <CardSection>
       <div className="panel-head">
         <h2>PanSou</h2>
         <Button variant="outline" type="button"
@@ -56,8 +58,8 @@ export function Pansou() {
           }, "已保存", { commitDraft: true, target: event.currentTarget });
         }}
       >
-        <label>服务地址<Input value={address} onChange={(event) => setAddress(event.target.value)} /></label>
-        <label>Bearer Token<Input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.pansouTokenConfigured ? "留空保留" : "可留空"} /></label>
+        <Label>服务地址<Input value={address} onChange={(event) => setAddress(event.target.value)} /></Label>
+        <Label>Bearer Token<Input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.pansouTokenConfigured ? "留空保留" : "可留空"} /></Label>
         <div className="button-row">
           <Button type="submit" disabled={action.busy}>保存设置</Button>
         </div>
@@ -88,6 +90,6 @@ export function Pansou() {
         {!!test.plugins?.length && <p>插件 · {test.plugins.join("、")}</p>}
         {!!test.channels?.length && <p>频道 · {test.channels.join("、")}</p>}
       </details>}
-    </section>
+    </CardSection>
   );
 }

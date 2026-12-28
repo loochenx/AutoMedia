@@ -1,3 +1,4 @@
+import { Loading } from "@/shared/ui/Feedback";
 import { Component, type ErrorInfo, lazy, type ReactNode, Suspense } from "react";
 import { type Location, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { NativeDecisionBoundary } from "./shell/NativeDecisionBoundary";
@@ -70,7 +71,7 @@ export function AuthenticatedWorkspace() {
       <JobTrackerProvider>
         <AppShell>
           <PageBoundary location={location.pathname + location.search}>
-            <Suspense fallback={<div className="empty" role="status">正在加载页面…</div>}>
+            <Suspense fallback={<Loading role="status">正在加载页面…</Loading>}>
               <NativeDecisionBoundary>
                 <Routes location={backgroundLocation || location}>
                   <Route path="/" element={<Navigate to="/library" replace />} />

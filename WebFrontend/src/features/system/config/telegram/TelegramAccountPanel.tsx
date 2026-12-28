@@ -1,3 +1,5 @@
+import { CardSection } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useQueryClient } from "@tanstack/react-query";
@@ -30,14 +32,14 @@ function TelegramCredentials({ onDone }: { onDone: () => void | Promise<void> })
         );
       }}
     >
-      <label>
+      <Label>
         Telegram API ID
         <Input inputMode="numeric" value={apiId} onChange={event => setApiId(event.target.value)} />
-      </label>
-      <label>
+      </Label>
+      <Label>
         Telegram API Hash
         <Input type="password" value={apiHash} onChange={event => setApiHash(event.target.value)} />
-      </label>
+      </Label>
       <Button variant="outline" type="submit" disabled={action.busy || !apiId || !apiHash}>保存设置</Button>
       <ActionNotice feedback={action.feedback} />
     </form>
@@ -96,7 +98,7 @@ export function TelegramAccount() {
 
   return (
     <div className="panel-stack">
-      <section className="panel">
+      <CardSection>
         <div className="panel-head">
           <h2>Telegram 资源账号</h2>
           <Status
@@ -163,7 +165,7 @@ export function TelegramAccount() {
           </div>
         )}
         <ActionNotice feedback={action.feedback} />
-      </section>
+      </CardSection>
     </div>
   );
 }

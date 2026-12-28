@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { NativeCheckbox, NativeRadio } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -373,7 +374,7 @@ function UpgradeWorkspace() {
           ) : (
             <>
               <div className="upgrade-fields">
-                <label>
+                <Label>
                   作品
                   <NativeSelect
                     aria-label="作品"
@@ -400,9 +401,9 @@ function UpgradeWorkspace() {
                       </option>
                     ))}
                   </NativeSelect>
-                </label>
+                </Label>
                 {current?.identity.kind === "tv" && (
-                  <label>
+                  <Label>
                     季
                     <NativeSelect
                       aria-label="洗版范围"
@@ -425,11 +426,11 @@ function UpgradeWorkspace() {
                       ))}
                       <option value="all">全剧</option>
                     </NativeSelect>
-                  </label>
+                  </Label>
                 )}
                 {(current || editingRule) && (
                   <>
-                    <label>
+                    <Label>
                       目标分辨率
                       <NativeSelect
                         disabled={busy}
@@ -444,8 +445,8 @@ function UpgradeWorkspace() {
                           </option>
                         ))}
                       </NativeSelect>
-                    </label>
-                    <label>
+                    </Label>
+                    <Label>
                       动态范围
                       <NativeSelect disabled={busy} value={dynamic.join(",")} onChange={e => setDynamic(e.target.value ? e.target.value.split(",") : [])}>
                         <option value="">不限</option>
@@ -454,8 +455,8 @@ function UpgradeWorkspace() {
                           <option key={v}>{v}</option>
                         ))}
                       </NativeSelect>
-                    </label>
-                    <label>
+                    </Label>
+                    <Label>
                       最低位深
                       <NativeSelect disabled={busy} value={depth} onChange={e => setDepth(e.target.value)}>
                         <option value="">不限</option>
@@ -465,11 +466,11 @@ function UpgradeWorkspace() {
                           </option>
                         ))}
                       </NativeSelect>
-                    </label>
+                    </Label>
                   </>
                 )}
                 {editingRule && (
-                  <label>
+                  <Label>
                     检查间隔
                     <NativeSelect value={hours} onChange={e => setHours(Number(e.target.value))}>
                       {[6, 12, 24, 72].map(n => (
@@ -478,13 +479,13 @@ function UpgradeWorkspace() {
                         </option>
                       ))}
                     </NativeSelect>
-                  </label>
+                  </Label>
                 )}
               </div>
               {!editingRule && current?.identity.kind === "tv" && scopeReady && (
                 <fieldset disabled={busy}>
                   <legend>洗版范围</legend>
-                  <label>
+                  <Label>
                     <NativeRadio
                       name="upgrade-scope"
                       checked={!pickEpisodes}
@@ -494,21 +495,21 @@ function UpgradeWorkspace() {
                       }}
                     />
                     {seasonNumber !== null ? "本季全部" : "全剧已入库"} · {matches.length} 集
-                  </label>
-                  <label>
+                  </Label>
+                  <Label>
                     <NativeRadio name="upgrade-scope" checked={pickEpisodes} onChange={() => setPickEpisodes(true)} />
                     指定集 · 已选 {validIds.length} 集
-                  </label>
+                  </Label>
                   {pickEpisodes && (
                     <div>
                       {matches.map(a => (
-                        <label className="upgrade-choice" key={a.id}>
+                        <Label className="upgrade-choice" key={a.id}>
                           <NativeCheckbox
                             checked={ids.includes(a.id)}
                             onChange={e => setIds(e.target.checked ? [...ids, a.id] : ids.filter(id => id !== a.id))}
                           />
                           {a.path}
-                        </label>
+                        </Label>
                       ))}
                       {ids.length !== validIds.length && (
                         <Button variant="outline" type="button" onClick={() => setIds(validIds)}>
@@ -547,7 +548,7 @@ function UpgradeWorkspace() {
               {editingRule && (
                 <fieldset>
                   <legend>{originalRule ? "编辑长期规则" : "新建长期规则"}</legend>
-                  <label>
+                  <Label>
                     执行方式
                     <NativeSelect value={automatic} onChange={e => setAutomatic(e.target.value)}>
                       <option value="review">仅检查，留待确认</option>
@@ -567,12 +568,12 @@ function UpgradeWorkspace() {
                         </option>
                       )}
                     </NativeSelect>
-                  </label>
+                  </Label>
                   {current?.identity.kind === "tv" && (
-                    <label>
+                    <Label>
                       排除分集
                       <Input value={excluded} placeholder="S01E05, S01E08" aria-invalid={badExclusions} onChange={e => setExcluded(e.target.value)} />
-                    </label>
+                    </Label>
                   )}
                   {badExclusions && <p role="alert">排除分集须使用 S01E05 格式，多集用逗号分隔。</p>}
                   {!canAcquire && !canReplace && <p className="muted">当前环境未开放自动获取和换版。</p>}

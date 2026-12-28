@@ -43,7 +43,7 @@
 
 .episode-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-1); }
 
-.episode-actions button, .episode-actions .button-link { padding: var(--s-2) var(--s-3); font-size: var(--fs-1); }
+.episode-actions [data-slot="button"] { padding: var(--s-2) var(--s-3); font-size: var(--fs-1); }
 
 .episode-failure[open] .failure-ellipsis { display: none; }
 

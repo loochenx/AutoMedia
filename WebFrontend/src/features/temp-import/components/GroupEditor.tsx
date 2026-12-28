@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { NativeCheckbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -162,7 +163,7 @@ export function GroupEditor({
       )}
       {editable && (
         <div className="temp-import-fields">
-          <label>
+          <Label>
             作品{" "}
             <NativeSelect disabled={action.busy} value={candidate} onChange={event => choose(event.target.value)}>
               <option value="">手动填写 TMDB ID</option>
@@ -172,8 +173,8 @@ export function GroupEditor({
                 </option>
               ))}
             </NativeSelect>
-          </label>
-          <label>
+          </Label>
+          <Label>
             TMDB ID{" "}
             <Input
               inputMode="numeric"
@@ -181,7 +182,7 @@ export function GroupEditor({
               value={draft.tmdbId}
               onChange={event => edit({ candidate: "", tmdbId: event.target.value })}
             />
-          </label>
+          </Label>
           <SegmentedFilter
             label="类型"
             showLabel
@@ -204,7 +205,7 @@ export function GroupEditor({
           />
           {kind === "tv" && (
             <>
-              <label>
+              <Label>
                 目标季（可选）
                 <Input
                   inputMode="numeric"
@@ -212,8 +213,8 @@ export function GroupEditor({
                   value={season}
                   onChange={event => edit({ season: event.target.value })}
                 />
-              </label>
-              <label>
+              </Label>
+              <Label>
                 集号偏移（可选）
                 <Input
                   inputMode="numeric"
@@ -221,7 +222,7 @@ export function GroupEditor({
                   value={offset}
                   onChange={event => edit({ offset: event.target.value })}
                 />
-              </label>
+              </Label>
             </>
           )}
         </div>
@@ -242,17 +243,17 @@ export function GroupEditor({
             {file.recycle?.length > 0 && <p className="op-failed">进入回收站：{file.recycle.join("、")}</p>}
             {editable && (
               <div className="temp-import-file-controls">
-                <label>
+                <Label>
                   <NativeCheckbox
                     disabled={action.busy}
                     checked={!!overrides[file.fileId]?.skip}
                     onChange={event => editFile(file.fileId, { skip: event.target.checked })}
                   />{" "}
                   跳过
-                </label>
+                </Label>
                 {kind === "tv" && (
                   <>
-                    <label>
+                    <Label>
                       季{" "}
                       <Input
                         inputMode="numeric"
@@ -261,8 +262,8 @@ export function GroupEditor({
                         value={overrides[file.fileId]?.season || ""}
                         onChange={event => editFile(file.fileId, { season: event.target.value })}
                       />
-                    </label>
-                    <label>
+                    </Label>
+                    <Label>
                       集{" "}
                       <Input
                         inputMode="numeric"
@@ -271,7 +272,7 @@ export function GroupEditor({
                         value={overrides[file.fileId]?.episode || ""}
                         onChange={event => editFile(file.fileId, { episode: event.target.value })}
                       />
-                    </label>
+                    </Label>
                   </>
                 )}
               </div>

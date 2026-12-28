@@ -1,3 +1,4 @@
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -248,7 +249,7 @@ export function TempImportPage() {
       {(active.error || summary.error) && <ErrorState error={active.error || summary.error} />}
       {current?.runId && (
         <>
-          <section className="panel">
+          <CardSection>
             <strong>
               {current.state === "succeeded"
                 ? "扫描完成"
@@ -282,7 +283,7 @@ export function TempImportPage() {
                 </div>
               </details>
             )}
-          </section>
+          </CardSection>
           <div className="temp-import-filters">
             <SegmentedFilter
               label="分组状态筛选"

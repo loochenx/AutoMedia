@@ -1,3 +1,5 @@
+import { Label } from "@/components/ui/label";
+import { CardSection } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -23,7 +25,7 @@ export function RuleCheckReceipt({rule,check,sending,onRun}:{rule:string;check:s
     refetchInterval:q=>q.state.data?.state==="scheduled" ? 5000 : false,
   });
   const result=query.data;
-  return <section className="panel" aria-label="本次规则检查">
+  return <CardSection aria-label="本次规则检查">
     <h2>本次规则检查</h2>
     <p role="status">{sending ? "正在提交检查…" : query.error ? "未能核对本次检查，不会重新提交。" :
       result?.state==="scheduled" ? "已排队，等待规则检查。" :
@@ -33,7 +35,7 @@ export function RuleCheckReceipt({rule,check,sending,onRun}:{rule:string;check:s
     {result?.executionRunId && result.executionRunId!==result.runId &&
       <Button variant="outline" onClick={()=>onRun(result.executionRunId!)}>查看本次换版计划</Button>}
     {query.error && <Button variant="outline" disabled={query.isFetching} onClick={()=>void query.refetch()}>重新核对本次检查</Button>}
-  </section>;
+  </CardSection>;
 }
 
 export function UpgradeHistory({onRun}:{onRun:(id:string)=>void}) {
@@ -65,11 +67,11 @@ export function UpgradeHistory({onRun}:{onRun:(id:string)=>void}) {
   });
   const jump=(anchor:string,direction:string)=>change(next=>{next.set("edge",anchor);next.set("dir",direction);});
   const data=page.data && "page" in page.data ? page.data.page : undefined;
-  return <section className="panel" aria-label="洗版记录">
+  return <CardSection aria-label="洗版记录">
     <div className="button-row"><h2>{rule?"这条规则的记录":"全部洗版记录"}</h2>
       {rule && <Button variant="outline" onClick={()=>change(n=>{n.delete("rule");n.delete("check");})}>查看全部规则及手动记录</Button>}
-      <label>记录状态<NativeSelect value={state} onChange={e=>change(n=>e.target.value?n.set("runState",e.target.value):n.delete("runState"))}>
-        {states.map(([k,v])=><option value={k} key={k}>{v}</option>)}</NativeSelect></label></div>
+      <Label>记录状态<NativeSelect value={state} onChange={e=>change(n=>e.target.value?n.set("runState",e.target.value):n.delete("runState"))}>
+        {states.map(([k,v])=><option value={k} key={k}>{v}</option>)}</NativeSelect></Label></div>
     {page.isLoading && <Loading/>}
     {page.error && <><ErrorState error={page.error}/>{edge && <Button variant="outline" onClick={()=>change(()=>{})}>返回记录首页</Button>}</>}
     {data && <><p className="muted">共 {data.total} 条记录</p>
@@ -86,5 +88,5 @@ export function UpgradeHistory({onRun}:{onRun:(id:string)=>void}) {
     {page.data && "legacy" in page.data && <><p className="muted">旧服务仅提供最近 100 条记录。</p>
       {page.data.legacy.map(row=><div className="upgrade-row" key={row.id}>{dateTimeLabel(row.created_at)} · {row.items} 项
         <Button variant="outline" onClick={()=>onRun(row.id)}>查看计划</Button></div>)}</>}
-  </section>;
+  </CardSection>;
 }

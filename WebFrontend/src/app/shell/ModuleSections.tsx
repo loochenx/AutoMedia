@@ -1,3 +1,4 @@
+import { Loading } from "@/shared/ui/Feedback";
 import { Button } from "@/components/ui/button";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { Suspense } from "react";
@@ -100,6 +101,6 @@ export function ModuleSections({ module }: { module: ModuleKey }) {
         </Button>
       ))}
     </nav>
-    <Suspense fallback={<div className="empty" role="status">正在加载页面…</div>}><Outlet /></Suspense>
+    <Suspense fallback={<Loading role="status">正在加载页面…</Loading>}><Outlet /></Suspense>
   </>;
 }

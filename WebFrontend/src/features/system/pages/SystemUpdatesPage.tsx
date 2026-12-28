@@ -1,3 +1,5 @@
+import { CardSection } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useMemo, useState } from "react";
@@ -72,7 +74,7 @@ function CopyUpdateText({ text, label = "诊断信息" }: { text: string; label?
       catch { setResult("manual"); }
     }}>复制{label}</Button>
     {result === "copied" && <span role="status">已复制</span>}
-    {result === "manual" && <label>请手动复制{label}<Textarea readOnly rows={5} value={text} onFocus={event => event.target.select()} /></label>}
+    {result === "manual" && <Label>请手动复制{label}<Textarea readOnly rows={5} value={text} onFocus={event => event.target.select()} /></Label>}
   </div>;
 }
 
@@ -313,7 +315,7 @@ export function SystemUpdatesPage() {
       {disconnected && <p role="status" className="form-callout">{noResponse ? `正在重连${run ? "，已保留最后进度" : ""}。` : value.reason || "更新控制器离线。"}</p>}
       {!value.available && !disconnected && <p role="status" className="form-callout">{value.reason || "更新服务暂不可用"}</p>}
       {!method && fresh && !running && !previewReady && eligible.length > 0 && <p role="status">安装预览暂不可用，请重新检查更新。</p>}
-      {run && (run.phase !== "succeeded" || installed) && <section className="panel update-run" aria-labelledby="update-run-heading">
+      {run && (run.phase !== "succeeded" || installed) && <CardSection className="update-run" aria-labelledby="update-run-heading">
         <div className="section-heading"><h2 aria-live="polite" id="update-run-heading">{title}</h2></div>
         {run.message && run.message !== title && !failure && <p>{run.message}</p>}
         {failure && <p className="job-failure">{failure.service ? `${updateComponentLabel(failure.service)}：` : ""}{failure.message}</p>}
@@ -332,8 +334,8 @@ export function SystemUpdatesPage() {
           {value.canCancel && <Button variant="outline" type="button" disabled={!fresh || action.busy} onClick={() => cancelUpdate(run.id)}>取消本次更新</Button>}
         </div>}
         {installed && <Button variant="outline" type="button" onClick={() => window.location.reload()}>刷新页面</Button>}
-      </section>}
-      <section className="panel update-versions">
+      </CardSection>}
+      <CardSection className="update-versions">
         <div className="section-heading"><h2>组件版本</h2>{checkedAt ? <span className="muted" role="status">上次检查 <time dateTime={checkedAt}>{dateTimeLabel(checkedAt)}</time></span> : finishedWithoutTime && <span className="muted" role="status">检查已结束，结果时间未知</span>}</div>
         {!!suite.length && <div className="update-suite">
           <div className="system-status-list"><div className="list-row suite-version">
@@ -363,7 +365,7 @@ export function SystemUpdatesPage() {
               </>}
           </div>
         </section>}
-      </section>
+      </CardSection>
       <details className="panel update-settings"><summary>更新设置</summary>
         {showInstallAction && !reconnecting && <Button variant="outline" type="button" disabled={!fresh || !value.available || running || action.busy}
           onClick={() => submit("check")}>重新检查版本</Button>}

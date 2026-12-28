@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -389,7 +390,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
           {canonical && bucket.key === "attention" && (attention || activeFunction) && <div className="inbox-toolbar"><Button variant="ghost" onClick={() => selectFilters("", "")}>清除筛选 · 查看所有待办</Button></div>}
           {canonical && bucket.key === "attention" && !attention && !activeFunction && (
             <div className="inbox-toolbar">
-              <label className="inbox-scope-field">
+              <Label className="inbox-scope-field">
                 <span>待办范围</span>
                 <NativeSelect value={inboxScope} onChange={event => setParams({
                   ...(!isInboxSection ? { state: "attention" } : {}),
@@ -398,7 +399,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
                   <option value="all">所有待办</option>
                   <option value="resources">资源相关</option>
                 </NativeSelect>
-              </label>
+              </Label>
             </div>
           )}
           {backlog.map((queue) => (

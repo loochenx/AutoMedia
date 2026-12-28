@@ -1,3 +1,5 @@
+import { Label } from "@/components/ui/label";
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useQuery } from "@tanstack/react-query";
@@ -24,7 +26,7 @@ export function TelegramBot() {
   if (settings.error) return <ErrorState error={settings.error} />;
 
   return (
-    <section className="panel">
+    <CardSection>
       <div className="panel-head">
         <h2>Telegram Bot</h2>
       </div>
@@ -50,7 +52,7 @@ export function TelegramBot() {
           );
         }}
       >
-        <label>
+        <Label>
           Bot Token
           <Input
             type="password"
@@ -58,8 +60,8 @@ export function TelegramBot() {
             onChange={event => setToken(event.target.value)}
             placeholder={settings.data?.tgBotTokenConfigured ? "留空保留" : "输入 Token"}
           />
-        </label>
-        <label>
+        </Label>
+        <Label>
           Chat ID
           <Input
             value={chat}
@@ -68,7 +70,7 @@ export function TelegramBot() {
               if (!event.target.value.trim()) setIntake(false);
             }}
           />
-        </label>
+        </Label>
         <SwitchField label="接收转发的消息并补集" checked={intake} disabled={!chat} onChange={setIntake} />
         <div className="button-row">
           <Button type="submit" disabled={action.busy}>保存设置</Button>
@@ -100,6 +102,6 @@ export function TelegramBot() {
       )}
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
-    </section>
+    </CardSection>
   );
 }

@@ -1,3 +1,4 @@
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Empty, type useConfirm } from "../../../shared/ui";
 import { type Asset, type RuleRow, upgradeCommand, workName } from "../model/upgradeModel";
@@ -26,7 +27,7 @@ export function UpgradeRuleList({
   confirmation: ReturnType<typeof useConfirm>;
 }) {
   return (
-    <section className="panel">
+    <CardSection>
       {!rules.length && <Empty>暂无记录</Empty>}
       {rules.map(row => {
         const url = "upgrade-rules/" + encodeURIComponent(row.id);
@@ -121,6 +122,6 @@ export function UpgradeRuleList({
           </div>
         );
       })}
-    </section>
+    </CardSection>
   );
 }

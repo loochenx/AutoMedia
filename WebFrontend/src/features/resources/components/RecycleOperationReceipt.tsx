@@ -1,3 +1,4 @@
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useLatestMutation } from "../../../shared/useLatestMutation";
 import { useQuery } from "@tanstack/react-query";
@@ -29,7 +30,7 @@ export function RecycleOperationReceipt({entry,operation,decision,version}:{
     enabled:!busy,retry:false,
   });
   const receipt=result.data;
-  return <section className="panel" aria-label="本次操作结果">
+  return <CardSection aria-label="本次操作结果">
     <h3>{decision==="keep"?"保留结果":"恢复结果"}</h3>
     {busy || result.isLoading ? <Loading/> : result.error ? <ErrorState error={result.error}/> :
       receipt?.result ? <>
@@ -41,5 +42,5 @@ export function RecycleOperationReceipt({entry,operation,decision,version}:{
       </> : rejected ? <ErrorState error={submission.error}/> : <p>暂未查到这次操作的回执。请核对原请求，不要重复提交。</p>}
     <Button variant="outline" disabled={busy || result.isFetching} onClick={()=>void result.refetch()}>核对本次结果</Button>
     <Link to={{search:back.toString()}} state={location.state}>返回回收列表</Link>
-  </section>;
+  </CardSection>;
 }

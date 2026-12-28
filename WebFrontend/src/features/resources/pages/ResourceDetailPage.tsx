@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -182,7 +183,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
           : <ActionNotice feedback={action.feedback} />)}
         {copyFallback && showManualCopy && <Dialog title="手动复制链接" presentation="sheet" initialFocus="#manual-resource-link"
           onClose={()=>setShowManualCopy(false)}>
-          <label>链接<Textarea id="manual-resource-link" readOnly rows={3} value={copyFallback.manual} onFocus={event=>event.currentTarget.select()} /></label>
+          <Label>链接<Textarea id="manual-resource-link" readOnly rows={3} value={copyFallback.manual} onFocus={event=>event.currentTarget.select()} /></Label>
           {copyFallback.trimmedMagnet && <p className="muted">磁力链接不含追踪器参数。</p>}
         </Dialog>}
         <JobReceipt jobId={receipt.jobId} />
@@ -344,9 +345,9 @@ function ClassificationPanel(props: {
       })}</div> : <p className="muted">未关联媒体</p>}
       {props.editing && (
         <div className="classification-form">
-          <label>关联媒体<NativeSelect value={props.mediaId} onChange={(event) => props.setMediaId(event.target.value)}><option value="">选择已有订阅媒体</option>{props.mediaOptions.map((media) => <option key={media.id} value={media.id}>{media.title} · {media.mediaKind === "tv" ? "剧集" : "电影"}</option>)}</NativeSelect></label>
+          <Label>关联媒体<NativeSelect value={props.mediaId} onChange={(event) => props.setMediaId(event.target.value)}><option value="">选择已有订阅媒体</option>{props.mediaOptions.map((media) => <option key={media.id} value={media.id}>{media.title} · {media.mediaKind === "tv" ? "剧集" : "电影"}</option>)}</NativeSelect></Label>
           <div className="form-grid">
-            <label>季度
+            <Label>季度
               <Input
                 type="number"
                 min="1"
@@ -354,11 +355,11 @@ function ClassificationPanel(props: {
                 onChange={(event) => props.setSeason(event.target.value)}
                 placeholder={props.resource.coverageGroups?.[0] ? `S${String(props.resource.coverageGroups[0].season).padStart(2, "0")}` : "剧集请填季度"}
               />
-            </label>
+            </Label>
             <SegmentedFilter label="覆盖类型" showLabel value={props.coverageKind} onChange={props.setCoverageKind}
               options={[["", "按结构自动判断"], ["season_pack", "整季资源"], ["episode", "指定集数"]]} />
           </div>
-          <label>覆盖集数<Input value={props.episodes} onChange={(event) => props.setEpisodes(event.target.value)} placeholder="例如 1-12,15" /></label>
+          <Label>覆盖集数<Input value={props.episodes} onChange={(event) => props.setEpisodes(event.target.value)} placeholder="例如 1-12,15" /></Label>
           <div className="button-row"><Button variant="ghost" onClick={() => props.setEditing(false)}>取消</Button><Button variant="outline" disabled={props.busy || !props.mediaId} onClick={props.onBind}>确认归类</Button></div>
         </div>
       )}

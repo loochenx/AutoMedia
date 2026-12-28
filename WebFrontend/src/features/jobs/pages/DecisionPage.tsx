@@ -1,3 +1,4 @@
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { WashDecisionPage } from "../../upgrades/workspace/WashDecisionPage";
 import { useLatestMutation } from "../../../shared/useLatestMutation";
@@ -200,7 +201,7 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
       <div className="decision-page">
         {navBar}
         {showHeader && <PageHeader title={title} />}
-        <section className="panel decision-workbench">{body}</section>
+        <CardSection className="decision-workbench">{body}</CardSection>
       </div>
     );
   };

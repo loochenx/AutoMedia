@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { NativeCheckbox } from "@/components/ui/checkbox";
@@ -90,7 +91,7 @@ export function StrmOrphanDialog({ onClose }: { onClose: () => void }) {
           </div>
           <div className="list">
             {items.map((item) => (
-              <label className="list-row orphan-row" key={item.path}>
+              <Label className="list-row orphan-row" key={item.path}>
                 <NativeCheckbox
                   checked={selected.has(item.path)}
                   onChange={() => toggle(item.path)}
@@ -100,7 +101,7 @@ export function StrmOrphanDialog({ onClose }: { onClose: () => void }) {
                   {item.cloudPath && <p className="break-all">{item.cloudPath}</p>}
                 </div>
                 <Badge variant="secondary">{strmOrphanReasonLabel(item.reason)}</Badge>
-              </label>
+              </Label>
             ))}
           </div>
         </>

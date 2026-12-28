@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -138,10 +139,10 @@ function NumberingDialog({ row, resourceId, options, truncated, busy, onClose, o
   const canSave = selected && projected && unchanged && ((selected.mode || "auto") === "auto" || projected.status === "resolved" && targets.length === 1 && targets[0].output);
   return <Dialog title="核对该集编号" presentation="sheet" onClose={onClose}>
     <p>{row.workTitle} · {row.declaredSeason == null ? `未标季号 E${row.declaredEpisode}` : episodeCoordinateLabel(row.declaredSeason, row.declaredEpisode)}</p>
-    <label>这份来源使用的编号方案<NativeSelect value={choice} disabled={busy} onChange={event => setChoice(event.target.value)}>
+    <Label>这份来源使用的编号方案<NativeSelect value={choice} disabled={busy} onChange={event => setChoice(event.target.value)}>
       {!selected && <option value={choice} disabled>原方案已变化，请重新选择</option>}
       {options.map(option => <option key={choiceKey(option)} value={choiceKey(option)}>{option.label}</option>)}
-    </NativeSelect></label>
+    </NativeSelect></Label>
     {truncated && <p role="status">方案较多，请先限定资源来源后核对。</p>}
     {preview.isFetching ? <Loading /> : preview.error ? <ErrorState error={preview.error} /> : projected ? <>
       <Status value={projected.status} label={numberingStatusLabel(projected.status, projected.reason, projected.declaredSeason == null)} />

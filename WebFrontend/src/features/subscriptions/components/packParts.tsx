@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeCheckbox } from "@/components/ui/checkbox";
@@ -170,7 +171,7 @@ export function PackFillDialog({
             </div>
           </>
         )}
-        <label className="field-group">
+        <Label className="field-group">
           <span>分享链接</span>
           <Input
             id="pack-url"
@@ -179,7 +180,7 @@ export function PackFillDialog({
             placeholder="https://115.com/s/xxxxx?password=1234"
             onChange={(event) => setUrl(event.target.value)}
           />
-        </label>
+        </Label>
         {/* 访问码本来就能从链接里解出来（password / pwd / code / receive_code / p
             五个参数和 #password= 片段都认），但没人说过，于是看着像得先手工拆开。 */}
         <p className="form-hint">
@@ -286,7 +287,7 @@ export function PackFillDialog({
           const labels = row.options.length > 1 ? optionLabels(row.options) : [];
           return (
             <div className={`pack-row${choice?.checked ? " is-picked" : ""}`} key={row.taskId}>
-              <label className="pack-pick">
+              <Label className="pack-pick">
                 <NativeCheckbox
                   checked={Boolean(choice?.checked)}
                   disabled={action.busy || !pickable}
@@ -300,7 +301,7 @@ export function PackFillDialog({
                   }))}
                 />
                 <strong>{episodeCode(row.season, row.episode)}</strong>
-              </label>
+              </Label>
               <div className="pack-file">
                 {row.title && <span className="muted">{row.title}</span>}
                 {row.options.length > 1 ? (

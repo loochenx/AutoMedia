@@ -26,6 +26,8 @@
 @layer pages {
   @media (pointer: coarse), (max-width: 767px) {
     [data-slot="button"] { min-height: 44px; min-width: 44px; }
+    /* Primary form submissions retain the 48px footer target; secondary actions stay 44px. */
+    form [data-slot="button"][data-variant="default"][type="submit"] { min-height: 48px; }
     [data-slot="input"]:not([type="checkbox"]):not([type="radio"]), [data-slot="native-select"], [data-slot="textarea"] { font-size: max(1rem, 16px); }
   }
 }

@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 
 export function Empty({ children, hint, action }: { children: ReactNode; hint?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="empty">
+    <div data-slot="empty" className="empty">
       <div>
         {children}
         {hint && <p className="empty-hint">{hint}</p>}
@@ -14,8 +14,8 @@ export function Empty({ children, hint, action }: { children: ReactNode; hint?: 
   );
 }
 
-export function Loading({ children }: { children?: ReactNode }) {
-  return <div className="empty loading-state" aria-live="polite">
+export function Loading({ children, role }: { children?: ReactNode; role?: "status" }) {
+  return <div data-slot="loading" className="empty loading-state" aria-live="polite" role={role}>
     <div><LoaderCircle size={18} aria-hidden="true" /><span>{children || "正在加载…"}</span></div>
   </div>;
 }

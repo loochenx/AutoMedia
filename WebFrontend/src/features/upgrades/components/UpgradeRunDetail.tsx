@@ -1,3 +1,5 @@
+import { Label } from "@/components/ui/label";
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { NativeCheckbox } from "@/components/ui/checkbox";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -53,7 +55,7 @@ export function UpgradeRunDetail({
   confirmation: ReturnType<typeof useConfirm>;
 }) {
   return (
-    <section className="panel">
+    <CardSection>
       <h2>
         {upgradeLabel(result.state)} · {result.items.length} 项
       </h2>
@@ -253,7 +255,7 @@ export function UpgradeRunDetail({
             )}
             {canChoose && options.some(option => option.selectable) && (
               <div className="upgrade-fields">
-                <label>
+                <Label>
                   选择候选版本
                   <NativeSelect
                     value={selected?.fileId || ""}
@@ -275,9 +277,9 @@ export function UpgradeRunDetail({
                         </option>
                       ))}
                   </NativeSelect>
-                </label>
+                </Label>
                 {selected && i.current?.ownership === "user" && (
-                  <label>
+                  <Label>
                     <NativeCheckbox
                       checked={selected.confirmOwned}
                       disabled={busy}
@@ -287,7 +289,7 @@ export function UpgradeRunDetail({
                       }}
                     />{" "}
                     允许替换播放入口，保留我提供的旧文件
-                  </label>
+                  </Label>
                 )}
               </div>
             )}
@@ -315,6 +317,6 @@ export function UpgradeRunDetail({
           </Button>
         )}
       </div>
-    </section>
+    </CardSection>
   );
 }

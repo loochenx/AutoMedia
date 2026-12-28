@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -88,7 +89,7 @@ export function CatalogCandidates({
         <div className="upgrade-acquisition">
           {!ticket && (
             <div className="button-row">
-              <label>
+              <Label>
                 选择要核对的来源{" "}
                 <NativeSelect
                   value={resource}
@@ -105,7 +106,7 @@ export function CatalogCandidates({
                     </option>
                   ))}
                 </NativeSelect>
-              </label>
+              </Label>
               <Button variant="outline" disabled={!resource || prepare.isPending} onClick={() => prepare.mutate(resource)}>
                 核对文件
               </Button>

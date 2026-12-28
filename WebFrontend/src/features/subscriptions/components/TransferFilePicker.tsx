@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { useLatestMutation } from "../../../shared/useLatestMutation";
@@ -144,7 +145,7 @@ export function TransferFilePicker({
   const otherTask = !single && relatedTasks.find(task => task.taskId !== taskId);
   const transferId = recovery?.transferId;
   const group = !verify && otherTask && transferId ? (
-    <label className="field-group">
+    <Label className="field-group">
       <span>本次转存的相关分集</span>
       <NativeSelect value={taskId} disabled={action.busy || files.isFetching} onChange={event => {
         const task = relatedTasks.find(item => item.taskId === event.target.value);
@@ -157,7 +158,7 @@ export function TransferFilePicker({
           </option>
         ))}
       </NativeSelect>
-    </label>
+    </Label>
   ) : null;
   const output = relatedTasks.find(task => task.taskId === taskId)?.episodeOutput;
   const busy = action.busy || files.isFetching;
@@ -260,7 +261,7 @@ export function TransferFilePicker({
       <p role="status">{recovery.reason}</p>
       {rows.map(file => <p key={file.fileId}>{file.name}</p>)}
       {packs.length > 0 && recovery.transferVersion && <>
-        <label className="field-group">
+        <Label className="field-group">
           <span>已确认连续编号的合集</span>
           <NativeSelect value={pack?.resourceId ?? ""} disabled={busy} onChange={event => {
             action.clearFeedback();
@@ -269,7 +270,7 @@ export function TransferFilePicker({
             <option value="">选择合集</option>
             {packs.map(item => <option value={item.resourceId} key={item.resourceId}>{item.title}</option>)}
           </NativeSelect>
-        </label>
+        </Label>
         {pack && <p>{pack.canReuse
           ? "只复用已完成的转存；证据变化时停下，不会重新转存。"
           : "未找到可复用的文件。新转存可能转入整包，仍只为当前集建任务。"}</p>}

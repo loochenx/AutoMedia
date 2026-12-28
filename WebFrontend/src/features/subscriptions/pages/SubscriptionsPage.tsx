@@ -1,4 +1,4 @@
-import { Button } from "@/components/ui/button";
+import { Button, PosterButton } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
@@ -151,8 +151,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
               {shown.map((item) => {
                 const { badge, upcomingRelease } = subscriptionPresentation(item);
                 return (
-                  <button
-                    className="poster-card"
+                  <PosterButton
                     key={item.id}
                     type="button"
                     data-poster-id={item.id}
@@ -169,7 +168,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
                     </div>
                     <strong>{item.title}</strong>
                     <span>{subscriptionSummary(item, upcomingRelease)}</span>
-                  </button>
+                  </PosterButton>
                 );
               })}
             </section>

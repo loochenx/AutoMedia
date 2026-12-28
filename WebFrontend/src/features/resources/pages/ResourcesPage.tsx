@@ -1,3 +1,4 @@
+import { AlertBanner } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
@@ -126,14 +127,14 @@ function ResourceSearchPage() {
         }] : []}
       />
       {telegramUnhealthy && (
-        <aside className="global-alert warning" role="alert">
+        <AlertBanner className="warning" role="alert">
           <AlertTriangle size={18} aria-hidden="true" />
           <div>
             Telegram 来源可能缺少最新资源
             {telegramLastSync ? `，上次同步 ${shortDateTime(telegramLastSync)}` : ""}
           </div>
           <Button variant="outline" type="button" onClick={() => navigate("/system/config/channels")}>检查资源频道</Button>
-        </aside>
+        </AlertBanner>
       )}
       <FilterBar
         onApplyFilters={applyFilters}

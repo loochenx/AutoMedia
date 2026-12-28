@@ -288,7 +288,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
             </Button>
           )}
           {["failed", "waiting_user", "waiting_resource"].includes(item.state) && (
-            <Button variant="outline" size="icon" className="icon-button" aria-label={`不再跟进：${item.title}`} onClick={() => dismiss(item.id)}>×</Button>
+            <Button variant="outline" size="icon" aria-label={`不再跟进：${item.title}`} onClick={() => dismiss(item.id)}>×</Button>
           )}
         </article>)}
       </section> : readState !== "error" && <Empty>暂无跟进任务</Empty>}

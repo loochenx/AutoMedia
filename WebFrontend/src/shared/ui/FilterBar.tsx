@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Search, SlidersHorizontal, X } from "lucide-react";
@@ -89,7 +90,7 @@ export function FilterBar({
             onChange={(event) => search.onChange(event.target.value)}
           />
           {search.value && (
-            <Button variant="ghost" size="icon" type="button" className="icon-button" aria-label="清空搜索"
+            <Button variant="ghost" size="icon" type="button" aria-label="清空搜索"
               onClick={() => {
                 searchInput.current?.focus({ preventScroll: true });
                 search.onChange("");
@@ -130,7 +131,7 @@ function FilterField({ filter, showLabel = false, native = false }: { filter: Fi
       {filter.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </NativeSelect>
   );
-  return showLabel ? <label><span>{filter.label}</span>{select}</label> : select;
+  return showLabel ? <Label><span>{filter.label}</span>{select}</Label> : select;
 }
 
 function MoreFilters({ filters, onApply }: { filters: FilterSelect[]; onApply?: (values: Record<string, string>) => void }) {

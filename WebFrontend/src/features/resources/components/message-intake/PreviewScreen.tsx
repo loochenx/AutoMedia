@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { NativeCheckbox, NativeRadio } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -115,7 +116,7 @@ export function PreviewScreen({
               const id = intakeKey(index, match.subscriptionId);
               return (
                 <div key={id}>
-                  <label className={`pack-row${checked[id] ? " is-picked" : ""}`}>
+                  <Label className={`pack-row${checked[id] ? " is-picked" : ""}`}>
                     <span className="pack-pick">
                       <NativeCheckbox
                         checked={Boolean(checked[id])}
@@ -135,12 +136,12 @@ export function PreviewScreen({
                         !match.titleAgrees && <span className="pack-warn">片名不符，请核对</span>
                       )}
                     </span>
-                  </label>
+                  </Label>
                   {checked[id] && !completed.has(id) && intakeAction(row, match) !== "scan_share" && match.fills.length > 1 && (
                     <details>
                       <summary>选择剧集 · 已选 {targetChoices[id]?.length ?? match.fills.length} 集</summary>
                       {match.fills.map(fill => (
-                        <label className="upgrade-choice" key={fill.taskId}>
+                        <Label className="upgrade-choice" key={fill.taskId}>
                           <NativeCheckbox
                             checked={targetChoices[id]?.includes(fill.taskId) ?? true}
                             disabled={busy || unknown}
@@ -153,7 +154,7 @@ export function PreviewScreen({
                             }}
                           />
                           {episodeCode(fill.season, fill.episode)}
-                        </label>
+                        </Label>
                       ))}
                     </details>
                   )}
@@ -173,7 +174,7 @@ export function PreviewScreen({
                   (preview.linkCount === 1 && preview.rows.length === 1 ? (
                     <details>
                       <summary>补充种子文件（可选）</summary>
-                      <label className="field">
+                      <Label className="field">
                         选择配套的 .torrent 文件
                         <Input
                           type="file"
@@ -186,7 +187,7 @@ export function PreviewScreen({
                           }}
                         />
                         <small>只核对文件清单，不启动下载。</small>
-                      </label>
+                      </Label>
                     </details>
                   ) : (
                     <p>请单独粘贴这条磁力链接，再选择配套的 .torrent 文件。</p>
@@ -200,7 +201,7 @@ export function PreviewScreen({
         <fieldset>
           <legend>本次操作</legend>
           {groups.map(value => (
-            <label key={value}>
+            <Label key={value}>
               <NativeRadio
                 name="intake-action"
                 checked={mode === value}
@@ -208,7 +209,7 @@ export function PreviewScreen({
                 onChange={() => setGroup(value)}
               />
               {ACTION_LABEL[value]}
-            </label>
+            </Label>
           ))}
         </fieldset>
       )}

@@ -1,4 +1,4 @@
-import { Button } from "@/components/ui/button";
+import { Button, PosterButton } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
@@ -54,8 +54,7 @@ export function MediaSearch({
         destinationParams.set("kind", mediaType);
         destinationParams.set("discover", "1");
         return (
-          <button
-            className="poster-card"
+          <PosterButton
             key={`${kind}-${tmdbId}`}
             onClick={() => navigate(
               subscriptionId && kind === "movie"
@@ -78,7 +77,7 @@ export function MediaSearch({
             </div>
             <strong>{item.title || item.name}</strong>
             <span>{item.year || item.releaseDate || "年份未知"}</span>
-          </button>
+          </PosterButton>
         );
       })}
     </section>

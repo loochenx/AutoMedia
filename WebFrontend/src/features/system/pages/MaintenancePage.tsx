@@ -1,3 +1,4 @@
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListX, Play } from "lucide-react";
@@ -65,12 +66,12 @@ function InventoryScanSchedule({ rootId }: { rootId?: string }) {
     queryFn: ({ signal }) => api<InventoryOverview>("/api/v1/assets/overview", { signal }),
   });
   const roots = (inventory.data?.roots ?? []).filter(root => rootId === undefined || root.id === rootId);
-  return <section className="panel" id="inventory-schedule">
+  return <CardSection id="inventory-schedule">
     <h2>媒体目录定时扫描</h2>
     {inventory.isLoading ? <Loading /> : inventory.error ? <ErrorState error={inventory.error} /> : !roots.length
       ? <div className="row-actions"><span className="muted">{rootId === undefined ? "暂无已登记目录" : "此目录已不在计划中"}</span><Button asChild variant="outline"><Link to="/library/assets">查看媒体目录</Link></Button></div>
       : roots.map(root => <InventoryScheduleToggle key={root.id} root={root} />)}
-  </section>;
+  </CardSection>;
 }
 
 export function MaintenancePage() {
@@ -160,7 +161,7 @@ export function MaintenancePage() {
             const rows = items.filter(item => item.group === group && !previews.has(item.id));
             if (!rows.length) return null;
             return (
-              <section className="panel op-panel" key={group}>
+              <CardSection className="op-panel" key={group}>
                 <div className="panel-head">
                   <h2>{operationGroupLabels[group]}</h2>
                 </div>
@@ -211,7 +212,7 @@ export function MaintenancePage() {
                     );
                   })}
                 </div>
-              </section>
+              </CardSection>
             );
           })}
         {scope === null && <div className="row-actions">

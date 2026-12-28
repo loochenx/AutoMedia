@@ -1,3 +1,4 @@
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ChevronRight } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -63,7 +64,7 @@ function FileDetailDialog({ item, onClose }: { item: StorageItem; onClose: () =>
         {query.isLoading && <Loading />}
         {query.error && <ErrorState error={query.error} />}
         {!!query.data?.history?.length && (
-          <section className="panel">
+          <CardSection>
             <h3>文件核验记录</h3>
             <ul className="storage-history-list" aria-label="文件核验记录">
               {query.data.history.map((entry, index) => (
@@ -73,7 +74,7 @@ function FileDetailDialog({ item, onClose }: { item: StorageItem; onClose: () =>
                 </li>
               ))}
             </ul>
-          </section>
+          </CardSection>
         )}
       </div>
     </Dialog>

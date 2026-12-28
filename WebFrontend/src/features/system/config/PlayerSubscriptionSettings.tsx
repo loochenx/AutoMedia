@@ -1,3 +1,4 @@
+import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy } from "lucide-react";
@@ -32,7 +33,7 @@ export function PlayerSubscriptionSettings() {
   const serverOrigin = window.location.origin;
 
   return (
-    <section className="panel">
+    <CardSection>
       <div className="settings-form detail-stack">
         <ActionNotice feedback={action.feedback} />
         <div className="stack-form">
@@ -85,6 +86,6 @@ export function PlayerSubscriptionSettings() {
         </details>
       </div>
       {confirmation.element}
-    </section>
+    </CardSection>
   );
 }

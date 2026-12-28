@@ -1,3 +1,5 @@
+import { CardSection } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -36,7 +38,7 @@ function ChannelForm({ onDone }: { onDone: () => void }) {
   return (
     <>
       <form className="stack-form" onSubmit={preview}>
-        <label>
+        <Label>
           频道地址
           <Textarea
             value={raw}
@@ -46,7 +48,7 @@ function ChannelForm({ onDone }: { onDone: () => void }) {
             }}
             placeholder="@channel、t.me 链接、-100 Channel ID 或私有邀请链接，一行一个"
           />
-        </label>
+        </Label>
         <Button variant="outline" type="submit" disabled={action.busy || !raw.trim()}>解析频道</Button>
       </form>
       {!!previews.length && (
@@ -130,7 +132,7 @@ export function TelegramChannels() {
   return (
     <div className="panel-stack">
       {confirmation.element}
-      <section className="panel">
+      <CardSection>
         <div className="panel-head">
           <h2>频道白名单</h2>
           <div className="button-row">
@@ -275,7 +277,7 @@ export function TelegramChannels() {
             </div>
           </div>
         ) : null}
-      </section>
+      </CardSection>
     </div>
   );
 }

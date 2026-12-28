@@ -1,3 +1,4 @@
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -175,7 +176,7 @@ export function TmdbDetailPage() {
           <section aria-labelledby="subscription-confirmation-title">
             <h2 id="subscription-confirmation-title">确认订阅范围</h2>
             <div className="subscription-season-fields">
-              <label>
+              <Label>
                 订阅季
                 <NativeSelect
                   aria-label="订阅季"
@@ -196,16 +197,16 @@ export function TmdbDetailPage() {
                     </option>
                   ))}
                 </NativeSelect>
-              </label>
-              {!activeOrArchived && currentSeason && <label>
+              </Label>
+              {!activeOrArchived && currentSeason && <Label>
                 追更范围
                 <NativeSelect disabled={action.busy} value={range} onChange={event => setRange(event.target.value as typeof range)}>
                   <option value="season">补齐本季并追更</option>
                   <option value="future">仅追本季后续</option>
                   <option value="custom">自定义起始集</option>
                 </NativeSelect>
-              </label>}
-              {!activeOrArchived && range === "custom" && <label>
+              </Label>}
+              {!activeOrArchived && range === "custom" && <Label>
                 起始集数
                 <Input
                   disabled={action.busy}
@@ -218,7 +219,7 @@ export function TmdbDetailPage() {
                   onChange={(event) => setStartEpisode(event.target.value)}
                 />
                 {!validStartEpisode && <span id="subscription-start-error" className="form-error" role="alert">请输入大于或等于 1 的整数</span>}
-              </label>}
+              </Label>}
             </div>
             {!activeOrArchived && currentSeason && <p className="muted subscription-range-summary" aria-live="polite">
               {range === "future" ? (followFrom !== null ? `从第 ${followFrom} 集开始，不补更早的集数。`
