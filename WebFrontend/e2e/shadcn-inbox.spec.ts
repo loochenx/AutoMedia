@@ -29,7 +29,9 @@ test("统一待办操作保留链接语义、手机命中区和返回焦点", as
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   const hit = await action.boundingBox();
   expect(hit!.height).toBeGreaterThanOrEqual(width < 768 ? 44 : 32);
-  await testInfo.attach("待办列表", { body: await page.screenshot(), contentType: "image/png" });
+  const screenshot = testInfo.outputPath("decision-inbox.png");
+  await page.screenshot({ path: screenshot });
+  await testInfo.attach("待办列表", { path: screenshot, contentType: "image/png" });
   await action.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: "剧集编号核对" })).toBeVisible();

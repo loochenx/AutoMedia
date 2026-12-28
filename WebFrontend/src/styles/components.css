@@ -712,17 +712,17 @@
 .storage-list { display: grid; gap: var(--s-3); list-style: none; padding: 0; margin: 0; }
 
 .storage-row { min-width: 0; overflow-wrap: anywhere; }
-.storage-detail-row > .quiet > svg { display: none; }
+.storage-detail-row > :is(.quiet, [data-slot="button"]) > svg { display: none; }
 
 @media (max-width: 767px) {
   /* 仅有一个只读详情入口的行可整行点击。回收操作保持独立按钮。 */
   .storage-detail-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-3); }
   .storage-detail-row > div:first-child { min-width: 0; }
   .storage-detail-row p { font-size: var(--fs-2); }
-  .storage-detail-row > .quiet { width: 44px; padding: 0; border: 0; }
-  .storage-detail-row > .quiet > span { display: none; }
-  .storage-detail-row > .quiet > svg { display: block; }
-  .storage-detail-row > .quiet::after { content: ""; position: absolute; inset: 0; }
+  .storage-detail-row > :is(.quiet, [data-slot="button"]) { width: 44px; padding: 0; border: 0; }
+  .storage-detail-row > :is(.quiet, [data-slot="button"]) > span { display: none; }
+  .storage-detail-row > :is(.quiet, [data-slot="button"]) > svg { display: block; }
+  .storage-detail-row > :is(.quiet, [data-slot="button"])::after { content: ""; position: absolute; inset: 0; }
   .storage-detail-row:focus-within { border-color: var(--accent); }
 }
 
