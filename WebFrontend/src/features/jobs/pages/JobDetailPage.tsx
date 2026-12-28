@@ -271,7 +271,7 @@ export function JobDetailPage() {
               {action.busy ? "正在提交…" : jobRetryLabel(job)}
             </Button> : null}
           {!showMore && job.subscriptionId && <JobSubscriptionLink job={job} />}
-          {showMore && <details className="secondary-details">
+          {showMore && <details className="secondary-details job-more-actions">
             <summary>更多操作</summary>
             <div className="button-row">
               {!review?.record && readRecord}

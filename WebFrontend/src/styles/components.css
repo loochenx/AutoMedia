@@ -224,6 +224,12 @@
 
 .secondary-details[open] > summary { margin-bottom: 12px; }
 
+/* The task actions sit in a wrapping flex row. WebKit otherwise compresses a
+   closed disclosure to its tiny min-content width even when space remains. */
+.job-more-actions { max-width: 100%; }
+.job-more-actions:not([open]) { flex: 0 0 auto; }
+.job-more-actions > summary { white-space: nowrap; }
+
 /* 表单与开关 */
 .stack-form { display: grid; gap: var(--s-4); }
 
