@@ -89,6 +89,8 @@ test("待办原因与洗版筛选在桌面收敛、手机占满可用宽度", as
   }] }));
   await page.goto("/library/upgrades");
   const views = page.getByRole("group", { name: "洗版视图" });
+  await expect(views.getByRole("button",{name:"长期规则"})).toHaveAttribute("aria-pressed", "true");
+  await views.getByRole("button",{name:"手动洗版"}).click();
   const title = page.getByRole("combobox", { name: "作品" });
   const [viewBox, titleBox, center] = await Promise.all([views, title, views.locator("..")].map(bounds));
   await capture(page, info, "upgrades");
@@ -106,7 +108,9 @@ test("待办原因与洗版筛选在桌面收敛、手机占满可用宽度", as
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
   const manual = views.getByRole("button", { name:"手动洗版" });
-  await manual.focus(); await page.keyboard.press("Tab");
+  await manual.focus(); await page.keyboard.press("Shift+Tab");
+  await expect(views.getByRole("button",{name:"执行记录"})).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
   const rules = views.getByRole("button", { name:"长期规则" });
   await expect(rules).toBeFocused();
   await page.keyboard.press("Enter");

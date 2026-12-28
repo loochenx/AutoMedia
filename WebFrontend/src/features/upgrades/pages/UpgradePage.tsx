@@ -5,10 +5,12 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../../../api";
 import type { components } from "../../../generated/api";
 import { Empty, PageHeader, SegmentedFilter, useConfirm } from "../../../shared/ui";
+import { useUnsavedChanges } from "../../../app/navigation/DraftContext";
+import { libraryOriginUrl } from "../../../shared/lib/detailNav";
 import { validSeason } from "../workspace/workspaceModel";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
 import { useDecisionLinks } from "../../jobs/decisionInbox";
@@ -32,6 +34,23 @@ import {
   workName,
 } from "../model/upgradeModel";
 
+type BoundTitle = { work: string; title: string; seasons: number[]; defaultSeason: number | null; origin: string };
+
+function centerTab(params: URLSearchParams) {
+  if (params.get("run")) return "upgrade-runs";
+  const view = UPGRADE_TABS.find(([id]) => id === params.get("view"));
+  return view?.[0] || (params.has("work") ? "upgrade-assets" : "upgrade-rules");
+}
+function ruleFields(row?: RuleRow) {
+  const p = row?.policy;
+  return {
+    work: p ? p.kind + "-" + p.tmdbId : "", season: p ? (p.season == null ? "all" : String(p.season)) : null,
+    resolution: p?.resolution || "" as const, hours: p?.hours ?? 24, dynamic: p?.dynamic || [],
+    depth: p?.depth ? String(p.depth) : "", excluded: (p?.excludeEpisodes || []).join(" "),
+    automatic: p?.autoAcquire ? (p.autoReplace ? "both" : "acquire") : p?.autoReplace ? "replace" : "review",
+  };
+}
+
 function soleAssetSeason(rows: Asset[]) {
   const n = rows[0]?.identity.season;
   return validSeason(n) && rows.every(a => a.identity.season === n) ? String(n) : "";
@@ -47,14 +66,14 @@ export default function UpgradePage() {
     return <Navigate replace to={"/resources/" + storage + (next.size ? "?" + next : "")} />;
   }
   // Navigation starts a fresh draft; a previous plan or consent cannot belong to another scope.
-  const view = params.get("view");
-  const draft = !params.get("run") && view !== "upgrade-rules" && view !== "upgrade-runs";
+  const draft = centerTab(params) === "upgrade-assets";
   // Keep the rule check mutation mounted as its history receipt opens. A lost
   // response is reconciled against that operation, not treated as a fresh run.
   return <UpgradeWorkspace key={draft ? JSON.stringify(["draft", params.get("work"), params.get("season")]) : "records:" + (params.get("run") || "")} />;
 }
 
-function UpgradeWorkspace() {
+export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
+  const navigate = useNavigate();
   const canonical = useDecisionLinks();
   const confirmation = useConfirm();
   const [params, setParams] = useSearchParams();
@@ -70,11 +89,10 @@ function UpgradeWorkspace() {
   reviewSearch.set("view", "reviews");
 
   const [ruleWork, setRuleWork] = useState("");
-  const run = params.get("run") || "";
+  const run = bound ? "" : params.get("run") || "";
   const item = params.get("item") || "";
   const acquisitionReceipt = useUpgradeAcquisitionReceipt(run);
-  const requestedView = params.get("view");
-  const tab = run ? "upgrade-runs" : UPGRADE_TABS.find(([id]) => id === requestedView)?.[0] || "upgrade-assets";
+  const tab = bound ? "upgrade-assets" : centerTab(params);
 
   const openView = (view: string, runId?: string, itemId?: string) =>
     setParams(previous => {
@@ -84,7 +102,10 @@ function UpgradeWorkspace() {
         next.delete("offset");
         for (const key of ["edge", "dir", "rule", "check", "runState"]) next.delete(key);
       }
-      if (runId !== run) removeAcquisitionReceipt(next);
+      if (runId !== run) {
+        removeAcquisitionReceipt(next);
+        for (const key of ["sourceRun", "fromLibrary", "library_query", "library_kind", "library_libraryId", "library_status"]) next.delete(key);
+      }
       if (runId) next.set("run", runId);
       else next.delete("run");
       if (itemId) next.set("item", itemId);
@@ -119,6 +140,23 @@ function UpgradeWorkspace() {
   const editingRule = tab === "upgrade-rules" && ruleDraft !== null;
   const originalRule = ruleDraft && ruleDraft !== "new" ? ruleDraft : null;
 
+  const baseline = ruleFields(originalRule || undefined);
+  const draftFields = { work: ruleWork, season: ruleSeason, resolution, hours, dynamic, depth, excluded, automatic };
+  const dirtyRule = editingRule && JSON.stringify(baseline) !== JSON.stringify(draftFields);
+  const { markSaved } = useUnsavedChanges(dirtyRule);
+  const closeRule = () => { markSaved(); setRuleDraft(null); };
+  const cancelRule = () => {
+    if (!dirtyRule) { closeRule(); return; }
+    confirmation.ask({ title: "放弃规则修改？", message: "未保存的修改将丢失。", confirmLabel: "放弃修改", onConfirm: closeRule });
+  };
+  // Don't clear a draft in the tab click handler; navigation may be blocked.
+  // Clear after it actually commits, including browser Back/Forward.
+  const [lastTab, setLastTab] = useState(tab);
+  if (lastTab !== tab) {
+    setLastTab(tab);
+    setRuleDraft(null);
+  }
+
   const assets = useQuery({
     enabled: tab !== "upgrade-runs",
     queryKey: ["upgrade", "assets"],
@@ -138,7 +176,7 @@ function UpgradeWorkspace() {
     const title = workName(asset);
     titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
   }
-  const work = editingRule ? ruleWork : params.get("work") || "";
+  const work = editingRule ? ruleWork : bound?.work || params.get("work") || "";
   const editManual = (key: "work" | "season", value: string) => {
     const next = new URLSearchParams(params);
     if (key === "work") {
@@ -151,19 +189,20 @@ function UpgradeWorkspace() {
   };
   const current = works.get(work);
   const members = (assets.data || []).filter(a => workKey(a) === work);
-  const seasons = [...new Set(members.map(a => a.identity.season).filter(validSeason))].sort((a,b) => a-b);
+  const seasons = [...new Set(members.map(a => a.identity.season).filter(validSeason))]
+    .filter(n => !bound || bound.seasons.includes(n)).sort((a,b) => a-b);
   // Do not infer a current season from the largest number. Only a sole unambiguous
   // season or a verified link from the media page gives us season context.
   const soleSeason = soleAssetSeason(members);
   // Pin an unambiguous deep-link default to the URL. Future inventory refreshes
   // cannot silently change the effective season under an already selected goal.
   useEffect(() => {
-    if (tab !== "upgrade-assets" || current?.identity.kind !== "tv" || params.has("season") || !assets.data) return;
+    if (bound || tab !== "upgrade-assets" || current?.identity.kind !== "tv" || params.has("season") || !assets.data) return;
     const next = new URLSearchParams(params);
     next.set("season", soleSeason);
     setParams(next, {replace: true});
-  }, [tab, current?.identity.kind, params, assets.data, soleSeason, setParams]);
-  const rawSeason = (editingRule ? ruleSeason : params.get("season")) ?? "";
+  }, [bound, tab, current?.identity.kind, params, assets.data, soleSeason, setParams]);
+  const rawSeason = (editingRule ? ruleSeason : params.get("season") ?? bound?.defaultSeason?.toString()) ?? "";
   // Existing rules have an immutable stored season, independent of what happens
   // to be on the NAS today. Never offer that exception to a new rule or draft.
   const storedSeason = originalRule?.policy?.season;
@@ -195,8 +234,15 @@ function UpgradeWorkspace() {
       api<{ id: string; state?: string }>(UPGRADE_API_BASE + url, { method, body: body ? JSON.stringify(body) : undefined }),
     onSuccess: async (data, { url, method }) => {
       setSelection([]);
-      if (url === "upgrade-rules" || (url.startsWith("upgrade-rules/") && method === "PATCH")) setRuleDraft(null);
-      if (url === "upgrade-runs" && data?.id && mountedRef.current) openView("upgrade-runs", data.id);
+      if (url === "upgrade-rules" || (url.startsWith("upgrade-rules/") && method === "PATCH")) closeRule();
+      if (url === "upgrade-runs" && data?.id && mountedRef.current) {
+        if (bound) {
+          const receipt = new URLSearchParams(bound.origin);
+          receipt.set("run", data.id);
+          receipt.set("sourceRun", data.id);
+          navigate("/library/upgrades?" + receipt);
+        } else openView("upgrade-runs", data.id);
+      }
       await Promise.all([
         client.invalidateQueries({ queryKey: ["upgrade"] }),
         client.invalidateQueries({ queryKey: ["decision-inbox"] }),
@@ -250,17 +296,10 @@ function UpgradeWorkspace() {
   };
 
   const startRule = (row?: RuleRow) => {
-    const previous = row?.policy;
-    setRuleWork(previous ? previous.kind + "-" + previous.tmdbId : "");
-    setRuleSeason(previous ? previous.season == null ? "all" : String(previous.season) : null);
-    setIds([]);
-    setPickEpisodes(false);
-    setResolution(previous?.resolution || "");
-    setDynamic(previous?.dynamic || []);
-    setDepth(previous?.depth ? String(previous.depth) : "");
-    setHours(previous?.hours ?? 24);
-    setExcluded((previous?.excludeEpisodes || []).join(" "));
-    setAutomatic(previous?.autoAcquire ? (previous.autoReplace ? "both" : "acquire") : previous?.autoReplace ? "replace" : "review");
+    const initial = ruleFields(row);
+    setRuleWork(initial.work); setRuleSeason(initial.season); setResolution(initial.resolution);
+    setHours(initial.hours); setDynamic(initial.dynamic); setDepth(initial.depth);
+    setExcluded(initial.excluded); setAutomatic(initial.automatic); setIds([]); setPickEpisodes(false);
     setRuleDraft(row || "new");
   };
 
@@ -320,25 +359,25 @@ function UpgradeWorkspace() {
   return (
     <div className="upgrade-center">
       <PageHeader
-        title="洗版中心"
+        title={bound ? bound.title + " · 洗版" : "洗版中心"}
         extra={tab === "upgrade-runs" ? <Button asChild variant="ghost"><Link to="/resources/transfers">查看获取记录</Link></Button> : undefined}
       />
+      {run && params.get("sourceRun") === run && libraryOriginUrl(params) && <Button asChild variant="ghost"><Link to={libraryOriginUrl(params)!}>返回作品详情</Link></Button>}
       {confirmation.element}
       {!canonical && params.get("from") === "reviews" && !state?.decision && <Button asChild variant="ghost"><Link to={"/jobs?" + reviewSearch.toString()}>返回资源待确认</Link></Button>}
       <ReviewNextLink />
-      <SegmentedFilter
+      {!bound && <SegmentedFilter
         label="洗版视图"
         options={UPGRADE_TABS}
         value={tab}
         onChange={id => {
           if (id !== tab || run) {
             openView(id);
-            setRuleDraft(null);
           }
           setSelection([]);
           action.reset();
         }}
-      />
+      />}
       {error && <p role="alert">{error.message}</p>}
       {run && action.error instanceof ApiError && action.error.status === 409 && (
         <Button variant="outline"
@@ -369,17 +408,17 @@ function UpgradeWorkspace() {
       )}
       {(tab === "upgrade-assets" || editingRule) && assets.data && (
         <section aria-label={editingRule ? "长期规则设置" : "洗版设置"} className="panel-stack">
-          {!works.size ? (
-            <Empty>暂无可核验的媒体资产</Empty>
+          {!works.size || (bound && !current) ? (
+            <Empty>{bound ? "这部作品暂无可洗版的已入库文件" : "暂无可核验的媒体资产"}</Empty>
           ) : (
             <>
               <div className="upgrade-fields">
-                <Label className="upgrade-work-field">
+                {!bound && <Label className="upgrade-work-field">
                   作品
                   <NativeSelect
                     aria-label="作品"
                     value={work}
-                    disabled={!!originalRule}
+                    disabled={!!originalRule || (editingRule && busy)}
                     onChange={e => {
                       if (!editingRule) { editManual("work", e.target.value); return; }
                       setRuleWork(e.target.value);
@@ -401,14 +440,14 @@ function UpgradeWorkspace() {
                       </option>
                     ))}
                   </NativeSelect>
-                </Label>
+                </Label>}
                 {current?.identity.kind === "tv" && (
                   <Label>
                     季
                     <NativeSelect
                       aria-label="洗版范围"
                       value={season}
-                      disabled={!!originalRule}
+                      disabled={!!originalRule || (editingRule && busy)}
                       onChange={e => {
                         if (!editingRule) { editManual("season", e.target.value); return; }
                         setRuleSeason(e.target.value);
@@ -472,7 +511,7 @@ function UpgradeWorkspace() {
                 {editingRule && (
                   <Label>
                     检查间隔
-                    <NativeSelect value={hours} onChange={e => setHours(Number(e.target.value))}>
+                    <NativeSelect disabled={busy} value={hours} onChange={e => setHours(Number(e.target.value))}>
                       {[6, 12, 24, 72].map(n => (
                         <option key={n} value={n}>
                           {n} 小时
@@ -550,7 +589,7 @@ function UpgradeWorkspace() {
                   <legend>{originalRule ? "编辑长期规则" : "新建长期规则"}</legend>
                   <Label>
                     执行方式
-                    <NativeSelect value={automatic} onChange={e => setAutomatic(e.target.value)}>
+                    <NativeSelect disabled={busy} value={automatic} onChange={e => setAutomatic(e.target.value)}>
                       <option value="review">仅检查，留待确认</option>
                       {(canAcquire || automatic === "acquire") && (
                         <option value="acquire" disabled={!canAcquire}>
@@ -572,7 +611,7 @@ function UpgradeWorkspace() {
                   {current?.identity.kind === "tv" && (
                     <Label>
                       排除分集
-                      <Input value={excluded} placeholder="S01E05, S01E08" aria-invalid={badExclusions} onChange={e => setExcluded(e.target.value)} />
+                      <Input disabled={busy} value={excluded} placeholder="S01E05, S01E08" aria-invalid={badExclusions} onChange={e => setExcluded(e.target.value)} />
                     </Label>
                   )}
                   {badExclusions && <p role="alert">排除分集须使用 S01E05 格式，多集用逗号分隔。</p>}
@@ -597,7 +636,7 @@ function UpgradeWorkspace() {
                       >
                         {originalRule ? "保存规则" : "启用长期检查"}
                       </Button>
-                      <Button variant="outline" disabled={busy} onClick={() => setRuleDraft(null)}>
+                      <Button variant="outline" disabled={busy} onClick={cancelRule}>
                         取消编辑
                       </Button>
                     </>

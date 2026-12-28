@@ -26,7 +26,7 @@ async function fixtures(page: Page) {
 
 test("多季无上下文不预选；当前季、特别篇、全剧、取消和换作品均独立",async({page})=>{
   const posts=await fixtures(page);
-  await page.goto("/library/upgrades");
+  await page.goto("/library/upgrades?view=upgrade-assets");
   const work=page.getByLabel("作品",{exact:true}), range=page.getByRole("combobox",{name:"洗版范围"});
   const goal=page.getByLabel("目标分辨率"), preview=page.getByRole("button",{name:"预览洗版"});
   await work.selectOption("tv-14");
@@ -58,7 +58,7 @@ test("多季无上下文不预选；当前季、特别篇、全剧、取消和�
 test("媒体详情带入真实季；旧预览响应不打断新的作品或范围",async({page})=>{
   await fixtures(page);
   await page.goto("/library/draft-scope");
-  await expect(page.getByRole("link",{name:"洗版",exact:true})).toHaveAttribute("href","/library/upgrades?work=tv-14&season=2");
+  await expect(page.getByRole("link",{name:"洗版",exact:true})).toHaveAttribute("href","/library/draft-scope/wash?flow=manual&season=2");
   await page.getByRole("link",{name:"洗版本季"}).first().click();
   await expect(page.getByRole("combobox",{name:"洗版范围"})).toHaveValue("0");
   let finish!:()=>void; const delayed=new Promise<void>(resolve=>{finish=resolve;});
@@ -98,4 +98,119 @@ test("已暂停规则即使该季当前空库，也只更新原季规则",async(
   await page.goto("/library/upgrades?work=tv-15&season=2");
   await expect(range).toHaveValue(""); await expect(range.getByRole("option",{name:"第 2 季"})).toHaveCount(0);
   await expect(page.getByRole("button",{name:"预览洗版"})).toBeDisabled();
+});
+
+test("从作品直接按本季或整剧预览，保留来源、只发布明确预览请求", async ({page}, info) => {
+  const posts = await fixtures(page);
+  const unexpected: string[] = [];
+  page.on("request", request => { if (new URL(request.url()).pathname.startsWith("/api/v1/wash/")) unexpected.push(request.url()); });
+  await page.goto("/library/draft-scope?query=收藏");
+  await page.getByRole("link", {name:"洗版",exact:true}).click();
+  const season = page.getByRole("combobox", {name:"洗版范围"});
+  const goal = page.getByLabel("目标分辨率");
+  await expect(season).toHaveValue("2");
+  await expect(page.getByRole("heading",{name:"合成季集样例 · 洗版"})).toBeVisible();
+  await expect(page.getByRole("combobox",{name:"作品",exact:true})).toHaveCount(0);
+  await expect(page.getByRole("group",{name:"洗版视图"})).toHaveCount(0);
+  await goal.selectOption("1080");
+  await expect(page.getByRole("button",{name:"预览洗版"})).toBeEnabled();
+  await season.selectOption("all");
+  await expect(goal).toHaveValue("");
+  await goal.selectOption("720");
+  await expect(page.getByRole("radio",{name:"全剧已入库 · 3 集"})).toBeChecked();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const shot = info.outputPath("title-wash.png");
+  await page.screenshot({path:shot});
+  await info.attach("按作品洗版",{path:shot,contentType:"image/png"});
+  await page.route("**/api/v1/upgrade-runs", r => {
+    posts.push({path:new URL(r.request().url()).pathname,body:r.request().postDataJSON()});
+    return r.fulfill({json:{id:"scoped-preview",state:"preview"}});
+  });
+  await page.route("**/api/v1/upgrade-runs/scoped-preview", r => r.fulfill({
+    json:{id:"scoped-preview",state:"preview",version:1,items:[],writesEnabled:false,acquisitionEnabled:false}}));
+  await page.getByRole("button",{name:"预览洗版"}).click();
+  await expect(page.getByText("当前仅可核对候选，替换已暂停。")).toBeVisible();
+  const back = page.getByRole("link",{name:"返回作品详情"});
+  await expect(back).toHaveAttribute("href","/library/draft-scope?query=%E6%94%B6%E8%97%8F");
+  await back.click();
+  await expect(page.getByRole("heading",{name:"合成季集样例",exact:true})).toBeVisible();
+  expect(posts).toEqual([{path:"/api/v1/upgrade-runs",body:expect.objectContaining({scopeMode:"all",policy:expect.objectContaining({
+    kind:"tv",tmdbId:14,season:null,resolution:720,autoAcquire:false,autoReplace:false})})}]);
+  expect(unexpected).toEqual([]);
+});
+
+test("中心默认规则，新建和编辑未保存拦截、取消及浏览器返回",async({page})=>{
+  const posts=await fixtures(page);
+  await page.route("**/api/v1/upgrade-rules", r=>r.fulfill({json:[{
+    id:"scope-rule",version:3,enabled:0,policy:{kind:"tv",tmdbId:14,season:2,hours:24,resolution:1080,dynamic:[]}
+  }]}));
+  await page.route("**/api/v1/upgrade-runs/page?**", r=>r.fulfill({json:{items:[],total:0}}));
+  await page.goto("/library/upgrades");
+  const rules=page.getByRole("button",{name:"长期规则",exact:true});
+  const history=page.getByRole("button",{name:"执行记录",exact:true});
+  await expect(rules).toHaveAttribute("aria-pressed","true");
+  await history.click(); await rules.click(); // prior history entry is reachable using browser Back
+  const edit=page.getByRole("button",{name:"编辑规则",exact:true});
+  const interval=page.getByLabel("检查间隔");
+  const guard=page.getByRole("dialog",{name:"有尚未保存的修改"});
+  await edit.click();
+  await interval.selectOption("12");
+  await page.goBack();
+  await expect(guard).toBeVisible();
+  await guard.getByRole("button",{name:"继续编辑"}).click();
+  await expect(interval).toHaveValue("12");
+  await history.click(); await expect(guard).toBeVisible();
+  await guard.getByRole("button",{name:"继续编辑"}).click();
+  await page.getByRole("button",{name:"取消编辑"}).click();
+  const local=page.getByRole("dialog",{name:"放弃规则修改？"});
+  await expect(local).toBeVisible();
+  await local.getByRole("button",{name:"取消",exact:true}).click();
+  await expect(interval).toHaveValue("12");
+  await interval.selectOption("24");
+  await page.getByRole("button",{name:"取消编辑"}).click();
+  await expect(local).toHaveCount(0);
+  await page.getByRole("button",{name:"新建规则"}).click();
+  await page.getByRole("combobox",{name:"作品",exact:true}).selectOption("tv-14");
+  await history.click();
+  await guard.getByRole("button",{name:"放弃修改并离开"}).click();
+  await expect(history).toHaveAttribute("aria-pressed","true");
+  await rules.click(); await expect(edit).toBeVisible();
+  await expect(interval).toHaveCount(0);
+  expect(posts).toEqual([]);
+});
+
+test("旧预览与绑定作品分开：伪造作品、季、运行参数不能授权或扩大预览",async({page})=>{
+  const posts=await fixtures(page);
+  await page.goto("/library/draft-scope/wash?flow=manual&work=tv-15&season=99&run=other");
+  await expect(page.getByRole("heading",{name:"合成季集样例 · 洗版"})).toBeVisible();
+  await expect(page.getByLabel("洗版范围")).toHaveValue("");
+  await expect(page.getByRole("button",{name:"预览洗版"})).toBeDisabled();
+  await page.route("**/api/v1/library/draft-scope",r=>r.fulfill({json:{
+    id:"different-id",title:"另一部片",kind:"movie",tmdbId:99,episodes:[]}}));
+  await page.reload();
+  await expect(page.getByText("作品身份未核实")).toBeVisible();
+  await expect(page.getByRole("button",{name:"预览洗版"})).toHaveCount(0);
+  expect(posts).toEqual([]);
+});
+
+test("规则保存失败保留编辑与离开保护，成功只清除该草稿",async({page})=>{
+  const commands:unknown[]=[]; const posts=await fixtures(page);
+  const row={id:"test-r",version:2,enabled:0,policy:{kind:"tv",tmdbId:14,season:2,hours:24,resolution:1080,dynamic:[]}};
+  await page.route("**/api/v1/upgrade-rules",r=>r.fulfill({json:[row]}));
+  await page.route("**/api/v1/upgrade-rules/test-r", r=>{
+    expect(r.request().method()).toBe("PATCH"); commands.push(r.request().postDataJSON());
+    return commands.length===1?r.fulfill({status:409,json:{detail:"版本已变化"}}):r.fulfill({json:{id:"test-r",version:3}});
+  });
+  await page.goto("/library/upgrades");
+  await page.getByRole("button",{name:"编辑规则"}).click();
+  const interval=page.getByLabel("检查间隔"), save=page.getByRole("button",{name:"保存规则"}), history=page.getByRole("button",{name:"执行记录",exact:true});
+  await interval.selectOption("12"); await save.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await history.click();
+  await page.getByRole("dialog",{name:"有尚未保存的修改"}).getByRole("button",{name:"继续编辑"}).click();
+  await expect(interval).toHaveValue("12");
+  await save.click(); await expect(page.getByRole("button",{name:"编辑规则"})).toBeVisible();
+  await history.click(); await expect(history).toHaveAttribute("aria-pressed","true");
+  await expect(page.getByRole("dialog",{name:"有尚未保存的修改"})).toHaveCount(0);
+  expect(commands).toHaveLength(2); expect(posts).toEqual([]);
 });

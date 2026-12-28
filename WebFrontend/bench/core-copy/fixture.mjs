@@ -33,7 +33,7 @@ export const cases=[
   {key:"C-bind",label:"C 展开归类（核对同一未关联的资源）",url:"/resources/res-1",open:["媒体归类","修改归类"],ready:"未关联媒体",aux:"确认归类"},
   {key:"D-import",label:"D 人工入库（文件已移动，后处理失败）",url:"/library/import",baseOpen:"查看",ready:"STRM 已生成",aux:importReason},
   {key:"E-plan",label:"E 洗版比较（有候选、仅预览）",url:"/library/upgrades?run=copy-plan",ready:"样本候选.mkv"},
-  {key:"E-prep",label:"E 手动洗版（可选现有作品，尚未预览）",url:"/library/upgrades",readySelector:"select option[value=movie-13]"},
+  {key:"E-prep",label:"E 手动洗版（可选现有作品，尚未预览）",url:"/library/upgrades?view=upgrade-assets",readySelector:"select option[value=movie-13]"},
   {key:"F-file",label:"F 云端文件（一条已交付记录）",url:"/resources?view=files",baseUrl:"/library/upgrades",baseOpen:"云端文件",ready:"样本云文件.mkv"},
   {key:"G-detail",label:"G 任务详情（同一条原转存待核事实）",url:"/jobs/media%3Acopy-episode",ready:reason},
   {key:"G-inbox",label:"G 统一待办（一条待选源）",url:"/jobs?state=attention",newOnly:true,ready:"将夜 S01E02"},

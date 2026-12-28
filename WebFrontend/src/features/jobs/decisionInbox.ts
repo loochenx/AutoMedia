@@ -51,6 +51,7 @@ export function decisionOrigin(raw:unknown):string|null{
     for(const key of ["query","kind","libraryId","status","season","washPreview","view","run","ep"]){
       const value=u.searchParams.get(key);if(value!==null&&value.length<=768)allowed.set(key,value);
     }
+    if (u.searchParams.get("flow") === "manual") allowed.set("flow", "manual");
     return u.pathname+(allowed.size?"?"+allowed:"");
   }
   if(u.pathname==="/resources"){

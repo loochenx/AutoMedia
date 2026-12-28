@@ -1,3 +1,5 @@
+import { UpgradeWorkspace } from "../pages/UpgradePage";
+import { libraryOrigin } from "../../../shared/lib/detailNav";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
@@ -69,6 +71,16 @@ function WashWorkspaceEntry({ mediaId }: { mediaId: string }) {
   const select = (value: string) => setParams(prev => { const p = new URLSearchParams(prev); p.set("season", value); p.delete("run");p.delete("ep");return p; });
   const title = m.title || "洗版";
   const work: Work = { kind: m.kind, tmdbId: m.tmdbId };
+  if (params.get("flow") === "manual") {
+    if (m.id !== mediaId || !Number.isSafeInteger(m.tmdbId) || m.tmdbId <= 0) {
+      return <>{back}<Empty>作品身份未核实</Empty></>;
+    }
+    // Only the title selected through fresh canonical library facts may enter the stable flow.
+    // Unknown seasons never silently become series scope. No W1/W2 admission or discovery calls here.
+    const bound = { work: `${m.kind}-${m.tmdbId}`, title, seasons, defaultSeason: current,
+      origin: libraryOrigin(mediaId, origin).toString() };
+    return <>{back}<UpgradeWorkspace key={JSON.stringify([mediaId, work, raw, current])} bound={bound} /></>;
+  }
   return <div className="wash-space">{back}
     {scope ? <WorkWorkspace key={JSON.stringify([mediaId,work])} {...{ title, work, scope, seasons, select }} /> :
       <><PageHeader title={title} /><ScopeSelect value="" seasons={seasons} select={select} /></>}

@@ -90,9 +90,9 @@ export type UpgradeRun = {
 export const UPGRADE_API_BASE = "/api/v1/";
 
 export const UPGRADE_TABS: Array<[string, string]> = [
-  ["upgrade-assets", "手动洗版"],
   ["upgrade-rules", "长期规则"],
   ["upgrade-runs", "执行记录"],
+  ["upgrade-assets", "手动洗版"],
 ];
 
 export const LEGACY_STORAGE_VIEWS: Record<string, string> = {

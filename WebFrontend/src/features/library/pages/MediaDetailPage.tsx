@@ -88,12 +88,10 @@ export function MediaDetailPage() {
   };
   const gapScopes = media.gapScopes ?? [];
   const subscriptionScopes = media.subscriptionScopes ?? gapScopes;
-  // Opt-in review only. The normal entry remains on the stable wash implementation.
-  const washPreview = params.get("washPreview") === "1";
+  // The stable manual executor remains the default; the staged workspace is explicitly opt-in.
   const currentSeason = validSeason(media.latestEpisodeSeason) && seasonNumbers.includes(media.latestEpisodeSeason)
     ? media.latestEpisodeSeason : seasonNumbers.length === 1 ? seasonNumbers[0] : null;
-  const washLink = (season: number | null) => washPreview ? washWorkspaceHref(mediaId, season, params) :
-    `/library/upgrades?work=${media.kind}-${media.tmdbId}${validSeason(season) ? "&season=" + season : ""}`;
+  const washLink = (season: number | null) => washWorkspaceHref(mediaId, season, params, params.get("washPreview") !== "1");
   const libraryEpisodes = media.episodes ?? [];
   const present = libraryEpisodes.filter(e => e.status === "completed").length;
   const inSubscription = (season: number, episode: number) => subscriptionScopes.some(s =>

@@ -40,8 +40,9 @@ export function washReturnParams(origin?: URLSearchParams) {
   }
   return params;
 }
-export function washWorkspaceHref(mediaId: string, season?: number | null, origin?: URLSearchParams) {
+export function washWorkspaceHref(mediaId: string, season?: number | null, origin?: URLSearchParams, stableManual = false) {
   const params = washReturnParams(origin);
+  if (stableManual) params.set("flow", "manual");
   if (validSeason(season)) params.set("season", String(season));
   return "/library/" + encodeURIComponent(mediaId) + "/wash" + (params.size ? "?" + params : "");
 }

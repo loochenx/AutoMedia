@@ -60,3 +60,32 @@ test("重复异常折叠，同一集只显示一个决策，自动等待没有�
   expect(decodeURIComponent(target.pathname)).toBe("/jobs/media:task-1");
   expect(target.searchParams.get("gapOrigin")).toBe(""); // the unfiltered list is an intentional return scope
 });
+
+test("订阅设置：修改两个表单，保存其中一个不释放另外一个草稿", async ({page}) => {
+  await installMobileFixtures(page);
+  const item={id:"sub-1",title:"合成订阅",kind:"tv",tmdbId:42,season:1,startEpisode:1,
+    enabled:true,episodes:[],tasks:[],activeTaskCount:0,quality:null,preferredSource:null,resolution:null};
+  const writes:unknown[]=[];
+  await page.route("**/api/v1/subscriptions/sub-1", async r=>{
+    if (r.request().method()==="GET") return r.fulfill({json:item});
+    expect(r.request().method()).toBe("PUT");
+    const delta=r.request().postDataJSON(); writes.push(delta);
+    Object.assign(item,delta);
+    return r.fulfill({json:{status:"ok"}});
+  });
+  await page.goto("/subscriptions/sub-1");
+  const back=page.getByRole("link",{name:"返回我的订阅",exact:true}).first();
+  await page.getByText("订阅设置与资源状态",{exact:true}).click();
+  await page.getByText("高级选源偏好",{exact:true}).click();
+  const source=page.getByRole("combobox",{name:"来源",exact:true});
+  await source.selectOption("rss");
+  await page.getByLabel("起始集").fill("2");
+  await page.getByRole("button",{name:"保存范围"}).click();
+  await expect(page.getByText("已保存订阅范围",{exact:true})).toBeVisible();
+  await back.click();
+  const protect=page.getByRole("dialog",{name:"有尚未保存的修改"});
+  await expect(protect).toBeVisible(); await protect.getByRole("button",{name:"继续编辑"}).click();
+  await expect(source).toHaveValue("rss"); await source.selectOption("");
+  await back.click(); await expect(page).toHaveURL(/\/subscriptions(?:\?|$)/);
+  expect(writes).toEqual([{season:1,startEpisode:2}]);
+});

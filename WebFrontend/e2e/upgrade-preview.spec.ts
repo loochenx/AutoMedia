@@ -27,7 +27,7 @@ test("局域网 HTTP 可预览洗版，未核验前不能替换或下载", async
     items: [{ id: "item-a", path: "版本.strm", candidate: "候选.mkv", file_id: "candidate-a",
       version_id: "version-a", reason: "upgrade", state: "review", stale: 0 }],
   } }));
-  await gotoLan("/library/upgrades");
+  await gotoLan("/library/upgrades?view=upgrade-assets");
   expect(await page.evaluate(() => typeof crypto.randomUUID)).toBe("undefined");
   await page.getByLabel("作品").selectOption("movie-13");
   await page.getByLabel("目标分辨率").selectOption("2160");
@@ -71,7 +71,7 @@ test("个人旧文件的备选版本必须单独确认才会授权洗版", async
     permissions.push(route.request().postDataJSON());
     return route.fulfill({ status: 202, json: { id: "preview-user", version: 2 } });
   });
-  await page.goto("/library/upgrades");
+  await page.goto("/library/upgrades?view=upgrade-assets");
   await page.getByLabel("作品").selectOption("movie-13");
   await page.getByLabel("目标分辨率").selectOption("2160");
   await page.getByRole("button", { name: "预览洗版" }).click();
@@ -157,7 +157,7 @@ test("单文件获取先核对再授权，丢回执仍沿用同一授权，不�
     transferCalls += 1;
     return route.fulfill({ status: 500, json: {} });
   });
-  await page.goto("/library/upgrades");
+  await page.goto("/library/upgrades?view=upgrade-assets");
   await page.getByLabel("作品").selectOption("movie-13");
   await page.getByLabel("目标分辨率").selectOption("2160");
   await page.getByRole("button", { name: "预览洗版" }).click();
@@ -412,7 +412,7 @@ test("历史资产按回执区分管理权限，确认只提交所选版本", as
     files[0].ownership = "system";
     return r.fulfill({json:{id:"one",ownership:"system"}});
   });
-  await page.goto("/library/upgrades");
+  await page.goto("/library/upgrades?view=upgrade-assets");
   await page.getByLabel("作品").selectOption("tv-11");
   await page.getByText("文件归属 · 2 项待核对").click();
   const restore = page.getByRole("button", {name:"恢复系统管理"});
@@ -440,7 +440,7 @@ test("取消最后一集不会把洗版范围扩大为全剧", async ({ page }) 
     submitted.push(route.request().postDataJSON());
     return route.fulfill({ status: 409, json: { detail: "测试仅核对请求范围" } });
   });
-  await page.goto("/library/upgrades");
+  await page.goto("/library/upgrades?view=upgrade-assets");
   await page.getByLabel("作品").selectOption("tv-42");
   await page.getByLabel("目标分辨率").selectOption("2160");
   await page.getByRole("radio", { name: /指定集/ }).check();
