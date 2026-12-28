@@ -10,7 +10,7 @@ export const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "border-transparent bg-primary text-primary-foreground hover:bg-(--primary-hover) active:bg-(--primary-deep)",
+        default: "border-transparent bg-primary text-primary-foreground hover:bg-(--primary-hover) active:bg-(--primary-deep) disabled:border-input disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100",
         secondary: "border-transparent bg-secondary text-secondary-foreground hover:bg-(--surface-3)",
         outline: "border-input bg-secondary text-foreground hover:border-(--line-strong) hover:bg-(--surface-3)",
         accent: "border-input bg-(--accent-2) text-(--accent-fg) hover:border-(--accent)",

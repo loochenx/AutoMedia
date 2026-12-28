@@ -56,9 +56,9 @@
 
 .temp-import-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: var(--s-3); }
 
-.temp-import-fields label, .temp-import-file-controls label { display: grid; gap: var(--s-2); font-size: var(--fs-1); }
+.temp-import-fields label, .temp-import-file-controls label:not(:has(input[type="checkbox"])) { display: grid; gap: var(--s-2); font-size: var(--fs-1); }
 
-.temp-import-fields input, .temp-import-fields select, .temp-import-file-controls input { width: 100%; min-width: 0; }
+.temp-import-fields input, .temp-import-fields select, .temp-import-file-controls input:not([type="checkbox"]) { width: 100%; min-width: 0; }
 
 .temp-import-files { display: grid; gap: var(--s-2); }
 

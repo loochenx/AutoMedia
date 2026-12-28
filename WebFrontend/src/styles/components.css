@@ -28,7 +28,7 @@
 
 .button-row { display: flex; flex-wrap: wrap; gap: var(--s-3); }
 
-.button-row select, .button-row input { flex: 1 1 150px; width: auto; }
+.button-row select, .button-row input:where(:not([type="checkbox"], [type="radio"])) { flex: 1 1 150px; width: auto; }
 
 /* 状态徽标与统计卡片 */
 .status {
@@ -299,7 +299,7 @@
 .switch-field:has(input:disabled) { color: var(--muted); cursor: not-allowed; }
 
 .switch {
-  position: relative; flex: none; width: 38px; height: 21px; padding: 0; border-radius: var(--r-pill);
+  position: relative; flex: none; width: 38px; height: 21px; padding: 0; border: 1px solid var(--line); border-radius: var(--r-pill);
   background: var(--raised); appearance: none; -webkit-appearance: none; cursor: inherit; transition: background .16s ease;
 }
 
