@@ -6472,7 +6472,7 @@ export interface components {
             /** Csrftoken */
             csrfToken: string;
             /** Filereviewscope */
-            fileReviewScope: string;
+            fileReviewScope?: string | null;
         };
         /** LogoutResult */
         LogoutResult: {
@@ -7985,7 +7985,7 @@ export interface components {
             /** Csrftoken */
             csrfToken: string | null;
             /** Filereviewscope */
-            fileReviewScope: string | null;
+            fileReviewScope?: string | null;
         };
         /** SettingsInventoryConfig */
         SettingsInventoryConfig: {

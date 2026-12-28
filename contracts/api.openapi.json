@@ -8478,14 +8478,20 @@
             "type": "string"
           },
           "fileReviewScope": {
-            "title": "Filereviewscope",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filereviewscope"
           }
         },
         "required": [
           "authenticated",
-          "csrfToken",
-          "fileReviewScope"
+          "csrfToken"
         ],
         "title": "LoginResult",
         "type": "object"
@@ -13596,8 +13602,7 @@
         },
         "required": [
           "authenticated",
-          "csrfToken",
-          "fileReviewScope"
+          "csrfToken"
         ],
         "title": "SessionStatus",
         "type": "object"
