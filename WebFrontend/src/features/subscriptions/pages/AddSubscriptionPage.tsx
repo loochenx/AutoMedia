@@ -14,9 +14,10 @@ export function AddSubscriptionPage() {
       <PageHeader title="添加订阅" />
       <FilterBar
         search={{
+          trackHistory: true,
           value: filters.q,
           placeholder: "搜索片名",
-          onChange: (value) => update("q", value),
+          onChange: (value, session) => update("q", value, session),
         }}
       >
         <SegmentedFilter label="媒体类型" value={mediaType} options={[["tv", "剧集"], ["movie", "电影"]]} onChange={(value) => update("kind", value)} />

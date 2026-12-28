@@ -77,9 +77,10 @@ export function LibraryPage() {
       />
       <FilterBar
         search={{
+          trackHistory: true,
           value: filters.query,
           placeholder: "搜索标题",
-          onChange: (value) => update("query", value),
+          onChange: (value, session) => update("query", value, session),
         }}
         filters={[{
           key: "libraryId",

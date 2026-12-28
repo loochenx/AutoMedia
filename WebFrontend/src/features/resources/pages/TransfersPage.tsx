@@ -74,9 +74,10 @@ export function TransfersPage() {
         <>
           <FilterBar
             search={{
+              trackHistory: true,
               value: list.keyword,
               placeholder: "文件或目录",
-              onChange: value => list.setFilter("query", value.slice(0, 128)),
+              onChange: (value, session) => list.setFilter("query", value.slice(0, 128), session),
             }}
             filters={[{
               key: "state",

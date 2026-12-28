@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
-import { useDebouncedValue } from "../../../hooks";
+import { useDebouncedValue, useFilterNavigation } from "../../../hooks";
 import { upgradeLabels } from "../../../uiLabels";
 import type { RecycleDecision } from "../components/RecycleOperationReceipt";
 
@@ -129,7 +128,7 @@ export function formatTransferBatchTitle(item: Pick<StorageItem, "path" | "work_
 }
 
 export function useStorageList(view: StorageView, options?: { entry?: string; enabled?: boolean }) {
-  const [params, setParams] = useSearchParams();
+  const { params, write } = useFilterNavigation();
   const rawOffset = Number(params.get("offset"));
   const offset = Number.isSafeInteger(rawOffset) && rawOffset > 0 && rawOffset <= 100000 ? rawOffset : 0;
   const keyword = params.get("query") || "";
@@ -155,25 +154,20 @@ export function useStorageList(view: StorageView, options?: { entry?: string; en
     enabled: options?.enabled ?? true,
   });
 
-  const setFilter = (name: string, value: string) =>
-    setParams(previous => {
-      const next = new URLSearchParams(previous);
-      if (name !== "offset") next.delete("offset");
-      if (value) next.set(name, value);
-      else next.delete(name);
-      return next;
-    });
+  const setFilter = (name: string, value: string, session?: symbol) => write(next => {
+    if ((next.get(name) ?? "") === value) return;
+    if (name !== "offset") next.delete("offset");
+    if (value) next.set(name, value);
+    else next.delete(name);
+  }, session);
 
-  const clearFilters = () => setParams(previous => {
-    const next = new URLSearchParams(previous);
+  const clearFilters = () => write(next => {
     for (const key of ["query", "state", "offset"]) next.delete(key);
-    return next;
   });
 
   return {
     clearFilters,
     params,
-    setParams,
     offset: entry ? 0 : offset,
     keyword,
     state,

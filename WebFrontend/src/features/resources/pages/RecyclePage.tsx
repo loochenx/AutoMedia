@@ -94,9 +94,10 @@ export function RecyclePage() {
       {confirmation.element}
       <FilterBar
         search={{
+          trackHistory: true,
           value: keyword,
           placeholder: "文件或目录",
-          onChange: value => setFilter("query", value.slice(0, 128)),
+          onChange: (value, session) => setFilter("query", value.slice(0, 128), session),
         }}
         filters={[{
           key: "state",

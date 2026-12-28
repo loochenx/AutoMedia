@@ -139,9 +139,10 @@ function ResourceSearchPage() {
       <FilterBar
         onApplyFilters={applyFilters}
         search={{
+          trackHistory: true,
           value: filters.query,
           placeholder: "标题或分享链接",
-          onChange: (value) => update("query", value),
+          onChange: (value, session) => update("query", value, session),
         }}
         filters={[
           { key: "cloudType", segmented: true, label: "网盘类型", value: filters.cloudType, onChange: (value) => update("cloudType", value), options: [["", "全部网盘"], ["115", "115 网盘"]] },

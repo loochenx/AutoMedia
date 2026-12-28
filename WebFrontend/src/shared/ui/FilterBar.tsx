@@ -59,7 +59,7 @@ export function FilterBar({
   onApplyFilters,
   children,
 }: {
-  search?: { value: string; placeholder: string; onChange: (value: string) => void };
+  search?: { value: string; placeholder: string; onChange: (value: string, session?: symbol) => void; trackHistory?: boolean };
   filters?: FilterSelect[];
   compactFilters?: FilterSelect[];
   showApplied?: boolean;
@@ -68,6 +68,8 @@ export function FilterBar({
 }) {
   const compact = useCompactHeader();
   const visible = compact ? [...filters, ...compactFilters] : filters;
+  const edit = useRef<symbol | undefined>(undefined);
+  const endEdit = () => { edit.current = undefined; };
   const searchInput = useRef<HTMLInputElement>(null);
   const folded = compact ? visible.length > 1 : visible.length > FOLD_AFTER;
   const applied = visible.flatMap(filter => {
@@ -87,12 +89,20 @@ export function FilterBar({
             autoComplete="off"
             value={search.value}
             placeholder={search.placeholder}
-            onChange={(event) => search.onChange(event.target.value)}
+            onBlur={endEdit}
+            onKeyDown={event => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) endEdit();
+            }}
+            onChange={event => {
+              if (search.trackHistory) search.onChange(event.target.value, edit.current ??= Symbol());
+              else search.onChange(event.target.value);
+            }}
           />
           {search.value && (
             <Button variant="ghost" size="icon" type="button" aria-label="清空搜索"
               onClick={() => {
                 searchInput.current?.focus({ preventScroll: true });
+                endEdit();
                 search.onChange("");
               }}>
               <X size={16} aria-hidden="true" />

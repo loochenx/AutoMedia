@@ -122,9 +122,10 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
       />
       <FilterBar
         search={{
+          trackHistory: true,
           value: filters.q,
           placeholder: archived ? "筛选归档订阅" : "筛选我的订阅",
-          onChange: (value) => update("q", value),
+          onChange: (value, session) => update("q", value, session),
         }}
       >
         {!archived && <Button variant="outline" type="button" aria-pressed={gapsOnly} onClick={toggleGaps}>只看缺集</Button>}
