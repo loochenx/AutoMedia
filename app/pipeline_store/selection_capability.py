@@ -31,8 +31,8 @@ def _prior_warnings(conn: sqlite3.Connection, task_id: str, urls) -> dict[str, s
     if not hashes:
         return {}
     results: dict[str, str] = {}
-    for key, season, episode, truncated in conn.execute("""
-        SELECT s.source_sha256, old.season, old.episode,
+    rows = conn.execute("""
+        SELECT s.source_sha256, old.season, old.episode, j.id, j.updated_at, task.replaces_task_id,
                CASE WHEN json_valid(j.submit_result_json)
                     THEN json_type(j.submit_result_json,'$.snapshotTruncated') END IS NOT 'false'
         FROM pipeline_task task
@@ -43,7 +43,19 @@ def _prior_warnings(conn: sqlite3.Connection, task_id: str, urls) -> dict[str, s
           AND s.source_sha256 IN (SELECT value FROM json_each(?)) AND s.no_effect_at IS NULL AND s.whole_pack=1
           AND j.state='completed' AND old.id<>task.id
         ORDER BY j.updated_at DESC, j.id
-    """, (task_id, json.dumps(sorted(hashes)))):
+    """, (task_id, json.dumps(sorted(hashes))))
+    # A deliberate alternate-pack replacement is a different operation. Its
+    # persisted pin fixes the exact source, completed transfer and version;
+    # candidate_proof checks the episode and resource, and the transfer stage
+    # rechecks the entire manifest before it may reuse, without resubmitting.
+    pin: dict | None = None
+    for key, season, episode, transfer_id, version, predecessor, truncated in rows:
+        if predecessor:
+            from app.services.episode_identity.confirmed_pack import pinned_pack
+            if pin is None:
+                pin = pinned_pack(conn, {"id": task_id, "replaces_task_id": predecessor}) or {}
+            if pin.get("share") == key and pin.get("reuse") == {"id": transfer_id, "version": version}:
+                continue
         label = "历史清单不完整" if truncated else "历史文件暂不能按文件核验"
         old_label = f"已用于 S{season:02d}E{episode:02d}" if isinstance(season,int) and isinstance(episode,int) else "已有下载记录"
         results.setdefault(key, f"同一资源{old_label}，{label}。未重新下载。")
