@@ -50,10 +50,13 @@ def test_resource_library_displays_access_code_without_persisting_it_locally():
     assert "origin.accessCode" in resource
     assert "访问码" in resource
     # The clicked origin supplies the full authorized link; its ID only places feedback on that row.
-    assert "onCopy(origin.shareURL, origin.id)" in resource
+    compact = re.sub(r"\s+", "", resource)
+    assert "onCopy(origin.shareURL,origin.id,event.currentTarget)" in compact
     assert "onCopy={copyResource}" in resource
-    assert "await copyText(target.clipboard)" in resource
-    assert "setCopyFallback({manual:target.manual,trimmedMagnet:target.trimmedMagnet})" in resource
+    assert "if(window.isSecureContext&&navigator.clipboard?.writeText)" in compact
+    assert "awaitnavigator.clipboard.writeText(target.clipboard)" in compact
+    assert "setCopyFallback({manual:target.manual,trimmedMagnet:target.trimmedMagnet})" in compact
+    assert "setCopyFallback({manual:target.clipboard" not in compact
     assert "safeExternalUrl(origin.sourceURL)" in resource
     assert not re.search(r"localStorage|sessionStorage|writeStored|indexedDB", resource)
     assert "localStorage.setItem(secret" not in source
