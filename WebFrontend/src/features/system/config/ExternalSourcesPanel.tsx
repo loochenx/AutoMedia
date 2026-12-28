@@ -1,3 +1,6 @@
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, patch, post } from "../../../api";
@@ -42,7 +45,7 @@ export function ExternalSources() {
     <section className="panel">
       <div className="panel-head">
         <h2>外部来源</h2>
-        <button className="primary" disabled={action.busy} onClick={() => setEditor("new")}>添加来源</button>
+        <Button type="button" disabled={action.busy} onClick={() => setEditor("new")}>添加来源</Button>
       </div>
       <ActionNotice feedback={action.feedback} />
       {list.error && <ErrorState error={list.error} />}
@@ -63,7 +66,7 @@ export function ExternalSources() {
               </details>
             </div>
             <div className="row-actions">
-              <button disabled={action.busy} onClick={() => setEditor(source)}>编辑</button>
+              <Button variant="outline" type="button" disabled={action.busy} onClick={() => setEditor(source)}>编辑</Button>
               <MoreMenu label={`更多操作：${source.name}`} items={[
                 { key: "test", label: "测试连接", disabled: action.busy, onSelect: () => void action.run(
                   () => post<{ message: string }>(`${endpoint(source)}/test`), result => `${source.name} · ${result.message}`,
@@ -131,12 +134,12 @@ function SourceEditor({ source, onClose, onSave }: { source?: Source; onClose: (
           if (saved) onSave();
         });
       }}>
-        <label>名称<input name="name" maxLength={80} required value={name} onChange={event => setName(event.target.value)} /></label>
-        <label>类型<select value={kind} disabled={!!source} onChange={event => setKind(event.target.value as Source["kind"])}>
+        <label>名称<Input name="name" maxLength={80} required value={name} onChange={event => setName(event.target.value)} /></label>
+        <label>类型<NativeSelect value={kind} disabled={!!source} onChange={event => setKind(event.target.value as Source["kind"])}>
           <option value="torznab">Torznab</option>
           <option value="rss">RSS / Atom</option>
-        </select></label>
-        <label>完整地址<input type="url" maxLength={2048} required={!source} value={url} spellCheck={false}
+        </NativeSelect></label>
+        <label>完整地址<Input type="url" maxLength={2048} required={!source} value={url} spellCheck={false}
           placeholder={source ? `留空保留 · ${source.address}` : "https://…"}
           onChange={event => {
             if (url.trim() !== event.target.value.trim()) {
@@ -147,7 +150,7 @@ function SourceEditor({ source, onClose, onSave }: { source?: Source; onClose: (
             setClearToken(false);
           }} /></label>
         {source?.tokenConfigured && url.trim() && <span className="text-warning">修改地址会移除原密钥。如需鉴权，请重新填写。</span>}
-        <label>{kind === "torznab" ? "API Key" : "Bearer Token"}<input type="password" autoComplete="new-password" maxLength={1024}
+        <label>{kind === "torznab" ? "API Key" : "Bearer Token"}<Input type="password" autoComplete="new-password" maxLength={1024}
           value={token} disabled={clearToken} placeholder={keepToken && !clearToken ? "留空保留" : "可留空"}
           onChange={event => setToken(event.target.value)} /></label>
         {keepToken && !token.trim() && <SwitchField label="清除原密钥" checked={clearToken} onChange={setClearToken} />}
@@ -163,7 +166,7 @@ function SourceEditor({ source, onClose, onSave }: { source?: Source; onClose: (
               onChange={checked => { setEnclosure(checked); if (!checked) setEnclosurePath(""); }} />
             {enclosureOn && <>
               <label>允许的附件路径
-                <input type="text" name="enclosure-path" maxLength={512} spellCheck={false} autoComplete="off"
+                <Input type="text" name="enclosure-path" maxLength={512} spellCheck={false} autoComplete="off"
                   placeholder={retainEnclosure ? "留空保留" : undefined}
                   value={enclosurePath} required={!retainEnclosure} aria-invalid={Boolean(path && invalidPath)}
                   aria-describedby="enclosure-path-hint" onChange={event => setEnclosurePath(event.target.value)} />
@@ -177,10 +180,10 @@ function SourceEditor({ source, onClose, onSave }: { source?: Source; onClose: (
         </details>
         <ActionNotice feedback={action.feedback} />
         <div className="button-row">
-          {(!source || url.trim()) && <button type="button" disabled={action.busy || !url.trim()} onClick={() => void action.run(
+          {(!source || url.trim()) && <Button variant="outline" type="button" disabled={action.busy || !url.trim()} onClick={() => void action.run(
             () => post<{ message: string }>(`${base}/test`, { kind, ...credentials }), result => result.message,
-          )}>测试连接</button>}
-          <button className="primary" disabled={action.busy || !canSave}>保存来源</button>
+          )}>测试连接</Button>}
+          <Button type="submit" disabled={action.busy || !canSave}>保存来源</Button>
         </div>
       </form>
     </Dialog>

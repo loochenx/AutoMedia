@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { type FormEvent, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../../api";
@@ -36,16 +38,16 @@ function AccountForm({ username }: { username: string }) {
   }
   return <section className="panel"><form className="settings-form stack-form" onSubmit={submit}>
     <h2>登录账号</h2>
-    <label>用户名<input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false}
+    <label>用户名<Input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false}
       value={name} onChange={e => setName(e.target.value)} /></label>
-    <label>当前密码<input name="currentPassword" autoComplete="current-password" type="password"
+    <label>当前密码<Input name="currentPassword" autoComplete="current-password" type="password"
       value={current} onChange={e => setCurrent(e.target.value)} /></label>
-    <label>新密码（可选）<input name="newPassword" autoComplete="new-password" type="password"
+    <label>新密码（可选）<Input name="newPassword" autoComplete="new-password" type="password"
       placeholder="至少 12 个字符" maxLength={256} value={next} onChange={e => { setNext(e.target.value); if (!e.target.value) setConfirm(""); }} /></label>
-    {!!next && <label>确认新密码<input name="confirmPassword" autoComplete="new-password" type="password"
+    {!!next && <label>确认新密码<Input name="confirmPassword" autoComplete="new-password" type="password"
       maxLength={256} value={confirm} onChange={e => setConfirm(e.target.value)} /></label>}
     <p className="form-hint">保存后，所有浏览器和使用订阅功能的播放器都需要重新登录。</p>
     <div aria-live="polite">{error && <p className="form-error" role="alert">{error}</p>}</div>
-    <div className="row-actions"><button className="primary" disabled={busy}>{busy ? "正在保存…" : "保存并重新登录"}</button></div>
+    <div className="row-actions"><Button type="submit" disabled={busy}>{busy ? "正在保存…" : "保存并重新登录"}</Button></div>
   </form></section>;
 }

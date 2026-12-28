@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, patch } from "../../../../api";
@@ -50,7 +52,7 @@ export function TelegramBot() {
       >
         <label>
           Bot Token
-          <input
+          <Input
             type="password"
             value={token}
             onChange={event => setToken(event.target.value)}
@@ -59,7 +61,7 @@ export function TelegramBot() {
         </label>
         <label>
           Chat ID
-          <input
+          <Input
             value={chat}
             onChange={event => {
               setChat(event.target.value);
@@ -69,15 +71,14 @@ export function TelegramBot() {
         </label>
         <SwitchField label="接收转发的消息并补集" checked={intake} disabled={!chat} onChange={setIntake} />
         <div className="button-row">
-          <button className="primary" disabled={action.busy}>保存设置</button>
+          <Button type="submit" disabled={action.busy}>保存设置</Button>
         </div>
       </form>
       {settings.data?.tgBotTokenConfigured && (
         <details className="secondary-details">
           <summary>凭据管理</summary>
-          <button
+          <Button variant="destructive"
             type="button"
-            className="danger"
             disabled={action.busy}
             onClick={() =>
               confirmation.ask({
@@ -94,7 +95,7 @@ export function TelegramBot() {
             }
           >
             清除 Token
-          </button>
+          </Button>
         </details>
       )}
       {confirmation.element}

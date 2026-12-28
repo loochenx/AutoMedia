@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../api";
@@ -18,7 +19,7 @@ export function DiagnosticDetails({ url, showOriginalTransfer = false }: { url: 
   return <details className="secondary-details" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{showOriginalTransfer ? "原转存核对记录" : "关联诊断"}</summary>
     {open && (report.isPending ? <Loading /> : report.error ? <ErrorState error={report.error} /> : report.data && <>
-      <a className="button-link" href={`${url}?download=true`}>导出脱敏诊断</a>
+      <Button asChild variant="outline"><a href={`${url}?download=true`}>导出脱敏诊断</a></Button>
       <ol className="timeline">
         {report.data.entries.map((entry, index) => <li key={`${entry.id}:${entry.stage}:${index}`}>
           <strong>{sources[entry.source]}</strong> <code className="break-all">{entry.id}</code>

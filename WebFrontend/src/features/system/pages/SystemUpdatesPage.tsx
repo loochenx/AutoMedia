@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useMemo, useState } from "react";
 import { DiagnosticDetails } from "../../../shared/components/DiagnosticDetails";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -65,12 +67,12 @@ function Steps({ steps, failure }: { steps: RunStep[]; failure?: string }) {
 function CopyUpdateText({ text, label = "诊断信息" }: { text: string; label?: string }) {
   const [result, setResult] = useState<"copied" | "manual" | null>(null);
   return <div className="update-diagnostics">
-    <button type="button" onClick={async () => {
+    <Button variant="outline" type="button" onClick={async () => {
       try { await copyText(text); setResult("copied"); }
       catch { setResult("manual"); }
-    }}>复制{label}</button>
+    }}>复制{label}</Button>
     {result === "copied" && <span role="status">已复制</span>}
-    {result === "manual" && <label>请手动复制{label}<textarea readOnly rows={5} value={text} onFocus={event => event.target.select()} /></label>}
+    {result === "manual" && <label>请手动复制{label}<Textarea readOnly rows={5} value={text} onFocus={event => event.target.select()} /></label>}
   </div>;
 }
 
@@ -112,9 +114,9 @@ function NasMigrationReceipt({ receipt }: { receipt: NonNullable<SystemUpdateSta
     {receipt.code && <p>{nasMigrationCodeLabels[receipt.code]}</p>}
     {counts.length > 0 && <p><strong>{counts.join("、")}待结束</strong></p>}
     {blockingTasks.length > 0 ? <nav className="update-actions" aria-label="查看阻塞任务">
-      {blockingTasks.map(({ id, kind, label }) => <Link className="button-link" key={`${kind}:${id}`}
-        to={`/jobs/${kind}:${encodeURIComponent(id)}`}>{label} {shortTaskId(id)}</Link>)}
-    </nav> : counts.length > 0 && <Link className="button-link" to="/jobs">查看任务</Link>}
+      {blockingTasks.map(({ id, kind, label }) => <Button asChild variant="outline" key={`${kind}:${id}`}><Link
+        to={`/jobs/${kind}:${encodeURIComponent(id)}`}>{label} {shortTaskId(id)}</Link></Button>)}
+    </nav> : counts.length > 0 && <Button asChild variant="outline"><Link to="/jobs">查看任务</Link></Button>}
     {recovery && <p>{recovery}</p>}
     {metadata}
     {diagnostics}
@@ -281,7 +283,7 @@ export function SystemUpdatesPage() {
   };
   const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
   const migration = value?.nasMigration;
-  const installButton = <button key="install" type="button" className="primary"
+  const installButton = <Button key="install" type="button"
     disabled={!fresh || !previewReady || !value?.available || !eligible.length || running || action.busy || !!unconfirmedAt}
     aria-busy={submitting === "update" || (running && operation === "update")}
     aria-describedby={preview ? "install-preview" : undefined}
@@ -290,19 +292,19 @@ export function SystemUpdatesPage() {
       : { services: eligible })}>
     {(submitting === "update" || (running && operation === "update")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
     {applicationUpdate ? method === "web" ? "安装网页更新" : "安装并重启应用" : "安装组件更新"}
-  </button>;
+  </Button>;
 
   return <>
     <PageHeader title="系统更新" extra={<div className={showLegacyInstall ? "update-actions" : "row-actions"}>
-      {showInstallAction && !reconnecting ? installButton : <button key={reconnecting ? "reconnect" : "check"} type="button"
-        className={!reconnecting && !nasRequired && !showLegacyInstall ? "primary" : undefined}
+      {showInstallAction && !reconnecting ? installButton : <Button key={reconnecting ? "reconnect" : "check"} type="button"
+        variant={!reconnecting && !nasRequired && !showLegacyInstall ? "default" : "outline"}
         disabled={action.busy || (!reconnecting && (!value?.available || running))}
         aria-busy={submitting === "check" || (running && operation === "check")}
         onClick={reconnecting ? () => { if (intent) void receipt.refetch(); reconnect(); }
           : () => submit("check")}>
         {(submitting === "check" || (running && operation === "check")) && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
         {reconnecting ? "重新连接" : run?.phase === "failed" ? "重新检查" : "检查更新"}
-      </button>}
+      </Button>}
       {!!value && showLegacyInstall && installButton}
     </div>} />
     <ActionNotice feedback={action.feedback} />
@@ -326,10 +328,10 @@ export function SystemUpdatesPage() {
           {value.blockers.jobIds?.map(id => <Link key={`job:${id}`} to={`/jobs/job:${encodeURIComponent(id)}`}>作业 {id}</Link>)}
         </div>}
         {run.phase === "waiting_idle" && <div className="update-actions">
-          <Link className="button-link" to="/jobs">查看任务</Link>
-          {value.canCancel && <button type="button" disabled={!fresh || action.busy} onClick={() => cancelUpdate(run.id)}>取消本次更新</button>}
+          <Button asChild variant="outline"><Link to="/jobs">查看任务</Link></Button>
+          {value.canCancel && <Button variant="outline" type="button" disabled={!fresh || action.busy} onClick={() => cancelUpdate(run.id)}>取消本次更新</Button>}
         </div>}
-        {installed && <button type="button" onClick={() => window.location.reload()}>刷新页面</button>}
+        {installed && <Button variant="outline" type="button" onClick={() => window.location.reload()}>刷新页面</Button>}
       </section>}
       <section className="panel update-versions">
         <div className="section-heading"><h2>组件版本</h2>{checkedAt ? <span className="muted" role="status">上次检查 <time dateTime={checkedAt}>{dateTimeLabel(checkedAt)}</time></span> : finishedWithoutTime && <span className="muted" role="status">检查已结束，结果时间未知</span>}</div>
@@ -344,7 +346,7 @@ export function SystemUpdatesPage() {
         </div>}
         {officials.length > 0 && <div className="system-status-list">{officials.map(component => <VersionRow key={component.id} component={component} evidence={checkEvidence} />)}</div>}
         {nasRequired && <section className="update-path" aria-label="飞牛镜像升级">
-          <div className="row-actions"><a className="button-link" href={`${updateGuide}#飞牛镜像升级`} target="_blank" rel="noreferrer">查看飞牛升级步骤</a></div>
+          <div className="row-actions"><Button asChild variant="outline"><a href={`${updateGuide}#飞牛镜像升级`} target="_blank" rel="noreferrer">查看飞牛升级步骤</a></Button></div>
           <p>新镜像启动时会自动核对数据库并执行所需迁移。</p>
           {nasImage && <details><summary>目标镜像</summary>
             <p className="break-all"><code>{nasImage}</code></p>
@@ -363,8 +365,8 @@ export function SystemUpdatesPage() {
         </section>}
       </section>
       <details className="panel update-settings"><summary>更新设置</summary>
-        {showInstallAction && !reconnecting && <button type="button" disabled={!fresh || !value.available || running || action.busy}
-          onClick={() => submit("check")}>重新检查版本</button>}
+        {showInstallAction && !reconnecting && <Button variant="outline" type="button" disabled={!fresh || !value.available || running || action.busy}
+          onClick={() => submit("check")}>重新检查版本</Button>}
         {!method && <h3>自动更新</h3>}
         <div className="form-grid">
           <SwitchField label={method ? "自动更新应用代码" : "自建套件"} checked={value.suiteAutomatic ?? false} disabled={value.suiteAutomatic == null || !fresh || !value.available || running || action.busy || !!unconfirmedAt}

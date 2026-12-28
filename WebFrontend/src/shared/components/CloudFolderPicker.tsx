@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronRight, Folder, RefreshCw } from "lucide-react";
 import { useState } from "react";
@@ -31,16 +32,16 @@ export function CloudFolderPicker({
       <div className="folder-picker">
         <p className="muted">{folders.data?.driveName || "默认 115 云盘"}</p>
         <nav className="folder-crumbs" aria-label="当前文件夹">
-          <button type="button" className={cid === "0" ? "active" : ""} onClick={() => setCid("0")}>根目录</button>
-          {crumbs.map((item) => <span key={item.cid}><ChevronRight size={14} /><button type="button" className={item.cid === cid ? "active" : ""} onClick={() => setCid(item.cid)}>{item.name}</button></span>)}
+          <Button variant="ghost" type="button" className={cid === "0" ? "active" : ""} onClick={() => setCid("0")}>根目录</Button>
+          {crumbs.map((item) => <span key={item.cid}><ChevronRight size={14} /><Button variant="ghost" type="button" className={item.cid === cid ? "active" : ""} onClick={() => setCid(item.cid)}>{item.name}</Button></span>)}
         </nav>
-        {folders.isLoading ? <p className="muted">读取文件夹…</p> : folders.isError ? <div className="inline-error"><p>{error}</p><button type="button" onClick={() => void folders.refetch()}><RefreshCw size={15} />重试</button></div> : <>
+        {folders.isLoading ? <p className="muted">读取文件夹…</p> : folders.isError ? <div className="inline-error"><p>{error}</p><Button variant="ghost" type="button" onClick={() => void folders.refetch()}><RefreshCw size={15} />重试</Button></div> : <>
           <div className="folder-picker-current">
             <div><span>当前目录</span><strong>{currentPath || "根目录不可选"}</strong></div>
-            <button type="button" className="primary" disabled={!currentPath} onClick={() => { onSelect(currentPath); onClose(); }}><Check size={16} />选择此目录</button>
+            <Button type="button" disabled={!currentPath} onClick={() => { onSelect(currentPath); onClose(); }}><Check size={16} />选择此目录</Button>
           </div>
           <div className="folder-list" aria-label="子文件夹">
-            {folders.data?.folders?.length ? folders.data.folders.map((folder) => <button type="button" className="folder-list-item" key={folder.cid} onClick={() => setCid(folder.cid)}><Folder size={18} /><span>{folder.name}</span><ChevronRight size={16} /></button>) : <p className="muted">暂无子文件夹</p>}
+            {folders.data?.folders?.length ? folders.data.folders.map((folder) => <Button variant="ghost" type="button" className="folder-list-item" key={folder.cid} onClick={() => setCid(folder.cid)}><Folder size={18} /><span>{folder.name}</span><ChevronRight size={16} /></Button>) : <p className="muted">暂无子文件夹</p>}
           </div>
         </>}
       </div>

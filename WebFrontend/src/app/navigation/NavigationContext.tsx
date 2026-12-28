@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { type BlockerFunction, useBeforeUnload, useBlocker, useLocation, useNavigationType } from "react-router-dom";
 import { Dialog } from "../../shared/ui";
@@ -51,8 +52,8 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
     {blocker.state === "blocked" && <Dialog title="有尚未保存的修改" presentation="sheet" onClose={() => blocker.reset()}>
       <p>离开后，本次修改将丢失。</p>
       <div className="button-row dialog-footer">
-        <button type="button" onClick={() => blocker.reset()}>继续编辑</button>
-        <button type="button" className="danger" onClick={() => { drafts.current.clear(); blocker.proceed(); }}>放弃修改并离开</button>
+        <Button variant="outline" type="button" onClick={() => blocker.reset()}>继续编辑</Button>
+        <Button variant="destructive" type="button" onClick={() => { drafts.current.clear(); blocker.proceed(); }}>放弃修改并离开</Button>
       </div>
     </Dialog>}
   </DraftContext.Provider>;

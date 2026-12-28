@@ -1,3 +1,6 @@
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { NativeCheckbox } from "@/components/ui/checkbox";
 import { Eye, EyeOff } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -183,7 +186,7 @@ export function UpdateSessionReconnect() {
     {saved && <p>最后进度：{runHeading(saved.run, saved.operation)}</p>}
     {saved && <p className="muted">会话恢复后继续跟踪。</p>}
     {reconnectInfo.next ? <p>服务暂不可用，稍后会自动重试。</p> :
-      <button type="button" onClick={() => window.dispatchEvent(new Event("automedia:refresh-session"))}>重新连接</button>}
+      <Button variant="outline" type="button" onClick={() => window.dispatchEvent(new Event("automedia:refresh-session"))}>重新连接</Button>}
   </section></main>;
 }
 
@@ -238,7 +241,7 @@ export function LoginPage() {
           {notice && <p role="status">{notice}</p>}
           <div className="login-field">
             <label htmlFor="login-username">用户名</label>
-            <input id="login-username" name="username" placeholder="automedia" autoComplete="username" autoCapitalize="none"
+            <Input id="login-username" name="username" placeholder="automedia" autoComplete="username" autoCapitalize="none"
               autoFocus={typeof window.matchMedia === "function" && window.matchMedia("(hover: hover) and (pointer: fine)").matches}
               spellCheck={false} value={username} onChange={event => setUsername(event.target.value)}
               aria-invalid={invalidField === "username" || invalidField === "both" ? true : undefined}
@@ -247,7 +250,7 @@ export function LoginPage() {
           <div className="login-field">
             <label htmlFor="login-password">密码</label>
             <div className="login-password">
-              <input
+              <Input
                 id="login-password" name="password"
                 type={reveal ? "text" : "password"}
                 autoComplete="current-password"
@@ -258,25 +261,24 @@ export function LoginPage() {
                 onChange={(event) => setPassword(event.target.value)}
               />
               {/* 长密码里错一个字符，密码框自己说不出来；看得见才好排查。 */}
-              <button
+              <Button variant="ghost" size="icon"
                 type="button"
-                className="quiet"
                 aria-label={reveal ? "隐藏密码" : "显示密码"}
                 aria-pressed={reveal}
                 onClick={() => setReveal((current) => !current)}
               >
                 {reveal ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
+              </Button>
             </div>
             {/* 这一行常驻，平时是空的：live region 要先在 DOM 里、后填内容，读屏才
                 播得出来；顺带它占的位置不会随着报错出现把整张卡往上顶一格。 */}
             <span className="form-error" id="login-error" role="alert">{error}</span>
           </div>
-          <label className="remember-login"><input type="checkbox" checked={remember}
+          <label className="remember-login"><NativeCheckbox checked={remember}
             onChange={e => setRemember(e.target.checked)} />记住登录（30 天）</label>
-          <button className="button primary" disabled={busy}>
+          <Button type="submit" disabled={busy}>
             {busy ? "正在登录…" : "登录"}
-          </button>
+          </Button>
         </form>
       </div>
     </main>

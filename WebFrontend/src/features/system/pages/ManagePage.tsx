@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { LogOut } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -57,11 +58,11 @@ export function SystemStatusPage() {
 
   return <>
     <PageHeader title="系统状态" extra={<div className="row-actions">
-      <Link to="/system/logs" className="button-link">
+      <Button asChild variant="outline"><Link to="/system/logs">
         {exceptions.some(([, item]) => !item.disabled) ? "查看异常日志" : "查看运行日志"}
-      </Link>
-      {attention > 0 && <Link to="/jobs/inbox" className="button-link">{attention} 个任务需要处理</Link>}
-      {counts.active > 0 && <Link to="/jobs/queue?state=running" className="button-link">{counts.active} 个任务运行或排队</Link>}
+      </Link></Button>
+      {attention > 0 && <Button asChild variant="outline"><Link to="/jobs/inbox">{attention} 个任务需要处理</Link></Button>}
+      {counts.active > 0 && <Button asChild variant="outline"><Link to="/jobs/queue?state=running">{counts.active} 个任务运行或排队</Link></Button>}
     </div>} />
     <ActionNotice feedback={sessionAction.feedback} />
     <div className="panel-stack">
@@ -86,7 +87,7 @@ export function SystemStatusPage() {
           {dashboard.isLoading ? <Loading /> : dashboard.error ? <ErrorState error={dashboard.error} /> : <div className="system-status-list">
             {syncIssue && <article className="list-row">
               <div><strong>Telegram 频道未及时更新</strong>{lastSync && <p>上次同步 {dateTimeLabel(lastSync)}</p>}</div>
-              <Link className="button-link quiet" to="/system/config/channels">查看频道</Link>
+              <Button asChild variant="ghost"><Link to="/system/config/channels">查看频道</Link></Button>
             </article>}
             <article className="list-row">
               <div><strong>PanSou</strong>{checked && <p>上次检查 {dateTimeLabel(pansou?.lastCheckedAt)}</p>}</div>
@@ -110,9 +111,9 @@ export function SystemStatusPage() {
           </article>)}</div>
       </section>}
       {auth && <div className="manage-session">
-        <button type="button" className="logout" disabled={sessionAction.busy} onClick={() => void sessionAction.run(auth.logout)}>
+        <Button variant="ghost" type="button" className="logout" disabled={sessionAction.busy} onClick={() => void sessionAction.run(auth.logout)}>
           <LogOut size={18} />退出登录
-        </button>
+        </Button>
       </div>}
     </div>
   </>;

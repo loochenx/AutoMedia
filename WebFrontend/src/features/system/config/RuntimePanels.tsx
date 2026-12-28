@@ -1,3 +1,6 @@
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useQuery } from "@tanstack/react-query";
 import { FolderOpen, RefreshCw, Save } from "lucide-react";
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -129,12 +132,12 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
         {addressStale && tab === "paths" && (
           <div className="form-callout" role="status">
             <p>现有 STRM 仍指向旧地址，需重建后播放。</p>
-            <button type="button" disabled={action.busy} onClick={rebuildStrm}><RefreshCw size={16} />立即重建 STRM</button>
+            <Button variant="outline" type="button" disabled={action.busy} onClick={rebuildStrm}><RefreshCw size={16} />立即重建 STRM</Button>
           </div>
         )}
         <div className="form-footer">
           <ActionNotice feedback={action.feedback} />
-          <button className="primary" disabled={action.busy || !Object.keys(payload).length}><Save size={16} />保存设置</button>
+          <Button type="submit" disabled={action.busy || !Object.keys(payload).length}><Save size={16} />保存设置</Button>
           {tab === "paths" && params.get("return") === "manual-import" && settings.data?.tempDir &&
             <Link to="/library/import">返回人工入库</Link>}
         </div>
@@ -200,7 +203,7 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
       <SettingsGroup title="TMDB 元数据">
         <div className="field-group">
           <label>TMDB API Key
-            <input
+            <Input
               type="password"
               autoComplete="off"
               value={tmdbKey}
@@ -210,7 +213,7 @@ function NetworkTab({ form, set, tmdbKey, onTmdbKey, onClearTmdbKey }: TabProps 
           </label>
           {form.tmdbAPIKeyConfigured && (
             <div className="button-row">
-              <button type="button" className="danger" onClick={onClearTmdbKey}>清除 Key</button>
+              <Button variant="destructive" type="button" onClick={onClearTmdbKey}>清除 Key</Button>
             </div>
           )}
           <TmdbHostField
@@ -306,10 +309,10 @@ function NumberChoices({ label, value, options, format, onChange }: {
   if (compact) {
     return <label>
       <span>{label}</span>
-      <select value={value} onChange={event => onChange(Number(event.target.value))}>
+      <NativeSelect value={value} onChange={event => onChange(Number(event.target.value))}>
         {!options.includes(value) && <option value={value}>{format(value)}</option>}
         {options.map(option => <option key={option} value={option}>{format(option)}</option>)}
-      </select>
+      </NativeSelect>
     </label>;
   }
   return (
@@ -324,11 +327,11 @@ function NumberChoices({ label, value, options, format, onChange }: {
 }
 
 function Field({ label, value, onChange, placeholder, describedBy }: { label: string; value?: string | null; onChange: (value: string) => void; placeholder?: string; describedBy?: string }) {
-  return <label>{label}<input value={value || ""} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} aria-describedby={describedBy} /></label>;
+  return <label>{label}<Input value={value || ""} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} aria-describedby={describedBy} /></label>;
 }
 
 function TmdbHostField({ label, value, options, onChange }: { label: string; value?: string | null; options: string[]; onChange: (value: string) => void }) {
-  return <label>{label}<select value={value || ""} onChange={(event) => onChange(event.target.value)}>{options.map((option) => <option key={option} value={option}>{tmdbHostLabel(option)}</option>)}</select></label>;
+  return <label>{label}<NativeSelect value={value || ""} onChange={(event) => onChange(event.target.value)}>{options.map((option) => <option key={option} value={option}>{tmdbHostLabel(option)}</option>)}</NativeSelect></label>;
 }
 
 function CloudPathField({ label, value, disabled, onChoose, onClear }: { label: string; value?: string | null; disabled: boolean; onChoose: () => void; onClear: () => void }) {
@@ -337,8 +340,8 @@ function CloudPathField({ label, value, disabled, onChoose, onClear }: { label: 
       <span>{label}</span>
       <strong className={value ? "" : "text-warning"}>{value || "未选择"}</strong>
       <div>
-        <button type="button" disabled={disabled} aria-label={`选择目录：${label}`} onClick={onChoose}><FolderOpen size={16} />选择目录</button>
-        {value && <button type="button" className="quiet" aria-label={`清除${label}`} onClick={onClear}>清除</button>}
+        <Button variant="outline" type="button" disabled={disabled} aria-label={`选择目录：${label}`} onClick={onChoose}><FolderOpen size={16} />选择目录</Button>
+        {value && <Button variant="ghost" type="button" aria-label={`清除${label}`} onClick={onClear}>清除</Button>}
       </div>
     </div>
   );

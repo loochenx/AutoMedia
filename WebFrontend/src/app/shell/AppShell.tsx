@@ -1,3 +1,5 @@
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Clapperboard, Library, ListTodo, LogOut, PanelLeftClose, PanelLeftOpen, ScanSearch, Settings2 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, matchPath, useLocation } from "react-router-dom";
@@ -29,11 +31,11 @@ function NavigationLinks() {
     const active = matches ? matches(pathname) : Boolean(matchPath({ path: to, end: false }, pathname));
     const showFollow = to === "/jobs" && follow.count > 0;
     const classes = [active && "active", showFollow && "task-nav-target"].filter(Boolean).join(" ") || undefined;
-    return <Link key={to} to={to} title={showFollow ? `${label} · ${follow.summary}` : label}
+    return <Button key={to} variant="ghost" className="justify-start" asChild><Link to={to} title={showFollow ? `${label} · ${follow.summary}` : label}
       aria-label={label} aria-describedby={showFollow ? "job-follow-status" : undefined} className={classes}
       aria-current={active ? "page" : undefined}><Icon size={20} aria-hidden="true" /><span>{label}</span>
-      {showFollow && <b className="task-follow-label pill" aria-hidden="true">跟进 <span className="task-follow-count" aria-hidden="true">{follow.count}</span></b>}
-    </Link>;
+      {showFollow && <Badge asChild variant="secondary"><b className="task-follow-label" aria-hidden="true">跟进 <span className="task-follow-count" aria-hidden="true">{follow.count}</span></b></Badge>}
+    </Link></Button>;
   });
 }
 
@@ -89,8 +91,8 @@ export function AppShell({ children }: { children: ReactNode }) {
       <nav aria-label="主导航">
         <div className="nav-group"><NavigationLinks /></div>
       </nav>
-      <button className="sidebar-toggle" onClick={toggle} title={collapsed ? "展开侧栏" : "收起侧栏"} aria-label={collapsed ? "展开侧栏" : "收起侧栏"}>{collapsed ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}<span>收起侧栏</span></button>
-      <button className="logout" disabled={sessionAction.busy} onClick={signOut} title="退出登录" aria-label="退出登录"><LogOut size={20} /><span>退出登录</span></button>
+      <Button variant="ghost" type="button" className="sidebar-toggle" onClick={toggle} title={collapsed ? "展开侧栏" : "收起侧栏"} aria-label={collapsed ? "展开侧栏" : "收起侧栏"}>{collapsed ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}<span>收起侧栏</span></Button>
+      <Button variant="ghost" type="button" className="logout" disabled={sessionAction.busy} onClick={signOut} title="退出登录" aria-label="退出登录"><LogOut size={20} /><span>退出登录</span></Button>
     </aside>
     <div className="app-topbar"><Link to="/library" className="topbar-brand"><img className="brand-mark" src="/automedia.svg" alt="" width={24} height={24} />AutoMedia</Link><NotificationBell onOpen={() => setNotifications(true)} /></div>
     <main ref={main} className="main-content" id="main-content" tabIndex={-1}>

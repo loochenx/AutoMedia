@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListX, Play } from "lucide-react";
 import { useState } from "react";
@@ -67,7 +68,7 @@ function InventoryScanSchedule({ rootId }: { rootId?: string }) {
   return <section className="panel" id="inventory-schedule">
     <h2>媒体目录定时扫描</h2>
     {inventory.isLoading ? <Loading /> : inventory.error ? <ErrorState error={inventory.error} /> : !roots.length
-      ? <div className="row-actions"><span className="muted">{rootId === undefined ? "暂无已登记目录" : "此目录已不在计划中"}</span><Link className="button-link" to="/library/assets">查看媒体目录</Link></div>
+      ? <div className="row-actions"><span className="muted">{rootId === undefined ? "暂无已登记目录" : "此目录已不在计划中"}</span><Button asChild variant="outline"><Link to="/library/assets">查看媒体目录</Link></Button></div>
       : roots.map(root => <InventoryScheduleToggle key={root.id} root={root} />)}
   </section>;
 }
@@ -146,7 +147,7 @@ export function MaintenancePage() {
   }
   return (
     <>
-      <PageHeader title="计划与维护" extra={scope !== null && <Link to="/system/maintenance" className="button-link">查看全部计划</Link>} />
+      <PageHeader title="计划与维护" extra={scope !== null && <Button asChild variant="outline"><Link to="/system/maintenance">查看全部计划</Link></Button>} />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       <JobReceipt jobId={receipt.jobId} />
@@ -185,26 +186,26 @@ export function MaintenancePage() {
                             <>
                               <Status value="failed" label={operation.unavailableReason || "暂不可用"} />
                               {operation.requires === "telegram" && (
-                                <Link className="button-link" to={configTabUrl("telegram", operation.id)}>去登录</Link>
+                                <Button asChild variant="outline"><Link to={configTabUrl("telegram", operation.id)}>去登录</Link></Button>
                               )}
                             </>
                           )}
                           {operation.schedulable && (
-                            <button aria-describedby={`op-title-${operation.id}`} disabled={action.busy} onClick={() => toggle(operation)}>
+                            <Button variant="outline" type="button" aria-describedby={`op-title-${operation.id}`} disabled={action.busy} onClick={() => toggle(operation)}>
                               {operation.enabled ? "停用定时" : "启用定时"}
-                            </button>
+                            </Button>
                           )}
-                          {preview && <button
+                          {preview && <Button variant="outline" type="button"
                             disabled={action.busy || !!operation.active || !!preview.active || !preview.available}
-                            onClick={() => run(preview)}>{runLabel(preview.id)}</button>}
-                          <button
-                            className={scope !== null ? "primary" : undefined}
+                            onClick={() => run(preview)}>{runLabel(preview.id)}</Button>}
+                          <Button type="button"
+                            variant={scope !== null ? "default" : "outline"}
                             aria-describedby={`op-title-${operation.id}`}
                             disabled={action.busy || !!operation.active || !!preview?.active || !operation.available}
                             onClick={() => run(operation)}
                           >
                             <Play size={15} />{runLabel(operation.id)}
-                          </button>
+                          </Button>
                         </div>
                       </article>
                     );
@@ -214,7 +215,7 @@ export function MaintenancePage() {
             );
           })}
         {scope === null && <div className="row-actions">
-          <button onClick={() => setOrphansOpen(true)}><ListX size={16} />STRM 孤儿清单</button>
+          <Button variant="outline" type="button" onClick={() => setOrphansOpen(true)}><ListX size={16} />STRM 孤儿清单</Button>
         </div>}
       </div>
     </>
