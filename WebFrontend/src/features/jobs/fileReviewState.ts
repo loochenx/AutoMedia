@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../../api";
+import { api, trackVerifiedReviewJob } from "../../api";
 import { useFileReviewSession } from "../auth/AuthContext";
 import type { JobDetail, SessionStatus } from "../../types";
 import { mediaReceiptId, type FileReviewKind } from "./fileReviewReceipt";
@@ -87,6 +87,27 @@ export function matchingReceipt(raw: unknown, scope: string | null): ScopedFileR
   return item as ScopedFileReceipt;
 }
 
+// A result becomes eligible for tracking only from this live accepted click,
+// not a restorable browser state. Memory-only candidates expire; no job ID
+// reaches the tracker before authorized source/target and session reads.
+const waitingToTrack = new Map<string, number>();
+const trackKey = (receipt: ScopedFileReceipt) => JSON.stringify([receipt.scope, receipt.source, receipt.jobId,
+  receipt.subscriptionId, receipt.season, receipt.episode, receipt.kind]);
+
+export function rememberUnverifiedReviewForTracking(receipt: ScopedFileReceipt) {
+  if (!matchingReceipt(receipt, receipt.scope)) return;
+  const now = Date.now();
+  for (const [key, deadline] of waitingToTrack) if (deadline < now || waitingToTrack.size >= 50) waitingToTrack.delete(key);
+  waitingToTrack.set(trackKey(receipt), now + 15 * 60_000);
+}
+
+function trackIfPending(receipt: ScopedFileReceipt) {
+  const key = trackKey(receipt);
+  const deadline = waitingToTrack.get(key);
+  if (!deadline || deadline < Date.now()) { waitingToTrack.delete(key); return; }
+  if (trackVerifiedReviewJob(receipt.jobId, receipt.scope)) waitingToTrack.delete(key);
+}
+
 function sameCoordinate(job: JobDetail, id: string, receipt: FileCoordinate): boolean {
   return job?.kind === "media_pipeline" && job.id === id && job.domainTaskId === id.slice(6) &&
     job.subscriptionId === receipt.subscriptionId && job.season === receipt.season && job.episode === receipt.episode;
@@ -116,10 +137,14 @@ export function useVerifiedFileReceipt(raw: unknown) {
       const get = (id: string) => api<JobDetail>("/api/v1/jobs/" + encodeURIComponent(id), { signal });
       const source = await get(receipt.source);
       if (!sameCoordinate(source, receipt.source, receipt)) return false;
-      if (receipt.source === receipt.jobId) return currentSession();
-      const target = await get(receipt.jobId);
-      return sameCoordinate(target, receipt.jobId, receipt) && Array.isArray(target.relatedTasks) &&
-        target.relatedTasks.some(row => row.id === receipt.source && row.relation === "original_transfer" && row.type === "media_pipeline") && await currentSession();
+      if (receipt.source !== receipt.jobId) {
+        const target = await get(receipt.jobId);
+        if (!sameCoordinate(target, receipt.jobId, receipt) || !Array.isArray(target.relatedTasks) ||
+            !target.relatedTasks.some(row => row.id === receipt.source && row.relation === "original_transfer" && row.type === "media_pipeline")) return false;
+      }
+      if (!await currentSession() || signal.aborted) return false;
+      trackIfPending(receipt);
+      return true;
     },
   });
   const verified = receipt && proof.isFetchedAfterMount && proof.isSuccess && !proof.isFetching && proof.data === true ? receipt : null;

@@ -9,7 +9,7 @@ import { Link } from "react-router-dom";
 import { PriorFileRecord } from "../../jobs/components/PriorFileRecord";
 import { fileReviewSuccessMessage, matchesFileRejection, parseFileReceipt, type FileReviewKind } from "../../jobs/fileReviewReceipt";
 import { jobDetailUrl } from "../../jobs/presentation";
-import { reserveFileReview, releaseFileReview, markFileReviewAccepted, useFileReviewLock, useVerifiedFileReceipt, type FileCoordinate, type ScopedFileReceipt } from "../../jobs/fileReviewState";
+import { reserveFileReview, releaseFileReview, markFileReviewAccepted, rememberUnverifiedReviewForTracking, useFileReviewLock, useVerifiedFileReceipt, type FileCoordinate, type ScopedFileReceipt } from "../../jobs/fileReviewState";
 import { createRequestId } from "../../../requestId";
 import { api, ApiError, post } from "../../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading } from "../../../shared/ui";
@@ -138,7 +138,7 @@ export function TransferFilePicker({
       try {
         result = await api(`/api/v1/tasks/${encodeURIComponent(taskId)}/${op}`, {
           method: "POST", headers: { "X-AutoMedia-Review-Request": requestId }, body: JSON.stringify(body),
-        }, value => parseFileReceipt(source, kind, value) !== null);
+        }, () => false);
       } catch (error) {
         if (error instanceof ApiError && matchesFileRejection(error.status, error.reviewRejection, taskId, op, requestId)) {
           locked.current = false; // Explicit rejection, not an accepted command.
@@ -151,7 +151,11 @@ export function TransferFilePicker({
       const receipt = parseFileReceipt(source, kind, result);
       if (!receipt) { unknownResult(); return; }
       markFileReviewAccepted(scope, taskId, op, requestId);
-      if (mounted.current && receipt.jobId) onConfirmed({ ...coordinate, kind: receipt.kind, source, jobId: receipt.jobId, scope }, next);
+      if (mounted.current && receipt.jobId) {
+        const scoped = { ...coordinate, kind: receipt.kind, source, jobId: receipt.jobId, scope };
+        rememberUnverifiedReviewForTracking(scoped);
+        onConfirmed(scoped, next);
+      }
       // Settlement is independent of rendering the next snapshot. Never enable a
       // duplicate command or report failure if a later cache refresh fails.
       await Promise.resolve().then(() => onDone()).catch(() => undefined);
@@ -185,6 +189,7 @@ export function TransferFilePicker({
   if (!files.isFetchedAfterMount || files.isFetching && !files.data) return <Loading />;
   if (storageFailed || guard.unavailable) return <Empty hint="当前会话无法安全记录提交，请重新登录或启用本站存储。">暂时不能提交</Empty>;
   if (uncertain || (guard.blocked && !locked.current)) return <section>
+    {["no_matching_file", "held_transfer_missing"].includes(files.data?.recovery?.reasonCode || "") && <p>原转存文件不含本集</p>}
     <p role="status">{guard.recorded ? "已有提交记录。请先查看原任务，不要重复提交。" : "未收到提交结果。请先查看原任务，不要重复提交。"}</p>
     <Button asChild variant="outline"><Link to={jobDetailUrl(source)}>查看原任务</Link></Button>
   </section>;

@@ -2,16 +2,24 @@ import type { AsyncJobResponse } from "./types";
 
 let csrfToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
-let jobHandler: ((job: AsyncJobResponse) => void) | null = null;
+let jobHandler: ((job: AsyncJobResponse, reviewScope?: string) => void) | null = null;
 
 export function configureApi(options: {
   csrf?: string | null;
   onUnauthorized?: () => void;
-  onJob?: ((job: AsyncJobResponse) => void) | null;
+  onJob?: ((job: AsyncJobResponse, reviewScope?: string) => void) | null;
 }) {
   if ("csrf" in options) csrfToken = options.csrf ?? null;
   if (options.onUnauthorized) unauthorizedHandler = options.onUnauthorized;
   if ("onJob" in options) jobHandler = options.onJob ?? null;
+}
+
+// File-review commands deliberately bypass automatic job tracking. Only the
+// live read-proof of the exact source/target invokes this in the same session.
+export function trackVerifiedReviewJob(jobId: string, scope: string): boolean {
+  if (!csrfToken || !jobHandler || !/^media:[a-zA-Z0-9_-]{1,128}$/.test(jobId) || !/^[a-f0-9]{64}$/.test(scope)) return false;
+  jobHandler({ jobId }, scope);
+  return true;
 }
 
 export class ApiError extends Error {

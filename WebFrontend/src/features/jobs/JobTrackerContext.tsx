@@ -51,9 +51,15 @@ function completionKeys(jobs: JobSummary[]) {
 interface Tracked {
   id: string;
   addedAt: number;
+  reviewScope?: string;
 }
 
-function loadTracked(): Tracked[] {
+function scopeAllows(item: Tracked, scope: string | null | undefined): boolean {
+  return item.reviewScope === undefined || (typeof item.reviewScope === "string" &&
+    /^[a-f0-9]{64}$/.test(item.reviewScope) && item.reviewScope === scope);
+}
+
+function loadTracked(scope: string | null | undefined): Tracked[] {
   try {
     const value = JSON.parse(readStored(STORAGE_KEY) || "[]");
     const cutoff = Date.now() - MAX_AGE;
@@ -61,7 +67,7 @@ function loadTracked(): Tracked[] {
       ? value.filter(
           (item) =>
             typeof item?.id === "string" &&
-            Number(item?.addedAt || 0) > cutoff,
+            Number(item?.addedAt || 0) > cutoff && scopeAllows(item, scope),
         ).slice(-20)
       : [];
   } catch {
@@ -70,11 +76,12 @@ function loadTracked(): Tracked[] {
 }
 
 export function JobTrackerProvider({ children }: { children: ReactNode }) {
-  const { authenticated } = useAuth();
+  const { authenticated, fileReviewScope } = useAuth();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [tracked, setTracked] = useState<Tracked[]>(loadTracked);
-  const trackedIds = useMemo(() => tracked.map((item) => item.id), [tracked]);
+  const [tracked, setTracked] = useState<Tracked[]>(()=>loadTracked(fileReviewScope));
+  const allowedTracked = useMemo(() => tracked.filter(item => scopeAllows(item,fileReviewScope)), [tracked,fileReviewScope]);
+  const trackedIds = useMemo(() => allowedTracked.map((item) => item.id), [allowedTracked]);
   const [items, setItems] = useState<JobSummary[]>([]);
   const [readState, setReadState] = useState<"loading" | "ready" | "error">("loading");
   const previousStates = useRef(new Map<string, string>());
@@ -82,20 +89,23 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   const action = useActionFeedback();
   const confirmation = useConfirm();
 
-  const track = (job: AsyncJobResponse) => {
+  const track = (job: AsyncJobResponse, reviewScope?: string) => {
+    if (reviewScope !== undefined && reviewScope !== fileReviewScope) return;
     const id = /^(job|media|resource|telegram):/.test(job.jobId)
       ? job.jobId
       : `job:${job.jobId}`;
     setTracked((current) => {
-      if (current.some((item) => item.id === id)) return current;
-      return [...current, { id, addedAt: Date.now() }].slice(-20);
+      const scoped = current.filter(item => scopeAllows(item,fileReviewScope));
+      const existing = scoped.find(item => item.id === id);
+      if (existing && (!reviewScope || existing.reviewScope === reviewScope)) return current;
+      return [...scoped.filter(item => item.id !== id), { id, addedAt: Date.now(), ...(reviewScope ? {reviewScope} : {}) }].slice(-20);
     });
   };
 
   useEffect(() => {
     configureApi({
-      onJob: (job) => {
-        track(job);
+      onJob: (job, reviewScope) => {
+        track(job, reviewScope);
         // Keep the task center read model in sync with async actions started
         // from any page, including pages that are not currently displaying
         // the job list.
@@ -107,14 +117,14 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
       },
     });
     return () => configureApi({ onJob: null });
-  }, [queryClient]);
+  }, [queryClient, fileReviewScope]);
   useEffect(() => () => {
     completionTimers.current.forEach((timer) => window.clearTimeout(timer));
     completionTimers.current.clear();
   }, []);
   useEffect(() => {
-    writeStored(STORAGE_KEY, JSON.stringify(tracked));
-  }, [tracked]);
+    writeStored(STORAGE_KEY, JSON.stringify(allowedTracked));
+  }, [allowedTracked]);
 
   useEffect(() => {
     if (!authenticated || trackedIds.length === 0) {

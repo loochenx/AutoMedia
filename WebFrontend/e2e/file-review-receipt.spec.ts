@@ -194,6 +194,7 @@ test("保存回执的任务身份/关联不符（"+mismatch+"）不显示跳转"
   await page.reload();
   await expect(page.getByText(/暂时无法核对提交结果/)).toBeVisible();
   await expect(page.getByRole("link",{name:"查看任务结果"})).toHaveCount(0);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem("automedia.activeJobs.v1")||"[]").some((row:{id:string})=>row.id==="media:task-b"))).toBe(false);
   expect(writes).toEqual(["POST"]);
 });
 
@@ -205,5 +206,37 @@ test("当前会话 401 后不能显示旧回执，且不会重新提交",async({
   await page.reload();
   await expect(page.getByRole("heading",{name:"AutoMedia"})).toBeVisible();
   await expect(page.getByRole("link",{name:"查看任务结果"})).toHaveCount(0);
+  expect(writes).toEqual(["POST"]);
+});
+
+test("尚未核对的 2xx 结果不进入全局跟进；双端关系验证后才按当前会话加入", async({page})=>{
+  const writes=await fixture(page,"ok");
+  let release!:()=>void, waiting=false;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const tracked = async () => page.evaluate(()=>JSON.parse(localStorage.getItem("automedia.activeJobs.v1")||"[]") as Array<{id:string;reviewScope?:string}>);
+  const followReads:string[]=[];
+  page.on("request",r=>{if(r.url().includes("/api/v1/jobs/track")) followReads.push(decodeURIComponent(r.url()));});
+  await page.route(/\/api\/v1\/jobs\/media(?::|%3A)task-b$/i,async r=>{
+    waiting=true;
+    await gate;
+    return r.fulfill({json:{id:B,domainTaskId:"task-b",kind:"media_pipeline",subscriptionId:"sub-a",season:1,episode:3,
+      relatedTasks:[{id:A,relation:"original_transfer",type:"media_pipeline"}]}});
+  });
+  try {
+    await page.getByRole("button",{name:"换源补集"}).click();
+    await expect.poll(()=>waiting).toBe(true);
+    expect((await tracked()).some(item=>item.id===B)).toBe(false);
+    expect(followReads.some(url=>url.includes(B))).toBe(false);
+    await expect(page.getByRole("link",{name:"查看任务结果"})).toHaveCount(0);
+  } finally {release();}
+  await expect(page.getByRole("link",{name:"查看任务结果"})).toBeVisible();
+  await expect.poll(async()=> (await tracked()).find(item=>item.id===B)?.reviewScope).toBe("a".repeat(64));
+  await expect.poll(()=>followReads.some(url=>url.includes(B))).toBe(true);
+  followReads.length=0;
+  await page.route("**/api/v1/auth/session",r=>r.fulfill({json:{authenticated:true,csrfToken:"other-user",fileReviewScope:"b".repeat(64)}}));
+  await page.evaluate(()=>window.dispatchEvent(new Event("automedia:refresh-session")));
+  await expect(page.getByText("这项待办已结束或不再需要处理")).toBeVisible();
+  await expect.poll(async()=> (await tracked()).some(item=>item.id===B)).toBe(false);
+  expect(followReads.some(url=>url.includes(B))).toBe(false);
   expect(writes).toEqual(["POST"]);
 });
