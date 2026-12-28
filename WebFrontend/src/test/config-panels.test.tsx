@@ -204,7 +204,7 @@ describe("独立凭据操作", () => {
     expect(action.closest("details")).toBeNull();
     fireEvent.click(action);
     expect(screen.getByRole("dialog", {name})).toBeVisible();
-    fireEvent.click(screen.getByRole("button",{name:"取消",exact:true}));
+    fireEvent.click(screen.getByRole("button",{name:/^取消$/}));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(vi.mocked(fetch).mock.calls.every(([,init]) => !init?.method || init.method==="GET")).toBe(true);
   });
