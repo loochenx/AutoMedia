@@ -962,3 +962,20 @@ def test_file_review_refusal_is_only_proven_for_this_pre_admission_invocation(mo
             assert response.status_code == status and "reviewRejection" not in response.json()
     finally:
         client.__exit__(None, None, None)
+
+
+def test_file_review_scope_tracks_authenticated_session_not_credentials(monkeypatch):
+    client, csrf = authenticated_client(monkeypatch)
+    try:
+        first = client.get("/api/v1/auth/session").json()
+        scope = first["fileReviewScope"]
+        assert re.fullmatch(r"[a-f0-9]{64}", scope) and scope != csrf
+        assert client.get("/api/v1/auth/session").json()["fileReviewScope"] == scope
+        assert client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": scope}).status_code == 403
+        assert client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
+        assert client.get("/api/v1/auth/session").json()["fileReviewScope"] is None
+        again = client.post("/api/v1/auth/login", json={"username": "automedia", "password": "correct-horse-battery-staple"}).json()
+        assert again["fileReviewScope"] != scope and again["fileReviewScope"] != again["csrfToken"]
+        assert client.get("/api/v1/auth/session").json()["fileReviewScope"] == again["fileReviewScope"]
+    finally:
+        client.__exit__(None, None, None)

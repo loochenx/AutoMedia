@@ -27,7 +27,8 @@ import { SubscriptionPreferences, type PreferenceChanges } from "../components/S
 import { readJobSubscriptionVisit } from "../../jobs/jobSubscriptionVisit";
 import { jobDetailUrl } from "../../jobs/presentation";
 import { PriorFileRecord } from "../../jobs/components/PriorFileRecord";
-import { fileReviewSuccessMessage, mediaReceiptId } from "../../jobs/fileReviewReceipt";
+import { fileReviewSuccessMessage } from "../../jobs/fileReviewReceipt";
+import { useVerifiedFileReceipt } from "../../jobs/fileReviewState";
 import { candidateDialogTitle, SubscriptionCandidates, TransferFileDialog } from "../components/TransferFilePicker";
 
 const refreshResultLabels: Record<string, string> = {
@@ -83,6 +84,9 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyOffset, setHistoryOffset] = useState(0);
   const focusEpisode = params.get("episode");
+  const entry = returnState?.fileReviewEntry;
+  const scopedResult = useVerifiedFileReceipt(entry?.subscriptionId === subscriptionId && entry?.episode === focusEpisode ? returnState.fileReview : null);
+  const resultReceipt = scopedResult.verified;
   const visibleInventoryPoll = useVisiblePollInterval(15000);
   const mediaOrigin = libraryOriginUrl(params);
   const gapOrigin = gapOriginUrl(params, returnState?.gapSearch);
@@ -383,11 +387,23 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
     <>
       {back}
       <ReviewNextLink/>
-      {returnState?.fileReview?.subscription === subscriptionId && returnState.fileReview.episode === focusEpisode &&
-        <p className="action-notice success" role="status">{fileReviewSuccessMessage(returnState.fileReview.kind)}{" "}
-          {mediaReceiptId(returnState.fileReview.jobId) && <Link to={jobDetailUrl(returnState.fileReview.jobId)}
-          state={{ fileReceiptOrigin: { result: returnState.fileReview.jobId, task: returnState.fileReview.source,
-            parent: { subscriptionBack: location.pathname + location.search } }, subscriptionBack: location.pathname + location.search }}>查看任务结果</Link>}</p>}
+      {scopedResult.receipt && !resultReceipt && <p role="status">{scopedResult.reading ? "正在核对提交结果…" : <>
+        暂时无法核对提交结果。 <Button variant="outline" onClick={() => void scopedResult.retry()}>重新读取</Button>
+      </>}</p>}
+      {resultReceipt && <p className="action-notice success" role="status">
+        {(resultReceipt.subscriptionId !== subscriptionId || `${resultReceipt.season}x${resultReceipt.episode}` !== focusEpisode) &&
+          <>{episodeCode(resultReceipt.season,resultReceipt.episode)} · </>}{fileReviewSuccessMessage(resultReceipt.kind)}{" "}
+        <Link to={jobDetailUrl(resultReceipt.jobId)} state={{
+          fileReceiptOrigin: { receipt: resultReceipt, parent: {
+            subscriptionBack: resultReceipt.subscriptionId === subscriptionId && `${resultReceipt.season}x${resultReceipt.episode}` === focusEpisode
+              ? location.pathname + location.search
+              : `/subscriptions/${encodeURIComponent(resultReceipt.subscriptionId)}?episode=${resultReceipt.season}x${resultReceipt.episode}`,
+            // The opened subscription is a separate return context, not the acted-on task.
+            fileReviewEntryBack: { scope: resultReceipt.scope, url: location.pathname + location.search, state: returnState },
+          } },
+        }}>查看任务结果</Link>
+        {resultReceipt.subscriptionId !== subscriptionId && <> · <Link to={`/subscriptions/${encodeURIComponent(resultReceipt.subscriptionId)}?episode=${resultReceipt.season}x${resultReceipt.episode}`}>查看对应订阅</Link></>}
+      </p>}
       <PageHeader title={detail.data.title || "订阅详情"} actions={compact ? [] : actions} />
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
@@ -541,14 +557,14 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
           key={candidateTaskId}
           taskId={candidateTaskId}
           episode={isSeries ? focusEpisode : null}
+          coordinate={{subscriptionId,season: isSeries ? Number(focusEpisode?.split("x")[0] ?? 0) : 0, episode: isSeries ? Number(focusEpisode?.split("x")[1] ?? 0) : 0}}
           verify={params.get("action") === "check-transfer"}
           onClose={closeCandidates}
           onDone={refresh}
           onConfirmed={result => {
             const next = new URLSearchParams(params);
             next.delete("action");next.delete("task");next.delete("scan");
-            setSearchParams(next, { replace: true, state: { ...returnState, fileReview: { ...result,
-              source: "media:" + candidateTaskId, subscription: subscriptionId, episode: focusEpisode } } });
+            setSearchParams(next, { replace: true, state: { ...returnState, fileReview: result, fileReviewEntry: { subscriptionId, episode: focusEpisode } } });
             action.clearFeedback();
           }}
         />

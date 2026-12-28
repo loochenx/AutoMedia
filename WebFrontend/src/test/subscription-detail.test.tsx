@@ -25,7 +25,9 @@ const detail = {
   ],
 };
 
+vi.mock("../features/auth/AuthContext", async importOriginal => ({...await importOriginal<typeof import("../features/auth/AuthContext")>(), useFileReviewSession:()=>"a".repeat(64)}));
 function renderPage(entry: string) {
+  localStorage.clear();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -239,6 +241,13 @@ describe("订阅详情的分集定位", () => {
         ] });
       }
       if (String(input).endsWith("/confirm-file")) return response({id:"task-9",state:"pending_organize"});
+      if (String(input).endsWith("/auth/session")) return response({authenticated:true,fileReviewScope:"a".repeat(64)});
+      if (decodeURIComponent(String(input)).includes("/api/v1/jobs/media:")) {
+        const id = decodeURIComponent(String(input)).split("media:")[1];
+        return response({id:"media:"+id,domainTaskId:id,kind:"media_pipeline",subscriptionId:"sub-1",season:2,episode:9,
+          relatedTasks:id==="task-new"?[{id:"media:task-9",type:"media_pipeline",relation:"original_transfer"}]:[]});
+      }
+
       return response(blocked);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -289,6 +298,13 @@ describe("订阅详情的分集定位", () => {
         },
       });
       if (String(input).endsWith("/replace-source")) return response({ id: "task-new", state: "pending_search" });
+      if (String(input).endsWith("/auth/session")) return response({authenticated:true,fileReviewScope:"a".repeat(64)});
+      if (decodeURIComponent(String(input)).includes("/api/v1/jobs/media:")) {
+        const id = decodeURIComponent(String(input)).split("media:")[1];
+        return response({id:"media:"+id,domainTaskId:id,kind:"media_pipeline",subscriptionId:"sub-1",season:1,episode:9,
+          relatedTasks:id==="task-new"?[{id:"media:task-9",type:"media_pipeline",relation:"original_transfer"}]:[]});
+      }
+
       return response(blocked);
     });
     vi.stubGlobal("fetch", mock);
@@ -426,6 +442,13 @@ describe("订阅详情的分集定位", () => {
         suggestedFileId: "original-file", localAssetId: "asset-original", localAssetVersionId: "version-original",
       }});
       if (String(input).endsWith("/adopt-existing")) return response({id:"task-9",state:"adopted"});
+      if (String(input).endsWith("/auth/session")) return response({authenticated:true,fileReviewScope:"a".repeat(64)});
+      if (decodeURIComponent(String(input)).includes("/api/v1/jobs/media:")) {
+        const id = decodeURIComponent(String(input)).split("media:")[1];
+        return response({id:"media:"+id,domainTaskId:id,kind:"media_pipeline",subscriptionId:"sub-1",season:2,episode:9,
+          relatedTasks:id==="task-new"?[{id:"media:task-9",type:"media_pipeline",relation:"original_transfer"}]:[]});
+      }
+
       return response(existing);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -448,6 +471,13 @@ describe("订阅详情的分集定位", () => {
           canReplaceSource: true, taskVersion: "task-v1", transferVersion: "transfer-v1" },
       });
       if (String(input).includes("/replace-source")) return response({ id: "task-new", state: "pending_search" });
+      if (String(input).endsWith("/auth/session")) return response({authenticated:true,fileReviewScope:"a".repeat(64)});
+      if (decodeURIComponent(String(input)).includes("/api/v1/jobs/media:")) {
+        const id = decodeURIComponent(String(input)).split("media:")[1];
+        return response({id:"media:"+id,domainTaskId:id,kind:"media_pipeline",subscriptionId:"sub-1",season:2,episode:9,
+          relatedTasks:id==="task-new"?[{id:"media:task-9",type:"media_pipeline",relation:"original_transfer"}]:[]});
+      }
+
       return response(mismatch);
     });
     vi.stubGlobal("fetch", fetchMock);

@@ -25,11 +25,13 @@ class AccountChange(BaseModel):
 class LoginResult(BaseModel):
     authenticated: Literal[True]
     csrfToken: str
+    fileReviewScope: str
 
 
 class SessionStatus(BaseModel):
     authenticated: bool
     csrfToken: str | None
+    fileReviewScope: str | None
 
 
 class LogoutResult(BaseModel):

@@ -8476,11 +8476,16 @@
           "csrfToken": {
             "title": "Csrftoken",
             "type": "string"
+          },
+          "fileReviewScope": {
+            "title": "Filereviewscope",
+            "type": "string"
           }
         },
         "required": [
           "authenticated",
-          "csrfToken"
+          "csrfToken",
+          "fileReviewScope"
         ],
         "title": "LoginResult",
         "type": "object"
@@ -13576,11 +13581,23 @@
               }
             ],
             "title": "Csrftoken"
+          },
+          "fileReviewScope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filereviewscope"
           }
         },
         "required": [
           "authenticated",
-          "csrfToken"
+          "csrfToken",
+          "fileReviewScope"
         ],
         "title": "SessionStatus",
         "type": "object"

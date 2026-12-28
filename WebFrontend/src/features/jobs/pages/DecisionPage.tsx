@@ -14,7 +14,8 @@ import { TransferRecord } from "../components/TransferRecord";
 import { useActionFeedback } from "../../../hooks";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, Loading, PageHeader } from "../../../shared/ui";
 import { decisionHref, decisionOrigin, decisionTarget, readDecision, type Decision } from "../decisionInbox";
-import { fileReviewSuccessMessage, mediaReceiptId, type FileReviewReceipt } from "../fileReviewReceipt";
+import { fileReviewSuccessMessage, mediaReceiptId } from "../fileReviewReceipt";
+import { useVerifiedFileReceipt, type ScopedFileReceipt } from "../fileReviewState";
 import { PriorFileRecord } from "../components/PriorFileRecord";
 import { episodeReviewAction, isPriorFileJob, jobDetailUrl } from "../presentation";
 import type { EpisodeWorkView, JobDetail, SubscriptionDetail } from "../../../types";
@@ -62,7 +63,7 @@ function Numbering({ item, done, proposalToken }: { item: Decision; done: () => 
 
 // Inspect the local task first. A bookmark or opening a list row must never
 // silently make a provider verification request.
-function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh: () => Promise<void>; complete: (r: FileReviewReceipt) => void }) {
+function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh: () => Promise<void>; complete: (r: ScopedFileReceipt) => void }) {
   const [verify, setVerify] = useState(false);
   const feedback = useActionFeedback();
   const location = useLocation();
@@ -128,6 +129,7 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
     <TransferFilePicker
       single
       taskId={item.ownerId}
+      coordinate={{subscriptionId:item.subscriptionId || "",season:item.season ?? 0,episode:item.episode ?? 0}}
       verify={check && verify}
       onDone={refresh}
       onSelectTask={() => undefined}
@@ -147,11 +149,13 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
   const [params] = useSearchParams();
   const client = useQueryClient();
   const [receipt, setReceipt] = useState("");
-  const fileReceipt = loc.state?.fileReviewReceipt?.source === id
-    ? loc.state.fileReviewReceipt as FileReviewReceipt & { source: string } : undefined;
-  const completeFile = (r: FileReviewReceipt) => {
+  const saved = loc.state?.fileReviewReceipt?.source === id ? loc.state.fileReviewReceipt : null;
+  const fileResult = useVerifiedFileReceipt(saved);
+  const fileReceipt = fileResult.verified;
+  const completeFile = (r: ScopedFileReceipt) => {
+    if (r.source !== id) return;
     navigate(loc.pathname + loc.search, { replace: true,
-      state: { ...loc.state, fileReviewReceipt: { ...r, source: id } } });
+      state: { ...loc.state, fileReviewReceipt: r } });
   };
   const mounted = useRef(false);
   useEffect(() => {
@@ -215,6 +219,9 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
     );
   };
 
+  if (fileResult.receipt && !fileReceipt) return wrap("核对提交结果", fileResult.reading
+    ? <Loading /> : <div><p role="status">暂时无法核对提交结果。重新读取不会重复提交。</p>
+      <Button variant="outline" onClick={() => void fileResult.retry()}>重新读取</Button></div>);
   if (receipt || selected || fileReceipt) {
     const resultId = fileReceipt ? fileReceipt.jobId : id;
     const inbox = loc.state?.decision;
@@ -225,8 +232,8 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
     } : inbox ? {
       inboxReturn: { ...inbox, originId: id, search: loc.state?.jobSearch },
     } : loc.state?.decisionReturnState;
-    const resultState = resultId && resultId !== id ? {
-      fileReceiptOrigin: { task: id, result: resultId, parent },
+    const resultState = fileReceipt ? {
+      fileReceiptOrigin: { receipt: fileReceipt, parent },
     } : parent;
     return wrap(fileReceipt ? "提交结果" : "处理完成", (
       <div className="decision-status-card is-success">
@@ -341,6 +348,7 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
         <TransferFilePicker
           single
           taskId={item.ownerId}
+          coordinate={{subscriptionId:item.subscriptionId || "",season:item.season ?? 0,episode:item.episode ?? 0}}
           verify={false}
           onDone={refresh}
           onSelectTask={() => undefined}

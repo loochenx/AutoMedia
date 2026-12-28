@@ -3,7 +3,7 @@ import { installMobileFixtures } from "./mobileFixtures";
 
 const A="media:task-a",B="media:task-b";
 const uncertainCases = ["unknown","html","timeout","gateway-409","legacy-409","wrong-task","wrong-op","old-click","failed-missing","failed-other","failed-self"] as const;
-async function fixture(page:Page, mode:"ok"|"reject"|typeof uncertainCases[number]) {
+async function fixture(page:Page, mode:"ok"|"reject"|typeof uncertainCases[number], authorize = true) {
   await installMobileFixtures(page);
   const flags={decisionInbox:true,decisionDeepLinks:true};
   let accepted=false;
@@ -39,10 +39,10 @@ async function fixture(page:Page, mode:"ok"|"reject"|typeof uncertainCases[numbe
   await page.route(/\/api\/v1\/jobs\/media(?::|%3A)task-[ab]$/i,r=>{
     const before=decodeURIComponent(r.request().url()).endsWith(A);
     return r.fulfill({json:{id:before?A:B,domainTaskId:before?"task-a":"task-b",kind:"media_pipeline",
-      state:before?"failed":"queued",title:before?"原任务 A":"新任务 B",season:1,episode:3,subscriptionId:"sub-a",events:[]}});
+      state:before?"failed":"queued",title:before?"原任务 A":"新任务 B",season:1,episode:3,subscriptionId:"sub-a",events:[],relatedTasks:before?[]:[{id:A,relation:"original_transfer",type:"media_pipeline"}]}});
   });
   await page.goto("/jobs/decisions/media%3Atask-a?returnTo=%2Fsubscriptions%2Fsub-a%3Fepisode%3D1x3");
-  await expect(page.getByRole("button",{name:"换源补集"})).toBeVisible();
+  if(authorize) await expect(page.getByRole("button",{name:"换源补集"})).toBeVisible();
   return writes;
 }
 
@@ -109,4 +109,101 @@ test("已移出待办的历史旧文件，旧书签与订阅均只读；无原�
   await expect(page.getByText(/本地没有能对应本集的旧文件记录/)).toBeVisible();
   await expect(page.getByRole("button",{name:/换源补集|确认用于本集|确认复用|查询 115/})).toHaveCount(0);
   expect(unsafe).toEqual([]);
+});
+
+
+test("未知提交后从原任务、原书签、第二页面进入仍只读；不同任务不继承保护", async ({page, context}) => {
+  const writes=await fixture(page,"unknown"); const book=page.url();
+  await page.getByRole("button",{name:"换源补集"}).click();
+  await expect(page.getByText(/未收到提交结果/)).toBeVisible();
+  await page.getByRole("link",{name:"查看原任务"}).click();
+  await page.goto(book);
+  await expect(page.getByText(/未收到提交结果/)).toBeVisible();
+  await expect(page.getByRole("button",{name:"换源补集"})).toHaveCount(0);
+  const second=await context.newPage();
+  const otherWrites=await fixture(second,"unknown",false);
+  await expect(second.getByText(/未收到提交结果/)).toBeVisible();
+  await second.route("**/api/v1/subscriptions/sub-a",r=>r.fulfill({json:{id:"sub-a",title:"本集",kind:"tv",enabled:true,
+    episodes:[{taskId:"task-a",season:1,episode:3,status:"failed",canConfirmFile:true}]}}));
+  await second.goto("/subscriptions/sub-a?episode=1x3&task=task-a&action=files");
+  await expect(second.getByText(/未收到提交结果/)).toBeVisible();
+  expect(otherWrites).toEqual([]);
+  expect(writes).toEqual(["POST"]);
+  await second.close();
+});
+
+for(const code of [403,404,503] as const) test("保存回执重新进入时，任务读取 "+code+" 不展示旧结果或跳转",async({page})=>{
+  const writes=await fixture(page,"ok");
+  await page.getByRole("button",{name:"换源补集"}).click();
+  await expect(page.getByRole("link",{name:"查看任务结果"})).toBeVisible();
+  await page.route(/\/api\/v1\/jobs\/media(?::|%3A)task-b$/i,r=>r.fulfill({status:code,json:{detail:"读取失败"}}));
+  await page.reload();
+  await expect(page.getByText(/暂时无法核对提交结果/)).toBeVisible();
+  await expect(page.getByText("已排队重新找源")).toHaveCount(0);
+  await expect(page.getByRole("link",{name:"查看任务结果"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"换源补集"})).toHaveCount(0);
+  expect(writes).toEqual(["POST"]);
+});
+
+test("旧会话回执不会在重新登录的新会话读取或显示；后退也不恢复旧凭据", async ({page})=>{
+  const writes=await fixture(page,"ok");
+  await page.getByRole("button",{name:"换源补集"}).click();
+  await expect(page.getByRole("link",{name:"查看任务结果"})).toBeVisible();
+  const targetReads:string[]=[];
+  await page.route(/\/api\/v1\/jobs\/media(?::|%3A)task-b$/i,r=>{targetReads.push(r.request().url());return r.fulfill({status:403,json:{}});});
+  await page.route("**/api/v1/auth/session",r=>r.fulfill({json:{authenticated:true,csrfToken:"new-session",fileReviewScope:"b".repeat(64)}}));
+  await page.evaluate(()=>window.dispatchEvent(new Event("automedia:refresh-session")));
+  await expect(page.getByText("这项待办已结束或不再需要处理")).toBeVisible();
+  await expect(page.getByRole("link",{name:"查看任务结果"})).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("link",{name:"查看任务结果"})).toHaveCount(0);
+  expect(targetReads).toEqual([]);
+  expect(writes).toEqual(["POST"]);
+});
+
+test("损坏的持久保护记录不开放提交", async ({page})=>{
+  const writes=await fixture(page,"unknown");
+  await page.evaluate(()=>localStorage.setItem("automedia.file-review.v1."+"a".repeat(64)+".task-a","bad-json"));
+  await page.reload();
+  await expect(page.getByText("暂时不能提交")).toBeVisible();
+  await expect(page.getByRole("button",{name:"换源补集"})).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
+test("有效登录时存储写入权限丢失，不发送 POST",async({page})=>{
+  const writes=await fixture(page,"unknown");
+  await page.evaluate(()=>{const previous=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value){if(key.startsWith("automedia.file-review.v1."))throw new Error("storage unavailable");return previous.call(this,key,value);};});
+  await page.getByRole("button",{name:"换源补集"}).click();
+  await expect(page.getByText("暂时不能提交")).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+for(const mismatch of ["subscription","season","episode","relation","source"] as const)
+test("保存回执的任务身份/关联不符（"+mismatch+"）不显示跳转", async({page})=>{
+  const writes=await fixture(page,"ok");
+  await page.getByRole("button",{name:"换源补集"}).click();
+  await expect(page.getByRole("link",{name:"查看任务结果"})).toBeVisible();
+  await page.route(/\/api\/v1\/jobs\/media(?::|%3A)task-[ab]$/i,r=>{
+    const source=decodeURIComponent(r.request().url()).endsWith(A);
+    return r.fulfill({json:{id:source?A:B,domainTaskId:source&&mismatch==="source"?"other":source?"task-a":"task-b",
+      kind:"media_pipeline",subscriptionId:!source&&mismatch==="subscription"?"other":"sub-a",
+      season:!source&&mismatch==="season"?2:1,episode:!source&&mismatch==="episode"?4:3,
+      relatedTasks:source||mismatch==="relation"?[]:[{id:A,relation:"original_transfer",type:"media_pipeline"}]}});
+  });
+  await page.reload();
+  await expect(page.getByText(/暂时无法核对提交结果/)).toBeVisible();
+  await expect(page.getByRole("link",{name:"查看任务结果"})).toHaveCount(0);
+  expect(writes).toEqual(["POST"]);
+});
+
+test("当前会话 401 后不能显示旧回执，且不会重新提交",async({page})=>{
+  const writes=await fixture(page,"ok");
+  await page.getByRole("button",{name:"换源补集"}).click();
+  await expect(page.getByRole("link",{name:"查看任务结果"})).toBeVisible();
+  await page.route(/\/api\/v1\/jobs\/media(?::|%3A)task-b$/i,r=>r.fulfill({status:401,json:{detail:"已退出登录"}}));
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"AutoMedia"})).toBeVisible();
+  await expect(page.getByRole("link",{name:"查看任务结果"})).toHaveCount(0);
+  expect(writes).toEqual(["POST"]);
 });

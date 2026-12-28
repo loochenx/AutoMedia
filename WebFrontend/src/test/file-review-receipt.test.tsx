@@ -13,7 +13,10 @@ const cases:ActionFixture[]=[
   {op:"adopt-existing",label:"核验并使用已有文件",kind:"adopted",job:"media:A",review:{status:"adopt_existing",suggestedFileId:"one"}},
   {op:"replace-source",label:"换源补集",kind:"replaced",job:"media:B",review:{status:"blocked",reasonCode:"no_matching_file",canReplaceSource:true,confirmableFileIds:[]}},
 ];
+vi.mock("../features/auth/AuthContext",()=>({useFileReviewSession:()=>"a".repeat(64)}));
+
 it.each(cases)("已受理的 $op 不会因读取失败误报；两次点击只提交一次",async row=>{
+  localStorage.clear();
   let settle!:()=>void;
   const defer=new Promise<void>(resolve=>{settle=resolve});
   const onConfirmed=vi.fn();
@@ -26,12 +29,12 @@ it.each(cases)("已受理的 $op 不会因读取失败误报；两次点击只�
     return json({files:[{fileId:"one",name:"sample",size:9}],recovery:{
       taskVersion:"t1",transferVersion:"v1",...row.review}});
   }));
-  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><TransferFilePicker taskId="A" single
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><TransferFilePicker taskId="A" coordinate={{subscriptionId:"sub",season:1,episode:3}} single
     onDone={onDone} onSelectTask={()=>undefined} onConfirmed={onConfirmed}/></MemoryRouter></QueryClientProvider>);
   const button=await screen.findByRole("button",{name:row.label});
   fireEvent.click(button);fireEvent.click(button);
   expect(writes).toEqual(["/api/v1/tasks/A/"+row.op]);settle();
-  await waitFor(()=>expect(onConfirmed).toHaveBeenCalledWith({kind:row.kind,jobId:row.job},undefined));
+  await waitFor(()=>expect(onConfirmed).toHaveBeenCalledWith({kind:row.kind,jobId:row.job,source:"media:A",scope:"a".repeat(64),subscriptionId:"sub",season:1,episode:3},undefined));
   await waitFor(()=>expect(onDone).toHaveBeenCalledTimes(1));
   expect(screen.queryByText("刷新失败")).toBeNull();
   fireEvent.click(button);expect(writes).toHaveLength(1);

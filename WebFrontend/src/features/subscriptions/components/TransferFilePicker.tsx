@@ -5,10 +5,11 @@ import { useLatestMutation } from "../../../shared/useLatestMutation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { PriorFileRecord } from "../../jobs/components/PriorFileRecord";
-import { fileReviewSuccessMessage, matchesFileRejection, mediaReceiptId, parseFileReceipt, type FileReviewKind, type FileReviewReceipt } from "../../jobs/fileReviewReceipt";
+import { fileReviewSuccessMessage, matchesFileRejection, parseFileReceipt, type FileReviewKind } from "../../jobs/fileReviewReceipt";
 import { jobDetailUrl } from "../../jobs/presentation";
+import { reserveFileReview, releaseFileReview, markFileReviewAccepted, useFileReviewLock, useVerifiedFileReceipt, type FileCoordinate, type ScopedFileReceipt } from "../../jobs/fileReviewState";
 import { createRequestId } from "../../../requestId";
 import { api, ApiError, post } from "../../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading } from "../../../shared/ui";
@@ -35,32 +36,34 @@ type ReviewTarget = { task: ReviewTask; transferId: string };
 const manifestSavedMessage = "已保存原下载清单";
 
 export function TransferFileDialog({
-  taskId, episode, verify, onClose, onDone, onConfirmed, single = false,
+  taskId, episode, coordinate: initialCoordinate, verify, onClose, onDone, onConfirmed, single = false,
 }: {
   taskId: string; single?: boolean;
   episode: string | null;
+  coordinate: FileCoordinate;
   verify: boolean;
   onClose: () => void;
   onDone: (task?: ReviewTask) => Promise<void>;
-  onConfirmed: (receipt: FileReviewReceipt) => void;
+  onConfirmed: (receipt: ScopedFileReceipt) => void;
 }) {
   const [target, setTarget] = useState<ReviewTarget>();
-  const [last, setLast] = useState<{ receipt: FileReviewReceipt; source: string }>();
+  const [last, setLast] = useState<ScopedFileReceipt>();
   const [readDirectory, setReadDirectory] = useState(false);
   const activeTask = target?.task;
   const activeTaskId = activeTask?.taskId ?? taskId;
   const coordinate = activeTask ? (activeTask.episode ? `${activeTask.season}x${activeTask.episode}` : null) : episode;
+  const verifiedLast = useVerifiedFileReceipt(last).verified;
   const title = verify ? "核对原下载目录" : filesDialogTitle(coordinate);
   return (
     <Dialog title={activeTask ? `${activeTask.title} · ${title}` : title} onClose={onClose}>
-      {last && <p className="action-notice success" role="status">{fileReviewSuccessMessage(last.receipt.kind)}{" "}
-        {mediaReceiptId(last.receipt.jobId) && <Link to={jobDetailUrl(last.receipt.jobId)}
-          state={{ fileReceiptOrigin: { result: last.receipt.jobId, task: last.source } }}>查看任务结果</Link>}
+      {verifiedLast && <p className="action-notice success" role="status">{episodeCode(verifiedLast.season, verifiedLast.episode)} · {fileReviewSuccessMessage(verifiedLast.kind)}{" "}
+        <Link to={jobDetailUrl(verifiedLast.jobId)} state={{ fileReceiptOrigin: { receipt: verifiedLast } }}>查看任务结果</Link>
       </p>}
       {verify && !readDirectory ? <Button variant="outline" onClick={() => setReadDirectory(true)}>查询 115 目录</Button> :
       <TransferFilePicker
         key={activeTaskId}
         taskId={activeTaskId} single={single}
+        coordinate={activeTask ?? initialCoordinate}
         expectedTransferId={target?.transferId}
         verify={verify}
         onDone={() => onDone(activeTask)}
@@ -73,7 +76,7 @@ export function TransferFileDialog({
             onConfirmed(result);
             return;
           }
-          setLast({receipt: result, source: "media:" + activeTaskId});
+          setLast(result);
           setTarget(next);
         }}
       />}
@@ -83,6 +86,7 @@ export function TransferFileDialog({
 
 export function TransferFilePicker({
   taskId,
+  coordinate,
   onDone,
   onSelectTask,
   onConfirmed,
@@ -90,16 +94,21 @@ export function TransferFilePicker({
   expectedTransferId,single=false,
 }: {
   taskId: string;
+  coordinate: FileCoordinate;
   verify?: boolean;
   expectedTransferId?: string;single?:boolean;
   onDone: () => Promise<void>;
   onSelectTask: (next: ReviewTarget) => void;
-  onConfirmed: (receipt: FileReviewReceipt, next?: ReviewTarget) => void;
+  onConfirmed: (receipt: ScopedFileReceipt, next?: ReviewTarget) => void;
 }) {
+  const guard = useFileReviewLock(taskId);
+  const blockedOnce = useRef(false);
+  if (guard.blocked) blockedOnce.current = true;
+  const remoteVerify = verify && !blockedOnce.current;
   const files = useQuery({
-    queryKey: ["transfer-files", taskId, verify],
+    queryKey: ["transfer-files", taskId, remoteVerify, guard.scope],
     queryFn: ({ signal }) => api<components["schemas"]["TransferFilePage"]>(
-      `/api/v1/tasks/${encodeURIComponent(taskId)}/transfer-files${verify ? "?verify=true" : ""}`,
+      `/api/v1/tasks/${encodeURIComponent(taskId)}/transfer-files${remoteVerify ? "?verify=true" : ""}`,
       { signal },
     ),
     refetchOnMount: "always",
@@ -109,28 +118,23 @@ export function TransferFilePicker({
     retry: false,
   });
   const action = useActionFeedback();
-  const location = useLocation();
-  const navigate = useNavigate();
   const mounted = useRef(false);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const locked = useRef(false);
   const [uncertain, setUncertain] = useState(false);
+  const [storageFailed, setStorageFailed] = useState(false);
   const source = "media:" + taskId;
   const submit = (op: string, body: unknown, kind: FileReviewKind, next?: ReviewTarget) => {
-    if (locked.current || uncertain || location.state?.uncertainFileAction === taskId) return;
+    if (locked.current || uncertain || storageFailed || !guard.scope || guard.blocked || !files.isFetchedAfterMount || files.error || files.isFetching) return;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(coordinate.subscriptionId) || !Number.isSafeInteger(coordinate.season) ||
+      coordinate.season < 0 || !Number.isSafeInteger(coordinate.episode) || coordinate.episode < 0) return;
+    const requestId = createRequestId();
+    const scope = guard.scope;
+    if (!reserveFileReview(scope, taskId, op, requestId)) { setStorageFailed(true); return; }
     locked.current = true;
-    // If the tab reloads while POST is in flight, this history entry can only
-    // read the task. An unacknowledged response must not re-enable the POST.
-    const page = location.pathname + location.search;
-    navigate(page, { replace: true, state: { ...location.state, uncertainFileAction: taskId } });
     void action.run(async () => {
-      const unknownResult = () => {
-        if (!mounted.current) return;
-        setUncertain(true);
-        navigate(page, { replace:true, state:{ ...location.state, uncertainFileAction:taskId } });
-      };
+      const unknownResult = () => { if (mounted.current) setUncertain(true); };
       let result: components["schemas"]["TaskActionResult"];
-      const requestId = createRequestId();
       try {
         result = await api(`/api/v1/tasks/${encodeURIComponent(taskId)}/${op}`, {
           method: "POST", headers: { "X-AutoMedia-Review-Request": requestId }, body: JSON.stringify(body),
@@ -138,7 +142,7 @@ export function TransferFilePicker({
       } catch (error) {
         if (error instanceof ApiError && matchesFileRejection(error.status, error.reviewRejection, taskId, op, requestId)) {
           locked.current = false; // Explicit rejection, not an accepted command.
-          if (mounted.current) navigate(page, { replace: true, state: { ...location.state, uncertainFileAction: null } });
+          releaseFileReview(scope, taskId, op, requestId);
           throw error;
         }
         unknownResult();
@@ -146,7 +150,8 @@ export function TransferFilePicker({
       }
       const receipt = parseFileReceipt(source, kind, result);
       if (!receipt) { unknownResult(); return; }
-      if (mounted.current) onConfirmed(receipt, next);
+      markFileReviewAccepted(scope, taskId, op, requestId);
+      if (mounted.current && receipt.jobId) onConfirmed({ ...coordinate, kind: receipt.kind, source, jobId: receipt.jobId, scope }, next);
       // Settlement is independent of rendering the next snapshot. Never enable a
       // duplicate command or report failure if a later cache refresh fails.
       await Promise.resolve().then(() => onDone()).catch(() => undefined);
@@ -160,10 +165,6 @@ export function TransferFilePicker({
     setPendingRecheckRead(null);
     if (!result.manifestSaved) throw result.error;
   };
-  if (uncertain || (!locked.current && location.state?.uncertainFileAction === taskId)) return <section>
-    <p role="status">未收到提交结果。请先查看原任务，不要重复提交。</p>
-    <Button asChild variant="outline"><Link to={jobDetailUrl(source)}>查看原任务</Link></Button>
-  </section>;
   if (files.isLoading) return <Loading />;
   if (files.error) {
     if (verify) return <section>
@@ -181,6 +182,12 @@ export function TransferFilePicker({
       )}>刷新清单</Button>
     </section>;
   }
+  if (!files.isFetchedAfterMount || files.isFetching && !files.data) return <Loading />;
+  if (storageFailed || guard.unavailable) return <Empty hint="当前会话无法安全记录提交，请重新登录或启用本站存储。">暂时不能提交</Empty>;
+  if (uncertain || (guard.blocked && !locked.current)) return <section>
+    <p role="status">{guard.recorded ? "已有提交记录。请先查看原任务，不要重复提交。" : "未收到提交结果。请先查看原任务，不要重复提交。"}</p>
+    <Button asChild variant="outline"><Link to={jobDetailUrl(source)}>查看原任务</Link></Button>
+  </section>;
   const rows = files.data?.files || [];
   const recovery = files.data?.recovery;
   if (!verify && !recovery) return <Empty>没有可执行的文件核对记录</Empty>;

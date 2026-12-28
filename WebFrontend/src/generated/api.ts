@@ -6471,6 +6471,8 @@ export interface components {
             authenticated: true;
             /** Csrftoken */
             csrfToken: string;
+            /** Filereviewscope */
+            fileReviewScope: string;
         };
         /** LogoutResult */
         LogoutResult: {
@@ -7982,6 +7984,8 @@ export interface components {
             authenticated: boolean;
             /** Csrftoken */
             csrfToken: string | null;
+            /** Filereviewscope */
+            fileReviewScope: string | null;
         };
         /** SettingsInventoryConfig */
         SettingsInventoryConfig: {

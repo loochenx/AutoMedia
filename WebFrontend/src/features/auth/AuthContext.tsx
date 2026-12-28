@@ -23,6 +23,7 @@ import { writeStored } from "../../storage";
 interface AuthState {
   loading: boolean;
   authenticated: boolean;
+  fileReviewScope: string | null;
   reconnecting?: boolean;
   reconnectInfo: { problem?: number; next?: number };
   notice: string;
@@ -32,11 +33,18 @@ interface AuthState {
 }
 
 const AuthContext = createContext<AuthState | null>(null);
+const validReviewScope = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value) ? value : null;
+
+export function useFileReviewSession(): string | null {
+  const auth = useContext(AuthContext);
+  return auth?.authenticated ? auth.fileReviewScope : null;
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const client = useQueryClient();
   const [loading, setLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
+  const [fileReviewScope, setFileReviewScope] = useState<string | null>(null);
   const [reconnectInfo, setReconnectInfo] = useState<{ problem?: number; next?: number }>({});
   const [notice, setNotice] = useState("");
   const [reconnecting, setReconnecting] = useState(false);
@@ -56,6 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signedOut = useCallback(() => {
     activeSession.current = null;
+    setFileReviewScope(null);
     configureApi({ csrf: null });
     setAuthenticated(false);
     setReconnecting(false);
@@ -93,6 +102,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           activeSession.current = session.csrfToken;
           configureApi({ csrf: session.csrfToken });
+          setFileReviewScope(validReviewScope(session.fileReviewScope));
           setAuthenticated(true);
           setReconnecting(false);
         } else if (session?.authenticated === false) signedOut();
@@ -104,6 +114,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } else {
           // Neither a disconnected NAS nor a proxy/rate limit invalidates credentials.
           configureApi({ csrf: null });
+          setFileReviewScope(null);
           setAuthenticated(false);
           setReconnecting(true);
           const status = error instanceof ApiError ? error.status : 0;
@@ -149,7 +160,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     client.clear();
     setNotice("");
     setReconnecting(false);
+    if (activeSession.current !== null && activeSession.current !== session.csrfToken) resetWorkspace(value => value + 1);
     activeSession.current = session.csrfToken;
+    setFileReviewScope(validReviewScope(session.fileReviewScope));
     configureApi({ csrf: session.csrfToken });
     setAuthenticated(true);
     setLoading(false);
@@ -180,7 +193,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider key={workspaceGeneration} value={{ loading, authenticated, reconnecting, reconnectInfo, notice, login, logout, updateAccount }}>
+    <AuthContext.Provider key={workspaceGeneration} value={{ loading, authenticated, fileReviewScope, reconnecting, reconnectInfo, notice, login, logout, updateAccount }}>
       {children}
     </AuthContext.Provider>
   );

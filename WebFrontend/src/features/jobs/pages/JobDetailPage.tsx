@@ -7,7 +7,8 @@ import { relatedJobOrigin } from "../jobListOrigin";
 import { decisionHref,useDecisionLinks } from "../decisionInbox";
 import { BlockedSources } from "../components/BlockedSources";
 import { TransferFacts } from "../components/TransferFacts";
-import { mediaReceiptId } from "../fileReviewReceipt";
+import { useVerifiedFileReceipt } from "../fileReviewState";
+import { useFileReviewSession } from "../../auth/AuthContext";
 import { PriorFileRecord } from "../components/PriorFileRecord";
 import { TransferRecord } from "../components/TransferRecord";
 import { ReviewNextLink } from "../components/ReviewNextLink";
@@ -97,6 +98,7 @@ export function JobDetailPage() {
     queryKey: ["job", jobId],
     queryFn: ({ signal }) => api<JobDetail>(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { signal }),
     enabled: Boolean(jobId),
+    ...(returnState?.fileReceiptOrigin || returnState?.fileReviewSourceReturn ? {refetchOnMount: "always" as const} : {}),
     retry: (attempt, error) => attempt < 1 && transientReadError(error),
     refetchInterval: query => {
       const job = query.state.data;
@@ -201,7 +203,7 @@ export function JobDetailPage() {
   const logWindow = jobLogWindow(job);
   return (
     <>
-      {!returnState?.decision && <BackLink />}
+      {!returnState?.decision && <BackLink authorized={!stale && detail.isFetchedAfterMount && job.id === jobId} />}
       <ReviewNextLink/>
       <PageHeader title={job.title || "任务详情"} />
       {!stale && confirmation.element}
@@ -353,12 +355,18 @@ export function JobDetailPage() {
   );
 }
 
-function BackLink() {
+function BackLink({authorized = false}: {authorized?: boolean} = {}) {
   const { state, search: locationSearch } = useLocation();
   const {jobId = ""} = useParams();
-  const source = state?.fileReceiptOrigin;
-  if (source?.result === jobId && mediaReceiptId(source.task) && source.task !== jobId)
-    return <DetailBackLink to={jobDetailUrl(source.task)} state={source.parent}>返回原任务</DetailBackLink>;
+  const scope = useFileReviewSession();
+  const origin = state?.fileReceiptOrigin;
+  const verified = useVerifiedFileReceipt(authorized && origin?.receipt?.jobId === jobId ? origin.receipt : null).verified;
+  if (verified && verified.source !== jobId)
+    return <DetailBackLink to={jobDetailUrl(verified.source)} state={{fileReviewSourceReturn: {receipt:verified, parent:origin.parent}}}>返回原任务</DetailBackLink>;
+  if (verified && verified.source === jobId) return <FileReviewSourceReturn value={origin} jobId={jobId} scope={scope}/>;
+  if (origin) return <DetailBackLink to="/jobs">返回任务中心</DetailBackLink>;
+  const sourceVisit = state?.fileReviewSourceReturn;
+  if (sourceVisit) return authorized ? <FileReviewSourceReturn value={sourceVisit} jobId={jobId} scope={scope}/> : <DetailBackLink to="/jobs">返回任务中心</DetailBackLink>;
   const inbox = readInboxReturn(state?.inboxReturn, jobId);
   if (inbox) return <DetailBackLink to={inbox.inboxPath+(inbox.search ? "?"+inbox.search : "")} state={{reviewFocus:inbox.originId,reviewFocusExact:true}}>返回待办</DetailBackLink>;
   const gaps = gapOriginUrl(new URLSearchParams(locationSearch), state?.gapSearch);
@@ -369,4 +377,23 @@ function BackLink() {
     return <DetailBackLink to={state.subscriptionBack} state={{ ...state.subscriptionParentState, taskOriginKey: state.taskOriginKey }}>返回订阅</DetailBackLink>;
   }
   return <DetailBackLink to={jobReturnUrl(state)} state={state?.rowAnchor ? { rowAnchor: state.rowAnchor } : undefined}>返回任务中心</DetailBackLink>;
+}
+
+
+function FileReviewSourceReturn({value, jobId, scope}: {value: {receipt?: unknown; parent?: Record<string, unknown>}; jobId:string; scope: string | null}) {
+  const proof = useVerifiedFileReceipt(value.receipt);
+  const receipt = proof.verified;
+  if (!scope || receipt?.scope !== scope || receipt.source !== jobId) return <DetailBackLink to="/jobs">返回任务中心</DetailBackLink>;
+  const parent = value.parent as { subscriptionBack?: string; subscriptionParentState?: Record<string,unknown>; fileReviewEntryBack?: {scope?:string; url?:string; state?:Record<string,unknown>}; gapSearch?:string; inboxReturn?:unknown } | undefined;
+  const sourceSub = `/subscriptions/${encodeURIComponent(receipt.subscriptionId)}?episode=${receipt.season}x${receipt.episode}`;
+  const inbox = readInboxReturn(parent?.inboxReturn, jobId);
+  if (inbox) return <DetailBackLink to={inbox.inboxPath+(inbox.search ? "?" + inbox.search : "")} state={{reviewFocus:inbox.originId, reviewFocusExact:true}}>返回待办</DetailBackLink>;
+  const entry = parent?.fileReviewEntryBack;
+  if (entry && entry.scope === scope && typeof entry.url === "string" && /^\/subscriptions\/[a-zA-Z0-9%_-]+(?:\?|$)/.test(entry.url) && entry.url !== sourceSub) return <>
+    <DetailBackLink to={sourceSub}>返回订阅</DetailBackLink>
+    <DetailBackLink to={entry.url} state={entry.state}>返回操作入口</DetailBackLink>
+  </>;
+  const back = parent?.subscriptionBack;
+  return <DetailBackLink to={typeof back === "string" && back.startsWith(sourceSub.split("?")[0] + "?") ? back : sourceSub}
+    state={parent?.subscriptionParentState}>返回订阅</DetailBackLink>;
 }
