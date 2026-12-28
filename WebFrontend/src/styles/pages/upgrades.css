@@ -26,11 +26,11 @@
   outline:2px solid currentColor; outline-offset:2px;
 }
 @media (max-width: 520px) {
-  .resource-storage-nav .button-link,.resource-storage .upgrade-row :is(a,button,summary),
+  .resource-storage-nav [data-slot="button"],.resource-storage .upgrade-row :is(a,button,summary),
   .upgrade-center .work-tabs > button,.upgrade-center .upgrade-fields select {
     min-height:44px;
   }
-  .resource-storage-nav .button-link,.resource-storage .upgrade-row :is(a,summary) {
+  .resource-storage-nav [data-slot="button"],.resource-storage .upgrade-row :is(a,summary) {
     display:inline-flex; align-items:center;
   }
   .resource-storage input,.resource-storage select { font-size:16px; }

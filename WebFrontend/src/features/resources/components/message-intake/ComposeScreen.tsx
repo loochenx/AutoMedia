@@ -1,3 +1,8 @@
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { NativeCheckbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { useMemo, useState } from "react";
 import { Empty, ErrorState, Loading } from "../../../../shared/ui";
 import { gapLabel, pickLabel, seasonLabel, useIntakeSubscriptions } from "./intakeShared";
@@ -34,9 +39,9 @@ export function ComposeScreen({
 
   return (
     <section className="pack-panel">
-      <label className="field-group">
+      <Label className="field-group">
         <span>消息原文</span>
-        <textarea
+        <Textarea
           id="message-text"
           rows={6}
           value={text}
@@ -44,17 +49,17 @@ export function ComposeScreen({
           placeholder="把频道里那段消息整段贴进来，链接、访问码、集数说明都留着"
           onChange={event => setText(event.target.value)}
         />
-      </label>
+      </Label>
       <p className="form-hint">可批量粘贴 115 分享、电驴或磁力链接，自动识别访问码。</p>
-      <label className="field-group">
+      <Label className="field-group">
         <span>比对哪几部</span>
-        <input
+        <Input
           id="message-subscription-search"
           value={query}
           placeholder="搜索订阅标题"
           onChange={event => setQuery(event.target.value)}
         />
-      </label>
+      </Label>
       <p className="form-hint">至少选一部，只比对所选订阅。</p>
       {subscriptions.isLoading ? (
         <Loading />
@@ -65,10 +70,9 @@ export function ComposeScreen({
       ) : (
         <div className="pack-rows">
           {options.map(item => (
-            <label className={`pack-row${picked.has(item.id) ? " is-picked" : ""}`} key={item.id}>
+            <Label className={`pack-row${picked.has(item.id) ? " is-picked" : ""}`} key={item.id}>
               <span className="pack-pick">
-                <input
-                  type="checkbox"
+                <NativeCheckbox
                   disabled={busy}
                   checked={picked.has(item.id)}
                   aria-label={pickLabel(item)}
@@ -82,14 +86,14 @@ export function ComposeScreen({
               <span className="pack-meta">
                 <span className="muted">{gapLabel(item)}</span>
               </span>
-            </label>
+            </Label>
           ))}
         </div>
       )}
       <div className="pack-foot">
-        <button className="primary" disabled={busy || !text.trim() || !picked.size} onClick={onPreview}>
+        <Button disabled={busy || !text.trim() || !picked.size} onClick={onPreview}>
           看看能补什么
-        </button>
+        </Button>
       </div>
     </section>
   );

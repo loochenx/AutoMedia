@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { EpisodeFactsDisclosure } from "../../jobs/components/TransferFacts";
 import { type RefObject } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -121,7 +122,7 @@ export function EpisodeSection({
       <div ref={gridRef}>
         {!visible.length ? (
           <Empty action={bucket !== "all" && episodes.length > 0 && (
-            <button type="button" onClick={() => onBucket("all")}>查看全部分集</button>
+            <Button variant="outline" type="button" onClick={() => onBucket("all")}>查看全部分集</Button>
           )}>
             {previous && bucket === "pending" ? "上次核对没有缺集" : previous && bucket === "library" ? "上次核对没有已入库的分集" : BUCKET_EMPTY[bucket] || "还没有分集记录"}
           </Empty>
@@ -206,24 +207,24 @@ export function EpisodeCard({
       {!movie && episode.episodeWork && !previousEmptySearch && !channelSearchHistory(episode.episodeWork) && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
       {taskId && episode.watchReason !== "inactive" && episode.inventoryState !== "present" && <EpisodeFactsDisclosure taskId={taskId}/>}
       {!movie && taskId && episode.inventoryState !== "present" &&
-        <Link className="button-link" data-poster-id={originId}
+        <Button asChild variant="outline"><Link data-poster-id={originId}
           onClick={event => {
             if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) rememberTask?.(originId);
           }}
-          to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search, subscriptionParentState: state, taskOriginKey: key }}>{episode.watchReason && !["inactive", "no_selectable_source"].includes(episode.watchReason) ? "查看转存记录" : "查看任务"}</Link>}
+          to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search, subscriptionParentState: state, taskOriginKey: key }}>{episode.watchReason && !["inactive", "no_selectable_source"].includes(episode.watchReason) ? "查看转存记录" : "查看任务"}</Link></Button>}
       {movie && taskId && canAct && (
         <div className="episode-actions">
           {episode.deliveryHeld && episode.canConfirmFile &&
-            <button className="primary" onClick={() => onConfirmFile(episode)}>核对原转存</button>}
-          {episode.deliveryHeld ? <Link className="button-link" to={jobDetailUrl(`media:${taskId}`)}>查看任务</Link> : <>
-            {reviewNumbering && <button className="primary" onClick={() => onReviewNumbering(episode)}>核对资源编号</button>}
-            {refreshResources && <button disabled={busy} onClick={refreshResources}>资源刷新</button>}
-            {episode.canSelectCandidate && <button className="primary" onClick={() => onSelectSource(episode)}>选源</button>}
-            {episode.canConfirmFile && <button className="primary" onClick={() => onConfirmFile(episode)}>查看文件处理方式</button>}
-            {canCheckTransfer && <button onClick={() => onConfirmFile(episode)}>核对原文件</button>}
-            {episode.canRetry && <button disabled={busy} onClick={() => onRetry(taskId)}>重试</button>}
-            {episode.canCancel && <button disabled={busy} onClick={() => onCancel(taskId)}>取消本次任务</button>}
-            {episode.canResearch && <button disabled={busy} onClick={() => onResearch(taskId)}>重新匹配</button>}
+            <Button type="button" onClick={() => onConfirmFile(episode)}>核对原转存</Button>}
+          {episode.deliveryHeld ? <Button asChild variant="outline"><Link to={jobDetailUrl(`media:${taskId}`)}>查看任务</Link></Button> : <>
+            {reviewNumbering && <Button type="button" onClick={() => onReviewNumbering(episode)}>核对资源编号</Button>}
+            {refreshResources && <Button type="button" variant="outline" disabled={busy} onClick={refreshResources}>资源刷新</Button>}
+            {episode.canSelectCandidate && <Button type="button" onClick={() => onSelectSource(episode)}>选源</Button>}
+            {episode.canConfirmFile && <Button type="button" onClick={() => onConfirmFile(episode)}>查看文件处理方式</Button>}
+            {canCheckTransfer && <Button type="button" variant="outline" onClick={() => onConfirmFile(episode)}>核对原文件</Button>}
+            {episode.canRetry && <Button type="button" variant="outline" disabled={busy} onClick={() => onRetry(taskId)}>重试</Button>}
+            {episode.canCancel && <Button type="button" variant="outline" disabled={busy} onClick={() => onCancel(taskId)}>取消本次任务</Button>}
+            {episode.canResearch && <Button type="button" variant="outline" disabled={busy} onClick={() => onResearch(taskId)}>重新匹配</Button>}
           </>}
         </div>
       )}

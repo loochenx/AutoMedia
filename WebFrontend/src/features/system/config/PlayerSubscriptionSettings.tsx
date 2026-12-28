@@ -1,3 +1,5 @@
+import { CardSection } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy } from "lucide-react";
 import { api, copyText } from "../../../api";
@@ -31,7 +33,7 @@ export function PlayerSubscriptionSettings() {
   const serverOrigin = window.location.origin;
 
   return (
-    <section className="panel">
+    <CardSection>
       <div className="settings-form detail-stack">
         <ActionNotice feedback={action.feedback} />
         <div className="stack-form">
@@ -60,16 +62,16 @@ export function PlayerSubscriptionSettings() {
           <dd>与 AutoMedia 登录密码相同 · {value.tokenLifetimeDays} 天</dd>
         </dl>
         <div className="row-actions">
-          <button
+          <Button variant="outline"
             type="button"
             disabled={action.busy}
             onClick={() => void action.run(() => copyText(serverOrigin), "已复制服务器地址")}
           >
             <Copy size={16} />复制地址
-          </button>
+          </Button>
         </div>
         <details className="secondary-details"><summary>播放器会话管理</summary>
-          <button
+          <Button variant="outline"
             type="button"
             disabled={action.busy}
             onClick={() => confirmation.ask({
@@ -80,10 +82,10 @@ export function PlayerSubscriptionSettings() {
             })}
           >
             断开所有播放器登录
-          </button>
+          </Button>
         </details>
       </div>
       {confirmation.element}
-    </section>
+    </CardSection>
   );
 }

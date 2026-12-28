@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Bell, CheckCheck, ChevronRight, Trash2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -33,7 +34,7 @@ export function NotificationBell({ onOpen }: { onOpen: () => void }) {
   // 还是三十条。
   const label = unreadLabel("通知", unread);
   return (
-    <button
+    <Button variant="ghost" type="button"
       className="notify-bell"
       onClick={(event) => {
         event.currentTarget.focus({ preventScroll: true });
@@ -46,7 +47,7 @@ export function NotificationBell({ onOpen }: { onOpen: () => void }) {
       <Bell size={17} aria-hidden="true" />
       <span>通知</span>
       {unread > 0 && <span className="bell-dot" aria-hidden="true" />}
-    </button>
+    </Button>
   );
 }
 
@@ -95,12 +96,12 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
       className="notification-panel"
       initialFocus=".dialog-close"
       actions={<>
-        {unread > 0 && <button className="quiet notification-action" aria-label="全部标为已读" aria-disabled={action.busy} onClick={(event) => void update("read", event.currentTarget)}>
+        {unread > 0 && <Button variant="ghost" type="button" className="notification-action" aria-label="全部标为已读" aria-disabled={action.busy} onClick={(event) => void update("read", event.currentTarget)}>
           <CheckCheck size={16} aria-hidden="true" />全部已读
-        </button>}
-        {items.length > 0 && <button className="quiet notification-action" aria-label="清空通知" aria-disabled={action.busy} onClick={(event) => void update("clear", event.currentTarget)}>
+        </Button>}
+        {items.length > 0 && <Button variant="ghost" type="button" className="notification-action" aria-label="清空通知" aria-disabled={action.busy} onClick={(event) => void update("clear", event.currentTarget)}>
           <Trash2 size={15} aria-hidden="true" />清空
-        </button>}
+        </Button>}
       </>}
       onClose={onClose}
     >
@@ -108,17 +109,17 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
       {!query.data && (query.isError ? (
         <div className="notification-error">
           <ErrorState error={query.error} />
-          <button type="button" onClick={() => void query.refetch()}>重试</button>
+          <Button variant="outline" type="button" onClick={() => void query.refetch()}>重试</Button>
         </div>
       ) : <Loading />)}
-      {pending!=null && pending>0 && <button type="button" onClick={()=>go("/jobs/inbox")}>待我处理 · 全部 {pending} 项</button>}
+      {pending!=null && pending>0 && <Button variant="outline" type="button" onClick={()=>go("/jobs/inbox")}>待我处理 · 全部 {pending} 项</Button>}
       {conditions.length > 0 && (
         <section className="notification-alerts" aria-label="实时告警">
           {conditions.map(({ id, tone, message, href }) => (
             <div className={`notify-condition ${tone || "warning"}`} key={id}>
               <AlertTriangle size={17} aria-hidden="true" />
               <p>{message}</p>
-              {href && <button className="quiet" onClick={() => go(href)}>去处理 <ChevronRight size={15} aria-hidden="true" /></button>}
+              {href && <Button variant="ghost" type="button" onClick={() => go(href)}>去处理 <ChevronRight size={15} aria-hidden="true" /></Button>}
             </div>
           ))}
         </section>
@@ -126,7 +127,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
       {items.length > 0 && (
         <section className="notification-history" aria-label="历史通知">
           {items.map((item) => (
-            <button
+            <Button variant="outline" type="button"
               className={`notify-item${item.unread ? " unread" : ""}`}
               key={item.id}
               onClick={() => go(jobDetailUrl(item.id))}
@@ -141,7 +142,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
                 {item.error?.message && <small className="notify-why">{item.error.message}</small>}
               </span>
               <ChevronRight size={16} aria-hidden="true" />
-            </button>
+            </Button>
           ))}
         </section>
       )}

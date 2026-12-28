@@ -3,6 +3,7 @@
 import { chromium, expect } from "@playwright/test";
 import { writeFileSync, existsSync } from "node:fs";
 import assert from "node:assert/strict";
+import { loopbackSession } from "./loopback-session.mjs";
 
 const [origin, root, marker] = process.argv.slice(2);
 assert.equal(new URL(origin).hostname, "127.0.0.1");
@@ -18,12 +19,10 @@ const waitMarker = async suffix => {
 };
 const browser = await chromium.launch();
 try {
+  const storageState = await loopbackSession(browser, origin);
   const scenes = await Promise.all([1440, 390, 320].map(async width => {
-    const context = await browser.newContext({viewport:{width,height:900}});
+    const context = await browser.newContext({storageState, viewport:{width,height:900}});
     await context.route("**/*", r => new URL(r.request().url()).origin === origin ? r.continue() : r.abort());
-    assert.equal((await context.request.post(origin + "/api/v1/auth/login", {data:{
-      username:process.env.AUTOMEDIA_ADMIN_USERNAME,password:process.env.AUTOMEDIA_ADMIN_PASSWORD
-    }})).status(),200);
     const page = await context.newPage(), reqs = [];
     page.on("request", r => reqs.push({path:decodeURIComponent(new URL(r.url()).pathname),method:r.method(),body:r.postData()}));
     let hold = null;

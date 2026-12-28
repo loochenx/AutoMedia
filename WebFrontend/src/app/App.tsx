@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { lazy, Suspense } from "react";
 import { LoginPage, UpdateSessionReconnect, useAuth } from "../features/auth/AuthContext";
 
@@ -8,7 +9,7 @@ const AuthenticatedWorkspace = lazy(() =>
 export function PageFailure() {
   return <section className="empty" role="alert">
     <p>页面加载失败</p>
-    <button type="button" className="button" onClick={() => window.location.reload()}>重新加载</button>
+    <Button variant="outline" type="button" onClick={() => window.location.reload()}>重新加载</Button>
   </section>;
 }
 

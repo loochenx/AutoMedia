@@ -1,3 +1,4 @@
+import { Button, PosterButton } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
@@ -126,7 +127,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
           onChange: (value) => update("q", value),
         }}
       >
-        {!archived && <button type="button" aria-pressed={gapsOnly} onClick={toggleGaps}>只看缺集</button>}
+        {!archived && <Button variant="outline" type="button" aria-pressed={gapsOnly} onClick={toggleGaps}>只看缺集</Button>}
         {!archived && <SegmentedFilter
           label="订阅状态"
           value={statusFilter}
@@ -150,8 +151,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
               {shown.map((item) => {
                 const { badge, upcomingRelease } = subscriptionPresentation(item);
                 return (
-                  <button
-                    className="poster-card"
+                  <PosterButton
                     key={item.id}
                     type="button"
                     data-poster-id={item.id}
@@ -168,7 +168,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
                     </div>
                     <strong>{item.title}</strong>
                     <span>{subscriptionSummary(item, upcomingRelease)}</span>
-                  </button>
+                  </PosterButton>
                 );
               })}
             </section>
@@ -176,7 +176,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
             </>
           ) : (
             <Empty action={(keyword || (!archived && (filters.status || gapsOnly))) &&
-              <button type="button" onClick={archived ? () => update("q", "") : reset}>清除筛选</button>}>
+              <Button variant="outline" type="button" onClick={archived ? () => update("q", "") : reset}>清除筛选</Button>}>
               {keyword ? "没有匹配的订阅" : archived ? "暂无归档订阅" : (filters.status || gapsOnly) ? "此分类暂无订阅" : "暂无订阅"}
             </Empty>
           )}

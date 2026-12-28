@@ -1,3 +1,5 @@
+import { NativeDialog } from "@/components/ui/native-dialog";
+import { Button } from "@/components/ui/button";
 import { X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useFormDrafts } from "../../app/navigation/useFormDrafts";
@@ -67,7 +69,7 @@ export function Dialog({
   }, [initialFocus]);
 
   return (
-    <dialog
+    <NativeDialog
       className={`dialog dialog-${presentation}${className ? ` ${className}` : ""}`}
       ref={ref}
       aria-label={title}
@@ -86,20 +88,20 @@ export function Dialog({
         <h2>{title}</h2>
         <div className="dialog-head-actions">
           {actions}
-          <button className="quiet dialog-close" aria-label="关闭" onClick={requestClose}>
+          <Button variant="ghost" size="icon" className="dialog-close" aria-label="关闭" onClick={requestClose}>
             <X size={16} />
-          </button>
+          </Button>
         </div>
       </header>
       <div className="dialog-body">{children}</div>
       {discard && <Dialog title={pendingExit ? "关闭测试窗口？" : "放弃尚未保存的修改？"} presentation="sheet" onClose={() => setDiscard(null)}>
         <p>{pendingExit || "关闭后，本次填写的内容将丢失。"}</p>
         <div className="button-row dialog-footer">
-          <button type="button" onClick={() => setDiscard(null)}>{pendingExit ? "返回测试" : "继续编辑"}</button>
-          <button type="button" className={pendingExit ? "quiet" : "danger"} onClick={() => { reset(); ref.current?.querySelectorAll("form").forEach(form => form.dispatchEvent(new CustomEvent("automedia:form-saved", { bubbles: true }))); ref.current?.close(); }}>{pendingExit ? "关闭窗口" : "放弃修改并关闭"}</button>
+          <Button variant="outline" type="button" onClick={() => setDiscard(null)}>{pendingExit ? "返回测试" : "继续编辑"}</Button>
+          <Button variant={pendingExit ? "ghost" : "destructive"} type="button" onClick={() => { reset(); ref.current?.querySelectorAll("form").forEach(form => form.dispatchEvent(new CustomEvent("automedia:form-saved", { bubbles: true }))); ref.current?.close(); }}>{pendingExit ? "关闭窗口" : "放弃修改并关闭"}</Button>
         </div>
       </Dialog>}
-    </dialog>
+    </NativeDialog>
   );
 }
 
@@ -119,13 +121,12 @@ export function useConfirm() {
     <Dialog title={pending.title} presentation="sheet" onClose={close}>
       <p>{pending.message}</p>
       <div className="button-row">
-        <button onClick={close}>取消</button>
-        <button
-          className={pending.danger === false ? "primary" : "danger"}
+        <Button variant="outline" onClick={close}>取消</Button>
+        <Button variant={pending.danger === false ? "default" : "destructive"}
           onClick={() => { close(); pending.onConfirm(); }}
         >
           {pending.confirmLabel || "确认"}
-        </button>
+        </Button>
       </div>
     </Dialog>
   );

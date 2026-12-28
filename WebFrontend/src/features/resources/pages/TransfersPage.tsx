@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { ChevronRight } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
@@ -109,13 +110,13 @@ export function TransfersPage() {
                         {item.due_at && item.state === "protected" ? " · 保护至 " + dateTimeLabel(item.due_at) : ""}
                       </p>
                     </div>
-                    <Link className="button-link quiet" aria-label="查看批次详情" aria-describedby={`batch-title-${encodeURIComponent(item.id)}`}
+                    <Button asChild variant="ghost"><Link aria-label="查看批次详情" aria-describedby={`batch-title-${encodeURIComponent(item.id)}`}
                       ref={restoreId === item.id ? restoreTarget : undefined}
                       tabIndex={restoreId === item.id ? 0 : undefined}
                       to={`${TRANSFERS_PATH}/${encodeURIComponent(item.id)}${scope}`}
                       state={{ openedTransferBatch: item.id }}>
                       <span>查看批次详情</span><ChevronRight aria-hidden="true" size={18} />
-                    </Link>
+                    </Link></Button>
                   </li>
                 ))}
               </ul>

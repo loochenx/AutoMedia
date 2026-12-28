@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { MoreHorizontal } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useCompactHeader } from "../../hooks";
@@ -51,16 +52,15 @@ export function PageActions({ actions, extra }: { actions: HeaderAction[]; extra
     <div className="page-actions">
       {extra}
       {inline.map((action) => (
-        <button
+        <Button variant={action.danger ? "destructive" : action.primary ? "default" : "outline"}
           key={action.key}
           type="button"
-          className={action.danger ? "danger" : action.primary ? "primary" : undefined}
           disabled={action.disabled}
           aria-busy={action.busy || undefined}
           onClick={action.onSelect}
         >
           {action.icon}{action.label}
-        </button>
+        </Button>
       ))}
       {folded.length > 0 && <MoreMenu items={folded} />}
     </div>
@@ -122,21 +122,21 @@ export function MoreMenu({
         if (event.key === "ArrowUp") { event.preventDefault(); move(event.target, -1); }
       }}
     >
-      <button ref={trigger} aria-expanded={open} aria-haspopup="menu" aria-label={label} onClick={(event) => {
+      <Button variant="outline" ref={trigger} aria-expanded={open} aria-haspopup="menu" aria-label={label} onClick={(event) => {
         if (compact) event.currentTarget.focus({ preventScroll: true });
         setOpen(!open);
       }}>
         <MoreHorizontal size={16} />
-      </button>
+      </Button>
       {open && compact ? (
         <Dialog title={label} presentation="sheet" onClose={() => {
           setOpen(false);
           requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
         }}>
           <div ref={list} className="action-sheet" role="menu">{items.map(item => (
-            <button key={item.key} type="button" role="menuitem" className={item.danger ? "danger" : undefined} disabled={item.disabled} onClick={() => select(item.onSelect)}>
+            <Button variant={item.danger ? "destructive" : "ghost"} key={item.key} type="button" role="menuitem" disabled={item.disabled} onClick={() => select(item.onSelect)}>
               {item.icon}<span>{item.label}{item.hint && <small>{item.hint}</small>}</span>
-            </button>
+            </Button>
           ))}</div>
         </Dialog>
       ) : open && (
@@ -146,10 +146,9 @@ export function MoreMenu({
           ref={list}
         >
           {items.map((item) => (
-            <button
+            <Button variant={item.danger ? "destructive" : "ghost"}
               key={item.key}
               role="menuitem"
-              className={item.danger ? "danger" : undefined}
               disabled={item.disabled}
               aria-describedby={item.hint ? `${hintId}-${item.key}` : undefined}
               onClick={() => select(item.onSelect)}
@@ -159,7 +158,7 @@ export function MoreMenu({
                 {item.label}
                 {item.hint && <small aria-hidden="true" id={`${hintId}-${item.key}`}>{item.hint}</small>}
               </span>
-            </button>
+            </Button>
           ))}
         </div>
       )}

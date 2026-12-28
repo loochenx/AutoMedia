@@ -2,6 +2,7 @@
 import { chromium, expect } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import { loopbackSession } from "./loopback-session.mjs";
 
 const [origin, root, marker] = process.argv.slice(2);
 assert.equal(new URL(origin).hostname, "127.0.0.1");
@@ -9,14 +10,11 @@ const browser = await chromium.launch();
 const mediaPath=`/library/asset:${root}:tv:987654`;
 const paths = ["/subscriptions", "/subscriptions/alias-series", mediaPath, mediaPath+"/wash?season=1&washPreview=1"];
 try {
+  const storageState = await loopbackSession(browser, origin);
   const scenes = await Promise.all(paths.map(async (path, i) => {
-    const context = await browser.newContext({ viewport: { width: i === 1 ? 390 : 1440, height: 900 } });
+    const context = await browser.newContext({ storageState, viewport: { width: i === 1 ? 390 : 1440, height: 900 } });
     await context.route("**/*", route => new URL(route.request().url()).origin === origin
       ? route.continue() : route.abort());
-    const login = await context.request.post(origin + "/api/v1/auth/login", {data: {
-      username: process.env.AUTOMEDIA_ADMIN_USERNAME, password: process.env.AUTOMEDIA_ADMIN_PASSWORD
-    }});
-    assert.equal(login.status(), 200);
     const page = await context.newPage(), times = [];
     const apiPath=i===3?mediaPath:path;
     let navigations = 0, writes = 0, washReads = 0;

@@ -1,3 +1,7 @@
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { NativeCheckbox } from "@/components/ui/checkbox";
 import { useQuery } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
@@ -56,13 +60,12 @@ export function StrmOrphanDialog({ onClose }: { onClose: () => void }) {
       title="STRM 孤儿清单"
       onClose={onClose}
       actions={
-        <button
-          className="danger"
+        <Button variant="destructive" type="button"
           disabled={action.busy || !selected.size}
           onClick={askRemove}
         >
           <Trash2 size={16} />删除所选（{selected.size}）
-        </button>
+        </Button>
       }
     >
       {confirmation.element}
@@ -75,22 +78,21 @@ export function StrmOrphanDialog({ onClose }: { onClose: () => void }) {
       {!!items.length && (
         <>
           <div className="button-row">
-            <button
+            <Button variant="outline"
               type="button"
               disabled={!safe.length}
               onClick={() => setSelected(new Set(safe.map((item) => item.path)))}
             >
               选中可安全删除的 {safe.length} 个
-            </button>
-            <button type="button" disabled={!selected.size} onClick={event => { setSelected(new Set()); markFormSaved(event.currentTarget); }}>
+            </Button>
+            <Button variant="outline" type="button" disabled={!selected.size} onClick={event => { setSelected(new Set()); markFormSaved(event.currentTarget); }}>
               取消选择
-            </button>
+            </Button>
           </div>
           <div className="list">
             {items.map((item) => (
-              <label className="list-row orphan-row" key={item.path}>
-                <input
-                  type="checkbox"
+              <Label className="list-row orphan-row" key={item.path}>
+                <NativeCheckbox
                   checked={selected.has(item.path)}
                   onChange={() => toggle(item.path)}
                 />
@@ -98,8 +100,8 @@ export function StrmOrphanDialog({ onClose }: { onClose: () => void }) {
                   <strong className="break-all">{item.path}</strong>
                   {item.cloudPath && <p className="break-all">{item.cloudPath}</p>}
                 </div>
-                <span className="status">{strmOrphanReasonLabel(item.reason)}</span>
-              </label>
+                <Badge variant="secondary">{strmOrphanReasonLabel(item.reason)}</Badge>
+              </Label>
             ))}
           </div>
         </>

@@ -1,3 +1,8 @@
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { NativeCheckbox, NativeRadio } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
@@ -316,10 +321,10 @@ function UpgradeWorkspace() {
     <div className="upgrade-center">
       <PageHeader
         title="洗版中心"
-        extra={tab === "upgrade-runs" ? <Link className="button-link quiet" to="/resources/transfers">查看获取记录</Link> : undefined}
+        extra={tab === "upgrade-runs" ? <Button asChild variant="ghost"><Link to="/resources/transfers">查看获取记录</Link></Button> : undefined}
       />
       {confirmation.element}
-      {!canonical && params.get("from") === "reviews" && !state?.decision && <Link className="button-link quiet" to={"/jobs?" + reviewSearch.toString()}>返回资源待确认</Link>}
+      {!canonical && params.get("from") === "reviews" && !state?.decision && <Button asChild variant="ghost"><Link to={"/jobs?" + reviewSearch.toString()}>返回资源待确认</Link></Button>}
       <ReviewNextLink />
       <SegmentedFilter
         label="洗版视图"
@@ -336,7 +341,7 @@ function UpgradeWorkspace() {
       />
       {error && <p role="alert">{error.message}</p>}
       {run && action.error instanceof ApiError && action.error.status === 409 && (
-        <button
+        <Button variant="outline"
           disabled={preview.isFetching}
           onClick={() => {
             setSelection([]);
@@ -345,7 +350,7 @@ function UpgradeWorkspace() {
           }}
         >
           核对计划最新状态
-        </button>
+        </Button>
       )}
       {action.isSuccess && !action.variables.url.endsWith("/check") && (
         <p role="status">
@@ -358,9 +363,9 @@ function UpgradeWorkspace() {
       )}
       {(assets.isLoading || rules.isLoading || preview.isLoading) && <p role="status">正在加载…</p>}
       {tab === "upgrade-rules" && !editingRule && (
-        <button className="primary" onClick={() => startRule()}>
+        <Button onClick={() => startRule()}>
           新建规则
-        </button>
+        </Button>
       )}
       {(tab === "upgrade-assets" || editingRule) && assets.data && (
         <section aria-label={editingRule ? "长期规则设置" : "洗版设置"} className="panel-stack">
@@ -369,9 +374,9 @@ function UpgradeWorkspace() {
           ) : (
             <>
               <div className="upgrade-fields">
-                <label>
+                <Label>
                   作品
-                  <select
+                  <NativeSelect
                     aria-label="作品"
                     value={work}
                     disabled={!!originalRule}
@@ -395,12 +400,12 @@ function UpgradeWorkspace() {
                         {(titleCounts.get(workName(a)) ?? 0) > 1 ? " · TMDB " + a.identity.tmdb_id : ""}
                       </option>
                     ))}
-                  </select>
-                </label>
+                  </NativeSelect>
+                </Label>
                 {current?.identity.kind === "tv" && (
-                  <label>
+                  <Label>
                     季
-                    <select
+                    <NativeSelect
                       aria-label="洗版范围"
                       value={season}
                       disabled={!!originalRule}
@@ -420,14 +425,14 @@ function UpgradeWorkspace() {
                         </option>
                       ))}
                       <option value="all">全剧</option>
-                    </select>
-                  </label>
+                    </NativeSelect>
+                  </Label>
                 )}
                 {(current || editingRule) && (
                   <>
-                    <label>
+                    <Label>
                       目标分辨率
-                      <select
+                      <NativeSelect
                         disabled={busy}
                         aria-label="目标分辨率"
                         value={resolution}
@@ -439,50 +444,49 @@ function UpgradeWorkspace() {
                             {n}p
                           </option>
                         ))}
-                      </select>
-                    </label>
-                    <label>
+                      </NativeSelect>
+                    </Label>
+                    <Label>
                       动态范围
-                      <select disabled={busy} value={dynamic.join(",")} onChange={e => setDynamic(e.target.value ? e.target.value.split(",") : [])}>
+                      <NativeSelect disabled={busy} value={dynamic.join(",")} onChange={e => setDynamic(e.target.value ? e.target.value.split(",") : [])}>
                         <option value="">不限</option>
                         {dynamic.length > 1 && <option value={dynamic.join(",")}>{dynamic.join("、")}</option>}
                         {["SDR", "HDR", "DV"].map(v => (
                           <option key={v}>{v}</option>
                         ))}
-                      </select>
-                    </label>
-                    <label>
+                      </NativeSelect>
+                    </Label>
+                    <Label>
                       最低位深
-                      <select disabled={busy} value={depth} onChange={e => setDepth(e.target.value)}>
+                      <NativeSelect disabled={busy} value={depth} onChange={e => setDepth(e.target.value)}>
                         <option value="">不限</option>
                         {[8, 10, 12].map(n => (
                           <option key={n} value={n}>
                             {n} bit
                           </option>
                         ))}
-                      </select>
-                    </label>
+                      </NativeSelect>
+                    </Label>
                   </>
                 )}
                 {editingRule && (
-                  <label>
+                  <Label>
                     检查间隔
-                    <select value={hours} onChange={e => setHours(Number(e.target.value))}>
+                    <NativeSelect value={hours} onChange={e => setHours(Number(e.target.value))}>
                       {[6, 12, 24, 72].map(n => (
                         <option key={n} value={n}>
                           {n} 小时
                         </option>
                       ))}
-                    </select>
-                  </label>
+                    </NativeSelect>
+                  </Label>
                 )}
               </div>
               {!editingRule && current?.identity.kind === "tv" && scopeReady && (
                 <fieldset disabled={busy}>
                   <legend>洗版范围</legend>
-                  <label>
-                    <input
-                      type="radio"
+                  <Label>
+                    <NativeRadio
                       name="upgrade-scope"
                       checked={!pickEpisodes}
                       onChange={() => {
@@ -491,27 +495,26 @@ function UpgradeWorkspace() {
                       }}
                     />
                     {seasonNumber !== null ? "本季全部" : "全剧已入库"} · {matches.length} 集
-                  </label>
-                  <label>
-                    <input type="radio" name="upgrade-scope" checked={pickEpisodes} onChange={() => setPickEpisodes(true)} />
+                  </Label>
+                  <Label>
+                    <NativeRadio name="upgrade-scope" checked={pickEpisodes} onChange={() => setPickEpisodes(true)} />
                     指定集 · 已选 {validIds.length} 集
-                  </label>
+                  </Label>
                   {pickEpisodes && (
                     <div>
                       {matches.map(a => (
-                        <label className="upgrade-choice" key={a.id}>
-                          <input
-                            type="checkbox"
+                        <Label className="upgrade-choice" key={a.id}>
+                          <NativeCheckbox
                             checked={ids.includes(a.id)}
                             onChange={e => setIds(e.target.checked ? [...ids, a.id] : ids.filter(id => id !== a.id))}
                           />
                           {a.path}
-                        </label>
+                        </Label>
                       ))}
                       {ids.length !== validIds.length && (
-                        <button type="button" onClick={() => setIds(validIds)}>
+                        <Button variant="outline" type="button" onClick={() => setIds(validIds)}>
                           移除失效选择
-                        </button>
+                        </Button>
                       )}
                     </div>
                   )}
@@ -526,13 +529,13 @@ function UpgradeWorkspace() {
                       <div>{a.path}</div>
                       {a.ownership === "unknown" && a.versionId && a.bindingVersion ? (
                         <div className="button-row">
-                          <button disabled={busy} onClick={() => bindHistory(a, "user")}>
+                          <Button variant="outline" disabled={busy} onClick={() => bindHistory(a, "user")}>
                             登记个人文件
-                          </button>
+                          </Button>
                           {a.hasReceipt && (
-                            <button disabled={busy} onClick={() => bindHistory(a, "system")}>
+                            <Button variant="outline" disabled={busy} onClick={() => bindHistory(a, "system")}>
                               恢复系统管理
-                            </button>
+                            </Button>
                           )}
                         </div>
                       ) : (
@@ -545,9 +548,9 @@ function UpgradeWorkspace() {
               {editingRule && (
                 <fieldset>
                   <legend>{originalRule ? "编辑长期规则" : "新建长期规则"}</legend>
-                  <label>
+                  <Label>
                     执行方式
-                    <select value={automatic} onChange={e => setAutomatic(e.target.value)}>
+                    <NativeSelect value={automatic} onChange={e => setAutomatic(e.target.value)}>
                       <option value="review">仅检查，留待确认</option>
                       {(canAcquire || automatic === "acquire") && (
                         <option value="acquire" disabled={!canAcquire}>
@@ -564,13 +567,13 @@ function UpgradeWorkspace() {
                           自动获取，核验后替换
                         </option>
                       )}
-                    </select>
-                  </label>
+                    </NativeSelect>
+                  </Label>
                   {current?.identity.kind === "tv" && (
-                    <label>
+                    <Label>
                       排除分集
-                      <input value={excluded} placeholder="S01E05, S01E08" aria-invalid={badExclusions} onChange={e => setExcluded(e.target.value)} />
-                    </label>
+                      <Input value={excluded} placeholder="S01E05, S01E08" aria-invalid={badExclusions} onChange={e => setExcluded(e.target.value)} />
+                    </Label>
                   )}
                   {badExclusions && <p role="alert">排除分集须使用 S01E05 格式，多集用逗号分隔。</p>}
                   {!canAcquire && !canReplace && <p className="muted">当前环境未开放自动获取和换版。</p>}
@@ -582,8 +585,7 @@ function UpgradeWorkspace() {
                 <div className="button-row">
                   {editingRule ? (
                     <>
-                      <button
-                        className="primary"
+                      <Button
                         disabled={
                           busy ||
                           !scopeReady ||
@@ -594,19 +596,18 @@ function UpgradeWorkspace() {
                         onClick={saveRule}
                       >
                         {originalRule ? "保存规则" : "启用长期检查"}
-                      </button>
-                      <button disabled={busy} onClick={() => setRuleDraft(null)}>
+                      </Button>
+                      <Button variant="outline" disabled={busy} onClick={() => setRuleDraft(null)}>
                         取消编辑
-                      </button>
+                      </Button>
                     </>
                   ) : (
-                    <button
-                      className="primary"
+                    <Button
                       disabled={busy || !canPreview || !(resolution || depth || dynamic.length)}
                       onClick={() => send("upgrade-runs", { ...upgradeCommand(), policy, scopeMode, assets: pickEpisodes ? validIds : [] })}
                     >
                       预览洗版
-                    </button>
+                    </Button>
                   )}
                 </div>
               )}

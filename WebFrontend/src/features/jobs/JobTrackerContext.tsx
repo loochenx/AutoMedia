@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import {
   createContext,
   type ReactNode,
@@ -269,13 +270,13 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
     {trackedIds.length > 0 && readState === "loading" && !sorted.length ? <Loading /> :
       sorted.length ? <section className="system-status-list" aria-label="我触发的任务">
         {sorted.map(item => <article className="mini-job list-row" key={item.id}>
-          <button className="mini-job-main" onClick={() => open(item)}>
+          <Button variant="ghost" className="mini-job-main" onClick={() => open(item)}>
             <strong>{item.title}</strong>
             <span>{item.functionLabel ? `${item.functionLabel} · ` : ""}{transferWatchLabel(item.watchReason) ?? ((item.kind !== "media_pipeline" && currentJobStage(item)) || taskStateLabel(item))}</span>
             {item.state === "running" && !transferWatchLabel(item.watchReason) && <progress aria-label="任务进度" max={100} value={item.progress?.percent ?? undefined} />}
-          </button>
+          </Button>
           {item.canRetry && !episodeReviewAction(item) && (
-            <button className="quiet" disabled={action.busy}
+            <Button variant="ghost" disabled={action.busy}
               aria-label={`${jobRetryLabel(item)}：${item.title}`}
               onClick={event => {
                 // WebKit does not always focus a tapped button before the dialog opens.
@@ -284,10 +285,10 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
                   void action.run(() => post(`/api/v1/jobs/${encodeURIComponent(item.id)}/retry`), "已重试"));
               }}>
               {jobRetryLabel(item)}
-            </button>
+            </Button>
           )}
           {["failed", "waiting_user", "waiting_resource"].includes(item.state) && (
-            <button className="icon-button" aria-label={`不再跟进：${item.title}`} onClick={() => dismiss(item.id)}>×</button>
+            <Button variant="outline" size="icon" aria-label={`不再跟进：${item.title}`} onClick={() => dismiss(item.id)}>×</Button>
           )}
         </article>)}
       </section> : readState !== "error" && <Empty>暂无跟进任务</Empty>}

@@ -1,3 +1,8 @@
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { NativeCheckbox } from "@/components/ui/checkbox";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -143,11 +148,11 @@ export function PackFillDialog({
       <p role="status">{receipt.data.episodeCount} 集已排队转存，尚未确认入库。</p>
       <div className="button-row">
         <Link to={"/resources/transfers/"+encodeURIComponent(receipt.data.transferId)}>查看获取批次</Link>
-        <button onClick={() => onClose(receipt.data.transferId)}>{onRestart ? "完成这条" : "完成"}</button>
+        <Button type="button" variant="outline" onClick={() => onClose(receipt.data.transferId)}>{onRestart ? "完成这条" : "完成"}</Button>
       </div>
     </> : <>
       <p role="status">暂未查到原授权，不代表提交失败。请勿再次转存。</p>
-      <button className="primary" onClick={()=>void receipt.refetch()}>核对原授权</button>
+      <Button type="button" onClick={()=>void receipt.refetch()}>核对原授权</Button>
     </>}
   </section>;
 
@@ -162,28 +167,27 @@ export function PackFillDialog({
                 : "上次的扫描还在读目录，读完就能挑。"}
             </p>
             <div className="button-row">
-              <button type="button" onClick={() => setScan(previous.jobId)}>接着挑</button>
+              <Button variant="outline" type="button" onClick={() => setScan(previous.jobId)}>接着挑</Button>
             </div>
           </>
         )}
-        <label className="field-group">
+        <Label className="field-group">
           <span>分享链接</span>
-          <input
+          <Input
             id="pack-url"
             value={url}
             disabled={action.busy}
             placeholder="https://115.com/s/xxxxx?password=1234"
             onChange={(event) => setUrl(event.target.value)}
           />
-        </label>
+        </Label>
         {/* 访问码本来就能从链接里解出来（password / pwd / code / receive_code / p
             五个参数和 #password= 片段都认），但没人说过，于是看着像得先手工拆开。 */}
         <p className="form-hint">
           粘贴完整链接及访问码。预览仅匹配待补集，确认前不转存、不写入资源库。
         </p>
         <div className="pack-foot">
-          <button
-            className="primary"
+          <Button type="button"
             disabled={action.busy || !url.trim()}
             onClick={event => {
               const button = event.currentTarget;
@@ -201,7 +205,7 @@ export function PackFillDialog({
             }}
           >
             开始扫描
-          </button>
+          </Button>
         </div>
         <ActionNotice feedback={action.feedback} />
       </section>
@@ -215,7 +219,7 @@ export function PackFillDialog({
       <section className="pack-panel">
         <ErrorState error={scan.error} />
         <div className="pack-foot">
-          <button onClick={restart}>{backLabel}</button>
+          <Button type="button" variant="outline" onClick={restart}>{backLabel}</Button>
         </div>
       </section>
     );
@@ -228,7 +232,7 @@ export function PackFillDialog({
           {state === "cancelled" ? "扫描已取消" : "这个分享没有读出来"}
         </Empty>
         <div className="pack-foot">
-          <button onClick={restart}>{backLabel}</button>
+          <Button type="button" variant="outline" onClick={restart}>{backLabel}</Button>
         </div>
       </section>
     );
@@ -241,7 +245,7 @@ export function PackFillDialog({
           扫描在后台跑，关掉这个窗口不会打断它；下次打开「手动补集」还是这一次的进度。
         </p>
         <div className="pack-foot">
-          <button
+          <Button type="button" variant="outline"
             disabled={action.busy}
             onClick={() => void action.run(async () => {
               const result = await post(`/api/v1/jobs/${encodeURIComponent(jobId)}/cancel`);
@@ -250,7 +254,7 @@ export function PackFillDialog({
             })}
           >
             取消扫描
-          </button>
+          </Button>
         </div>
         <ActionNotice feedback={action.feedback} />
       </section>
@@ -265,16 +269,16 @@ export function PackFillDialog({
       </p>
       {preview.truncatedNote && <p className="pack-warn">{preview.truncatedNote}</p>}
       <div className="button-row">
-        <button
+        <Button variant="outline"
           type="button"
           disabled={action.busy || selected.length === pickableRows.length}
           onClick={() => setAll(true)}
         >
           全选可选的 {pickableRows.length} 集
-        </button>
-        <button type="button" disabled={action.busy || !selected.length} onClick={() => setAll(false)}>
+        </Button>
+        <Button variant="outline" type="button" disabled={action.busy || !selected.length} onClick={() => setAll(false)}>
           取消选择
-        </button>
+        </Button>
       </div>
       <div className="pack-rows">
         {rows.map((row) => {
@@ -283,9 +287,8 @@ export function PackFillDialog({
           const labels = row.options.length > 1 ? optionLabels(row.options) : [];
           return (
             <div className={`pack-row${choice?.checked ? " is-picked" : ""}`} key={row.taskId}>
-              <label className="pack-pick">
-                <input
-                  type="checkbox"
+              <Label className="pack-pick">
+                <NativeCheckbox
                   checked={Boolean(choice?.checked)}
                   disabled={action.busy || !pickable}
                   aria-label={`选中 ${episodeCode(row.season, row.episode)}`}
@@ -298,11 +301,11 @@ export function PackFillDialog({
                   }))}
                 />
                 <strong>{episodeCode(row.season, row.episode)}</strong>
-              </label>
+              </Label>
               <div className="pack-file">
                 {row.title && <span className="muted">{row.title}</span>}
                 {row.options.length > 1 ? (
-                  <select
+                  <NativeSelect
                     disabled={action.busy}
                     value={choice?.fileId || defaultFileId(row)}
                     aria-label={`${episodeCode(row.season, row.episode)} 的版本`}
@@ -321,7 +324,7 @@ export function PackFillDialog({
                         {fileSizeLabel(option.size)} · {labels[index]}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 ) : (
                   <span className="pack-path" title={row.path || undefined}>{fileLabel(row)}</span>
                 )}
@@ -338,9 +341,8 @@ export function PackFillDialog({
         })}
       </div>
       <div className="pack-foot">
-        <button disabled={action.busy} onClick={restart}>{backLabel}</button>
-        <button
-          className="primary"
+        <Button type="button" variant="outline" disabled={action.busy} onClick={restart}>{backLabel}</Button>
+        <Button type="button"
           disabled={action.busy || !selected.length || !!posted}
           onClick={event => {
             const button = event.currentTarget;
@@ -397,7 +399,7 @@ export function PackFillDialog({
           }}
         >
           转存选中的 {selected.length} 集
-        </button>
+        </Button>
       </div>
       <ActionNotice feedback={action.feedback} />
     </section>

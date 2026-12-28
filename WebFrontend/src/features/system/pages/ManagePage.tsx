@@ -1,3 +1,5 @@
+import { CardSection } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { LogOut } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -57,17 +59,17 @@ export function SystemStatusPage() {
 
   return <>
     <PageHeader title="系统状态" extra={<div className="row-actions">
-      <Link to="/system/logs" className="button-link">
+      <Button asChild variant="outline"><Link to="/system/logs">
         {exceptions.some(([, item]) => !item.disabled) ? "查看异常日志" : "查看运行日志"}
-      </Link>
-      {attention > 0 && <Link to="/jobs/inbox" className="button-link">{attention} 个任务需要处理</Link>}
-      {counts.active > 0 && <Link to="/jobs/queue?state=running" className="button-link">{counts.active} 个任务运行或排队</Link>}
+      </Link></Button>
+      {attention > 0 && <Button asChild variant="outline"><Link to="/jobs/inbox">{attention} 个任务需要处理</Link></Button>}
+      {counts.active > 0 && <Button asChild variant="outline"><Link to="/jobs/queue?state=running">{counts.active} 个任务运行或排队</Link></Button>}
     </div>} />
     <ActionNotice feedback={sessionAction.feedback} />
     <div className="panel-stack">
       {jobs.error && <ErrorState error={jobs.error} />}
       <div className="system-status-grid">
-        <section className="panel" aria-labelledby="service-status-heading">
+        <CardSection aria-labelledby="service-status-heading">
           <div className="panel-head"><h2 id="service-status-heading">服务</h2></div>
           {status.isLoading ? <Loading /> : status.error ? <ErrorState error={status.error} /> : components.length > 0
             ? <div className="system-status-list">
@@ -80,13 +82,13 @@ export function SystemStatusPage() {
               </details>}
             </div>
             : <p className="muted">服务状态未知。</p>}
-        </section>
-        <section className="panel" aria-labelledby="connection-status-heading">
+        </CardSection>
+        <CardSection aria-labelledby="connection-status-heading">
           <div className="panel-head"><h2 id="connection-status-heading">连接</h2></div>
           {dashboard.isLoading ? <Loading /> : dashboard.error ? <ErrorState error={dashboard.error} /> : <div className="system-status-list">
             {syncIssue && <article className="list-row">
               <div><strong>Telegram 频道未及时更新</strong>{lastSync && <p>上次同步 {dateTimeLabel(lastSync)}</p>}</div>
-              <Link className="button-link quiet" to="/system/config/channels">查看频道</Link>
+              <Button asChild variant="ghost"><Link to="/system/config/channels">查看频道</Link></Button>
             </article>}
             <article className="list-row">
               <div><strong>PanSou</strong>{checked && <p>上次检查 {dateTimeLabel(pansou?.lastCheckedAt)}</p>}</div>
@@ -98,9 +100,9 @@ export function SystemStatusPage() {
               <Status {...driveStatus(drive)} />
             </article>) : <article className="list-row"><strong>115 网盘</strong><Status value="warning" label={connections ? "未配置" : "状态未知"} /></article>}
           </div>}
-        </section>
+        </CardSection>
       </div>
-      {!!recentImported.length && <section className="panel" aria-labelledby="recent-imported-heading">
+      {!!recentImported.length && <CardSection aria-labelledby="recent-imported-heading">
         <div className="panel-head">
           <h2 id="recent-imported-heading">最近入库</h2>
         </div>
@@ -108,11 +110,11 @@ export function SystemStatusPage() {
             <div><strong>{task.title || "未命名媒体"}</strong><p>{task.season != null && task.episode != null && (task.season > 0 || task.episode > 0) ? `第 ${task.season} 季第 ${task.episode} 集` : "电影"}</p></div>
             <time dateTime={task.completedAt || task.updatedAt || undefined}>{dateTimeLabel(task.completedAt || task.updatedAt)}</time>
           </article>)}</div>
-      </section>}
+      </CardSection>}
       {auth && <div className="manage-session">
-        <button type="button" className="logout" disabled={sessionAction.busy} onClick={() => void sessionAction.run(auth.logout)}>
+        <Button variant="ghost" type="button" className="logout" disabled={sessionAction.busy} onClick={() => void sessionAction.run(auth.logout)}>
           <LogOut size={18} />退出登录
-        </button>
+        </Button>
       </div>}
     </div>
   </>;

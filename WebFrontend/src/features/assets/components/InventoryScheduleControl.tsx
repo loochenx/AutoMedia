@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -60,22 +61,22 @@ export function InventoryScheduleToggle({ root }: { root: InventoryRoot }) {
     <ActionNotice feedback={action.feedback} />
     <div className="list-row">
       <div><strong className="break-all">{root.path}</strong><p>{scheduleStatus(root)}</p></div>
-      <button type="button" aria-disabled={action.busy} onClick={event => {
+      <Button variant="outline" type="button" aria-disabled={action.busy} onClick={event => {
         if (action.busy) return;
         event.currentTarget.focus({ preventScroll: true });
         setIntent({ id: root.id, path: root.path, seconds: root.schedule.intervalSeconds, enabled });
-      }}>{label}</button>
+      }}>{label}</Button>
     </div>
     {intent && <Dialog title={unchanged ? label + "？" : "扫描计划已变化"} presentation="sheet" onClose={() => setIntent(null)}>
       {unchanged ? <>
         <p className="break-all">{intent.path} · {frequency(root)}{enabled ? "的后续扫描将停止，已开始的扫描不受影响。" : "扫描一次。启用后会尽快安排首次扫描。"}</p>
         <div className="button-row">
-          <button type="button" onClick={() => setIntent(null)}>取消</button>
-          <button type="button" className={enabled ? "danger" : "primary"} disabled={action.busy} onClick={confirm}>
+          <Button variant="outline" type="button" onClick={() => setIntent(null)}>取消</Button>
+          <Button type="button" variant={enabled ? "destructive" : "default"} disabled={action.busy} onClick={confirm}>
             {enabled ? "确认停用" : "确认启用"}
-          </button>
+          </Button>
         </div>
-      </> : <><p>请重新核对目录和计划。</p><button type="button" onClick={() => setIntent(null)}>返回计划</button></>}
+      </> : <><p>请重新核对目录和计划。</p><Button variant="outline" type="button" onClick={() => setIntent(null)}>返回计划</Button></>}
     </Dialog>}
   </>;
 }

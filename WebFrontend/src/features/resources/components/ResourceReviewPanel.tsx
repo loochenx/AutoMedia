@@ -1,3 +1,5 @@
+import { CardSection } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../../../api";
@@ -95,14 +97,14 @@ export function ResourceReviewPanel({search}: {search:string}) {
     {(Object.keys(labels) as Entry["category"][]).map(category=>{
       const group = unique.filter(entry=>entry.category === category);
       if (!group.length) return null;
-      return <section className="panel" key={category} aria-label={labels[category][0]}>
+      return <CardSection key={category} aria-label={labels[category][0]}>
         <h2>{labels[category][0]}</h2>
         <ul className="resource-review-list">{group.map(entry=>
           <li key={entry.id}><span>{entry.title}</span>
-            <Link className="button-link" to={entry.href} state={{jobSearch:search,reviewTrail:order.slice(order.indexOf(entry)+1,order.indexOf(entry)+51).map(item=>item.href)}}>{entry.action}</Link>
+            <Button asChild variant="outline"><Link to={entry.href} state={{jobSearch:search,reviewTrail:order.slice(order.indexOf(entry)+1,order.indexOf(entry)+51).map(item=>item.href)}}>{entry.action}</Link></Button>
           </li>
         )}</ul>
-      </section>;
+      </CardSection>;
     })}
     {upgrades.hasNextPage && <div role="group" aria-label="更多洗版待办"><LoadMore
       loaded={upgrades.data?.pages.reduce((total,page)=>total+page.items.length,0) || 0}

@@ -1,3 +1,7 @@
+import { Label } from "@/components/ui/label";
+import { CardSection } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useQuery } from "@tanstack/react-query";
 import { Check } from "lucide-react";
 import { useState } from "react";
@@ -21,10 +25,10 @@ export function Pansou() {
   if (settings.isLoading) return <Loading />;
   if (settings.error) return <ErrorState error={settings.error} />;
   return (
-    <section className="panel">
+    <CardSection>
       <div className="panel-head">
         <h2>PanSou</h2>
-        <button
+        <Button variant="outline" type="button"
           disabled={action.busy || !address.trim()}
           onClick={() => {
             setTest(null);
@@ -37,7 +41,7 @@ export function Pansou() {
           }}
         >
           <Check size={16} />测试
-        </button>
+        </Button>
       </div>
       <form
         className="settings-form stack-form"
@@ -54,16 +58,15 @@ export function Pansou() {
           }, "已保存", { commitDraft: true, target: event.currentTarget });
         }}
       >
-        <label>服务地址<input value={address} onChange={(event) => setAddress(event.target.value)} /></label>
-        <label>Bearer Token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.pansouTokenConfigured ? "留空保留" : "可留空"} /></label>
+        <Label>服务地址<Input value={address} onChange={(event) => setAddress(event.target.value)} /></Label>
+        <Label>Bearer Token<Input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder={settings.data?.pansouTokenConfigured ? "留空保留" : "可留空"} /></Label>
         <div className="button-row">
-          <button className="primary" disabled={action.busy}>保存设置</button>
+          <Button type="submit" disabled={action.busy}>保存设置</Button>
         </div>
       </form>
       {settings.data?.pansouTokenConfigured && <details className="secondary-details"><summary>凭据管理</summary>
-        <button
+        <Button variant="destructive"
           type="button"
-          className="danger"
           disabled={action.busy}
           onClick={() => confirmation.ask({
             title: "清除 PanSou Token",
@@ -78,7 +81,7 @@ export function Pansou() {
           })}
         >
           清除 Token
-        </button>
+        </Button>
       </details>}
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
@@ -87,6 +90,6 @@ export function Pansou() {
         {!!test.plugins?.length && <p>插件 · {test.plugins.join("、")}</p>}
         {!!test.channels?.length && <p>频道 · {test.channels.join("、")}</p>}
       </details>}
-    </section>
+    </CardSection>
   );
 }

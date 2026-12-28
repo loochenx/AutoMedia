@@ -1,3 +1,7 @@
+import { Label } from "@/components/ui/label";
+import { CardSection } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, patch } from "../../../../api";
@@ -22,7 +26,7 @@ export function TelegramBot() {
   if (settings.error) return <ErrorState error={settings.error} />;
 
   return (
-    <section className="panel">
+    <CardSection>
       <div className="panel-head">
         <h2>Telegram Bot</h2>
       </div>
@@ -48,36 +52,35 @@ export function TelegramBot() {
           );
         }}
       >
-        <label>
+        <Label>
           Bot Token
-          <input
+          <Input
             type="password"
             value={token}
             onChange={event => setToken(event.target.value)}
             placeholder={settings.data?.tgBotTokenConfigured ? "留空保留" : "输入 Token"}
           />
-        </label>
-        <label>
+        </Label>
+        <Label>
           Chat ID
-          <input
+          <Input
             value={chat}
             onChange={event => {
               setChat(event.target.value);
               if (!event.target.value.trim()) setIntake(false);
             }}
           />
-        </label>
+        </Label>
         <SwitchField label="接收转发的消息并补集" checked={intake} disabled={!chat} onChange={setIntake} />
         <div className="button-row">
-          <button className="primary" disabled={action.busy}>保存设置</button>
+          <Button type="submit" disabled={action.busy}>保存设置</Button>
         </div>
       </form>
       {settings.data?.tgBotTokenConfigured && (
         <details className="secondary-details">
           <summary>凭据管理</summary>
-          <button
+          <Button variant="destructive"
             type="button"
-            className="danger"
             disabled={action.busy}
             onClick={() =>
               confirmation.ask({
@@ -94,11 +97,11 @@ export function TelegramBot() {
             }
           >
             清除 Token
-          </button>
+          </Button>
         </details>
       )}
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
-    </section>
+    </CardSection>
   );
 }

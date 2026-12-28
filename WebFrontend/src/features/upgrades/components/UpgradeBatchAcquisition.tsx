@@ -1,3 +1,6 @@
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../../api";
@@ -33,13 +36,13 @@ export function UpgradeBatchAcquisition({run,disabled,onAuthorize}:{run:string;d
       {groups.error && <p role="alert">{groups.error.message}</p>}
       {groups.data?.length===0 && <p>没有可安全合并的同分享候选。可以缩小到一季或逐集核对。</p>}
       {!ticket && !!groups.data?.length && <div className="button-row">
-        <label>选择同分享候选 <select value={picked} disabled={preview.isPending} onChange={event=>{
+        <Label>选择同分享候选 <NativeSelect value={picked} disabled={preview.isPending} onChange={event=>{
           preview.reset();setPicked(event.target.value);
         }}>
           <option value="">请选择</option>
           {groups.data.map(group=><option key={group.id} value={group.id}>{group.title} · {group.count} 集</option>)}
-        </select></label>
-        <button disabled={!picked || preview.isPending} onClick={()=>preview.mutate(picked)}>核对整批文件</button>
+        </NativeSelect></Label>
+        <Button variant="outline" disabled={!picked || preview.isPending} onClick={()=>preview.mutate(picked)}>核对整批文件</Button>
       </div>}
       {preview.isPending && <p role="status">正在核对每集文件，没有提交获取。</p>}
       {preview.error && <p role="alert">{preview.error.message}</p>}
@@ -49,10 +52,10 @@ export function UpgradeBatchAcquisition({run,disabled,onAuthorize}:{run:string;d
           {ticket.items.map(file=><li key={file.itemId}>{file.name} · {(file.size/1024/1024).toFixed(0)} MB</li>)}
         </ul></details>
         <div className="button-row">
-          <button className="primary" onClick={()=>{onAuthorize(ticket.previewId);setTicket(null);preview.reset();}}>
+          <Button onClick={()=>{onAuthorize(ticket.previewId);setTicket(null);preview.reset();}}>
             获取 {ticket.items.length} 个文件，保留原版
-          </button>
-          <button onClick={()=>{setTicket(null);preview.reset();void client.invalidateQueries({queryKey:discoveryKey});}}>返回</button>
+          </Button>
+          <Button variant="outline" onClick={()=>{setTicket(null);preview.reset();void client.invalidateQueries({queryKey:discoveryKey});}}>返回</Button>
         </div>
       </div>}
     </>}

@@ -1,3 +1,5 @@
+import { Loading } from "@/shared/ui/Feedback";
+import { Button } from "@/components/ui/button";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { Suspense } from "react";
 import { matchPath, NavLink, Outlet, useLocation } from "react-router-dom";
@@ -87,17 +89,18 @@ export function ModuleSections({ module }: { module: ModuleKey }) {
   return <>
     <nav className="module-section-nav" aria-label={config.ariaLabel}>
       {config.items.map(({ to, label, end = true }) => (
-        <NavLink
-          key={to}
-          to={to}
-          end={end}
-          onPointerEnter={prefetchers.has(to) ? () => triggerPrefetch(to) : undefined}
-          onFocus={prefetchers.has(to) ? () => triggerPrefetch(to) : undefined}
-        >
-          {label}
-        </NavLink>
+        <Button key={to} variant="ghost" asChild>
+          <NavLink
+            to={to}
+            end={end}
+            onPointerEnter={prefetchers.has(to) ? () => triggerPrefetch(to) : undefined}
+            onFocus={prefetchers.has(to) ? () => triggerPrefetch(to) : undefined}
+          >
+            {label}
+          </NavLink>
+        </Button>
       ))}
     </nav>
-    <Suspense fallback={<div className="empty" role="status">正在加载页面…</div>}><Outlet /></Suspense>
+    <Suspense fallback={<Loading role="status">正在加载页面…</Loading>}><Outlet /></Suspense>
   </>;
 }

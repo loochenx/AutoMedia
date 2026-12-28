@@ -1,3 +1,4 @@
+import { CardSection } from "@/components/ui/card";
 import { EpisodeFactsDisclosure } from "../../jobs/components/TransferFacts";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -68,7 +69,7 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
             <p>云端文件 <strong>{info.summary.files}</strong> 个 · 入库回执 <strong>{info.summary.subscriptionDelivered}</strong> 项</p>
           </div>
           {info.summary.subscriptionRequests > 0 && (
-            <section className="panel" aria-label="订阅交付">
+            <CardSection aria-label="订阅交付">
               <div className="panel-head">
                 <h3>订阅交付</h3>
                 <span className="muted">订阅任务 {info.summary.subscriptionRequests} 项</span>
@@ -85,10 +86,10 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
                   </li>
                 ))}
               </ul>
-            </section>
+            </CardSection>
           )}
           {info.summary.upgradeRequests > 0 && (
-            <section className="panel" aria-label="洗版候选">
+            <CardSection aria-label="洗版候选">
               <div className="panel-head">
                 <h3>洗版候选</h3>
                 <span className="muted">
@@ -122,7 +123,7 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
                   </li>
                 ))}
               </ul>
-            </section>
+            </CardSection>
           )}
           {info.items.length > 0 && (
             <details className="secondary-details">

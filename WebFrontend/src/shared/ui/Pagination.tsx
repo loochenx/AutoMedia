@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 export function LoadMore({
   loaded,
   total,
@@ -16,9 +17,9 @@ export function LoadMore({
     <div className="load-more">
       {failed && <span role="alert">下一页加载失败，已加载的内容仍可查看。</span>}
       {onMore && (
-        <button type="button" disabled={loading} onClick={onMore}>
+        <Button variant="outline" type="button" disabled={loading} onClick={onMore}>
           {loading ? "加载中…" : failed ? "重试加载" : "加载更多"}
-        </button>
+        </Button>
       )}
       <span>
         {onMore && total !== undefined ? `已加载 ${loaded} / 共 ${total} 条`
@@ -52,9 +53,9 @@ export function OffsetPager({
   if (total !== undefined && totalPages !== undefined && offset > 0 && offset >= total) {
     return <nav className="offset-pager" aria-label={label}>
       <span>当前页已无结果 · 共 {total} 条</span>
-      <button type="button" disabled={disabled} onClick={() => onChange((totalPages - 1) * safeLimit)}>
+      <Button variant="outline" type="button" disabled={disabled} onClick={() => onChange((totalPages - 1) * safeLimit)}>
         {totalPages === 1 ? "返回第一页" : "返回最后一页"}
-      </button>
+      </Button>
     </nav>;
   }
   const canPrev = offset > 0;
@@ -71,20 +72,20 @@ export function OffsetPager({
         {totalPages !== undefined ? `第 ${page} / ${totalPages} 页 · 共 ${total} 条` : `第 ${page} 页`}
       </span>
       <div className="button-row">
-        <button
+        <Button variant="outline"
           type="button"
           disabled={disabled || !canPrev}
           onClick={() => onChange(Math.max(0, offset - safeLimit))}
         >
           上一页
-        </button>
-        <button
+        </Button>
+        <Button variant="outline"
           type="button"
           disabled={disabled || !canNext}
           onClick={() => onChange(offset + safeLimit)}
         >
           下一页
-        </button>
+        </Button>
       </div>
     </nav>
   );

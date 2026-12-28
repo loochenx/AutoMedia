@@ -1,3 +1,8 @@
+import { Label } from "@/components/ui/label";
+import { CardSection } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, QrCode } from "lucide-react";
 import { useState } from "react";
@@ -67,10 +72,10 @@ export function Drives() {
   };
   if (drives.isLoading) return <Loading />;
   return (
-    <section className="panel">
+    <CardSection>
       <div className="panel-head">
         <h2>115 网盘</h2>
-        <button className="primary" onClick={() => setAdding(true)}><Plus size={16} />添加网盘</button>
+        <Button type="button" onClick={() => setAdding(true)}><Plus size={16} />添加网盘</Button>
       </div>
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
@@ -114,7 +119,7 @@ export function Drives() {
                   {credentialInvalid || !credentialConfigured
                     ? <DriveCredentialForm drive={drive} onDone={() => void refresh()} />
                     : <details><summary>更换登录</summary><DriveCredentialForm drive={drive} onDone={() => void refresh()} /></details>}
-                  <button disabled={action.busy || circuitOpen || !credentialConfigured || credentialInvalid} onClick={() => void action.run(async () => { const result = await post(`/api/v1/drives/${encodeURIComponent(drive.id)}/capabilities/check`); await refresh(); return result; }, "能力检查完成")}>检查能力</button>
+                  <Button variant="outline" type="button" disabled={action.busy || circuitOpen || !credentialConfigured || credentialInvalid} onClick={() => void action.run(async () => { const result = await post(`/api/v1/drives/${encodeURIComponent(drive.id)}/capabilities/check`); await refresh(); return result; }, "能力检查完成")}>检查能力</Button>
                   <MoreMenu label={`更多操作：${drive.name}`} items={[
                     { key: "test", label: "测试账号", disabled: action.busy || circuitOpen || !credentialConfigured || credentialInvalid, onSelect: () => void action.run(async () => {
                       const result = await post<DriveTestResult>(`/api/v1/drives/${encodeURIComponent(drive.id)}/test`);
@@ -166,7 +171,7 @@ export function Drives() {
             onUnconfirmed={() => setTransferUnconfirmed(true)} />
         </Dialog>
       )}
-    </section>
+    </CardSection>
   );
 }
 
@@ -184,14 +189,14 @@ function DriveForm({ onDone }: { onDone: () => void }) {
   return (
     <>
       <div className="stack-form">
-        <label>云盘名称<input disabled={qr.scanning} value={name} onChange={(event) => setName(event.target.value)} /></label>
-        <label>登录端
-          <select value={loginApp} disabled={qr.scanning} onChange={(event) => setLoginApp(event.target.value)}>
+        <Label>云盘名称<Input disabled={qr.scanning} value={name} onChange={(event) => setName(event.target.value)} /></Label>
+        <Label>登录端
+          <NativeSelect value={loginApp} disabled={qr.scanning} onChange={(event) => setLoginApp(event.target.value)}>
             {qrApps.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
+          </NativeSelect>
+        </Label>
         <p className="form-hint">扫码时保持页面打开；同端登录可能使旧会话失效。</p>
-        <button type="button" disabled={qr.action.busy || qr.scanning} onClick={qr.start}><QrCode size={16} />扫码登录</button>
+        <Button variant="outline" type="button" disabled={qr.action.busy || qr.scanning} onClick={qr.start}><QrCode size={16} />扫码登录</Button>
         <Pan115QrBox
           qrUrl={qr.qrUrl}
           alt="115 登录二维码"
@@ -216,10 +221,10 @@ function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => vo
 
   return (
     <div className={qr.scanning ? "drive-credential scanning" : "drive-credential"}>
-      <select aria-label={`${drive.name} 登录端`} value={loginApp} disabled={qr.scanning} onChange={(event) => setLoginApp(event.target.value)}>
+      <NativeSelect aria-label={`${drive.name} 登录端`} value={loginApp} disabled={qr.scanning} onChange={(event) => setLoginApp(event.target.value)}>
         {qrApps.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </select>
-      <button type="button" disabled={qr.action.busy || qr.scanning} onClick={qr.start}>重新扫码</button>
+      </NativeSelect>
+      <Button variant="outline" type="button" disabled={qr.action.busy || qr.scanning} onClick={qr.start}>重新扫码</Button>
       <Pan115QrBox
         qrUrl={qr.qrUrl}
         alt={`${drive.name} 登录二维码`}
@@ -273,10 +278,10 @@ function TransferTestForm({ drive, onAccepted, onPending, onUnconfirmed }: {
         });
       }}
     >
-      <label>分享 / ed2k / magnet 链接<input name="shareUrl" value={shareUrl} onChange={(event) => setShareUrl(event.target.value)} placeholder="https://115.com/s/… 、ed2k://… 或 magnet:?…" /></label>
-      <label>目标目录 ID<input name="targetCid" inputMode="numeric" value={targetCid} onChange={(event) => setTargetCid(event.target.value)} placeholder="115 中已存在的目录 ID" /></label>
+      <Label>分享 / ed2k / magnet 链接<Input name="shareUrl" value={shareUrl} onChange={(event) => setShareUrl(event.target.value)} placeholder="https://115.com/s/… 、ed2k://… 或 magnet:?…" /></Label>
+      <Label>目标目录 ID<Input name="targetCid" inputMode="numeric" value={targetCid} onChange={(event) => setTargetCid(event.target.value)} placeholder="115 中已存在的目录 ID" /></Label>
       <p className="form-hint">提交真实测试任务，失败不自动重试。</p>
-      <button className="primary" disabled={action.busy || !ready}>提交测试</button>
+      <Button type="submit" disabled={action.busy || !ready}>提交测试</Button>
       {action.busy && <p role="status">正在提交测试，请稍候。</p>}
       <ActionNotice feedback={action.feedback} />
     </form>

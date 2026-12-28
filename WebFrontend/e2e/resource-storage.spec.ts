@@ -20,9 +20,13 @@ test("旧云端文件链接保留分页并跳到资源模块，浏览只读",asy
   await expect(page).toHaveURL(/\/resources\/files\?offset=50/);
   const details = page.getByRole("button", { name: "查看文件详情" });
   await expect(details).toHaveAccessibleDescription("当前文件.mkv");
+  await expect(details).toHaveAttribute("data-slot", "button");
   await details.click();
   await expect(page.getByText("/incoming/原始文件.mkv")).toBeVisible();
-  await expect(page.getByRole("link",{name:"查看原获取批次"})).toHaveAttribute("href","/resources/transfers/batch-2");
+  const origin = page.getByRole("link",{name:"查看原获取批次"});
+  await expect(origin).toHaveAttribute("href","/resources/transfers/batch-2");
+  await expect(origin).toHaveAttribute("data-slot","button");
+  await expect(origin.locator("button")).toHaveCount(0);
   await page.getByRole("dialog").getByRole("button",{name:"关闭"}).click();
   await page.getByRole("link",{name:"回收",exact:true}).click();
   await expect(page.getByRole("button",{name:"保留文件"})).toBeVisible();

@@ -1,3 +1,6 @@
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { NativeRadio } from "@/components/ui/checkbox";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, timedApi } from "../../../api";
@@ -160,13 +163,13 @@ export function WashDiscovery({request,primary,blocked,onBusyChange,onReady}:{
     }
   };
   return <section className="wash-discovery" aria-label="查找资源">
-    <button type="button" className={primary&&!open?"primary":"quiet"} aria-expanded={open} onClick={()=>void show()} disabled={busy||loading}>{open?"收起查找":"查找资源"}</button>
+    <Button type="button" variant={primary && !open ? "default" : "ghost"} aria-expanded={open} onClick={()=>void show()} disabled={busy||loading}>{open?"收起查找":"查找资源"}</Button>
     {busy?<Loading>正在核实所选资源…</Loading>:message?<p role="status">{message}</p>:
       verified?<p role="status">已核实{ready!.result.verifiedEpisodes}{unit}文件范围。</p>:
       cooldown&&stored.marker?.state!=="ready"?<p role="status">上次核实结果未确认，暂不重复核实。</p>:
       cooldown&&stored.marker?.scopeKey===scope?<p className="muted">已检查所选资源。</p>:null}
     {stored.unavailable&&<p role="alert">暂不能记录本次核实。请检查浏览器存储。</p>}
-    {cooldown&&!busy&&!verified&&<button type="button" className="quiet" onClick={()=>callbacks.current.onReady()}>刷新换版清单</button>}
+    {cooldown&&!busy&&!verified&&<Button type="button" variant="ghost" onClick={()=>callbacks.current.onReady()}>刷新换版清单</Button>}
     {open&&<div className="wash-discovery-results">
       {blocked&&!cooldown&&!busy&&<p className="muted">当前暂不能核实资源。</p>}
       {loading?<Loading>正在查找资源…</Loading>:failure?<ErrorState error={failure}/>:catalog&&<>
@@ -175,24 +178,24 @@ export function WashDiscovery({request,primary,blocked,onBusyChange,onReady}:{
         {catalog.items.length>0&&<fieldset className="wash-options" aria-label="待核实资源">
           {catalog.items.map(source=>{
             const checked=verified&&source.id===ready!.sourceId;
-            return <label className="wash-source" key={source.id}>
-              <input type="radio" name="wash-catalog-source" checked={selected===source.id} disabled={unavailable||checked||!canCheck(source)}
+            return <Label className="wash-source" key={source.id}>
+              <NativeRadio name="wash-catalog-source" checked={selected===source.id} disabled={unavailable||checked||!canCheck(source)}
                 onChange={()=>setSelected(source.id)}/>
               <span><strong>{source.name}</strong>{checked?<small>文件范围已核实</small>:!canCheck(source)&&<small>{disabledLabel(source)}</small>}</span>
               <span className="wash-cost">{checked?ready!.result.verifiedEpisodes+unit:"可能覆盖"+source.possibleEpisodes+unit}</span>
-            </label>;
+            </Label>;
           })}
           {catalog.limited&&<p className="muted">仅展示部分资源。</p>}
         </fieldset>}
-        {eligible&&<button type="button" disabled={!canCheck(selectedSource)||unavailable} onClick={()=>selectedSource&&canCheck(selectedSource)&&setConfirm(selectedSource)}>核实所选资源</button>}
+        {eligible&&<Button variant="outline" type="button" disabled={!canCheck(selectedSource)||unavailable} onClick={()=>selectedSource&&canCheck(selectedSource)&&setConfirm(selectedSource)}>核实所选资源</Button>}
       </>}
     </div>}
     {confirm&&<Dialog title="核实此资源？" presentation="sheet" className="wash-dialog" initialFocus="[data-wash-cancel]" onClose={()=>setConfirm(null)}>
       <strong>{confirm.name}</strong>
       <p>可能覆盖{confirm.possibleEpisodes}{unit}</p>
       <p>仅检查所选资源的文件范围，不获取或换版。</p>
-      <div className="button-row dialog-footer"><button type="button" data-wash-cancel onClick={()=>setConfirm(null)}>取消</button>
-      <button type="button" className="primary" disabled={unavailable||!canCheck(selectedSource)} onClick={()=>void perform(confirm)}>确认核实</button></div>
+      <div className="button-row dialog-footer"><Button variant="outline" type="button" data-wash-cancel onClick={()=>setConfirm(null)}>取消</Button>
+      <Button type="button" disabled={unavailable||!canCheck(selectedSource)} onClick={()=>void perform(confirm)}>确认核实</Button></div>
     </Dialog>}
   </section>;
 }

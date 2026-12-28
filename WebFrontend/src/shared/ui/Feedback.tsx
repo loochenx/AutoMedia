@@ -1,9 +1,10 @@
+import { Alert } from "@/components/ui/alert";
 import { LoaderCircle } from "lucide-react";
 import type { ReactNode } from "react";
 
 export function Empty({ children, hint, action }: { children: ReactNode; hint?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="empty">
+    <div data-slot="empty" className="empty">
       <div>
         {children}
         {hint && <p className="empty-hint">{hint}</p>}
@@ -13,17 +14,17 @@ export function Empty({ children, hint, action }: { children: ReactNode; hint?: 
   );
 }
 
-export function Loading({ children }: { children?: ReactNode }) {
-  return <div className="empty loading-state" aria-live="polite">
+export function Loading({ children, role }: { children?: ReactNode; role?: "status" }) {
+  return <div data-slot="loading" className="empty loading-state" aria-live="polite" role={role}>
     <div><LoaderCircle size={18} aria-hidden="true" /><span>{children || "正在加载…"}</span></div>
   </div>;
 }
 
 export function ErrorState({ error }: { error: unknown }) {
   return (
-    <div className="empty error" role="alert">
+    <Alert tone="error" className="empty error">
       {error instanceof Error ? error.message : "加载失败"}
-    </div>
+    </Alert>
   );
 }
 
@@ -34,8 +35,8 @@ export function ActionNotice({
 }) {
   if (!feedback) return null;
   return (
-    <p className={`action-notice ${feedback.tone}`} role="status" aria-live="polite">
+    <Alert tone={feedback.tone} className={`action-notice ${feedback.tone}`} role="status" aria-live="polite">
       {feedback.message}
-    </p>
+    </Alert>
   );
 }

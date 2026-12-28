@@ -1,3 +1,5 @@
+import { CardSection } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -38,13 +40,13 @@ function TelegramIndexSnapshot() {
   });
   const fields = [["正文命中", state.data?.bodyLinkCount], ["实体命中", state.data?.entityLinkCount],
     ["按钮命中", state.data?.buttonLinkCount], ["未解析 115 引用", state.data?.unresolved115Count]] as const;
-  return <section className="panel field-group" aria-labelledby="index-diagnostic-title">
+  return <CardSection className="field-group" aria-labelledby="index-diagnostic-title">
     <h2 id="index-diagnostic-title">最近一次频道索引</h2>
     {state.isPending ? <Loading /> : state.isError ? <p>索引统计暂不可用。</p> : !state.data?.jobId ? <p>尚无索引记录。</p> :
       <><dl className="stat-grid compact">{fields.map(([label, value]) => <div className="detail-grid" key={label}><dt>{label}</dt><dd>{typeof value === "number" ? value.toLocaleString("zh-CN") : "—"}</dd></div>)}</dl>
         <p>下方为全站日志。</p></>}
     <Link to="/config?tab=channels">返回资源频道</Link>
-  </section>;
+  </CardSection>;
 }
 
 export function LogsPanel() {
@@ -120,9 +122,9 @@ export function LogsPanel() {
           {/* 作业还在跑时没有终点，说「起点之后」比编一个「到现在」诚实。 */}
           只看 {windowLabel(since, until)} 这段时间的全站日志
           {oldest && newest && <span> · 现存记录：{windowLabel(oldest, newest)}</span>}
-          <button type="button" onClick={() => patch({ since: "", until: "", level })}>
+          <Button variant="outline" type="button" onClick={() => patch({ since: "", until: "", level })}>
             <X size={14} />看全部
-          </button>
+          </Button>
         </p>
       )}
       <FilterBar
@@ -139,11 +141,11 @@ export function LogsPanel() {
       {logs.isLoading || stillFiltering ? <Loading /> : !logs.data && logs.error ? (
         <div className="detail-stack">
           <ErrorState error={logs.error} />
-          <div className="row-actions"><button type="button" disabled={logs.isFetching} onClick={() => void logs.refetch()}>重试读取</button></div>
+          <div className="row-actions"><Button variant="outline" type="button" disabled={logs.isFetching} onClick={() => void logs.refetch()}>重试读取</Button></div>
         </div>
       ) : !rows.size ? (
-        <Empty action={level === "problems" && !category && !since && !until ? <button onClick={() => patch({ level: "all" })}>查看全部日志</button> : (level !== "all" || category || since || until) &&
-          <button type="button" onClick={() => patch({ level: "all", category: "", since: "", until: "" })}>清除筛选</button>}>
+        <Empty action={level === "problems" && !category && !since && !until ? <Button variant="outline" type="button" onClick={() => patch({ level: "all" })}>查看全部日志</Button> : (level !== "all" || category || since || until) &&
+          <Button variant="outline" type="button" onClick={() => patch({ level: "all", category: "", since: "", until: "" })}>清除筛选</Button>}>
           {hasWindow ? windowEmpty : level === "problems" && !category && !since && !until ? "暂无异常日志" : level !== "all" || category || since || until ? "没有匹配的日志" : "暂无日志"}
         </Empty>
       ) : (
@@ -163,12 +165,12 @@ export function LogsPanel() {
               ? "暂时无法加载更早日志，已保留当前记录。" : "暂时无法刷新日志，已保留当前记录。"}
           </p>}
           {(logs.hasNextPage || logs.isRefetchError) && <div className="row-actions">
-            {expiredCursor && <button type="button" onClick={() => void client.resetQueries({ queryKey: ["logs", scope], exact: true })}>重新读取日志</button>}
-            {logs.hasNextPage && !expiredCursor && <button type="button" disabled={logs.isFetching} aria-busy={logs.isFetchingNextPage}
+            {expiredCursor && <Button variant="outline" type="button" onClick={() => void client.resetQueries({ queryKey: ["logs", scope], exact: true })}>重新读取日志</Button>}
+            {logs.hasNextPage && !expiredCursor && <Button variant="outline" type="button" disabled={logs.isFetching} aria-busy={logs.isFetchingNextPage}
               onClick={() => void logs.fetchNextPage({ cancelRefetch: false })}>
               {logs.isFetchingNextPage ? "正在加载…" : logs.isFetchNextPageError ? "重试加载更早日志" : "加载更早日志"}
-            </button>}
-            {logs.isRefetchError && <button type="button" disabled={logs.isFetching} onClick={() => void logs.refetch()}>重试刷新</button>}
+            </Button>}
+            {logs.isRefetchError && <Button variant="outline" type="button" disabled={logs.isFetching} onClick={() => void logs.refetch()}>重试刷新</Button>}
           </div>}
         </div>
       )}

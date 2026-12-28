@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { safeExternalUrl } from "../../../api";
 import { Status } from "../../../shared/ui";
 import type { TaskCandidate } from "../../../types";
@@ -76,13 +77,12 @@ export function CandidateCard({ item, busy, onSelect }: { item: TaskCandidate; b
           {item.transferType === "share" && item.accessCode && <p>访问码 {item.accessCode}</p>}
         </details>
       </div>
-      <button
-        className="primary"
+      <Button
         disabled={busy || !!block}
         onClick={onSelect}
       >
         选择资源
-      </button>
+      </Button>
     </article>
   );
 }

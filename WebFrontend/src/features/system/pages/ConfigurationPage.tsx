@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { NativeSelect } from "@/components/ui/native-select";
 import { lazy, type ReactNode, Suspense } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { configTabUrl, maintenanceOrigin } from "../config/configPaths";
@@ -51,14 +53,14 @@ export function ConfigurationPage() {
   const requested = routeTab || params.get("tab") || LEGACY_SECTION_LANDING[params.get("section") || ""];
   const active = items.find((item) => item.tab === requested) ?? items[0];
   return <>
-    <PageHeader title="配置中心" extra={origin && <Link className="button-link" to={`/system/maintenance?operation=${encodeURIComponent(origin)}`}>返回维护事项</Link>} />
+    <PageHeader title="配置中心" extra={origin && <Button asChild variant="outline"><Link to={`/system/maintenance?operation=${encodeURIComponent(origin)}`}>返回维护事项</Link></Button>} />
     <div className="config-detail-layout">
       <nav className="config-detail-nav" aria-label="配置分区">
-        {groups.map((group) => <div key={group.label}><p>{group.label}</p>{group.items.map((item) => <Link key={item.tab} to={configTabUrl(item.tab, origin)} aria-current={active.tab === item.tab ? "page" : undefined}>{item.label}</Link>)}</div>)}
+        {groups.map((group) => <div key={group.label}><p>{group.label}</p>{group.items.map((item) => <Button key={item.tab} variant="ghost" className="justify-start" asChild><Link to={configTabUrl(item.tab, origin)} aria-current={active.tab === item.tab ? "page" : undefined}>{item.label}</Link></Button>)}</div>)}
       </nav>
-      <select className="config-section-select" aria-label="配置项" value={active.tab} onChange={(event) => navigate(configTabUrl(event.target.value, origin))}>
+      <NativeSelect className="config-section-select" aria-label="配置项" value={active.tab} onChange={(event) => navigate(configTabUrl(event.target.value, origin))}>
         {groups.map((group) => <optgroup key={group.label} label={group.label}>{group.items.map((item) => <option key={item.tab} value={item.tab}>{item.label}</option>)}</optgroup>)}
-      </select>
+      </NativeSelect>
       <div className="config-panel">
         <Suspense fallback={<Loading />}>
           {active.render()}

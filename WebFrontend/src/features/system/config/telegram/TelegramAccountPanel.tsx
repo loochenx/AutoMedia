@@ -1,3 +1,7 @@
+import { CardSection } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useQueryClient } from "@tanstack/react-query";
 import { LogOut, QrCode } from "lucide-react";
 import { useState } from "react";
@@ -28,15 +32,15 @@ function TelegramCredentials({ onDone }: { onDone: () => void | Promise<void> })
         );
       }}
     >
-      <label>
+      <Label>
         Telegram API ID
-        <input inputMode="numeric" value={apiId} onChange={event => setApiId(event.target.value)} />
-      </label>
-      <label>
+        <Input inputMode="numeric" value={apiId} onChange={event => setApiId(event.target.value)} />
+      </Label>
+      <Label>
         Telegram API Hash
-        <input type="password" value={apiHash} onChange={event => setApiHash(event.target.value)} />
-      </label>
-      <button disabled={action.busy || !apiId || !apiHash}>保存设置</button>
+        <Input type="password" value={apiHash} onChange={event => setApiHash(event.target.value)} />
+      </Label>
+      <Button variant="outline" type="submit" disabled={action.busy || !apiId || !apiHash}>保存设置</Button>
       <ActionNotice feedback={action.feedback} />
     </form>
   );
@@ -62,14 +66,14 @@ function TwoFactor({ onDone }: { onDone: () => void | Promise<void> }) {
         );
       }}
     >
-      <input
+      <Input
         aria-label="Telegram 两步验证密码"
         type="password"
         value={password}
         onChange={event => setPassword(event.target.value)}
         placeholder="Telegram 两步验证密码"
       />
-      <button disabled={action.busy || !password}>提交 2FA</button>
+      <Button variant="outline" type="submit" disabled={action.busy || !password}>提交 2FA</Button>
       <ActionNotice feedback={action.feedback} />
     </form>
   );
@@ -94,7 +98,7 @@ export function TelegramAccount() {
 
   return (
     <div className="panel-stack">
-      <section className="panel">
+      <CardSection>
         <div className="panel-head">
           <h2>Telegram 资源账号</h2>
           <Status
@@ -111,8 +115,7 @@ export function TelegramAccount() {
             {confirmation.element}
             <p className="form-hint">只读频道链接，不发消息。</p>
             <div className="button-row">
-              <button
-                className="danger"
+              <Button variant="destructive" type="button"
                 disabled={action.busy}
                 onClick={() => confirmation.ask({
                   title: "注销 Telegram 账号？",
@@ -127,7 +130,7 @@ export function TelegramAccount() {
                 })}
               >
                 <LogOut size={16} />注销
-              </button>
+              </Button>
             </div>
           </div>
         ) : (
@@ -139,10 +142,10 @@ export function TelegramAccount() {
                 }}
               />
             )}
-            <button className="primary" disabled={!account.data?.configured || action.busy} onClick={startQr}>
+            <Button type="button" disabled={!account.data?.configured || action.busy} onClick={startQr}>
               <QrCode size={16} />
               {action.busy ? "连接中…" : "生成二维码"}
-            </button>
+            </Button>
             {qrImageError && <ActionNotice feedback={{ tone: "error", message: qrImageError }} />}
             {["pending", "waiting_scan", "waiting_confirm"].includes(account.data?.status || "") && (
               <img
@@ -162,7 +165,7 @@ export function TelegramAccount() {
           </div>
         )}
         <ActionNotice feedback={action.feedback} />
-      </section>
+      </CardSection>
     </div>
   );
 }

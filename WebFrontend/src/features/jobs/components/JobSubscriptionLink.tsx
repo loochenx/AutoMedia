@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useLayoutEffect, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
 import type { JobDetail } from "../../../types";
@@ -15,7 +16,7 @@ export function JobSubscriptionLink({job}: {job: JobDetail}) {
     link.current?.focus();
   }, [location.key, location.state, marker, job.id]);
   const episode = job.season != null && job.episode != null ? job.season + "x" + job.episode : null;
-  return <Link ref={link} className="button-link quiet" to={subscriptionReadHref(location.state?.subscriptionBack, job.subscriptionId || "", episode, subscriptionUrl(job))}
+  return <Button asChild variant="ghost"><Link ref={link} to={subscriptionReadHref(location.state?.subscriptionBack, job.subscriptionId || "", episode, subscriptionUrl(job))}
     state={jobSubscriptionVisit(job.id, job.subscriptionId || "", episode, location.state, location.search)}
     onClick={event => {
       if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -26,5 +27,5 @@ export function JobSubscriptionLink({job}: {job: JobDetail}) {
       } catch {
         // Browsers may restrict history writes. The link and explicit return still work.
       }
-    }}>查看订阅</Link>;
+    }}>查看订阅</Link></Button>;
 }

@@ -1,0 +1,33 @@
+/* Registry utilities are aliases to AutoMedia's established dark theme.
+   Inline aliases avoid self references (--muted in the legacy palette is text). */
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--surface-2);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-fg);
+  --color-secondary: var(--surface-2);
+  --color-secondary-foreground: var(--text-2);
+  --color-muted: var(--raised);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--accent-2);
+  --color-accent-foreground: var(--accent-fg);
+  --color-destructive: var(--danger);
+  --color-border: var(--line);
+  --color-input: var(--line-2);
+  --color-ring: var(--accent);
+  --radius-md: var(--r-1);
+  --radius-lg: var(--r-2);
+}
+
+@layer pages {
+  /* Existing accessibility contract applies at all six supported widths: NAS
+     users may run desktop layouts on touchscreens. Compactness comes from
+     margins and padding, never by cutting the actual target below 44 × 44. */
+  [data-slot="button"] { min-height: 44px; min-width: 44px; }
+  form [data-slot="button"][data-variant="default"][type="submit"] { min-height: 48px; }
+  [data-slot="input"]:not([type="checkbox"]):not([type="radio"]), [data-slot="native-select"], [data-slot="textarea"] { font-size: max(1rem, 16px); }
+}

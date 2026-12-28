@@ -1,3 +1,7 @@
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -172,9 +176,9 @@ export function TmdbDetailPage() {
           <section aria-labelledby="subscription-confirmation-title">
             <h2 id="subscription-confirmation-title">确认订阅范围</h2>
             <div className="subscription-season-fields">
-              <label>
+              <Label>
                 订阅季
-                <select
+                <NativeSelect
                   aria-label="订阅季"
                   value={selectedSeason ?? ""}
                   disabled={action.busy}
@@ -192,19 +196,19 @@ export function TmdbDetailPage() {
                       {item.subscriptionId ? " · 已订阅" : item.archivedSubscriptionId ? " · 已归档" : ""}
                     </option>
                   ))}
-                </select>
-              </label>
-              {!activeOrArchived && currentSeason && <label>
+                </NativeSelect>
+              </Label>
+              {!activeOrArchived && currentSeason && <Label>
                 追更范围
-                <select disabled={action.busy} value={range} onChange={event => setRange(event.target.value as typeof range)}>
+                <NativeSelect disabled={action.busy} value={range} onChange={event => setRange(event.target.value as typeof range)}>
                   <option value="season">补齐本季并追更</option>
                   <option value="future">仅追本季后续</option>
                   <option value="custom">自定义起始集</option>
-                </select>
-              </label>}
-              {!activeOrArchived && range === "custom" && <label>
+                </NativeSelect>
+              </Label>}
+              {!activeOrArchived && range === "custom" && <Label>
                 起始集数
-                <input
+                <Input
                   disabled={action.busy}
                   aria-invalid={!validStartEpisode || undefined}
                   aria-describedby={!validStartEpisode ? "subscription-start-error" : undefined}
@@ -215,7 +219,7 @@ export function TmdbDetailPage() {
                   onChange={(event) => setStartEpisode(event.target.value)}
                 />
                 {!validStartEpisode && <span id="subscription-start-error" className="form-error" role="alert">请输入大于或等于 1 的整数</span>}
-              </label>}
+              </Label>}
             </div>
             {!activeOrArchived && currentSeason && <p className="muted subscription-range-summary" aria-live="polite">
               {range === "future" ? (followFrom !== null ? `从第 ${followFrom} 集开始，不补更早的集数。`
@@ -248,7 +252,7 @@ export function TmdbDetailPage() {
           </dl>
         </details>
       </div>
-      {compact && !activeOrArchived && <div className="subscription-create-footer">{actions.map(action => <button type="button" key={action.key} className="primary" disabled={action.disabled} onClick={action.onSelect}>{action.label}</button>)}</div>}
+      {compact && !activeOrArchived && <div className="subscription-create-footer">{actions.map(action => <Button type="button" key={action.key} disabled={action.disabled} onClick={action.onSelect}>{action.label}</Button>)}</div>}
     </>
   );
 }

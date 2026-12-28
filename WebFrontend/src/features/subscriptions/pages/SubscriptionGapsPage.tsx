@@ -1,3 +1,5 @@
+import { Table } from "@/components/ui/table";
+import { Button } from "@/components/ui/button";
 import { EpisodeFactsDisclosure } from "../../jobs/components/TransferFacts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -119,14 +121,14 @@ export function SubscriptionGapsPage() {
         : season !== null ? season==="0"?"特别篇":`第 ${season} 季` : "当前订阅"} · <Link to="/subscriptions/gaps">查看全部缺集</Link></p>}
       {data.inventoryBlocked > 0 && <aside className="list-row" role="status">
         <div>{data.inventoryBlocked} 个订阅等待库存核对，暂未计入缺集。</div>
-        <Link className="button-link quiet" to="/library/assets">查看库存</Link>
+        <Button asChild variant="ghost"><Link to="/library/assets">查看库存</Link></Button>
       </aside>}
       <SegmentedFilter label="按处理进度筛选" value={filter} disabled={action.busy}
         options={filters.map(key => [key, gapGroupLabels[key], data.inventoryBlocked && !data.counts[key] ? "—" : data.counts[key]])}
         onChange={value => setPage(value === "all" ? {} : { filter: value })} />
       <ActionNotice feedback={submittedScope === scopeKey ? action.feedback : null} />
       <JobReceipt jobId={receipt.jobId} href={withGapOrigin(jobDetailUrl(receipt.jobId), params)} label="查看本轮补搜" />
-      {!data.items.length ? <Empty action={!offset && filter !== "all" && <button type="button" onClick={() => setPage({})}>清除筛选</button>}>
+      {!data.items.length ? <Empty action={!offset && filter !== "all" && <Button variant="outline" type="button" onClick={() => setPage({})}>清除筛选</Button>}>
         {data.inventoryBlocked ? "库存核对中，缺集统计尚不完整" : offset ? "本页已无缺集" : filter === "all" ? "暂无已确认的缺集" : "此状态下暂无缺集"}
       </Empty> :
         <section className="list" ref={gapList.grid}>
@@ -160,20 +162,20 @@ export function SubscriptionGapsPage() {
                   ).join("、")}</p>}
                   {!workActive && gap.nextSearchAt && <p>下次补搜计划 {dateTimeLabel(gap.nextSearchAt)}</p>}
                 </div>
-                {gap.taskId && gap.requiresDecision && !workActive && !submitting && <Link className="button-link"
+                {gap.taskId && gap.requiresDecision && !workActive && !submitting && <Button asChild variant="outline"><Link
                   to={openDecision ? decisionHref(`media:${gap.taskId}`, undefined, undefined, "/subscriptions/gaps?" + params.toString())
                     : withGapOrigin(jobDetailUrl(`media:${gap.taskId}`), params)}
                   state={openDecision ? { backgroundLocation: location, decisionReturn: "/subscriptions/gaps?" + params.toString(), decisionReturnState: returnState } : returnState}>
-                  {gap.decisionLabel || "处理缺集"}</Link>}
+                  {gap.decisionLabel || "处理缺集"}</Link></Button>}
                 {gap.taskId && gap.watchReason && !gap.canSearch && !gap.requiresDecision && !workActive &&
-                  <Link className="button-link quiet" to={withGapOrigin(jobDetailUrl(`media:${gap.taskId}`), params)}
+                  <Button asChild variant="ghost"><Link to={withGapOrigin(jobDetailUrl(`media:${gap.taskId}`), params)}
                     data-poster-id={`record:${gapId(gap)}:${gap.taskId}`}
                     onClick={event => {
                       if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey)
                         gapList.remember(`record:${gapId(gap)}:${gap.taskId}`);
                     }}
                     state={{ ...returnState, posterReturnKey: gapList.returnKey,
-                        rowAnchor:{id:`record:${gapId(gap)}:${gap.taskId}`, url:gapListUrl(params), top:window.scrollY, pages:1} }}>查看任务记录</Link>}
+                        rowAnchor:{id:`record:${gapId(gap)}:${gap.taskId}`, url:gapListUrl(params), top:window.scrollY, pages:1} }}>查看任务记录</Link></Button>}
                 {gap.taskId && <EpisodeFactsDisclosure taskId={gap.taskId}/>}
                 <SearchHistory gap={gap} />
               </article>;
@@ -190,13 +192,13 @@ export function SubscriptionGapsPage() {
         onChange={next => setPage({ filter, offset: String(next) })} />
       {!!data.outcomes?.length && <details className="gap-outcomes">
         <summary>渠道补集效果</summary>
-        <table>
+        <Table>
           <thead><tr><th>来源</th><th>当前覆盖</th><th>累计补齐</th></tr></thead>
           <tbody>{data.outcomes.map((row, index) => <tr key={index}>
             <th scope="row">{[sourceLabel(row.source), row.name].filter(Boolean).join(" · ")}</th>
             <td>{row.indexed} 集</td><td>{row.delivered} 集</td>
           </tr>)}</tbody>
-        </table>
+        </Table>
         <p>当前覆盖按缺集索引统计。累计补齐仅计有交付回执的补搜或换源剧集，各来源分别去重。</p>
       </details>}
       {!scoped && <NumberingAudit returnState={returnState} />}
@@ -238,7 +240,7 @@ function NumberingAudit({ returnState }: { returnState: { gapSearch: string } })
           <strong>{row.title}</strong>
           <p>原编号 {episodeCoordinateLabel(row.declaredSeason, row.episode)} · 入库 {episodeCoordinateLabel(row.outputSeason, row.episode)}</p>
         </div>
-        <Link className="button-link" to={jobDetailUrl(`media:${row.taskId}`)} state={returnState}>查看任务</Link>
+        <Button asChild variant="outline"><Link to={jobDetailUrl(`media:${row.taskId}`)} state={returnState}>查看任务</Link></Button>
       </div>)}
       <OffsetPager offset={offset} limit={limit} total={data.total} label="编号核查分页"
         disabled={audit.isFetching} onChange={setOffset} />

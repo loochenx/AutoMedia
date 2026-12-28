@@ -224,6 +224,12 @@
 
 .secondary-details[open] > summary { margin-bottom: 12px; }
 
+/* The task actions sit in a wrapping flex row. WebKit otherwise compresses a
+   closed disclosure to its tiny min-content width even when space remains. */
+.job-more-actions { max-width: 100%; }
+.job-more-actions:not([open]) { flex: 0 0 auto; }
+.job-more-actions > summary { white-space: nowrap; }
+
 /* 表单与开关 */
 .stack-form { display: grid; gap: var(--s-4); }
 
@@ -655,7 +661,7 @@
 
 .decision-item-meta { margin: 0; color: var(--muted); font-size: var(--fs-2); line-height: 1.45; }
 
-.decision-item-card > .button-link { flex: none; min-height: 44px; }
+.decision-item-card > [data-slot="button"] { flex: none; min-height: 44px; }
 
 .review-nav-bar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
@@ -712,17 +718,17 @@
 .storage-list { display: grid; gap: var(--s-3); list-style: none; padding: 0; margin: 0; }
 
 .storage-row { min-width: 0; overflow-wrap: anywhere; }
-.storage-detail-row > .quiet > svg { display: none; }
+.storage-detail-row > [data-slot="button"] > svg { display: none; }
 
 @media (max-width: 767px) {
   /* 仅有一个只读详情入口的行可整行点击。回收操作保持独立按钮。 */
   .storage-detail-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-3); }
   .storage-detail-row > div:first-child { min-width: 0; }
   .storage-detail-row p { font-size: var(--fs-2); }
-  .storage-detail-row > .quiet { width: 44px; padding: 0; border: 0; }
-  .storage-detail-row > .quiet > span { display: none; }
-  .storage-detail-row > .quiet > svg { display: block; }
-  .storage-detail-row > .quiet::after { content: ""; position: absolute; inset: 0; }
+  .storage-detail-row > [data-slot="button"] { width: 44px; padding: 0; border: 0; }
+  .storage-detail-row > [data-slot="button"] > span { display: none; }
+  .storage-detail-row > [data-slot="button"] > svg { display: block; }
+  .storage-detail-row > [data-slot="button"]::after { content: ""; position: absolute; inset: 0; }
   .storage-detail-row:focus-within { border-color: var(--accent); }
 }
 
@@ -780,5 +786,5 @@
   .decision-dialog > .dialog-head .dialog-head-actions > .row-actions:empty { display: none; }
   .decision-item-card { flex-direction: column; align-items: stretch; gap: var(--s-3); padding: var(--s-4); }
   .decision-item-main { flex: 0 1 auto; }
-  .decision-dialog .button-row > :is(button, .button-link) { min-height: 44px; }
+  .decision-dialog .button-row > [data-slot="button"] { min-height: 44px; }
 }

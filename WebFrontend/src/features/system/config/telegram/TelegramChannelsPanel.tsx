@@ -1,3 +1,7 @@
+import { CardSection } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { type FormEvent, useState } from "react";
@@ -34,9 +38,9 @@ function ChannelForm({ onDone }: { onDone: () => void }) {
   return (
     <>
       <form className="stack-form" onSubmit={preview}>
-        <label>
+        <Label>
           频道地址
-          <textarea
+          <Textarea
             value={raw}
             onChange={event => {
               setRaw(event.target.value);
@@ -44,8 +48,8 @@ function ChannelForm({ onDone }: { onDone: () => void }) {
             }}
             placeholder="@channel、t.me 链接、-100 Channel ID 或私有邀请链接，一行一个"
           />
-        </label>
-        <button disabled={action.busy || !raw.trim()}>解析频道</button>
+        </Label>
+        <Button variant="outline" type="submit" disabled={action.busy || !raw.trim()}>解析频道</Button>
       </form>
       {!!previews.length && (
         <div className="list channel-preview">
@@ -64,8 +68,7 @@ function ChannelForm({ onDone }: { onDone: () => void }) {
               </article>
             );
           })}
-          <button
-            className="primary"
+          <Button type="button"
             disabled={action.busy || !previews.some(item => item.canSave)}
             onClick={event =>
               void action.run(
@@ -80,7 +83,7 @@ function ChannelForm({ onDone }: { onDone: () => void }) {
             }
           >
             确认保存可用频道
-          </button>
+          </Button>
         </div>
       )}
       <ActionNotice feedback={action.feedback} />
@@ -129,13 +132,13 @@ export function TelegramChannels() {
   return (
     <div className="panel-stack">
       {confirmation.element}
-      <section className="panel">
+      <CardSection>
         <div className="panel-head">
           <h2>频道白名单</h2>
           <div className="button-row">
-            <button className="primary" disabled={!authorized} onClick={() => setAddingChannel(true)}>
+            <Button type="button" disabled={!authorized} onClick={() => setAddingChannel(true)}>
               <Plus size={16} />添加频道
-            </button>
+            </Button>
           </div>
         </div>
         {authorized && enabledCount > 0 && (channelHealth === "error" || channelHealth === "retrying") && (
@@ -170,7 +173,7 @@ export function TelegramChannels() {
                     )}
                   </div>
                   <div className="row-actions">
-                    <button
+                    <Button variant="outline" type="button"
                       disabled={action.busy}
                       onClick={() =>
                         void action.run(async () => {
@@ -183,7 +186,7 @@ export function TelegramChannels() {
                       }
                     >
                       {isEnabled ? "停用" : "启用"}
-                    </button>
+                    </Button>
                     <MoreMenu
                       label={`更多操作：${name}`}
                       items={[
@@ -267,14 +270,14 @@ export function TelegramChannels() {
               )}
             </details>
             <div className="row-actions">
-              <Link className="button-link" to="/system/maintenance">计划与维护</Link>
+              <Button asChild variant="outline"><Link to="/system/maintenance">计划与维护</Link></Button>
               {recentIndex.data?.jobId && (
-                <Link className="button-link" to="/system/logs?diagnostic=telegram-index">查看索引诊断</Link>
+                <Button asChild variant="outline"><Link to="/system/logs?diagnostic=telegram-index">查看索引诊断</Link></Button>
               )}
             </div>
           </div>
         ) : null}
-      </section>
+      </CardSection>
     </div>
   );
 }

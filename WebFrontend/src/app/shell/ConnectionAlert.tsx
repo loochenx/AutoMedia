@@ -1,3 +1,5 @@
+import { AlertBanner } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -29,13 +31,13 @@ export function ConnectionAlert() {
 
   if (status.isError) {
     return (
-      <aside className="global-alert warning" role="alert" aria-label="服务连接状态">
+      <AlertBanner className="warning" role="alert" aria-label="服务连接状态">
         <AlertTriangle size={18} aria-hidden="true" />
         <div>暂时无法连接服务，正在重试</div>
-        <button type="button" disabled={status.isFetching} onClick={() => void status.refetch()}>
+        <Button variant="outline" type="button" disabled={status.isFetching} onClick={() => void status.refetch()}>
           {status.isFetching ? "连接中…" : "重试连接"}
-        </button>
-      </aside>
+        </Button>
+      </AlertBanner>
     );
   }
 
@@ -68,15 +70,15 @@ export function ConnectionAlert() {
   }
 
   return (
-    <aside className={`global-alert ${tone}`} role="alert">
+    <AlertBanner className={tone} role="alert">
       <AlertTriangle size={18} aria-hidden="true" />
       <div>{message}</div>
-      <button
+      <Button variant="outline"
         type="button"
         onClick={() => navigate("/config?tab=115")}
       >
         更新 Cookie
-      </button>
-    </aside>
+      </Button>
+    </AlertBanner>
   );
 }

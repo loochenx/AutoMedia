@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Dialog, ErrorState, Loading } from "../../../shared/ui";
@@ -123,7 +124,7 @@ export function WashBatchHistory({title="作品",batches,history,receipt,loading
   if(!enabled)return history?(loading?<Loading>正在加载洗版记录…</Loading>:error?<ErrorState error={error}/>:<Link to="/library/upgrades?view=upgrade-runs">查看旧版洗版记录</Link>):null;
   return <section className="wash-batches" aria-label={history?"洗版记录":"本次结果"}>
     {loading && !visible.length && <Loading>正在加载洗版记录…</Loading>}
-    {!!error && <div className="wash-toolbar"><ErrorState error={error}/><button type="button" onClick={onRefresh}>重新加载</button></div>}
+    {!!error && <div className="wash-toolbar"><ErrorState error={error}/><Button variant="outline" type="button" onClick={onRefresh}>重新加载</Button></div>}
     {history && !loading && !error && !visible.length && <p className="muted">暂无洗版记录</p>}
     {!history&&visible.length>0&&<h2>本次结果</h2>}
     {visible.map(batch=>{
@@ -143,9 +144,9 @@ export function WashBatchHistory({title="作品",batches,history,receipt,loading
           <Link to={decisionUrl(batch,m)}>核对{episodeLabel(m.episodeKey,batch.scope)}</Link>
         </div>)}
         <div className="wash-toolbar">
-          <button className="quiet" type="button" aria-expanded={showing} onClick={()=>setExpanded(prev=>showing?prev.filter(id=>id!==batch.id):[...prev,batch.id])}>{showing?"收起结果":"查看结果"}</button>
-          {batch.canCancel===true&&isActive(batch)&&<button type="button" disabled={admission.blocked} onClick={()=>setCancel(batch)}>停止任务</button>}
-          {eligible>0&&<button type="button" disabled={admission.blocked||undoBusy} onClick={()=>void previewUndo(batch)}>撤销{eligible}{unit}</button>}
+          <Button variant="ghost" type="button" aria-expanded={showing} onClick={()=>setExpanded(prev=>showing?prev.filter(id=>id!==batch.id):[...prev,batch.id])}>{showing?"收起结果":"查看结果"}</Button>
+          {batch.canCancel===true&&isActive(batch)&&<Button variant="outline" type="button" disabled={admission.blocked} onClick={()=>setCancel(batch)}>停止任务</Button>}
+          {eligible>0&&<Button variant="outline" type="button" disabled={admission.blocked||undoBusy} onClick={()=>void previewUndo(batch)}>撤销{eligible}{unit}</Button>}
         </div>
         {showing&&<ul className="wash-batch-members">
           {batch.members.map(m=><li key={m.episodeKey} data-wash-episode={m.episodeKey} tabIndex={-1}>
@@ -158,9 +159,9 @@ export function WashBatchHistory({title="作品",batches,history,receipt,loading
     {cancel&&<Dialog title={cancel.batchType==="undo"?"停止撤销？":"停止换版？"} presentation="sheet" initialFocus="[data-wash-cancel]" className="wash-dialog" onClose={()=>setCancel(null)}>
       <strong>{labelScope(cancel)} · {cancel.batchType==="undo"?"撤销换版":washTargets[cancel.goal]}</strong><p>{cancel.batchType==="undo"?"仅停止后续恢复。已恢复的剧集保持现状。":"仅停止后续操作。已换版的剧集保持现状，已提交的获取仍需核实结果。"}</p>
       {!latestCancel?.canCancel&&<p role="alert">任务状态已变化。</p>}
-      <div className="button-row dialog-footer"><button type="button" data-wash-cancel onClick={()=>setCancel(null)}>返回</button>
-        <button type="button" className="danger" disabled={admission.blocked||latestCancel?.canCancel!==true}
-          onClick={()=>{if(latestCancel?.canCancel){admission.cancel(latestCancel);setCancel(null);}}}>确认停止</button></div>
+      <div className="button-row dialog-footer"><Button variant="outline" type="button" data-wash-cancel onClick={()=>setCancel(null)}>返回</Button>
+        <Button type="button" variant="destructive" disabled={admission.blocked||latestCancel?.canCancel!==true}
+          onClick={()=>{if(latestCancel?.canCancel){admission.cancel(latestCancel);setCancel(null);}}}>确认停止</Button></div>
     </Dialog>}
     {undo&&<WashRestoreReview key={undoPlan?.previewId||undo.id} title={title} batch={undo} preview={undoPlan} loading={undoBusy} error={undoError}
       blocked={admission.blocked} onClose={()=>{closeUndo();onRefresh();}} onReload={()=>void previewUndo(undo)}
@@ -194,11 +195,11 @@ export function WashRestoreReview({title,batch,preview,loading,error,blocked,onC
       {expiredNow?<p role="alert">撤销预览已过期，请重新预览。</p>:!preview.canConfirm&&count>0?<p>暂不能恢复旧版。</p>:null}
     </>}
     <div className="button-row dialog-footer">{confirm&&<p className="wash-consent-note">仅恢复所列剧集，不重新获取。</p>}
-      <button data-wash-cancel type="button" onClick={onClose}>{confirm?"取消":"返回"}</button>
-      {(!!error||expiredNow)&&onReload&&<button type="button" onClick={onReload}>重新预览</button>}
-      {confirm&&preview&&onConfirm&&<button type="button" className="primary" disabled={blocked} onClick={()=>{
+      <Button variant="outline" data-wash-cancel type="button" onClick={onClose}>{confirm?"取消":"返回"}</Button>
+      {(!!error||expiredNow)&&onReload&&<Button variant="outline" type="button" onClick={onReload}>重新预览</Button>}
+      {confirm&&preview&&onConfirm&&<Button type="button" disabled={blocked} onClick={()=>{
         if(!submitted.current&&futureDeadline(preview.expiresAt)&&futureDeadline(preview.deadlineAt)){submitted.current=true;onConfirm(preview);}
-      }}>确认撤销{count}{unit}</button>}
+      }}>确认撤销{count}{unit}</Button>}
     </div>
   </Dialog>;
 }

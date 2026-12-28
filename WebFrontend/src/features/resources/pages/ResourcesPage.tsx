@@ -1,3 +1,5 @@
+import { AlertBanner } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import { useLayoutEffect } from "react";
@@ -125,14 +127,14 @@ function ResourceSearchPage() {
         }] : []}
       />
       {telegramUnhealthy && (
-        <aside className="global-alert warning" role="alert">
+        <AlertBanner className="warning" role="alert">
           <AlertTriangle size={18} aria-hidden="true" />
           <div>
             Telegram 来源可能缺少最新资源
             {telegramLastSync ? `，上次同步 ${shortDateTime(telegramLastSync)}` : ""}
           </div>
-          <button type="button" onClick={() => navigate("/system/config/channels")}>检查资源频道</button>
-        </aside>
+          <Button variant="outline" type="button" onClick={() => navigate("/system/config/channels")}>检查资源频道</Button>
+        </AlertBanner>
       )}
       <FilterBar
         onApplyFilters={applyFilters}
@@ -150,8 +152,8 @@ function ResourceSearchPage() {
         showApplied
       />
       {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty action={hasFilters
-        ? <button type="button" onClick={reset}>清除筛选</button>
-        : <button type="button" onClick={() => navigate("/system/config/sources")}>查看外部来源</button>}>
+        ? <Button variant="outline" type="button" onClick={reset}>清除筛选</Button>
+        : <Button variant="outline" type="button" onClick={() => navigate("/system/config/sources")}>查看外部来源</Button>}>
         {hasFilters ? "没有匹配的资源" : "暂无资源"}
       </Empty> : (
         <section ref={position.grid} aria-label="资源列表"><ResourceResults items={items} onOpen={openResource} /></section>
@@ -219,7 +221,7 @@ function ResourceResults({ items, onOpen }: { items: ResourceListItem[]; onOpen:
         <span>发布时间</span>
       </div>
       {items.map((item, index) => (
-        <button
+        <Button variant="ghost"
           data-poster-id={item.id}
           className="resource-row"
           key={item.id}
@@ -232,7 +234,7 @@ function ResourceResults({ items, onOpen }: { items: ResourceListItem[]; onOpen:
           <span className="resource-source">{sourceSummary(item)}</span>
           <Status value={item.linkState} label={linkStateLabel(item.linkState)} />
           <time>{resourceDate(item.latestPublishedAt)}</time>
-        </button>
+        </Button>
       ))}
     </div>
   );

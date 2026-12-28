@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useRef, useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, post } from "../../../api";
@@ -59,6 +60,6 @@ export function TransferObservation({jobId, parentUpdatedAt, original, observedA
       {obs.isError && " · 核对记录暂不可读"}
       {error}
     </div>
-    {v?.availability==="available" && <button type="button" className="button secondary" disabled={busy} onClick={()=>void check()}>{busy?"核对中…":"查询本条 115 状态"}</button>}
+    {v?.availability==="available" && <Button variant="outline" type="button" className="button secondary" disabled={busy} onClick={()=>void check()}>{busy?"核对中…":"查询本条 115 状态"}</Button>}
   </>;
 }

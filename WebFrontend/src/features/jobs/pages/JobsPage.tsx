@@ -1,3 +1,6 @@
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Trash2 } from "lucide-react";
 import { useEffect } from "react";
@@ -98,7 +101,7 @@ export function JobsPage({ section }: { section?: "inbox" | "queue" | "follow" }
 function JobsFollowPage() {
   const follow = useJobFollow();
   return <>
-    <PageHeader title="我触发的任务" extra={<Link className="button-link" to="/jobs/queue">查看全部任务</Link>} />
+    <PageHeader title="我触发的任务" extra={<Button asChild variant="outline"><Link to="/jobs/queue">查看全部任务</Link></Button>} />
     {follow.content}
   </>;
 }
@@ -297,7 +300,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
     <>
       <PageHeader
         title={view === "reviews" ? "资源待确认" : isInboxSection ? "待我处理" : isQueueSection ? "作业队列" : "任务中心"}
-        extra={view === "jobs" && follow.count > 0 && <Link className="button-link" to="/jobs/follow">查看跟进任务</Link>}
+        extra={view === "jobs" && follow.count > 0 && <Button asChild variant="outline"><Link to="/jobs/follow">查看跟进任务</Link></Button>}
         actions={view !== "jobs" || bucket.key !== "done" ? [] : [
           {
             key: "clear-completed",
@@ -333,7 +336,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
         <>
           {!isInboxSection && <div className="module-tabs" role="group" aria-label="按状态查看">
             {visibleBuckets.map((item) => (
-              <button
+              <Button variant="outline"
                 key={item.key}
                 aria-pressed={bucket.key === item.key}
                 className={bucket.key === item.key ? "active" : ""}
@@ -341,62 +344,62 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
               >
                 <span>{item.label}</span>
                 {summary.data && (item.key === "attention" && canReadInbox ? inboxTotal != null && <b>{inboxTotal}</b> : <b>{bucketTotal(item.key)}</b>)}
-              </button>
+              </Button>
             ))}
           </div>}
           {queueHistory && <div className="module-tabs" role="group" aria-label="作业记录范围">
-            <button aria-pressed={failuresOnly} className={failuresOnly ? "active" : ""} onClick={() => selectHistoryScope("failed")}>失败记录</button>
-            <button aria-pressed={!failuresOnly} className={!failuresOnly ? "active" : ""} onClick={() => selectHistoryScope("all")}>全部执行</button>
+            <Button variant="outline" aria-pressed={failuresOnly} className={failuresOnly ? "active" : ""} onClick={() => selectHistoryScope("failed")}>失败记录</Button>
+            <Button variant="outline" aria-pressed={!failuresOnly} className={!failuresOnly ? "active" : ""} onClick={() => selectHistoryScope("all")}>全部执行</Button>
           </div>}
           {bucket.key === "watch" && <p className="muted">查看记录不会重新下载。</p>}
-          {isInboxSection && bucketTotal("watch") > 0 && <Link className="button-link quiet" to="/jobs/queue?state=watch">
+          {isInboxSection && bucketTotal("watch") > 0 && <Button asChild variant="ghost"><Link to="/jobs/queue?state=watch">
             查看转存记录 · {bucketTotal("watch")}
-          </Link>}
+          </Link></Button>}
           {(!canonical || bucket.key !== "attention") && (chips.length > 1 || activeFunction) && (
             <div className="job-chips" aria-label="按功能筛选">
-              <button
+              <Button variant="outline"
                 aria-pressed={!activeFunction}
                 className={activeFunction ? "" : "active"}
                 onClick={() => selectFilters("", attention)}
               >
                 全部
-              </button>
+              </Button>
               {chips.map((chip) => (
-                <button
+                <Button variant="outline"
                   key={chip.name}
                   aria-pressed={activeFunction === chip.name}
                   className={activeFunction === chip.name ? "active" : ""}
                   onClick={() => selectFilters(chip.name, attention)}
                 >
                   {chip.label}{!failuresOnly && ` ${chip.count}`}
-                </button>
+                </Button>
               ))}
             </div>
           )}
           {!canonical && bucket.key === "attention" && (
             <div className="job-chips">
-              <select aria-label="按处理原因筛选" value={attention}
+              <NativeSelect aria-label="按处理原因筛选" value={attention}
                 onChange={event => selectFilters(activeFunction, event.target.value)}>
                 <option value="">全部处理原因</option>
                 {Object.entries(jobAttentionLabels).map(([value, label]) => (
                   <option key={value} value={value}>{label}</option>
                 ))}
-              </select>
+              </NativeSelect>
             </div>
           )}
-          {canonical && bucket.key === "attention" && (attention || activeFunction) && <div className="inbox-toolbar"><button className="quiet" onClick={() => selectFilters("", "")}>清除筛选 · 查看所有待办</button></div>}
+          {canonical && bucket.key === "attention" && (attention || activeFunction) && <div className="inbox-toolbar"><Button variant="ghost" onClick={() => selectFilters("", "")}>清除筛选 · 查看所有待办</Button></div>}
           {canonical && bucket.key === "attention" && !attention && !activeFunction && (
             <div className="inbox-toolbar">
-              <label className="inbox-scope-field">
+              <Label className="inbox-scope-field">
                 <span>待办范围</span>
-                <select value={inboxScope} onChange={event => setParams({
+                <NativeSelect value={inboxScope} onChange={event => setParams({
                   ...(!isInboxSection ? { state: "attention" } : {}),
                   ...(event.target.value === "resources" ? { scope: "resources" } : {}),
                 })}>
                   <option value="all">所有待办</option>
                   <option value="resources">资源相关</option>
-                </select>
-              </label>
+                </NativeSelect>
+              </Label>
             </div>
           )}
           {backlog.map((queue) => (
@@ -409,9 +412,9 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
           <ActionNotice feedback={action.feedback} />
           {showInbox ? <DecisionInbox inbox={inbox} scope={inboxScope} canonical={canonical} search={params.toString()} /> : loadingDefault || list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !jobs.length ? (
             <Empty action={activeFunction || attention
-              ? <button type="button" onClick={() => selectFilters("", "")}>清除筛选</button>
+              ? <Button variant="outline" type="button" onClick={() => selectFilters("", "")}>清除筛选</Button>
               : bucket.key !== "attention" && hasAttention
-                ? <button type="button" onClick={() => selectBucket("attention")}>查看待办</button>
+                ? <Button variant="outline" type="button" onClick={() => selectBucket("attention")}>查看待办</Button>
                 : undefined}>
               {activeFunction || attention ? "没有匹配的任务" : "暂无任务"}
             </Empty>
@@ -423,12 +426,12 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
                 return (
                   <article className="job-card" key={job.id}>
                     <div className="job-card-body">
-                      <button type="button" className="job-card-main job-title" data-poster-id={job.id} onClick={() => {
+                      <Button variant="ghost" type="button" className="job-card-main job-title" data-poster-id={job.id} onClick={() => {
                         rowReturn.remember(job.id);
                         navigate(canonical && bucket.key === "attention" ? decisionHref(job.id) : jobDetailUrl(job.id), { state: { jobSearch: params.toString(), jobListPath: location.pathname, posterReturnKey: rowReturn.returnKey, rowAnchor: { id: job.id, url: currentReturn, top: window.scrollY, pages }, decisionReturn: currentReturn, ...(canonical && bucket.key === "attention" ? { backgroundLocation: location } : {}) } });
                       }}>
                         <strong>{job.title}</strong><Status value={job.state} label={state} />
-                      </button>
+                      </Button>
                       {metadata && <p className="job-metadata">{metadata}</p>}
                       {jobReason(job) && <p className={job.resourceWait ? "job-next-step" : "job-failure"}>{jobReason(job)}</p>}
                       {job.resourceWait?.nextSearchAt && <p className="job-next-step">下次补搜计划 {dateTimeLabel(job.resourceWait.nextSearchAt)}</p>}

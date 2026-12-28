@@ -6,7 +6,7 @@ import { installMobileFixtures } from "./mobileFixtures";
 const samples = [
   { url: "/subscriptions/add", ready: "input[type=search]", root: ".add-subscription-page", baseline: 18 },
   { url: "/config?tab=network", ready: "input[type=password]", root: ".config-panel", baseline: 38 },
-  { url: "/config?tab=telegram", ready: "button.danger", root: ".config-panel", baseline: 9 },
+  { url: "/config?tab=telegram", ready: 'button:text-is("注销")', root: ".config-panel", baseline: 9 },
   { url: "/config?tab=channels", ready: ".empty", root: ".config-panel", baseline: 14 },
   { url: "/config?tab=paths", ready: ".cloud-path-field strong", root: ".config-panel", baseline: 27 },
   { url: "/config?tab=resources", ready: ".settings-form section", root: ".config-panel", baseline: 32 },
