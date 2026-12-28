@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { ChevronRight } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -54,9 +55,9 @@ function FileDetailDialog({ item, onClose }: { item: StorageItem; onClose: () =>
         </dl>
         {item.transfer_id && (
           <div className="button-row">
-            <Link className="button-link" to={`/resources/transfers/${encodeURIComponent(item.transfer_id)}`} state={{ openedTransferBatch:item.transfer_id, cloudFileId:item.id, cloudFilesSearch:search }}>
+            <Button asChild variant="outline"><Link to={`/resources/transfers/${encodeURIComponent(item.transfer_id)}`} state={{ openedTransferBatch:item.transfer_id, cloudFileId:item.id, cloudFilesSearch:search }}>
               查看原获取批次
-            </Link>
+            </Link></Button>
           </div>
         )}
         {query.isLoading && <Loading />}
@@ -138,10 +139,10 @@ export function CloudFilesPage() {
                     {item.due_at && item.state === "protected" ? " · 保护至 " + dateTimeLabel(item.due_at) : ""}
                   </p>
                 </div>
-                <button type="button" className="quiet" aria-label="查看文件详情"
+                <Button type="button" variant="ghost" aria-label="查看文件详情"
                   ref={restoreFile === item.id ? restoreTarget : undefined} aria-describedby={`file-title-${encodeURIComponent(item.id)}`} onClick={() => setSelectedItem(item)}>
                   <span>查看文件详情</span><ChevronRight aria-hidden="true" size={18} />
-                </button>
+                </Button>
               </li>
             ))}
           </ul>
@@ -155,10 +156,10 @@ export function CloudFilesPage() {
                       <strong id={`file-title-${encodeURIComponent(item.id)}`}>{formatStorageDisplayName(item)}</strong>
                       <p>随附文件</p>
                     </div>
-                    <button type="button" className="quiet" aria-label="查看文件详情"
+                    <Button type="button" variant="ghost" aria-label="查看文件详情"
                       ref={restoreFile === item.id ? restoreTarget : undefined} aria-describedby={`file-title-${encodeURIComponent(item.id)}`} onClick={() => setSelectedItem(item)}>
                       <span>查看文件详情</span><ChevronRight aria-hidden="true" size={18} />
-                    </button>
+                    </Button>
                   </li>
                 ))}
               </ul>

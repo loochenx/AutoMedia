@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback,useEffect,useRef,useState,type ReactNode } from "react";
 import { Link,useLocation,useNavigate,useSearchParams } from "react-router-dom";
@@ -128,12 +129,12 @@ function WashDecisionBody({batchId,memberId,origin,inboxTitle}:{batchId:string;m
   return <section className="wash-decision">
     {(admission.local.intent||admission.local.broken||admission.busy||admission.message)&&<div className="wash-pending" aria-live="polite">
       <p>{admission.local.broken?"本次确认记录无法读取，暂不能处理。":admission.busy?"正在核对本次确认…":admission.message||"确认结果未核实。"}</p>
-      {admission.local.intent&&!admission.busy&&<div className="button-row"><button type="button" onClick={()=>void admission.lookup()}>核对结果</button>
-        <button type="button" onClick={admission.retry}>重试本次确认</button></div>}
+      {admission.local.intent&&!admission.busy&&<div className="button-row"><Button variant="outline" type="button" onClick={()=>void admission.lookup()}>核对结果</Button>
+        <Button variant="outline" type="button" onClick={admission.retry}>重试本次确认</Button></div>}
     </div>}
     {done?<div role="status" className="wash-line"><strong>{done.choice==="keep"?"已保留原版":"已确认换用此版"}</strong>
       {done.choice==="accept"&&<p className="muted">换版结果请查看原批次。</p>}
-      {origin&&/^\/library\/[\w%:-]+\/wash(?:\?|$)/.test(origin)&&<Link className="button-link" to={origin} replace>查看洗版结果</Link>}
+      {origin&&/^\/library\/[\w%:-]+\/wash(?:\?|$)/.test(origin)&&<Button asChild variant="outline"><Link to={origin} replace>查看洗版结果</Link></Button>}
     </div>:query.isPending?<Loading>正在核对待办…</Loading>:query.error?<ErrorState error={query.error}/>:d&&<>
       <div className="wash-line">
         {title&&title!=="洗版"&&<p className="muted">{title}</p>}
@@ -146,8 +147,8 @@ function WashDecisionBody({batchId,memberId,origin,inboxTitle}:{batchId:string;m
         {d.state==="review"&&canDecide(d,"accept")&&clock<Date.parse(d.expiresAt)&&<p>换用此版无需再次获取。</p>}
       </div>
       {d.state==="review"&&!admission.blocked?<div className="button-row">
-        {canDecide(d,"keep")&&clock<Date.parse(d.expiresAt)&&<button type="button" disabled={query.isFetching} onClick={()=>admission.decide(d,"keep")}>保留原版</button>}
-        {canDecide(d,"accept")&&clock<Date.parse(d.expiresAt)&&<button type="button" className="primary" disabled={query.isFetching} onClick={()=>admission.decide(d,"accept")}>换用此版</button>}
+        {canDecide(d,"keep")&&clock<Date.parse(d.expiresAt)&&<Button variant="outline" type="button" disabled={query.isFetching} onClick={()=>admission.decide(d,"keep")}>保留原版</Button>}
+        {canDecide(d,"accept")&&clock<Date.parse(d.expiresAt)&&<Button type="button" disabled={query.isFetching} onClick={()=>admission.decide(d,"accept")}>换用此版</Button>}
         {(!canDecide(d,"keep")&&!canDecide(d,"accept")||clock>=Date.parse(d.expiresAt))&&<p className="muted">这项待办已失效，原版不变。</p>}
       </div>:d.state==="kept"?<p role="status">已保留原版。</p>:d.state==="accepted"?<p role="status">已确认换用，换版结果请查看原批次。</p>:d.state==="unavailable"?<p role="status">当前没有可处理的待办。</p>:null}
     </>}

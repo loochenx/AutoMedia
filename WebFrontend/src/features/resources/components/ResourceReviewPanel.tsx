@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../../../api";
@@ -99,7 +100,7 @@ export function ResourceReviewPanel({search}: {search:string}) {
         <h2>{labels[category][0]}</h2>
         <ul className="resource-review-list">{group.map(entry=>
           <li key={entry.id}><span>{entry.title}</span>
-            <Link className="button-link" to={entry.href} state={{jobSearch:search,reviewTrail:order.slice(order.indexOf(entry)+1,order.indexOf(entry)+51).map(item=>item.href)}}>{entry.action}</Link>
+            <Button asChild variant="outline"><Link to={entry.href} state={{jobSearch:search,reviewTrail:order.slice(order.indexOf(entry)+1,order.indexOf(entry)+51).map(item=>item.href)}}>{entry.action}</Link></Button>
           </li>
         )}</ul>
       </section>;

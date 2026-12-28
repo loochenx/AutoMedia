@@ -1,3 +1,6 @@
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -128,19 +131,19 @@ export function AssetInventoryPage() {
         <h2>登记媒体目录</h2>
         <p className="break-all">{overview.data?.configuredPath}</p>
         <p className="muted">确认挂载并登记后开始首次扫描；周期刷新默认关闭。</p>
-        {registration ? <Link className="button-link quiet" to={`/jobs/${encodeURIComponent(registration.id)}`}>查看登记作业 · {stateLabel(registration.state)}</Link>
-          : <button className="primary" disabled={action.busy} onClick={register}>确认并登记</button>}
+        {registration ? <Button asChild variant="ghost"><Link to={`/jobs/${encodeURIComponent(registration.id)}`}>查看登记作业 · {stateLabel(registration.state)}</Link></Button>
+          : <Button disabled={action.busy} onClick={register}>确认并登记</Button>}
       </section>}
       {root && <>
         <section className="panel">
           <div className="panel-head"><h2>目录</h2></div>
-          {roots.length > 1 && <label>选择目录<select aria-label="选择媒体目录" value={root.id} onChange={(event) => {
+          {roots.length > 1 && <label>选择目录<NativeSelect aria-label="选择媒体目录" value={root.id} onChange={(event) => {
             const next = new URLSearchParams(params);
             next.set("root", event.target.value);
             setParams(next, { replace: true });
           }}>
             {roots.map((item) => <option value={item.id} key={item.id}>{item.path}</option>)}
-          </select></label>}
+          </NativeSelect></label>}
           {roots.length===1 && <p className="break-all">{root.path}</p>}
           <div className="row-actions">
             {root.health !== "healthy" && <Status value="warning" label={assetRootHealthLabels[root.health] || "待核对"} />}
@@ -168,21 +171,21 @@ export function AssetInventoryPage() {
             {(root.counts.missingConfirmed ?? 0) > 0 && <span>累计已确认缺失 <strong>{root.counts.missingConfirmed}</strong></span>}
           </div>
           <div className="button-row">
-            <button className="primary" disabled={action.busy || !!active} onClick={() => void action.run(async () => {
+            <Button disabled={action.busy || !!active} onClick={() => void action.run(async () => {
               const result = await post(`/api/v1/assets/roots/${encodeURIComponent(root.id)}/scan`); await refresh(); return result;
-            }, "扫描作业已排队")}>扫描目录</button>
-            {lastJob && <Link className="button-link quiet" to={`/jobs/${encodeURIComponent(lastJob.id)}`}>查看扫描作业 · {stateLabel(lastJob.state)}</Link>}
-            <button className="quiet" type="button" aria-expanded={historyOpen} aria-controls={historyOpen || showScanIssues ? "inventory-scan-issues" : undefined}
-              onClick={()=>setHistoryRoot(historyOpen ? "" : root.id)}>扫描历史</button>
+            }, "扫描作业已排队")}>扫描目录</Button>
+            {lastJob && <Button asChild variant="ghost"><Link to={`/jobs/${encodeURIComponent(lastJob.id)}`}>查看扫描作业 · {stateLabel(lastJob.state)}</Link></Button>}
+            <Button variant="ghost" type="button" aria-expanded={historyOpen} aria-controls={historyOpen || showScanIssues ? "inventory-scan-issues" : undefined}
+              onClick={()=>setHistoryRoot(historyOpen ? "" : root.id)}>扫描历史</Button>
           </div>
           <InventoryScheduleSummary root={root} />
         </section>
         {(showScanIssues || historyOpen) && <section id="inventory-scan-issues">
           {showScanIssues && <h2>扫描问题</h2>}
           {historyOpen && (scans.isLoading ? <Loading /> : scans.data?.length
-            ? <select aria-label="选择扫描记录" value={scanId} onChange={(event) => setScanChoice({ rootId: root.id, scanId: event.target.value })}>
+            ? <NativeSelect aria-label="选择扫描记录" value={scanId} onChange={(event) => setScanChoice({ rootId: root.id, scanId: event.target.value })}>
               {scans.data.map((item) => <option key={item.id} value={item.id}>{dateTimeLabel(item.startedAt)} · {assetScanLabels[item.status] || "待核对"}</option>)}
-            </select>
+            </NativeSelect>
             : !scans.error && <p role="status">尚无扫描记录</p>) }
           {scans.error && <ErrorState error={scans.error} />}
           {chosenScan?.status === "delivery" && <p role="status">交付登记：只记录已交付资产，非完整目录扫描。</p>}
@@ -199,7 +202,7 @@ export function AssetInventoryPage() {
         <section>
           <div className="panel-head"><h2>文件与版本</h2><SegmentedFilter label="筛选文件" value={filter} onChange={setFilter}
             options={[["all", "全部文件"], ["quarantined", "待核对"], ["missing_candidate", "疑似缺失"], ["missing_confirmed", "已确认缺失"]]} /></div>
-          {assets.isLoading ? <Loading /> : assets.error ? <ErrorState error={assets.error} /> : !assets.data?.items.length ? <Empty action={filter !== "all" && <button type="button" onClick={() => setFilter("all")}>清除筛选</button>}>
+          {assets.isLoading ? <Loading /> : assets.error ? <ErrorState error={assets.error} /> : !assets.data?.items.length ? <Empty action={filter !== "all" && <Button variant="outline" type="button" onClick={() => setFilter("all")}>清除筛选</Button>}>
             {filter === "all" ? "暂无文件记录" : "没有匹配的文件"}
           </Empty> : <>
             <div className="list">{assets.data.items.map((asset) => {
@@ -209,13 +212,13 @@ export function AssetInventoryPage() {
                 identity && tmdbId && root.id
                 ? `/library/${encodeURIComponent(`asset:${root.id}:${identity.kind}:${tmdbId}`)}` : null;
               return <article className="list-row asset-row" key={asset.id}>
-              <div><strong className="break-all">{asset.observation.path.split("/").filter(Boolean).at(-1)}</strong><p className="muted">{assetPresenceLabels[asset.state] || "待核对"}</p>
+              <div><strong className="break-all">{asset.observation.path.split("/").filter(Boolean).at(-1)}</strong><p><Badge variant="secondary">{assetPresenceLabels[asset.state] || "待核对"}</Badge></p>
                 <details><summary>文件信息</summary><p className="break-all">{asset.observation.path}</p><p>{identityLabel(asset.observation)}</p>
                 {asset.episodeOutput && <p className="muted">当前整理编号 {episodeOutputLabel(asset.episodeOutput)}</p>}
                 <Provenance items={asset.provenance} /></details></div>
               <div className="button-row">
-                {mediaUrl && <Link className="button-link quiet" to={mediaUrl}>查看媒体</Link>}
-                <button type="button" className="quiet" onClick={() => setVersionChoice(previous => ({ rootId: root.id, assetId: asset.id, opening: previous.opening + 1 }))}>查看版本</button>
+                {mediaUrl && <Button asChild variant="ghost"><Link to={mediaUrl}>查看媒体</Link></Button>}
+                <Button type="button" variant="ghost" onClick={() => setVersionChoice(previous => ({ rootId: root.id, assetId: asset.id, opening: previous.opening + 1 }))}>查看版本</Button>
               </div>
             </article>;
             })}</div>

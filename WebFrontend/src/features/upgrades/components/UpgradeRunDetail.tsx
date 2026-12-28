@@ -1,3 +1,6 @@
+import { Button } from "@/components/ui/button";
+import { NativeCheckbox } from "@/components/ui/checkbox";
+import { NativeSelect } from "@/components/ui/native-select";
 import type { Dispatch, SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import type { useConfirm } from "../../../shared/ui";
@@ -103,9 +106,9 @@ export function UpgradeRunDetail({
               <span>
                 {i.path} · {upgradeLabel(i.reason)}
               </span>
-              <Link className="button-link primary" to={decisionHref(decisionId)} state={{ decisionReturn: "/library/upgrades?" + params }}>
+              <Button asChild><Link to={decisionHref(decisionId)} state={{ decisionReturn: "/library/upgrades?" + params }}>
                 处理待办
-              </Link>
+              </Link></Button>
             </div>
           );
         }
@@ -167,7 +170,7 @@ export function UpgradeRunDetail({
                 <div className="upgrade-acquisition-status">
                   <p role="status">{ACQUISITION_COPY[acquisition.state] || "获取状态待核对。"}</p>
                   {acquisition.state === "candidate" && result.policy && i.asset_id && (
-                    <button
+                    <Button variant="outline"
                       disabled={busy}
                       onClick={() =>
                         onSend("upgrade-runs", {
@@ -179,7 +182,7 @@ export function UpgradeRunDetail({
                       }
                     >
                       重新预览这个版本
-                    </button>
+                    </Button>
                   )}
                 </div>
               )}
@@ -204,7 +207,7 @@ export function UpgradeRunDetail({
             )}
             <span>{i.stale ? "版本已变化" : upgradeLabel(i.reason)}</span>
             {!!i.stale && !i.deliveries?.length && result.policy && i.asset_id && (
-              <button
+              <Button variant="outline"
                 disabled={busy}
                 onClick={() =>
                   onSend("upgrade-runs", {
@@ -216,10 +219,10 @@ export function UpgradeRunDetail({
                 }
               >
                 按当前版本重新预览
-              </button>
+              </Button>
             )}
             {i.cancellablePlanVersion != null && (
-              <button
+              <Button variant="outline"
                 disabled={busy}
                 onClick={() => {
                   confirmation.ask({
@@ -231,10 +234,10 @@ export function UpgradeRunDetail({
                 }}
               >
                 取消换版
-              </button>
+              </Button>
             )}
             {result.state === "preview" && result.rule_id && result.policy && i.asset_id && !i.stale && i.state === "review" && (
-              <button
+              <Button variant="outline"
                 disabled={busy}
                 onClick={() =>
                   onSend("upgrade-runs", {
@@ -246,13 +249,13 @@ export function UpgradeRunDetail({
                 }
               >
                 打开手动预览
-              </button>
+              </Button>
             )}
             {canChoose && options.some(option => option.selectable) && (
               <div className="upgrade-fields">
                 <label>
                   选择候选版本
-                  <select
+                  <NativeSelect
                     value={selected?.fileId || ""}
                     disabled={busy}
                     onChange={e => {
@@ -271,12 +274,11 @@ export function UpgradeRunDetail({
                           {option.path}
                         </option>
                       ))}
-                  </select>
+                  </NativeSelect>
                 </label>
                 {selected && i.current?.ownership === "user" && (
                   <label>
-                    <input
-                      type="checkbox"
+                    <NativeCheckbox
                       checked={selected.confirmOwned}
                       disabled={busy}
                       onChange={e => {
@@ -294,7 +296,7 @@ export function UpgradeRunDetail({
       })}
       <div className="button-row">
         {!isAcquiring && !acquisitionBlocked && result.writesEnabled && result.state === "preview" && confirmed.length > 0 && (
-          <button
+          <Button variant="outline"
             disabled={busy}
             onClick={() => {
               confirmation.ask({
@@ -305,12 +307,12 @@ export function UpgradeRunDetail({
             }}
           >
             确认洗版
-          </button>
+          </Button>
         )}
         {result.state === "preview" && (
-          <button disabled={busy} onClick={() => onSend("upgrade-runs/" + run + "/cancel", upgradeCommand(result.version))}>
+          <Button variant="outline" disabled={busy} onClick={() => onSend("upgrade-runs/" + run + "/cancel", upgradeCommand(result.version))}>
             取消计划
-          </button>
+          </Button>
         )}
       </div>
     </section>

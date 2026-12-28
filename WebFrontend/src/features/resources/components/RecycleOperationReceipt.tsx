@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useLatestMutation } from "../../../shared/useLatestMutation";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
@@ -38,7 +39,7 @@ export function RecycleOperationReceipt({entry,operation,decision,version}:{
         {decision==="restore" && <Link to={"/library/upgrades?view=upgrade-runs&run="+encodeURIComponent(receipt.result.id)}>查看这次恢复记录</Link>}
         {receipt.entry.mediaId && <Link to={"/library/"+encodeURIComponent(receipt.entry.mediaId)}>返回作品</Link>}
       </> : rejected ? <ErrorState error={submission.error}/> : <p>暂未查到这次操作的回执。请核对原请求，不要重复提交。</p>}
-    <button disabled={busy || result.isFetching} onClick={()=>void result.refetch()}>核对本次结果</button>
+    <Button variant="outline" disabled={busy || result.isFetching} onClick={()=>void result.refetch()}>核对本次结果</Button>
     <Link to={{search:back.toString()}} state={location.state}>返回回收列表</Link>
   </section>;
 }

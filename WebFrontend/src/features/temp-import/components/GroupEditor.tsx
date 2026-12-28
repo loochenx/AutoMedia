@@ -1,3 +1,7 @@
+import { Button } from "@/components/ui/button";
+import { NativeCheckbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, post } from "../../../api";
@@ -63,8 +67,7 @@ export function GroupEditor({
 
   if (restricted) {
     return (
-      <Link
-        className="button-link"
+      <Button asChild variant="outline"><Link
         to={decisionHref(
           `import:${runId}:${groupId}`,
           undefined,
@@ -73,7 +76,7 @@ export function GroupEditor({
         )}
       >
         处理待办
-      </Link>
+      </Link></Button>
     );
   }
 
@@ -161,18 +164,18 @@ export function GroupEditor({
         <div className="temp-import-fields">
           <label>
             作品{" "}
-            <select disabled={action.busy} value={candidate} onChange={event => choose(event.target.value)}>
+            <NativeSelect disabled={action.busy} value={candidate} onChange={event => choose(event.target.value)}>
               <option value="">手动填写 TMDB ID</option>
               {group.candidates.map(item => (
                 <option value={`${item.kind}:${item.id}`} key={`${item.kind}:${item.id}`}>
                   {item.title} {item.year || ""} · {item.kind === "movie" ? "电影" : "剧集"}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </label>
           <label>
             TMDB ID{" "}
-            <input
+            <Input
               inputMode="numeric"
               disabled={action.busy}
               value={draft.tmdbId}
@@ -203,7 +206,7 @@ export function GroupEditor({
             <>
               <label>
                 目标季（可选）
-                <input
+                <Input
                   inputMode="numeric"
                   disabled={action.busy}
                   value={season}
@@ -212,7 +215,7 @@ export function GroupEditor({
               </label>
               <label>
                 集号偏移（可选）
-                <input
+                <Input
                   inputMode="numeric"
                   disabled={action.busy}
                   value={offset}
@@ -240,8 +243,7 @@ export function GroupEditor({
             {editable && (
               <div className="temp-import-file-controls">
                 <label>
-                  <input
-                    type="checkbox"
+                  <NativeCheckbox
                     disabled={action.busy}
                     checked={!!overrides[file.fileId]?.skip}
                     onChange={event => editFile(file.fileId, { skip: event.target.checked })}
@@ -252,7 +254,7 @@ export function GroupEditor({
                   <>
                     <label>
                       季{" "}
-                      <input
+                      <Input
                         inputMode="numeric"
                         disabled={action.busy}
                         placeholder={String(file.season ?? "")}
@@ -262,7 +264,7 @@ export function GroupEditor({
                     </label>
                     <label>
                       集{" "}
-                      <input
+                      <Input
                         inputMode="numeric"
                         disabled={action.busy}
                         placeholder={String(file.episode ?? "")}
@@ -282,7 +284,7 @@ export function GroupEditor({
           {valid && title ? (
             <strong>{title}{year ? `（${year}）` : ""} · {kind === "movie" ? "电影" : "剧集"} · TMDB {id}</strong>
           ) : !valid ? "请输入有效的 TMDB ID" : lookup.isPending ? "正在核对作品…" : (
-            <>未能核对作品，请检查类型和 ID。<button type="button" disabled={lookup.isFetching} onClick={() => void lookup.refetch()}>重新核对</button></>
+            <>未能核对作品，请检查类型和 ID。<Button variant="outline" type="button" disabled={lookup.isFetching} onClick={() => void lookup.refetch()}>重新核对</Button></>
           )}
           <p>{count ? `将入库 ${count} 个文件 · ${category}` : "请至少保留一个文件"}</p>
         </div>
@@ -314,22 +316,22 @@ export function GroupEditor({
             <p>跳过冲突项或修正季集后，再提交其余文件。</p>
           ) : (
             conflict.token && (
-              <button className="primary" type="button" disabled={action.busy || !ready} onClick={() => submit(conflict.token)}>
+              <Button type="button" disabled={action.busy || !ready} onClick={() => submit(conflict.token)}>
                 确认作品并入库
-              </button>
+              </Button>
             )
           )}
         </div>
       )}
       {!conflict && editable && (
-        <button className="primary" type="button" disabled={action.busy || !ready} onClick={() => submit()}>
+        <Button type="button" disabled={action.busy || !ready} onClick={() => submit()}>
           本组入库
-        </button>
+        </Button>
       )}
       {group.status === "failed" && (
-        <button type="button" disabled={action.busy} onClick={retry}>
+        <Button variant="outline" type="button" disabled={action.busy} onClick={retry}>
           重试失败项
-        </button>
+        </Button>
       )}
     </div>
   );

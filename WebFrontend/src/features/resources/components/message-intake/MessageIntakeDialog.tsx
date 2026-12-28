@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQueries } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -299,18 +300,18 @@ export function MessageIntakeDialog({
                 已受理 · {recovered.scanJobs.length} 个分享扫描 · {recovered.attachedTaskCount} 项获取任务
               </p>
               {recovered.scanJobs.length > 0 && (
-                <button className="primary" onClick={() => viewResult(recovered)}>
+                <Button onClick={() => viewResult(recovered)}>
                   查看本批进度
-                </button>
+                </Button>
               )}
             </>
           )}
           {missingReceipts > 0 && !lookups.some(query => query.isFetching) && (
             <>
               <p role="status">{missingReceipts} 次提交暂未查到回执。请勿重复提交。</p>
-              <button className="primary" onClick={() => void Promise.all(lookups.map(query => query.refetch()))}>
+              <Button onClick={() => void Promise.all(lookups.map(query => query.refetch()))}>
                 再次核对回执
-              </button>
+              </Button>
             </>
           )}
           <Link to="/jobs">查看任务</Link>

@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { Empty, type useConfirm } from "../../../shared/ui";
 import { type Asset, type RuleRow, upgradeCommand, workName } from "../model/upgradeModel";
 
@@ -48,10 +49,10 @@ export function UpgradeRuleList({
             </div>
             <span>{row.enabled ? "已启用" : "已暂停"}</span>
             <div className="button-row">
-              <button disabled={busy} onClick={() => onStartRule(row)}>
+              <Button variant="outline" disabled={busy} onClick={() => onStartRule(row)}>
                 编辑规则
-              </button>
-              <button
+              </Button>
+              <Button variant="outline"
                 disabled={busy || (!row.enabled && ((policy.autoAcquire && !canAcquire) || (policy.autoReplace && !canReplace)))}
                 onClick={() => {
                   const submit = () => onSend(url, { ...upgradeCommand(row.version), policy, enabled: !row.enabled }, "PATCH");
@@ -68,17 +69,17 @@ export function UpgradeRuleList({
                 }}
               >
                 {row.enabled ? "暂停" : "启用"}
-              </button>
-              <button
+              </Button>
+              <Button variant="outline"
                 onClick={() => {
                   onResetAction();
                   onOpenHistory(row.id);
                 }}
               >
                 查看规则记录
-              </button>
+              </Button>
               {!!row.enabled && (
-                <button
+                <Button variant="outline"
                   disabled={busy || (policy.autoAcquire && !canAcquire) || (policy.autoReplace && !canReplace)}
                   onClick={() => {
                     const schedule = () => {
@@ -102,9 +103,9 @@ export function UpgradeRuleList({
                   }}
                 >
                   立即检查
-                </button>
+                </Button>
               )}
-              <button
+              <Button variant="outline"
                 disabled={busy}
                 onClick={() => {
                   confirmation.ask({
@@ -115,7 +116,7 @@ export function UpgradeRuleList({
                 }}
               >
                 停止
-              </button>
+              </Button>
             </div>
           </div>
         );

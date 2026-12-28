@@ -1,3 +1,7 @@
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Textarea } from "@/components/ui/textarea";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Copy, ExternalLink, ShieldCheck } from "lucide-react";
 import { type ReactNode, useState } from "react";
@@ -142,10 +146,10 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
     if (copyOriginId !== originId || (!action.feedback && !copyFallback)) return null;
     return <>
       <ActionNotice feedback={action.feedback} />
-      {copyFallback && <button type="button" className="quiet" onClick={event => {
+      {copyFallback && <Button type="button" variant="ghost" onClick={event => {
         event.currentTarget.focus({ preventScroll: true });
         setShowManualCopy(true);
-      }}>手动复制链接</button>}
+      }}>手动复制链接</Button>}
     </>;
   };
 
@@ -170,15 +174,15 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
           {(resource.linkSummary || resource.permanentReason) && <p>{resource.linkSummary || resource.permanentReason}</p>}
         </section>
         {link && <div className="row-actions">
-          <button type="button" className="quiet" disabled={action.busy} onClick={() => copyResource(link)}><Copy size={16} />复制链接</button>
-          {external && <a className="button-link quiet" href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a>}
+          <Button type="button" variant="ghost" disabled={action.busy} onClick={() => copyResource(link)}><Copy size={16} />复制链接</Button>
+          {external && <Button asChild variant="ghost"><a href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a></Button>}
         </div>}
         {copyOriginId === null && (copyFallback
           ? <div className="row-actions">{copyFeedback(null)}</div>
           : <ActionNotice feedback={action.feedback} />)}
         {copyFallback && showManualCopy && <Dialog title="手动复制链接" presentation="sheet" initialFocus="#manual-resource-link"
           onClose={()=>setShowManualCopy(false)}>
-          <label>链接<textarea id="manual-resource-link" readOnly rows={3} value={copyFallback.manual} onFocus={event=>event.currentTarget.select()} /></label>
+          <label>链接<Textarea id="manual-resource-link" readOnly rows={3} value={copyFallback.manual} onFocus={event=>event.currentTarget.select()} /></label>
           {copyFallback.trimmedMagnet && <p className="muted">磁力链接不含追踪器参数。</p>}
         </Dialog>}
         <JobReceipt jobId={receipt.jobId} />
@@ -240,7 +244,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
                   ))}
                 </ol>
               )}
-              {!showAllEvents && resource.validationEvents.length > 10 && <button className="quiet" onClick={() => setShowAllEvents(true)}>查看全部</button>}
+              {!showAllEvents && resource.validationEvents.length > 10 && <Button variant="ghost" onClick={() => setShowAllEvents(true)}>查看全部</Button>}
             </section>
           )}
         </Tabs>
@@ -258,8 +262,8 @@ function ResourceInfo({ resource, addressLabel, busy, onCheck, onPermanentCheck 
         <dt>资源包覆盖</dt><dd>{resource.coverageLabel || "尚未确认"}</dd>
       </dl>}
       {hasCheck && <div className="button-row resource-state-actions">
-        {resource.linkCheckApplicable !== false && <button disabled={busy || !resource.canCheck} onClick={onCheck}><CheckCircle2 size={16} />{resource.linkState === "unchecked" ? "检测链接" : "重新检测"}</button>}
-        {resource.canRecheckPermanent && <button className="danger" disabled={busy} onClick={() => confirmation.ask({ title: "复核永久失效", message: "将进行一次 115 只读验证，不会转存。", confirmLabel: "开始复核", danger: false, onConfirm: onPermanentCheck })}><ShieldCheck size={16} />复核永久失效</button>}
+        {resource.linkCheckApplicable !== false && <Button variant="outline" disabled={busy || !resource.canCheck} onClick={onCheck}><CheckCircle2 size={16} />{resource.linkState === "unchecked" ? "检测链接" : "重新检测"}</Button>}
+        {resource.canRecheckPermanent && <Button variant="destructive" disabled={busy} onClick={() => confirmation.ask({ title: "复核永久失效", message: "将进行一次 115 只读验证，不会转存。", confirmLabel: "开始复核", danger: false, onConfirm: onPermanentCheck })}><ShieldCheck size={16} />复核永久失效</Button>}
       </div>}
       {confirmation.element}
       <details className="secondary-details resource-technical-details">
@@ -306,7 +310,7 @@ function ResourceSources({ origins, busy, onCopy, feedbackFor }: {
           </div>
           <Status value={origin.linkState || "unchecked"} label={linkStateLabel(origin.linkState)} />
           {safeExternalUrl(origin.sourceURL) && <a href={safeExternalUrl(origin.sourceURL)!} target="_blank" rel="noreferrer">原消息</a>}
-          <button type="button" className="quiet" disabled={busy} onClick={() => onCopy(origin.shareURL, origin.id)}><Copy size={16} />复制链接</button>
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => onCopy(origin.shareURL, origin.id)}><Copy size={16} />复制链接</Button>
           {feedback && <div className="row-actions origin-copy-feedback">{feedback}</div>}
         </article>;
       })}
@@ -333,17 +337,17 @@ function ClassificationPanel(props: {
   const bindings = props.resource.mediaBindings || [];
   return (
     <section className="resource-tab-panel classification-panel">
-      <header><h3>当前归类</h3>{!props.editing && <button onClick={() => props.setEditing(true)}>修改归类</button>}</header>
+      <header><h3>当前归类</h3>{!props.editing && <Button variant="outline" onClick={() => props.setEditing(true)}>修改归类</Button>}</header>
       {bindings.length ? <div className="list">{bindings.map((binding) => {
         const media = binding.media;
         return <article className="list-row" key={String(binding.id)}><div><strong>{String(media.title || "未命名媒体")}</strong><p>TMDB {String(media.tmdbId || "—")} · {media.mediaKind === "tv" ? "剧集" : "电影"} · {binding.matchState === "confirmed" ? "人工确认" : "自动匹配"}</p></div><span>{props.resource.coverageLabel || "覆盖范围待识别"}</span></article>;
       })}</div> : <p className="muted">未关联媒体</p>}
       {props.editing && (
         <div className="classification-form">
-          <label>关联媒体<select value={props.mediaId} onChange={(event) => props.setMediaId(event.target.value)}><option value="">选择已有订阅媒体</option>{props.mediaOptions.map((media) => <option key={media.id} value={media.id}>{media.title} · {media.mediaKind === "tv" ? "剧集" : "电影"}</option>)}</select></label>
+          <label>关联媒体<NativeSelect value={props.mediaId} onChange={(event) => props.setMediaId(event.target.value)}><option value="">选择已有订阅媒体</option>{props.mediaOptions.map((media) => <option key={media.id} value={media.id}>{media.title} · {media.mediaKind === "tv" ? "剧集" : "电影"}</option>)}</NativeSelect></label>
           <div className="form-grid">
             <label>季度
-              <input
+              <Input
                 type="number"
                 min="1"
                 value={props.season}
@@ -354,8 +358,8 @@ function ClassificationPanel(props: {
             <SegmentedFilter label="覆盖类型" showLabel value={props.coverageKind} onChange={props.setCoverageKind}
               options={[["", "按结构自动判断"], ["season_pack", "整季资源"], ["episode", "指定集数"]]} />
           </div>
-          <label>覆盖集数<input value={props.episodes} onChange={(event) => props.setEpisodes(event.target.value)} placeholder="例如 1-12,15" /></label>
-          <div className="button-row"><button className="quiet" onClick={() => props.setEditing(false)}>取消</button><button disabled={props.busy || !props.mediaId} onClick={props.onBind}>确认归类</button></div>
+          <label>覆盖集数<Input value={props.episodes} onChange={(event) => props.setEpisodes(event.target.value)} placeholder="例如 1-12,15" /></label>
+          <div className="button-row"><Button variant="ghost" onClick={() => props.setEditing(false)}>取消</Button><Button variant="outline" disabled={props.busy || !props.mediaId} onClick={props.onBind}>确认归类</Button></div>
         </div>
       )}
     </section>

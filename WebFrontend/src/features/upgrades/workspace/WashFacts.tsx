@@ -1,3 +1,4 @@
+import { NativeCheckbox, NativeRadio } from "@/components/ui/checkbox";
 import { bytesLabel, emptyWashPlanLabel, episodeLabel, retainedMembers, type WorkspaceFacts, type Source } from "./workspaceModel";
 
 export function Inventory({ facts }: { facts: WorkspaceFacts }) {
@@ -25,7 +26,7 @@ export function SourcePicker({ facts, primary, extras, onChange }: {
   return <>
     <fieldset className="wash-options" aria-label="选择资源">
       {facts.sources.map(s => <label key={s.id} className="wash-source">
-        <input type="radio" name="wash-source" checked={s.id === primary} disabled={s.episodes.length === 0}
+        <NativeRadio name="wash-source" checked={s.id === primary} disabled={s.episodes.length === 0}
           onChange={() => onChange(s.id, [])} />
         {names(s)}<span className="wash-cost">可换{s.episodes.length}{unit}<small>{cost(s)}</small></span>
       </label>)}
@@ -33,7 +34,7 @@ export function SourcePicker({ facts, primary, extras, onChange }: {
     </fieldset>
     {supplements.length > 0 && <fieldset className="wash-options"><legend>补充资源</legend>
       {supplements.map(s => <label className="wash-source" key={s.id}>
-        <input type="checkbox" checked={extras.includes(s.id)} onChange={e =>
+        <NativeCheckbox checked={extras.includes(s.id)} onChange={e =>
           onChange(primary, e.target.checked ? [...extras, s.id] : extras.filter(id => id !== s.id))}/>
         {names(s)}<span>{cost(s)}</span>
       </label>)}

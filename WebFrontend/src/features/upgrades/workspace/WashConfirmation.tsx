@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
 import { Dialog, ErrorState, Loading } from "../../../shared/ui";
 import { PlanDetails, PlanFacts, RetainedDetails } from "./WashFacts";
@@ -62,12 +63,12 @@ export function WashConfirmation({ title, facts, preview, loading, error, blocke
     <div className="button-row dialog-footer">
       {confirm && <div className="wash-consent-note"><p>剧集或规格不符，保留原版。不发起付费操作。</p>
         <p>换版后旧版保留7天；旧版失效或再次换版后不可撤销。</p></div>}
-      <button type="button" data-wash-cancel onClick={onClose}>{confirm ? "取消" : "返回"}</button>
-      {(!!error || expiredNow) && onReload && <button type="button" onClick={onReload}>重新预览</button>}
-      {confirm && preview && <button type="button" className="primary" disabled={blocked || submitting}
+      <Button variant="outline" type="button" data-wash-cancel onClick={onClose}>{confirm ? "取消" : "返回"}</Button>
+      {(!!error || expiredNow) && onReload && <Button variant="outline" type="button" onClick={onReload}>重新预览</Button>}
+      {confirm && preview && <Button type="button" disabled={blocked || submitting}
         onClick={() => { if (!futureDeadline(preview.expiresAt) || !futureDeadline(preview.deadlineAt)) { setExpired(true); return; } onConfirm?.(preview); }}>
         {submitting ? "正在提交…" : label}
-      </button>}
+      </Button>}
     </div>
   </Dialog>;
 }

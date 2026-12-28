@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -189,9 +190,9 @@ export function TempImportPage() {
         <article className="temp-import-row">
           <div className="temp-import-row-head">
             <strong className="break-all">{group?.folder || "待处理分组"}</strong>
-            <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}>
+            <Button variant="outline" type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}>
               {collapsed ? "展开" : "收起"}
-            </button>
+            </Button>
           </div>
           <div hidden={collapsed}>{groupEditor(selectedGroup)}</div>
         </article>
@@ -214,9 +215,9 @@ export function TempImportPage() {
       <ReviewNextLink />
       {preflight && <Dialog title="检查入库范围" presentation="sheet" onClose={() => setPreflight(false)}>
         <p className="break-all">扫描 {manualPath}。作品、季集明确且无冲突的文件会自动入库；其余进入待办。不会覆盖或回收文件。</p>
-        <button type="button" className="quiet" disabled={sources.isFetching} onClick={() => void sources.refetch()}>
+        <Button type="button" variant="ghost" disabled={sources.isFetching} onClick={() => void sources.refetch()}>
           {sources.isFetching ? "正在读取目录…" : "仅读取一级目录"}
-        </button>
+        </Button>
         {sources.error ? <ErrorState error={sources.error} /> : sources.data?.root === manualPath && <p role="status">
           {sources.data.partial
             ? `首批：${sources.data.sampleFolders} 个文件夹、${sources.data.sampleFiles} 个直属文件；${sources.data.total === null ? "总数未知" : `共 ${sources.data.total} 项`}。尚未识别或入库。`
@@ -228,12 +229,12 @@ export function TempImportPage() {
         {sources.data?.resumeExisting && sources.data.root === manualPath && <p role="status">将从失败阶段恢复原作业。</p>}
         {hasUnsaved && <p>开始新扫描会放弃当前未保存的修改。</p>}
         <div className="button-row dialog-footer">
-          <button type="button" onClick={() => setPreflight(false)}>取消</button>
-          <button type="button" className="primary" disabled={action.busy || live || !manualPath || sources.isFetching ||
+          <Button variant="outline" type="button" onClick={() => setPreflight(false)}>取消</Button>
+          <Button type="button" disabled={action.busy || live || !manualPath || sources.isFetching ||
             !!sources.error || !sources.data?.scopeToken || sources.data.root !== manualPath}
             onClick={() => { if (!sources.data?.scopeToken || sources.data.root !== manualPath) return;
               setPreflight(false); start(sources.data.scopeToken,sources.data.startFresh); }}>
-            {hasUnsaved ? "放弃修改，扫描并入库" : sources.data?.startFresh ? "开始新扫描并入库" : sources.data?.resumeExisting ? "恢复原入库作业" : "开始扫描并入库"}</button>
+            {hasUnsaved ? "放弃修改，扫描并入库" : sources.data?.startFresh ? "开始新扫描并入库" : sources.data?.resumeExisting ? "恢复原入库作业" : "开始扫描并入库"}</Button>
         </div>
       </Dialog>}
       <ActionNotice feedback={action.feedback} />
@@ -314,21 +315,20 @@ export function TempImportPage() {
                     {canonical &&
                     ["needs_identification", "recycle"].includes(group.status) &&
                     params.get("pending") !== `import:${runId}:${group.groupId}` ? (
-                      <Link
-                        className="button-link"
+                      <Button asChild variant="outline"><Link
                         to={decisionHref(`import:${runId}:${group.groupId}`)}
                         state={{ decisionReturn: "/library/import?" + params }}
                       >
                         处理待办
-                      </Link>
+                      </Link></Button>
                     ) : (
-                      <button
+                      <Button variant="outline"
                         type="button"
                         aria-expanded={openGroup === group.groupId}
                         onClick={() => updateLocation({ run: runId!, group: openGroup === group.groupId ? "-" : group.groupId })}
                       >
                         {openGroup === group.groupId ? "收起" : groupActionLabel(group.status)}
-                      </button>
+                      </Button>
                     )}
                   </div>
                   {openGroup === group.groupId &&
@@ -342,9 +342,9 @@ export function TempImportPage() {
                 <article className="temp-import-row">
                   <div className="temp-import-row-head">
                     <strong>已打开的分组</strong>
-                    <button type="button" onClick={() => updateLocation({ group: "-" })}>
+                    <Button variant="outline" type="button" onClick={() => updateLocation({ group: "-" })}>
                       收起
-                    </button>
+                    </Button>
                   </div>
                   {groupEditor(selectedGroup)}
                 </article>

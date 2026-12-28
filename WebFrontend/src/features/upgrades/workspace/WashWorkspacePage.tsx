@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState, useRef } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
@@ -72,10 +74,10 @@ function WashWorkspaceEntry({ mediaId }: { mediaId: string }) {
   </div>;
 }
 function ScopeSelect({ value, seasons, select }: { value: string; seasons: number[]; select: (value: string) => void }) {
-  return <label className="wash-select"><span>洗版范围</span><select value={value} onChange={e => select(e.target.value)}>
+  return <label className="wash-select"><span>洗版范围</span><NativeSelect value={value} onChange={e => select(e.target.value)}>
     {!value && <option value="">选择范围</option>}
     {seasons.map(s => <option key={s} value={s}>{scopeLabel(s)}</option>)}<option value="all">整剧</option>
-  </select></label>;
+  </NativeSelect></label>;
 }
 function WorkWorkspace({ title, work, scope, seasons, select }: {
   title:string;work:Work;scope:Scope;seasons:number[];select:(value:string)=>void;
@@ -128,14 +130,14 @@ function ScopedWorkspace({ title, work, scope, seasons, select, tab, setTab, adm
       seasons={known} select={select} />} />
     {(admission.intent||admission.busy||admission.storageBroken||admission.message) && <div className="wash-pending" aria-live="polite">
       <p>{admission.storageBroken?"本次提交记录无法读取，暂不能换版。":admission.busy?"正在核对本次提交…":admission.message||"提交结果未确认。"}</p>
-      {admission.intent&&!admission.busy&&<div className="button-row"><button type="button" onClick={()=>void admission.lookup()}>核对结果</button>{admission.canRetry&&<button type="button" onClick={admission.retry}>{admission.intent.action==="cancel"?"重试本次停止":admission.intent.action==="undo"?"重试本次撤销":"重试本次提交"}</button>}</div>}
+      {admission.intent&&!admission.busy&&<div className="button-row"><Button variant="outline" type="button" onClick={()=>void admission.lookup()}>核对结果</Button>{admission.canRetry&&<Button variant="outline" type="button" onClick={admission.retry}>{admission.intent.action==="cancel"?"重试本次停止":admission.intent.action==="undo"?"重试本次撤销":"重试本次提交"}</Button>}</div>}
     </div>}
     {stock.error ? <ErrorState error={stock.error} /> : stock.data ? <Inventory facts={stock.data} /> : <Loading>正在核对库存…</Loading>}
     <Tabs label="洗版工作区" items={[{key:"work",label:"洗版"},{key:"history",label:"洗版记录"}]} value={tab} onChange={setTab}>
       {tab === "history" ? <WashBatchHistory history {...historyProps}/> : <>
-        <label className="wash-select"><span>目标版本</span><select value={goal} onChange={e => setGoal(e.target.value as Target | "")}>
+        <label className="wash-select"><span>目标版本</span><NativeSelect value={goal} onChange={e => setGoal(e.target.value as Target | "")}>
           <option value="">选择版本</option>{Object.entries(washTargets).map(([id,name]) => <option key={id} value={id}>{name}</option>)}
-        </select></label>
+        </NativeSelect></label>
         {goal && stock.data && !stock.error && <Planning key={goal} title={title} request={{ ...base, goal, mode: "recommended" }} admission={admission} blockNew={!!batches.error || !enabled || batches.isPending} />}
         <WashBatchHistory history={false} {...historyProps}/>
       </>}
@@ -189,18 +191,18 @@ function Planning({ request, title, admission, blockNew }: { request: ReadReques
   // disable an independent eligible episode just because a sibling has a batch.
   return <section className="wash-plan" aria-label={selecting ? "自选资源" : "推荐换版"}>
     <div className="wash-toolbar"><h2 tabIndex={-1} ref={planHeading}>{selecting ? "选择资源" : "推荐换版"}</h2>
-      {!noCurrentAction&&<button type="button" className="quiet" disabled={manifestBusy} onClick={() => reset(!selecting)}>{selecting ? "返回推荐" : "自选资源"}</button>}</div>
+      {!noCurrentAction&&<Button type="button" variant="ghost" disabled={manifestBusy} onClick={() => reset(!selecting)}>{selecting ? "返回推荐" : "自选资源"}</Button>}</div>
     {selecting && <SourcePicker facts={options} primary={primary} extras={extras} onChange={(id, additional) => {
       setPrimary(id); setExtras(additional); setExpanded(false); close();
     }}/>}
     {selectionError ? <div className="wash-toolbar"><ErrorState error={picked.error || new Error("所选资源已变化")} />
-      <button type="button" onClick={() => { reset(true); void recommended.refetch(); }}>重新选择</button></div> :
+      <Button variant="outline" type="button" onClick={() => { reset(true); void recommended.refetch(); }}>重新选择</Button></div> :
       selecting && primary && picked.isPending && <Loading>正在核对所选资源…</Loading>}
     {facts && !selectionError && (usable ? <>
       <PlanFacts facts={facts} />
       {!!facts.inventory.missing && <p className="muted">缺{facts.inventory.missing}{unit}，不参与洗版。</p>}
-      <div className="wash-toolbar"><button type="button" className="quiet" aria-expanded={expanded} aria-controls={detailId} onClick={() => setExpanded(!expanded)}>{expanded ? "收起资源" : "查看资源"}</button>
-        <button type="button" className="primary" onClick={() => void open(facts,req)} disabled={manifestBusy || admission.busy || recommended.isFetching || (selecting&&picked.isFetching)}>预览{verb}{count}{unit}</button></div>
+      <div className="wash-toolbar"><Button type="button" variant="ghost" aria-expanded={expanded} aria-controls={detailId} onClick={() => setExpanded(!expanded)}>{expanded ? "收起资源" : "查看资源"}</Button>
+        <Button type="button" onClick={() => void open(facts,req)} disabled={manifestBusy || admission.busy || recommended.isFetching || (selecting&&picked.isFetching)}>预览{verb}{count}{unit}</Button></div>
       <div id={detailId} hidden={!expanded}>{expanded && <PlanDetails facts={facts} />}</div>
       <RetainedDetails facts={facts}/>
     </> : <><p className="muted">{emptyWashPlanLabel(facts)}</p>{!!facts.inventory.missing&&<p className="muted">缺{facts.inventory.missing}{unit}，不参与洗版。</p>}<RetainedDetails facts={facts}/></>)}

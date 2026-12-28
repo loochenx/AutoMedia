@@ -1,3 +1,6 @@
+import { Button } from "@/components/ui/button";
+import { NativeCheckbox, NativeRadio } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { useState } from "react";
 import { Empty } from "../../../../shared/ui";
 import type { MessageLinkRow as LinkRow, MessagePreviewResponse as Preview } from "../../../../types";
@@ -49,7 +52,7 @@ export function PreviewScreen({
       <section className="pack-panel">
         <Empty hint="115 分享、电驴、磁力三种都认；这段里一条都没有。">没有从这段文字里读出链接</Empty>
         <div className="pack-foot">
-          <button onClick={onBack}>改一改再试</button>
+          <Button variant="outline" onClick={onBack}>改一改再试</Button>
         </div>
       </section>
     );
@@ -114,8 +117,7 @@ export function PreviewScreen({
                 <div key={id}>
                   <label className={`pack-row${checked[id] ? " is-picked" : ""}`}>
                     <span className="pack-pick">
-                      <input
-                        type="checkbox"
+                      <NativeCheckbox
                         checked={Boolean(checked[id])}
                         disabled={busy || unknown || completed.has(id)}
                         aria-label={`用 ${linkKindLabel(row.transferType)} ${linkTail(row.url)} 补 ${match.title}`}
@@ -139,8 +141,7 @@ export function PreviewScreen({
                       <summary>选择剧集 · 已选 {targetChoices[id]?.length ?? match.fills.length} 集</summary>
                       {match.fills.map(fill => (
                         <label className="upgrade-choice" key={fill.taskId}>
-                          <input
-                            type="checkbox"
+                          <NativeCheckbox
                             checked={targetChoices[id]?.includes(fill.taskId) ?? true}
                             disabled={busy || unknown}
                             onChange={event => {
@@ -174,7 +175,7 @@ export function PreviewScreen({
                       <summary>补充种子文件（可选）</summary>
                       <label className="field">
                         选择配套的 .torrent 文件
-                        <input
+                        <Input
                           type="file"
                           accept=".torrent,application/x-bittorrent"
                           disabled={busy || unknown}
@@ -200,8 +201,7 @@ export function PreviewScreen({
           <legend>本次操作</legend>
           {groups.map(value => (
             <label key={value}>
-              <input
-                type="radio"
+              <NativeRadio
                 name="intake-action"
                 checked={mode === value}
                 disabled={busy}
@@ -215,26 +215,25 @@ export function PreviewScreen({
       <div className="pack-foot">
         <span className="pack-tally muted">{unknown ? "结果待核对。请到任务中心查看，不要再次提交。" : tally}</span>
         {!completed.size && !unknown && (
-          <button disabled={busy} onClick={onBack}>
+          <Button variant="outline" disabled={busy} onClick={onBack}>
             返回修改
-          </button>
+          </Button>
         )}
         {completed.size > 0 && (
-          <button disabled={busy || unknown} onClick={onViewResult}>
+          <Button variant="outline" disabled={busy || unknown} onClick={onViewResult}>
             查看本批进度
-          </button>
+          </Button>
         )}
         {invalidTargets && <span role="status">请选择剧集；同一集只能选一个来源。</span>}
         {!unknown && (
-          <button
-            className="primary"
+          <Button
             disabled={busy || !mode || !selected.length || invalidTargets}
             onClick={() => {
               if (mode) onCommit(mode);
             }}
           >
             {buttonLabel}
-          </button>
+          </Button>
         )}
       </div>
     </section>

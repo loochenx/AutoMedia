@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useSearchParams } from "react-router-dom";
@@ -82,10 +83,10 @@ export function useUpgradeAcquisitionReceipt(run:string) {
       "获取预览已失效或来源已变化，本次未获授权。" : receipt.data ?
       (operation.item ? "本次获取已授权，原版保留。" : "整批获取已授权，逐集状态会在下方更新。") :
       receipt.isFetching ? "正在核对获取授权…" : "暂未收到授权回执。找不到回执不代表未提交。"}</p>
-    {!sending && !receipt.data && !rejected && <button disabled={receipt.isFetching} onClick={()=>void receipt.refetch()}>
-      {operation.item ? "核对本次授权" : "核对整批授权"}</button>}
-    {rejected && <button onClick={clear}>返回重新核对</button>}
-    {receipt.data && <button onClick={clear}>关闭回执</button>}
+    {!sending && !receipt.data && !rejected && <Button variant="outline" disabled={receipt.isFetching} onClick={()=>void receipt.refetch()}>
+      {operation.item ? "核对本次授权" : "核对整批授权"}</Button>}
+    {rejected && <Button variant="outline" onClick={clear}>返回重新核对</Button>}
+    {receipt.data && <Button variant="outline" onClick={clear}>关闭回执</Button>}
   </section>;
   return {blocked,feedback,submit};
 }

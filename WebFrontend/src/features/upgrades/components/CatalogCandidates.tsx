@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../../api";
@@ -88,7 +90,7 @@ export function CatalogCandidates({
             <div className="button-row">
               <label>
                 选择要核对的来源{" "}
-                <select
+                <NativeSelect
                   value={resource}
                   disabled={prepare.isPending}
                   onChange={event => {
@@ -102,11 +104,11 @@ export function CatalogCandidates({
                       {option.title} · {option.source}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               </label>
-              <button disabled={!resource || prepare.isPending} onClick={() => prepare.mutate(resource)}>
+              <Button variant="outline" disabled={!resource || prepare.isPending} onClick={() => prepare.mutate(resource)}>
                 核对文件
-              </button>
+              </Button>
             </div>
           )}
           {prepare.isPending && <p role="status">正在核对分享文件，不提交获取…</p>}
@@ -118,16 +120,15 @@ export function CatalogCandidates({
               </p>
               <p>只获取这一个文件。保留原版，获取后需重新预览才能替换。</p>
               <div className="button-row">
-                <button
-                  className="primary"
+                <Button
                   onClick={() => {
                     onAuthorize(ticket.previewId);
                     reset();
                   }}
                 >
                   获取这个文件，保留原版
-                </button>
-                <button onClick={reset}>返回</button>
+                </Button>
+                <Button variant="outline" onClick={reset}>返回</Button>
               </div>
             </div>
           )}

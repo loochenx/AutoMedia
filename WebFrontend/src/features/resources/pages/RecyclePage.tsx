@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { post } from "../../../api";
@@ -133,19 +134,19 @@ export function RecyclePage() {
                   </div>
                   <div className="row-actions">
                     {needsReview && (
-                      <Link className="button-link primary" to={decisionHref("recycle:" + item.id)} state={{ decisionReturn: location.pathname + location.search }}>
+                      <Button asChild><Link to={decisionHref("recycle:" + item.id)} state={{ decisionReturn: location.pathname + location.search }}>
                         处理待办
-                      </Link>
+                      </Link></Button>
                     )}
                     {!needsReview && canDecideRecycle(item, "keep") && (
-                      <button type="button" className="quiet" disabled={action.isPending} onClick={() => recycleAction(item, "keep")}>
+                      <Button type="button" variant="ghost" disabled={action.isPending} onClick={() => recycleAction(item, "keep")}>
                         保留文件
-                      </button>
+                      </Button>
                     )}
                     {!needsReview && canDecideRecycle(item, "restore") && (
-                      <button type="button" className="quiet" disabled={action.isPending} onClick={() => recycleAction(item, "restore")}>
+                      <Button type="button" variant="ghost" disabled={action.isPending} onClick={() => recycleAction(item, "restore")}>
                         恢复旧版
-                      </button>
+                      </Button>
                     )}
                   </div>
                 </li>

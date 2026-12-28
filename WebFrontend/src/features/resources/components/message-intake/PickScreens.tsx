@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -31,7 +32,7 @@ function PickPanelShell({
       {tabs.length > 1 && (
         <div className="work-tabs" role="group" aria-label="待挑集作品">
           {tabs.map(tab => (
-            <button
+            <Button variant="ghost"
               key={tab.id}
               type="button"
               className={tab.active ? "is-current" : undefined}
@@ -40,7 +41,7 @@ function PickPanelShell({
               onClick={tab.onSelect}
             >
               {tab.label}
-            </button>
+            </Button>
           ))}
         </div>
       )}
@@ -243,9 +244,9 @@ export function PickScreen({
         <>
           {works.length > 0 && <Empty hint="剩下的都在任务中心跑，不用守着。">这一批没有要挑的集了</Empty>}
           <div className="pack-foot">
-            <button className="primary" onClick={onClose}>
+            <Button onClick={onClose}>
               知道了
-            </button>
+            </Button>
           </div>
         </>
       )}
