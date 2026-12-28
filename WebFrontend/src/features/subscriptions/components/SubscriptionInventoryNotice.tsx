@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { Link } from "react-router-dom";
 import type { components } from "../../../generated/api";
 import { dateTimeLabel, subscriptionInventoryBlockLabels } from "../../../uiLabels";
@@ -11,8 +12,8 @@ export function SubscriptionInventoryNotice({ block, previous = false }: { block
     <p role="status">{block ? subscriptionInventoryBlockLabels[block.reason] : "库存暂不可用"}</p>
     {block?.lastCompleteAt && <p className="muted">上次完整扫描 {dateTimeLabel(block.lastCompleteAt)}</p>}
     <div className="button-row">
-      <Link className="button-link" to={assetUrl}>{block?.reason === "not_configured" ? "登记媒体目录" : "查看扫描与媒体目录"}</Link>
-      {block?.reconcileJobId && <Link className="button-link" to={`/jobs/${encodeURIComponent(block.reconcileJobId)}`}>查看等待库存的核对作业</Link>}
+      <Button asChild variant="outline"><Link to={assetUrl}>{block?.reason === "not_configured" ? "登记媒体目录" : "查看扫描与媒体目录"}</Link></Button>
+      {block?.reconcileJobId && <Button asChild variant="outline"><Link to={`/jobs/${encodeURIComponent(block.reconcileJobId)}`}>查看等待库存的核对作业</Link></Button>}
     </div>
   </section>;
 }

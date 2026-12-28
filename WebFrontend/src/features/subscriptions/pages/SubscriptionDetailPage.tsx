@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useRetainPosterPages } from "../../../shared/components/posterReturn";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
 import { episodeWorkActive } from "../../episodes/episodeWork";
@@ -377,7 +379,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       {!params.get("action") && (params.get("packOp")
-        ? <button onClick={openPack}>核对上次补集</button>
+        ? <Button type="button" variant="outline" onClick={openPack}>核对上次补集</Button>
         : params.get("packBatch") && <Link to={"/resources/transfers/"+encodeURIComponent(params.get("packBatch")!)}>查看本次获取批次</Link>)}
       <div className="detail-stack">
         {!inventoryAvailable && <SubscriptionInventoryNotice block={detail.data.inventoryBlock} previous={previousInventory} />}
@@ -457,9 +459,9 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
               startEpisode: Number(values.get("startEpisode")),
             }), "已保存订阅范围", { commitDraft: true, target: event.currentTarget });
           }}>
-            <label>订阅季<input type="number" min="0" name="season" placeholder="整剧" defaultValue={season ?? ""} /></label>
-            <label>起始集<input type="number" min="1" name="startEpisode" required defaultValue={startEpisode || 1} /></label>
-            <button type="submit" disabled={action.busy}>保存范围</button>
+            <label>订阅季<Input type="number" min="0" name="season" placeholder="整剧" defaultValue={season ?? ""} /></label>
+            <label>起始集<Input type="number" min="1" name="startEpisode" required defaultValue={startEpisode || 1} /></label>
+            <Button variant="outline" type="submit" disabled={action.busy}>保存范围</Button>
           </form>}
           {canEdit ? <SubscriptionPreferences subscription={detail.data} onSave={updateSubscription} />
             : <p className="muted">选源偏好随归档保留，恢复订阅后可修改。</p>}

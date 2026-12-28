@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useLatestMutation } from "../../../shared/useLatestMutation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
@@ -120,7 +122,7 @@ export function TransferFilePicker({
   if (files.error) {
     if (verify) return <section>
       <ErrorState error={files.error} />
-      <button disabled={files.isFetching} onClick={() => void files.refetch()}>重新核对原下载目录</button>
+      <Button type="button" variant="outline" disabled={files.isFetching} onClick={() => void files.refetch()}>重新核对原下载目录</Button>
     </section>;
     if (!pendingRecheckRead) return <ErrorState error={files.error} />;
     return <section>
@@ -128,9 +130,9 @@ export function TransferFilePicker({
         ? "清单已保存，但读取失败。刷新不会重新核对原下载。"
         : "暂时读不到最新结果。刷新不会重新核对原下载。"}</p>
       <ErrorState error={files.error} />
-      <button disabled={action.busy || files.isFetching} onClick={() => void action.run(
+      <Button type="button" variant="outline" disabled={action.busy || files.isFetching} onClick={() => void action.run(
         () => readRecheckResult(pendingRecheckRead), manifestSavedMessage,
-      )}>刷新清单</button>
+      )}>刷新清单</Button>
     </section>;
   }
   const rows = files.data?.files || [];
@@ -144,7 +146,7 @@ export function TransferFilePicker({
   const group = !verify && otherTask && transferId ? (
     <label className="field-group">
       <span>本次转存的相关分集</span>
-      <select value={taskId} disabled={action.busy || files.isFetching} onChange={event => {
+      <NativeSelect value={taskId} disabled={action.busy || files.isFetching} onChange={event => {
         const task = relatedTasks.find(item => item.taskId === event.target.value);
         if (task) onSelectTask({ task, transferId });
       }}>
@@ -154,7 +156,7 @@ export function TransferFilePicker({
             {task.title}{task.episode > 0 && ` · ${episodeCode(task.season, task.episode)}`}
           </option>
         ))}
-      </select>
+      </NativeSelect>
     </label>
   ) : null;
   const output = relatedTasks.find(task => task.taskId === taskId)?.episodeOutput;
@@ -168,7 +170,7 @@ export function TransferFilePicker({
     </p>}
     {recovery?.canRecheckFiles && recovery.transferVersion && <>
       <p>从 115 重新读取这次下载的文件清单，保存核对结果，不会重新下载。</p>
-      <button className="primary" disabled={busy} onClick={() => void action.run(async () => {
+      <Button type="button" disabled={busy} onClick={() => void action.run(async () => {
         let result: RecheckResult;
         try {
           await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/recheck-transfer-files`, {
@@ -182,7 +184,7 @@ export function TransferFilePicker({
         }
         setPendingRecheckRead(result);
         await readRecheckResult(result);
-      }, manifestSavedMessage)}>从 115 核对文件</button>
+      }, manifestSavedMessage)}>从 115 核对文件</Button>
     </>}
   </>;
   const held = recovery?.reasonCode === "held_transfer_missing" || recovery?.reasonCode === "held_transfer_unverified";
@@ -203,7 +205,7 @@ export function TransferFilePicker({
       {remote?.reuseToken && remote.status === "matched" && recovery?.reasonCode === "identity_prior_acquisition_requires_reconciliation" && <>
         <p className="muted">确认后用这个旧文件补齐本集。不会重新下载，也不会替换已有媒体。</p>
         <div className="button-row">
-          <button className="primary" disabled={busy} onClick={() => void (async () => {
+          <Button type="button" disabled={busy} onClick={() => void (async () => {
             const token = remote.reuseToken;
             if (!token) return;
             if (reuseOperation.current?.token !== token) {
@@ -218,7 +220,7 @@ export function TransferFilePicker({
               return true;
             }, "已排队复用原下载，等待整理入库");
             if (accepted) onConfirmed("prior_reused");
-          })()}>{action.busy ? "正在确认…" : "确认复用这个文件"}</button>
+          })()}>{action.busy ? "正在确认…" : "确认复用这个文件"}</Button>
         </div>
         <ActionNotice feedback={action.feedback} />
       </>}
@@ -234,7 +236,7 @@ export function TransferFilePicker({
         </div>
       </div>
       <div className="button-row">
-        <button className="primary" disabled={busy} onClick={() => void (async () => {
+        <Button type="button" disabled={busy} onClick={() => void (async () => {
           const outcome = await action.run(async () => {
             await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/adopt-existing`, {
               fileId: recovery.suggestedFileId, taskVersion: recovery.taskVersion,
@@ -245,7 +247,7 @@ export function TransferFilePicker({
             return true;
           });
           if (outcome) onConfirmed("adopted", next);
-        })()}>核验并使用已有文件</button>
+        })()}>核验并使用已有文件</Button>
       </div>
       <ActionNotice feedback={action.feedback} />
     </section>;
@@ -260,18 +262,18 @@ export function TransferFilePicker({
       {packs.length > 0 && recovery.transferVersion && <>
         <label className="field-group">
           <span>已确认连续编号的合集</span>
-          <select value={pack?.resourceId ?? ""} disabled={busy} onChange={event => {
+          <NativeSelect value={pack?.resourceId ?? ""} disabled={busy} onChange={event => {
             action.clearFeedback();
             setSelectedPack(event.target.value);
           }}>
             <option value="">选择合集</option>
             {packs.map(item => <option value={item.resourceId} key={item.resourceId}>{item.title}</option>)}
-          </select>
+          </NativeSelect>
         </label>
         {pack && <p>{pack.canReuse
           ? "只复用已完成的转存；证据变化时停下，不会重新转存。"
           : "未找到可复用的文件。新转存可能转入整包，仍只为当前集建任务。"}</p>}
-        <button disabled={busy || !pack} onClick={() => void (async () => {
+        <Button type="button" variant="outline" disabled={busy || !pack} onClick={() => void (async () => {
           if (!pack) return;
           const outcome = await action.run(async () => {
             await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/replace-source`, {
@@ -284,7 +286,7 @@ export function TransferFilePicker({
             return true;
           });
           if (outcome) onConfirmed(pack.canReuse ? "pack_reused" : "pack_replaced", next);
-        })()}>{pack ? (pack.canReuse ? "复用已有转存" : "新转存补本集") : "选择合集后继续"}</button>
+        })()}>{pack ? (pack.canReuse ? "复用已有转存" : "新转存补本集") : "选择合集后继续"}</Button>
       </>}
       <ActionNotice feedback={action.feedback} />
     </section>;
@@ -325,8 +327,7 @@ export function TransferFilePicker({
           </div>
           {!held && recovery?.confirmableFileIds && !recovery.confirmableFileIds.includes(file.fileId)
             ? <span className="muted">与本集不匹配</span>
-            : !held && <button
-            className="primary"
+            : !held && <Button type="button"
             disabled={busy || (recovery != null && !["ready", "choose_file"].includes(recovery.status))}
             onClick={() => void (async () => {
               const outcome = await action.run(async () => {
@@ -342,12 +343,12 @@ export function TransferFilePicker({
             })()}
           >
             确认用于本集
-          </button>}
+          </Button>}
         </article>
       ))}
       {recovery?.canReplaceSource && recovery.transferVersion && <>
         <p>{held ? "将按当前目录为本集创建新任务，可能触发 115 转存。原文件和记录会保留。" : "为本集重新找资源，可能发起新的 115 转存。原记录会保留。"}</p>
-        <button disabled={busy} onClick={() => void (async () => {
+        <Button type="button" variant="outline" disabled={busy} onClick={() => void (async () => {
           const outcome = await action.run(async () => {
             await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/replace-source`, {
               taskVersion: recovery.taskVersion,
@@ -357,7 +358,7 @@ export function TransferFilePicker({
             return true;
           });
           if (outcome) onConfirmed("replaced");
-        })()}>换源补集</button>
+        })()}>换源补集</Button>
       </>}
       <ActionNotice feedback={action.feedback} />
       {excludedBatch && <details><summary>查看原文件（{rows.length}）</summary>
@@ -442,7 +443,7 @@ export function SubscriptionCandidates({
       <p role="status">{action.busy ? "正在核对候选和待办…" : "暂时无法确认选源结果，请先核对待办和任务记录。"}</p>
       <ActionNotice feedback={action.feedback} />
       {last?.error && <ErrorState error={last.error} />}
-      <button type="button" disabled={action.busy} onClick={() => reload(false)}>重新核对待办</button>
+      <Button variant="outline" type="button" disabled={action.busy} onClick={() => reload(false)}>重新核对待办</Button>
     </section>
   );
   if (candidates.isLoading) return <Loading />;
@@ -457,8 +458,8 @@ export function SubscriptionCandidates({
       {expectedDecisionAt && hasChoices &&
         <p>请选择本集的下载来源。下一步可核对资源和覆盖集数，确认后才会提交给 115。</p>}
       {!invalidTask && <div className="candidate-tools">
-        <button disabled={busy} onClick={() => reload(true)}><RefreshCw size={15} />从资源库刷新</button>
-        {hasCheckable && <button disabled={busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测链接有效性</button>}
+        <Button type="button" variant="outline" disabled={busy} onClick={() => reload(true)}><RefreshCw size={15} />从资源库刷新</Button>
+        {hasCheckable && <Button type="button" variant="outline" disabled={busy} onClick={() => void action.run(async () => { const result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/candidates/check`); await candidates.refetch(); return result; }, "检测已提交")}>检测链接有效性</Button>}
       </div>}
       {!candidates.data?.length ? <Empty hint="可重新检索或添加来源。">暂无候选资源</Empty> : candidates.data.map((item) => (
         <CandidateCard
@@ -484,8 +485,8 @@ export function SubscriptionCandidates({
         {(confirming.coverageKind === "season_pack" || (confirming.coveredEpisodeCount || 0) > 1) &&
           <p className="muted">{confirming.coveredEpisodeCount ? `覆盖 ${confirming.coveredEpisodeCount} 集。` : "合集资源。"}115 可能转入整包，此次选择只针对当前集。</p>}
         <div className="button-row dialog-footer">
-          <button type="button" onClick={() => setConfirming(null)}>取消</button>
-          <button type="button" className="primary" disabled={busy} onClick={() => select(confirming)}>{confirming.requiresNumberingConfirmation ? "确认提交 115" : "确认获取"}</button>
+          <Button variant="outline" type="button" onClick={() => setConfirming(null)}>取消</Button>
+          <Button type="button" disabled={busy} onClick={() => select(confirming)}>{confirming.requiresNumberingConfirmation ? "确认提交 115" : "确认获取"}</Button>
         </div>
       </Dialog>}
       <ActionNotice feedback={action.feedback} />

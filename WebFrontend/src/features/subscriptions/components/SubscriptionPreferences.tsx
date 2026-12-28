@@ -1,3 +1,6 @@
+import { Button } from "@/components/ui/button";
+import { NativeCheckbox } from "@/components/ui/checkbox";
+import { NativeSelect } from "@/components/ui/native-select";
 import { ActionNotice } from "../../../shared/ui";
 import { useActionFeedback } from "../../../hooks";
 import type { SubscriptionDetail } from "../../../types";
@@ -35,25 +38,25 @@ export function SubscriptionPreferences({
         }), "已保存选源偏好，下次匹配时生效", { commitDraft: true, target: form });
       }}>
         <label>来源
-          <select name="preferredSource" defaultValue={preferredSource || ""}>
+          <NativeSelect name="preferredSource" defaultValue={preferredSource || ""}>
             <option value="">沿用全局</option>
             {sources.map((source) => <option value={source} key={source}>{sourceLabel(source)}</option>)}
-          </select>
+          </NativeSelect>
         </label>
         <label>分辨率
-          <select name="resolution" defaultValue={resolution || ""}>
+          <NativeSelect name="resolution" defaultValue={resolution || ""}>
             <option value="">沿用全局</option>
             {resolutions.map((value) => <option key={value}>{value}</option>)}
-          </select>
+          </NativeSelect>
         </label>
         <fieldset>
           <legend>画质与编码</legend>
           <p className="muted">不选则沿用全局。</p>
           <div className="subscription-quality-options">{qualities.map((value) => <label key={value}>
-            <input type="checkbox" name="quality" value={value} defaultChecked={selected.has(value)} />{value}
+            <NativeCheckbox name="quality" value={value} defaultChecked={selected.has(value)} />{value}
           </label>)}</div>
         </fieldset>
-        <button type="submit" disabled={action.busy}>{action.busy ? "正在保存…" : "保存偏好"}</button>
+        <Button variant="outline" type="submit" disabled={action.busy}>{action.busy ? "正在保存…" : "保存偏好"}</Button>
       </form>
       <ActionNotice feedback={action.feedback} />
     </details>

@@ -1,3 +1,6 @@
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -174,7 +177,7 @@ export function TmdbDetailPage() {
             <div className="subscription-season-fields">
               <label>
                 订阅季
-                <select
+                <NativeSelect
                   aria-label="订阅季"
                   value={selectedSeason ?? ""}
                   disabled={action.busy}
@@ -192,19 +195,19 @@ export function TmdbDetailPage() {
                       {item.subscriptionId ? " · 已订阅" : item.archivedSubscriptionId ? " · 已归档" : ""}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               </label>
               {!activeOrArchived && currentSeason && <label>
                 追更范围
-                <select disabled={action.busy} value={range} onChange={event => setRange(event.target.value as typeof range)}>
+                <NativeSelect disabled={action.busy} value={range} onChange={event => setRange(event.target.value as typeof range)}>
                   <option value="season">补齐本季并追更</option>
                   <option value="future">仅追本季后续</option>
                   <option value="custom">自定义起始集</option>
-                </select>
+                </NativeSelect>
               </label>}
               {!activeOrArchived && range === "custom" && <label>
                 起始集数
-                <input
+                <Input
                   disabled={action.busy}
                   aria-invalid={!validStartEpisode || undefined}
                   aria-describedby={!validStartEpisode ? "subscription-start-error" : undefined}
@@ -248,7 +251,7 @@ export function TmdbDetailPage() {
           </dl>
         </details>
       </div>
-      {compact && !activeOrArchived && <div className="subscription-create-footer">{actions.map(action => <button type="button" key={action.key} className="primary" disabled={action.disabled} onClick={action.onSelect}>{action.label}</button>)}</div>}
+      {compact && !activeOrArchived && <div className="subscription-create-footer">{actions.map(action => <Button type="button" key={action.key} disabled={action.disabled} onClick={action.onSelect}>{action.label}</Button>)}</div>}
     </>
   );
 }

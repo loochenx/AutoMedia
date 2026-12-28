@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { JobReceipt, useJobReceipt } from "../../jobs/components/JobReceipt";
@@ -23,7 +24,10 @@ const seasonName = (season?: number | null) => season == null ? "整剧" : seaso
 
 function ScopeLink({ scopes, label, url, prominent = false }: { scopes: Scope[]; label: string; url: (scope: Scope) => string; prominent?: boolean }) {
   if (scopes.length === 0) return null;
-  if (scopes.length === 1) return <Link className={prominent ? "button-link quiet" : undefined} to={url(scopes[0])}>{label}</Link>;
+  if (scopes.length === 1) {
+    const link = <Link to={url(scopes[0])}>{label}</Link>;
+    return prominent ? <Button asChild variant="ghost">{link}</Button> : link;
+  }
   return <details><summary>{label}：选择范围</summary><ul>
     {scopes.map(scope => <li key={scope.subscriptionId}><Link to={url(scope)}>
       {scope.title} · {seasonName(scope.season)}{scope.startEpisode > 1 ? ` · 第 ${scope.startEpisode} 集起` : ""}
@@ -151,15 +155,15 @@ export function MediaDetailPage() {
           </section>
         )}
         <div className="button-row">
-          {media.tmdbId && <Link className="button-link" to={washLink(currentSeason)}>洗版</Link>}
+          {media.tmdbId && <Button asChild variant="outline"><Link to={washLink(currentSeason)}>洗版</Link></Button>}
           {media.kind === "tv" && media.subscriptionTracked && (
             <ScopeLink scopes={media.subscriptionScopes ?? gapScopes} label="查看订阅" url={scope => detailUrl("/subscriptions", scope.subscriptionId, origin)} />
           )}
           {media.kind === "tv" && !media.subscriptionTracked && media.tmdbId && (
-            <Link className="button-link primary" to={tmdbDetailUrl("tv", media.tmdbId, origin)}>追更订阅</Link>
+            <Button asChild><Link to={tmdbDetailUrl("tv", media.tmdbId, origin)}>追更订阅</Link></Button>
           )}
           {media.tmdbId && (
-            <button
+            <Button type="button" variant="outline"
               disabled={action.busy}
               onClick={() => void action.run(
                 async ()=>{
@@ -171,7 +175,7 @@ export function MediaDetailPage() {
               )}
             >
               重新刮削
-            </button>
+            </Button>
           )}
         </div>
         <details className="secondary-details media-technical-details">

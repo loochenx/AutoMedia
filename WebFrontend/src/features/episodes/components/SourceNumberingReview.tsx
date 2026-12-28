@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../../api";
@@ -83,7 +85,7 @@ export function SourceNumberingReview({ tmdbId, readOnly, focus, onConfirmed }: 
         const first = proposal.pairs[0], last = proposal.pairs.at(-1);
         if (!first || !last) return null;
         const confirmed = proposal.pairs.every(pair => pair.alreadyConfirmed);
-        return <article className="episode-numbering-row decision-proposal-card" key={proposal.token}>
+        return <Card className="episode-numbering-row decision-proposal-card" key={proposal.token}>
           <div className="episode-numbering-heading">
             <strong>{proposal.releaseLabel} · {episodeCoordinateLabel(proposal.sourceSeason, first.sourceEpisode)} 至 {episodeCoordinateLabel(proposal.sourceSeason, last.sourceEpisode)}</strong>
           </div>
@@ -98,16 +100,16 @@ export function SourceNumberingReview({ tmdbId, readOnly, focus, onConfirmed }: 
             </ul>
           </details>
           {!confirmed && <div className="button-row">
-            <button type="button" className="primary" disabled={readOnly || action.busy} onClick={() => review(proposal)}>确认这 {proposal.pairs.length} 集的编号</button>
+            <Button type="button" disabled={readOnly || action.busy} onClick={() => review(proposal)}>确认这 {proposal.pairs.length} 集的编号</Button>
           </div>}
-        </article>;
+        </Card>;
       })}
     {!focus && open && query.data?.reviews?.length ? <details className="secondary-details">
       <summary>已确认区间<span className="disclosure-meta">{query.data.reviews.length}</span></summary>
       <div className="list">
         {query.data.reviews.map(record => <article className="list-row" key={record.reviewId}>
           <span>{record.releaseLabel} · {episodeCoordinateLabel(record.sourceSeason, record.firstEpisode)} 至 {episodeCoordinateLabel(record.sourceSeason, record.lastEpisode)} · {record.episodeCount} 集</span>
-          <button type="button" className="quiet" disabled={readOnly || action.busy} onClick={() => revoke(record.reviewId)}>撤回编号</button>
+          <Button type="button" variant="ghost" disabled={readOnly || action.busy} onClick={() => revoke(record.reviewId)}>撤回编号</Button>
         </article>)}
       </div>
     </details> : null}

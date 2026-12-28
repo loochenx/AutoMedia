@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Navigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
@@ -111,7 +112,7 @@ export function LibraryPage() {
           <SegmentedFilter label="追剧状态" value={filters.status} options={airing} onChange={(value) => update("status", value)} />
         )}
       </FilterBar>
-      {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint={search.size === 1 ? "媒体入库后将自动显示。" : undefined} action={search.size > 1 && <button type="button" onClick={reset}>清除筛选</button>}>{search.size > 1 ? "没有匹配的媒体" : "暂无媒体"}</Empty> : (
+      {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint={search.size === 1 ? "媒体入库后将自动显示。" : undefined} action={search.size > 1 && <Button variant="outline" type="button" onClick={reset}>清除筛选</Button>}>{search.size > 1 ? "没有匹配的媒体" : "暂无媒体"}</Empty> : (
         <section className="poster-grid" aria-label="媒体列表" ref={wall.grid}>
           {items.map((item) => (
             <button className="poster-card" type="button" key={item.id} data-poster-id={item.id} onClick={() => wall.open(item.id, detailUrl("/library", item.id, params))}>

@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
@@ -37,7 +38,7 @@ export function MediaSearch({
   if (search.isLoading) return <Loading />;
   if (search.error) return <>
     <ErrorState error={search.error} />
-    <button type="button" disabled={search.isFetching} onClick={() => void search.refetch()}>重试</button>
+    <Button variant="outline" type="button" disabled={search.isFetching} onClick={() => void search.refetch()}>重试</Button>
   </>;
   if (!search.data?.length) {
     return <Empty>暂无结果</Empty>;

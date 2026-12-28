@@ -1,3 +1,6 @@
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { NativeSelect } from "@/components/ui/native-select";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link,useLocation } from "react-router-dom";
 import { decisionHref } from "../../jobs/decisionInbox";
@@ -70,16 +73,16 @@ export function EpisodeNumberingPanel({ resourceId, origins }: { resourceId: str
     }, "该集编号方案已确认");
   }
   const control = (row: EpisodeSourceResolution) => row.pendingDecision
-    ? <Link className="button-link" to={decisionHref(row.pendingDecision.id,
-        row.pendingDecision.updatedAt,row.pendingDecision.proposalToken,location.pathname+location.search)}>处理编号待办</Link>
-    : <button className="quiet" disabled={action.busy || row.status === "excluded"} onClick={() => setEditing(row)}>核对该集编号</button>;
+    ? <Button asChild variant="outline"><Link to={decisionHref(row.pendingDecision.id,
+        row.pendingDecision.updatedAt,row.pendingDecision.proposalToken,location.pathname+location.search)}>处理编号待办</Link></Button>
+    : <Button type="button" variant="ghost" disabled={action.busy || row.status === "excluded"} onClick={() => setEditing(row)}>核对该集编号</Button>;
   return <section className="resource-tab-panel episode-numbering-panel" aria-label="剧集编号对应">
     <h2>剧集编号对应</h2>
     <ActionNotice feedback={action.feedback} />
     {data.isPending ? <Loading /> : data.error ? <ErrorState error={data.error} /> : <>
       {pages.some(page => page.pending) && <p role="status">后台正在补齐编号资料，已明确的对应可以继续查看。</p>}
       {!rows.length ? <Empty>暂无已核对的原始剧集声明</Empty> : <div className="episode-numbering-list">
-        {evidenceGroups(rows).map(group => { const row = group[0]; return <article className="episode-numbering-row" key={`${row.statementId}:${row.declaredEpisode}`}>
+        {evidenceGroups(rows).map(group => { const row = group[0]; return <Card className="episode-numbering-row" key={`${row.statementId}:${row.declaredEpisode}`}>
           <div className="episode-numbering-heading"><strong>{row.workTitle}</strong><Status value={row.status} label={numberingStatusLabel(row.status, row.reason, row.declaredSeason == null)} /></div>
           <p>{group.length === 1 ? (origins[row.originId] || "资源来源") + " · " : ""}{row.declaredSeason == null ? `原始未标季号 · E${row.declaredEpisode}` : `原始编号：${episodeCoordinateLabel(row.declaredSeason, row.declaredEpisode)}`}</p>
           <NumberingTargets row={row} />
@@ -90,9 +93,9 @@ export function EpisodeNumberingPanel({ resourceId, origins }: { resourceId: str
                 <span>{origins[source.originId] || "资源来源"} · 声明 {index + 1}</span>{control(source)}
               </li>)}</ul>
             </details>}
-        </article>;})}
+        </Card>;})}
       </div>}
-      {data.hasNextPage && <button disabled={data.isFetchingNextPage} onClick={() => void data.fetchNextPage()}>查看更多编号</button>}
+      {data.hasNextPage && <Button type="button" variant="outline" disabled={data.isFetchingNextPage} onClick={() => void data.fetchNextPage()}>查看更多编号</Button>}
     </>}
     {editing && <NumberingDialog key={`${editing.statementId}:${editing.declaredEpisode}`} row={editing} resourceId={resourceId}
       options={currentOptions?.options || []} truncated={currentOptions?.truncated || false} busy={action.busy}
@@ -135,10 +138,10 @@ function NumberingDialog({ row, resourceId, options, truncated, busy, onClose, o
   const canSave = selected && projected && unchanged && ((selected.mode || "auto") === "auto" || projected.status === "resolved" && targets.length === 1 && targets[0].output);
   return <Dialog title="核对该集编号" presentation="sheet" onClose={onClose}>
     <p>{row.workTitle} · {row.declaredSeason == null ? `未标季号 E${row.declaredEpisode}` : episodeCoordinateLabel(row.declaredSeason, row.declaredEpisode)}</p>
-    <label>这份来源使用的编号方案<select value={choice} disabled={busy} onChange={event => setChoice(event.target.value)}>
+    <label>这份来源使用的编号方案<NativeSelect value={choice} disabled={busy} onChange={event => setChoice(event.target.value)}>
       {!selected && <option value={choice} disabled>原方案已变化，请重新选择</option>}
       {options.map(option => <option key={choiceKey(option)} value={choiceKey(option)}>{option.label}</option>)}
-    </select></label>
+    </NativeSelect></label>
     {truncated && <p role="status">方案较多，请先限定资源来源后核对。</p>}
     {preview.isFetching ? <Loading /> : preview.error ? <ErrorState error={preview.error} /> : projected ? <>
       <Status value={projected.status} label={numberingStatusLabel(projected.status, projected.reason, projected.declaredSeason == null)} />
@@ -146,7 +149,7 @@ function NumberingDialog({ row, resourceId, options, truncated, busy, onClose, o
       {!unchanged && <p role="alert">来源已变化，请关闭并刷新后核对。</p>}
     </> : <p>编号资料正在变化，请刷新后重试。</p>}
     <p>只确认这份来源的这一集，不合并作品，也不改写已有媒体文件。</p>
-    <div className="button-row"><button disabled={busy} onClick={onClose}>取消</button>
-      <button className="primary" disabled={busy || preview.isFetching || !canSave} onClick={() => { if (selected && projected) void onApply(selected, projected); }}>确认该集方案</button></div>
+    <div className="button-row"><Button type="button" variant="outline" disabled={busy} onClick={onClose}>取消</Button>
+      <Button type="button" disabled={busy || preview.isFetching || !canSave} onClick={() => { if (selected && projected) void onApply(selected, projected); }}>确认该集方案</Button></div>
   </Dialog>;
 }
