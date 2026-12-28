@@ -118,7 +118,10 @@ export function Drives() {
                 <div className="drive-actions">
                   {credentialInvalid || !credentialConfigured
                     ? <DriveCredentialForm drive={drive} onDone={() => void refresh()} />
-                    : <details><summary>更换登录</summary><DriveCredentialForm drive={drive} onDone={() => void refresh()} /></details>}
+                    : <details>
+                      <Button asChild variant="outline"><summary>更换登录</summary></Button>
+                      <DriveCredentialForm drive={drive} onDone={() => void refresh()} />
+                    </details>}
                   <Button variant="outline" type="button" disabled={action.busy || circuitOpen || !credentialConfigured || credentialInvalid} onClick={() => void action.run(async () => { const result = await post(`/api/v1/drives/${encodeURIComponent(drive.id)}/capabilities/check`); await refresh(); return result; }, "能力检查完成")}>检查能力</Button>
                   <MoreMenu label={`更多操作：${drive.name}`} items={[
                     { key: "test", label: "测试账号", disabled: action.busy || circuitOpen || !credentialConfigured || credentialInvalid, onSelect: () => void action.run(async () => {

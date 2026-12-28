@@ -13,16 +13,17 @@ import { decisionHref,useDecisionLinks } from "../../jobs/decisionInbox";
 import { EpisodeIdentityMapping } from "../../episodes/components/EpisodeIdentityPanel";
 import { MediaOverview } from "../../../shared/components/MediaOverview";
 import { useIgnoreDraftParams } from "../../../app/navigation/DraftContext";
-import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, OffsetPager, PageActions, PageHeader, Status, useConfirm } from "../../../shared/ui";
+import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, type HeaderAction, Loading, PageActions, PageHeader, Status, useConfirm } from "../../../shared/ui";
 import { useActionFeedback, useCompactHeader, useVisiblePollInterval } from "../../../hooks";
 import type { components } from "../../../generated/api";
 import type { EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode } from "../../../types";
-import { dateTimeLabel, episodeCode, episodeOutputLabel, episodeStatusLabel } from "../../../uiLabels";
+import { dateTimeLabel, episodeCode } from "../../../uiLabels";
 import { PackFillDialog } from "../components/packParts";
 import { gapOriginUrl, libraryOriginUrl, listUrl } from "../../../shared/lib/detailNav";
 import { subscriptionPresentation } from "../model/subscriptionParts";
 import { EpisodeCard, EpisodeSection, episodeBucket } from "../components/EpisodeGrid";
 import { SubscriptionInventoryNotice } from "../components/SubscriptionInventoryNotice";
+import { SubscriptionTaskHistory } from "../components/SubscriptionTaskHistory";
 import { SubscriptionPreferences, type PreferenceChanges } from "../components/SubscriptionPreferences";
 import { readJobSubscriptionVisit } from "../../jobs/jobSubscriptionVisit";
 import { jobDetailUrl } from "../../jobs/presentation";
@@ -81,8 +82,6 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const confirmation = useConfirm();
   const candidateTaskId = params.get("task");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [historyOffset, setHistoryOffset] = useState(0);
   const focusEpisode = params.get("episode");
   const entry = returnState?.fileReviewEntry;
   const scopedResult = useVerifiedFileReceipt(entry?.subscriptionId === subscriptionId && entry?.episode === focusEpisode ? returnState.fileReview : null);
@@ -110,14 +109,6 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       || ["queued", "running", "waiting_retry"].includes(query.state.data?.initialReconcileState ?? "")
       || query.state.data?.episodes?.some(episode => episodeWorkActive(episode.episodeWork)
         || episode.resourceWait?.reason === "source_numbering") ? visibleInventoryPoll : false,
-  });
-  const history = useQuery({
-    queryKey: ["subscription-history", subscriptionId, historyOffset],
-    enabled: Boolean(subscriptionId) && historyOpen,
-    queryFn: ({ signal }) => api<components["schemas"]["SubscriptionHistory"]>(
-      `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/history?offset=${historyOffset}`,
-      { signal },
-    ),
   });
   const episodeWork = useQuery({
     queryKey: ["episode-work", detail.data?.tmdbId],
@@ -504,27 +495,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
             </>}
           </dl>
         </details>
-        <details className="secondary-details" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}>
-          <summary>任务历史</summary>
-          {history.isLoading ? <Loading /> : history.error ? <ErrorState error={history.error} /> : history.data && (
-            <>
-              {history.data.items.length ? <ul>
-                {history.data.items.map((task) => <li key={task.id}>
-                  {isSeries && `${episodeCode(task.season, task.episode)} · `}
-                  {episodeStatusLabel(task.state)} · {dateTimeLabel(task.updatedAt)}
-                  {task.episodeOutput && <span className="muted"> · 任务整理编号 {episodeOutputLabel(task.episodeOutput)}</span>}
-                </li>)}
-              </ul> : <Empty>暂无任务历史</Empty>}
-              <OffsetPager
-                label="任务历史分页"
-                limit={25}
-                offset={historyOffset}
-                hasNext={history.data.nextOffset != null}
-                onChange={setHistoryOffset}
-              />
-            </>
-          )}
-        </details>
+        <SubscriptionTaskHistory key={subscriptionId} subscriptionId={subscriptionId} isSeries={isSeries} />
       </div>
       {params.get("action") === "mapping" && (
         <Dialog

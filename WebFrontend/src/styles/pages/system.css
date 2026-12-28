@@ -29,6 +29,10 @@
 .gap-row > div:first-child, .source-row > div:first-child { flex: 1 1 280px; }
 .gap-row details, .source-row details { flex: 1 0 100%; min-width: 0; border-top: 1px solid var(--line-soft); }
 .gap-row summary, .source-row summary { color: var(--text-2); font-size: var(--fs-2); }
+/* Both read-only disclosures sit on the same divider; outer audit panels remain separate. */
+.gap-row > details { border: 0; border-block-start: 1px solid var(--line-soft); border-radius: 0; background: transparent; padding: 0; }
+.gap-row > details > summary { min-height: 44px; padding-inline: 0; margin: 0; }
+.gap-row > details[open] > summary { margin-block-end: var(--s-2); }
 .gap-row details strong { color: var(--text); }
 .gap-row details p + p { padding-top: var(--s-2); }
 
@@ -63,6 +67,9 @@
 .drive-credential { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
 
 .drive-actions > details[open] { flex: 1 1 100%; min-width: 0; }
+.drive-actions > details > summary[data-slot="button"] { width: fit-content; }
+.drive-actions > details > summary[data-slot="button"]::after { content: none; }
+.drive-actions > details[open] > summary[data-slot="button"] { margin-block-end: var(--s-2); }
 .drive-credential select { width: auto; max-width: 100%; min-width: min(108px, 100%); }
 
 /* 二维码有 220px 宽，扫码期间让整个凭证块独占一行，别把其余按钮挤走。 */

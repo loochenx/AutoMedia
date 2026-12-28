@@ -4,36 +4,56 @@ import { useState } from "react";
 import { api } from "../../api";
 import type { components } from "../../generated/api";
 import { dateTimeLabel, transferDiagnosticStageLabels, transferStateLabel } from "../../uiLabels";
-import { ErrorState, Loading } from "../ui";
+import { nonemptyText, panelRecords, recordObject } from "../lib/panelRecords";
+import { Empty, Loading } from "../ui";
+import { PanelReadError, ReadPanelBoundary } from "./ReadPanelBoundary";
 
-type Report = components["schemas"]["DiagnosticReport"];
+type Entry = components["schemas"]["DiagnosticEntry"];
 const sources = { job: "作业", task: "任务", transfer: "转存", delivery: "交付", update: "更新" };
+const reservation: Record<string, string> = { accepted: "已记录受理", completed: "已完成", failed: "失败", uncertain: "结果未确认" };
+function validEntry(entry: unknown): entry is Entry {
+  return recordObject(entry) && nonemptyText(entry.id) && nonemptyText(entry.source) && Object.hasOwn(sources, entry.source)
+    && ["stage", "state", "at", "code"].every(field => entry[field] == null || typeof entry[field] === "string");
+}
+
+function EntryDetails({ entry }: { entry: Entry }) {
+  const { source, stage, state, id, at, code } = entry;
+  const stageText = source === "transfer" && stage && Object.hasOwn(transferDiagnosticStageLabels, stage)
+    ? transferDiagnosticStageLabels[stage] : stage;
+  const snapshot = transferStateLabel(state);
+  const stateText = source === "transfer" && stage === "transfer_snapshot"
+    ? (typeof snapshot === "string" ? snapshot : "待确认")
+    : source === "transfer" && stage === "reservation_outcome" && state
+      ? (Object.hasOwn(reservation, state) ? reservation[state] : "待核对") : state;
+  return <li>
+    <strong>{sources[source]}</strong> <code className="break-all">{id}</code>
+    <p>{[stageText, stateText, code].filter(Boolean).join(" · ")}</p>
+    {at && <time>{dateTimeLabel(at)}</time>}
+  </li>;
+}
 
 export function DiagnosticDetails({ url, showOriginalTransfer = false }: { url: string; showOriginalTransfer?: boolean }) {
   const [open, setOpen] = useState(false);
   const report = useQuery({
-    queryKey: ["diagnostics", url], enabled: open,
-    queryFn: ({ signal }) => api<Report>(url, { signal }),
-    refetchInterval: (query) => showOriginalTransfer && open && !document.hidden && query.state.status !== "error" ? 10000 : false,
+    queryKey: ["diagnostics", url], enabled: open, retry: false,
+    queryFn: async ({ signal }) => panelRecords(await api<unknown>(url, { signal }), "entries", validEntry, "诊断记录"),
+    refetchInterval: (query) => showOriginalTransfer && open && !document.hidden && query.state.status !== "error" &&
+      !query.state.data?.partial ? 10000 : false,
   });
+  const retry = () => report.refetch({ cancelRefetch: false });
   return <details className="secondary-details" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{showOriginalTransfer ? "原转存核对记录" : "关联诊断"}</summary>
-    {open && (report.isPending ? <Loading /> : report.error ? <ErrorState error={report.error} /> : report.data && <>
-      <Button asChild variant="outline"><a href={`${url}?download=true`}>导出脱敏诊断</a></Button>
-      <ol className="timeline">
-        {report.data.entries.map((entry, index) => <li key={`${entry.id}:${entry.stage}:${index}`}>
-          <strong>{sources[entry.source]}</strong> <code className="break-all">{entry.id}</code>
-          <p>{[
-            entry.source === "transfer" && entry.stage
-              ? transferDiagnosticStageLabels[entry.stage] || entry.stage : entry.stage,
-            entry.source === "transfer" && entry.stage === "transfer_snapshot" ? transferStateLabel(entry.state)
-              : entry.source === "transfer" && entry.stage === "reservation_outcome" && entry.state
-                ? ({ accepted: "已记录受理", completed: "已完成", failed: "失败", uncertain: "结果未确认" } as Record<string, string>)[entry.state] || "待核对"
-                : entry.state, entry.code,
-          ].filter(Boolean).join(" · ")}</p>
-          {entry.at && <time>{dateTimeLabel(entry.at)}</time>}
-        </li>)}
-      </ol>
-    </>)}
+    {open && <ReadPanelBoundary key={url} title="诊断记录" retry={retry} busy={report.isFetching}>
+      {() => report.isPending ? <Loading /> : <>
+        {report.isError && <PanelReadError error={report.error} retry={retry} busy={report.isFetching} />}
+        {report.data && <>
+          <Button asChild variant="outline"><a href={`${url}?download=true`}>导出脱敏诊断</a></Button>
+          {report.data.partial && !report.isError && <PanelReadError error={new Error("诊断记录数据不完整")} retry={retry} busy={report.isFetching} />}
+          {report.data.items.length ? <ol className="timeline">
+            {report.data.items.map((entry, index) => <EntryDetails key={`${entry.id}:${entry.stage}:${index}`} entry={entry} />)}
+          </ol> : !report.data.partial && !report.isError && <Empty>暂无诊断记录</Empty>}
+        </>}
+      </>}
+    </ReadPanelBoundary>}
   </details>;
 }

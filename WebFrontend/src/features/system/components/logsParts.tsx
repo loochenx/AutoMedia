@@ -1,7 +1,8 @@
 import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { X } from "lucide-react";
+import { useId } from "react";
+import { Search, X } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useDebouncedValue, useVisiblePollInterval } from "../../../hooks";
 import { api, ApiError } from "../../../api";
@@ -53,6 +54,7 @@ export function LogsPanel() {
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const level = params.get("level") || (params.get("since") || params.get("until") ? "all" : "problems");
+  const categoryOptions = useId();
   const category = params.get("category") || "";
   const since = params.get("since") || "";
   const until = params.get("until") || "";
@@ -133,10 +135,17 @@ export function LogsPanel() {
           label: "日志级别",
           value: level,
           onChange: (value) => patch({ level: value }),
-          options: [["problems", "异常"], ["all", "全部级别"], ["ERROR", "错误"], ["WARNING", "警告"], ["INFO", "信息"]],
+          options: [["problems", "警告及以上"], ["all", "全部级别"], ["ERROR", "错误"], ["WARNING", "警告"], ["INFO", "信息"]],
         }]}
       >
-        <ImeInput aria-label="日志分类" value={category} onChange={(event) => patch({ category: event.target.value })} placeholder="分类" />
+        <div className="filter-search">
+          <Search size={16} aria-hidden="true" />
+          <ImeInput aria-label="日志分类" list={categoryOptions} autoComplete="off" value={category}
+            onChange={event => patch({ category: event.target.value })} placeholder="筛选日志分类" />
+          <datalist id={categoryOptions}>
+            {["main", "pansou", "pipeline", "telegram"].map(name => <option key={name} value={name} />)}
+          </datalist>
+        </div>
       </FilterBar>
       {logs.isLoading || stillFiltering ? <Loading /> : !logs.data && logs.error ? (
         <div className="detail-stack">

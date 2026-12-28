@@ -85,7 +85,7 @@ test("各模块从主导航进入，旧地址保留参数和锚点", async ({ pa
   await expect(page).toHaveURL(url => url.pathname === "/system/logs"
     && url.searchParams.get("level") === "WARNING"
     && url.searchParams.get("category") === "job_center" && url.hash === "#log-marker");
-  await expect(page.getByRole("textbox", { name: "日志分类" })).toHaveValue("job_center");
+  await expect(page.getByRole("combobox", { name: "日志分类" })).toHaveValue("job_center");
   await navigation.getByRole("link", { name: "订阅" }).click();
   await page.getByRole("navigation", { name: "订阅分区" }).getByRole("link", { name: "已归档" }).click();
   await expect(page).toHaveURL(/\/subscriptions\/archived$/);
