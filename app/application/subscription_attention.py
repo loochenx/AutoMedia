@@ -9,13 +9,15 @@ _RECORD_CODES = (TRANSFER_RECONCILIATION_CODES - {"transfer_timeout", "identity_
     "identity_original_transfer_review", "identity_mapping_changed", "resource_evidence_changed",
     "original_transfer_failed", "original_file_content_changed",
 }
-# A historical record without a complete manifest cannot reach verify_source.
+# Queue membership uses cheap local facts. Even a complete historical manifest
+# is read-only until a safe exact-file reader exists; never run per-row preflights.
 WATCH_REASON_SQL = f"""
 CASE WHEN task.state IN ('completed','cancelled','adopted') THEN NULL
  WHEN task.state='awaiting_selection' AND task.id IN (SELECT value FROM json_each(?)) THEN 'no_selectable_source'
  WHEN COALESCE(task.delivery_hold_reason, CASE WHEN task.state='failed' THEN task.failure_code END)
       IN ({",".join(repr(code) for code in sorted(_RECORD_CODES))}) THEN 'record'
- WHEN task.state='failed' AND task.failure_code='identity_prior_acquisition_requires_reconciliation'
+ WHEN task.state='failed' AND task.delivery_hold_reason IS NULL
+    AND task.failure_code='identity_prior_acquisition_requires_reconciliation'
     AND EXISTS (
       SELECT 1 FROM delivery_reservation d JOIN episode_transfer_submission s
         ON s.drive_id=d.drive_id AND s.source_sha256=d.chosen_source_sha256 AND s.no_effect_at IS NULL
@@ -23,6 +25,8 @@ CASE WHEN task.state IN ('completed','cancelled','adopted') THEN NULL
       WHERE d.id=task.delivery_reservation_id AND
         CASE WHEN json_valid(j.submit_result_json) THEN json_type(j.submit_result_json,'$.snapshotTruncated') END IS NOT 'false'
     ) THEN 'incomplete_history'
+ WHEN task.state='failed' AND task.delivery_hold_reason IS NULL
+    AND task.failure_code='identity_prior_acquisition_requires_reconciliation' THEN 'record'
 END
 """
 

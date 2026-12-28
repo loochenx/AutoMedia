@@ -17,6 +17,16 @@
 
 .asset-row button, .asset-row code { flex-shrink: 0; }
 
+.asset-file-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s-3) var(--s-4);
+}
+.asset-file-row > .button-row { justify-content: flex-end; }
+.asset-file-row > details { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--line-soft); }
+@media (max-width: 767px) {
+  .asset-file-row { grid-template-columns: minmax(0, 1fr); }
+  .asset-file-row > div:first-child { min-width: 0; }
+}
 
 .asset-versions { border-top: 1px solid var(--line); margin-top: var(--s-5); padding-top: var(--s-4); }
 
@@ -46,9 +56,9 @@
 
 .temp-import-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: var(--s-3); }
 
-.temp-import-fields label, .temp-import-file-controls label { display: grid; gap: var(--s-2); font-size: var(--fs-1); }
+.temp-import-fields label, .temp-import-file-controls label:not(:has(input[type="checkbox"])) { display: grid; gap: var(--s-2); font-size: var(--fs-1); }
 
-.temp-import-fields input, .temp-import-fields select, .temp-import-file-controls input { width: 100%; min-width: 0; }
+.temp-import-fields input, .temp-import-fields select, .temp-import-file-controls input:not([type="checkbox"]) { width: 100%; min-width: 0; }
 
 .temp-import-files { display: grid; gap: var(--s-2); }
 

@@ -1,16 +1,19 @@
-import { Button, PosterButton } from "@/components/ui/button";
+import { PosterLink } from "../../../shared/components/PosterLink";
+import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
 import { PosterImage } from "../../../shared/components/PosterImage";
 import { usePosterListReturn } from "../../../shared/components/posterReturn";
-import { Empty, ErrorState, FilterBar, LoadMore, Loading, PageHeader, SegmentedFilter, Status } from "../../../shared/ui";
+import { Empty, FilterBar, LoadMore, Loading, PageHeader, SegmentedFilter, Status } from "../../../shared/ui";
 import { useFilters, useVisiblePollInterval } from "../../../hooks";
 import type { SubscriptionListItem } from "../../../types";
 import { subscriptionStatusLabels } from "../../../uiLabels";
-import { detailUrl, legacyDetailUrl, listUrl } from "../../../shared/lib/detailNav";
+import { addSubscriptionUrl, detailUrl, legacyDetailUrl, listUrl, posterFilters } from "../../../shared/lib/detailNav";
 import { subscriptionPresentation, subscriptionSegment } from "../model/subscriptionParts";
 import { SubscriptionInventoryNotice } from "../components/SubscriptionInventoryNotice";
+
+import { ListReadNotice, useListReadRecovery } from "../../../shared/ui/ListReadRecovery";
 
 const segments: Array<[value: string, label: string]> = [
   ["", "全部"], ["tracking", subscriptionStatusLabels.tracking], ["paused", subscriptionStatusLabels.paused],
@@ -40,16 +43,6 @@ function matchesKeyword(item: SubscriptionListItem, keyword: string) {
   return haystack.includes(keyword.toLowerCase());
 }
 
-function addSubscriptionUrl(params: URLSearchParams) {
-  const next = new URLSearchParams();
-  const keyword = params.get("q");
-  const kind = params.get("kind");
-  if (keyword) next.set("q", keyword);
-  if (kind) next.set("kind", kind);
-  const query = next.toString();
-  return `/subscriptions/add${query ? `?${query}` : ""}`;
-}
-
 /** 我的订阅只负责查看和筛选；找新内容是独立、可返回的添加流程。 */
 export function SubscriptionsPage({ archived: archivedRoute = false }: { archived?: boolean } = {}) {
   const [params, setParams] = useSearchParams();
@@ -60,14 +53,19 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
   const legacyId = params.get("id");
   const archived = archivedRoute || filters.status === "archived";
   const visibleInventoryPoll = useVisiblePollInterval(15000);
-  const list = useQuery({
+  const list = useQuery<SubscriptionListItem[]>({
     queryKey: ["subscriptions", archived],
-    queryFn: () =>
-      api<SubscriptionListItem[]>(
-        `/api/v1/subscriptions${archived ? "?archivedOnly=true" : ""}`,
-      ),
+    retry: false,
+    refetchOnReconnect: current => current.state.status !== "error",
+    queryFn: async ({ signal }) => {
+      const data = await api<SubscriptionListItem[]>(
+        `/api/v1/subscriptions${archived ? "?archivedOnly=true" : ""}`, { signal },
+      );
+      if (!Array.isArray(data) || !data.every(item => typeof item?.id === "string")) throw new Error("未能读取订阅列表");
+      return data;
+    },
     enabled: !discover,
-    refetchInterval: query => query.state.data?.some(item => ["scan_in_progress", "identity_backfill_pending"].includes(item.inventoryBlock?.reason ?? "")) ? visibleInventoryPoll : false,
+    refetchInterval: query => query.state.status !== "error" && query.state.data?.some(item => ["scan_in_progress", "identity_backfill_pending"].includes(item.inventoryBlock?.reason ?? "")) ? visibleInventoryPoll : false,
   });
 
   const statusFilter = filters.status === "missing" ? "" : filters.status;
@@ -79,7 +77,9 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
     next.delete("cursor");
     return next;
   });
-  const items = (list.data || []).filter((item) => {
+  const read = useListReadRecovery(list, ["subscriptions", archived], true,
+    JSON.stringify([archived, keyword, statusFilter, gapsOnly, params.get("cursor")]));
+  const items = (read.data || []).filter((item) => {
     if (!archived && item.archivedAt) return false;
     const segment = subscriptionSegment(item);
     if (statusFilter && (segment === "missing" ? "tracking" : segment) !== statusFilter) return false;
@@ -93,14 +93,15 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
   const matchedPage = /^wall-([1-9]\d{0,5})$/.exec(params.get("cursor") || "");
   const page = matchedPage ? Number(matchedPage[1]) : 1;
   const shown = items.slice(0, 48 * page);
-  const wall = usePosterListReturn(listUrl(archivedRoute ? "/subscriptions/archived" : "/subscriptions", params), shown.length, ["subscriptions",archived]);
+  const wallParams = posterFilters(params, "subscriptions");
+  const wall = usePosterListReturn(listUrl(archivedRoute ? "/subscriptions/archived" : "/subscriptions", wallParams), shown.length, ["subscriptions",archived]);
   const more = () => setParams(current => {
     const next = new URLSearchParams(current);
     next.set("cursor", "wall-" + String(page + 1));
     return next;
   }, {replace:true, preventScrollReset:true});
-  const waitingInventory = list.data?.find(item => item.inventoryState === "unavailable")
-    || list.data?.find(item => item.inventoryState === "previous");
+  const waitingInventory = read.data?.find(item => item.inventoryState === "unavailable")
+    || read.data?.find(item => item.inventoryState === "previous");
 
   if (legacyId) {
     const legacy = new URLSearchParams(params);
@@ -122,9 +123,10 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
       />
       <FilterBar
         search={{
+          trackHistory: true,
           value: filters.q,
           placeholder: archived ? "筛选归档订阅" : "筛选我的订阅",
-          onChange: (value) => update("q", value),
+          onChange: (value, session) => update("q", value, session),
         }}
       >
         {!archived && <Button variant="outline" type="button" aria-pressed={gapsOnly} onClick={toggleGaps}>只看缺集</Button>}
@@ -143,22 +145,22 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
           }}
         />}
       </FilterBar>
-      {!archived && waitingInventory && <SubscriptionInventoryNotice block={waitingInventory.inventoryBlock} previous={waitingInventory.inventoryState === "previous"} />}
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
+      {!archived && !read.stale && waitingInventory && <SubscriptionInventoryNotice block={waitingInventory.inventoryBlock} previous={waitingInventory.inventoryState === "previous"} />}
+      <ListReadNotice read={read} />
+      {read.loading ? <Loading /> : !read.data ? null : (
         <>
           {items.length ? (
             <><section className="poster-grid" aria-label="订阅列表" ref={wall.grid}>
               {shown.map((item) => {
                 const { badge, upcomingRelease } = subscriptionPresentation(item);
+                const base = detailUrl("/subscriptions", item.id, wallParams);
                 return (
-                  <PosterButton
+                  <PosterLink
                     key={item.id}
-                    type="button"
-                    data-poster-id={item.id}
-                    onClick={() => {
-                      const base = detailUrl("/subscriptions", item.id, params);
-                      wall.open(item.id, archivedRoute ? `${base}${base.includes("?") ? "&" : "?"}fromArchived=1` : base);
-                    }}
+                    id={item.id}
+                    wall={wall}
+                    unavailable={read.stale}
+                    to={archivedRoute ? `${base}${base.includes("?") ? "&" : "?"}fromArchived=1` : base}
                   >
                     <div className="poster">
                       <PosterImage src={item.posterURL} title={item.title} variant="card" />
@@ -168,7 +170,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
                     </div>
                     <strong>{item.title}</strong>
                     <span>{subscriptionSummary(item, upcomingRelease)}</span>
-                  </PosterButton>
+                  </PosterLink>
                 );
               })}
             </section>

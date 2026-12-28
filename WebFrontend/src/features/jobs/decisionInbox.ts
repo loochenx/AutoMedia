@@ -7,7 +7,7 @@ import { useVisiblePollInterval } from "../../hooks";
 
 export type Decision = components["schemas"]["DecisionItem"];
 export type DecisionScope = "all" | "resources";
-export type DecisionContext = {inboxPath?: "/jobs" | "/jobs/inbox";scope:DecisionScope;cursor:string;hasMore:boolean;originId?:string;previousCursor?:string;canonical?:boolean};
+export type DecisionContext = {inboxPath?: "/jobs" | "/jobs/inbox";scope:DecisionScope;cursor:string;hasMore:boolean;originId?:string;pageCursor?:string;previousCursor?:string;canonical?:boolean};
 type Page = components["schemas"]["DecisionPage"];
 
 export function decisionPage(scope:DecisionScope,cursor:string,limit:number,signal?:AbortSignal) {
@@ -51,6 +51,7 @@ export function decisionOrigin(raw:unknown):string|null{
     for(const key of ["query","kind","libraryId","status","season","washPreview","view","run","ep"]){
       const value=u.searchParams.get(key);if(value!==null&&value.length<=768)allowed.set(key,value);
     }
+    if (u.searchParams.get("flow") === "manual") allowed.set("flow", "manual");
     return u.pathname+(allowed.size?"?"+allowed:"");
   }
   if(u.pathname==="/resources"){

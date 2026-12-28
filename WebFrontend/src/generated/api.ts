@@ -2794,6 +2794,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{task_id}/prior-file-preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Exact Prior File Preflight
+         * @description 单文件复用的本地预检；不访问 115、不发放入库授权、不回退目录扫描。
+         */
+        get: operations["exact_prior_file_preflight_api_v1_tasks__task_id__prior_file_preflight_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{task_id}/recheck-transfer-files": {
         parameters: {
             query?: never;
@@ -5179,6 +5199,25 @@ export interface components {
             /** Seriesid */
             seriesId: string;
         };
+        /** ExactPriorFilePreflight */
+        ExactPriorFilePreflight: {
+            /**
+             * Canimport
+             * @constant
+             */
+            canImport: false;
+            /** Localcandidate */
+            localCandidate: boolean;
+            /** Reason */
+            reason: string;
+            /**
+             * Reasoncode
+             * @enum {string}
+             */
+            reasonCode: "no_local_candidate" | "placeholder_changed" | "original_account_unproven" | "exact_reader_unavailable";
+        } & {
+            [key: string]: unknown;
+        };
         /** ExternalSourceCreate */
         ExternalSourceCreate: {
             /**
@@ -5289,6 +5328,29 @@ export interface components {
              * @default false
              */
             skip?: boolean;
+        };
+        /** FileReviewConflict */
+        FileReviewConflict: {
+            /** Detail */
+            detail: string;
+            reviewRejection?: components["schemas"]["FileReviewRejection"] | null;
+        };
+        /** FileReviewRejection */
+        FileReviewRejection: {
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "confirm-file" | "adopt-existing" | "replace-source";
+            /**
+             * Outcome
+             * @constant
+             */
+            outcome: "not_submitted";
+            /** Requestid */
+            requestId: string;
+            /** Taskid */
+            taskId: string;
         };
         /** GapAlternative */
         GapAlternative: {
@@ -6409,6 +6471,8 @@ export interface components {
             authenticated: true;
             /** Csrftoken */
             csrfToken: string;
+            /** Filereviewscope */
+            fileReviewScope?: string | null;
         };
         /** LogoutResult */
         LogoutResult: {
@@ -7920,6 +7984,8 @@ export interface components {
             authenticated: boolean;
             /** Csrftoken */
             csrfToken: string | null;
+            /** Filereviewscope */
+            fileReviewScope?: string | null;
         };
         /** SettingsInventoryConfig */
         SettingsInventoryConfig: {
@@ -15664,7 +15730,9 @@ export interface operations {
     adopt_existing_api_v1_tasks__task_id__adopt_existing_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-AutoMedia-Review-Request"?: string | null;
+            };
             path: {
                 task_id: string;
             };
@@ -15683,6 +15751,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskActionResult"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileReviewConflict"];
                 };
             };
             /** @description Validation Error */
@@ -15823,7 +15900,9 @@ export interface operations {
     confirm_transfer_file_api_v1_tasks__task_id__confirm_file_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-AutoMedia-Review-Request"?: string | null;
+            };
             path: {
                 task_id: string;
             };
@@ -15842,6 +15921,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskActionResult"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileReviewConflict"];
                 };
             };
             /** @description Validation Error */
@@ -15877,6 +15965,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskActionResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    exact_prior_file_preflight_api_v1_tasks__task_id__prior_file_preflight_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExactPriorFilePreflight"];
                 };
             };
             /** @description Validation Error */
@@ -15926,7 +16045,9 @@ export interface operations {
     replace_source_api_v1_tasks__task_id__replace_source_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-AutoMedia-Review-Request"?: string | null;
+            };
             path: {
                 task_id: string;
             };
@@ -15945,6 +16066,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskActionResult"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileReviewConflict"];
                 };
             };
             /** @description Validation Error */

@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from datetime import datetime
+import hashlib
 import re
 from typing import Optional
 
@@ -51,6 +52,12 @@ def _log_cursor(cursor: str | None, records: list[dict]) -> tuple[int | None, da
     return sequence, None
 
 
+def _file_review_scope(csrf: str) -> str:
+    # A domain-separated, non-credential token; the random 256-bit CSRF secret
+    # is never persisted in browser history or storage.
+    return hashlib.sha256(b"AutoMedia/file-review/scope/v1\0" + csrf.encode()).hexdigest()
+
+
 def create_router(security: SecurityManager, process_status: Callable[[], dict]) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
@@ -68,12 +75,13 @@ def create_router(security: SecurityManager, process_status: Callable[[], dict])
             security.rate_limiter.reset(client)
         token, csrf = security.create_session(payload.remember, account)
         security.set_session_cookie(response, token, request, payload.remember)
-        return {"authenticated": True, "csrfToken": csrf}
+        return {"authenticated": True, "csrfToken": csrf, "fileReviewScope": _file_review_scope(csrf)}
 
     @router.get("/auth/session", response_model=SessionStatus)
     def auth_session(request: Request):
         session = security.authenticate_request(request)
-        return {"authenticated": bool(session), "csrfToken": session["csrf"] if session else None}
+        return {"authenticated": bool(session), "csrfToken": session["csrf"] if session else None,
+                "fileReviewScope": _file_review_scope(session["csrf"]) if session else None}
 
     @router.post("/auth/logout", response_model=LogoutResult)
     def logout(request: Request, response: Response):

@@ -333,9 +333,10 @@ class MediaJobProjection:
             result["canReviewHeldTransfer"] = True
             result["canRetry"] = False
             result["error"]["message"] = "旧任务的目录绑定已变，请核对原转存后换源"
-        if include_transfer or task.get("watch_reason"):
+        reason = task.get("watch_reason")
+        if include_transfer or reason:
             from app.application.subscription_attention import watch_reasons
-            reason = task.get("watch_reason") or watch_reasons(self.conn, [task["id"]]).get(task["id"])
+            reason = reason or watch_reasons(self.conn, [task["id"]]).get(task["id"])
             if reason == "no_selectable_source":
                 result.update(watchReason=reason, canSelectCandidate=False)
                 current_demand = task.get("current_demand")
@@ -358,6 +359,9 @@ class MediaJobProjection:
                     and task.get("failure_stage") == "transfer"
                 ):
                     result["canRetry"] = bool(result.get("canResubmit"))
+        if reason in {"record", "incomplete_history"} and task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation":
+            # Display enrichment (including transfer summary) cannot confer a retry.
+            result.update(canRetry=False, canCancel=False, canSelectCandidate=False, canResubmit=False)
         if legacy_disabled and pipeline_state not in {"completed", "adopted", "cancelled"}:
             result.update(
                 canRetry=False,

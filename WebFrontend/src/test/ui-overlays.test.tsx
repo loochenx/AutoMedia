@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { Dialog, MoreMenu } from "../shared/ui";
+import { Dialog, MoreMenu, SecondaryActions } from "../shared/ui";
 
 afterEach(cleanup);
 
@@ -114,4 +114,18 @@ describe("MoreMenu", () => {
     fireEvent.mouseDown(screen.getByRole("button", { name: "别处" }));
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
+});
+
+it("次操作从一个变成多个时，明确的单按钮才切为菜单", () => {
+  const a={key:"r",label:"刷新记录",onSelect:vi.fn()};
+  const b={key:"c",label:"取消任务",onSelect:vi.fn()};
+  const {rerender}=render(<SecondaryActions items={[a]}/>);
+  const single=screen.getByRole("button",{name:"刷新记录"});
+  expect(single).toHaveAttribute("data-variant","outline");
+  expect(screen.queryByRole("menu")).toBeNull();
+  rerender(<SecondaryActions items={[a,b]}/>);
+  fireEvent.click(screen.getByRole("button",{name:"更多操作"}));
+  expect(screen.getAllByRole("menuitem")).toHaveLength(2);
+  fireEvent.keyDown(screen.getByRole("menu"),{key:"Escape"});
+  expect(a.onSelect).not.toHaveBeenCalled();expect(b.onSelect).not.toHaveBeenCalled();
 });

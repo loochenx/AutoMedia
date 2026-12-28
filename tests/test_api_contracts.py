@@ -63,7 +63,12 @@ def test_export_matches_all_runtime_management_operations():
 def test_session_contract_distinguishes_null_from_an_absent_field():
     from app.contracts.management import SessionStatus
 
-    assert SessionStatus.model_validate({"authenticated": False, "csrfToken": None}).csrfToken is None
+    # The existing CSRF contract stays required and nullable. Older auth APIs
+    # cannot supply a file-review scope; that optional field fails closed in UI.
+    previous = SessionStatus.model_validate({"authenticated": False, "csrfToken": None})
+    assert previous.csrfToken is None and previous.fileReviewScope is None
+    current = SessionStatus.model_validate({"authenticated": True, "csrfToken": "fixture", "fileReviewScope": "a"*64})
+    assert current.fileReviewScope == "a"*64
     with pytest.raises(ValidationError):
         SessionStatus.model_validate({"authenticated": False})
 

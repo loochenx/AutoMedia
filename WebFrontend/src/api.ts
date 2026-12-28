@@ -2,16 +2,24 @@ import type { AsyncJobResponse } from "./types";
 
 let csrfToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
-let jobHandler: ((job: AsyncJobResponse) => void) | null = null;
+let jobHandler: ((job: AsyncJobResponse, reviewScope?: string) => void) | null = null;
 
 export function configureApi(options: {
   csrf?: string | null;
   onUnauthorized?: () => void;
-  onJob?: ((job: AsyncJobResponse) => void) | null;
+  onJob?: ((job: AsyncJobResponse, reviewScope?: string) => void) | null;
 }) {
   if ("csrf" in options) csrfToken = options.csrf ?? null;
   if (options.onUnauthorized) unauthorizedHandler = options.onUnauthorized;
   if ("onJob" in options) jobHandler = options.onJob ?? null;
+}
+
+// File-review commands deliberately bypass automatic job tracking. Only the
+// live read-proof of the exact source/target invokes this in the same session.
+export function trackVerifiedReviewJob(jobId: string, scope: string): boolean {
+  if (!csrfToken || !jobHandler || !/^media:[a-zA-Z0-9_-]{1,128}$/.test(jobId) || !/^[a-f0-9]{64}$/.test(scope)) return false;
+  jobHandler({ jobId }, scope);
+  return true;
 }
 
 export class ApiError extends Error {
@@ -19,6 +27,7 @@ export class ApiError extends Error {
     public status: number,
     message: string,
     public retryAfterMs: number | null = null,
+    public reviewRejection: unknown = null,
   ) {
     super(message);
   }
@@ -34,6 +43,7 @@ function retryAfter(value: string | null): number | null {
 export async function api<T>(
   path: string,
   init: RequestInit = {},
+  canTrackJob?: (payload: T) => boolean,
 ): Promise<T> {
   const requestSession = csrfToken;
   const method = (init.method || "GET").toUpperCase();
@@ -68,13 +78,14 @@ export async function api<T>(
         : response.status === 422 ? "请求参数无效，请检查填写内容"
         : `请求失败（${response.status}）`,
       retryAfter(response.headers.get("Retry-After")),
+      contentType.includes("application/json") && typeof payload?.detail === "string" ? payload.reviewRejection : null,
     );
   }
   if (requestSession && requestSession !== csrfToken) throw new Error("会话已变更");
   if (
     mutation && requestSession === csrfToken && payload &&
     typeof payload === "object" &&
-    typeof payload.jobId === "string"
+    typeof payload.jobId === "string" && (!canTrackJob || canTrackJob(payload))
   ) {
     jobHandler?.(payload as AsyncJobResponse);
   }

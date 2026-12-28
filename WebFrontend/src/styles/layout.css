@@ -34,15 +34,13 @@
 
 .sidebar .nav-group a { min-height: 48px; }
 
-.task-nav-target { position: relative; }
-.task-follow-label {
-  position: absolute; inset: 3px 4px auto auto; min-width: 16px;
-  padding-inline: 3px; border-radius: 99px; text-align: center;
-  color: var(--accent-fg); background: var(--raised);
+.nav-icon, .bell-icon { display: inline-flex; position: relative; flex: none; }
+.task-follow-count {
+  position: absolute; inset-block-start: -5px; inset-inline-end: -8px;
+  min-width: 14px; height: 14px; padding: 0 3px; box-sizing: border-box;
+  font: 650 10px/1 var(--ui-font); white-space: nowrap; pointer-events: none;
+  color: var(--accent-fg); background: var(--accent-2); border: 1px solid var(--accent);
 }
-
-.sidebar-collapsed .sidebar .task-nav-target svg { display: none; }
-.sidebar-collapsed .sidebar .task-follow-label { position: static; white-space: normal; }
 
 .nav-group a.active { color: var(--text); background: var(--raised); }
 
@@ -58,7 +56,7 @@
 
 /* 点里不写数字：一个 7px 的圆塞不下两位数还看得清，数目交给 aria-label 念。
    外面那圈同色描边是给图标和点之间留的缝，不然贴着铃铛看像图标的一部分。 */
-.bell-dot { position: absolute; top: 7px; left: 26px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--well); }
+.bell-dot { position: absolute; inset-block-start: -2px; inset-inline-end: -2px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--well); }
 
 /* The collapsed rail keeps every nav item mounted and only drops its label, so
    the icons stay in place and `title` still names them. */
@@ -69,7 +67,7 @@
 .app-shell.sidebar-collapsed .brand { justify-content: center; padding-inline: 0; }
 
 .app-shell.sidebar-collapsed .brand strong,
-.app-shell.sidebar-collapsed .sidebar .nav-group a > span,
+.app-shell.sidebar-collapsed .sidebar .nav-group a > .nav-label,
 .app-shell.sidebar-collapsed .sidebar > button > span { display: none; }
 
 .app-shell.sidebar-collapsed .sidebar .nav-group a,
@@ -184,7 +182,7 @@
   .app-shell, .app-shell.sidebar-collapsed { --sidebar: 72px; }
   .sidebar { padding: 16px 8px; }
   .sidebar .brand { justify-content: center; padding-inline: 0; }
-  .sidebar .brand strong, .sidebar .nav-group a > span, .sidebar > button > span { display: none; }
+  .sidebar .brand strong, .sidebar .nav-group a > .nav-label, .sidebar > button > span { display: none; }
   .sidebar .nav-group a, .sidebar > button { justify-content: center; padding-inline: 0; }
   .sidebar-toggle { display: none; }
   .main-content, .app-topbar { padding-inline: var(--s-6); }
@@ -219,8 +217,8 @@
     position: fixed; z-index: var(--z-nav); inset: auto 0 0; display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     height: calc(var(--nav-height) + env(safe-area-inset-bottom, 0px));
-    /* 右下角为部署环境的登录验证浮钮留出点击区域。 */
-    padding: 6px max(72px, env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+    /* Normal tabs share the width; reserve only a visible host overlay or a deployment override. */
+    padding: 6px max(8px, env(safe-area-inset-right, 0px), var(--nav-obstruction-right, 0px), var(--mobile-nav-host-inset, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
     border-top: 1px solid var(--line); background: var(--well); backdrop-filter: none;
   }
   .mobile-nav a {
@@ -228,8 +226,6 @@
     min-height: 56px; gap: 4px; padding: 4px; color: var(--muted); border: 0; background: transparent;
     font-size: 12px; line-height: 1.4; white-space: nowrap; text-decoration: none;
   }
-  .mobile-nav .task-nav-target svg { display: none; }
-  .mobile-nav .task-follow-label { position: static; font-size: var(--fs-1); order: -1; padding-inline: 0; }
   .mobile-nav a.active { color: var(--text); background: var(--raised); border-radius: 12px; }
   .filter-bar { gap: var(--s-3); }
   .filter-bar > * { min-width: 0; width: 100%; }

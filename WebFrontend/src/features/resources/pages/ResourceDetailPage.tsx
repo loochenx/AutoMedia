@@ -5,10 +5,10 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Copy, ExternalLink, ShieldCheck } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { JobReceipt, useJobReceipt } from "../../jobs/components/JobReceipt";
-import { api, copyText, post, safeExternalUrl } from "../../../api";
+import { api, post, safeExternalUrl } from "../../../api";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, Loading, PageHeader, Status, Tabs, useConfirm, SegmentedFilter } from "../../../shared/ui";
 import { useActionFeedback } from "../../../hooks";
 import { EpisodeNumberingPanel } from "../../episodes/components/EpisodeNumberingPanel";
@@ -61,7 +61,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   const [activeTab, setActiveTab] = useState<DetailTab>("info");
   const [copyOriginId, setCopyOriginId] = useState<string | null>(null);
   const [copyFallback, setCopyFallback] = useState<Pick<LinkCopy,"manual"|"trimmedMagnet"> | null>(null);
-  const [showManualCopy, setShowManualCopy] = useState(false);
+  const copyTrigger = useRef<HTMLButtonElement | null>(null);
   const [editingClassification, setEditingClassification] = useState(false);
   const [showAllEvents, setShowAllEvents] = useState(false);
   const [mediaId, setMediaId] = useState("");
@@ -87,7 +87,6 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   const clearCopy = () => {
     setCopyOriginId(null);
     setCopyFallback(null);
-    setShowManualCopy(false);
   };
   const run = (permanent = false) => void action.run(async () => {
     clearCopy();
@@ -100,19 +99,23 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
     await detail.refetch();
     return result;
   }, permanent ? "复核已开始" : "检测已提交");
-  const copyResource = (value: string, originId: string | null = null) => {
+  const copyResource = (value: string, originId: string | null, trigger: HTMLButtonElement) => {
+    copyTrigger.current = trigger;
+    trigger.focus({ preventScroll: true });
     void action.run(async () => {
       clearCopy();
       setCopyOriginId(originId);
       const target = resourceLink(value);
       if (!target) throw new Error("链接格式不受支持，未复制");
-      try {
-        await copyText(target.clipboard);
-      } catch {
-        setCopyFallback({manual:target.manual,trimmedMagnet:target.trimmedMagnet});
-        throw new Error("剪贴板不可用");
+      if (window.isSecureContext && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(target.clipboard);
+          action.report({tone:"success",message:"已复制"});
+          return;
+        } catch { /* The copy dialog handles a denied clipboard without a second click. */ }
       }
-    }, "已复制");
+      setCopyFallback({ manual: target.manual, trimmedMagnet: target.trimmedMagnet });
+    });
   };
   const bindMedia = () => {
     if (!mediaId || !detail.data) return;
@@ -143,16 +146,8 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
     }, "媒体归类已更新");
   };
 
-  const copyFeedback = (originId: string | null) => {
-    if (copyOriginId !== originId || (!action.feedback && !copyFallback)) return null;
-    return <>
-      <ActionNotice feedback={action.feedback} />
-      {copyFallback && <Button type="button" variant="ghost" onClick={event => {
-        event.currentTarget.focus({ preventScroll: true });
-        setShowManualCopy(true);
-      }}>手动复制链接</Button>}
-    </>;
-  };
+  const copyFeedback = (originId: string | null) =>
+    copyOriginId === originId && action.feedback ? <ActionNotice feedback={action.feedback} /> : null;
 
   if (detail.isLoading) return <>{back}<Loading /></>;
   if (detail.error) return <>{back}<ErrorState error={detail.error} /></>;
@@ -175,17 +170,14 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
           {(resource.linkSummary || resource.permanentReason) && <p>{resource.linkSummary || resource.permanentReason}</p>}
         </section>
         {link && <div className="row-actions">
-          <Button type="button" variant="ghost" disabled={action.busy} onClick={() => copyResource(link)}><Copy size={16} />复制链接</Button>
+          <Button type="button" variant="ghost" disabled={action.busy} onClick={event => copyResource(link, null, event.currentTarget)}><Copy size={16} />复制链接</Button>
           {external && <Button asChild variant="ghost"><a href={external} target="_blank" rel="noreferrer"><ExternalLink size={16} />打开链接</a></Button>}
         </div>}
-        {copyOriginId === null && (copyFallback
-          ? <div className="row-actions">{copyFeedback(null)}</div>
-          : <ActionNotice feedback={action.feedback} />)}
-        {copyFallback && showManualCopy && <Dialog title="手动复制链接" presentation="sheet" initialFocus="#manual-resource-link"
-          onClose={()=>setShowManualCopy(false)}>
-          <Label>链接<Textarea id="manual-resource-link" readOnly rows={3} value={copyFallback.manual} onFocus={event=>event.currentTarget.select()} /></Label>
-          {copyFallback.trimmedMagnet && <p className="muted">磁力链接不含追踪器参数。</p>}
-        </Dialog>}
+        {copyFeedback(null)}
+        {copyFallback && <ManualCopyDialog target={copyFallback} onClose={() => {
+          setCopyFallback(null);
+          requestAnimationFrame(() => copyTrigger.current?.focus({ preventScroll: true }));
+        }} />}
         <JobReceipt jobId={receipt.jobId} />
         <Tabs
           label="资源详情"
@@ -283,10 +275,27 @@ function ResourceInfo({ resource, addressLabel, busy, onCheck, onPermanentCheck 
   );
 }
 
+function ManualCopyDialog({target, onClose}: {
+  target: Pick<LinkCopy, "manual" | "trimmedMagnet">; onClose: () => void;
+}) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    // Read-only: select on touch devices too, without requesting a keyboard.
+    field.current?.focus({ preventScroll: true });
+    field.current?.select();
+  }, []);
+  return <Dialog title="手动复制链接" presentation="sheet" initialFocus="#manual-resource-link" onClose={onClose}>
+    <Label>链接<Textarea ref={field} id="manual-resource-link" readOnly rows={3} value={target.manual}
+      aria-describedby="manual-copy-help" onFocus={event => event.currentTarget.select()} /></Label>
+    <p id="manual-copy-help">按 ⌘C / Ctrl+C 复制，手机上长按复制。</p>
+    {target.trimmedMagnet && <p className="muted">磁力链接不含追踪器参数。</p>}
+  </Dialog>;
+}
+
 function ResourceSources({ origins, busy, onCopy, feedbackFor }: {
   origins: ResourceOrigin[];
   busy: boolean;
-  onCopy: (url: string, originId: string) => void;
+  onCopy: (url: string, originId: string, trigger: HTMLButtonElement) => void;
   feedbackFor: (originId: string) => ReactNode;
 }) {
   return (
@@ -311,7 +320,7 @@ function ResourceSources({ origins, busy, onCopy, feedbackFor }: {
           </div>
           <Status value={origin.linkState || "unchecked"} label={linkStateLabel(origin.linkState)} />
           {safeExternalUrl(origin.sourceURL) && <a href={safeExternalUrl(origin.sourceURL)!} target="_blank" rel="noreferrer">原消息</a>}
-          <Button type="button" variant="ghost" disabled={busy} onClick={() => onCopy(origin.shareURL, origin.id)}><Copy size={16} />复制链接</Button>
+          <Button type="button" variant="ghost" disabled={busy} onClick={event => onCopy(origin.shareURL, origin.id, event.currentTarget)}><Copy size={16} />复制链接</Button>
           {feedback && <div className="row-actions origin-copy-feedback">{feedback}</div>}
         </article>;
       })}

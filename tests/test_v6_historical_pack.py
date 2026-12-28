@@ -43,35 +43,27 @@ def test_shared_or_changed_historical_directory_is_not_batch_provenance():
     assert not isolated_historical_pack(binding,old,[*manifest,dict(name="unrelated.mkv",size=100)])
 
 
-def test_isolated_pack_can_deliver_two_distinct_original_files(tmp_path, monkeypatch):
+def test_isolated_pack_identifies_two_files_without_accessing_provider_or_importing(tmp_path, monkeypatch):
     import asyncio
     import json
     from datetime import datetime, timedelta, timezone
-    from dataclasses import asdict, replace
-    from pathlib import Path, PurePosixPath
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
+    from dataclasses import asdict
 
     import pytest
     from app.application.acquisition import batch_path
-    from app.application.asset_inventory import scan_root
     from app.application.delivery_reservation import DeliveryReservationError, DeliveryReservationService
-    from app.application.pipeline_asset_delivery import deliver_pipeline_asset
-    from app.application.transfer_recovery import PRIOR_ACQUISITION, verify_recovered_source
-    from app.config import AppPaths
+    from app.application.transfer_recovery import PRIOR_ACQUISITION
     from app.contracts.delivery_reservation import ReservationRequest
     from app.contracts.episode_identity import digest
     from app.domain import resource_share_hash
     from app.repositories import write_transaction
     from app.services.episode_identity import EpisodeIdentityStore, EpisodeResolver
     from app.services.episode_identity.candidates import candidate_proof
-    from app.services.episode_identity.inventory_backfill import backfill_inventory_page
     from app.services.episode_identity.metadata_store import EpisodeMetadataStore
     from app.services.episode_identity.publication import publish_observations
     from app.services.episode_identity.source_store import EpisodeSourceStore
     from app.services.episode_identity.submission import ProviderSubmission
     from app.services.pan115 import CloudFile
-    from app.services.strm import parse_signed_redirect_url
     from current_pipeline import engine_for, movie_subscription
     from test_episode_provider_publication import observation
 
@@ -130,37 +122,22 @@ def test_isolated_pack_can_deliver_two_distinct_original_files(tmp_path, monkeyp
                      (transfer["id"],context.drive_id,context.transfer_target_dir,folder,"pack-cid",
                       json.dumps([(f.name,f.size) for f in items.values()]),stamp))
 
-    async def browse(path, **kwargs):
-        return [item for item in items.values() if str(PurePosixPath(item.path).parent) == path]
-
-    current_cid = "pack-cid"
-
-    async def bound(path,cid,**kwargs):
-        if path == folder:
-            if cid != current_cid:
-                raise ValueError("目录身份已变化")
-        return await browse(path, **kwargs)
-
-    async def move(fid,directory):
-        item = next(f for f in items.values() if f.id == fid)
-        item.path = str(PurePosixPath(directory)/item.name)
-
-    async def rename(fid,name):
-        item = next(f for f in items.values() if f.id == fid)
-        item.path = str(PurePosixPath(item.path).with_name(name))
-        item.name = name
-
-    drive = SimpleNamespace(list=AsyncMock(side_effect=browse),list_bound_directory=AsyncMock(side_effect=bound),
-        ensure_dir_id=AsyncMock(side_effect=lambda path:path),get_dir_id=AsyncMock(side_effect=lambda path:path),
-        invalidate_directory_cache=lambda _cid:None,rename_file=AsyncMock(side_effect=rename),
-        move_file_id=AsyncMock(side_effect=move),delete_file_id=AsyncMock(),offload=AsyncMock())
-    monkeypatch.setattr(engine,"_drive",lambda _: ({"id":context.drive_id},drive))
+    monkeypatch.setattr(engine,"_drive",lambda _: pytest.fail("unexpected provider access"))
     service = DeliveryReservationService(conn)
     before = engine.store.get_transfer(transfer["id"])
-    stage = type(engine.organize)(replace(engine.organize.dependencies, drive=engine._drive))
     tasks = [(n,engine.store.create_task(sub,1,n)[0]) for n in (54,55)]
     for n, task in tasks:
         asyncio.run(engine.search.run(task))
+        assert engine.store.get_task(task["id"])["state"] == "waiting_resource"
+        assert engine.store.selected_candidate(task["id"]) is None
+        # Construct a legacy placeholder whose original receipt appeared only
+        # after selection. New selections must not create this state.
+        with write_transaction(conn):
+            conn.execute("UPDATE episode_transfer_submission SET no_effect_at=? WHERE transfer_job_id=?", (stamp, transfer["id"]))
+        assert engine.store.wake_waiting_resources(229192,"tv",1) >= 1
+        asyncio.run(engine.search.run(engine.store.get_task(task["id"])))
+        with write_transaction(conn):
+            conn.execute("UPDATE episode_transfer_submission SET no_effect_at=NULL WHERE transfer_job_id=?", (transfer["id"],))
         selected = engine.store.get_task(task["id"])
         candidate = engine.store.selected_candidate(task["id"])
         assert candidate is not None
@@ -178,33 +155,38 @@ def test_isolated_pack_can_deliver_two_distinct_original_files(tmp_path, monkeyp
             service.authorize_submit(reservation.id,task["id"],"not-submitted",
                                       lease_until=datetime.now(timezone.utc)+timedelta(minutes=2))
         engine.store.set_fields(task["id"],state="failed",failure_stage="transfer",failure_code=PRIOR_ACQUISITION)
-        if n == 55:
-            current_cid = "replaced-directory"
-            with pytest.raises(ValueError,match="目录身份"):
-                asyncio.run(engine.transfer_recovery.inspect_remote(task["id"]))
-            current_cid = "pack-cid"
-        found = asyncio.run(engine.transfer_recovery.inspect_remote(task["id"]))
-        assert found.matched_file_id == f"f{n}" and found.reuse_token
-        asyncio.run(engine.transfer_recovery.confirm_prior_file(task["id"],f"reuse-{n}",found.reuse_token))
-        if n == 55:
-            current_cid = "changed-after-confirmation"
-            with pytest.raises(ValueError, match="目录身份"):
-                asyncio.run(verify_recovered_source(conn, engine.store.get_task(task["id"]), drive))
-            assert drive.move_file_id.await_count == 1
-            current_cid = "pack-cid"
-        asyncio.run(stage.run(engine.store.get_task(task["id"])))
-        local = deliver_pipeline_asset(conn,task["id"],config_getter=lambda:engine.config,
-            drives_getter=engine.drive_repo.fetch_all,signing_key_path=AppPaths.STRM_KEY)
-        assert Path(local).is_file() and f"S01E{n}" in Path(local).name
-        assert parse_signed_redirect_url(Path(local).read_text()) == (items[n].path, items[n].pickcode, context.drive_id)
-        receipt = conn.execute("SELECT cloud_file_id FROM asset_delivery_receipt WHERE task_id=?",(task["id"],)).fetchone()
-        assert receipt[0] == f"f{n}"
-        assert engine.store.get_transfer(placeholder["id"])["state"] == "cancelled"
-        scan_root(conn, context.root_id, signing_key=AppPaths.STRM_KEY.read_bytes())
-        scan = conn.execute("SELECT published_scan_id FROM asset_root WHERE id=?",
-                            (context.root_id,)).fetchone()[0]
-        backfill_inventory_page(conn, context.root_id, scan, checkpoint=lambda:None)
+        changes = conn.total_changes
+        found = engine.transfer_recovery.exact_prior_file_preflight(task["id"])
+        assert found["localCandidate"] and not found["canImport"]
+        # The second episode shares the still-pending legacy placeholder with the first.
+        assert found["reasonCode"] == ("original_account_unproven" if n == 54 else "placeholder_changed"), n
+        with pytest.raises(ValueError,match="仅可查看"):
+            asyncio.run(engine.transfer_recovery.inspect_remote(task["id"]))
+        with pytest.raises(ValueError,match="仅可查看"):
+            asyncio.run(engine.transfer_recovery.confirm_prior_file(task["id"],f"reuse-{n}","a"*64))
+        assert conn.total_changes == changes
+        assert engine.store.get_transfer(placeholder["id"])["state"] == "pending"
+        if n == 54:
+            # Simulate an unstarted, already-authorized reuse persisted by a
+            # previous version; normal organization must be fenced before I/O.
+            from app.services.episode_identity.files import record_original_observation
+            historical = engine.transfer_recovery._prior_file_snapshot(task["id"])
+            assert historical is not None
+            conn.execute("SAVEPOINT legacy_organizer")
+            try:
+                obs = record_original_observation(conn,historical.claim,(historical.original_file,),
+                    stage="received",complete=False,transfer_job_id=historical.transfer_id)
+                conn.execute("INSERT INTO episode_prior_download_reuse VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (task["id"], "fixture-old", "a"*64, placeholder["id"], transfer["id"],
+                              transfer["updated_at"], historical.request_sha256, historical.drive_id,
+                              historical.file["id"], obs, digest(asdict(historical.claim)),stamp))
+                from app.application.transfer_recovery import require_prior_file_reader
+                from app.application.pipeline_delivery_context import DeliveryContextError
+                with pytest.raises(DeliveryContextError,match="identity_original_transfer_review"):
+                    require_prior_file_reader(conn,engine.store.get_task(task["id"]))
+            finally:
+                conn.execute("ROLLBACK TO legacy_organizer")
+                conn.execute("RELEASE legacy_organizer")
     assert engine.store.get_transfer(transfer["id"]) == before
-    assert conn.execute("SELECT COUNT(*) FROM episode_prior_download_reuse").fetchone()[0] == 2
-    drive.delete_file_id.assert_not_awaited()
-    drive.offload.assert_not_awaited()
+    assert not conn.execute("SELECT 1 FROM episode_prior_download_reuse").fetchone()
+    assert not conn.execute("SELECT 1 FROM asset_delivery_receipt").fetchone()

@@ -252,6 +252,8 @@ class SubscriptionQueries:
                 fields.update(watchReason="no_selectable_source", canSelectCandidate=False)
             elif task["id"] in reasons:
                 fields.update(watchReason=reasons[task["id"]], canCancel=False, canRetry=False, canConfirmFile=False)
+                if task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation":
+                    fields.update(canSelectCandidate=False, canResearch=False)
             if work := episode_actions.get(task["id"]):
                 fields["episodeWork"] = work
             wait = waits.get(task["id"])

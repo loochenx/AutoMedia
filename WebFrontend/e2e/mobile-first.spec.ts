@@ -7,7 +7,7 @@ test("添加订阅选季后只提交一次，并可从进度继续查看", async
   await expect(page.getByRole("searchbox", {name:"搜索片名"})).toBeVisible();
   expect(state.discoveryRequests).toHaveLength(0);
   await page.getByRole("searchbox", { name: "搜索片名" }).fill("九门");
-  await page.getByRole("button", { name: /九门/ }).click();
+  await page.getByRole("link", { name: /九门/ }).click();
   await page.getByLabel("订阅季", { exact: true }).selectOption("2");
   await page.getByRole("combobox", { name: "追更范围", exact: true }).selectOption("custom");
   await page.getByLabel("起始集数", { exact: true }).fill("3");
@@ -34,7 +34,7 @@ test("前进后退与旧发现地址保留搜索条件", async ({ page }) => {
   await installMobileFixtures(page);
   await page.goto("/discover?q=九门&kind=tv");
   await expect(page).toHaveURL(/\/subscriptions\/add\?q=/);
-  await page.getByRole("button", { name: /九门/ }).click();
+  await page.getByRole("link", { name: /九门/ }).click();
   await page.goBack();
   await expect(page.getByRole("searchbox")).toHaveValue("九门");
   await page.goForward();
@@ -85,7 +85,7 @@ test("各模块从主导航进入，旧地址保留参数和锚点", async ({ pa
   await expect(page).toHaveURL(url => url.pathname === "/system/logs"
     && url.searchParams.get("level") === "WARNING"
     && url.searchParams.get("category") === "job_center" && url.hash === "#log-marker");
-  await expect(page.getByRole("textbox", { name: "日志分类" })).toHaveValue("job_center");
+  await expect(page.getByRole("combobox", { name: "日志分类" })).toHaveValue("job_center");
   await navigation.getByRole("link", { name: "订阅" }).click();
   await page.getByRole("navigation", { name: "订阅分区" }).getByRole("link", { name: "已归档" }).click();
   await expect(page).toHaveURL(/\/subscriptions\/archived$/);
@@ -160,6 +160,12 @@ test("通知面板适配窄屏，清空后即时更新列表和未读数", async
     }
 
     await panel.getByRole("button", { name: "清空通知" }).click();
+    const confirmation = page.getByRole("dialog", { name: "清空通知？" });
+    await confirmation.getByRole("button", { name: "取消" }).click();
+    expect(cleared).toBe(false);
+    await expect(panel.getByRole("button", { name: "清空通知" })).toBeFocused();
+    await panel.getByRole("button", { name: "清空通知" }).click();
+    await confirmation.getByRole("button", { name: "确认清空" }).click();
     await expect(panel.getByText("暂无通知")).toBeVisible();
     await expect(page.locator(".notify-bell")).toHaveAccessibleName("通知");
     await expect.poll(() => reconcileReads).toBe(1);

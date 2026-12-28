@@ -94,3 +94,19 @@ export function libraryOriginUrl(search: URLSearchParams) {
   }
   return detailUrl("/library", id, filters);
 }
+
+// Only filters owned by the originating wall belong in a shareable poster href.
+export function posterFilters(search: URLSearchParams, wall: "library" | "subscriptions") {
+  const keys: readonly string[] = wall === "library" ? [...libraryFilters, "cursor"]
+    : ["q", "kind", "status", "gaps", "cursor"];
+  return new URLSearchParams(Array.from(search).filter(([key]) => keys.includes(key)));
+}
+
+export function addSubscriptionUrl(params: URLSearchParams) {
+  const next = new URLSearchParams();
+  for (const key of ["q", "kind"]) {
+    const value = params.get(key);
+    if (value) next.set(key, value);
+  }
+  return listUrl("/subscriptions/add", next);
+}

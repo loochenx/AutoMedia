@@ -70,7 +70,7 @@ test("从筛选后第二页返回获取记录，保留搜索、状态、页码�
   await expect(pager).toContainText("第 1 / 2 页");
 });
 
-test("长来源列表中复制失败与手动补救留在点击行和视口，跨来源清除旧反馈", async ({ page }) => {
+test("长来源列表直接提供手动复制，关闭回到对应行且不保留旧反馈", async ({ page }) => {
   await installMobileFixtures(page);
   await page.setViewportSize({ width: 390, height: 844 });
   const magnet = "magnet:?xt=urn:btih:" + "0123456789abcdef0123456789abcdef01234567";
@@ -99,29 +99,20 @@ test("长来源列表中复制失败与手动补救留在点击行和视口，�
   const lastCopy = last.getByRole("button", { name: "复制链接", exact: true });
   await lastCopy.scrollIntoViewIfNeeded();
   await lastCopy.click();
-  const status = last.getByRole("status").filter({ hasText: "剪贴板不可用" });
-  const fallback = last.getByRole("button", { name: "手动复制链接", exact: true });
-  await expect(status).toBeInViewport();
-  await expect(fallback).toBeInViewport();
-  await expect(status).toHaveAttribute("aria-live", "polite");
-  await expect(page.getByRole("button", { name: "手动复制链接", exact: true })).toHaveCount(1);
-  await expect(page.getByRole("textbox", { name: "链接" })).toHaveCount(0);
-  await expect(page.getByRole("main")).not.toContainText(tracker);
-  await fallback.focus();
-  await fallback.press("Enter");
   const dialog = page.getByRole("dialog", { name: "手动复制链接" });
   await expect(dialog.getByRole("textbox", { name: "链接" })).toHaveValue(magnet);
   await expect(dialog).toContainText(/不含追踪器/);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
-  await expect(fallback).toBeFocused();
+  await expect(lastCopy).toBeFocused();
+  await expect(lastCopy).toBeInViewport();
   const other = row(15);
   await other.getByRole("button", { name: "复制链接", exact: true }).click();
-  await expect(fallback).toHaveCount(0);
-  await other.getByRole("button", { name: "手动复制链接", exact: true }).click();
+  await expect(page.getByText("剪贴板不可用", {exact:true})).toHaveCount(0);
   await expect(dialog.getByRole("textbox", { name: "链接" })).toHaveValue(share);
   await dialog.getByRole("button", { name: "关闭" }).click();
-  await expect(other.getByRole("button", { name: "手动复制链接", exact: true })).toBeFocused();
+  await expect(other.getByRole("button", { name: "复制链接", exact: true })).toBeFocused();
+  await expect(page.getByRole("main")).not.toContainText(tracker);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 

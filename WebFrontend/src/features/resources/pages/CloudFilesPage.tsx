@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router-dom";
 import { api } from "../../../api";
-import { Dialog, ErrorState, FilterBar, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
+import { Dialog, FilterBar, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
 import { dateTimeLabel } from "../../../uiLabels";
 import { StorageEmpty } from "../components/StorageEmpty";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
@@ -21,20 +21,30 @@ import {
   useStorageList,
 } from "../model/storageShared";
 
+import { ListReadNotice, useListReadRecovery } from "../../../shared/ui/ListReadRecovery";
+
+type FileRead = { history: { path: string; observed_at: string }[] };
+
 function FileDetailDialog({ item, onClose }: { item: StorageItem; onClose: () => void }) {
   const { search } = useLocation();
-  const query = useQuery({
+  const query = useQuery<FileRead>({
     queryKey: ["resource-storage-file", item.id],
-    queryFn: ({ signal }) =>
-      api<{ history: { path: string; observed_at: string }[] }>(
+    retry: false,
+    refetchOnReconnect: current => current.state.status !== "error",
+    queryFn: async ({ signal }) => {
+      const data = await api<FileRead>(
         "/api/v1/cloud-files/" + encodeURIComponent(item.id),
         { signal },
-      ),
+      );
+      if (!Array.isArray(data?.history)) throw new Error("未能读取文件记录");
+      return data;
+    },
   });
+  const read = useListReadRecovery(query, ["resource-storage-file", item.id]);
   return (
-    <Dialog title={formatStorageDisplayName(item)} onClose={onClose}>
+    <Dialog title={read.error && !read.data ? "文件详情" : formatStorageDisplayName(item)} onClose={onClose}>
       <div className="detail-stack">
-        <dl className="detail-grid">
+        {(!read.error || read.data) && <dl className="detail-grid">
           <dt>状态</dt>
           <dd>{storageStateLabel("files", item.state)}</dd>
           <dt>当前位置</dt>
@@ -53,21 +63,21 @@ function FileDetailDialog({ item, onClose }: { item: StorageItem; onClose: () =>
           )}
           <dt>有效引用</dt>
           <dd>{Number.isSafeInteger(item.references_count) && Number(item.references_count) >= 0 ? item.references_count + " 项" : "未知"}</dd>
-        </dl>
-        {item.transfer_id && (
+        </dl>}
+        {!read.error && item.transfer_id && (
           <div className="button-row">
             <Button asChild variant="outline"><Link to={`/resources/transfers/${encodeURIComponent(item.transfer_id)}`} state={{ openedTransferBatch:item.transfer_id, cloudFileId:item.id, cloudFilesSearch:search }}>
               查看原获取批次
             </Link></Button>
           </div>
         )}
-        {query.isLoading && <Loading />}
-        {query.error && <ErrorState error={query.error} />}
-        {!!query.data?.history?.length && (
+        {read.loading && <Loading />}
+        <ListReadNotice read={read} />
+        {!!read.data?.history?.length && (
           <CardSection>
             <h3>文件核验记录</h3>
             <ul className="storage-history-list" aria-label="文件核验记录">
-              {query.data.history.map((entry, index) => (
+              {read.data.history.map((entry, index) => (
                 <li key={index}>
                   <span className="muted">{dateTimeLabel(entry.observed_at)}</span>
                   <span className="break-all">{entry.path}</span>
@@ -83,8 +93,13 @@ function FileDetailDialog({ item, onClose }: { item: StorageItem; onClose: () =>
 
 export function CloudFilesPage() {
   const list = useStorageList("files");
-  const { offset, keyword, state, listQuery, items, setFilter } = list;
-  const [selectedItem, setSelectedItem] = useState<StorageItem | null>(null);
+  const { offset, keyword, state, listQuery, setFilter } = list;
+  const scope = JSON.stringify(list.queryKey);
+  const read = useListReadRecovery(listQuery, list.queryKey, list.scopeReady);
+  const items = read.data?.items ?? [];
+  const [selection, select] = useState<{ id: string; scope: string } | null>(null);
+  const selectedItem = !read.stale && selection?.scope === scope && items.find(item => item.id === selection.id);
+  if (selection && !selectedItem) select(null);
   const isAttachment = (item: StorageItem) => item.state === "candidate" && isSidecarPath(item.path || "");
   const { key, state: origin } = useLocation();
   const restoreFile = typeof origin?.restoreFileId === "string" ? origin.restoreFileId : null;
@@ -109,9 +124,10 @@ export function CloudFilesPage() {
       <PageHeader title={STORAGE_TITLES.files} />
       <FilterBar
         search={{
+          trackHistory: true,
           value: keyword,
           placeholder: "文件或目录",
-          onChange: value => setFilter("query", value.slice(0, 128)),
+          onChange: (value, session) => setFilter("query", value.slice(0, 128), session),
         }}
         filters={[{
           key: "state",
@@ -122,11 +138,10 @@ export function CloudFilesPage() {
         }]}
         showApplied
       />
-      {listQuery.isLoading ? (
+      <ListReadNotice read={read} />
+      {read.loading ? (
         <Loading />
-      ) : listQuery.error ? (
-        <ErrorState error={listQuery.error} />
-      ) : !listQuery.data?.items?.length ? (
+      ) : !read.data ? null : !items.length ? (
         <StorageEmpty list={list} />
       ) : (
         <section aria-label={STORAGE_TITLES.files + "列表"} className="list">
@@ -141,7 +156,7 @@ export function CloudFilesPage() {
                   </p>
                 </div>
                 <Button type="button" variant="ghost" aria-label="查看文件详情"
-                  ref={restoreFile === item.id ? restoreTarget : undefined} aria-describedby={`file-title-${encodeURIComponent(item.id)}`} onClick={() => setSelectedItem(item)}>
+                  ref={restoreFile === item.id ? restoreTarget : undefined} aria-describedby={`file-title-${encodeURIComponent(item.id)}`} disabled={read.stale} onClick={() => select({ id: item.id, scope })}>
                   <span>查看文件详情</span><ChevronRight aria-hidden="true" size={18} />
                 </Button>
               </li>
@@ -158,7 +173,7 @@ export function CloudFilesPage() {
                       <p>随附文件</p>
                     </div>
                     <Button type="button" variant="ghost" aria-label="查看文件详情"
-                      ref={restoreFile === item.id ? restoreTarget : undefined} aria-describedby={`file-title-${encodeURIComponent(item.id)}`} onClick={() => setSelectedItem(item)}>
+                      ref={restoreFile === item.id ? restoreTarget : undefined} aria-describedby={`file-title-${encodeURIComponent(item.id)}`} disabled={read.stale} onClick={() => select({ id: item.id, scope })}>
                       <span>查看文件详情</span><ChevronRight aria-hidden="true" size={18} />
                     </Button>
                   </li>
@@ -170,13 +185,13 @@ export function CloudFilesPage() {
             label={STORAGE_TITLES.files + "分页"}
             offset={offset}
             limit={STORAGE_PAGE_LIMIT}
-            total={listQuery.data.total}
+            total={read.data.total}
             disabled={listQuery.isFetching}
             onChange={next => setFilter("offset", next ? String(next) : "")}
           />
         </section>
       )}
-      {selectedItem && <FileDetailDialog item={selectedItem} onClose={() => setSelectedItem(null)} />}
+      {selectedItem && <FileDetailDialog item={selectedItem} onClose={() => select(null)} />}
     </div>
   );
 }

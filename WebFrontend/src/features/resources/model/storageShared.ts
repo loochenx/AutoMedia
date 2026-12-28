@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
-import { useDebouncedValue } from "../../../hooks";
+import { useDebouncedValue, useFilterNavigation } from "../../../hooks";
 import { upgradeLabels } from "../../../uiLabels";
 import type { RecycleDecision } from "../components/RecycleOperationReceipt";
 
@@ -129,7 +128,7 @@ export function formatTransferBatchTitle(item: Pick<StorageItem, "path" | "work_
 }
 
 export function useStorageList(view: StorageView, options?: { entry?: string; enabled?: boolean }) {
-  const [params, setParams] = useSearchParams();
+  const { params, write } = useFilterNavigation();
   const rawOffset = Number(params.get("offset"));
   const offset = Number.isSafeInteger(rawOffset) && rawOffset > 0 && rawOffset <= 100000 ? rawOffset : 0;
   const keyword = params.get("query") || "";
@@ -137,10 +136,13 @@ export function useStorageList(view: StorageView, options?: { entry?: string; en
   const entry = options?.entry ?? "";
   const query = useDebouncedValue(keyword, 220);
 
-  const listQuery = useQuery({
-    queryKey: ["resource-storage", view, query, state, offset, entry],
-    queryFn: ({ signal }) =>
-      api<StoragePageData>(
+  const queryKey = ["resource-storage", view, query, state, offset, entry] as const;
+  const listQuery = useQuery<StoragePageData>({
+    queryKey,
+    retry: false,
+    refetchOnReconnect: current => current.state.status !== "error",
+    queryFn: async ({ signal }) => {
+      const data = await api<StoragePageData>(
         "/api/v1/storage/resources?" +
           new URLSearchParams({
             view,
@@ -151,29 +153,32 @@ export function useStorageList(view: StorageView, options?: { entry?: string; en
             ...(entry ? { entry } : {}),
           }),
         { signal },
-      ),
-    enabled: options?.enabled ?? true,
+      );
+      // A proxy login page can be returned as 200. It is neither an empty list
+      // nor a temporary read failure with a reusable previous result.
+      if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.total) || data.total < 0 ||
+          !data.items.every(item => typeof item?.id === "string")) throw new Error("未能读取列表");
+      return data;
+    },
+    enabled: (options?.enabled ?? true) && query === keyword,
   });
 
-  const setFilter = (name: string, value: string) =>
-    setParams(previous => {
-      const next = new URLSearchParams(previous);
-      if (name !== "offset") next.delete("offset");
-      if (value) next.set(name, value);
-      else next.delete(name);
-      return next;
-    });
+  const setFilter = (name: string, value: string, session?: symbol) => write(next => {
+    if ((next.get(name) ?? "") === value) return;
+    if (name !== "offset") next.delete("offset");
+    if (value) next.set(name, value);
+    else next.delete(name);
+  }, session);
 
-  const clearFilters = () => setParams(previous => {
-    const next = new URLSearchParams(previous);
+  const clearFilters = () => write(next => {
     for (const key of ["query", "state", "offset"]) next.delete(key);
-    return next;
   });
 
   return {
     clearFilters,
+    queryKey,
+    scopeReady: keyword === query,
     params,
-    setParams,
     offset: entry ? 0 : offset,
     keyword,
     state,

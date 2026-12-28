@@ -19,7 +19,7 @@ from app.application.pipeline_delivery_context import DeliveryContextError, Froz
 from app.contracts.episode_identity import EpisodeIdentityError
 from app.contracts.episode_source import OriginalFileObservation
 from app.file_work import filesystem_work
-from app.application.transfer_recovery import verify_recovered_source
+from app.application.transfer_recovery import require_prior_file_reader, verify_recovered_source
 from app.domain import TaskState
 from app.pipeline_store import PipelineStore, utcnow
 from app.services.organizer import AutoOrganizer
@@ -99,6 +99,7 @@ class OrganizeStage:
             task, "targetDir", "organize", TaskState.PENDING_ORGANIZE
         ):
             return
+        require_prior_file_reader(self.store.conn, task)
         _, client = self.dependencies.drive(task["cloud_drive_id"])
         result = await self.organize_one(task, client, defer_move=False)
         self.finish_organize(task, result)

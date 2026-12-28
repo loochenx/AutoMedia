@@ -10,7 +10,7 @@ export const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "border-transparent bg-primary text-primary-foreground hover:bg-(--primary-hover) active:bg-(--primary-deep)",
+        default: "border-transparent bg-primary text-primary-foreground hover:bg-(--primary-hover) active:bg-(--primary-deep) disabled:border-input disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100",
         secondary: "border-transparent bg-secondary text-secondary-foreground hover:bg-(--surface-3)",
         outline: "border-input bg-secondary text-foreground hover:border-(--line-strong) hover:bg-(--surface-3)",
         accent: "border-input bg-(--accent-2) text-(--accent-fg) hover:border-(--accent)",
@@ -27,10 +27,4 @@ export const buttonVariants = cva(
 export function Button({ asChild = false, className, variant, size, ...props }: ComponentProps<"button"> & VariantProps<typeof buttonVariants> & { asChild?: boolean }) {
   const Comp = asChild ? Slot : "button";
   return <Comp data-slot="button" data-variant={variant ?? "default"} data-size={size ?? "default"} className={cn(buttonVariants({ variant, size }), className)} {...props} />;
-}
-
-// A poster is a spatial-navigation tile, not a padded toolbar button. Keep a
-// single native focus target for focus restoration and the wall's arrow keys.
-export function PosterButton({ className, type = "button", ...props }: ComponentProps<"button">) {
-  return <button type={type} data-slot="poster-action" className={cn("poster-card", className)} {...props} />;
 }

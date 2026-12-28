@@ -9,7 +9,7 @@ import { useActionFeedback, useVisiblePollInterval } from "../../hooks";
 import { jobDetailUrl } from "../../features/jobs/presentation";
 import { dateTimeLabel } from "../../uiLabels";
 import type { NotificationItem, NotificationsResponse as Notifications } from "../../types";
-import { ActionNotice, Dialog, ErrorState, Loading } from "../../shared/ui";
+import { ActionNotice, Dialog, ErrorState, Loading, useConfirm } from "../../shared/ui";
 
 const notificationKey = ["notifications"] as const;
 
@@ -44,9 +44,11 @@ export function NotificationBell({ onOpen }: { onOpen: () => void }) {
       aria-haspopup="dialog"
       title={label}
     >
-      <Bell size={17} aria-hidden="true" />
+      <span className="bell-icon" aria-hidden="true">
+        <Bell size={17} />
+        {unread > 0 && <span className="bell-dot" />}
+      </span>
       <span>通知</span>
-      {unread > 0 && <span className="bell-dot" aria-hidden="true" />}
     </Button>
   );
 }
@@ -56,6 +58,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
   const query = useNotifications();
   const action = useActionFeedback();
+  const confirm = useConfirm();
   const inbox=useDecisionInbox("all",query.data?.decisionInbox===true);
   const pending=query.data?.decisionInbox ? inbox.data?.pages[0]?.total : undefined;
   const unread = query.data?.unread || 0;
@@ -89,7 +92,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
     navigate(href);
   };
 
-  return (
+  return <>
     <Dialog
       title="通知"
       presentation="sheet"
@@ -99,7 +102,12 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
         {unread > 0 && <Button variant="ghost" type="button" className="notification-action" aria-label="全部标为已读" aria-disabled={action.busy} onClick={(event) => void update("read", event.currentTarget)}>
           <CheckCheck size={16} aria-hidden="true" />全部已读
         </Button>}
-        {items.length > 0 && <Button variant="ghost" type="button" className="notification-action" aria-label="清空通知" aria-disabled={action.busy} onClick={(event) => void update("clear", event.currentTarget)}>
+        {items.length > 0 && <Button variant="ghost" type="button" className="notification-action text-(--danger-fg-2) hover:bg-(--danger-bg) hover:text-(--danger-fg)" aria-label="清空通知" aria-haspopup="dialog" aria-disabled={action.busy} onClick={(event) => {
+          if (action.busy) return;
+          const trigger = event.currentTarget;
+          trigger.focus({ preventScroll: true });
+          confirm.ask({ title: "清空通知？", message: "清空后无法恢复，不影响任务和实时告警。", confirmLabel: "确认清空", onConfirm: () => void update("clear", trigger) });
+        }}>
           <Trash2 size={15} aria-hidden="true" />清空
         </Button>}
       </>}
@@ -151,5 +159,6 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
         暂无通知
       </div>}
     </Dialog>
-  );
+    {confirm.element}
+  </>;
 }

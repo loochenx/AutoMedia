@@ -88,7 +88,7 @@ test("从当前季按目标预览，自选显式补充，切回或换范围不�
   expect(writes).toEqual([]);
 });
 
-test("无官方当前季时要求选择；普通入口仍进入旧版",async({page})=>{
+test("无官方当前季时要求选择；普通入口绑定作品但不启用预览执行",async({page})=>{
   const {reads}=await fixture(page);
   await page.goto("/library/wash-demo/wash");
   await expect(page.getByRole("combobox",{name:"洗版范围"})).toHaveValue("");
@@ -96,7 +96,7 @@ test("无官方当前季时要求选择；普通入口仍进入旧版",async({pa
   await page.getByRole("combobox",{name:"洗版范围"}).selectOption("2");
   await expect(page.getByText("已入库5/7")).toBeVisible();
   await page.getByRole("link",{name:"返回作品详情"}).click();
-  await expect(page.getByRole("link",{name:"洗版",exact:true})).toHaveAttribute("href","/library/upgrades?work=tv-14");
+  await expect(page.getByRole("link",{name:"洗版",exact:true})).toHaveAttribute("href","/library/wash-demo/wash?flow=manual");
 });
 
 test("候选过期只回到自选；不可沿用旧清单也不触发新获取",async({page})=>{

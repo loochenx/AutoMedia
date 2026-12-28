@@ -64,7 +64,7 @@ export function Pansou() {
           <Button type="submit" disabled={action.busy}>保存设置</Button>
         </div>
       </form>
-      {settings.data?.pansouTokenConfigured && <details className="secondary-details"><summary>凭据管理</summary>
+      {settings.data?.pansouTokenConfigured && <div className="row-actions">
         <Button variant="destructive"
           type="button"
           disabled={action.busy}
@@ -80,9 +80,9 @@ export function Pansou() {
             }, "PanSou Token 已清除"),
           })}
         >
-          清除 Token
+          清除 PanSou Token
         </Button>
-      </details>}
+      </div>}
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       {test && <details className="secondary-details">

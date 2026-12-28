@@ -23,6 +23,7 @@ import { writeStored } from "../../storage";
 interface AuthState {
   loading: boolean;
   authenticated: boolean;
+  fileReviewScope: string | null;
   reconnecting?: boolean;
   reconnectInfo: { problem?: number; next?: number };
   notice: string;
@@ -32,15 +33,24 @@ interface AuthState {
 }
 
 const AuthContext = createContext<AuthState | null>(null);
+const validReviewScope = (value: unknown) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value) ? value : null;
+
+export function useFileReviewSession(): string | null {
+  const auth = useContext(AuthContext);
+  return auth?.authenticated ? auth.fileReviewScope : null;
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const client = useQueryClient();
   const [loading, setLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
+  const [fileReviewScope, setFileReviewScope] = useState<string | null>(null);
   const [reconnectInfo, setReconnectInfo] = useState<{ problem?: number; next?: number }>({});
   const [notice, setNotice] = useState("");
   const [reconnecting, setReconnecting] = useState(false);
   const generationRef = useRef(0);
+  const activeSession = useRef<string | null>(null);
+  const [workspaceGeneration, resetWorkspace] = useState(0);
   const controllerRef = useRef<AbortController | null>(null);
   const retryRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -53,6 +63,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signedOut = useCallback(() => {
+    activeSession.current = null;
+    setFileReviewScope(null);
     configureApi({ csrf: null });
     setAuthenticated(false);
     setReconnecting(false);
@@ -82,7 +94,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (disposed || generationRef.current !== request) return;
         backoff = 1000;
         if (session?.authenticated === true && typeof session.csrfToken === "string" && session.csrfToken) {
+          if (activeSession.current !== session.csrfToken) {
+            // A different browser session must not reuse an observer, a draft
+            // confirmation, or a cached list from the previous identity.
+            client.clear();
+            if (activeSession.current !== null) resetWorkspace(value => value + 1);
+          }
+          activeSession.current = session.csrfToken;
           configureApi({ csrf: session.csrfToken });
+          setFileReviewScope(validReviewScope(session.fileReviewScope));
           setAuthenticated(true);
           setReconnecting(false);
         } else if (session?.authenticated === false) signedOut();
@@ -94,6 +114,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } else {
           // Neither a disconnected NAS nor a proxy/rate limit invalidates credentials.
           configureApi({ csrf: null });
+          setFileReviewScope(null);
           setAuthenticated(false);
           setReconnecting(true);
           const status = error instanceof ApiError ? error.status : 0;
@@ -113,7 +134,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
     const refresh = () => void check();
     const changed = (event: StorageEvent) => {
-      if (event.key === "automedia.auth.changed") refresh();
+      if (event.key !== "automedia.auth.changed") return;
+      // Another tab changed login. Hide the old workspace immediately, including
+      // while checking the new session (which may fail or be signed out).
+      cancelSessionCheck();
+      signedOut();
+      setLoading(true);
+      refresh();
     };
     window.addEventListener("storage", changed);
     window.addEventListener("automedia:refresh-session", refresh);
@@ -124,7 +151,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("storage", changed);
       window.removeEventListener("automedia:refresh-session", refresh);
     };
-  }, [signedOut, cancelSessionCheck]);
+  }, [signedOut, cancelSessionCheck, client]);
 
   const login = async (username: string, password: string, remember: boolean) => {
     cancelSessionCheck();
@@ -133,6 +160,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     client.clear();
     setNotice("");
     setReconnecting(false);
+    if (activeSession.current !== null && activeSession.current !== session.csrfToken) resetWorkspace(value => value + 1);
+    activeSession.current = session.csrfToken;
+    setFileReviewScope(validReviewScope(session.fileReviewScope));
     configureApi({ csrf: session.csrfToken });
     setAuthenticated(true);
     setLoading(false);
@@ -163,7 +193,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ loading, authenticated, reconnecting, reconnectInfo, notice, login, logout, updateAccount }}>
+    <AuthContext.Provider key={workspaceGeneration} value={{ loading, authenticated, fileReviewScope, reconnecting, reconnectInfo, notice, login, logout, updateAccount }}>
       {children}
     </AuthContext.Provider>
   );

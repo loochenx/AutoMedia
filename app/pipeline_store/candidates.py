@@ -21,7 +21,7 @@ from app.domain import (
     transfer_type_for_url,
 )
 
-from app.pipeline_store.selection_capability import manual_gate, prior_download_warning, selection_snapshot
+from app.pipeline_store.selection_capability import _prior_warnings, manual_gate, selection_snapshot
 from app.pipeline_store.common import utcnow, iso
 from app.contracts.task_status import can_select_task_candidate
 
@@ -161,6 +161,7 @@ class PipelineStoreCandidates:
             (task_id,),
         ).fetchall()
         task = self.dependencies.get_task(task_id) if not internal and rows else None
+        priors = _prior_warnings(self.conn, task_id, (r["url"] for r in rows)) if task and task["media_kind"] == "tv" else {}
         result = []
         for row in rows:
             item = dict(row)
@@ -186,7 +187,7 @@ class PipelineStoreCandidates:
                 "已核对来源编号，转存需另行确认" in item["match_reasons"]
             )
             if task and task["state"] == "awaiting_selection":
-                choice = manual_gate(self.conn, task, row, True)
+                choice = manual_gate(self.conn, task, row, True, prior=priors)
                 item["selection_block_reason"] = choice.reason
                 item["selection_block_code"] = choice.block
                 if not choice.block and item["link_state"] == "bad":
@@ -198,8 +199,8 @@ class PipelineStoreCandidates:
                     item["requires_numbering_confirmation"] = choice.reviewed
                 if choice.block == "prior_download":
                     item["prior_download_warning"] = choice.reason
-            elif not internal and item["requires_numbering_confirmation"]:
-                item["prior_download_warning"] = prior_download_warning(self.conn, task_id, item["url"])
+            elif not internal and (item["requires_numbering_confirmation"] or task and task["media_kind"] == "tv"):
+                item["prior_download_warning"] = priors.get(resource_share_hash(item["url"]))
             item["access_code_configured"] = bool(item.get("_access_code"))
             item["access_code"] = str(item.get("_access_code") or "") or None
             item["share_url"] = canonical_share_url(

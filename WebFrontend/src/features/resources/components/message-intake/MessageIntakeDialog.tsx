@@ -237,6 +237,7 @@ export function MessageIntakeDialog({
             ...(manual ? (manual.archive ? { registeredArchive: true } : { torrentMetadata: manual.data }) : {}),
           });
         } catch (error) {
+          if (!alive.current) throw error; // Never rewrite the URL after the user left this dialog.
           const archiveUnavailable = !!scoped && !!attachment?.archive && error instanceof ApiError && error.status === 410;
           if (!archiveUnavailable && (!(error instanceof ApiError) || ![400, 403, 404, 422].includes(error.status))) {
             setAttachment(null);
@@ -260,6 +261,10 @@ export function MessageIntakeDialog({
           }
           throw error;
         }
+        if (!alive.current) return;
+        // A known acceptance changes the underlying list, not the submitted
+        // operation. A refresh failure must never turn acceptance into a retry.
+        void onDone().catch(() => undefined);
         const next: CommitResult = {
           scanJobs: [...new Map([...accepted.scanJobs, ...data.scanJobs].map(job => [job.jobId, job])).values()],
           attachedTaskCount: accepted.attachedTaskCount + data.attachedTaskCount,

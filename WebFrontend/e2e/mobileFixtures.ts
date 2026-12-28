@@ -178,7 +178,7 @@ export async function installMobileFixtures(page: Page): Promise<MobileFixtureSt
     const path = decodeURIComponent(url.pathname);
     const method = request.method();
 
-    if (path === "/api/v1/auth/session") return json(route, { authenticated: true, csrfToken: "mobile-e2e" });
+    if (path === "/api/v1/auth/session") return json(route, { authenticated: true, csrfToken: "mobile-e2e", fileReviewScope: "a".repeat(64) });
     if (path === "/api/v1/auth/logout") return json(route, { authenticated: false });
     if (path === "/api/v1/system/connections") return json(route, { pan115: [] });
     if (path === "/api/v1/dashboard") return json(route, {

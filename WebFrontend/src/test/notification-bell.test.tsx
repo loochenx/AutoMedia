@@ -131,6 +131,7 @@ describe("通知铃铛", () => {
     fireEvent.click(await screen.findByRole("button", { name: "通知" }));
     fireEvent.click(await screen.findByRole("button", { name: "清空通知" }));
 
+    fireEvent.click(await screen.findByRole("button", { name: "确认清空" }));
     await waitFor(() => expect(screen.queryByText(failure.title)).toBeNull());
     expect(screen.getByText(circuit.message)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "清空通知" })).toBeNull();

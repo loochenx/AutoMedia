@@ -1,11 +1,13 @@
 /* 海报墙与作品概览 */
 .poster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)); align-items: start; gap: var(--s-6) var(--s-5); }
 
-.poster-card, .poster-card:active:not(:disabled) { display: block; min-width: 0; height: auto; padding: 0; text-align: left; border: 0; background: transparent; }
+.poster-card { display: block; min-width: 0; height: auto; padding: 0; text-align: left; border: 0; background: transparent; }
+
+a.poster-card:any-link { color: var(--text); text-decoration: none; }
+.poster-card[aria-disabled="true"] { opacity: 0.5; }
 
 @media (hover: hover) and (pointer: fine) {
-  .poster-card:hover { background: transparent; }
-  .poster-card:hover .poster { border-color: var(--line-strong); }
+  a.poster-card:hover .poster { border-color: var(--line-strong); }
 }
 
 .poster { position: relative; aspect-ratio: 2/3; margin-bottom: var(--s-3); overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-2); background: var(--surface-2); }

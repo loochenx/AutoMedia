@@ -7,16 +7,19 @@ import { CheckCircle2, Info } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { episodeCode } from "../../../uiLabels";
-import { api } from "../../../api";
+import { ApiError, api } from "../../../api";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { SourceNumberingReview } from "../../episodes/components/SourceNumberingReview";
 import { TransferRecord } from "../components/TransferRecord";
 import { useActionFeedback } from "../../../hooks";
 import { ActionNotice, DetailBackLink, Dialog, Empty, ErrorState, Loading, PageHeader } from "../../../shared/ui";
 import { decisionHref, decisionOrigin, decisionTarget, readDecision, type Decision } from "../decisionInbox";
-import { episodeReviewAction, jobDetailUrl } from "../presentation";
+import { fileReviewSuccessMessage, mediaReceiptId } from "../fileReviewReceipt";
+import { useVerifiedFileReceipt, type ScopedFileReceipt } from "../fileReviewState";
+import { PriorFileRecord } from "../components/PriorFileRecord";
+import { episodeReviewAction, isPriorFileJob, jobDetailUrl } from "../presentation";
 import type { EpisodeWorkView, JobDetail, SubscriptionDetail } from "../../../types";
-import { SubscriptionCandidates, TransferFilePicker, fileReviewSuccessMessage } from "../../subscriptions/components/TransferFilePicker";
+import { SubscriptionCandidates, TransferFilePicker } from "../../subscriptions/components/TransferFilePicker";
 
 function isInlineDecision(item: Decision) {
   return item.kind === "media" && (
@@ -60,7 +63,7 @@ function Numbering({ item, done, proposalToken }: { item: Decision; done: () => 
 
 // Inspect the local task first. A bookmark or opening a list row must never
 // silently make a provider verification request.
-function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh: () => Promise<void>; complete: (s: string) => void }) {
+function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh: () => Promise<void>; complete: (r: ScopedFileReceipt) => void }) {
   const [verify, setVerify] = useState(false);
   const feedback = useActionFeedback();
   const location = useLocation();
@@ -76,7 +79,9 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
     state={{ jobSearch: location.state?.jobSearch, decision: location.state?.decision,
       decisionReturn: location.state?.decisionReturn || decisionOrigin(new URLSearchParams(location.search).get("returnTo")),
       decisionReturnState: location.state?.decisionReturnState }}>查看任务详情</Link></Button>;
-  if (data.domainTaskId !== item.ownerId || data.subscriptionId !== item.subscriptionId || action?.code !== "original_request") {
+  if (data.id !== item.id || data.domainTaskId !== item.ownerId || data.subscriptionId !== item.subscriptionId ||
+    (item.episode != null && data.episode !== item.episode) || (item.season != null && data.season !== item.season) ||
+    (!isPriorFileJob(data) && action?.code !== "original_request")) {
     return (
       <div className="decision-status-card">
         <p role="status">这项待办已有变化。</p>
@@ -84,6 +89,8 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
       </div>
     );
   }
+  if (isPriorFileJob(data) || item.transferReview === "prior_download") return <div className="decision-panel-body"><PriorFileRecord taskId={item.ownerId} />{record}</div>;
+  if (!action) return record;
   if (action.record) {
     return (
       <div className="decision-panel-body">
@@ -101,21 +108,18 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
   }
   const check = new URL(action.href, "https://local.invalid").searchParams.get("action") === "check-transfer";
   if (check && !verify) {
-    const prior = data.error?.code === "identity_prior_acquisition_requires_reconciliation";
     return (
       <div className="decision-panel-body">
         <div className="decision-callout">
           <Info size={18} aria-hidden="true" />
           <div>
-            <strong>{prior ? "同一来源已有下载记录" : "等待 115 返回结果已超时"}</strong>
-            <p>{prior
-              ? "先查本地清单，再向 115 核验匹配的文件。通过后由你确认是否用于本集。"
-              : "检查 115 原下载目录里有没有本集文件。检查结果仅供核对。"}</p>
+            <strong>等待 115 返回结果已超时</strong>
+            <p>检查 115 原下载目录里有没有本集文件。检查结果仅供核对。</p>
             <p className="muted">只读取文件列表，不会重新转存或修改文件。</p>
           </div>
         </div>
         <div className="button-row">
-          <Button variant="default" type="button" onClick={() => setVerify(true)}>{prior ? "核验历史文件" : "查询 115 目录"}</Button>
+          <Button variant="default" type="button" onClick={() => setVerify(true)}>查询 115 目录</Button>
           {record}
         </div>
       </div>
@@ -125,10 +129,11 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
     <TransferFilePicker
       single
       taskId={item.ownerId}
+      coordinate={{subscriptionId:item.subscriptionId || "",season:item.season ?? 0,episode:item.episode ?? 0}}
       verify={check && verify}
       onDone={refresh}
       onSelectTask={() => undefined}
-      onConfirmed={r => complete(fileReviewSuccessMessage(r))}
+      onConfirmed={complete}
     />
   );
 }
@@ -144,6 +149,14 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
   const [params] = useSearchParams();
   const client = useQueryClient();
   const [receipt, setReceipt] = useState("");
+  const saved = loc.state?.fileReviewReceipt?.source === id ? loc.state.fileReviewReceipt : null;
+  const fileResult = useVerifiedFileReceipt(saved);
+  const fileReceipt = fileResult.verified;
+  const completeFile = (r: ScopedFileReceipt) => {
+    if (r.source !== id) return;
+    navigate(loc.pathname + loc.search, { replace: true,
+      state: { ...loc.state, fileReviewReceipt: r } });
+  };
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -206,15 +219,31 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
     );
   };
 
-  if (receipt || selected) {
-    return wrap("处理完成", (
+  if (fileResult.receipt && !fileReceipt) return wrap("核对提交结果", fileResult.reading
+    ? <Loading /> : <div><p role="status">暂时无法核对提交结果。重新读取不会重复提交。</p>
+      <Button variant="outline" onClick={() => void fileResult.retry()}>重新读取</Button></div>);
+  if (receipt || selected || fileReceipt) {
+    const resultId = fileReceipt ? fileReceipt.jobId : id;
+    const inbox = loc.state?.decision;
+    const parent = back?.startsWith("/subscriptions/gaps") ? {
+      ...loc.state?.decisionReturnState, gapSearch: new URL(back, "https://local.invalid").searchParams.toString(),
+    } : back?.startsWith("/subscriptions/") ? {
+      subscriptionBack: back, subscriptionParentState: loc.state?.decisionReturnState,
+    } : inbox ? {
+      inboxReturn: { ...inbox, originId: id, search: loc.state?.jobSearch },
+    } : loc.state?.decisionReturnState;
+    const resultState = fileReceipt ? {
+      fileReceiptOrigin: { receipt: fileReceipt, parent },
+    } : parent;
+    return wrap(fileReceipt ? "提交结果" : "处理完成", (
       <div className="decision-status-card is-success">
         <div className="decision-status-head">
           <CheckCircle2 size={20} aria-hidden="true" />
-          <p role="status">{receipt || "已选择资源，后续结果可在任务中查看。"}</p>
+          <p role="status">{fileReceipt ? fileReviewSuccessMessage(fileReceipt.kind) : receipt || "已选择资源，后续结果可在任务中查看。"}</p>
         </div>
         <div className="button-row">
-          {id.startsWith("media:") && <Button asChild variant="outline"><Link to={jobDetailUrl(id)}>查看任务结果</Link></Button>}
+          {mediaReceiptId(resultId) && <Button asChild variant="outline"><Link to={jobDetailUrl(resultId)} state={resultState}>查看任务结果</Link></Button>}
+          {fileReceipt && !resultId && <p role="status">未返回新任务编号。</p>}
         </div>
       </div>
     ));
@@ -227,17 +256,18 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
   if (result.isPending || (!result.isError && !result.isFetchedAfterMount)) {
     return wrap("正在核对待办", <Loading />, false);
   }
-  if (result.error) {
+  const noDecision = result.error instanceof ApiError && result.error.status === 404;
+  if (result.error && !noDecision) {
     return wrap("无法读取待办", <ErrorState error={result.error} />);
   }
 
-  const item = result.data.items.find(row => row.id === id);
+  const item = noDecision ? undefined : result.data?.items.find(row => row.id === id);
   if (!item) {
     return wrap("待办已结束", (
       <div className="decision-status-card">
         <Empty>这项待办已结束或不再需要处理</Empty>
         <div className="button-row">
-          {/^(media|job):/.test(id) && <Button asChild variant="outline"><Link to={jobDetailUrl(id)}>查看任务记录</Link></Button>}
+          {/^(media|job):/.test(id) && <Button asChild variant="outline"><Link to={jobDetailUrl(id)} state={loc.state?.decisionReturnState}>查看任务记录</Link></Button>}
           {modal && <Button variant="default" type="button" onClick={closeModal}>关闭</Button>}
         </div>
       </div>
@@ -311,17 +341,18 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
       ));
     }
     if (item.reason === "original_transfer") {
-      return wrap(heading, <OriginalTransfer item={item} refresh={refresh} complete={setReceipt} />);
+      return wrap(heading, <OriginalTransfer item={item} refresh={refresh} complete={completeFile} />);
     }
     if (item.reason === "original_file") {
       return wrap(heading, (
         <TransferFilePicker
           single
           taskId={item.ownerId}
+          coordinate={{subscriptionId:item.subscriptionId || "",season:item.season ?? 0,episode:item.episode ?? 0}}
           verify={false}
           onDone={refresh}
           onSelectTask={() => undefined}
-          onConfirmed={r => setReceipt(fileReviewSuccessMessage(r))}
+          onConfirmed={completeFile}
         />
       ));
     }

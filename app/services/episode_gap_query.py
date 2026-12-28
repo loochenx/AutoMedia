@@ -124,9 +124,9 @@ def _state(task: dict | None, wait: dict, can_search: bool) -> tuple[GapGroup, s
     if task.get("watch_reason") == "incomplete_history":
         return "protected", "历史下载清单不完整，无法核验本集，未重新下载"
     if task.get("watch_reason"):
+        if task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation":
+            return "protected", "已有历史下载记录，未重新转存"
         return "protected", "已有转存记录，未重新提交"
-    if task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation":
-        return "review", "同一资源有下载记录，可先核验历史文件"
     status = task_status_fields(task)
     if status["deliveryHeld"]:
         return "review", status["deliveryHoldReason"]
@@ -161,12 +161,10 @@ def _decision_label(task: dict | None, wait: dict) -> str | None:
     if not task:
         return None
     state = task["state"]
-    if task.get("watch_reason") == "no_selectable_source":
+    if task.get("watch_reason"):
         return None
     if state in {"completed", "adopted"}:
         return "查看交付记录"
-    if task.get("failure_code") == "identity_prior_acquisition_requires_reconciliation":
-        return "核验历史文件"
     if task_status_fields(task)["deliveryHeld"]:
         return "核对交付"
     if wait.get("reason") == "source_numbering":

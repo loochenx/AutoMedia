@@ -60,13 +60,13 @@ test("刷新最新时已加载的较早日志不丢；变更分类立即停用�
   await page.clock.runFor(10_200);
   await expect(page.getByText(refreshed.message)).toBeVisible();
   await expect(page.getByText(older.message)).toBeVisible();
-  await page.getByRole("textbox",{name:"日志分类"}).fill("another");
+  await page.getByRole("combobox",{name:"日志分类"}).fill("another");
   await page.clock.runFor(600);
   await expect(page.getByText(filtered.message)).toBeVisible();
   await expect(page.getByText(older.message)).toHaveCount(0);
   expect(requests.some(x=>x.category==="another" && !x.cursor)).toBe(true);
   expect(requests.some(x=>x.category==="another" && x.cursor)).toBe(false);
-  await page.getByRole("textbox",{name:"日志分类"}).fill("fixture.scope");
+  await page.getByRole("combobox",{name:"日志分类"}).fill("fixture.scope");
   await page.clock.runFor(600);
   await expect(more(page)).toBeVisible();await expect(page.getByText(older.message)).toHaveCount(0);
 });

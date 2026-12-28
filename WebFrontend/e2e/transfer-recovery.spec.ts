@@ -11,7 +11,8 @@ for (const mode of ["resume", "timeout", "adopt"] as const) {
     await page.route("**/api/v1/**", async route => {
       const url = new URL(route.request().url());
       let body: unknown = {};
-      if (url.pathname === "/api/v1/auth/session") body = { authenticated: true, csrfToken: "test" };
+      if (url.pathname === "/api/v1/auth/session") body = { authenticated: true, csrfToken: "test", fileReviewScope: "a".repeat(64) };
+      if (decodeURIComponent(url.pathname).endsWith("/jobs/media:task-recovery")) body = {id:"media:task-recovery",domainTaskId:"task-recovery",kind:"media_pipeline",subscriptionId:"sub-recovery",season:1,episode:3,relatedTasks:[]};
       if (url.pathname === "/api/v1/jobs/track") body = { items: [], missingIds: ["media:task-recovery"] };
       if (url.pathname === "/api/v1/subscriptions/sub-recovery") body = {
         id: "sub-recovery", title: "恢复验收", tmdbId: 90001, kind: "tv", season: 1, enabled: true,
@@ -47,6 +48,8 @@ for (const mode of ["resume", "timeout", "adopt"] as const) {
     });
     await page.goto(`/subscriptions/sub-recovery?episode=1x3&task=task-recovery&action=${timeout ? "check-transfer" : "files"}`);
     if (timeout) {
+      expect(checks).toBe(0);
+      await page.getByRole("button",{name:"查询 115 目录"}).click();
       await expect(page.getByRole("dialog")).toContainText("原远端提交结果仍需核实");
       await expect(page.getByRole("button", { name: "确认用于本集" })).toHaveCount(0);
       expect(confirms).toBe(0);
@@ -80,7 +83,8 @@ for (const mode of ["normal", "changed", "recheck"] as const) {
       const request = route.request();
       const { pathname, search } = new URL(request.url());
       let body: unknown = {};
-      if (pathname === "/api/v1/auth/session") body = { authenticated: true, csrfToken: "test" };
+      if (pathname === "/api/v1/auth/session") body = { authenticated: true, csrfToken: "test", fileReviewScope: "a".repeat(64) };
+      if (decodeURIComponent(pathname).includes("/jobs/media:task-")) { const id=decodeURIComponent(pathname).split("media:")[1]; const row=id === first.taskId?first:second; body={id:"media:"+id,domainTaskId:id,kind:"media_pipeline",subscriptionId:row.subscriptionId,season:row.season,episode:row.episode,relatedTasks:[]}; }
       if (pathname === "/api/v1/jobs/track") body = { items: [], missingIds: [] };
       if (pathname === "/api/v1/subscriptions/sub-a") body = {
         id: "sub-a", title: "主订阅", tmdbId: 90001, kind: "tv", season: 1, enabled: true,
@@ -164,8 +168,9 @@ test("旧交付暂停时核对错集，只允许逐集换源", async ({ page }) 
     const request = route.request();
     const { pathname } = new URL(request.url());
     let body: unknown = {};
-    if (pathname === "/api/v1/auth/session") body = { authenticated: true, csrfToken: "test" };
+    if (pathname === "/api/v1/auth/session") body = { authenticated: true, csrfToken: "test", fileReviewScope: "a".repeat(64) };
     if (pathname === "/api/v1/jobs/track") body = { items: [], missingIds: [] };
+    if (["/api/v1/jobs/media:original","/api/v1/jobs/media:new"].includes(decodeURIComponent(pathname))) {const id=decodeURIComponent(pathname).split("media:")[1];body={id:"media:"+id,domainTaskId:id,kind:"media_pipeline",subscriptionId:"held",season:1,episode:195,relatedTasks:id==="new"?[{id:"media:original",relation:"original_transfer",type:"media_pipeline"}]:[]};}
     if (pathname.endsWith("/subscriptions/held")) body = {
       id: "held", title: "历史交付", kind: "tv", tmdbId: 901, season: 1, enabled: true,
       episodes: [{ season: 1, episode: 195, taskId: replaced ? "new" : "original",
@@ -203,7 +208,7 @@ test("原下载未确认时即时展示已保存的核查结论，只读取不�
     const request = route.request();
     const { pathname } = new URL(request.url());
     if (request.method() === "POST") writes.push(pathname);
-    if (pathname === "/api/v1/auth/session") return route.fulfill({ json: { authenticated: true, csrfToken: "test" } });
+    if (pathname === "/api/v1/auth/session") return route.fulfill({ json: { authenticated: true, csrfToken: "test", fileReviewScope: "a".repeat(64) } });
     if (pathname === "/api/v1/subscriptions/sub-review") return route.fulfill({ json: {
       id: "sub-review", title: "核查验收", tmdbId: 90002, kind: "tv", season: 1, enabled: true,
       episodes: [{ season: 1, episode: 47, taskId: "task-review", status: "failed", canConfirmFile: true }],

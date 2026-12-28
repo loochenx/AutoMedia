@@ -44,6 +44,7 @@ test.beforeEach(async ({ page }) => {
       if (pathname === "/api/v1/jobs/job-1") return job;
       if (pathname === "/api/v1/telegram/stats") return { channelCount: 2, channelHealth: "ok" };
       // 配置中心那三处是「一行一个」的溢出菜单，一行不够，得有好几行才试得出来。
+      if (pathname === "/api/v1/drives/115/risk-status") return [];
       if (pathname === "/api/v1/drives") {
         return [
           { id: "d1", name: "我的115网盘", loginApp: "web", credentialConfigured: true, capabilities: null },
@@ -137,4 +138,26 @@ test("一屏之内没有名字一样、去处不一样的控件", async ({ page 
     }
   }
   expect(report, report.join("\n")).toEqual([]);
+});
+
+test("同名的两个网盘操作有各自明确的目标，展开不发送云盘操作", async ({page}) => {
+  const writes:string[]=[];
+  page.on("request",req=>{if(!["GET","HEAD"].includes(req.method()))writes.push(req.method());});
+  await page.route("**/api/v1/drives", route=>route.fulfill({json:[
+    {id:"fixture-1",name:"家庭云盘",loginApp:"web",cookieConfigured:true,capabilities:null},
+    {id:"fixture-2",name:"家庭云盘",loginApp:"web",cookieConfigured:false,capabilities:null},
+  ]}));
+  await page.goto("/system/config/115");
+  const rows=page.locator(".drive-row");
+  await expect(rows).toHaveCount(2);
+  await rows.nth(0).getByText("更换登录",{exact:true}).click();
+  for(let i=0;i<2;i++) {
+    const row=rows.nth(i), target=`家庭云盘（第 ${i+1} 项）`;
+    const inspect=row.getByRole("button",{name:`检查能力：${target}`,exact:true});
+    const rescan=row.getByRole("button",{name:`重新扫码：${target}`,exact:true});
+    await expect(inspect).toHaveText("检查能力");
+    await expect(rescan).toHaveText("重新扫码");
+    await expect(row.getByRole("combobox",{name:target+" 登录端",exact:true})).toBeVisible();
+  }
+  expect(writes).toEqual([]);
 });

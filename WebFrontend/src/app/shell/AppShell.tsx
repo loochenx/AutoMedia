@@ -8,6 +8,7 @@ import { useJobFollow } from "../../features/jobs/JobTrackerContext";
 import { useActionFeedback } from "../../hooks";
 import { ConnectionAlert } from "./ConnectionAlert";
 import { useFormDrafts } from "../navigation/useFormDrafts";
+import { useNavObstruction } from "./useNavObstruction";
 import { GlobalProgress } from "./GlobalProgress";
 import { NotificationBell, NotificationPanel } from "./NotificationBell";
 import { isSystemPath } from "./ModuleSections";
@@ -30,11 +31,14 @@ function NavigationLinks() {
   return mainItems.map(({ to, label, icon: Icon, matches }) => {
     const active = matches ? matches(pathname) : Boolean(matchPath({ path: to, end: false }, pathname));
     const showFollow = to === "/jobs" && follow.count > 0;
-    const classes = [active && "active", showFollow && "task-nav-target"].filter(Boolean).join(" ") || undefined;
     return <Button key={to} variant="ghost" className="justify-start" asChild><Link to={to} title={showFollow ? `${label} · ${follow.summary}` : label}
-      aria-label={label} aria-describedby={showFollow ? "job-follow-status" : undefined} className={classes}
-      aria-current={active ? "page" : undefined}><Icon size={20} aria-hidden="true" /><span>{label}</span>
-      {showFollow && <Badge asChild variant="secondary"><b className="task-follow-label" aria-hidden="true">跟进 <span className="task-follow-count" aria-hidden="true">{follow.count}</span></b></Badge>}
+      aria-label={label} aria-describedby={showFollow ? "job-follow-status" : undefined} className={active ? "active" : undefined}
+      aria-current={active ? "page" : undefined}>
+      <span className="nav-icon" aria-hidden="true">
+        <Icon size={20} />
+        {showFollow && <Badge variant="secondary" className="task-follow-count" aria-hidden="true">{follow.count > 9 ? "9+" : follow.count}</Badge>}
+      </span>
+      <span className="nav-label">{label}</span>
     </Link></Button>;
   });
 }
@@ -45,6 +49,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const sessionAction = useActionFeedback();
   const signOut = () => void sessionAction.run(logout);
   const main = useRef<HTMLElement | null>(null);
+  const mobileNav = useNavObstruction();
   useFormDrafts(main);
   useEffect(() => {
     const root = main.current;
@@ -100,7 +105,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <ActionNotice feedback={sessionAction.feedback} />
       {children}
     </main>
-    <nav className="mobile-nav" aria-label="底部导航"><NavigationLinks /></nav>
+    <nav ref={mobileNav} className="mobile-nav" aria-label="底部导航"><NavigationLinks /></nav>
     {notifications && <NotificationPanel onClose={() => setNotifications(false)} />}
   </div>;
 }

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 // 和 styles.css 里那道手机断点是同一个数：页头折不折叠，得和侧栏换成底栏在同
 // 一刻发生，不能各有各的宽度。
@@ -91,37 +91,68 @@ export function useActionFeedback() {
   return { busy, feedback, run, clearFeedback: () => setFeedback(null), report: setFeedback };
 }
 
+// One focused edit is a single Back stop. Keep the token in memory, never in
+// the URL/history state: returning with Back starts a new edit, not a replace
+// of a previously committed search. Discrete filters/paging always push.
+export function useFilterNavigation() {
+  const [params] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const pending = useRef(params);
+  const lastEdit = useRef<{ session: symbol; path: string; search: string; key?: string } | null>(null);
+  useLayoutEffect(() => {
+    pending.current = params;
+    const edit = lastEdit.current;
+    if (!edit) return;
+    // <Routes location={...}> gives nested routes a synthetic POP action.
+    // Bind an edit to its actual entry key, not that action or just its URL.
+    if (edit.path !== location.pathname || edit.search !== params.toString() ||
+      (edit.key !== undefined && edit.key !== location.key)) lastEdit.current = null;
+    else edit.key = location.key;
+  }, [location.key, location.pathname, params]);
+
+  function write(mutate: (next: URLSearchParams) => void, session?: symbol) {
+    const previous = pending.current.toString();
+    const next = new URLSearchParams(pending.current);
+    mutate(next);
+    const search = next.toString();
+    if (search === previous) return;
+    const replace = !!session && lastEdit.current?.session === session &&
+      lastEdit.current.path === location.pathname && lastEdit.current.search === previous;
+    pending.current = next;
+    lastEdit.current = session ? { session, path: location.pathname, search } : null;
+    void navigate({ pathname: location.pathname, search, hash: location.hash }, {
+      replace, preventScrollReset: !!session, state: location.state,
+    });
+  }
+
+  return { params, write };
+}
+
 export function useFilters<T extends Record<string, string>>(
   defaults: T,
-): [T, (key: keyof T, value: string) => void, () => void, (changes: Record<string, string>) => void] {
-  const [params, setParams] = useSearchParams();
-  const pending = useRef(params);
-  pending.current = params;
+): [T, (key: keyof T, value: string, session?: symbol) => void, () => void, (changes: Record<string, string>) => void] {
+  const { params, write } = useFilterNavigation();
   const values = Object.fromEntries(
     Object.entries(defaults).map(([key, fallback]) => [
       key,
       params.get(key) ?? fallback,
     ]),
   ) as T;
-  const apply = (changes: Record<string, string>) => {
-    const next = new URLSearchParams(pending.current);
+  const apply = (changes: Record<string, string>, session?: symbol) => write(next => {
+    const before = next.toString();
     for (const [key, value] of Object.entries(changes)) {
       if (!Object.hasOwn(defaults, key)) continue;
       if (!value || value === defaults[key]) next.delete(key);
       else next.set(key, value);
     }
-    next.delete("cursor");
-    pending.current = next;
-    setParams(next);
-  };
-  const reset = () => {
-    const next = new URLSearchParams(pending.current);
+    if (next.toString() !== before) next.delete("cursor");
+  }, session);
+  const reset = () => write(next => {
     for (const key of Object.keys(defaults)) next.delete(key);
     next.delete("cursor");
-    pending.current = next;
-    setParams(next);
-  };
-  return [values, (key, value) => apply({ [key]: value }), reset, apply];
+  });
+  return [values, (key, value, session) => apply({ [key]: value }, session), reset, apply];
 }
 
 export function useDebouncedValue<T>(value: T, delay = 300): T {

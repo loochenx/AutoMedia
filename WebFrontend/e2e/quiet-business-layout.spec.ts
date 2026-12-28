@@ -18,6 +18,7 @@ const pages = [
 async function fixtures(page: Page) {
   await installMobileFixtures(page);
   const fulfill = (pattern: string, json: unknown) => page.route(pattern, route => route.fulfill({ json }));
+  await fulfill("**/api/v1/upgrade-rules", []);
   await fulfill("**/api/v1/upgrade-assets", [{id:"v", path:"九门 {tmdb-271016}/Season 1/E01.strm", identity:{kind:"tv",tmdb_id:271016,season:1,episode:1}}]);
   await fulfill("**/api/v1/storage/resources?*", {items:[], total:0});
   const scan={id:"latest",status:"published",finishedAt:"2000-01-01T08:00:00+08:00",startedAt:"2000-01-01T08:00:00+08:00"};
@@ -53,7 +54,7 @@ test("逐页检查业务入口的首屏、嵌套卡片和移动端宽度", async
       "/jobs/decisions/unknown":"这项待办已结束或不再需要处理",
     } as Record<string,string>;
     if (ready[path]) await expect(main.getByText(ready[path],{exact:true})).toBeVisible();
-    if (path==="/library/upgrades") await expect(main.locator(".upgrade-fields select").first()).toBeVisible();
+    if (path==="/library/upgrades") await expect(main.getByRole("button",{name:"新建规则"})).toBeVisible();
     const stats = await main.evaluate((root)=>{
       const visible = (node: Element) => !!node.getClientRects().length && getComputedStyle(node).visibility!=="hidden";
       const nodes=(query:string)=>[...root.querySelectorAll(query)].filter(visible);
@@ -111,6 +112,7 @@ test("默认页删除重复文字、卡片和专用编号，保留作用和风�
   await expect(main.getByText("资源统计",{exact:true})).toHaveCount(0);
   await expect(main.getByRole("searchbox")).toBeVisible();
   await page.goto("/library/upgrades");
+  await main.getByRole("button",{name:"手动洗版",exact:true}).click();
   const work=main.getByLabel("作品",{exact:true});
   await expect(work).toBeVisible();
   await expect(main.getByRole("button",{name:"预览洗版"})).toHaveCount(0);

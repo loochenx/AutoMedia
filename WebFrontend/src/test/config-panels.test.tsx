@@ -4,6 +4,8 @@ import { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { Pansou } from "../features/system/config/PansouPanel";
+import { TelegramBot } from "../features/system/config/telegram/TelegramBotPanel";
 import { TelegramChannels, jobStatusInterval } from "../features/system/config/TelegramPanel";
 
 function response(payload: unknown) {
@@ -188,5 +190,22 @@ describe("索引进度的轮询间隔", () => {
     expect(jobStatusInterval("")).toBe(3000);
     expect(jobStatusInterval("pending")).toBe(3000);
     expect(jobStatusInterval("某个以后才加的状态")).toBe(3000);
+  });
+});
+
+describe("独立凭据操作", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+  it.each([
+    {name:"清除 PanSou Token", Panel:Pansou, flag:"pansouTokenConfigured"},
+    {name:"清除 Bot Token", Panel:TelegramBot, flag:"tgBotTokenConfigured"},
+  ])("$name 不隐藏在展开框内，确认前不会写入", async ({name,Panel,flag}) => {
+    renderPanel(<Panel/>, {"/api/v1/settings":{[flag]:true}});
+    const action = await screen.findByRole("button", {name});
+    expect(action.closest("details")).toBeNull();
+    fireEvent.click(action);
+    expect(screen.getByRole("dialog", {name})).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:/^取消$/}));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.every(([,init]) => !init?.method || init.method==="GET")).toBe(true);
   });
 });

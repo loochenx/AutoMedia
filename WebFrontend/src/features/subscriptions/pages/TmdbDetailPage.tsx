@@ -16,7 +16,8 @@ import type {
 } from "../../../types";
 import type { components } from "../../../generated/api";
 import { mediaTypeLabel } from "../../../uiLabels";
-import { detailUrl, libraryOriginUrl, listUrl } from "../../../shared/lib/detailNav";
+import { useRetainPosterPages } from "../../../shared/components/posterReturn";
+import { addSubscriptionUrl, detailUrl, libraryOriginUrl, listUrl } from "../../../shared/lib/detailNav";
 
 /**
  * TMDB 搜索结果的详情。先展示作品和订阅范围，创建后进入新订阅的详情。
@@ -36,16 +37,11 @@ export function TmdbDetailPage() {
   // 从搜索结果进来的占绝大多数，退回去要回到那一屏结果而不是列表；地址里的
   // "discover" 和 "q" 一起带着当时那一屏，说清楚回哪儿就行。
   const fromAdd = params.get("discover") === "1";
-  const addParams = new URLSearchParams();
-  const returnKeyword = params.get("q");
-  const returnKind = params.get("kind");
-  if (returnKeyword) addParams.set("q", returnKeyword);
-  if (returnKind) addParams.set("kind", returnKind);
-  const addQuery = addParams.toString();
   const mediaOrigin = libraryOriginUrl(params);
   const backUrl = mediaOrigin ?? (fromAdd
-    ? `/subscriptions/add${addQuery ? `?${addQuery}` : ""}`
+    ? addSubscriptionUrl(params)
     : listUrl("/subscriptions", params));
+  useRetainPosterPages(backUrl);
   const back = <DetailBackLink to={backUrl}>{mediaOrigin ? "返回媒体详情" : fromAdd ? "返回搜索结果" : "返回订阅"}</DetailBackLink>;
   const detail = useQuery({
     queryKey: ["discover-detail", kind, tmdbId],

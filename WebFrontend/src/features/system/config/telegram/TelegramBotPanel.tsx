@@ -77,8 +77,7 @@ export function TelegramBot() {
         </div>
       </form>
       {settings.data?.tgBotTokenConfigured && (
-        <details className="secondary-details">
-          <summary>凭据管理</summary>
+        <div className="row-actions">
           <Button variant="destructive"
             type="button"
             disabled={action.busy}
@@ -96,9 +95,9 @@ export function TelegramBot() {
               })
             }
           >
-            清除 Token
+            清除 Bot Token
           </Button>
-        </details>
+        </div>
       )}
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />

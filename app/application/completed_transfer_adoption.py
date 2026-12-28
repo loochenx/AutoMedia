@@ -9,6 +9,7 @@ from app.application.acquisition import physical_root
 import threading
 from urllib.parse import parse_qs, urlsplit
 
+from app.application.transfer_evidence import FileReviewNotSubmitted
 from app.application.pipeline_delivery_context import FrozenDeliveryContext, FrozenDeliveryContextV2, read_delivery_key
 from app.config import AppPaths
 from app.contracts.strm import verify_redirect_signature
@@ -145,7 +146,7 @@ class CompletedTransferAdoption:
             return already
         task, transfer, context = frozen = self.state(task_id, file_id)
         if task["updated_at"] != task_version or transfer["updated_at"] != transfer_version:
-            raise ValueError("任务或原转存已变化，请重新核对")
+            raise FileReviewNotSubmitted("任务或原转存已变化，请重新核对")
         if any(
             task.get(key)
             for key in ("delivery_intent_id", "delivery_receipt_id", "organizer_intent_json")

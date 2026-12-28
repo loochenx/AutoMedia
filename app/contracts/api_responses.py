@@ -156,6 +156,31 @@ class TransferRecoveryReview(TransportModel):
     fileCheckOutcome: TransferFileCheckOutcome | None = None
 
 
+FileReviewOperation = Literal["confirm-file", "adopt-existing", "replace-source"]
+
+
+class FileReviewRejection(BaseModel):
+    outcome: Literal["not_submitted"]
+    taskId: str
+    operation: FileReviewOperation
+    requestId: str
+
+
+class FileReviewConflict(BaseModel):
+    detail: str
+    # Most errors do not prove dispatch was refused. Field omission is intentional.
+    reviewRejection: FileReviewRejection | None = None
+
+
+class ExactPriorFilePreflight(TransportModel):
+    # Local eligibility is NOT authorization, a cloud observation, or delivery.
+    localCandidate: bool
+    canImport: Literal[False]
+    reasonCode: Literal["no_local_candidate", "placeholder_changed",
+                        "original_account_unproven", "exact_reader_unavailable"]
+    reason: str
+
+
 class TransferRemoteCheck(TransportModel):
     status: Literal["not_found", "incomplete", "unconfirmed", "matched", "unmatched"]
     reason: str

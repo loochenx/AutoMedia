@@ -251,11 +251,10 @@ def test_explicit_selection_authorizes_only_the_current_reviewed_source(tmp_path
             candidate_proof(conn, unpinned, raw_candidate)
 
 
-@pytest.mark.parametrize("scenario", ["matched", "partial", "different_file", "changed_numbering", "stale_on_confirm"])
+@pytest.mark.parametrize("scenario", ["matched", "partial", "changed_numbering"])
 def test_original_acquisition_preview_uses_current_numbering_without_writes(
     tmp_path, monkeypatch, scenario,
 ):
-    import asyncio
     from dataclasses import asdict
     import json
     from pathlib import PurePosixPath
@@ -271,7 +270,6 @@ def test_original_acquisition_preview_uses_current_numbering_without_writes(
     from app.services.episode_identity.metadata_store import EpisodeMetadataStore
     from app.services.episode_identity.publication import publish_observations
     from app.services.episode_identity.submission import ProviderSubmission
-    from app.services.pan115 import CloudFile
     from current_pipeline import engine_for, movie_subscription
 
     conn, engine = engine_for(tmp_path)
@@ -333,25 +331,29 @@ def test_original_acquisition_preview_uses_current_numbering_without_writes(
         token = preview(conn, resource, statement)["proposals"][0]["token"]
         assert approve(conn, resource, statement, token)["rematched"] == 1
     candidate, = engine.store.candidates(task_id)
-    if scenario == "partial":
-        assert "S01E01" in candidate["prior_download_warning"]
-        from app.job_center.decision_inbox import decision_page
-        from app.application.subscription_attention import watch_reasons
-        assert candidate["selection_block_reason"] == candidate["prior_download_warning"]
-        assert watch_reasons(conn, [task_id]) == {task_id: "no_selectable_source"}
-        assert not decision_page(conn, "", "all", 1, None, decision_id="media:" + task_id)["items"]
-        # Stored ranking copy is only a hint; deleting it cannot make the original guard disappear.
-        with conn:
-            conn.execute("UPDATE resource_candidate SET match_reasons_json='[]' WHERE id=?", (candidate["id"],))
-        assert engine.store.candidates(task_id)[0]["requires_numbering_confirmation"]
-        assert watch_reasons(conn, [task_id]) == {task_id: "no_selectable_source"}
-        with pytest.raises(ValueError, match="历史清单不完整"):
-            engine.store.select_candidate(task_id, candidate["id"], confirm_reviewed_numbering=True)
-        # Simulate a complete manifest at selection, later truncated during recovery.
-        engine.store.update_transfer(transfer["id"], submit_result={"snapshotTruncated": False})
+    from app.job_center.decision_inbox import decision_page
+    from app.application.subscription_attention import watch_reasons
+    assert "S01E01" in candidate["prior_download_warning"]
+    assert candidate["selection_block_code"] == "prior_download"
+    assert candidate["selection_block_reason"] == candidate["prior_download_warning"]
+    assert watch_reasons(conn, [task_id]) == {task_id: "no_selectable_source"}
+    assert not decision_page(conn, "", "all", 1, None, decision_id="media:" + task_id)["items"]
+    # A stale candidate submit and tampered ranking hints cannot turn an
+    # already-consumed whole source into a new download.
+    with conn:
+        conn.execute("UPDATE resource_candidate SET match_reasons_json='[]' WHERE id=?", (candidate["id"],))
+    assert engine.store.candidates(task_id)[0]["requires_numbering_confirmation"]
+    assert watch_reasons(conn, [task_id]) == {task_id: "no_selectable_source"}
+    with pytest.raises(ValueError, match="历史清单不完整|历史文件暂不能"):
+        engine.store.select_candidate(task_id, candidate["id"], confirm_reviewed_numbering=True)
+    # Historical fixture: the source was selected while the other request was
+    # still marked as having no effect. Its original receipt surfaced later.
+    with conn:
+        conn.execute("UPDATE episode_transfer_submission SET no_effect_at=? WHERE transfer_job_id=?", (timing, transfer["id"]))
+    assert not watch_reasons(conn, [task_id])
     selected = engine.store.select_candidate(task_id, candidate["id"], confirm_reviewed_numbering=True)
-    if scenario == "partial":
-        engine.store.update_transfer(transfer["id"], submit_result={"snapshotTruncated": True})
+    with conn:
+        conn.execute("UPDATE episode_transfer_submission SET no_effect_at=NULL WHERE transfer_job_id=?", (transfer["id"],))
     with conn:
         conn.execute("BEGIN")
         needed = candidate_proof(conn, selected, engine.store.selected_candidate(task_id))
@@ -373,132 +375,154 @@ def test_original_acquisition_preview_uses_current_numbering_without_writes(
         )
     engine.store.set_fields(task_id, state="failed", failure_stage="transfer", failure_code=PRIOR_ACQUISITION)
 
-    async def listing(path, **kwargs):
-        assert path == folder
-        assert kwargs["fresh"] and kwargs["strict"]
-        if scenario == "changed_numbering":
-            with conn:
-                conn.execute("BEGIN IMMEDIATE")
-                revoke(conn, 229192, token)
-        return [
-            CloudFile(file["id"], filename, file["path"], 11 if scenario == "different_file" else 10,
-                      False, pickcode="mock-pc"),
-        ]
-
-    fake_drive = SimpleNamespace(list=AsyncMock(side_effect=listing), offload=AsyncMock())
-    monkeypatch.setattr(engine, "_drive", lambda identifier: ({}, fake_drive))
+    fake_drive = SimpleNamespace(list=AsyncMock(), offload=AsyncMock())
+    monkeypatch.setattr(engine, "_drive", lambda _: pytest.fail("historical record dereferenced a provider"))
+    monkeypatch.setattr(engine.drive_repo, "fetch_all", lambda: pytest.fail("preflight read live drive credentials"))
     recovery = engine.transfer_recovery
     assert recovery.review(task_id).reason_code == PRIOR_ACQUISITION
     history = engine.store.get_task(original["id"])
     old_evidence = engine.store.get_transfer(transfer["id"])
-    if scenario in {"different_file", "changed_numbering"}:
-        with pytest.raises(ValueError):
-            asyncio.run(recovery.inspect_remote(task_id))
-    else:
-        result = asyncio.run(recovery.inspect_remote(task_id))
-        should_match = scenario in {"matched", "stale_on_confirm"}
-        assert result.status == ("matched" if should_match else "unmatched")
-        assert result.matched_file_name == (filename if should_match else None)
-        assert bool(result.reuse_token) is should_match
-    if scenario in {"matched", "stale_on_confirm"}:
-        from fastapi import FastAPI
-        from fastapi.testclient import TestClient
-        from app.routes.tasks import create_router
+    # The daily/exact-only route must never use the ordinary directory verification
+    # path, including on refresh or when a client mistakenly POSTs to it.
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routes.tasks import create_router
 
-        api = FastAPI()
-        api.include_router(create_router(SimpleNamespace(api_pipeline=engine)))
-        with TestClient(api) as client:
-            response = client.get(f"/tasks/{task_id}/transfer-files?verify=true")
-            assert response.status_code == 200, response.text
-            assert response.json()["remoteCheck"]["matchedFileName"] == filename
-            assert response.json()["remoteCheck"]["reuseToken"] == result.reuse_token
-            assert not response.json()["files"]
-            assert "mock-pc" not in response.text
-            endpoint = f"/tasks/{task_id}/confirm-prior-file"
-            body = dict(operationId="fixture-reuse-a", reuseToken=result.reuse_token)
-            if scenario == "stale_on_confirm":
-                with conn:
-                    conn.execute("BEGIN IMMEDIATE")
-                    revoke(conn, 229192, token)
-                assert client.post(endpoint, json=body).status_code == 409
-            else:
-                assert client.post(endpoint, json={**body, "reuseToken": "e" * 64}).status_code == 409
-                accepted = client.post(endpoint, json=body)
-                assert accepted.status_code == 202, accepted.text
-                assert accepted.json()["state"] == "pending_organize"
-                assert client.post(endpoint, json=body).json() == accepted.json()
-                assert client.post(endpoint, json={**body, "operationId": "different-id"}).status_code == 409
-        if scenario == "matched":
-            assert engine.store.get_transfer(placeholder["id"])["state"] == "cancelled"
-            assert engine.store.get_task(task_id)["transfer_job_id"] == transfer["id"]
-            after = service.get(reservation.id)
-            assert after.phase == "completed" and after.submit_attempt_count == 0
-            with conn:
-                conn.execute("BEGIN")
-                from app.services.episode_identity.execution_files import validated_output_task
-                queued = engine.store.get_task(task_id)
-                assert validated_output_task(conn, queued)["episode"] == 54
-    assert fake_drive.list.await_count == int(scenario != "partial") + int(scenario in {"matched", "stale_on_confirm"}) + int(scenario == "matched")
+    exact_app = FastAPI()
+    exact_app.include_router(create_router(SimpleNamespace(api_pipeline=engine)))
+    endpoint = f"/tasks/{task_id}/prior-file-preflight"
+    changes = conn.total_changes
+    with TestClient(exact_app) as http:
+        view = http.get(endpoint)
+        assert view.status_code == 200
+        assert http.get(endpoint).json() == view.json()
+        assert view.json()["canImport"] is False
+        assert view.json()["localCandidate"] is (scenario != "partial")
+        assert view.json()["reasonCode"] == (
+            "no_local_candidate" if scenario == "partial" else "original_account_unproven"
+        )
+        assert "reuseToken" not in view.json() and "mock-pc" not in view.text
+        assert http.post(endpoint, json={"operationId": "unexpected"}).status_code == 405
+    fake_drive.list.assert_not_awaited()
     fake_drive.offload.assert_not_awaited()
+    assert conn.total_changes == changes
+    if scenario == "matched":
+        from app.application.transfer_evidence import receipt, save_receipt
+        # Even excellent local provenance must not activate the directory reader.
+        account, cid = "a" * 64, "10101"
+        original_selection = conn.execute("SELECT selected_file_ids_json FROM transfer_job WHERE id=?",
+                                          (transfer["id"],)).fetchone()[0]
+
+        def preflight(code):
+            changes = conn.total_changes
+            with TestClient(exact_app) as http:
+                response = http.get(endpoint)
+                assert response.status_code == 200
+                assert response.json() == http.get(endpoint).json()
+                assert response.json()["localCandidate"] is True
+                assert response.json()["canImport"] is False
+                assert response.json()["reasonCode"] == code
+                assert set(response.json()) == {"localCandidate", "canImport", "reasonCode", "reason"}
+                for secret in (account, cid, "mock-pc", "synthetic-file", "different-selection"):
+                    assert secret not in response.text
+            assert conn.total_changes == changes
+
+        conn.execute("SAVEPOINT test_bound_attempt")
+        try:
+            conn.execute("UPDATE transfer_job SET provider_target_cid=? WHERE id=?", (cid, transfer["id"]))
+            # The request can be accepted for the same transfer ID and attempt
+            # but a different file selection. Restoring the original local file
+            # proof must not transplant that other operation's account binding.
+            conn.execute("UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?",
+                         ('["different-selection"]', transfer["id"]))
+            save_receipt(conn, transfer["id"], timing, cid,
+                         receipt("prepared", reason="prepared"), timing, account)
+            save_receipt(conn, transfer["id"], timing, cid, receipt("accepted"), timing)
+            conn.execute("UPDATE transfer_job SET selected_file_ids_json=? WHERE id=?",
+                         (original_selection, transfer["id"]))
+            preflight("original_account_unproven")
+
+            # Build a correctly frozen receipt in this synthetic fixture only.
+            conn.execute("DELETE FROM transfer_request_evidence WHERE transfer_id=?", (transfer["id"],))
+            save_receipt(conn, transfer["id"], timing, cid,
+                         receipt("prepared", reason="prepared"), timing, account)
+            save_receipt(conn, transfer["id"], timing, cid, receipt("accepted"), timing)
+            preflight("exact_reader_unavailable")
+            for statement, args in (
+                ("UPDATE transfer_request_evidence SET operation_sha256=? WHERE transfer_id=?", ("f" * 64, transfer["id"])),
+                ("UPDATE transfer_request_evidence SET target_cid=? WHERE transfer_id=?", ("99999", transfer["id"])),
+                ("UPDATE transfer_job SET provider_target_cid=? WHERE id=?", ("99999", transfer["id"])),
+                ("UPDATE transfer_job SET provider_target_cid=NULL WHERE id=?", (transfer["id"],)),
+                ("UPDATE transfer_request_evidence SET account_key=NULL WHERE transfer_id=?", (transfer["id"],)),
+            ):
+                conn.execute("SAVEPOINT altered_frozen_scope")
+                try:
+                    conn.execute(statement, args)
+                    preflight("original_account_unproven")
+                finally:
+                    conn.execute("ROLLBACK TO altered_frozen_scope")
+                    conn.execute("RELEASE altered_frozen_scope")
+                preflight("exact_reader_unavailable")
+            # The original accepted response must not be assigned to a later attempt.
+            conn.execute("UPDATE transfer_request_evidence SET attempt_at='other-attempt' WHERE transfer_id=?",
+                         (transfer["id"],))
+            preflight("original_account_unproven")
+            conn.execute("UPDATE delivery_reservation SET submit_attempt_count=1 WHERE id=?", (reservation.id,))
+            preflight("placeholder_changed")
+        finally:
+            conn.execute("ROLLBACK TO test_bound_attempt")
+            conn.execute("RELEASE test_bound_attempt")
+        fake_drive.list.assert_not_awaited()
+        fake_drive.offload.assert_not_awaited()
+    proposal = recovery._prior_file_snapshot(task_id)
+    if proposal:
+        placeholder_proof = recovery._unused_placeholder(task_id, proposal)
+        legacy_token = digest(["prior-download-reuse-v1", task_id, placeholder_proof, asdict(proposal)])
+    else:
+        legacy_token = "e" * 64
+    if scenario == "changed_numbering":
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            revoke(conn, 229192, token)
+        with TestClient(exact_app) as http:
+            assert http.get(endpoint).json()["reasonCode"] == "no_local_candidate"
+    from app.application.transfer_evidence import episode_facts
+    from app.application.subscription_attention import watch_reasons
+    from app.job_center.read_model import JobReadModel
+    from app.job_center.store import JobStore
+    from app.services.episode_gap_query import _state as gap_state, _decision_label
+    assert watch_reasons(conn,[task_id]) == {task_id: "incomplete_history" if scenario == "partial" else "record"}
+    read = JobReadModel(conn, JobStore(conn),tasks=engine.store)
+    view_task = read.detail("media:"+task_id)
+    assert not view_task["canRetry"] and not view_task["canCancel"] and not view_task["canSelectCandidate"]
+    assert not decision_page(conn,"","all",1,None,decision_id="media:"+task_id)["items"]
+    task = dict(engine.store.get_task(task_id), watch_reason=view_task["watchReason"])
+    assert gap_state(task, {}, False)[0] == "protected" and _decision_label(task,{}) is None
+    facts = episode_facts(conn, task_id, root_id=context.root_id, binding_version=context.binding_version,
+                          local_path=context.local_root)
+    assert facts["scope"] == "no_linked_request" and facts["linkedTransferId"] is None
+    assert facts["cloud"] == facts["submission"] == facts["fileIdentity"] == "unknown"
+    assert facts["inventory"] == "missing"
+    before_changes = conn.total_changes
+    with TestClient(exact_app) as http:
+        for _ in range(2):
+            assert http.get(f"/tasks/{task_id}/transfer-files?verify=true").status_code == 409
+            local = http.get(f"/tasks/{task_id}/transfer-files").json()
+            assert local["recovery"]["status"] == "blocked" and not local["files"] and "remoteCheck" not in local
+            assert http.post(f"/tasks/{task_id}/confirm-prior-file", json={
+                "operationId":"fixture-reuse-a", "reuseToken":legacy_token,
+            }).status_code == 409
+            assert http.post(f"/tasks/{task_id}/confirm-file", json={"fileId":file["id"]}).status_code == 409
+            assert http.post(f"/tasks/{task_id}/recheck-transfer-files", json={
+                "taskVersion":"old", "transferVersion":"old",
+            }).status_code == 409
+        assert http.get("/tasks/unknown-test/prior-file-preflight").status_code == 404
+    assert conn.total_changes == before_changes
     assert engine.store.get_task(original["id"]) == history
     assert engine.store.get_transfer(transfer["id"]) == old_evidence
-    assert (conn.execute("SELECT count(*) FROM episode_prior_download_reuse").fetchone()[0]
-            == int(scenario == "matched"))
+    assert engine.store.get_transfer(placeholder["id"])["state"] == "pending"
+    assert not conn.execute("SELECT 1 FROM episode_prior_download_reuse").fetchone()
     assert not conn.execute("SELECT 1 FROM asset_delivery_receipt").fetchone()
-
-    if scenario == "matched":
-        from pathlib import Path
-        from app.application.pipeline_asset_delivery import deliver_pipeline_asset
-        from app.config import AppPaths
-
-        # Resume through a fresh application stage using the persisted reuse
-        # proof, not the preview object or the HTTP request's connection state.
-        item = CloudFile(file["id"], filename, file["path"], 10, False, pickcode="mock-pc")
-
-        async def browse(directory, **_):
-            assert not conn.in_transaction
-            return [item] if str(PurePosixPath(item.path).parent) == directory else []
-
-        async def move(fid, directory):
-            assert fid == item.id and not conn.in_transaction
-            item.path = str(PurePosixPath(directory) / item.name)
-
-        async def rename(fid, name):
-            assert fid == item.id and not conn.in_transaction
-            item.name = name
-            item.path = str(PurePosixPath(item.path).with_name(name))
-
-        organizer_drive = SimpleNamespace(
-            list=AsyncMock(side_effect=browse),
-            ensure_dir_id=AsyncMock(side_effect=lambda path: path),
-            get_dir_id=AsyncMock(side_effect=lambda path: path),
-            invalidate_directory_cache=lambda _cid: None,
-            rename_file=AsyncMock(side_effect=rename),
-            move_file_id=AsyncMock(side_effect=move),
-            delete_file_id=AsyncMock(),
-            offload=AsyncMock(),
-        )
-        old_stage = engine.organize
-        resumed = type(old_stage)(replace(
-            old_stage.dependencies, drive=lambda _: ({"id": context.drive_id}, organizer_drive),
-        ))
-        asyncio.run(resumed.run(engine.store.get_task(task_id)))
-        assert engine.store.get_task(task_id)["state"] == "pending_strm"
-        local = deliver_pipeline_asset(
-            conn, task_id, config_getter=lambda: engine.config,
-            drives_getter=engine.drive_repo.fetch_all, signing_key_path=AppPaths.STRM_KEY,
-        )
-        assert Path(local).is_file()
-        receipt = conn.execute(
-            "SELECT * FROM asset_delivery_receipt WHERE task_id=?", (task_id,),
-        ).fetchone()
-        assert receipt["cloud_file_id"] == file["id"]
-        assert engine.store.get_task(task_id)["state"] == "completed"
-        assert "S01E54" in item.name and "S02E01" not in item.name
-        assert engine.store.get_task(original["id"]) == history
-        assert engine.store.get_transfer(transfer["id"]) == old_evidence
-        organizer_drive.offload.assert_not_awaited()
-        organizer_drive.delete_file_id.assert_not_awaited()
 
 
 def test_reviewed_numbering_is_revalidated_through_organize_boundary(tmp_path):

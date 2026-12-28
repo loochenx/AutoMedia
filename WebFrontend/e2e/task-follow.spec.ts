@@ -25,7 +25,7 @@ test("跟进任务在导航提示，不占正文；重试确认与解除跟进�
   const tasks = nav.getByRole("link",{name:"任务",exact:true});
   await expect(tasks.locator(".task-follow-count")).toHaveText("1");
   await expect(tasks).toHaveAttribute("href","/jobs");
-  await expect(tasks).toContainText("跟进 1");
+  await expect(tasks.locator(".nav-icon svg")).toBeVisible();
   await expect(tasks).toHaveAccessibleDescription("本浏览器跟进 1 项任务，其中 1 项待处理");
   await page.getByRole("button", {name:"通知", exact:true}).click();
   const notifications = page.getByRole("dialog", {name:"通知"});
@@ -86,7 +86,8 @@ test("跟进只请求最近 24 小时的最后 20 个任务，列表不在其他
   await page.goto("/manage");
   const nav = page.getByRole("navigation", {name:page.viewportSize()!.width < 768 ? "底部导航" : "主导航"});
   const tasks = nav.getByRole("link", {name:"任务", exact:true});
-  await expect(tasks.locator(".task-follow-count")).toHaveText("20");
+  await expect(tasks.locator(".task-follow-count")).toHaveText("9+");
+  await expect(tasks).toHaveAccessibleDescription(/本浏览器跟进 20 项任务/);
   await expect(tasks).toHaveAttribute("href", "/jobs");
   await expect(page.locator(".mini-job, .job-float")).toHaveCount(0);
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key) || "[]")

@@ -67,6 +67,17 @@ export function PageActions({ actions, extra }: { actions: HeaderAction[]; extra
   );
 }
 
+/** A single secondary command should never cost a trip through a menu.
+ * Navigation stays an actual link; callers pass commands only. */
+export function SecondaryActions({items}: {items: HeaderAction[]}) {
+  if (!items.length) return null;
+  const [only] = items;
+  return items.length === 1
+    ? <Button type="button" variant="outline" disabled={only.disabled}
+        aria-busy={only.busy || undefined} onClick={only.onSelect}>{only.icon}{only.label}</Button>
+    : <MoreMenu items={items}/>;
+}
+
 export function MoreMenu({
   label = "更多操作",
   items,

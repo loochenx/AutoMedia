@@ -7,6 +7,9 @@ import { relatedJobOrigin } from "../jobListOrigin";
 import { decisionHref,useDecisionLinks } from "../decisionInbox";
 import { BlockedSources } from "../components/BlockedSources";
 import { TransferFacts } from "../components/TransferFacts";
+import { useVerifiedFileReceipt } from "../fileReviewState";
+import { useFileReviewSession } from "../../auth/AuthContext";
+import { PriorFileRecord } from "../components/PriorFileRecord";
 import { TransferRecord } from "../components/TransferRecord";
 import { ReviewNextLink } from "../components/ReviewNextLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,7 +18,7 @@ import { DiagnosticDetails } from "../../../shared/components/DiagnosticDetails"
 import { useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ApiError, api, post, safeExternalUrl } from "../../../api";
-import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../../../shared/ui";
+import { ActionNotice, type HeaderAction, SecondaryActions, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../../../shared/ui";
 import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
 import { channelSearchHistory, checkEpisodeSearch, episodeWorkActive, episodeWorkLabel, queueEpisodeSearch, refreshEpisodeViews } from "../../episodes/episodeWork";
 import { PipelineSteps, currentJobStage, timeoutReason, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobDetailUrl, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../presentation";
@@ -85,6 +88,7 @@ export function JobDetailPage() {
   const confirmation = useConfirm();
   const [uncertainJob, setUncertainJob] = useState<string | null>(null);
   const [accepted, setAccepted] = useState<{ owner: string; id: string } | null>(null);
+  const [priorFor, setPriorFor] = useState(() => typeof returnState?.showPriorFile === "string" ? "media:" + returnState.showPriorFile : "");
   const [factsFor, setFactsFor] = useState("");
   const [sourcesFor, setSourcesFor] = useState("");
   const checkOnly = uncertainJob === jobId;
@@ -94,6 +98,7 @@ export function JobDetailPage() {
     queryKey: ["job", jobId],
     queryFn: ({ signal }) => api<JobDetail>(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { signal }),
     enabled: Boolean(jobId),
+    ...(returnState?.fileReceiptOrigin || returnState?.fileReviewSourceReturn ? {refetchOnMount: "always" as const} : {}),
     retry: (attempt, error) => attempt < 1 && transientReadError(error),
     refetchInterval: query => {
       const job = query.state.data;
@@ -175,19 +180,29 @@ export function JobDetailPage() {
     state: { ...returnState, episodeActionBack: `${jobDetailUrl(job.id)}${returnQuery}`, jobReturnState: returnState },
   });
   const canCancel = job.canCancel && !workPending && !review;
-  const canResume = review && job.deliveryHeld && job.canRetry && !workPending;
-  const showRecord = review?.record && !workPending;
+  const canResume = review && review.code !== "prior_file" && job.deliveryHeld && job.canRetry && !workPending;
+  const showRecord = review?.record && review.code !== "prior_file" && !workPending;
   const showReason = currentReason && currentReason !== stateLabelText && !workPending &&
     !(showRecord && ["provider_unconfirmed", "offline_unconfirmed", "identity_original_transfer_review"].includes(job.error?.code || ""));
-  const showMore = canCancel || canResume || (originalTransferReview && !review?.record);
-  const readRecord = originalTransferReview && (
+  const refreshLocal = () => void action.run(() => Promise.all([
+    detail.refetch({ throwOnError: true }),
+    queryClient.invalidateQueries({queryKey:["transfer-facts", job.id], exact:true},{throwOnError:true}),
+    queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
+  ]), "已刷新本地记录，未查询 115");
+  const prior = review?.code === "prior_file";
+  const readRecord = prior && job.domainTaskId ? <Button type="button" variant="outline" aria-expanded={priorFor === job.id}
+    onClick={() => setPriorFor(priorFor === job.id ? "" : job.id)}>{review.label}</Button> : originalTransferReview && (
     <Button variant={review?.record ? "default" : "outline"} disabled={action.busy}
-      onClick={() => void action.run(() => Promise.all([
-        detail.refetch({ throwOnError: true }),
-        queryClient.invalidateQueries({queryKey:["transfer-facts", job.id], exact:true},{throwOnError:true}),
-        queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
-      ]), "已刷新本地记录，未查询 115")}>刷新本地记录</Button>
+      onClick={refreshLocal}>刷新本地记录</Button>
   );
+  const secondary: HeaderAction[] = [];
+  if (originalTransferReview && !review?.record) secondary.push({
+    key:"refresh", label:"刷新本地记录", disabled:action.busy, onSelect:refreshLocal,
+  });
+  if (canResume) secondary.push({
+    key:"resume", label:jobRetryLabel(job), disabled:action.busy,
+    onSelect:() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`)),
+  });
   const showNext = (inSearch && checkOnly) || (!workPending && !waitsAutomatically && (
     review || (waitAction && job.resourceWait?.reason === "source_numbering") ||
     (job.subscriptionId && job.canSelectCandidate) || (job.canSearchGap && job.domainTaskId) ||
@@ -196,7 +211,7 @@ export function JobDetailPage() {
   const logWindow = jobLogWindow(job);
   return (
     <>
-      {!returnState?.decision && <BackLink />}
+      {!returnState?.decision && <BackLink authorized={!stale && detail.isFetchedAfterMount && job.id === jobId} />}
       <ReviewNextLink/>
       <PageHeader title={job.title || "任务详情"} />
       {!stale && confirmation.element}
@@ -241,7 +256,7 @@ export function JobDetailPage() {
             : job.canRetry && !job.canResubmit && <p className="job-next-step">{job.deliveryHeld
               ? "恢复后将继续处理这次交付，请先确认暂停原因已解除。"
               : "重试会把这项任务重新加入队列。"}</p>)}
-        {!stale && (showNext || showMore || job.subscriptionId) && <div className="row-actions" role="group" aria-label="下一步操作">
+        {!stale && (showNext || secondary.length > 0 || canCancel || job.subscriptionId) && <div className="row-actions" role="group" aria-label="下一步操作">
           {inSearch && checkOnly ? <Button variant="outline" disabled={action.busy} onClick={() => void action.run(async () => {
             if (!job.domainTaskId) return null;
             const current = await checkEpisodeSearch([job.domainTaskId]);
@@ -270,24 +285,19 @@ export function JobDetailPage() {
               onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
               {action.busy ? "正在提交…" : jobRetryLabel(job)}
             </Button> : null}
-          {!showMore && job.subscriptionId && <JobSubscriptionLink job={job} />}
-          {showMore && <details className="secondary-details job-more-actions">
-            <summary>更多操作</summary>
-            <div className="button-row">
-              {!review?.record && readRecord}
-              {canCancel && <Button variant="outline" disabled={action.busy}
-                onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}>安全取消</Button>}
-              {job.subscriptionId && <JobSubscriptionLink job={job} />}
-              {canResume && <Button variant="outline" disabled={action.busy}
-                onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
-                {jobRetryLabel(job)}
-              </Button>}
-            </div>
-          </details>}
+          <JobSecondaryActions key={JSON.stringify([location.key, job.id, canCancel])}
+            cancel={canCancel && job.id === jobId ? () => {
+              const cached = queryClient.getQueryData<JobDetail>(["job", jobId]);
+              if (cached?.id !== job.id || !cached.canCancel || episodeReviewAction(cached)) return;
+              void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`);
+            } : undefined}
+            jobTitle={job.title || "当前任务"} items={secondary} busy={action.busy}/>
+          {job.subscriptionId && <JobSubscriptionLink job={job} />}
         </div>}
+        {prior && priorFor === job.id && job.domainTaskId && <PriorFileRecord key={job.id} taskId={job.domainTaskId} />}
         {job.transferState && <details className="transfer-status panel secondary-details" onToggle={event => setFactsFor(event.currentTarget.open ? job.id : "")}>
           <summary>{historicalTransfer ? "历史转存记录" : (job.transferLabel || (job.transferType === "ed2k" || job.transferType === "magnet" ? "115 离线下载" : "转存")) + "详情"}<span className="disclosure-meta">{!historicalTransfer && transferStateLabel(job.transferState)}</span></summary>
-          {factsFor === job.id && !showRecord && job.watchReason !== "no_selectable_source" && <TransferFacts jobId={job.id} parentUpdatedAt={detail.dataUpdatedAt} />}
+          {factsFor === job.id && !showRecord && job.watchReason !== "no_selectable_source" && <TransferFacts jobId={job.id} readOnly={prior} parentUpdatedAt={detail.dataUpdatedAt} />}
           <div className="detail-grid">
             {historicalTransfer && <><span>本地流程记录</span><strong>{transferStateLabel(job.transferState)}</strong></>}
             <span>上次记录的 115 状态</span><strong>{historicalTransfer && !job.providerState ? "未记录" : providerStateLabel(job.providerState)}</strong>
@@ -315,7 +325,7 @@ export function JobDetailPage() {
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
         {originalTransfer && <Button asChild variant="outline"><Link to={`/jobs/${encodeURIComponent(originalTransfer.id)}`}>{originalTransfer.title}</Link></Button>}
         {logWindow.query && <Button asChild variant="outline"><Link className="job-log-link" to={`/manage?${logWindow.query}`}>查看同期运行日志</Link></Button>}
-        <DiagnosticDetails key={`${job.id}:${originalTransferReview}`} url={diagnosticUrl} showOriginalTransfer={originalTransferReview} />
+        <DiagnosticDetails key={`${job.id}:${originalTransferReview}`} url={diagnosticUrl} showOriginalTransfer={originalTransferReview || prior} />
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>
           {logWindow.note && <p className="muted">{logWindow.note}</p>}
@@ -347,9 +357,18 @@ export function JobDetailPage() {
   );
 }
 
-function BackLink() {
+function BackLink({authorized = false}: {authorized?: boolean} = {}) {
   const { state, search: locationSearch } = useLocation();
   const {jobId = ""} = useParams();
+  const scope = useFileReviewSession();
+  const origin = state?.fileReceiptOrigin;
+  const verified = useVerifiedFileReceipt(authorized && origin?.receipt?.jobId === jobId ? origin.receipt : null).verified;
+  if (verified && verified.source !== jobId)
+    return <DetailBackLink to={jobDetailUrl(verified.source)} state={{fileReviewSourceReturn: {receipt:verified, parent:origin.parent}}}>返回原任务</DetailBackLink>;
+  if (verified && verified.source === jobId) return <FileReviewSourceReturn value={origin} jobId={jobId} scope={scope}/>;
+  if (origin) return <DetailBackLink to="/jobs">返回任务中心</DetailBackLink>;
+  const sourceVisit = state?.fileReviewSourceReturn;
+  if (sourceVisit) return authorized ? <FileReviewSourceReturn value={sourceVisit} jobId={jobId} scope={scope}/> : <DetailBackLink to="/jobs">返回任务中心</DetailBackLink>;
   const inbox = readInboxReturn(state?.inboxReturn, jobId);
   if (inbox) return <DetailBackLink to={inbox.inboxPath+(inbox.search ? "?"+inbox.search : "")} state={{reviewFocus:inbox.originId,reviewFocusExact:true}}>返回待办</DetailBackLink>;
   const gaps = gapOriginUrl(new URLSearchParams(locationSearch), state?.gapSearch);
@@ -360,4 +379,35 @@ function BackLink() {
     return <DetailBackLink to={state.subscriptionBack} state={{ ...state.subscriptionParentState, taskOriginKey: state.taskOriginKey }}>返回订阅</DetailBackLink>;
   }
   return <DetailBackLink to={jobReturnUrl(state)} state={state?.rowAnchor ? { rowAnchor: state.rowAnchor } : undefined}>返回任务中心</DetailBackLink>;
+}
+
+
+function FileReviewSourceReturn({value, jobId, scope}: {value: {receipt?: unknown; parent?: Record<string, unknown>}; jobId:string; scope: string | null}) {
+  const proof = useVerifiedFileReceipt(value.receipt);
+  const receipt = proof.verified;
+  if (!scope || receipt?.scope !== scope || receipt.source !== jobId) return <DetailBackLink to="/jobs">返回任务中心</DetailBackLink>;
+  const parent = value.parent as { subscriptionBack?: string; subscriptionParentState?: Record<string,unknown>; fileReviewEntryBack?: {scope?:string; url?:string; state?:Record<string,unknown>}; gapSearch?:string; inboxReturn?:unknown } | undefined;
+  const sourceSub = `/subscriptions/${encodeURIComponent(receipt.subscriptionId)}?episode=${receipt.season}x${receipt.episode}`;
+  const inbox = readInboxReturn(parent?.inboxReturn, jobId);
+  if (inbox) return <DetailBackLink to={inbox.inboxPath+(inbox.search ? "?" + inbox.search : "")} state={{reviewFocus:inbox.originId, reviewFocusExact:true}}>返回待办</DetailBackLink>;
+  const entry = parent?.fileReviewEntryBack;
+  if (entry && entry.scope === scope && typeof entry.url === "string" && /^\/subscriptions\/[a-zA-Z0-9%_-]+(?:\?|$)/.test(entry.url) && entry.url !== sourceSub) return <>
+    <DetailBackLink to={sourceSub}>返回订阅</DetailBackLink>
+    <DetailBackLink to={entry.url} state={entry.state}>返回操作入口</DetailBackLink>
+  </>;
+  const back = parent?.subscriptionBack;
+  return <DetailBackLink to={typeof back === "string" && back.startsWith(sourceSub.split("?")[0] + "?") ? back : sourceSub}
+    state={parent?.subscriptionParentState}>返回订阅</DetailBackLink>;
+}
+
+function JobSecondaryActions({items, cancel, jobTitle, busy}: {
+  items: HeaderAction[]; cancel?: () => void; jobTitle: string; busy: boolean;
+}) {
+  const confirmation = useConfirm();
+  const actions = cancel ? [...items, {
+    key:"cancel", label:"安全取消", disabled:busy, onSelect:() => confirmation.ask({
+      title:"取消这项任务？", message:jobTitle, confirmLabel:"确认取消任务", onConfirm:cancel,
+    }),
+  }] : items;
+  return <><SecondaryActions items={actions}/>{cancel && confirmation.element}</>;
 }

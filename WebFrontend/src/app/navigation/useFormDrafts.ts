@@ -76,6 +76,13 @@ export function useFormDrafts(root: RefObject<HTMLElement | null>, loose = false
           initial.set(target, target instanceof HTMLInputElement && ["checkbox", "radio"].includes(target.type)
             ? String(target.defaultChecked) : target.defaultValue);
         }
+        // Selects may be changed by assistive input without a prior focus/pointer
+        // event. The DOM already contains the NEW value; use the saved default.
+        if (target instanceof HTMLSelectElement && !target.multiple) {
+          const options = Array.from(target.options);
+          const selected = options.find(option => option.defaultSelected) ?? options.find(option => !option.disabled);
+          initial.set(target, selected?.value ?? "");
+        }
         drafts.current.set(scope, initial);
       }
       setDirty([...drafts.current].some(([element, original]) => element.isConnected

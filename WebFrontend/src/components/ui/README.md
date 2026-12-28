@@ -5,6 +5,7 @@
 - 编译入口：Vite Tailwind 插件；组件别名配置于 components.json 和两个 TS 配置。设计颜色复用 styles/tokens.css，从 styles/shadcn-theme.css 映射到 shadcn 语义颜色。未引入全局 Preflight；应用本身已经维护基础重置。
 - 操作：Button 默认是主操作；普通操作使用 outline，次要使用 ghost，危险使用 destructive。保留原生 type/ref/disabled/aria-*；表单中非提交操作须传 type="button"。导航用 Button asChild 包装单个 Link，不嵌套交互元素。所有支持宽度保留至少 44px 命中区。
 - 表单：输入框、Textarea、NativeSelect、NativeCheckbox、NativeRadio 保留原生提交、浏览器选择器、ref 和事件。受控搜索使用 shared/ui 的 ImeInput，避免中文未选字时刷新 URL。
+- 表面层级：页面用 background、卡片用 card、浮层用 popover。同一卡片内的只读分组优先用间距或分割线；原生 fieldset/legend 只表达分组，不自动加框。
 - 展示：使用 Status（Badge + 原有状态语义）、ActionNotice（Alert）、Card；不把操作中当库存状态，也不要为已有标题增加说明或卡片包装。
 - 弹层：使用 shared/ui 的 Dialog、MoreMenu、useConfirm。原生 dialog 的顶层、草稿保护、手机安全区和还原焦点仍由现有适配层负责；关闭、确认、返回和菜单项均使用同一 Button，不为风格迁移重写表单/任务状态机。
 - 验收：用真实浏览器跑合成任务，验证待办/确认/状态反馈/详情返回、真实命中面积、键盘焦点、所有可达路由和窄屏命中区。不能以“看到新组件”等同于业务动作成功。前端迁移不授权调用 115 或修改生产数据。
@@ -17,7 +18,7 @@
 
 | 类别 | 基础件/适配层 | 保留的行为 |
 | --- | --- | --- |
-| 操作、菜单、分页 | Button、PosterButton；MoreMenu、PageActions、LoadMore、OffsetPager | 链接依旧是链接；海报卡是单个焦点，保留方向键和返回定位；小屏菜单使用原生模态底层 |
+| 操作、菜单、分页 | Button、PosterLink；MoreMenu、PageActions、LoadMore、OffsetPager | 链接依旧是链接；海报卡是单个焦点，可新标签页打开并保留返回定位；小屏菜单使用原生模态底层 |
 | 输入与选择 | Label、Input/ImeInput、Textarea、NativeSelect、NativeCheckbox/NativeRadio、SwitchField | label 关联、中文候选字、系统选择器、键盘操作和提交流程 |
 | 卡片与分组 | Card、CardSection、Stat | 独立统计用 article；有标题的面板保留 section；普通行、业务结果和列表不强套 Card |
 | 状态与反馈 | Badge/Status、Alert/AlertBanner、Empty、Loading、ActionNotice、ErrorState；JobTracker | 保留结果、读屏与原操作回执；单行事实或字段错误用原生文本，不再给每条消息套框 |

@@ -22,6 +22,10 @@ it("返回仅携带已知媒体库筛选，不混入任务或执行命令", () =
   expect(new URL(url, "https://local.invalid").pathname).toBe("/library/tv%2F34/wash");
   expect(Array.from(new URL(url, "https://local.invalid").searchParams)).toEqual([["query","收藏"],["washPreview","1"],["season","2"]]);
 });
+it("稳定作品页返回只保留已知执行路径，不混入真实操作参数", () => {
+  expect(washWorkspaceHref("demo", 0, new URLSearchParams("action=acquire"), true)).toBe("/library/demo/wash?flow=manual&season=0");
+  expect(decisionOrigin("/library/demo/wash?flow=manual&season=0&action=acquire")).toBe("/library/demo/wash?season=0&flow=manual");
+});
 it("整剧清单必须标明季；0和未知空间不同", () => {
   expect(episodeLabel("S02E01","series")).toBe("第2季 · 第1集");
   expect(episodeLabel("S02E01","season")).toBe("第1集");

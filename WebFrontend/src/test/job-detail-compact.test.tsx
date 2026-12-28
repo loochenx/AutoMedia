@@ -308,10 +308,11 @@ describe("任务详情", () => {
       domainTaskId: "task-old-download", canRetry: true,
       error: { code: "identity_prior_acquisition_requires_reconciliation" }, events: [],
     });
-    await screen.findByRole("button", { name: "查找已有文件" });
+    await screen.findByRole("button", { name: "查看旧文件记录" });
     expect(screen.queryByRole("button", { name: "重试" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "查找已有文件" }));
-    expect(await screen.findByText("?episode=1x42&task=task-old-download&action=check-transfer")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查看旧文件记录" }));
+    expect(await screen.findByText(/暂时无法读取旧文件记录/)).toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).not.toContainEqual(expect.stringContaining("verify=true"));
     expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
 

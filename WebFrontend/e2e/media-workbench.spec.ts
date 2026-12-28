@@ -39,10 +39,10 @@ test("分页失败保留海报；重试后从详情返回恢复筛选、页数�
   await page.getByRole("button", { name: "加载更多" }).click();
   await expect(page.getByRole("alert")).toContainText("下一页加载失败");
   const wall = page.getByRole("region", { name: "媒体列表" });
-  await expect(wall.getByRole("button")).toHaveCount(24);
+  await expect(wall.getByRole("link")).toHaveCount(24);
   fail = false;
   await page.getByRole("button", { name: "重试加载" }).click();
-  const card = wall.getByRole("button", { name: /连续剧 25/ });
+  const card = wall.getByRole("link", { name: /连续剧 25/ });
   await card.scrollIntoViewIfNeeded();
   const before = await page.evaluate(() => window.scrollY);
   await card.focus();
@@ -51,7 +51,7 @@ test("分页失败保留海报；重试后从详情返回恢复筛选、页数�
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
   await page.goBack();
   await expect(page).toHaveURL(/\/library\?kind=tv$/);
-  await expect(wall.getByRole("button")).toHaveCount(25);
+  await expect(wall.getByRole("link")).toHaveCount(25);
   await expect(card).toBeFocused();
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(before - 16);
 });

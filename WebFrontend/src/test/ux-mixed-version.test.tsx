@@ -64,7 +64,7 @@ it.each([
 });
 
 it("v6.0.1 拒绝新预览字段时不删除范围重提，原作品仍可核对", async () => {
-  const calls = visit("", (url, init) => {
+  const calls = visit("?view=upgrade-assets", (url, init) => {
     if (url.pathname.endsWith("/upgrade-assets")) return Response.json([asset]);
     if (url.pathname.endsWith("/upgrade-capabilities")) return Response.json({automaticAcquisition: false, automaticReplacement: false});
     if (url.pathname.endsWith("/upgrade-runs") && init.method === "POST")

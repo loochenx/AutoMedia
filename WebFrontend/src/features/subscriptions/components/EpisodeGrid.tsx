@@ -169,6 +169,7 @@ export function EpisodeCard({
     episode.episodeWork.state === "succeeded" && episode.episodeWork.result === "本轮未找到资源";
   const refreshResources = resourceWait?.reason === "no_verified_resource" ? onRefreshResources : undefined;
   const reviewNumbering = resourceWait?.reason === "source_numbering";
+  const priorFile = episode.failure?.code === "identity_prior_acquisition_requires_reconciliation" || episode.watchReason === "incomplete_history";
   const canCheckTransfer = episode.status === "failed" && episode.failure?.code === "transfer_timeout";
   const canAct = episode.deliveryHeld || episode.canRetry || episode.canCancel || episode.canSelectCandidate
     || episode.canResearch || episode.canConfirmFile || canCheckTransfer || reviewNumbering || refreshResources;
@@ -206,13 +207,13 @@ export function EpisodeCard({
         {resourceWait.retryAt && ` · 重试时间 ${dateTimeLabel(resourceWait.retryAt)}`}</p>}
       {!movie && episode.episodeWork && !previousEmptySearch && !channelSearchHistory(episode.episodeWork) && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
       {taskId && episode.watchReason !== "inactive" && episode.inventoryState !== "present" && <EpisodeFactsDisclosure taskId={taskId}/>}
-      {!movie && taskId && episode.inventoryState !== "present" &&
+      {(!movie || priorFile) && taskId && episode.inventoryState !== "present" &&
         <Button asChild variant="outline"><Link data-poster-id={originId}
           onClick={event => {
             if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) rememberTask?.(originId);
           }}
-          to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search, subscriptionParentState: state, taskOriginKey: key }}>{episode.watchReason && !["inactive", "no_selectable_source"].includes(episode.watchReason) ? "查看转存记录" : "查看任务"}</Link></Button>}
-      {movie && taskId && canAct && (
+          to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search, subscriptionParentState: state, taskOriginKey: key, showPriorFile: priorFile ? taskId : undefined }}>{priorFile ? "查看旧文件记录" : episode.watchReason && !["inactive", "no_selectable_source"].includes(episode.watchReason) ? "查看转存记录" : "查看任务"}</Link></Button>}
+      {movie && !priorFile && taskId && canAct && (
         <div className="episode-actions">
           {episode.deliveryHeld && episode.canConfirmFile &&
             <Button type="button" onClick={() => onConfirmFile(episode)}>核对原转存</Button>}

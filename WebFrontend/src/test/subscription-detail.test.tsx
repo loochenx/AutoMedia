@@ -25,7 +25,9 @@ const detail = {
   ],
 };
 
+vi.mock("../features/auth/AuthContext", async importOriginal => ({...await importOriginal<typeof import("../features/auth/AuthContext")>(), useFileReviewSession:()=>"a".repeat(64)}));
 function renderPage(entry: string) {
+  localStorage.clear();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -238,6 +240,14 @@ describe("订阅详情的分集定位", () => {
           { fileId: "f1", name: "一念永恒.S03E01.mkv", size: 300 },
         ] });
       }
+      if (String(input).endsWith("/confirm-file")) return response({id:"task-9",state:"pending_organize"});
+      if (String(input).endsWith("/auth/session")) return response({authenticated:true,fileReviewScope:"a".repeat(64)});
+      if (decodeURIComponent(String(input)).includes("/api/v1/jobs/media:")) {
+        const id = decodeURIComponent(String(input)).split("media:")[1];
+        return response({id:"media:"+id,domainTaskId:id,kind:"media_pipeline",subscriptionId:"sub-1",season:2,episode:9,
+          relatedTasks:id==="task-new"?[{id:"media:task-9",type:"media_pipeline",relation:"original_transfer"}]:[]});
+      }
+
       return response(blocked);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -288,6 +298,13 @@ describe("订阅详情的分集定位", () => {
         },
       });
       if (String(input).endsWith("/replace-source")) return response({ id: "task-new", state: "pending_search" });
+      if (String(input).endsWith("/auth/session")) return response({authenticated:true,fileReviewScope:"a".repeat(64)});
+      if (decodeURIComponent(String(input)).includes("/api/v1/jobs/media:")) {
+        const id = decodeURIComponent(String(input)).split("media:")[1];
+        return response({id:"media:"+id,domainTaskId:id,kind:"media_pipeline",subscriptionId:"sub-1",season:1,episode:9,
+          relatedTasks:id==="task-new"?[{id:"media:task-9",type:"media_pipeline",relation:"original_transfer"}]:[]});
+      }
+
       return response(blocked);
     });
     vi.stubGlobal("fetch", mock);
@@ -424,6 +441,14 @@ describe("订阅详情的分集定位", () => {
         status: "adopt_existing", reason: "库存已有对应文件", taskVersion: "task-v1", transferVersion: "transfer-v1",
         suggestedFileId: "original-file", localAssetId: "asset-original", localAssetVersionId: "version-original",
       }});
+      if (String(input).endsWith("/adopt-existing")) return response({id:"task-9",state:"adopted"});
+      if (String(input).endsWith("/auth/session")) return response({authenticated:true,fileReviewScope:"a".repeat(64)});
+      if (decodeURIComponent(String(input)).includes("/api/v1/jobs/media:")) {
+        const id = decodeURIComponent(String(input)).split("media:")[1];
+        return response({id:"media:"+id,domainTaskId:id,kind:"media_pipeline",subscriptionId:"sub-1",season:2,episode:9,
+          relatedTasks:id==="task-new"?[{id:"media:task-9",type:"media_pipeline",relation:"original_transfer"}]:[]});
+      }
+
       return response(existing);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -446,6 +471,13 @@ describe("订阅详情的分集定位", () => {
           canReplaceSource: true, taskVersion: "task-v1", transferVersion: "transfer-v1" },
       });
       if (String(input).includes("/replace-source")) return response({ id: "task-new", state: "pending_search" });
+      if (String(input).endsWith("/auth/session")) return response({authenticated:true,fileReviewScope:"a".repeat(64)});
+      if (decodeURIComponent(String(input)).includes("/api/v1/jobs/media:")) {
+        const id = decodeURIComponent(String(input)).split("media:")[1];
+        return response({id:"media:"+id,domainTaskId:id,kind:"media_pipeline",subscriptionId:"sub-1",season:2,episode:9,
+          relatedTasks:id==="task-new"?[{id:"media:task-9",type:"media_pipeline",relation:"original_transfer"}]:[]});
+      }
+
       return response(mismatch);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -473,43 +505,31 @@ describe("订阅详情的分集定位", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     renderPage("/subscriptions/sub-1?episode=2x9&task=task-9&action=check-transfer");
+    fireEvent.click(await screen.findByRole("button",{name:"查询 115 目录"}));
     expect(await screen.findByText("原远端提交结果仍需核实")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "确认用于本集" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "换源补集" })).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/confirm-file"))).toBe(false);
   });
 
-  it("历史下载只核对不入库，确认后复用且断网重试使用同一操作号", async () => {
-    const reuseToken = "a".repeat(64);
-    let attempts = 0;
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).includes("/transfer-files?verify=true")) return response({
-        files: [], recovery: { status: "reconcile", reason: "历史下载",
-          reasonCode: "identity_prior_acquisition_requires_reconciliation" },
-        remoteCheck: { status: "matched", reason: "历史文件已核对", directoryCount: 1, fileCount: 1,
-          matchedFileName: "确认过的旧文件.mkv", reuseToken },
-      });
-      if (String(input).includes("/confirm-prior-file")) {
-        expect(init?.method).toBe("POST");
-        if (++attempts === 1) return response({ detail: "暂时无法连接" }, 503);
-        return response({ id: "task-9", state: "pending_organize" }, 202);
-      }
-      return response(detail);
-    });
-    vi.stubGlobal("fetch", fetchMock);
+  it.each(["original_account_unproven", "exact_reader_unavailable", "unsupported", "unexpected_capability", "missing_reason"])("旧下载书签只读本地记录，不以目录核对替代：%s", async (reasonCode) => {
+    const pending = { ...detail, episodes: [{season: 2, episode: 9, taskId: "task-9",
+      failure: {code:"identity_prior_acquisition_requires_reconciliation"}}]};
+    const requests:string[]=[];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push((init?.method || "GET")+" "+input);
+      if(String(input).endsWith("/prior-file-preflight")) return reasonCode==="unsupported"
+        ? response({detail:"Not found"},404) : reasonCode==="unexpected_capability"
+        ? response({localCandidate:true,canImport:true,reasonCode:"original_account_unproven",reason:""})
+        : reasonCode==="missing_reason" ? response({localCandidate:true,canImport:false,reasonCode:"original_account_unproven"})
+        : response({localCandidate:true,canImport:false,reasonCode,reason:""});
+      return response(pending);
+    }));
     renderPage("/subscriptions/sub-1?episode=2x9&task=task-9&action=check-transfer");
-    expect(await screen.findByText("候选文件：确认过的旧文件.mkv")).toBeInTheDocument();
-    expect(attempts).toBe(0);
-    fireEvent.click(screen.getByRole("button", { name: "确认复用这个文件" }));
-    await screen.findByText("暂时无法连接");
-    fireEvent.click(screen.getByRole("button", { name: "确认复用这个文件" }));
-    await screen.findByText("已排队复用原下载，等待整理入库");
-    const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
-    expect(writes).toHaveLength(2);
-    expect(writes[0][1]?.body).toBe(writes[1][1]?.body);
-    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({
-      operationId: expect.stringMatching(/^[0-9a-f-]{36}$/), reuseToken,
-    });
+    await screen.findByText(["unsupported","unexpected_capability","missing_reason"].includes(reasonCode) ? /暂时无法读取旧文件记录/ :
+      reasonCode === "original_account_unproven" ? /无法确认原下载账号/ : /暂不能只核验这个文件/);
+    expect(requests.some(url=>url.includes("/transfer-files") || !url.startsWith("GET "))).toBe(false);
+    expect(screen.queryByRole("button",{name:/查询 115|确认复用|提交入库/})).toBeNull();
   });
 
   it("订阅设置和映射入口读取同一作品身份", async () => {

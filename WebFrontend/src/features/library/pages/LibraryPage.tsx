@@ -1,4 +1,5 @@
-import { Button, PosterButton } from "@/components/ui/button";
+import { PosterLink } from "../../../shared/components/PosterLink";
+import { Button } from "@/components/ui/button";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Navigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
@@ -7,7 +8,7 @@ import { Empty, ErrorState, FilterBar, Loading, LoadMore, PageHeader, SegmentedF
 import { usePosterListReturn } from "../../../shared/components/posterReturn";
 import { useCompactHeader, useDebouncedValue, useFilters } from "../../../hooks";
 import type { CursorPage, LibraryItem, LibraryOption } from "../../../types";
-import { detailUrl, legacyDetailUrl, listUrl } from "../../../shared/lib/detailNav";
+import { detailUrl, legacyDetailUrl, listUrl, posterFilters } from "../../../shared/lib/detailNav";
 import { episodeSummary, mediaBadges } from "../model/libraryParts";
 
 const kinds: Array<[string, string]> = [["", "全部类型"], ["movie", "电影"], ["tv", "剧集"]];
@@ -46,7 +47,8 @@ export function LibraryPage() {
     getNextPageParam: (last) => last.nextCursor || undefined,
   });
   const items = list.data?.pages.flatMap((page) => page.items) || [];
-  const wall = usePosterListReturn(listUrl("/library", params), items.length, queryKey);
+  const wallParams = posterFilters(params, "library");
+  const wall = usePosterListReturn(listUrl("/library", wallParams), items.length, queryKey);
   const libraries = useQuery({
     queryKey: ["library-options"],
     queryFn: () => api<LibraryOption[]>("/api/v1/library/options"),
@@ -77,9 +79,10 @@ export function LibraryPage() {
       />
       <FilterBar
         search={{
+          trackHistory: true,
           value: filters.query,
           placeholder: "搜索标题",
-          onChange: (value) => update("query", value),
+          onChange: (value, session) => update("query", value, session),
         }}
         filters={[{
           key: "libraryId",
@@ -115,7 +118,7 @@ export function LibraryPage() {
       {list.isLoading ? <Loading /> : !list.data && list.error ? <ErrorState error={list.error} /> : !items.length ? <Empty hint={search.size === 1 ? "媒体入库后将自动显示。" : undefined} action={search.size > 1 && <Button variant="outline" type="button" onClick={reset}>清除筛选</Button>}>{search.size > 1 ? "没有匹配的媒体" : "暂无媒体"}</Empty> : (
         <section className="poster-grid" aria-label="媒体列表" ref={wall.grid}>
           {items.map((item) => (
-            <PosterButton type="button" key={item.id} data-poster-id={item.id} onClick={() => wall.open(item.id, detailUrl("/library", item.id, params))}>
+            <PosterLink key={item.id} id={item.id} wall={wall} to={detailUrl("/library", item.id, wallParams)}>
               <div className="poster">
                 <PosterImage src={item.posterURL} title={item.title} variant="card" />
                 <div className="poster-badges">
@@ -126,7 +129,7 @@ export function LibraryPage() {
               </div>
               <strong>{item.title}</strong>
               <span>{[item.productionYear || "年份未知", item.kind === "tv" ? episodeSummary(item) : null].filter(Boolean).join(" · ")}</span>
-            </PosterButton>
+            </PosterLink>
           ))}
         </section>
       )}
