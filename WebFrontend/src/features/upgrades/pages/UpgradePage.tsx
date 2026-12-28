@@ -4,7 +4,7 @@ import { NativeCheckbox, NativeRadio } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../../../api";
 import type { components } from "../../../generated/api";
@@ -35,6 +35,14 @@ import {
 } from "../model/upgradeModel";
 
 type BoundTitle = { work: string; title: string; seasons: number[]; defaultSeason: number | null; origin: string };
+type PreviewRequest = { generation: number; scope: string; address: string };
+type ActionRequest = { url: string; body?: object; method?: string; previewRequest?: PreviewRequest };
+
+function browserAddress() {
+  // Browser navigation updates history before React commits the new route.
+  // Check that address as well as the committed scope before opening a result.
+  return JSON.stringify([window.location.href, window.history.state?.key]);
+}
 
 function centerTab(params: URLSearchParams) {
   if (params.get("run")) return "upgrade-runs";
@@ -77,14 +85,9 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
   const canonical = useDecisionLinks();
   const confirmation = useConfirm();
   const [params, setParams] = useSearchParams();
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  const { state } = useLocation();
+  const previewGeneration = useRef(0);
+  const location = useLocation();
+  const { state } = location;
   const reviewSearch = new URLSearchParams(typeof state?.jobSearch === "string" ? state.jobSearch : "");
   reviewSearch.set("view", "reviews");
 
@@ -178,6 +181,7 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
   }
   const work = editingRule ? ruleWork : bound?.work || params.get("work") || "";
   const editManual = (key: "work" | "season", value: string) => {
+    invalidatePreview();
     const next = new URLSearchParams(params);
     if (key === "work") {
       const chosen = (assets.data ?? []).filter(a => workKey(a) === value);
@@ -215,6 +219,22 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
   const validIds = ids.filter(id => matches.some(asset => asset.id === id));
   const scopeMode = pickEpisodes ? "selected" : seasonNumber !== null ? "season" : "all";
   const canPreview = !!current && matches.length > 0 && (!pickEpisodes || (validIds.length > 0 && validIds.length === ids.length));
+  const previewScope = JSON.stringify([
+    location.key, tab, bound?.origin, work, season, scopeMode, [...validIds].sort(),
+    matches.map(a => a.id).sort(), resolution, depth, dynamic,
+  ]);
+  // Invalidate on a committed scope/route change or unmount, including changes
+  // caused by fresh inventory data rather than a form event. A passive effect
+  // cleanup is too late to guard a response racing a router transition.
+  useLayoutEffect(() => () => { previewGeneration.current += 1; }, [previewScope]);
+  useLayoutEffect(() => {
+    const onPop = () => { previewGeneration.current += 1; };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  const previewIsCurrent = (request?: PreviewRequest) => !request || (
+    request.generation === previewGeneration.current && request.scope === previewScope && request.address === browserAddress()
+  );
 
   const rules = useQuery({
     queryKey: ["upgrade", "upgrade-rules"],
@@ -230,19 +250,23 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
   });
 
   const action = useMutation({
-    mutationFn: ({ url, body, method = "POST" }: { url: string; body?: object; method?: string }) =>
+    mutationFn: ({ url, body, method = "POST" }: ActionRequest) =>
       api<{ id: string; state?: string }>(UPGRADE_API_BASE + url, { method, body: body ? JSON.stringify(body) : undefined }),
-    onSuccess: async (data, { url, method }) => {
-      setSelection([]);
-      if (url === "upgrade-rules" || (url.startsWith("upgrade-rules/") && method === "PATCH")) closeRule();
-      if (url === "upgrade-runs" && data?.id && mountedRef.current) {
-        if (bound) {
-          const receipt = new URLSearchParams(bound.origin);
-          receipt.set("run", data.id);
-          receipt.set("sourceRun", data.id);
-          navigate("/library/upgrades?" + receipt);
-        } else openView("upgrade-runs", data.id);
+    onSuccess: async (data, { url, method, previewRequest }) => {
+      if (previewIsCurrent(previewRequest)) {
+        setSelection([]);
+        if (url === "upgrade-rules" || (url.startsWith("upgrade-rules/") && method === "PATCH")) closeRule();
+        if (url === "upgrade-runs" && data?.id) {
+          if (bound) {
+            const receipt = new URLSearchParams(bound.origin);
+            receipt.set("run", data.id);
+            receipt.set("sourceRun", data.id);
+            navigate("/library/upgrades?" + receipt);
+          } else openView("upgrade-runs", data.id);
+        }
       }
+      // A completed old preview may remain in history, but it must never
+      // navigate or alter the current draft's feedback.
       await Promise.all([
         client.invalidateQueries({ queryKey: ["upgrade"] }),
         client.invalidateQueries({ queryKey: ["decision-inbox"] }),
@@ -250,7 +274,17 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
     },
   });
 
-  const send = (url: string, body?: object, method?: string) => action.mutate({ url, body, method });
+  const invalidatePreviewGeneration = () => { previewGeneration.current += 1; };
+  const invalidatePreview = () => {
+    invalidatePreviewGeneration();
+    if (action.variables?.previewRequest) action.reset();
+  };
+  const send = (url: string, body?: object, method?: string) => action.mutate({
+    url, body, method,
+    previewRequest: url === "upgrade-runs"
+      ? { generation: ++previewGeneration.current, scope: previewScope, address: browserAddress() }
+      : undefined,
+  });
 
   const bindHistory = (asset: Asset, ownership: "user" | "system") => {
     if (!asset.versionId || !asset.bindingVersion) return;
@@ -338,7 +372,8 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
     target?.scrollIntoView({ block: "nearest" });
   }, [run, item, hasTarget]);
 
-  const busy = action.isPending;
+  const actionIsCurrent = previewIsCurrent(action.variables?.previewRequest);
+  const busy = action.isPending && actionIsCurrent;
   const isAcquiring = Boolean(result?.items.some(row => row.acquisitions?.some(liveAcquisition)));
   const confirmed = selection.filter(picked =>
     result?.items.some(
@@ -351,7 +386,7 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
     ),
   );
   const error =
-    (action.variables?.url.endsWith("/check") ? null : action.error) ||
+    (!actionIsCurrent || action.variables?.url.endsWith("/check") ? null : action.error) ||
     (tab !== "upgrade-runs" && assets.error) ||
     (tab === "upgrade-rules" && rules.error) ||
     (run && preview.error);
@@ -372,6 +407,7 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
         value={tab}
         onChange={id => {
           if (id !== tab || run) {
+            invalidatePreview();
             openView(id);
           }
           setSelection([]);
@@ -391,7 +427,7 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
           核对计划最新状态
         </Button>
       )}
-      {action.isSuccess && !action.variables.url.endsWith("/check") && (
+      {actionIsCurrent && action.isSuccess && !action.variables.url.endsWith("/check") && (
         <p role="status">
           {action.variables.url.endsWith("/bind")
             ? "文件归属已核验，请重新预览洗版。"
@@ -419,6 +455,9 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
                     aria-label="作品"
                     value={work}
                     disabled={!!originalRule || (editingRule && busy)}
+                    // Native input precedes change in WebKit. Invalidate now,
+                    // not after navigation or the next render.
+                    onInput={editingRule ? undefined : invalidatePreviewGeneration}
                     onChange={e => {
                       if (!editingRule) { editManual("work", e.target.value); return; }
                       setRuleWork(e.target.value);
@@ -448,6 +487,7 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
                       aria-label="洗版范围"
                       value={season}
                       disabled={!!originalRule || (editingRule && busy)}
+                      onInput={editingRule ? undefined : invalidatePreviewGeneration}
                       onChange={e => {
                         if (!editingRule) { editManual("season", e.target.value); return; }
                         setRuleSeason(e.target.value);

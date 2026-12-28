@@ -55,23 +55,81 @@ test("多季无上下文不预选；当前季、特别篇、全剧、取消和�
   expect(posts).toHaveLength(2);
 });
 
-test("媒体详情带入真实季；旧预览响应不打断新的作品或范围",async({page})=>{
+// Release the old response from the native input event itself, not after the
+// next route has committed. WebKit can deliver the response before React's
+// change handler or passive unmount cleanup (the original regression).
+for (const scenario of ["bound-season", "global-season", "global-work"] as const) {
+  test(`旧预览响应与原生选择事件交错，保留新范围 ${scenario}`, async ({page}) => {
+    const posts=await fixtures(page);
+    const bound=scenario === "bound-season";
+    if (bound) {
+      await page.goto("/library/draft-scope");
+      await expect(page.getByRole("link",{name:"洗版",exact:true})).toHaveAttribute("href","/library/draft-scope/wash?flow=manual&season=2");
+      await page.getByRole("link",{name:"洗版本季"}).first().click();
+    } else {
+      await page.goto("/library/upgrades?view=upgrade-assets&work=tv-14&season=0");
+    }
+    const range=page.getByRole("combobox",{name:"洗版范围"});
+    const work=page.getByRole("combobox",{name:"作品",exact:true});
+    const goal=page.getByLabel("目标分辨率");
+    await expect(range).toHaveValue("0");
+    let finish!:()=>void; const delayed=new Promise<void>(resolve=>{finish=resolve;});
+    const oldDetailReads:string[]=[];
+    page.on("request", request => { if (new URL(request.url()).pathname.endsWith("/upgrade-runs/old-result")) oldDetailReads.push(request.url()); });
+    await page.route("**/api/v1/upgrade-runs", async r => {
+      posts.push({path:new URL(r.request().url()).pathname,body:r.request().postDataJSON()});
+      if (posts.length === 1) { await delayed; await r.fulfill({json:{id:"old-result",version:1}}); }
+      else await r.fulfill({json:{id:"new-result",version:1}});
+    });
+    await page.route("**/api/v1/upgrade-runs/new-result",r=>r.fulfill({json:{id:"new-result",state:"preview",version:1,items:[],writesEnabled:false,acquisitionEnabled:false}}));
+    await goal.selectOption("1080");
+    const pending=page.waitForRequest(r=>r.url().endsWith("/upgrade-runs")&&r.method()==="POST");
+    await page.getByRole("button",{name:"预览洗版"}).click(); await pending;
+    const settled=page.waitForResponse(r=>r.url().endsWith("/upgrade-runs")&&r.request().method()==="POST");
+    await page.exposeFunction("releasePreviewAtChange",finish);
+    const change=scenario === "global-work" ? work : range;
+    await change.evaluate(el=>el.addEventListener("input",()=>{
+      void (window as Window & {releasePreviewAtChange?:()=>Promise<void>}).releasePreviewAtChange?.();
+    },{once:true,capture:true}));
+    await change.selectOption(scenario === "global-work" ? "tv-15" : "2");
+    await settled;
+    await expect(range).toHaveValue(scenario === "global-work" ? "1" : "2");
+    if (scenario === "global-work") await expect(work).toHaveValue("tv-15");
+    await expect(goal).toHaveValue("");
+    await expect(page).not.toHaveURL(/run=old-result/);
+    await expect(page.getByRole("button",{name:"预览洗版"})).toBeDisabled();
+    await goal.selectOption("720");
+    await page.getByRole("button",{name:"预览洗版"}).click();
+    await expect(page).toHaveURL(/run=new-result/);
+    await expect(page.getByText("当前仅可核对候选，替换已暂停。")).toBeVisible();
+    expect(oldDetailReads).toEqual([]);
+    expect(posts).toMatchObject([
+      {path:"/api/v1/upgrade-runs",body:{scopeMode:"season",policy:{season:0,resolution:1080,tmdbId:14,autoAcquire:false,autoReplace:false}}},
+      {path:"/api/v1/upgrade-runs",body:{scopeMode:"season",policy:{season:scenario === "global-work" ? 1 : 2,resolution:720,tmdbId:scenario === "global-work" ? 15 : 14,autoAcquire:false,autoReplace:false}}},
+    ]);
+  });
+}
+
+test("离开旧预览后迟到的响应不劫持浏览器后退",async({page})=>{
   await fixtures(page);
   await page.goto("/library/draft-scope");
-  await expect(page.getByRole("link",{name:"洗版",exact:true})).toHaveAttribute("href","/library/draft-scope/wash?flow=manual&season=2");
-  await page.getByRole("link",{name:"洗版本季"}).first().click();
-  await expect(page.getByRole("combobox",{name:"洗版范围"})).toHaveValue("0");
-  let finish!:()=>void; const delayed=new Promise<void>(resolve=>{finish=resolve;});
-  await page.route("**/api/v1/upgrade-runs",async r=>{await delayed; await r.fulfill({json:{id:"old-result",version:1}});});
+  await page.getByRole("link",{name:"洗版",exact:true}).click();
   await page.getByLabel("目标分辨率").selectOption("1080");
+  let finish!:()=>void; const delayed=new Promise<void>(resolve=>{finish=resolve;});
+  await page.route("**/api/v1/upgrade-runs",async r=>{await delayed; await r.fulfill({json:{id:"abandoned-preview",version:1}});});
   const pending=page.waitForRequest(r=>r.url().endsWith("/upgrade-runs")&&r.method()==="POST");
   await page.getByRole("button",{name:"预览洗版"}).click(); await pending;
-  await page.getByRole("combobox",{name:"洗版范围"}).selectOption("2");
   const settled=page.waitForResponse(r=>r.url().endsWith("/upgrade-runs")&&r.request().method()==="POST");
-  finish(); await settled;
-  await expect(page.getByRole("combobox",{name:"洗版范围"})).toHaveValue("2");
+  await page.exposeFunction("releasePreviewAtPop",finish);
+  await page.evaluate(()=>window.addEventListener("popstate",()=>{
+    void (window as Window & {releasePreviewAtPop?:()=>Promise<void>}).releasePreviewAtPop?.();
+  },{once:true,capture:true}));
+  await page.goBack(); await settled;
+  await expect(page).toHaveURL(/\/library\/draft-scope$/);
+  await expect(page.getByRole("heading",{name:"合成季集样例",exact:true})).toBeVisible();
+  await page.getByRole("link",{name:"洗版",exact:true}).click();
   await expect(page.getByLabel("目标分辨率")).toHaveValue("");
-  await expect(page).not.toHaveURL(/run=old-result/);
+  await expect(page).not.toHaveURL(/run=abandoned-preview/);
 });
 
 test("已暂停规则即使该季当前空库，也只更新原季规则",async({page})=>{
