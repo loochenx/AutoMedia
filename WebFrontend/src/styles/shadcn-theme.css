@@ -24,10 +24,10 @@
 }
 
 @layer pages {
-  @media (pointer: coarse), (max-width: 767px) {
-    [data-slot="button"] { min-height: 44px; min-width: 44px; }
-    /* Primary form submissions retain the 48px footer target; secondary actions stay 44px. */
-    form [data-slot="button"][data-variant="default"][type="submit"] { min-height: 48px; }
-    [data-slot="input"]:not([type="checkbox"]):not([type="radio"]), [data-slot="native-select"], [data-slot="textarea"] { font-size: max(1rem, 16px); }
-  }
+  /* Existing accessibility contract applies at all six supported widths: NAS
+     users may run desktop layouts on touchscreens. Compactness comes from
+     margins and padding, never by cutting the actual target below 44 × 44. */
+  [data-slot="button"] { min-height: 44px; min-width: 44px; }
+  form [data-slot="button"][data-variant="default"][type="submit"] { min-height: 48px; }
+  [data-slot="input"]:not([type="checkbox"]):not([type="radio"]), [data-slot="native-select"], [data-slot="textarea"] { font-size: max(1rem, 16px); }
 }
