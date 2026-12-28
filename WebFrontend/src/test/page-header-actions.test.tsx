@@ -43,13 +43,14 @@ describe("页头操作的折叠规则", () => {
       expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
     });
     expect(menuLabels()).toEqual(["归档"]);
+    expect(screen.getByRole("menuitem", { name: "归档" })).toHaveAttribute("data-variant", "destructive");
   });
 
   it("窄屏只留主操作，其余按原顺序进更多", () => {
     viewport(true);
     render(<PageHeader title="订阅详情" actions={actions} />);
 
-    expect(screen.getByRole("button", { name: "重新执行订阅" })).toHaveClass("primary");
+    expect(screen.getByRole("button", { name: "重新执行订阅" })).toHaveAttribute("data-variant", "default");
     expect(screen.queryByRole("button", { name: "立即核对" })).toBeNull();
     // 菜单里的先后和宽屏上一致：换个屏幕不该重新找一遍。
     expect(menuLabels()).toEqual(["立即核对", "强制预热资源", "归档"]);
