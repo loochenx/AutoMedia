@@ -78,3 +78,44 @@ test("首次加载失败、查询变更和权限失效均不显示上一组文�
   await page.clock.fastForward(250);
   await expect(page.getByRole("alert").filter({hasText:"本次请求失败 503"})).toBeVisible();
 });
+
+test("搜索会话 × 读取中断：只保留本查询旧结果，返回恢复原查询，重试不触发写入", async ({page}) => {
+  await installMobileFixtures(page);
+  await page.clock.install();
+  let failing = false, revision = 1;
+  const reads: string[] = [], writes: string[] = [];
+  page.on("request", req => {
+    if (new URL(req.url()).pathname.startsWith("/api/") && req.method() !== "GET") writes.push(req.method());
+  });
+  await page.route("**/api/v1/storage/resources?*", route => {
+    const q = new URL(route.request().url()).searchParams.get("query")!;
+    reads.push(q);
+    return failing && q !== "起点" ? route.fulfill({status:503, json:{detail:"查询暂不可用"}}) :
+      route.fulfill({json:{items:[{id:q, path:"/fixture/"+q+"-"+revision+".mkv", state:"active"}], total:1}});
+  });
+  await page.goto("/resources/files?query=起点");
+  await expect(page.getByText("起点-1.mkv",{exact:true})).toBeVisible();
+  const box = page.getByRole("searchbox", {name:"文件或目录"});
+  await box.focus(); await box.fill("新"); await box.fill("新词"); await box.press("Enter");
+  await page.clock.fastForward(250);
+  await expect(page.getByText("新词-1.mkv",{exact:true})).toBeVisible();
+  failing=true;
+  await refreshRead(page);
+  const stale=page.getByRole("status").filter({hasText:"更新失败，显示上次结果"});
+  await expect(stale).toBeVisible();
+  await expect(page.getByRole("button",{name:"查看文件详情"})).toBeDisabled();
+  await box.fill("其他"); await page.clock.fastForward(250);
+  await expect(page.getByRole("alert").filter({hasText:"查询暂不可用"})).toBeVisible();
+  await expect(page.getByText("新词-1.mkv",{exact:true})).toHaveCount(0);
+  // A previous errored cache is not authorization to show stale rows after a scope switch.
+  await page.goBack(); await expect(box).toHaveValue("新词");
+  await page.clock.fastForward(250);
+  await expect(page.getByRole("alert").filter({hasText:"查询暂不可用"})).toBeVisible();
+  failing=false; revision=2;
+  await page.getByRole("button",{name:"重试",exact:true}).click();
+  await expect(page.getByText("新词-2.mkv",{exact:true})).toBeVisible();
+  await page.goBack(); await expect(box).toHaveValue("起点");
+  await page.clock.fastForward(250);
+  expect(writes).toEqual([]);
+  expect(reads).not.toContain("新");
+});

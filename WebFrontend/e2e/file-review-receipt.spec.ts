@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { installMobileFixtures } from "./mobileFixtures";
 
 const A="media:task-a",B="media:task-b";
-async function fixture(page:Page, mode:"ok"|"reject"|"unknown") {
+async function fixture(page:Page, mode:"ok"|"reject"|"unknown"|"html"|"timeout") {
   await installMobileFixtures(page);
   const flags={decisionInbox:true,decisionDeepLinks:true};
   let accepted=false;
@@ -18,6 +18,8 @@ async function fixture(page:Page, mode:"ok"|"reject"|"unknown") {
     taskVersion:"v1",transferVersion:"t1",confirmableFileIds:[],canReplaceSource:true}}}));
   await page.route("**/api/v1/tasks/task-a/replace-source",async r=>{
     writes.push(r.request().method());
+    if(mode==="html")return r.fulfill({status:200,contentType:"text/html",body:"<html>请登录</html>"});
+    if(mode==="timeout")return r.fulfill({status:408,json:{detail:"网关请求超时"}});
     if(mode==="unknown")return r.abort("failed");
     if(mode==="reject")return r.fulfill({status:409,json:{detail:"原任务已变化，未创建新任务"}});
     accepted=true;
@@ -54,8 +56,8 @@ test("409 明确拒绝，不显示排队回执",async({page})=>{
   await expect(page.getByRole("link",{name:"查看任务结果"})).toHaveCount(0);
   expect(writes).toEqual(["POST"]);
 });
-test("提交断网，刷新仍只能查原任务，不会重发",async({page})=>{
-  const writes=await fixture(page,"unknown");
+for (const mode of ["unknown","html","timeout"] as const) test("提交回执不确定（"+mode+"），刷新仍只能查原任务，不会重发",async({page})=>{
+  const writes=await fixture(page,mode);
   await page.getByRole("button",{name:"换源补集"}).click();
   await expect(page.getByText(/未收到提交结果/)).toBeVisible();
   await page.reload();await expect(page.getByRole("link",{name:"查看原任务"})).toBeVisible();
@@ -70,22 +72,25 @@ test("已移出待办的历史旧文件，旧书签与订阅均只读；无原�
   await page.route("**/api/v1/notifications",r=>r.fulfill({json:{decisionDeepLinks:true,items:[],conditions:[],unread:0}}));
   await page.route("**/api/v1/reviews/inbox?*",r=>r.fulfill({status:404,json:{detail:"待办不存在"}}));
   const code="identity_prior_acquisition_requires_reconciliation";
-  const episodes=[42,67].map(n=>({season:1,episode:n,status:"failed",taskId:"t"+n,watchReason:n===42?"record":"incomplete_history",
+  const episodes=[42,43,67].map(n=>({season:1,episode:n,status:"failed",taskId:"t"+n,watchReason:n===67?"incomplete_history":"record",
     canRetry:false,canSelectCandidate:false,failure:{code}}));
   await page.route("**/api/v1/subscriptions/season",r=>r.fulfill({json:{id:"season",kind:"tv",season:1,title:"测试订阅",episodes}}));
-  await page.route(/\/api\/v1\/jobs\/media(?::|%3A)t(42|67)$/i,r=>{
+  await page.route(/\/api\/v1\/jobs\/media(?::|%3A)t(42|43|67)$/i,r=>{
     const id=decodeURIComponent(r.request().url()).split("/").pop()!;
     return r.fulfill({json:{id,domainTaskId:id.slice(6),kind:"media_pipeline",state:"failed",subscriptionId:"season",
-      title:"历史任务",season:1,episode:Number(id.slice(7)),watchReason:id.endsWith("42")?"record":"incomplete_history",error:{code},events:[]}});
+      title:"历史任务",season:1,episode:Number(id.slice(7)),watchReason:id.endsWith("67")?"incomplete_history":"record",error:{code},events:[]}});
   });
   await page.route("**/api/v1/tasks/*/prior-file-preflight",r=>{
-    const found=r.request().url().includes("t42");
+    const found=!r.request().url().includes("t67");
     return r.fulfill({json:{canImport:false,localCandidate:found,reasonCode:found?"original_account_unproven":"no_local_candidate",reason:"只读"}});
   });
   await page.goto("/jobs/decisions/media%3At42");
   await page.getByRole("link",{name:"查看任务记录"}).click();
   await page.getByRole("button",{name:"查看旧文件记录"}).click();
   await expect(page.getByText(/无法确认原下载账号/)).toBeVisible();
+  await page.goto("/subscriptions/season?episode=1x43&action=check-transfer&task=t43");
+  await expect(page.getByText(/无法确认原下载账号/)).toBeVisible();
+  await expect(page.getByRole("button",{name:/确认用于本集|确认复用|查询 115/})).toHaveCount(0);
   await page.goto("/subscriptions/season?episode=1x67&action=check-transfer&task=t67");
   await expect(page.getByText(/本地没有能对应本集的旧文件记录/)).toBeVisible();
   await page.reload();

@@ -238,6 +238,7 @@ describe("订阅详情的分集定位", () => {
           { fileId: "f1", name: "一念永恒.S03E01.mkv", size: 300 },
         ] });
       }
+      if (String(input).endsWith("/confirm-file")) return response({id:"task-9",state:"pending_organize"});
       return response(blocked);
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -424,6 +425,7 @@ describe("订阅详情的分集定位", () => {
         status: "adopt_existing", reason: "库存已有对应文件", taskVersion: "task-v1", transferVersion: "transfer-v1",
         suggestedFileId: "original-file", localAssetId: "asset-original", localAssetVersionId: "version-original",
       }});
+      if (String(input).endsWith("/adopt-existing")) return response({id:"task-9",state:"adopted"});
       return response(existing);
     });
     vi.stubGlobal("fetch", fetchMock);

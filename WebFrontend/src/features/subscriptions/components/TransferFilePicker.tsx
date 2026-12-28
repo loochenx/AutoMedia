@@ -7,7 +7,7 @@ import { RefreshCw } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { PriorFileRecord } from "../../jobs/components/PriorFileRecord";
-import { fileReviewSuccessMessage, mediaReceiptId, receiptFor, type FileReviewKind, type FileReviewReceipt } from "../../jobs/fileReviewReceipt";
+import { fileReviewSuccessMessage, mediaReceiptId, parseFileReceipt, type FileReviewKind, type FileReviewReceipt } from "../../jobs/fileReviewReceipt";
 import { jobDetailUrl } from "../../jobs/presentation";
 import { api, ApiError, post } from "../../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading } from "../../../shared/ui";
@@ -123,20 +123,21 @@ export function TransferFilePicker({
     const page = location.pathname + location.search;
     navigate(page, { replace: true, state: { ...location.state, uncertainFileAction: taskId } });
     void action.run(async () => {
+      const unknownResult = () => {
+        if (!mounted.current) return;
+        setUncertain(true);
+        navigate(page, { replace:true, state:{ ...location.state, uncertainFileAction:taskId } });
+      };
       let result: components["schemas"]["TaskActionResult"];
       try {
         result = await post(`/api/v1/tasks/${encodeURIComponent(taskId)}/${op}`, body);
       } catch (error) {
-        if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+        if (error instanceof ApiError && [400,401,403,404,409,422].includes(error.status)) {
           locked.current = false; // Explicit rejection, not an accepted command.
           if (mounted.current) navigate(page, { replace: true, state: { ...location.state, uncertainFileAction: null } });
           throw error;
         }
-        if (mounted.current) {
-          setUncertain(true);
-          navigate(location.pathname + location.search, { replace: true,
-            state: { ...location.state, uncertainFileAction: taskId } });
-        }
+        unknownResult();
         return;
       }
       if (result?.state === "failed") {
@@ -144,7 +145,8 @@ export function TransferFilePicker({
         if (mounted.current) navigate(page, { replace: true, state: { ...location.state, uncertainFileAction: null } });
         throw new Error("原文件仍待核对");
       }
-      const receipt = receiptFor(source, kind, result?.jobId);
+      const receipt = parseFileReceipt(source, kind, result);
+      if (!receipt) { unknownResult(); return; }
       if (mounted.current) onConfirmed(receipt, next);
       // Settlement is independent of rendering the next snapshot. Never enable a
       // duplicate command or report failure if a later cache refresh fails.

@@ -12,11 +12,22 @@ export function fileReviewSuccessMessage(result: FileReviewKind = "confirmed") {
   }
 }
 
-export function receiptFor(source: string, kind: FileReviewKind, jobId: unknown): FileReviewReceipt {
+// Transport success alone is not a command receipt: a proxy may return its
+// login HTML or a JSON error with status 200. Never call a failed source the
+// new destination, nor turn missing/mismatched identity into permission to retry.
+export function parseFileReceipt(source: string, kind: FileReviewKind, result: unknown): FileReviewReceipt | null {
+  if (!result || typeof result !== "object" || !("state" in result) || typeof result.state !== "string") return null;
   const replacement = kind === "replaced" || kind.startsWith("pack_");
-  // On older responses with no destination, don't send users to the failed
-  // source task under the name "result". Association/adoption act on A itself.
-  const target = mediaReceiptId(jobId) && (replacement ? source !== jobId : source === jobId)
-    ? jobId : !replacement && mediaReceiptId(source) ? source : undefined;
-  return { kind, jobId: target };
+  const states = kind === "adopted" ? ["adopted"]
+    : replacement ? ["pending_search"]
+    : ["pending_organize","organizing","pending_strm","generating_strm","pending_delivery","awaiting_delivery","completed"];
+  if (!states.includes(result.state)) return null;
+  const id = "id" in result ? result.id : undefined;
+  const job = "jobId" in result ? result.jobId : undefined;
+  const fromId = typeof id === "string" ? "media:" + id : undefined;
+  if ((id !== undefined && !mediaReceiptId(fromId)) || (job != null && !mediaReceiptId(job))
+      || (fromId && job != null && job !== fromId)) return null;
+  const target = job ?? fromId;
+  if (!mediaReceiptId(target) || replacement === (source === target)) return null;
+  return { kind, jobId:target };
 }

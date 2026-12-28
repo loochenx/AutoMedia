@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { TransferFilePicker } from "../features/subscriptions/components/TransferFilePicker";
-import { receiptFor, type FileReviewKind } from "../features/jobs/fileReviewReceipt";
+import { parseFileReceipt, type FileReviewKind } from "../features/jobs/fileReviewReceipt";
 
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
@@ -21,7 +21,7 @@ it.each(cases)("已受理的 $op 不会因读取失败误报；两次点击只�
   const writes:string[]=[];
   vi.stubGlobal("fetch",vi.fn(async (input:RequestInfo|URL, init?:RequestInit)=>{
     if(init?.method==="POST"){
-      writes.push(String(input));await defer;return json({jobId:row.job,state:row.kind==="adopted"?"adopted":"pending_search"},202);
+      writes.push(String(input));await defer;return json({jobId:row.job,state:row.kind==="adopted"?"adopted":row.kind==="confirmed"?"pending_organize":"pending_search"},202);
     }
     return json({files:[{fileId:"one",name:"sample",size:9}],recovery:{
       taskVersion:"t1",transferVersion:"v1",...row.review}});
@@ -36,8 +36,9 @@ it.each(cases)("已受理的 $op 不会因读取失败误报；两次点击只�
   expect(screen.queryByText("刷新失败")).toBeNull();
   fireEvent.click(button);expect(writes).toHaveLength(1);
 });
-it("换源缺少新任务 ID 不把 A 当成果，不能构造站外链接",()=>{
-  for(const id of [undefined,"media:A","https://untrusted.invalid","media:../file"])
-    expect(receiptFor("media:A","replaced",id).jobId).toBeUndefined();
-  expect(receiptFor("media:A","confirmed",undefined).jobId).toBe("media:A");
+it("仅接受身份和操作相符的结果；旧协议的实际新任务编号也可打开",()=>{
+  for (const payload of [null,"<html>登录</html>",{}, {state:"pending_search",jobId:"media:A"},
+    {state:"pending_search",id:"B",jobId:"media:C"}, {state:"cancelled",id:"B"}, {state:"pending_search"}])
+    expect(parseFileReceipt("media:A","replaced",payload)).toBeNull();
+  expect(parseFileReceipt("media:A","replaced",{id:"B",state:"pending_search"})).toEqual({kind:"replaced",jobId:"media:B"});
 });
