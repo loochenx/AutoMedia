@@ -1,11 +1,14 @@
 import { Component, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { ErrorState } from "../ui";
+import { Alert } from "@/components/ui/alert";
 
-export function PanelReadError({ error, retry, busy }: { error: unknown; retry: () => unknown; busy: boolean }) {
-  return <ErrorState error={error} action={
+export function PanelReadError({ error, retry, busy, partial = false }: {
+  error: unknown; retry: () => unknown; busy: boolean; partial?: boolean;
+}) {
+  return <Alert tone={partial ? "warning" : "error"} className="my-2 flex flex-wrap items-center justify-between gap-2">
+    <span>{error instanceof Error ? error.message : "暂时无法读取"}</span>
     <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void retry()}>重新读取</Button>
-  } />;
+  </Alert>;
 }
 
 // A failure in an optional read-only panel must not unmount the surrounding

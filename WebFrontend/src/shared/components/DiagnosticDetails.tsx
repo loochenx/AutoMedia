@@ -48,7 +48,7 @@ export function DiagnosticDetails({ url, showOriginalTransfer = false }: { url: 
         {report.isError && <PanelReadError error={report.error} retry={retry} busy={report.isFetching} />}
         {report.data && <>
           <Button asChild variant="outline"><a href={`${url}?download=true`}>导出脱敏诊断</a></Button>
-          {report.data.partial && !report.isError && <PanelReadError error={new Error("诊断记录数据不完整")} retry={retry} busy={report.isFetching} />}
+          {report.data.partial && !report.isError && <PanelReadError partial error={new Error("诊断记录数据不完整")} retry={retry} busy={report.isFetching} />}
           {report.data.items.length ? <ol className="timeline">
             {report.data.items.map((entry, index) => <EntryDetails key={`${entry.id}:${entry.stage}:${index}`} entry={entry} />)}
           </ol> : !report.data.partial && !report.isError && <Empty>暂无诊断记录</Empty>}

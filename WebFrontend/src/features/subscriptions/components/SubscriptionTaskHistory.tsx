@@ -38,7 +38,7 @@ export function SubscriptionTaskHistory({ subscriptionId, isSeries }: { subscrip
       {() => history.isPending ? <Loading /> : <>
         {history.isError && <PanelReadError error={history.error} retry={retry} busy={history.isFetching} />}
         {history.data && <>
-          {history.data.partial && !history.isError && <PanelReadError error={new Error("任务历史数据不完整")} retry={retry} busy={history.isFetching} />}
+          {history.data.partial && !history.isError && <PanelReadError partial error={new Error("任务历史数据不完整")} retry={retry} busy={history.isFetching} />}
           {history.data.items.length > 0 ? <ul>{history.data.items.map((task, i) => <li key={task.id + ":" + i}>
             {isSeries && `${episodeCode(task.season, task.episode)} · `}
             {Object.hasOwn(episodeStatusLabels, task.state) ? episodeStatusLabel(task.state) : "未知"} · {dateTimeLabel(task.updatedAt)}
