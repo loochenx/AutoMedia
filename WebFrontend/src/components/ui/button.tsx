@@ -28,9 +28,3 @@ export function Button({ asChild = false, className, variant, size, ...props }: 
   const Comp = asChild ? Slot : "button";
   return <Comp data-slot="button" data-variant={variant ?? "default"} data-size={size ?? "default"} className={cn(buttonVariants({ variant, size }), className)} {...props} />;
 }
-
-// A poster is a spatial-navigation tile, not a padded toolbar button. Keep a
-// single native focus target for focus restoration and the wall's arrow keys.
-export function PosterButton({ className, type = "button", ...props }: ComponentProps<"button">) {
-  return <button type={type} data-slot="poster-action" className={cn("poster-card", className)} {...props} />;
-}

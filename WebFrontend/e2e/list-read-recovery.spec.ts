@@ -37,7 +37,10 @@ for (const view of ["subscriptions","files","transfers","recycle"] as const) {
     if(view==="files") await expect(page.getByRole("button",{name:"查看文件详情"})).toBeDisabled();
     if(view==="recycle") await expect(page.getByRole("button",{name:"恢复旧版"})).toBeDisabled();
     if(view==="transfers") await expect(page.getByRole("link",{name:"查看批次详情"})).toHaveCount(0);
-    if(view==="subscriptions") await expect(page.getByRole("button",{name:/上次文件/})).toBeDisabled();
+    if(view==="subscriptions") {
+      await expect(page.locator(".poster-card").filter({ hasText: "上次文件" })).toHaveAttribute("aria-disabled","true");
+      await expect(page.getByRole("link",{name:/上次文件/})).toHaveCount(0);
+    }
     // A later network bounce is not permission to replay a failed read.
     await refreshRead(page);
     expect(calls).toEqual(["GET","GET"]);

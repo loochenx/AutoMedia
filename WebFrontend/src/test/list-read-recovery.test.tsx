@@ -51,7 +51,8 @@ it("首读失败时原位重试；恢复后仅相同筛选的暂态错误可退�
   expect(await screen.findByText(sample.title)).toBeVisible();
   code=503; await act(() => client.invalidateQueries({queryKey:["subscriptions"]}));
   expect(await screen.findByText(pendingText)).toBeVisible();
-  expect(screen.getByRole("button",{name:/旧订阅/})).toBeDisabled();
+  expect(screen.getByText(sample.title).closest(".poster-card")).toHaveAttribute("aria-disabled","true");
+  expect(screen.queryByRole("link",{name:/旧订阅/})).toBeNull();
   fireEvent.change(screen.getByPlaceholderText("筛选我的订阅"),{target:{value:"旧"}});
   expect(await screen.findByText("读取错误 503")).toBeVisible();
   expect(screen.queryByText(sample.title)).toBeNull();

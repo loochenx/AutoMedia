@@ -1,4 +1,5 @@
-import { Button, PosterButton } from "@/components/ui/button";
+import { PosterLink } from "../../../shared/components/PosterLink";
+import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
@@ -8,7 +9,7 @@ import { Empty, FilterBar, LoadMore, Loading, PageHeader, SegmentedFilter, Statu
 import { useFilters, useVisiblePollInterval } from "../../../hooks";
 import type { SubscriptionListItem } from "../../../types";
 import { subscriptionStatusLabels } from "../../../uiLabels";
-import { detailUrl, legacyDetailUrl, listUrl } from "../../../shared/lib/detailNav";
+import { addSubscriptionUrl, detailUrl, legacyDetailUrl, listUrl, posterFilters } from "../../../shared/lib/detailNav";
 import { subscriptionPresentation, subscriptionSegment } from "../model/subscriptionParts";
 import { SubscriptionInventoryNotice } from "../components/SubscriptionInventoryNotice";
 
@@ -40,16 +41,6 @@ function matchesKeyword(item: SubscriptionListItem, keyword: string) {
   const haystack = [item.title, item.originalTitle, item.aliases]
     .filter(Boolean).join(" ").toLowerCase();
   return haystack.includes(keyword.toLowerCase());
-}
-
-function addSubscriptionUrl(params: URLSearchParams) {
-  const next = new URLSearchParams();
-  const keyword = params.get("q");
-  const kind = params.get("kind");
-  if (keyword) next.set("q", keyword);
-  if (kind) next.set("kind", kind);
-  const query = next.toString();
-  return `/subscriptions/add${query ? `?${query}` : ""}`;
 }
 
 /** 我的订阅只负责查看和筛选；找新内容是独立、可返回的添加流程。 */
@@ -102,7 +93,8 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
   const matchedPage = /^wall-([1-9]\d{0,5})$/.exec(params.get("cursor") || "");
   const page = matchedPage ? Number(matchedPage[1]) : 1;
   const shown = items.slice(0, 48 * page);
-  const wall = usePosterListReturn(listUrl(archivedRoute ? "/subscriptions/archived" : "/subscriptions", params), shown.length, ["subscriptions",archived]);
+  const wallParams = posterFilters(params, "subscriptions");
+  const wall = usePosterListReturn(listUrl(archivedRoute ? "/subscriptions/archived" : "/subscriptions", wallParams), shown.length, ["subscriptions",archived]);
   const more = () => setParams(current => {
     const next = new URLSearchParams(current);
     next.set("cursor", "wall-" + String(page + 1));
@@ -161,16 +153,14 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
             <><section className="poster-grid" aria-label="订阅列表" ref={wall.grid}>
               {shown.map((item) => {
                 const { badge, upcomingRelease } = subscriptionPresentation(item);
+                const base = detailUrl("/subscriptions", item.id, wallParams);
                 return (
-                  <PosterButton
+                  <PosterLink
                     key={item.id}
-                    type="button"
-                    disabled={read.stale}
-                    data-poster-id={item.id}
-                    onClick={() => {
-                      const base = detailUrl("/subscriptions", item.id, params);
-                      wall.open(item.id, archivedRoute ? `${base}${base.includes("?") ? "&" : "?"}fromArchived=1` : base);
-                    }}
+                    id={item.id}
+                    wall={wall}
+                    unavailable={read.stale}
+                    to={archivedRoute ? `${base}${base.includes("?") ? "&" : "?"}fromArchived=1` : base}
                   >
                     <div className="poster">
                       <PosterImage src={item.posterURL} title={item.title} variant="card" />
@@ -180,7 +170,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
                     </div>
                     <strong>{item.title}</strong>
                     <span>{subscriptionSummary(item, upcomingRelease)}</span>
-                  </PosterButton>
+                  </PosterLink>
                 );
               })}
             </section>

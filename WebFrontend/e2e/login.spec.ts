@@ -81,5 +81,5 @@ test("未登录打开带筛选的详情：登录才取业务数据，保持原�
   await expect(page).toHaveURL(url=>url.pathname+url.search===origin);
   await page.getByRole("link",{name:"返回我的订阅"}).click();
   await expect(page).toHaveURL(url=>url.pathname==="/subscriptions" && url.searchParams.get("q")==="Ever" && url.searchParams.get("status")==="missing");
-  await expect(page.getByRole("button",{name:/将夜/})).toBeVisible();
+  await expect(page.getByRole("link",{name:/将夜/})).toBeVisible();
 });

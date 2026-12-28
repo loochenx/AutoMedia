@@ -19,7 +19,7 @@ import type { components } from "../../../generated/api";
 import type { EpisodeWorkView, SubscriptionDetail, SubscriptionEpisode } from "../../../types";
 import { dateTimeLabel, episodeCode } from "../../../uiLabels";
 import { PackFillDialog } from "../components/packParts";
-import { gapOriginUrl, libraryOriginUrl, listUrl } from "../../../shared/lib/detailNav";
+import { addSubscriptionUrl, gapOriginUrl, libraryOriginUrl, listUrl } from "../../../shared/lib/detailNav";
 import { subscriptionPresentation } from "../model/subscriptionParts";
 import { EpisodeCard, EpisodeSection, episodeBucket } from "../components/EpisodeGrid";
 import { SubscriptionInventoryNotice } from "../components/SubscriptionInventoryNotice";
@@ -58,7 +58,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const compact = useCompactHeader();
   const fromArchived = params.get("fromArchived") === "1";
   const subscriptionListPath = fromArchived ? "/subscriptions/archived" : "/subscriptions";
-  useRetainPosterPages(listUrl(subscriptionListPath, params));
+  const posterListUrl = params.get("discover") === "1" ? addSubscriptionUrl(params) : listUrl(subscriptionListPath, params);
+  useRetainPosterPages(posterListUrl);
   const location=useLocation();
   const { state: returnState }=location;
   const navigate=useNavigate();
@@ -97,7 +98,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   ) : gapOrigin ? (
     <DetailBackLink to={gapOrigin} state={returnState?.rowAnchor ? {rowAnchor:returnState.rowAnchor} : undefined}>返回缺集管理</DetailBackLink>
   ) : (
-    <DetailBackLink to={mediaOrigin ?? listUrl(subscriptionListPath, params)}>
+    <DetailBackLink to={mediaOrigin ?? posterListUrl}>
       {mediaOrigin ? "返回媒体详情" : params.get("discover") === "1" ? "返回搜索结果" : fromArchived ? "返回已归档" : "返回我的订阅"}
     </DetailBackLink>
   );

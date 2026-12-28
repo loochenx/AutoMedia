@@ -18,7 +18,7 @@
 
 | 类别 | 基础件/适配层 | 保留的行为 |
 | --- | --- | --- |
-| 操作、菜单、分页 | Button、PosterButton；MoreMenu、PageActions、LoadMore、OffsetPager | 链接依旧是链接；海报卡是单个焦点，保留方向键和返回定位；小屏菜单使用原生模态底层 |
+| 操作、菜单、分页 | Button、PosterLink；MoreMenu、PageActions、LoadMore、OffsetPager | 链接依旧是链接；海报卡是单个焦点，可新标签页打开并保留返回定位；小屏菜单使用原生模态底层 |
 | 输入与选择 | Label、Input/ImeInput、Textarea、NativeSelect、NativeCheckbox/NativeRadio、SwitchField | label 关联、中文候选字、系统选择器、键盘操作和提交流程 |
 | 卡片与分组 | Card、CardSection、Stat | 独立统计用 article；有标题的面板保留 section；普通行、业务结果和列表不强套 Card |
 | 状态与反馈 | Badge/Status、Alert/AlertBanner、Empty、Loading、ActionNotice、ErrorState；JobTracker | 保留结果、读屏与原操作回执；单行事实或字段错误用原生文本，不再给每条消息套框 |

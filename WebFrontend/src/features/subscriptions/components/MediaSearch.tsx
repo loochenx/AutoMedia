@@ -1,16 +1,17 @@
-import { Button, PosterButton } from "@/components/ui/button";
+import { PosterLink } from "../../../shared/components/PosterLink";
+import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { usePosterListReturn } from "../../../shared/components/posterReturn";
 import { api } from "../../../api";
 import { PosterImage } from "../../../shared/components/PosterImage";
 import { Empty, ErrorState, Loading, Status } from "../../../shared/ui";
 import { useDebouncedValue } from "../../../hooks";
 import type { DiscoverySearchItem as TmdbSearchResult } from "../../../types";
-import { detailUrl, tmdbDetailUrl } from "../../../shared/lib/detailNav";
+import { addSubscriptionUrl, detailUrl, tmdbDetailUrl } from "../../../shared/lib/detailNav";
 
 /**
- * TMDB 搜索结果。搜索框和媒体类型归新增页管，这里负责防抖请求和结果跳转。已经
- * 订阅过的直接进现有订阅，剩下的进 TMDB 详情，在那里确认季与起始集。
+ * TMDB 搜索结果。搜索框和媒体类型归新增页管。已订阅的电影直达订阅；
+ * 剧集始终进入作品页选择季，不因其中一季已有订阅而跳过选择。
  */
 export function MediaSearch({
   query,
@@ -19,8 +20,6 @@ export function MediaSearch({
   query: string;
   mediaType: "tv" | "movie";
 }) {
-  const navigate = useNavigate();
-  const [params] = useSearchParams();
   const settled = useDebouncedValue(query, 300);
   const debouncedQuery = query ? settled : "";
 
@@ -33,6 +32,10 @@ export function MediaSearch({
       ),
     enabled: Boolean(debouncedQuery),
   });
+  const searchContext = new URLSearchParams({ q: query, kind: mediaType });
+  const wall = usePosterListReturn(addSubscriptionUrl(searchContext), search.data?.length ?? 0,
+    ["discover", mediaType, debouncedQuery]);
+  searchContext.set("discover", "1");
   if (!query) return null;
   if (query !== debouncedQuery) return <Loading />;
   if (search.isLoading) return <Loading />;
@@ -44,23 +47,18 @@ export function MediaSearch({
     return <Empty>暂无结果</Empty>;
   }
   return (
-    <section className="poster-grid">
+    <section className="poster-grid" aria-label="搜索结果" ref={wall.grid}>
       {search.data.map((item) => {
         const kind = item.mediaType || item.kind || mediaType;
         const tmdbId = item.tmdbId || item.id;
         const subscriptionId = item.subscriptionId;
-        const destinationParams = new URLSearchParams(params);
-        destinationParams.set("q", query);
-        destinationParams.set("kind", mediaType);
-        destinationParams.set("discover", "1");
+        const id = `${kind}-${tmdbId}`;
         return (
-          <PosterButton
-            key={`${kind}-${tmdbId}`}
-            onClick={() => navigate(
-              subscriptionId && kind === "movie"
-                ? detailUrl("/subscriptions", subscriptionId, destinationParams)
-                : tmdbDetailUrl(kind, tmdbId, destinationParams),
-            )}
+          <PosterLink
+            key={id} id={id} wall={wall}
+            to={subscriptionId && kind === "movie"
+              ? detailUrl("/subscriptions", subscriptionId, searchContext)
+              : tmdbDetailUrl(kind, tmdbId, searchContext)}
           >
             <div className="poster">
               <PosterImage
@@ -77,7 +75,7 @@ export function MediaSearch({
             </div>
             <strong>{item.title || item.name}</strong>
             <span>{item.year || item.releaseDate || "年份未知"}</span>
-          </PosterButton>
+          </PosterLink>
         );
       })}
     </section>
