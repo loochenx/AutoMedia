@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { WashDecisionPage } from "../../upgrades/workspace/WashDecisionPage";
 import { useLatestMutation } from "../../../shared/useLatestMutation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -70,10 +71,10 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
   if (job.error) return <ErrorState error={job.error} />;
   const data = job.data;
   const action = episodeReviewAction(data);
-  const record = <Link className="button-link quiet" to={jobDetailUrl(item.id)}
+  const record = <Button asChild variant="ghost"><Link className="button-link quiet" to={jobDetailUrl(item.id)}
     state={{ jobSearch: location.state?.jobSearch, decision: location.state?.decision,
       decisionReturn: location.state?.decisionReturn || decisionOrigin(new URLSearchParams(location.search).get("returnTo")),
-      decisionReturnState: location.state?.decisionReturnState }}>查看任务详情</Link>;
+      decisionReturnState: location.state?.decisionReturnState }}>查看任务详情</Link></Button>;
   if (data.domainTaskId !== item.ownerId || data.subscriptionId !== item.subscriptionId || action?.code !== "original_request") {
     return (
       <div className="decision-status-card">
@@ -87,10 +88,10 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
       <div className="decision-panel-body">
         <TransferRecord job={data} />
         <div className="button-row">
-          <button type="button" disabled={job.isFetching || feedback.busy}
+          <Button variant="outline" type="button" disabled={job.isFetching || feedback.busy}
             onClick={() => void feedback.run(() => job.refetch({ throwOnError: true }), "已刷新本地记录")}>
             刷新本地记录
-          </button>
+          </Button>
           {record}
         </div>
         <ActionNotice feedback={feedback.feedback} />
@@ -113,7 +114,7 @@ function OriginalTransfer({ item, refresh, complete }: { item: Decision; refresh
           </div>
         </div>
         <div className="button-row">
-          <button type="button" className="primary" onClick={() => setVerify(true)}>{prior ? "核验历史文件" : "查询 115 目录"}</button>
+          <Button variant="default" type="button" className="primary" onClick={() => setVerify(true)}>{prior ? "核验历史文件" : "查询 115 目录"}</Button>
           {record}
         </div>
       </div>
@@ -173,7 +174,7 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
   const returnLabel = back?.startsWith("/subscriptions/gaps") ? "返回缺集"
     : back?.startsWith("/subscriptions") ? "返回订阅" : back && !back.startsWith("/jobs") ? "返回原页面" : "返回待办";
   const navigation = !submitting && (loc.state?.decision ? <ReviewNextLink inline={modal} compact={modal} /> : modal ? (
-    <Link className="button-link quiet" to={back || "/jobs/inbox"} replace state={loc.state?.decisionReturnState}>{returnLabel}</Link>
+    <Button asChild variant="ghost"><Link className="button-link quiet" to={back || "/jobs/inbox"} replace state={loc.state?.decisionReturnState}>{returnLabel}</Link></Button>
   ) : (
     <DetailBackLink to={back || "/jobs/inbox"} state={loc.state?.decisionReturnState}>{returnLabel}</DetailBackLink>
   ));
@@ -212,7 +213,7 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
           <p role="status">{receipt || "已选择资源，后续结果可在任务中查看。"}</p>
         </div>
         <div className="button-row">
-          {id.startsWith("media:") && <Link className="button-link" to={jobDetailUrl(id)}>查看任务结果</Link>}
+          {id.startsWith("media:") && <Button asChild variant="outline"><Link className="button-link" to={jobDetailUrl(id)}>查看任务结果</Link></Button>}
         </div>
       </div>
     ));
@@ -235,8 +236,8 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
       <div className="decision-status-card">
         <Empty>这项待办已结束或不再需要处理</Empty>
         <div className="button-row">
-          {/^(media|job):/.test(id) && <Link className="button-link" to={jobDetailUrl(id)}>查看任务记录</Link>}
-          {modal && <button type="button" className="primary" onClick={closeModal}>关闭</button>}
+          {/^(media|job):/.test(id) && <Button asChild variant="outline"><Link className="button-link" to={jobDetailUrl(id)}>查看任务记录</Link></Button>}
+          {modal && <Button variant="default" type="button" className="primary" onClick={closeModal}>关闭</Button>}
         </div>
       </div>
     ));
@@ -251,15 +252,15 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
       <div className="decision-status-card">
         <p role="status">这项待办已有变化。</p>
         <div className="button-row">
-          <Link
+          <Button asChild variant="default"><Link
             className="button-link primary"
             to={decisionHref(id, item.updatedAt, undefined, back || undefined)}
             replace
             state={loc.state}
           >
             查看最新待办
-          </Link>
-          {modal && <button type="button" onClick={closeModal}>关闭</button>}
+          </Link></Button>
+          {modal && <Button variant="outline" type="button" onClick={closeModal}>关闭</Button>}
         </div>
       </div>
     ));

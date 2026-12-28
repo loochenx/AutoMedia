@@ -1,3 +1,5 @@
+import { Card } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import { ArrowLeft } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -38,15 +40,15 @@ export function Stat({
   icon?: ReactNode;
 }) {
   return (
-    <article className={`stat ${tone || ""}`}>
+    <Card className={`stat ${tone || ""}`}>
       {icon && <span className="stat-icon" aria-hidden="true">{icon}</span>}
       <span className="stat-label">{label}</span>
       <strong>{value}</strong>
       {hint && <small>{hint}</small>}
-    </article>
+    </Card>
   );
 }
 
 export function Status({ value, label }: { value: string; label?: string }) {
-  return <span className={`status status-${value}`}>{label || value}</span>;
+  return <Badge variant="secondary" className={`status status-${value}`}>{label || value}</Badge>;
 }

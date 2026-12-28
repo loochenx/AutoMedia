@@ -1,3 +1,6 @@
+import { Input } from "@/components/ui/input";
+import { NativeCheckbox } from "@/components/ui/checkbox";
+import { Button } from "@/components/ui/button";
 import { type Ref, type ChangeEvent, type InputHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 /**
@@ -22,7 +25,7 @@ export function ImeInput({
   }, [value]);
 
   return (
-    <input
+    <Input
       {...props}
       value={draft}
       onCompositionStart={() => { composing.current = true; }}
@@ -55,7 +58,7 @@ export function SwitchField({
   return (
     <label className="switch-field">
       <span>{label}</span>
-      <input
+      <NativeCheckbox
         className="switch"
         type="checkbox"
         role="switch"
@@ -105,7 +108,7 @@ export function Tabs<T extends string>({
   return <>
     <div ref={list} className={className} role="tablist" aria-label={label}>
       {items.map((item) => (
-        <button
+        <Button variant="outline"
           key={item.key}
           type="button"
           role="tab"
@@ -133,7 +136,7 @@ export function Tabs<T extends string>({
           onClick={() => onChange(item.key)}
         >
           {item.label}
-        </button>
+        </Button>
       ))}
     </div>
     {items.map(item => (

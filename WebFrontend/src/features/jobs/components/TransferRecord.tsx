@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { copyText } from "../../../api";
 import { useActionFeedback } from "../../../hooks";
 import { ActionNotice } from "../../../shared/ui";
@@ -23,12 +24,12 @@ export function TransferRecord({ job }: { job: JobDetail }) {
         {directory && <><dt>目标目录</dt><dd>{directory}</dd></>}
         {job.lastReceiveCheckedAt && <><dt>上次核对</dt><dd>{dateTimeLabel(job.lastReceiveCheckedAt)}</dd></>}
       </dl>
-      {directory && <button type="button" className="quiet" aria-label="复制目标目录" disabled={copy.busy} onClick={() => void copy.run(async () => {
+      {directory && <Button variant="ghost" type="button" className="quiet" aria-label="复制目标目录" disabled={copy.busy} onClick={() => void copy.run(async () => {
         try { await copyText(directory); }
         catch { throw new Error("复制失败，请选中目录手动复制。"); }
       }, "已复制目标目录")}>
         <span aria-live="polite">{copy.feedback?.tone === "success" ? copy.feedback.message : "复制目标目录"}</span>
-      </button>}
+      </Button>}
       {copy.feedback?.tone === "error" && <ActionNotice feedback={copy.feedback} />}
     </section>
   );

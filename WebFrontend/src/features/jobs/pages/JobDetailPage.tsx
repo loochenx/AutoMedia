@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { readInboxReturn } from "../jobSubscriptionVisit";
 import { JobSubscriptionLink } from "../components/JobSubscriptionLink";
 import { jobLogWindow } from "../jobLogWindow";
@@ -123,9 +124,9 @@ export function JobDetailPage() {
     }, path.endsWith("/cancel") ? "已请求取消" : "已重新排队");
   };
 
-  const refresh = <button type="button" disabled={detail.isFetching} onClick={() => void detail.refetch()}>
+  const refresh = <Button variant="outline" type="button" disabled={detail.isFetching} onClick={() => void detail.refetch()}>
     {detail.isFetching ? "正在读取…" : "重新读取"}
-  </button>;
+  </Button>;
   if (detail.isLoading) return <><BackLink /><Loading /></>;
   if (detail.error instanceof ApiError && detail.error.status === 404) {
     return <><BackLink /><Empty>任务不存在或已被清理</Empty></>;
@@ -179,12 +180,12 @@ export function JobDetailPage() {
     !(showRecord && ["provider_unconfirmed", "offline_unconfirmed", "identity_original_transfer_review"].includes(job.error?.code || ""));
   const showMore = canCancel || canResume || (originalTransferReview && !review?.record);
   const readRecord = originalTransferReview && (
-    <button className={review?.record ? "primary" : undefined} disabled={action.busy}
+    <Button variant="default" className={review?.record ? "primary" : undefined} disabled={action.busy}
       onClick={() => void action.run(() => Promise.all([
         detail.refetch({ throwOnError: true }),
         queryClient.invalidateQueries({queryKey:["transfer-facts", job.id], exact:true},{throwOnError:true}),
         queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
-      ]), "已刷新本地记录，未查询 115")}>刷新本地记录</button>
+      ]), "已刷新本地记录，未查询 115")}>刷新本地记录</Button>
   );
   const showNext = (inSearch && checkOnly) || (!workPending && !waitsAutomatically && (
     review || (waitAction && job.resourceWait?.reason === "source_numbering") ||
@@ -240,20 +241,20 @@ export function JobDetailPage() {
               ? "恢复后将继续处理这次交付，请先确认暂停原因已解除。"
               : "重试会把这项任务重新加入队列。"}</p>)}
         {!stale && (showNext || showMore || job.subscriptionId) && <div className="row-actions" role="group" aria-label="下一步操作">
-          {inSearch && checkOnly ? <button disabled={action.busy} onClick={() => void action.run(async () => {
+          {inSearch && checkOnly ? <Button variant="outline" disabled={action.busy} onClick={() => void action.run(async () => {
             if (!job.domainTaskId) return null;
             const current = await checkEpisodeSearch([job.domainTaskId]);
             if (current) setAccepted({ owner: jobId, id: current.jobId });
             setUncertainJob(null);
             void refreshEpisodeViews(queryClient);
             return current;
-          }, result => result ? "已确认补搜接单" : "尚未找到接单记录，可用同一请求再次确认提交")}>查看提交结果</button>
+          }, result => result ? "已确认补搜接单" : "尚未找到接单记录，可用同一请求再次确认提交")}>查看提交结果</Button>
             : workPending || waitsAutomatically ? null
-            : review && !review.record ? <button className="primary" onClick={() => openEpisodeAction(review.href)}>{review.label}</button>
+            : review && !review.record ? <Button variant="default" className="primary" onClick={() => openEpisodeAction(review.href)}>{review.label}</Button>
             : review?.record ? readRecord
-            : waitAction && job.resourceWait?.reason === "source_numbering" ? <button className="primary" onClick={() => openEpisodeAction(waitAction.href)}>{waitAction.label}</button>
-            : job.subscriptionId && job.canSelectCandidate ? <button className="primary" onClick={() => openEpisodeAction(subscriptionUrl(job, "candidates"))}>选择资源</button>
-            : job.canSearchGap && job.domainTaskId ? <button className={job.resourceWait?.nextSearchAt ? "quiet" : "primary"} disabled={action.busy} onClick={() => void action.run(async () => {
+            : waitAction && job.resourceWait?.reason === "source_numbering" ? <Button variant="default" className="primary" onClick={() => openEpisodeAction(waitAction.href)}>{waitAction.label}</Button>
+            : job.subscriptionId && job.canSelectCandidate ? <Button variant="default" className="primary" onClick={() => openEpisodeAction(subscriptionUrl(job, "candidates"))}>选择资源</Button>
+            : job.canSearchGap && job.domainTaskId ? <Button variant={job.resourceWait?.nextSearchAt ? "ghost" : "default"} className={job.resourceWait?.nextSearchAt ? "quiet" : "primary"} disabled={action.busy} onClick={() => void action.run(async () => {
               try {
                 const accepted = await queueEpisodeSearch([job.domainTaskId!]);
                 setAccepted({ owner: jobId, id: accepted.jobId });
@@ -263,23 +264,23 @@ export function JobDetailPage() {
               } finally {
                 void refreshEpisodeViews(queryClient);
               }
-            }, "补搜已登记")}>{action.busy ? "正在提交…" : "补搜本集"}</button>
-            : job.canRetry && !review ? <button className="primary" disabled={action.busy}
+            }, "补搜已登记")}>{action.busy ? "正在提交…" : "补搜本集"}</Button>
+            : job.canRetry && !review ? <Button variant="default" className="primary" disabled={action.busy}
               onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
               {action.busy ? "正在提交…" : jobRetryLabel(job)}
-            </button> : null}
+            </Button> : null}
           {!showMore && job.subscriptionId && <JobSubscriptionLink job={job} />}
           {showMore && <details className="secondary-details">
             <summary>更多操作</summary>
             <div className="button-row">
               {!review?.record && readRecord}
-              {canCancel && <button disabled={action.busy}
-                onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}>安全取消</button>}
+              {canCancel && <Button variant="outline" disabled={action.busy}
+                onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}>安全取消</Button>}
               {job.subscriptionId && <JobSubscriptionLink job={job} />}
-              {canResume && <button disabled={action.busy}
+              {canResume && <Button variant="outline" disabled={action.busy}
                 onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
                 {jobRetryLabel(job)}
-              </button>}
+              </Button>}
             </div>
           </details>}
         </div>}
@@ -311,8 +312,8 @@ export function JobDetailPage() {
           </div>
         </section>}
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
-        {originalTransfer && <Link className="button-link" to={`/jobs/${encodeURIComponent(originalTransfer.id)}`}>{originalTransfer.title}</Link>}
-        {logWindow.query && <Link className="button-link job-log-link" to={`/manage?${logWindow.query}`}>查看同期运行日志</Link>}
+        {originalTransfer && <Button asChild variant="outline"><Link className="button-link" to={`/jobs/${encodeURIComponent(originalTransfer.id)}`}>{originalTransfer.title}</Link></Button>}
+        {logWindow.query && <Button asChild variant="outline"><Link className="button-link job-log-link" to={`/manage?${logWindow.query}`}>查看同期运行日志</Link></Button>}
         <DiagnosticDetails key={`${job.id}:${originalTransferReview}`} url={diagnosticUrl} showOriginalTransfer={originalTransferReview} />
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>

@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { DetailBackLink } from "../../../shared/ui";
@@ -53,7 +54,7 @@ export function ReviewNextLink({ inline = false, compact = false }: { inline?: b
   const [next, ...tail] = remaining;
   return next ? (
     <div className="review-nav-bar">
-      <Link className="button-link quiet" to={next} state={{ jobSearch: state.jobSearch, reviewTrail: tail }}>下一项</Link>
+      <Button asChild variant="ghost"><Link className="button-link quiet" to={next} state={{ jobSearch: state.jobSearch, reviewTrail: tail }}>下一项</Link></Button>
     </div>
   ) : null;
 }
@@ -127,14 +128,14 @@ function DecisionNext({
   return (
     <div className={compact ? "row-actions" : "review-nav-bar"}>
       {compact ? (
-        <Link className="button-link quiet" to={back} replace state={{ reviewFocus: context.originId }}>返回待办</Link>
+        <Button asChild variant="ghost"><Link className="button-link quiet" to={back} replace state={{ reviewFocus: context.originId }}>返回待办</Link></Button>
       ) : (
         <DetailBackLink to={back} state={{ reviewFocus: context.originId }}>返回待办</DetailBackLink>
       )}
       {context.hasMore && status !== "done" && (
-        <button type="button" className={compact ? "quiet" : undefined} disabled={status === "loading"} onClick={() => void next()}>
+        <Button variant="ghost" type="button" className={compact ? "quiet" : undefined} disabled={status === "loading"} onClick={() => void next()}>
           {status === "loading" ? "正在查找…" : "下一项"}
-        </button>
+        </Button>
       )}
       {status === "error" && <span className="muted" role="alert">未能读取下一项，可重试。</span>}
       {status === "done" && <span className="muted" role="status">后面没有待办了</span>}

@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { useQueries } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { Link, useLocation, useNavigationType } from "react-router-dom";
@@ -89,13 +90,13 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
     return (
       <>
         <ErrorState error={inbox.error} />
-        {after && <Link className="button-link quiet" to={firstPage}>回到待办首页</Link>}
+        {after && <Button asChild variant="ghost"><Link className="button-link quiet" to={firstPage}>回到待办首页</Link></Button>}
       </>
     );
   }
   return (
     <section ref={panel} tabIndex={-1} className="resource-review-panel" aria-label="人工待办">
-      {after && <div className="row-actions"><Link className="button-link quiet" to={firstPage}>回到待办首页</Link></div>}
+      {after && <div className="row-actions"><Button asChild variant="ghost"><Link className="button-link quiet" to={firstPage}>回到待办首页</Link></Button></div>}
       {total != null && items.length < total && <p className="muted" aria-live="polite">已显示 {items.length} 项 · 共 {total} 项</p>}
       {!items.length ? <Empty>暂无待处理事项</Empty> : (
         <ul className="resource-review-list">
@@ -126,7 +127,7 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
                   </div>
                   {subtitle && <p className="decision-item-meta">{subtitle}</p>}
                 </div>
-                <Link
+                <Button asChild variant="default"><Link
                   className="button-link primary"
                   to={item.kind==="wash"?decisionHref(item.id,item.updatedAt,undefined,location.pathname+location.search,item.ownerId):canonical ? decisionHref(item.id, item.updatedAt, proposal?.token) : target.href}
                   data-decision-id={item.id}
@@ -149,7 +150,7 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
                   }}
                 >
                   {target.action}
-                </Link>
+                </Link></Button>
               </li>
             );
           })}
@@ -159,9 +160,9 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
         <div className="load-more">
           {inbox.isFetchNextPageError && <span role="alert">下一页加载失败，已加载的内容仍可查看。</span>}
           {inbox.hasNextPage && (
-            <button type="button" disabled={inbox.isFetchingNextPage} onClick={() => void inbox.fetchNextPage()}>
+            <Button variant="outline" type="button" disabled={inbox.isFetchingNextPage} onClick={() => void inbox.fetchNextPage()}>
               {inbox.isFetchingNextPage ? "加载中…" : inbox.isFetchNextPageError ? "重试加载" : "加载更多"}
-            </button>
+            </Button>
           )}
         </div>
       )}

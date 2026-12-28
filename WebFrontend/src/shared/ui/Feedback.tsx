@@ -1,3 +1,4 @@
+import { Alert } from "@/components/ui/alert";
 import { LoaderCircle } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -21,9 +22,9 @@ export function Loading({ children }: { children?: ReactNode }) {
 
 export function ErrorState({ error }: { error: unknown }) {
   return (
-    <div className="empty error" role="alert">
+    <Alert tone="error" className="empty error">
       {error instanceof Error ? error.message : "加载失败"}
-    </div>
+    </Alert>
   );
 }
 
@@ -34,8 +35,8 @@ export function ActionNotice({
 }) {
   if (!feedback) return null;
   return (
-    <p className={`action-notice ${feedback.tone}`} role="status" aria-live="polite">
+    <Alert tone={feedback.tone} className={`action-notice ${feedback.tone}`} role="status" aria-live="polite">
       {feedback.message}
-    </p>
+    </Alert>
   );
 }
