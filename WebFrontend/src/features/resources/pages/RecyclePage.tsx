@@ -1,10 +1,11 @@
 import { Button } from "@/components/ui/button";
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { post } from "../../../api";
 import { recycleReceipt } from "../model/recycleReceipt";
 import { createRequestId } from "../../../requestId";
-import { DetailBackLink, ErrorState, FilterBar, Loading, OffsetPager, PageHeader, useConfirm } from "../../../shared/ui";
+import { DetailBackLink, Dialog, FilterBar, Loading, OffsetPager, PageHeader } from "../../../shared/ui";
 import { dateTimeLabel } from "../../../uiLabels";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
 import { decisionHref, useDecisionLinks } from "../../jobs/decisionInbox";
@@ -20,8 +21,11 @@ import {
   STORAGE_TITLES,
   storageStateLabel,
   type StorageItem,
+  type StoragePageData,
   useStorageList,
 } from "../model/storageShared";
+
+import { ListReadNotice, useListReadRecovery } from "../../../shared/ui/ListReadRecovery";
 
 export function RecyclePage() {
   const [params, setParams] = useSearchParams();
@@ -30,7 +34,7 @@ export function RecyclePage() {
   const entry = params.get("entry") || "";
   const receipt = recycleReceipt(params);
   const client = useQueryClient();
-  const confirmation = useConfirm();
+  const [choice, choose] = useState<{ id: string; version: number; verb: RecycleDecision; scope: string } | null>(null);
   const action = useMutation({
     mutationKey: ["recycle-decision"],
     retry: false,
@@ -44,7 +48,17 @@ export function RecyclePage() {
     },
   });
   const list = useStorageList("recycle", { entry, enabled: !receipt });
-  const { offset, keyword, state, listQuery, items, setFilter } = list;
+  const { offset, keyword, state, listQuery, setFilter } = list;
+
+  const scope = JSON.stringify(list.queryKey);
+  const read = useListReadRecovery(listQuery, list.queryKey, list.scopeReady);
+  const items = read.data?.items ?? [];
+  // Never carry an old confirmation through a failed read, filter change,
+  // refresh, or server-side version change. The user must choose again.
+  const actionable = !receipt && !!read.data && !read.stale && !read.busy;
+  const selected = actionable && choice?.scope === scope && items.find(item =>
+    item.id === choice.id && item.version === choice.version && canDecideRecycle(item, choice.verb));
+  if (choice && !selected) choose(null);
 
   const stateOptions: Array<[string, string]> = [
     ["", "全部状态"],
@@ -53,29 +67,28 @@ export function RecyclePage() {
   ];
 
   const recycleAction = (item: StorageItem, verb: RecycleDecision) => {
-    if (!canDecideRecycle(item, verb) || receipt || action.isPending) return;
-    const title = verb === "keep" ? "保留原文件" : "恢复旧版";
-    confirmation.ask({
-      title,
-      danger: verb !== "keep",
-      message:
-        verb === "keep"
-          ? "保留此文件，不再自动回收。"
-          : "只恢复「" + (item.asset_path || item.path || "当前文件") + "」；恢复完成后暂停这部作品的洗版规则，不删除文件。",
-      confirmLabel: title,
-      onConfirm: () => {
-        const operation = createRequestId();
-        action.mutate({ entry: item.id, verb, operation, version: item.version! });
-        const next = new URLSearchParams(params);
-        next.delete("pending");
-        next.delete("decisionAt");
-        next.set("entry", item.id);
-        next.set("op", operation);
-        next.set("decision", verb);
-        next.set("rev", String(item.version));
-        setParams(next, { replace: params.has("pending"), state: location.state });
-      },
-    });
+    if (actionable && !action.isPending && canDecideRecycle(item, verb)) {
+      choose({ id: item.id, version: item.version!, verb, scope });
+    }
+  };
+  const confirmChoice = () => {
+    choose(null);
+    if (!choice || !selected || !actionable || action.isPending) return;
+    // The query may already have changed before React paints its notification.
+    const snapshot = client.getQueryState<StoragePageData>(list.queryKey);
+    const current = snapshot?.data?.items.find(item => item.id === choice.id);
+    if (snapshot?.status !== "success" || snapshot.fetchStatus !== "idle" || !current ||
+        current.version !== choice.version || !canDecideRecycle(current, choice.verb)) return;
+    const operation = createRequestId();
+    action.mutate({ entry: current.id, verb: choice.verb, operation, version: choice.version });
+    const next = new URLSearchParams(params);
+    next.delete("pending");
+    next.delete("decisionAt");
+    next.set("entry", current.id);
+    next.set("op", operation);
+    next.set("decision", choice.verb);
+    next.set("rev", String(choice.version));
+    setParams(next, { replace: params.has("pending"), state: location.state });
   };
 
   if (receipt) return (
@@ -91,7 +104,16 @@ export function RecyclePage() {
       <ReviewNextLink />
       {entry && <DetailBackLink to="/resources/recycle">查看全部回收记录</DetailBackLink>}
       <PageHeader title={STORAGE_TITLES.recycle} />
-      {confirmation.element}
+      {choice && selected && <Dialog title={choice.verb === "keep" ? "保留原文件" : "恢复旧版"} presentation="sheet" onClose={() => choose(null)}>
+        <p>{choice.verb === "keep" ? "保留此文件，不再自动回收。"
+          : "只恢复「" + (selected.asset_path || selected.path || "当前文件") + "」；恢复完成后暂停这部作品的洗版规则，不删除文件。"}</p>
+        <div className="button-row">
+          <Button variant="outline" onClick={() => choose(null)}>取消</Button>
+          <Button variant={choice.verb === "keep" ? "default" : "destructive"} onClick={confirmChoice}>
+            {choice.verb === "keep" ? "保留原文件" : "恢复旧版"}
+          </Button>
+        </div>
+      </Dialog>}
       <FilterBar
         search={{
           trackHistory: true,
@@ -108,11 +130,10 @@ export function RecyclePage() {
         }]}
         showApplied
       />
-      {listQuery.isLoading ? (
+      <ListReadNotice read={read} />
+      {read.loading ? (
         <Loading />
-      ) : listQuery.error ? (
-        <ErrorState error={listQuery.error} />
-      ) : !listQuery.data?.items?.length ? (
+      ) : !read.data ? null : !items.length ? (
         <StorageEmpty list={list} />
       ) : (
         <section aria-label={STORAGE_TITLES.recycle + "列表"} className="list">
@@ -134,18 +155,18 @@ export function RecyclePage() {
                     </p>
                   </div>
                   <div className="row-actions">
-                    {needsReview && (
+                    {needsReview && actionable && (
                       <Button asChild><Link to={decisionHref("recycle:" + item.id)} state={{ decisionReturn: location.pathname + location.search }}>
                         处理待办
                       </Link></Button>
                     )}
                     {!needsReview && canDecideRecycle(item, "keep") && (
-                      <Button type="button" variant="ghost" disabled={action.isPending} onClick={() => recycleAction(item, "keep")}>
+                      <Button type="button" variant="ghost" disabled={action.isPending || !actionable} onClick={() => recycleAction(item, "keep")}>
                         保留文件
                       </Button>
                     )}
                     {!needsReview && canDecideRecycle(item, "restore") && (
-                      <Button type="button" variant="ghost" disabled={action.isPending} onClick={() => recycleAction(item, "restore")}>
+                      <Button type="button" variant="ghost" disabled={action.isPending || !actionable} onClick={() => recycleAction(item, "restore")}>
                         恢复旧版
                       </Button>
                     )}
@@ -158,7 +179,7 @@ export function RecyclePage() {
             label={STORAGE_TITLES.recycle + "分页"}
             offset={offset}
             limit={STORAGE_PAGE_LIMIT}
-            total={listQuery.data.total}
+            total={read.data.total}
             disabled={listQuery.isFetching}
             onChange={next => setFilter("offset", next ? String(next) : "")}
           />

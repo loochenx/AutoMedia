@@ -20,10 +20,11 @@ export function Loading({ children, role }: { children?: ReactNode; role?: "stat
   </div>;
 }
 
-export function ErrorState({ error }: { error: unknown }) {
+export function ErrorState({ error, action }: { error: unknown; action?: ReactNode }) {
   return (
     <Alert tone="error" className="empty error">
       {error instanceof Error ? error.message : "加载失败"}
+      {action && <div className="empty-action">{action}</div>}
     </Alert>
   );
 }

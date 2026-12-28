@@ -4,13 +4,15 @@ import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
 import { PosterImage } from "../../../shared/components/PosterImage";
 import { usePosterListReturn } from "../../../shared/components/posterReturn";
-import { Empty, ErrorState, FilterBar, LoadMore, Loading, PageHeader, SegmentedFilter, Status } from "../../../shared/ui";
+import { Empty, FilterBar, LoadMore, Loading, PageHeader, SegmentedFilter, Status } from "../../../shared/ui";
 import { useFilters, useVisiblePollInterval } from "../../../hooks";
 import type { SubscriptionListItem } from "../../../types";
 import { subscriptionStatusLabels } from "../../../uiLabels";
 import { detailUrl, legacyDetailUrl, listUrl } from "../../../shared/lib/detailNav";
 import { subscriptionPresentation, subscriptionSegment } from "../model/subscriptionParts";
 import { SubscriptionInventoryNotice } from "../components/SubscriptionInventoryNotice";
+
+import { ListReadNotice, useListReadRecovery } from "../../../shared/ui/ListReadRecovery";
 
 const segments: Array<[value: string, label: string]> = [
   ["", "全部"], ["tracking", subscriptionStatusLabels.tracking], ["paused", subscriptionStatusLabels.paused],
@@ -60,14 +62,19 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
   const legacyId = params.get("id");
   const archived = archivedRoute || filters.status === "archived";
   const visibleInventoryPoll = useVisiblePollInterval(15000);
-  const list = useQuery({
+  const list = useQuery<SubscriptionListItem[]>({
     queryKey: ["subscriptions", archived],
-    queryFn: () =>
-      api<SubscriptionListItem[]>(
-        `/api/v1/subscriptions${archived ? "?archivedOnly=true" : ""}`,
-      ),
+    retry: false,
+    refetchOnReconnect: current => current.state.status !== "error",
+    queryFn: async ({ signal }) => {
+      const data = await api<SubscriptionListItem[]>(
+        `/api/v1/subscriptions${archived ? "?archivedOnly=true" : ""}`, { signal },
+      );
+      if (!Array.isArray(data) || !data.every(item => typeof item?.id === "string")) throw new Error("未能读取订阅列表");
+      return data;
+    },
     enabled: !discover,
-    refetchInterval: query => query.state.data?.some(item => ["scan_in_progress", "identity_backfill_pending"].includes(item.inventoryBlock?.reason ?? "")) ? visibleInventoryPoll : false,
+    refetchInterval: query => query.state.status !== "error" && query.state.data?.some(item => ["scan_in_progress", "identity_backfill_pending"].includes(item.inventoryBlock?.reason ?? "")) ? visibleInventoryPoll : false,
   });
 
   const statusFilter = filters.status === "missing" ? "" : filters.status;
@@ -79,7 +86,9 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
     next.delete("cursor");
     return next;
   });
-  const items = (list.data || []).filter((item) => {
+  const read = useListReadRecovery(list, ["subscriptions", archived], true,
+    JSON.stringify([archived, keyword, statusFilter, gapsOnly, params.get("cursor")]));
+  const items = (read.data || []).filter((item) => {
     if (!archived && item.archivedAt) return false;
     const segment = subscriptionSegment(item);
     if (statusFilter && (segment === "missing" ? "tracking" : segment) !== statusFilter) return false;
@@ -99,8 +108,8 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
     next.set("cursor", "wall-" + String(page + 1));
     return next;
   }, {replace:true, preventScrollReset:true});
-  const waitingInventory = list.data?.find(item => item.inventoryState === "unavailable")
-    || list.data?.find(item => item.inventoryState === "previous");
+  const waitingInventory = read.data?.find(item => item.inventoryState === "unavailable")
+    || read.data?.find(item => item.inventoryState === "previous");
 
   if (legacyId) {
     const legacy = new URLSearchParams(params);
@@ -144,8 +153,9 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
           }}
         />}
       </FilterBar>
-      {!archived && waitingInventory && <SubscriptionInventoryNotice block={waitingInventory.inventoryBlock} previous={waitingInventory.inventoryState === "previous"} />}
-      {list.isLoading ? <Loading /> : list.error ? <ErrorState error={list.error} /> : (
+      {!archived && !read.stale && waitingInventory && <SubscriptionInventoryNotice block={waitingInventory.inventoryBlock} previous={waitingInventory.inventoryState === "previous"} />}
+      <ListReadNotice read={read} />
+      {read.loading ? <Loading /> : !read.data ? null : (
         <>
           {items.length ? (
             <><section className="poster-grid" aria-label="订阅列表" ref={wall.grid}>
@@ -155,6 +165,7 @@ export function SubscriptionsPage({ archived: archivedRoute = false }: { archive
                   <PosterButton
                     key={item.id}
                     type="button"
+                    disabled={read.stale}
                     data-poster-id={item.id}
                     onClick={() => {
                       const base = detailUrl("/subscriptions", item.id, params);

@@ -136,10 +136,13 @@ export function useStorageList(view: StorageView, options?: { entry?: string; en
   const entry = options?.entry ?? "";
   const query = useDebouncedValue(keyword, 220);
 
-  const listQuery = useQuery({
-    queryKey: ["resource-storage", view, query, state, offset, entry],
-    queryFn: ({ signal }) =>
-      api<StoragePageData>(
+  const queryKey = ["resource-storage", view, query, state, offset, entry] as const;
+  const listQuery = useQuery<StoragePageData>({
+    queryKey,
+    retry: false,
+    refetchOnReconnect: current => current.state.status !== "error",
+    queryFn: async ({ signal }) => {
+      const data = await api<StoragePageData>(
         "/api/v1/storage/resources?" +
           new URLSearchParams({
             view,
@@ -150,8 +153,14 @@ export function useStorageList(view: StorageView, options?: { entry?: string; en
             ...(entry ? { entry } : {}),
           }),
         { signal },
-      ),
-    enabled: options?.enabled ?? true,
+      );
+      // A proxy login page can be returned as 200. It is neither an empty list
+      // nor a temporary read failure with a reusable previous result.
+      if (!Array.isArray(data?.items) || !Number.isSafeInteger(data.total) || data.total < 0 ||
+          !data.items.every(item => typeof item?.id === "string")) throw new Error("未能读取列表");
+      return data;
+    },
+    enabled: (options?.enabled ?? true) && query === keyword,
   });
 
   const setFilter = (name: string, value: string, session?: symbol) => write(next => {
@@ -167,6 +176,8 @@ export function useStorageList(view: StorageView, options?: { entry?: string; en
 
   return {
     clearFilters,
+    queryKey,
+    scopeReady: keyword === query,
     params,
     offset: entry ? 0 : offset,
     keyword,

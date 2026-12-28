@@ -41,6 +41,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [notice, setNotice] = useState("");
   const [reconnecting, setReconnecting] = useState(false);
   const generationRef = useRef(0);
+  const activeSession = useRef<string | null>(null);
+  const [workspaceGeneration, resetWorkspace] = useState(0);
   const controllerRef = useRef<AbortController | null>(null);
   const retryRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -53,6 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signedOut = useCallback(() => {
+    activeSession.current = null;
     configureApi({ csrf: null });
     setAuthenticated(false);
     setReconnecting(false);
@@ -82,6 +85,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (disposed || generationRef.current !== request) return;
         backoff = 1000;
         if (session?.authenticated === true && typeof session.csrfToken === "string" && session.csrfToken) {
+          if (activeSession.current !== session.csrfToken) {
+            // A different browser session must not reuse an observer, a draft
+            // confirmation, or a cached list from the previous identity.
+            client.clear();
+            if (activeSession.current !== null) resetWorkspace(value => value + 1);
+          }
+          activeSession.current = session.csrfToken;
           configureApi({ csrf: session.csrfToken });
           setAuthenticated(true);
           setReconnecting(false);
@@ -113,7 +123,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
     const refresh = () => void check();
     const changed = (event: StorageEvent) => {
-      if (event.key === "automedia.auth.changed") refresh();
+      if (event.key !== "automedia.auth.changed") return;
+      // Another tab changed login. Hide the old workspace immediately, including
+      // while checking the new session (which may fail or be signed out).
+      cancelSessionCheck();
+      signedOut();
+      setLoading(true);
+      refresh();
     };
     window.addEventListener("storage", changed);
     window.addEventListener("automedia:refresh-session", refresh);
@@ -124,7 +140,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("storage", changed);
       window.removeEventListener("automedia:refresh-session", refresh);
     };
-  }, [signedOut, cancelSessionCheck]);
+  }, [signedOut, cancelSessionCheck, client]);
 
   const login = async (username: string, password: string, remember: boolean) => {
     cancelSessionCheck();
@@ -133,6 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     client.clear();
     setNotice("");
     setReconnecting(false);
+    activeSession.current = session.csrfToken;
     configureApi({ csrf: session.csrfToken });
     setAuthenticated(true);
     setLoading(false);
@@ -163,7 +180,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ loading, authenticated, reconnecting, reconnectInfo, notice, login, logout, updateAccount }}>
+    <AuthContext.Provider key={workspaceGeneration} value={{ loading, authenticated, reconnecting, reconnectInfo, notice, login, logout, updateAccount }}>
       {children}
     </AuthContext.Provider>
   );
