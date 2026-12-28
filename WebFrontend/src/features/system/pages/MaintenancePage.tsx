@@ -198,7 +198,7 @@ export function MaintenancePage() {
                           {preview && <Button variant="outline" type="button"
                             disabled={action.busy || !!operation.active || !!preview.active || !preview.available}
                             onClick={() => run(preview)}>{runLabel(preview.id)}</Button>}
-                          <Button type="button"
+                          <Button type="button" size="lg"
                             variant={scope !== null ? "default" : "outline"}
                             aria-describedby={`op-title-${operation.id}`}
                             disabled={action.busy || !!operation.active || !!preview?.active || !operation.available}
