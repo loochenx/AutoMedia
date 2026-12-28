@@ -28,6 +28,7 @@ test("缺集页可直接批量补集，关闭、放弃草稿、后退和受理�
   const open=page.getByRole("button",{name:"从消息批量补集",exact:true});
   const dialog=page.getByRole("dialog",{name:"批量补集",exact:true});
   const original=page.url();
+  await expect(page.getByRole("group",{name:"按处理进度筛选"})).toBeVisible();
   await snapshot(page,"gaps");
   await open.click();
   await expect(dialog).toBeVisible();
