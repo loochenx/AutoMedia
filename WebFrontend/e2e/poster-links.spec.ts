@@ -34,7 +34,7 @@ test.beforeEach(async ({ page, context, baseURL }) => {
   }
 });
 
-for (const sample of cases) test("海报原生链接及返回定位 " + sample.id, async ({ page }) => {
+for (const sample of cases) test("海报原生链接及返回定位 " + sample.id, async ({ page, hasTouch }) => {
   const writes: string[] = [];
   page.on("request", req => {
     if (!["GET", "HEAD"].includes(req.method()) && req.url().includes("/api/")) writes.push(req.method() + " " + new URL(req.url()).pathname);
@@ -62,7 +62,7 @@ for (const sample of cases) test("海报原生链接及返回定位 " + sample.i
   await page.goBack();
   await expect(link).toBeFocused();
   expect(await ids()).toEqual(order);
-  await link.click();
+  if (hasTouch) await link.tap(); else await link.click();
   await expect(page).toHaveURL(href.href);
   await page.getByRole("link", { name: sample.back, exact: true }).click();
   await expect(link).toBeFocused();
@@ -70,9 +70,9 @@ for (const sample of cases) test("海报原生链接及返回定位 " + sample.i
   expect(writes).toEqual([]);
 });
 
-for (const gesture of ["中键", "快捷键"] as const) test(gesture + "打开新标签不改变原海报墙", async ({ page, context, browserName }) => {
-  // WK's automation shell does not implement a browser chrome tab strip for modifier clicks.
-  test.skip(browserName !== "chromium", "浏览器外壳的原生新标签页手势只在 Chromium 实测");
+for (const gesture of ["中键", "快捷键"] as const) test(gesture + "打开新标签不改变原海报墙", async ({ page, context, browserName, hasTouch }) => {
+  // The desktop WK runner honors modifier-click, but emits no new-page event for a middle click.
+  test.skip(hasTouch || (browserName === "webkit" && gesture === "中键"), "仅测桌面浏览器外壳支持的新标签手势");
   await page.goto("/library?kind=tv");
   const link = page.locator('a[data-poster-id="media-1"]');
   const url = page.url();
@@ -88,7 +88,8 @@ for (const gesture of ["中键", "快捷键"] as const) test(gesture + "打开�
   await child.close();
 });
 
-test("浏览器原生右键命中可复制的链接，不截获菜单", async ({ page }) => {
+test("浏览器原生右键命中可复制的链接，不截获菜单", async ({ page, hasTouch }) => {
+  test.skip(hasTouch, "触屏不使用鼠标右键");
   await page.goto("/library?kind=tv");
   const link = page.locator('a[data-poster-id="media-1"]');
   await expect(link).toBeVisible();
