@@ -613,7 +613,7 @@
   .dialog-fullscreen[open] { width: 100%; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; }
   .dialog-fullscreen .dialog-head { padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px; }
   .dialog-fullscreen .dialog-body { padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px)); }
-  .dialog-sheet[open] { width: 100%; height: auto; max-height: 85dvh; margin: auto 0 0; border-radius: 20px 20px 0 0; border-width: 1px 0 0; }
+  .dialog-sheet[open] { inset: auto 0 0; width: 100%; height: fit-content; max-height: 85dvh; margin: auto 0 0; border-radius: 20px 20px 0 0; border-width: 1px 0 0; }
   .dialog-sheet .dialog-head { padding: 16px; min-height: 64px; }
   .dialog-sheet .dialog-body { padding: 0 16px calc(20px + env(safe-area-inset-bottom, 0px)); }
   .dialog .dialog-footer { bottom: calc(-24px - env(safe-area-inset-bottom, 0px)); padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); margin-bottom: calc(-20px - env(safe-area-inset-bottom, 0px)); }

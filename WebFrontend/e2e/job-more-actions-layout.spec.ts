@@ -26,6 +26,11 @@ for (const width of [320, 390, 1440]) {
     const dialog = page.getByRole("dialog", { name: "取消这项任务？" });
     await expect(dialog).toContainText(title);
     await expect(dialog.getByRole("button", { name: "确认取消任务" })).toBeVisible();
+    if (width < 768) {
+      const box = await dialog.boundingBox();
+      expect(box!.height).toBeLessThan(844 / 2);
+      expect(Math.abs(box!.y + box!.height - 844)).toBeLessThan(2);
+    }
     await expect(cancel).toBeInViewport();
     const after = await cancel.boundingBox();
     expect(Math.abs(before!.y - after!.y)).toBeLessThan(1);
