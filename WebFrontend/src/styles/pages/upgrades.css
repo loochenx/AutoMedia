@@ -4,6 +4,10 @@
 .upgrade-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap:var(--s-4); }
 .upgrade-fields label { display:grid; gap:var(--s-2); min-width:0; }
 .upgrade-fields select { width:100%; }
+@media (min-width: 768px) {
+  .upgrade-center > .segmented { justify-self: start; }
+  .upgrade-work-field { width: 100%; max-inline-size: 20rem; }
+}
 .upgrade-row,.upgrade-choice { display:flex; align-items:center; gap:var(--s-3); flex-wrap:wrap; padding-block:var(--s-3); border-bottom:1px solid var(--line); }
 .upgrade-row > div:first-child { flex:1 1 15rem; min-width:0; }
 .upgrade-row p { margin:0; }

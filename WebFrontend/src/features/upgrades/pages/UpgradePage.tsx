@@ -374,7 +374,7 @@ function UpgradeWorkspace() {
           ) : (
             <>
               <div className="upgrade-fields">
-                <Label>
+                <Label className="upgrade-work-field">
                   作品
                   <NativeSelect
                     aria-label="作品"

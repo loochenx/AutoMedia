@@ -488,6 +488,10 @@
 
 .job-chips { display: flex; flex-wrap: wrap; gap: var(--s-3); margin-bottom: var(--s-5); }
 
+@media (min-width: 768px) {
+  .job-chips > select { max-inline-size: 20rem; }
+}
+
 .job-chips button { min-height: 44px; padding: 0 var(--s-4); color: var(--muted); border-radius: var(--r-pill); background: transparent; font-size: var(--fs-2); }
 
 .job-chips button.active { color: var(--text); border-color: var(--line-strong); background: var(--raised); }

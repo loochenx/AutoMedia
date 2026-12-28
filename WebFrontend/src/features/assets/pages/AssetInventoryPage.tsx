@@ -213,16 +213,23 @@ export function AssetInventoryPage() {
               const mediaUrl = asset.state === "present" && asset.observation.status === "verified" &&
                 identity && tmdbId && root.id
                 ? `/library/${encodeURIComponent(`asset:${root.id}:${identity.kind}:${tmdbId}`)}` : null;
-              return <article className="list-row asset-row" key={asset.id}>
-              <div><strong className="break-all">{asset.observation.path.split("/").filter(Boolean).at(-1)}</strong><p><Badge variant="secondary">{assetPresenceLabels[asset.state] || "待核对"}</Badge></p>
-                <details><summary>文件信息</summary><p className="break-all">{asset.observation.path}</p><p>{identityLabel(asset.observation)}</p>
-                {asset.episodeOutput && <p className="muted">当前整理编号 {episodeOutputLabel(asset.episodeOutput)}</p>}
-                <Provenance items={asset.provenance} /></details></div>
-              <div className="button-row">
-                {mediaUrl && <Button asChild variant="ghost"><Link to={mediaUrl}>查看媒体</Link></Button>}
-                <Button type="button" variant="ghost" onClick={() => setVersionChoice(previous => ({ rootId: root.id, assetId: asset.id, opening: previous.opening + 1 }))}>查看版本</Button>
-              </div>
-            </article>;
+              return <article className="list-row asset-row asset-file-row" key={asset.id}>
+                <div>
+                  <strong className="break-all">{asset.observation.path.split("/").filter(Boolean).at(-1)}</strong>
+                  <p><Badge variant="secondary">{assetPresenceLabels[asset.state] || "待核对"}</Badge></p>
+                </div>
+                <div className="button-row">
+                  {mediaUrl && <Button asChild variant="ghost"><Link to={mediaUrl}>查看媒体</Link></Button>}
+                  <Button type="button" variant="ghost" onClick={() => setVersionChoice(previous => ({ rootId: root.id, assetId: asset.id, opening: previous.opening + 1 }))}>查看版本</Button>
+                </div>
+                <details>
+                  <summary>文件信息</summary>
+                  <p className="break-all">{asset.observation.path}</p>
+                  <p>{identityLabel(asset.observation)}</p>
+                  {asset.episodeOutput && <p className="muted">当前整理编号 {episodeOutputLabel(asset.episodeOutput)}</p>}
+                  <Provenance items={asset.provenance} />
+                </details>
+              </article>;
             })}</div>
             <OffsetPager label="资产文件分页" limit={PAGE_SIZE} total={assets.data.total} offset={assetOffset} onChange={(offset) => setAssetPage({ key: assetKey, offset })} />
           </>}
