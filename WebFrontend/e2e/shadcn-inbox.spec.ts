@@ -25,6 +25,7 @@ test("统一待办操作保留链接语义、手机命中区和返回焦点", as
   await expect(action).toHaveAttribute("data-slot", "button");
   await expect(action).toHaveAttribute("data-variant", "default");
   await expect(row.locator('[data-slot="badge"]')).toHaveText("作业");
+  await expect(row.getByText("作业", { exact: true })).toHaveCount(1);
   const width = page.viewportSize()!.width;
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   const hit = await action.boundingBox();

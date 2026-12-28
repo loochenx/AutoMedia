@@ -180,7 +180,7 @@ export function JobDetailPage() {
     !(showRecord && ["provider_unconfirmed", "offline_unconfirmed", "identity_original_transfer_review"].includes(job.error?.code || ""));
   const showMore = canCancel || canResume || (originalTransferReview && !review?.record);
   const readRecord = originalTransferReview && (
-    <Button variant="default" className={review?.record ? "primary" : undefined} disabled={action.busy}
+    <Button variant={review?.record ? "default" : "outline"} disabled={action.busy}
       onClick={() => void action.run(() => Promise.all([
         detail.refetch({ throwOnError: true }),
         queryClient.invalidateQueries({queryKey:["transfer-facts", job.id], exact:true},{throwOnError:true}),
@@ -250,11 +250,11 @@ export function JobDetailPage() {
             return current;
           }, result => result ? "已确认补搜接单" : "尚未找到接单记录，可用同一请求再次确认提交")}>查看提交结果</Button>
             : workPending || waitsAutomatically ? null
-            : review && !review.record ? <Button variant="default" className="primary" onClick={() => openEpisodeAction(review.href)}>{review.label}</Button>
+            : review && !review.record ? <Button variant="default" onClick={() => openEpisodeAction(review.href)}>{review.label}</Button>
             : review?.record ? readRecord
-            : waitAction && job.resourceWait?.reason === "source_numbering" ? <Button variant="default" className="primary" onClick={() => openEpisodeAction(waitAction.href)}>{waitAction.label}</Button>
-            : job.subscriptionId && job.canSelectCandidate ? <Button variant="default" className="primary" onClick={() => openEpisodeAction(subscriptionUrl(job, "candidates"))}>选择资源</Button>
-            : job.canSearchGap && job.domainTaskId ? <Button variant={job.resourceWait?.nextSearchAt ? "ghost" : "default"} className={job.resourceWait?.nextSearchAt ? "quiet" : "primary"} disabled={action.busy} onClick={() => void action.run(async () => {
+            : waitAction && job.resourceWait?.reason === "source_numbering" ? <Button variant="default" onClick={() => openEpisodeAction(waitAction.href)}>{waitAction.label}</Button>
+            : job.subscriptionId && job.canSelectCandidate ? <Button variant="default" onClick={() => openEpisodeAction(subscriptionUrl(job, "candidates"))}>选择资源</Button>
+            : job.canSearchGap && job.domainTaskId ? <Button variant={job.resourceWait?.nextSearchAt ? "ghost" : "default"} disabled={action.busy} onClick={() => void action.run(async () => {
               try {
                 const accepted = await queueEpisodeSearch([job.domainTaskId!]);
                 setAccepted({ owner: jobId, id: accepted.jobId });
@@ -265,7 +265,7 @@ export function JobDetailPage() {
                 void refreshEpisodeViews(queryClient);
               }
             }, "补搜已登记")}>{action.busy ? "正在提交…" : "补搜本集"}</Button>
-            : job.canRetry && !review ? <Button variant="default" className="primary" disabled={action.busy}
+            : job.canRetry && !review ? <Button variant="default" disabled={action.busy}
               onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
               {action.busy ? "正在提交…" : jobRetryLabel(job)}
             </Button> : null}
@@ -312,8 +312,8 @@ export function JobDetailPage() {
           </div>
         </section>}
         {job.kind === "media_pipeline" && <PipelineSteps current={job.pipelineState || undefined} completionPolicy={job.completionPolicy} assetDeliveryStatus={job.assetDeliveryStatus} />}
-        {originalTransfer && <Button asChild variant="outline"><Link className="button-link" to={`/jobs/${encodeURIComponent(originalTransfer.id)}`}>{originalTransfer.title}</Link></Button>}
-        {logWindow.query && <Button asChild variant="outline"><Link className="button-link job-log-link" to={`/manage?${logWindow.query}`}>查看同期运行日志</Link></Button>}
+        {originalTransfer && <Button asChild variant="outline"><Link to={`/jobs/${encodeURIComponent(originalTransfer.id)}`}>{originalTransfer.title}</Link></Button>}
+        {logWindow.query && <Button asChild variant="outline"><Link className="job-log-link" to={`/manage?${logWindow.query}`}>查看同期运行日志</Link></Button>}
         <DiagnosticDetails key={`${job.id}:${originalTransferReview}`} url={diagnosticUrl} showOriginalTransfer={originalTransferReview} />
         <details className="secondary-details job-run-details">
           <summary>执行记录与任务信息{Boolean(job.events?.length) && <span className="disclosure-meta">{job.events?.length} 条</span>}</summary>

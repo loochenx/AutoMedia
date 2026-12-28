@@ -655,7 +655,7 @@
 
 .decision-item-meta { margin: 0; color: var(--muted); font-size: var(--fs-2); line-height: 1.45; }
 
-.decision-item-card > .button-link { flex: none; min-height: 44px; }
+.decision-item-card > [data-slot="button"] { flex: none; min-height: 44px; }
 
 .review-nav-bar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
@@ -780,5 +780,5 @@
   .decision-dialog > .dialog-head .dialog-head-actions > .row-actions:empty { display: none; }
   .decision-item-card { flex-direction: column; align-items: stretch; gap: var(--s-3); padding: var(--s-4); }
   .decision-item-main { flex: 0 1 auto; }
-  .decision-dialog .button-row > :is(button, .button-link) { min-height: 44px; }
+  .decision-dialog .button-row > :is(button, .button-link, [data-slot="button"]) { min-height: 44px; }
 }

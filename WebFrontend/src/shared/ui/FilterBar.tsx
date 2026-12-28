@@ -89,7 +89,7 @@ export function FilterBar({
             onChange={(event) => search.onChange(event.target.value)}
           />
           {search.value && (
-            <Button variant="ghost" size="icon" type="button" className="quiet icon-button" aria-label="清空搜索"
+            <Button variant="ghost" size="icon" type="button" className="icon-button" aria-label="清空搜索"
               onClick={() => {
                 searchInput.current?.focus({ preventScroll: true });
                 search.onChange("");
@@ -164,9 +164,8 @@ function MoreFilters({ filters, onApply }: { filters: FilterSelect[]; onApply?: 
         (box.current?.querySelector("button") as HTMLButtonElement | null)?.focus();
       }}
     >
-      <Button variant="outline"
+      <Button variant={active.length ? "accent" : "outline"}
         type="button"
-        className={active.length ? "subtle" : undefined}
         aria-expanded={open}
         aria-haspopup={compact ? "dialog" : undefined}
         ref={trigger}
@@ -183,7 +182,7 @@ function MoreFilters({ filters, onApply }: { filters: FilterSelect[]; onApply?: 
         <div className="filter-sheet-fields">{filters.map(filter => <FilterField key={filter.key} showLabel filter={{ ...filter, value: draft[filter.key] ?? filter.value, onChange: value => setDraft(current => ({ ...current, [filter.key]: value })) }} />)}</div>
         <div className="button-row dialog-footer">
           <Button variant="outline" type="button" onClick={() => setDraft(Object.fromEntries(filters.map(filter => [filter.key, filter.options[0]?.[0] ?? ""])))}>重置</Button>
-          <Button variant="default" type="button" className="primary" onClick={() => {
+          <Button variant="default" type="button" onClick={() => {
             const changed = filters.filter(filter => draft[filter.key] !== undefined && draft[filter.key] !== filter.value);
             if (changed.length && onApply) onApply(Object.fromEntries(changed.map(filter => [filter.key, draft[filter.key]])));
             else changed.forEach(filter => filter.onChange(draft[filter.key]));

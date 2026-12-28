@@ -54,7 +54,7 @@ export function ReviewNextLink({ inline = false, compact = false }: { inline?: b
   const [next, ...tail] = remaining;
   return next ? (
     <div className="review-nav-bar">
-      <Button asChild variant="ghost"><Link className="button-link quiet" to={next} state={{ jobSearch: state.jobSearch, reviewTrail: tail }}>下一项</Link></Button>
+      <Button asChild variant="ghost"><Link to={next} state={{ jobSearch: state.jobSearch, reviewTrail: tail }}>下一项</Link></Button>
     </div>
   ) : null;
 }
@@ -128,12 +128,12 @@ function DecisionNext({
   return (
     <div className={compact ? "row-actions" : "review-nav-bar"}>
       {compact ? (
-        <Button asChild variant="ghost"><Link className="button-link quiet" to={back} replace state={{ reviewFocus: context.originId }}>返回待办</Link></Button>
+        <Button asChild variant="ghost"><Link to={back} replace state={{ reviewFocus: context.originId }}>返回待办</Link></Button>
       ) : (
         <DetailBackLink to={back} state={{ reviewFocus: context.originId }}>返回待办</DetailBackLink>
       )}
       {context.hasMore && status !== "done" && (
-        <Button variant="ghost" type="button" className={compact ? "quiet" : undefined} disabled={status === "loading"} onClick={() => void next()}>
+        <Button variant={compact ? "ghost" : "outline"} type="button" disabled={status === "loading"} onClick={() => void next()}>
           {status === "loading" ? "正在查找…" : "下一项"}
         </Button>
       )}

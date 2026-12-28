@@ -276,7 +276,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
             {item.state === "running" && !transferWatchLabel(item.watchReason) && <progress aria-label="任务进度" max={100} value={item.progress?.percent ?? undefined} />}
           </Button>
           {item.canRetry && !episodeReviewAction(item) && (
-            <Button variant="ghost" className="quiet" disabled={action.busy}
+            <Button variant="ghost" disabled={action.busy}
               aria-label={`${jobRetryLabel(item)}：${item.title}`}
               onClick={event => {
                 // WebKit does not always focus a tapped button before the dialog opens.

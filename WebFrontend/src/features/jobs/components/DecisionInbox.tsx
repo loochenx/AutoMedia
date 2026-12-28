@@ -90,13 +90,13 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
     return (
       <>
         <ErrorState error={inbox.error} />
-        {after && <Button asChild variant="ghost"><Link className="button-link quiet" to={firstPage}>回到待办首页</Link></Button>}
+        {after && <Button asChild variant="ghost"><Link to={firstPage}>回到待办首页</Link></Button>}
       </>
     );
   }
   return (
     <section ref={panel} tabIndex={-1} className="resource-review-panel" aria-label="人工待办">
-      {after && <div className="row-actions"><Button asChild variant="ghost"><Link className="button-link quiet" to={firstPage}>回到待办首页</Link></Button></div>}
+      {after && <div className="row-actions"><Button asChild variant="ghost"><Link to={firstPage}>回到待办首页</Link></Button></div>}
       {total != null && items.length < total && <p className="muted" aria-live="polite">已显示 {items.length} 项 · 共 {total} 项</p>}
       {!items.length ? <Empty>暂无待处理事项</Empty> : (
         <ul className="resource-review-list">
@@ -125,10 +125,9 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
                     <strong>{title}</strong>
                     <Status value="warning" label={kinds[item.kind]} />
                   </div>
-                  {subtitle && <p className="decision-item-meta">{subtitle}</p>}
+                  {subtitle && subtitle !== kinds[item.kind] && <p className="decision-item-meta">{subtitle}</p>}
                 </div>
                 <Button asChild variant="default"><Link
-                  className="button-link primary"
                   to={item.kind==="wash"?decisionHref(item.id,item.updatedAt,undefined,location.pathname+location.search,item.ownerId):canonical ? decisionHref(item.id, item.updatedAt, proposal?.token) : target.href}
                   data-decision-id={item.id}
                   onClick={() => {

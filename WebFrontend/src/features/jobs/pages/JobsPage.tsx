@@ -100,7 +100,7 @@ export function JobsPage({ section }: { section?: "inbox" | "queue" | "follow" }
 function JobsFollowPage() {
   const follow = useJobFollow();
   return <>
-    <PageHeader title="我触发的任务" extra={<Button asChild variant="outline"><Link className="button-link" to="/jobs/queue">查看全部任务</Link></Button>} />
+    <PageHeader title="我触发的任务" extra={<Button asChild variant="outline"><Link to="/jobs/queue">查看全部任务</Link></Button>} />
     {follow.content}
   </>;
 }
@@ -299,7 +299,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
     <>
       <PageHeader
         title={view === "reviews" ? "资源待确认" : isInboxSection ? "待我处理" : isQueueSection ? "作业队列" : "任务中心"}
-        extra={view === "jobs" && follow.count > 0 && <Button asChild variant="outline"><Link className="button-link" to="/jobs/follow">查看跟进任务</Link></Button>}
+        extra={view === "jobs" && follow.count > 0 && <Button asChild variant="outline"><Link to="/jobs/follow">查看跟进任务</Link></Button>}
         actions={view !== "jobs" || bucket.key !== "done" ? [] : [
           {
             key: "clear-completed",
@@ -351,7 +351,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
             <Button variant="outline" aria-pressed={!failuresOnly} className={!failuresOnly ? "active" : ""} onClick={() => selectHistoryScope("all")}>全部执行</Button>
           </div>}
           {bucket.key === "watch" && <p className="muted">查看记录不会重新下载。</p>}
-          {isInboxSection && bucketTotal("watch") > 0 && <Button asChild variant="ghost"><Link className="button-link quiet" to="/jobs/queue?state=watch">
+          {isInboxSection && bucketTotal("watch") > 0 && <Button asChild variant="ghost"><Link to="/jobs/queue?state=watch">
             查看转存记录 · {bucketTotal("watch")}
           </Link></Button>}
           {(!canonical || bucket.key !== "attention") && (chips.length > 1 || activeFunction) && (
@@ -386,7 +386,7 @@ function JobsQueuePage({ section }: { section?: "inbox" | "queue" }) {
               </NativeSelect>
             </div>
           )}
-          {canonical && bucket.key === "attention" && (attention || activeFunction) && <div className="inbox-toolbar"><Button variant="ghost" className="quiet" onClick={() => selectFilters("", "")}>清除筛选 · 查看所有待办</Button></div>}
+          {canonical && bucket.key === "attention" && (attention || activeFunction) && <div className="inbox-toolbar"><Button variant="ghost" onClick={() => selectFilters("", "")}>清除筛选 · 查看所有待办</Button></div>}
           {canonical && bucket.key === "attention" && !attention && !activeFunction && (
             <div className="inbox-toolbar">
               <label className="inbox-scope-field">

@@ -13,6 +13,7 @@ export const buttonVariants = cva(
         default: "border-transparent bg-primary text-primary-foreground hover:bg-(--primary-hover) active:bg-(--primary-deep)",
         secondary: "border-transparent bg-secondary text-secondary-foreground hover:bg-(--surface-3)",
         outline: "border-input bg-secondary text-foreground hover:border-(--line-strong) hover:bg-(--surface-3)",
+        accent: "border-input bg-(--accent-2) text-(--accent-fg) hover:border-(--accent)",
         ghost: "border-transparent bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
         destructive: "border-(--danger-line) bg-(--danger-bg) text-(--danger-fg) hover:bg-(--danger-bg-2)",
         link: "border-transparent bg-transparent text-(--accent-fg-2) underline-offset-4 hover:underline",

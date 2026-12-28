@@ -88,7 +88,7 @@ export function Dialog({
         <h2>{title}</h2>
         <div className="dialog-head-actions">
           {actions}
-          <Button variant="ghost" size="icon" className="quiet dialog-close" aria-label="关闭" onClick={requestClose}>
+          <Button variant="ghost" size="icon" className="dialog-close" aria-label="关闭" onClick={requestClose}>
             <X size={16} />
           </Button>
         </div>
@@ -98,7 +98,7 @@ export function Dialog({
         <p>{pendingExit || "关闭后，本次填写的内容将丢失。"}</p>
         <div className="button-row dialog-footer">
           <Button variant="outline" type="button" onClick={() => setDiscard(null)}>{pendingExit ? "返回测试" : "继续编辑"}</Button>
-          <Button variant={pendingExit ? "ghost" : "destructive"} type="button" className={pendingExit ? "quiet" : "danger"} onClick={() => { reset(); ref.current?.querySelectorAll("form").forEach(form => form.dispatchEvent(new CustomEvent("automedia:form-saved", { bubbles: true }))); ref.current?.close(); }}>{pendingExit ? "关闭窗口" : "放弃修改并关闭"}</Button>
+          <Button variant={pendingExit ? "ghost" : "destructive"} type="button" onClick={() => { reset(); ref.current?.querySelectorAll("form").forEach(form => form.dispatchEvent(new CustomEvent("automedia:form-saved", { bubbles: true }))); ref.current?.close(); }}>{pendingExit ? "关闭窗口" : "放弃修改并关闭"}</Button>
         </div>
       </Dialog>}
     </NativeDialog>
@@ -123,7 +123,6 @@ export function useConfirm() {
       <div className="button-row">
         <Button variant="outline" onClick={close}>取消</Button>
         <Button variant={pending.danger === false ? "default" : "destructive"}
-          className={pending.danger === false ? "primary" : "danger"}
           onClick={() => { close(); pending.onConfirm(); }}
         >
           {pending.confirmLabel || "确认"}

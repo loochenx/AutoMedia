@@ -55,7 +55,6 @@ export function PageActions({ actions, extra }: { actions: HeaderAction[]; extra
         <Button variant={action.danger ? "destructive" : action.primary ? "default" : "outline"}
           key={action.key}
           type="button"
-          className={action.danger ? "danger" : action.primary ? "primary" : undefined}
           disabled={action.disabled}
           aria-busy={action.busy || undefined}
           onClick={action.onSelect}
@@ -135,7 +134,7 @@ export function MoreMenu({
           requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
         }}>
           <div ref={list} className="action-sheet" role="menu">{items.map(item => (
-            <Button variant={item.danger ? "destructive" : "ghost"} key={item.key} type="button" role="menuitem" className={item.danger ? "danger" : undefined} disabled={item.disabled} onClick={() => select(item.onSelect)}>
+            <Button variant={item.danger ? "destructive" : "ghost"} key={item.key} type="button" role="menuitem" disabled={item.disabled} onClick={() => select(item.onSelect)}>
               {item.icon}<span>{item.label}{item.hint && <small>{item.hint}</small>}</span>
             </Button>
           ))}</div>
@@ -150,7 +149,6 @@ export function MoreMenu({
             <Button variant={item.danger ? "destructive" : "ghost"}
               key={item.key}
               role="menuitem"
-              className={item.danger ? "danger" : undefined}
               disabled={item.disabled}
               aria-describedby={item.hint ? `${hintId}-${item.key}` : undefined}
               onClick={() => select(item.onSelect)}
