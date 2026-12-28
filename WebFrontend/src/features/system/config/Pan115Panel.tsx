@@ -84,7 +84,11 @@ export function Drives() {
       {!transferFor && !transferPending && transferUnconfirmed && <p role="status">此次测试未获确认，未自动重试。</p>}
       {drives.error ? <ErrorState error={drives.error} /> : !drives.data?.length ? <Empty>暂无网盘</Empty> : (
         <div className="system-status-list">
-          {drives.data.map((drive) => {
+          {drives.data.map((drive, index, all) => {
+            // Preserve short names for a single account. Multi-account controls
+            // must name their target without requiring sight or exposing raw IDs.
+            const target = all.length === 1 ? undefined : all.some(other => other.id !== drive.id && other.name === drive.name)
+              ? `${drive.name}（第 ${index + 1} 项）` : drive.name;
             const state = risk.data?.find((item) => item.driveId === drive.id);
             const capabilityStates = Object.values(drive.capabilities || {}) as string[];
             const circuitOpen = Boolean(state?.circuitState && state.circuitState !== "closed") || capabilityStates.includes("rate_limited");
@@ -107,7 +111,7 @@ export function Drives() {
               <article className="list-row drive-row" key={drive.id}>
                 <div className="drive-identity">
                   <strong>{drive.name}</strong>
-                  <details><summary>连接详情</summary>
+                  <details><summary aria-label={target && `连接详情：${target}`}>连接详情</summary>
                     <p>登录端 {drive.loginApp || "web"}</p>
                     {drive.capabilities && <p>账号 {stateLabel(drive.capabilities.account)} · 文件 {stateLabel(drive.capabilities.files)} · 目录 {stateLabel(drive.capabilities.folders)} · 接收记录 {stateLabel(drive.capabilities.receiveHistory)} · 分享接收 {stateLabel(drive.capabilities.shareReceive)}</p>}
                     {drive.capabilityCheckedAt && <p>检查于 {dateTimeLabel(drive.capabilityCheckedAt)}</p>}
@@ -117,13 +121,13 @@ export function Drives() {
                 <Status value={status.value} label={status.label} />
                 <div className="drive-actions">
                   {credentialInvalid || !credentialConfigured
-                    ? <DriveCredentialForm drive={drive} onDone={() => void refresh()} />
+                    ? <DriveCredentialForm drive={drive} target={target} onDone={() => void refresh()} />
                     : <details>
-                      <Button asChild variant="outline"><summary>更换登录</summary></Button>
-                      <DriveCredentialForm drive={drive} onDone={() => void refresh()} />
+                      <Button asChild variant="outline"><summary aria-label={target && `更换登录：${target}`}>更换登录</summary></Button>
+                      <DriveCredentialForm drive={drive} target={target} onDone={() => void refresh()} />
                     </details>}
-                  <Button variant="outline" type="button" disabled={action.busy || circuitOpen || !credentialConfigured || credentialInvalid} onClick={() => void action.run(async () => { const result = await post(`/api/v1/drives/${encodeURIComponent(drive.id)}/capabilities/check`); await refresh(); return result; }, "能力检查完成")}>检查能力</Button>
-                  <MoreMenu label={`更多操作：${drive.name}`} items={[
+                  <Button variant="outline" type="button" aria-label={target && `检查能力：${target}`} disabled={action.busy || circuitOpen || !credentialConfigured || credentialInvalid} onClick={() => void action.run(async () => { const result = await post(`/api/v1/drives/${encodeURIComponent(drive.id)}/capabilities/check`); await refresh(); return result; }, "能力检查完成")}>检查能力</Button>
+                  <MoreMenu label={`更多操作：${target || drive.name}`} items={[
                     { key: "test", label: "测试账号", disabled: action.busy || circuitOpen || !credentialConfigured || credentialInvalid, onSelect: () => void action.run(async () => {
                       const result = await post<DriveTestResult>(`/api/v1/drives/${encodeURIComponent(drive.id)}/test`);
                       await refresh();
@@ -212,7 +216,7 @@ function DriveForm({ onDone }: { onDone: () => void }) {
   );
 }
 
-function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => void }) {
+function DriveCredentialForm({ drive, target, onDone }: { drive: Drive; target?: string; onDone: () => void }) {
   const [loginApp, setLoginApp] = useState(drive.loginApp || "web");
   const qr = usePan115QrLogin({
     driveId: drive.id,
@@ -224,10 +228,10 @@ function DriveCredentialForm({ drive, onDone }: { drive: Drive; onDone: () => vo
 
   return (
     <div className={qr.scanning ? "drive-credential scanning" : "drive-credential"}>
-      <NativeSelect aria-label={`${drive.name} 登录端`} value={loginApp} disabled={qr.scanning} onChange={(event) => setLoginApp(event.target.value)}>
+      <NativeSelect aria-label={`${target || drive.name} 登录端`} value={loginApp} disabled={qr.scanning} onChange={(event) => setLoginApp(event.target.value)}>
         {qrApps.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </NativeSelect>
-      <Button variant="outline" type="button" disabled={qr.action.busy || qr.scanning} onClick={qr.start}>重新扫码</Button>
+      <Button variant="outline" type="button" aria-label={target && `重新扫码：${target}`} disabled={qr.action.busy || qr.scanning} onClick={qr.start}>重新扫码</Button>
       <Pan115QrBox
         qrUrl={qr.qrUrl}
         alt={`${drive.name} 登录二维码`}
