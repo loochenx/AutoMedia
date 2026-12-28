@@ -18,7 +18,7 @@ import { DiagnosticDetails } from "../../../shared/components/DiagnosticDetails"
 import { useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ApiError, api, post, safeExternalUrl } from "../../../api";
-import { ActionNotice, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../../../shared/ui";
+import { ActionNotice, type HeaderAction, SecondaryActions, DetailBackLink, Empty, ErrorState, Loading, PageHeader, Status, useConfirm } from "../../../shared/ui";
 import { useActionFeedback, useVisiblePollInterval } from "../../../hooks";
 import { channelSearchHistory, checkEpisodeSearch, episodeWorkActive, episodeWorkLabel, queueEpisodeSearch, refreshEpisodeViews } from "../../episodes/episodeWork";
 import { PipelineSteps, currentJobStage, timeoutReason, childTypeLabel, episodeReviewAction, formatDuration, isFinishedJob, jobDetailUrl, jobRetryLabel, requestJobRetry, resourceWaitAction, subscriptionUrl, taskSemantics, taskStateLabel, tracksOriginalTransfer } from "../presentation";
@@ -184,17 +184,25 @@ export function JobDetailPage() {
   const showRecord = review?.record && review.code !== "prior_file" && !workPending;
   const showReason = currentReason && currentReason !== stateLabelText && !workPending &&
     !(showRecord && ["provider_unconfirmed", "offline_unconfirmed", "identity_original_transfer_review"].includes(job.error?.code || ""));
-  const showMore = canCancel || canResume || (originalTransferReview && !review?.record);
+  const refreshLocal = () => void action.run(() => Promise.all([
+    detail.refetch({ throwOnError: true }),
+    queryClient.invalidateQueries({queryKey:["transfer-facts", job.id], exact:true},{throwOnError:true}),
+    queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
+  ]), "已刷新本地记录，未查询 115");
   const prior = review?.code === "prior_file";
   const readRecord = prior && job.domainTaskId ? <Button type="button" variant="outline" aria-expanded={priorFor === job.id}
     onClick={() => setPriorFor(priorFor === job.id ? "" : job.id)}>{review.label}</Button> : originalTransferReview && (
     <Button variant={review?.record ? "default" : "outline"} disabled={action.busy}
-      onClick={() => void action.run(() => Promise.all([
-        detail.refetch({ throwOnError: true }),
-        queryClient.invalidateQueries({queryKey:["transfer-facts", job.id], exact:true},{throwOnError:true}),
-        queryClient.invalidateQueries({ queryKey: ["diagnostics", diagnosticUrl], exact: true }),
-      ]), "已刷新本地记录，未查询 115")}>刷新本地记录</Button>
+      onClick={refreshLocal}>刷新本地记录</Button>
   );
+  const secondary: HeaderAction[] = [];
+  if (originalTransferReview && !review?.record) secondary.push({
+    key:"refresh", label:"刷新本地记录", disabled:action.busy, onSelect:refreshLocal,
+  });
+  if (canResume) secondary.push({
+    key:"resume", label:jobRetryLabel(job), disabled:action.busy,
+    onSelect:() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`)),
+  });
   const showNext = (inSearch && checkOnly) || (!workPending && !waitsAutomatically && (
     review || (waitAction && job.resourceWait?.reason === "source_numbering") ||
     (job.subscriptionId && job.canSelectCandidate) || (job.canSearchGap && job.domainTaskId) ||
@@ -248,7 +256,7 @@ export function JobDetailPage() {
             : job.canRetry && !job.canResubmit && <p className="job-next-step">{job.deliveryHeld
               ? "恢复后将继续处理这次交付，请先确认暂停原因已解除。"
               : "重试会把这项任务重新加入队列。"}</p>)}
-        {!stale && (showNext || showMore || job.subscriptionId) && <div className="row-actions" role="group" aria-label="下一步操作">
+        {!stale && (showNext || secondary.length > 0 || canCancel || job.subscriptionId) && <div className="row-actions" role="group" aria-label="下一步操作">
           {inSearch && checkOnly ? <Button variant="outline" disabled={action.busy} onClick={() => void action.run(async () => {
             if (!job.domainTaskId) return null;
             const current = await checkEpisodeSearch([job.domainTaskId]);
@@ -277,20 +285,14 @@ export function JobDetailPage() {
               onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
               {action.busy ? "正在提交…" : jobRetryLabel(job)}
             </Button> : null}
-          {!showMore && job.subscriptionId && <JobSubscriptionLink job={job} />}
-          {showMore && <details className="secondary-details job-more-actions">
-            <summary>更多操作</summary>
-            <div className="button-row">
-              {!review?.record && readRecord}
-              {canCancel && <Button variant="outline" disabled={action.busy}
-                onClick={() => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`)}>安全取消</Button>}
-              {job.subscriptionId && <JobSubscriptionLink job={job} />}
-              {canResume && <Button variant="outline" disabled={action.busy}
-                onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
-                {jobRetryLabel(job)}
-              </Button>}
-            </div>
-          </details>}
+          <JobSecondaryActions key={JSON.stringify([location.key, job.id, canCancel])}
+            cancel={canCancel && job.id === jobId ? () => {
+              const cached = queryClient.getQueryData<JobDetail>(["job", jobId]);
+              if (cached?.id !== job.id || !cached.canCancel || episodeReviewAction(cached)) return;
+              void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`);
+            } : undefined}
+            jobTitle={job.title || "当前任务"} items={secondary} busy={action.busy}/>
+          {job.subscriptionId && <JobSubscriptionLink job={job} />}
         </div>}
         {prior && priorFor === job.id && job.domainTaskId && <PriorFileRecord key={job.id} taskId={job.domainTaskId} />}
         {job.transferState && <details className="transfer-status panel secondary-details" onToggle={event => setFactsFor(event.currentTarget.open ? job.id : "")}>
@@ -396,4 +398,16 @@ function FileReviewSourceReturn({value, jobId, scope}: {value: {receipt?: unknow
   const back = parent?.subscriptionBack;
   return <DetailBackLink to={typeof back === "string" && back.startsWith(sourceSub.split("?")[0] + "?") ? back : sourceSub}
     state={parent?.subscriptionParentState}>返回订阅</DetailBackLink>;
+}
+
+function JobSecondaryActions({items, cancel, jobTitle, busy}: {
+  items: HeaderAction[]; cancel?: () => void; jobTitle: string; busy: boolean;
+}) {
+  const confirmation = useConfirm();
+  const actions = cancel ? [...items, {
+    key:"cancel", label:"安全取消", disabled:busy, onSelect:() => confirmation.ask({
+      title:"取消这项任务？", message:jobTitle, confirmLabel:"确认取消任务", onConfirm:cancel,
+    }),
+  }] : items;
+  return <><SecondaryActions items={actions}/>{cancel && confirmation.element}</>;
 }

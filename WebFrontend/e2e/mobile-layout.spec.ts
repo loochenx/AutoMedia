@@ -52,12 +52,12 @@ for (const width of [320, 390, 430, 768, 1024, 1440]) {
       const overflow = await page.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth }));
       expect(overflow.scroll, `${name} ${width}px 页面横向溢出`).toBeLessThanOrEqual(overflow.width);
       if (width < 768) {
-        const clipped = await page.locator(".module-section-nav a, .module-tabs button, .segmented-counts button").evaluateAll(nodes =>
+        const clipped = await page.locator(".module-section-nav a, .module-tabs button").evaluateAll(nodes =>
           nodes.filter(node => {
             const box = node.getBoundingClientRect();
             return box.left < 0 || box.right > innerWidth || node.scrollWidth > node.clientWidth + 1;
           }).map(node => node.textContent));
-        expect(clipped, name + " 导航与状态无需横滑").toEqual([]);
+        expect(clipped, name + " 导航控件文字不裁切").toEqual([]);
         const nav = page.getByRole("navigation", { name: "底部导航" });
         await expect(nav).toBeVisible();
         const links = nav.getByRole("link");

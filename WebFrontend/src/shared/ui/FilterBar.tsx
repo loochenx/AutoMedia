@@ -14,6 +14,7 @@ export function SegmentedFilter({
   onChange,
   showLabel = false,
   disabled = false,
+  presentation = "auto",
 }: {
   label: string;
   value: string;
@@ -21,9 +22,12 @@ export function SegmentedFilter({
   onChange: (value: string) => void;
   showLabel?: boolean;
   disabled?: boolean;
+  presentation?: "auto" | "chips";
 }) {
+  // Filters, not tabpanels: retain native button keyboard and pressed semantics.
+  const chips = presentation === "chips" || options.length >= 5;
   const choices = (
-    <div className={options.some(option => option[2] != null) ? "segmented segmented-counts" : "segmented"} role="group" aria-label={label}>
+    <div className={chips ? "segmented segmented-chips" : "segmented"} role="group" aria-label={label}>
       {options.map(([option, text, count]) => (
         <Button variant="outline"
           key={option}

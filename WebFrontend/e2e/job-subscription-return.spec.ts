@@ -22,7 +22,7 @@ async function fixtures(page: Page) {
 }
 
 for (const [episode, origin] of [[67,"/jobs?state=watch"],[68,"/jobs/queue?state=watch&function=search"]] as const) {
-  test(`E${episode}：订阅返回原任务、展开项、队列筛选与原行，兼容刷新、前进后退`,async({page})=>{
+  test(`E${episode}：订阅返回原任务、订阅链接、队列筛选与原行，兼容刷新、前进后退`,async({page})=>{
     const writes=await fixtures(page);
     await page.goto(origin);
     if(episode===68) await page.getByRole("button",{name:"加载更多"}).click();
@@ -30,7 +30,7 @@ for (const [episode, origin] of [[67,"/jobs?state=watch"],[68,"/jobs/queue?state
     await row.click();
     const jobUrl=page.url();
     const open=page.getByRole("link",{name:"查看订阅",exact:true});
-    if(episode===68) await page.getByText("更多操作",{exact:true}).click();
+    await expect(open).toBeVisible();
     await open.click();
     const card=page.locator('[data-episode="1x'+episode+'"]');
     await expect(card).toBeFocused();
@@ -94,7 +94,6 @@ test("重载后从任务返回缺集的第二行记录，并展开其分组",asy
   await page.locator("summary").filter({hasText:"示例剧"}).click();
   const row=page.getByRole("article",{name:/E68/}).getByRole("link",{name:"查看任务记录"});
   await row.click();
-  await page.getByText("更多操作",{exact:true}).click();
   await page.getByRole("link",{name:"查看订阅",exact:true}).click();
   await page.reload();
   await page.getByRole("link",{name:"返回任务详情"}).click();
@@ -125,7 +124,7 @@ test("第二页人工待办经任务和订阅，刷新仍返回原页的原待�
   await page.getByRole("dialog").getByRole("link",{name:"查看任务详情"}).click();
   const open=page.getByRole("link",{name:"查看订阅",exact:true});
   await expect(open).toHaveCount(1);
-  if(!await open.isVisible()) await page.getByText("更多操作",{exact:true}).click();
+  await expect(open).toBeVisible();
   await open.click();await page.reload();
   await page.getByRole("link",{name:"返回任务详情"}).click();
   await expect(open).toBeFocused();
