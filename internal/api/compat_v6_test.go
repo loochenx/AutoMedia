@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -608,5 +609,222 @@ func TestV6CompatOperationsAndLogs(t *testing.T) {
 	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "temp.organize") {
 		t.Fatalf("logs problems = %d, body = %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestV6SubscriptionEditAndEpisodeIdentity(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenDualStore: %v", err)
+	}
+	defer ds.Close(ctx)
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := ds.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(wctx, `
+			INSERT INTO media_work (id, media_type, primary_tmdb_id, title, original_title, updated_at)
+			VALUES ('tv:1001', 'tv', 1001, '三体', 'Three-Body', ?),
+			       ('tv:2002', 'tv', 2002, '三体 动画版', 'Three-Body Animation', ?)
+		`, now, now)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(wctx, `
+			INSERT INTO media_episode (id, work_id, season_number, episode_number, air_date, title)
+			VALUES ('tv:1001:S01E01', 'tv:1001', 1, 1, '2023-01-15', '第 1 集'),
+			       ('tv:1001:S01E02', 'tv:1001', 1, 2, '2023-01-16', '第 2 集'),
+			       ('tv:2002:S01E01', 'tv:2002', 1, 1, '2023-01-15', '别名第 1 集')
+		`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(wctx, `
+			INSERT INTO subscription (id, work_id, season_number, status, quality_policy_json, source_pref_json, created_at, updated_at)
+			VALUES ('sub_1001', 'tv:1001', 1, 'active', '{}', '{}', ?, ?)
+		`, now, now)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(wctx, `
+			INSERT INTO numbering_segment_rule (id, work_id, source_origin, source_season, source_ep_start, source_ep_end, target_season, target_ep_start, state, created_at, updated_at)
+			VALUES ('rev_1', 'tv:1001', 'PanSou Release A', 1, 1, 2, 1, 1, 'active', ?, ?)
+		`, now, now)
+		return err
+	}); err != nil {
+		t.Fatalf("seed core: %v", err)
+	}
+
+	lm := lifecycle.NewManager()
+	sse := NewSSEHub()
+	logs := logbuf.New(100)
+	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
+	jc := jobcenter.New(jobcenter.Config{})
+	jc.Start(1, 1)
+	defer jc.Drain(ctx)
+
+	orch := orchestrator.New(ds, jc, nil, sse, orchestrator.Config{ShadowMode: true})
+	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	srv.AttachStore(ds)
+	srv.AttachOrchestrator(orch)
+	srv.AttachLogBuffer(logs)
+	h := srv.Handler()
+
+	// Login
+	loginBody, _ := json.Marshal(map[string]any{"username": "automedia", "password": "automedia"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	var loginResp struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+	cookie := rr.Result().Cookies()[0]
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		rq := httptest.NewRequest(method, path, rdr)
+		rq.AddCookie(cookie)
+		if method != http.MethodGet {
+			rq.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, rq)
+		return rec
+	}
+
+	// 1. PUT /api/v1/subscriptions/{id} updates range, prefs, and pause/resume
+	rec := doReq(http.MethodPut, "/api/v1/subscriptions/sub_1001", map[string]any{
+		"wholeSeries":     true,
+		"startEpisode":    2,
+		"preferredSource": "pansou",
+		"resolution":      "4K",
+		"quality":         "Dolby Vision,HEVC",
+		"enabled":         false,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT sub = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var subDetail map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &subDetail)
+	if subDetail["season"] != nil || subDetail["startEpisode"] != float64(2) || subDetail["preferredSource"] != "pansou" || subDetail["resolution"] != "4K" || subDetail["enabled"] != false {
+		t.Fatalf("unexpected updated sub detail: %+v", subDetail)
+	}
+
+	// Clear preferredSource & resume
+	rec = doReq(http.MethodPut, "/api/v1/subscriptions/sub_1001", map[string]any{
+		"preferredSource": nil,
+		"season":          1,
+		"enabled":         true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT sub resume = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &subDetail)
+	if subDetail["preferredSource"] != nil || subDetail["season"] != float64(1) || subDetail["enabled"] != true {
+		t.Fatalf("unexpected resumed sub detail: %+v", subDetail)
+	}
+
+	// 2. Archive -> Restore -> Restart -> History
+	if rec := doReq(http.MethodDelete, "/api/v1/subscriptions/sub_1001", nil); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE archive = %d", rec.Code)
+	}
+	rec = doReq(http.MethodGet, "/api/v1/subscriptions/sub_1001", nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &subDetail)
+	if subDetail["archivedAt"] == nil {
+		t.Fatalf("expected non-nil archivedAt after archive")
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/subscriptions/sub_1001/restore", nil); rec.Code != http.StatusOK {
+		t.Fatalf("POST restore = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/subscriptions/sub_1001/restart", nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("POST restart = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/subscriptions/sub_1001/history?offset=0", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"items"`) {
+		t.Fatalf("GET history = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. TMDB Siblings add -> state -> map -> season-aliases -> reject
+	if rec := doReq(http.MethodPost, "/api/v1/subscriptions/sub_1001/tmdb-siblings", map[string]any{"tmdbId": 2002, "title": "三体 动画版"}); rec.Code != http.StatusOK {
+		t.Fatalf("POST sibling add = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/subscriptions/sub_1001/tmdb-siblings/2002", map[string]any{"state": "duplicate"}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"date_ref"`) {
+		t.Fatalf("POST sibling state = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/subscriptions/sub_1001/tmdb-siblings/2002/map", nil); rec.Code != http.StatusOK {
+		t.Fatalf("POST sibling map = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/subscriptions/sub_1001/season-aliases", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "2002") {
+		t.Fatalf("GET season-aliases = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/subscriptions/sub_1001/episode-mapping/2002/reject", nil); rec.Code != http.StatusOK {
+		t.Fatalf("POST reject = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Episode Identities view, episodes, associate (with revision guard), withdraw, source-numbering-review
+	rec = doReq(http.MethodGet, "/api/v1/episode-identities/1001", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET identity = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var idView struct {
+		Revision int `json:"revision"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &idView)
+
+	if rec := doReq(http.MethodGet, "/api/v1/episode-identities/1001/episodes?season=1", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "第 1 集") {
+		t.Fatalf("GET identity episodes = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// Stale revision must return 409
+	staleRec := doReq(http.MethodPut, "/api/v1/episode-identities/associations/assoc_stale", map[string]any{
+		"primaryTmdbId":           1001,
+		"secondaryTmdbId":         2002,
+		"confirmedPrimaryTmdbId":  1001,
+		"expectedPrimaryRevision": idView.Revision + 99,
+		"pairs":                   []any{},
+	})
+	if staleRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on stale revision, got %d", staleRec.Code)
+	}
+
+	// Valid association with episode pair
+	assocRec := doReq(http.MethodPut, "/api/v1/episode-identities/associations/assoc_1001_2002", map[string]any{
+		"primaryTmdbId":           1001,
+		"secondaryTmdbId":         2002,
+		"confirmedPrimaryTmdbId":  1001,
+		"expectedPrimaryRevision": idView.Revision,
+		"pairs": []map[string]any{
+			{
+				"source": map[string]any{"tmdbId": 2002, "season": 1, "episode": 1},
+				"target": map[string]any{"tmdbId": 1001, "season": 1, "episode": 1},
+			},
+		},
+	})
+	if assocRec.Code != http.StatusOK || !strings.Contains(assocRec.Body.String(), `"active"`) {
+		t.Fatalf("PUT associate = %d, body = %s", assocRec.Code, assocRec.Body.String())
+	}
+
+	// Secondary episodes now show mappingState == "mapped"
+	if rec := doReq(http.MethodGet, "/api/v1/episode-identities/2002/episodes", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mapped"`) {
+		t.Fatalf("GET secondary episodes = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// Withdraw association
+	if rec := doReq(http.MethodPut, "/api/v1/episode-identities/associations/assoc_1001_2002/withdraw", map[string]any{}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"withdrawn"`) {
+		t.Fatalf("PUT withdraw = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// Source numbering review GET & DELETE
+	if rec := doReq(http.MethodGet, "/api/v1/episode-identities/1001/source-numbering-review", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "rev_1") {
+		t.Fatalf("GET numbering review = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodDelete, "/api/v1/episode-identities/1001/source-numbering-review/rev_1", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"revoked":true`) {
+		t.Fatalf("DELETE numbering review = %d, body = %s", rec.Code, rec.Body.String())
 	}
 }

@@ -31,13 +31,13 @@ type v6Session struct {
 }
 
 type v6CompatState struct {
-	mu            sync.RWMutex
-	sessions      map[string]v6Session
-	adminUser     string
-	adminPass     string
-	authDisabled  bool
-	startedAt     time.Time
-	store         *db.DualStore
+	mu           sync.RWMutex
+	sessions     map[string]v6Session
+	adminUser    string
+	adminPass    string
+	authDisabled bool
+	startedAt    time.Time
+	store        *db.DualStore
 }
 
 func newV6CompatState(store *db.DualStore) *v6CompatState {
@@ -150,10 +150,30 @@ func (s *Server) registerV6CompatRoutes() {
 		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "total": 0})
 	}))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionDetail))
+	s.mux.HandleFunc("PUT /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionUpdate))
 	s.mux.HandleFunc("DELETE /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionArchive))
+	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/restore", s.withV6Auth(s.handleV6SubscriptionRestore))
+	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/restart", s.withV6Auth(s.handleV6SubscriptionRestart))
+	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}/history", s.withV6Auth(s.handleV6SubscriptionHistory))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}/tmdb-siblings", s.withV6Auth(s.handleV6SubscriptionSiblings))
+	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/tmdb-siblings", s.withV6Auth(s.handleV6SubscriptionSiblingAdd))
+	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/tmdb-siblings/{siblingId}", s.withV6Auth(s.handleV6SubscriptionSiblingState))
+	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/tmdb-siblings/{siblingId}/map", s.withV6Auth(s.handleV6SubscriptionSiblingMap))
+	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}/season-aliases", s.withV6Auth(s.handleV6SeasonAliasesList))
+	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/season-aliases/probe", s.withV6Auth(s.handleV6SeasonAliasesProbe))
+	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/season-aliases/group", s.withV6Auth(s.handleV6SeasonAliasesGroup))
+	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/episode-mapping/{sourceTmdbId}/reject", s.withV6Auth(s.handleV6EpisodeMappingReject))
 	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/reconcile", s.withV6Auth(s.handleV6SubscriptionReconcile))
 	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/prewarm", s.withV6Auth(s.handleV6SubscriptionPrewarm))
+
+	// Episode Identities & Source Numbering Review
+	s.mux.HandleFunc("GET /api/v1/episode-identities/{tmdbId}", s.withV6Auth(s.handleV6EpisodeIdentityView))
+	s.mux.HandleFunc("GET /api/v1/episode-identities/{tmdbId}/episodes", s.withV6Auth(s.handleV6EpisodeIdentityEpisodes))
+	s.mux.HandleFunc("POST /api/v1/episode-identities/{tmdbId}/sync", s.withV6Auth(s.handleV6EpisodeIdentitySync))
+	s.mux.HandleFunc("PUT /api/v1/episode-identities/associations/{associationId}", s.withV6Auth(s.handleV6EpisodeIdentityAssociate))
+	s.mux.HandleFunc("PUT /api/v1/episode-identities/associations/{associationId}/withdraw", s.withV6Auth(s.handleV6EpisodeIdentityWithdraw))
+	s.mux.HandleFunc("GET /api/v1/episode-identities/{tmdbId}/source-numbering-review", s.withV6Auth(s.handleV6SourceNumberingPreview))
+	s.mux.HandleFunc("DELETE /api/v1/episode-identities/{tmdbId}/source-numbering-review/{reviewId}", s.withV6Auth(s.handleV6SourceNumberingRevoke))
 
 	// Discovery (Live TMDB Search & Details)
 	s.mux.HandleFunc("GET /api/v1/discovery/search", s.withV6Auth(s.handleV6DiscoverySearch))
@@ -903,8 +923,6 @@ func (s *Server) handleV6SystemConnections(w http.ResponseWriter, _ *http.Reques
 	})
 }
 
-
-
 func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 	var subsCount, worksCount, activeTasks, completedTasks, failedTasks int
 	if s.store != nil && s.store.Core != nil {
@@ -966,7 +984,7 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 		"nextRun":        nil,
 		"recentImported": []any{},
 		"recentFailed":   []any{},
-		"resources": s.loadResourceStatsSummary(r.Context()),
+		"resources":      s.loadResourceStatsSummary(r.Context()),
 	})
 }
 
@@ -999,7 +1017,8 @@ func (s *Server) handleV6SubscriptionsList(w http.ResponseWriter, r *http.Reques
 
 	query := fmt.Sprintf(`
 		SELECT s.id, w.title, w.original_title, w.primary_tmdb_id, s.season_number,
-		       w.media_type, s.status, w.poster_path, s.created_at, s.updated_at
+		       w.media_type, s.status, w.poster_path, COALESCE(s.quality_policy_json, '{}'),
+		       COALESCE(s.source_pref_json, '{}'), s.created_at, s.updated_at
 		FROM subscription s
 		JOIN media_work w ON w.id = s.work_id
 		%s
@@ -1014,25 +1033,31 @@ func (s *Server) handleV6SubscriptionsList(w http.ResponseWriter, r *http.Reques
 	defer rows.Close()
 
 	for rows.Next() {
-		var id, title, origTitle, mediaType, status, posterPath, createdAt, updatedAt string
+		var id, title, origTitle, mediaType, status, posterPath, qualityJSON, sourceJSON, createdAt, updatedAt string
 		var tmdbID int
 		var season sql.NullInt64
-		if err := rows.Scan(&id, &title, &origTitle, &tmdbID, &season, &mediaType, &status, &posterPath, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&id, &title, &origTitle, &tmdbID, &season, &mediaType, &status, &posterPath, &qualityJSON, &sourceJSON, &createdAt, &updatedAt); err != nil {
 			continue
 		}
 		var seasonVal any
 		if season.Valid {
 			seasonVal = season.Int64
 		}
+		startEp, prefSrc, res, qual := parseSubPrefs(qualityJSON, sourceJSON)
 		items = append(items, map[string]any{
 			"id":              id,
 			"title":           title,
 			"originalTitle":   origTitle,
 			"tmdbId":          tmdbID,
 			"season":          seasonVal,
+			"startEpisode":    startEp,
+			"preferredSource": prefSrc,
+			"resolution":      res,
+			"quality":         qual,
 			"kind":            mediaType,
 			"enabled":         status == "active",
 			"status":          status,
+			"archivedAt":      archivedAtValue(status, updatedAt),
 			"posterURL":       formatPosterURL(posterPath),
 			"taskCount":       0,
 			"activeTaskCount": 0,
@@ -1050,16 +1075,17 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
 		return
 	}
-	var id, workID, title, origTitle, mediaType, status, posterPath, createdAt, updatedAt string
+	var id, workID, title, origTitle, mediaType, status, posterPath, qualityJSON, sourceJSON, createdAt, updatedAt string
 	var tmdbID int
 	var season sql.NullInt64
 	err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `
 		SELECT s.id, s.work_id, w.title, w.original_title, w.primary_tmdb_id, s.season_number,
-		       w.media_type, s.status, w.poster_path, s.created_at, s.updated_at
+		       w.media_type, s.status, w.poster_path, COALESCE(s.quality_policy_json, '{}'),
+		       COALESCE(s.source_pref_json, '{}'), s.created_at, s.updated_at
 		FROM subscription s
 		JOIN media_work w ON w.id = s.work_id
 		WHERE s.id = ?
-	`, subID).Scan(&id, &workID, &title, &origTitle, &tmdbID, &season, &mediaType, &status, &posterPath, &createdAt, &updatedAt)
+	`, subID).Scan(&id, &workID, &title, &origTitle, &tmdbID, &season, &mediaType, &status, &posterPath, &qualityJSON, &sourceJSON, &createdAt, &updatedAt)
 	if err != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
 		return
@@ -1068,10 +1094,12 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	if season.Valid {
 		seasonVal = season.Int64
 	}
+	startEp, prefSrc, res, qual := parseSubPrefs(qualityJSON, sourceJSON)
 
 	episodes := make([]map[string]any, 0)
 	presentCount := 0
 	missingCount := 0
+	expectedCount := 0
 	epRows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `
 		SELECT e.season_number, e.episode_number, COALESCE(e.title, ''), COALESCE(e.air_date, ''),
 		       EXISTS(SELECT 1 FROM media_asset a WHERE a.episode_id = e.id AND a.status = 'active') AS present
@@ -1091,27 +1119,36 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 				continue
 			}
 			epStatus := "missing"
+			invState := "missing"
 			if present == 1 {
 				epStatus = "completed"
-				presentCount++
-			} else {
+				invState = "present"
+				if en >= startEp {
+					presentCount++
+				}
+			} else if en >= startEp {
 				missingCount++
 			}
+			if en >= startEp {
+				expectedCount++
+			}
 			episodes = append(episodes, map[string]any{
-				"season":   sn,
-				"episode":  en,
-				"title":    epTitle,
-				"airDate":  airDate,
-				"aired":    true,
-				"airState": "due",
-				"status":   epStatus,
-				"taskId":   nil,
+				"season":         sn,
+				"episode":        en,
+				"title":          epTitle,
+				"airDate":        airDate,
+				"aired":          true,
+				"airState":       "due",
+				"inventoryState": invState,
+				"status":         epStatus,
+				"taskId":         nil,
 			})
 		}
 	}
 
 	prewarmStatus := "untracked"
 	var prewarmLastAt any
+	var refreshResult any
 	prewarmCount := 0
 	if s.store.Runtime != nil {
 		var maxAt sql.NullString
@@ -1119,6 +1156,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 			`SELECT COUNT(*), MAX(updated_at) FROM discovered_resource WHERE work_id = ?`, workID,
 		).Scan(&prewarmCount, &maxAt) == nil && prewarmCount > 0 {
 			prewarmStatus = "ready"
+			refreshResult = "cached"
 			if maxAt.Valid {
 				prewarmLastAt = maxAt.String
 			}
@@ -1132,15 +1170,27 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		"originalTitle":   origTitle,
 		"tmdbId":          tmdbID,
 		"season":          seasonVal,
+		"startEpisode":    startEp,
+		"preferredSource": prefSrc,
+		"resolution":      res,
+		"quality":         qual,
 		"kind":            mediaType,
 		"enabled":         status == "active",
 		"status":          status,
+		"archivedAt":      archivedAtValue(status, updatedAt),
+		"inventoryState":  "current",
 		"posterURL":       formatPosterURL(posterPath),
 		"episodes":        episodes,
+		"tasks":           []any{},
 		"presentCount":    presentCount,
+		"expectedCount":   expectedCount,
 		"taskCount":       len(episodes),
 		"activeTaskCount": 0,
 		"missingCount":    missingCount,
+		"resourceRefresh": map[string]any{
+			"lastResult":     refreshResult,
+			"nextEligibleAt": nil,
+		},
 		"prewarm": map[string]any{
 			"status":          prewarmStatus,
 			"lastCompletedAt": prewarmLastAt,
@@ -1157,13 +1207,13 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		Title         string  `json:"title"`
-		OriginalTitle string  `json:"originalTitle"`
-		TMDBID        int     `json:"tmdbId"`
-		Season        *int    `json:"season"`
-		Kind          string  `json:"kind"`
-		PosterPath    string  `json:"posterPath"`
-		Resolution    string  `json:"resolution"`
+		Title         string `json:"title"`
+		OriginalTitle string `json:"originalTitle"`
+		TMDBID        int    `json:"tmdbId"`
+		Season        *int   `json:"season"`
+		Kind          string `json:"kind"`
+		PosterPath    string `json:"posterPath"`
+		Resolution    string `json:"resolution"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Title) == "" || req.TMDBID <= 0 {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "订阅参数无效"})
@@ -2240,31 +2290,31 @@ func (s *Server) handleV6SettingsGet(w http.ResponseWriter, _ *http.Request) {
 	tmdbConfigured := s.tmdbClient != nil || os.Getenv("AUTOMEDIA_TMDB_API_KEY") != ""
 
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"assetDelivery":               map[string]any{},
-		"inventory":                   map[string]any{},
-		"tmdbAPIKeyConfigured":        tmdbConfigured,
-		"redirectBaseURL":             "",
-		"tmdbAPIBaseURL":              tmdbBase,
-		"tmdbAPIBaseURLChoices":       choices,
-		"tmdbUseProxy":                tmdbUseProxy,
-		"pansouAPIAddress":            pansouURL,
-		"pansouTokenConfigured":       pansouTokenConfigured,
-		"monitoredTgChannels":         "",
-		"strReplaceRules":             []any{},
-		"httpProxy":                   os.Getenv("HTTP_PROXY"),
-		"tempDir":                     "/MediaTemp",
-		"targetDir":                   "/Media",
-		"localMediaRoot":              "/media",
-		"enableTgNotify":              false,
-		"enableTgIntake":              false,
-		"tgBotTokenConfigured":        os.Getenv("AUTOMEDIA_TG_BOT_TOKEN") != "",
-		"tgChatId":                    os.Getenv("AUTOMEDIA_TG_CHAT_ID"),
-		"telegramUserAPIConfigured":   false,
-		"resourcePrewarmScope":        "enabled",
-		"organizeDedupeRule":          "replace_higher",
-		"jobRetentionDays":            14,
-		"taskEventRetentionDays":      14,
-		"logBufferSize":               500,
+		"assetDelivery":             map[string]any{},
+		"inventory":                 map[string]any{},
+		"tmdbAPIKeyConfigured":      tmdbConfigured,
+		"redirectBaseURL":           "",
+		"tmdbAPIBaseURL":            tmdbBase,
+		"tmdbAPIBaseURLChoices":     choices,
+		"tmdbUseProxy":              tmdbUseProxy,
+		"pansouAPIAddress":          pansouURL,
+		"pansouTokenConfigured":     pansouTokenConfigured,
+		"monitoredTgChannels":       "",
+		"strReplaceRules":           []any{},
+		"httpProxy":                 os.Getenv("HTTP_PROXY"),
+		"tempDir":                   "/MediaTemp",
+		"targetDir":                 "/Media",
+		"localMediaRoot":            "/media",
+		"enableTgNotify":            false,
+		"enableTgIntake":            false,
+		"tgBotTokenConfigured":      os.Getenv("AUTOMEDIA_TG_BOT_TOKEN") != "",
+		"tgChatId":                  os.Getenv("AUTOMEDIA_TG_CHAT_ID"),
+		"telegramUserAPIConfigured": false,
+		"resourcePrewarmScope":      "enabled",
+		"organizeDedupeRule":        "replace_higher",
+		"jobRetentionDays":          14,
+		"taskEventRetentionDays":    14,
+		"logBufferSize":             500,
 	})
 }
 

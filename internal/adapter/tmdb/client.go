@@ -40,6 +40,14 @@ type SeasonSummary struct {
 	AirDate      string `json:"air_date,omitempty"`
 }
 
+type EpisodeSummary struct {
+	SeasonNumber  int    `json:"season_number"`
+	EpisodeNumber int    `json:"episode_number"`
+	Name          string `json:"name"`
+	AirDate       string `json:"air_date,omitempty"`
+	Runtime       int    `json:"runtime,omitempty"`
+}
+
 type TVDetails struct {
 	ID           int             `json:"id"`
 	Name         string          `json:"name"`
@@ -195,14 +203,14 @@ func (c *Client) TVDetails(ctx context.Context, tmdbID int, force bool) (TVDetai
 		return TVDetails{}, err
 	}
 	var payload struct {
-		ID           int             `json:"id"`
-		Name         string          `json:"name"`
-		OriginalName string          `json:"original_name"`
-		Status       string          `json:"status"`
-		FirstAirDate string          `json:"first_air_date"`
-		PosterPath   string          `json:"poster_path"`
-		Overview     string          `json:"overview"`
-		VoteAverage  float64         `json:"vote_average"`
+		ID           int     `json:"id"`
+		Name         string  `json:"name"`
+		OriginalName string  `json:"original_name"`
+		Status       string  `json:"status"`
+		FirstAirDate string  `json:"first_air_date"`
+		PosterPath   string  `json:"poster_path"`
+		Overview     string  `json:"overview"`
+		VoteAverage  float64 `json:"vote_average"`
 		Genres       []struct {
 			Name string `json:"name"`
 		} `json:"genres"`
@@ -366,6 +374,23 @@ func (c *Client) EpisodeGroups(ctx context.Context, tmdbID int) ([]EpisodeGroup,
 		return make([]EpisodeGroup, 0), nil
 	}
 	return payload.Results, nil
+}
+
+func (c *Client) TVSeasonEpisodes(ctx context.Context, tmdbID, seasonNumber int) ([]EpisodeSummary, error) {
+	raw, err := c.getJSON(ctx, fmt.Sprintf("/tv/%d/season/%d", tmdbID, seasonNumber), nil)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Episodes []EpisodeSummary `json:"episodes"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	if payload.Episodes == nil {
+		return make([]EpisodeSummary, 0), nil
+	}
+	return payload.Episodes, nil
 }
 
 func (c *Client) Ping(ctx context.Context) error {
