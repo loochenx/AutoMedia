@@ -215,7 +215,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("POST /api/v1/jobs/clear-completed", s.withV6Auth(s.handleV6JobsClearCompleted))
 	s.mux.HandleFunc("GET /api/v1/jobs", s.withV6Auth(s.handleV6JobsList))
 	s.mux.HandleFunc("GET /api/v1/jobs/{id}", s.withV6Auth(s.handleV6JobDetail))
-	s.mux.HandleFunc("GET /api/v1/reviews/inbox", s.withV6Auth(s.handleV6ReviewsInbox))
+	s.registerV6DecisionRoutes()
 
 	// Drives, Telegram, Resources, Operations, Updates, Notifications & Settings
 	s.mux.HandleFunc("GET /api/v1/drives", s.withV6Auth(s.handleV6DrivesList))
@@ -243,9 +243,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/recycle-entries", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "nextCursor": nil, "total": 0})
 	}))
-	s.mux.HandleFunc("GET /api/v1/transfers", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "nextCursor": nil})
-	}))
+
 	s.mux.HandleFunc("GET /api/v1/external-sources", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, []any{})
 	}))
@@ -498,19 +496,6 @@ func (s *Server) handleV6DrivesRiskStatus(w http.ResponseWriter, _ *http.Request
 	WriteJSON(w, http.StatusOK, items)
 }
 
-func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"items":      []any{},
-		"nextCursor": nil,
-		"counts": map[string]int{
-			"all":      0,
-			"episode":  0,
-			"transfer": 0,
-			"conflict": 0,
-		},
-	})
-}
-
 func (s *Server) handleV6TelegramStats(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"configured":   false,
@@ -757,7 +742,13 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		Matched   int
 		CheckedAt string
 	}
+	type orderSummary struct {
+		ID            string
+		Status        string
+		FailureReason string
+	}
 	workSearches := make(map[string]searchSummary)
+	epOrders := make(map[string]orderSummary)
 	if s.store.Runtime != nil {
 		sRows, sErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
 			SELECT work_id, COUNT(*), COALESCE(SUM(matched), 0), MAX(updated_at)
@@ -771,6 +762,23 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 				var tot, mat int
 				if sRows.Scan(&wid, &tot, &mat, &ts) == nil {
 					workSearches[wid] = searchSummary{Total: tot, Matched: mat, CheckedAt: ts}
+				}
+			}
+		}
+		oRows, oErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
+			SELECT id, canonical_episode_id, status, failure_reason
+			FROM acquisition_order
+			WHERE status != 'cancelled'
+			ORDER BY updated_at DESC
+		`)
+		if oErr == nil {
+			defer oRows.Close()
+			for oRows.Next() {
+				var oid, epID, st, fr string
+				if oRows.Scan(&oid, &epID, &st, &fr) == nil {
+					if _, exists := epOrders[epID]; !exists {
+						epOrders[epID] = orderSummary{ID: oid, Status: st, FailureReason: fr}
+					}
 				}
 			}
 		}
@@ -810,6 +818,8 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 			}
 			group := "waiting"
 			reason := "待盘搜检索并补齐"
+			taskID := epID
+			requiresDecision := false
 			searches := make([]map[string]any, 0)
 			if ss, ok := workSearches[workID]; ok && ss.Total > 0 {
 				statusLabel := "缓存有效"
@@ -829,6 +839,21 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 					"checkedAt": ss.CheckedAt,
 				})
 			}
+			if ord, ok := epOrders[epID]; ok {
+				taskID = ord.ID
+				switch ord.Status {
+				case "waiting_user":
+					group = "review"
+					requiresDecision = true
+				case "queued", "running":
+					group = "processing"
+				case "failed":
+					group = "unavailable"
+				}
+				if strings.TrimSpace(ord.FailureReason) != "" {
+					reason = ord.FailureReason
+				}
+			}
 			counts["all"]++
 			counts[group]++
 			searchable++
@@ -840,11 +865,11 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 				"title":            title,
 				"season":           sn,
 				"episode":          en,
-				"taskId":           epID,
+				"taskId":           taskID,
 				"group":            group,
 				"reason":           reason,
 				"canSearch":        true,
-				"requiresDecision": false,
+				"requiresDecision": requiresDecision,
 				"firstSeenAt":      createdAt,
 				"nextSearchAt":     nil,
 				"airDate":          airDate,
@@ -1099,12 +1124,53 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	}
 	startEp, prefSrc, res, qual := parseSubPrefs(qualityJSON, sourceJSON)
 
+	episodeOrderMap := make(map[string]map[string]any)
+	tasksList := make([]map[string]any, 0)
+	activeTaskCount := 0
+	if s.store.Runtime != nil {
+		oRows, oErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
+			SELECT id, canonical_episode_id, stage, status, selected_resource_id, failure_code, failure_reason, retry_count, created_at, updated_at
+			FROM acquisition_order
+			WHERE work_id = ?
+			ORDER BY updated_at DESC
+		`, workID)
+		if oErr == nil {
+			defer oRows.Close()
+			for oRows.Next() {
+				var oid, epID, stg, st, selRes, fCode, fReason, cAt, uAt string
+				var rCnt int
+				if oRows.Scan(&oid, &epID, &stg, &st, &selRes, &fCode, &fReason, &rCnt, &cAt, &uAt) == nil {
+					tObj := map[string]any{
+						"id":                 oid,
+						"canonicalEpisodeId": epID,
+						"stage":              stg,
+						"state":              st,
+						"status":             st,
+						"selectedResourceId": emptyToNil(selRes),
+						"failureCode":        emptyToNil(fCode),
+						"failureReason":      emptyToNil(fReason),
+						"retryCount":         rCnt,
+						"createdAt":          cAt,
+						"updatedAt":          uAt,
+					}
+					tasksList = append(tasksList, tObj)
+					if st == "queued" || st == "running" || st == "waiting_user" || st == "waiting_resource" {
+						activeTaskCount++
+					}
+					if _, exists := episodeOrderMap[epID]; !exists && st != "cancelled" {
+						episodeOrderMap[epID] = tObj
+					}
+				}
+			}
+		}
+	}
+
 	episodes := make([]map[string]any, 0)
 	presentCount := 0
 	missingCount := 0
 	expectedCount := 0
 	epRows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `
-		SELECT e.season_number, e.episode_number, COALESCE(e.title, ''), COALESCE(e.air_date, ''),
+		SELECT e.id, e.season_number, e.episode_number, COALESCE(e.title, ''), COALESCE(e.air_date, ''),
 		       EXISTS(SELECT 1 FROM media_asset a WHERE a.episode_id = e.id AND a.status = 'active') AS present
 		FROM media_episode e
 		WHERE e.work_id = ?
@@ -1113,9 +1179,9 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	if qErr == nil {
 		defer epRows.Close()
 		for epRows.Next() {
+			var epID, epTitle, airDate string
 			var sn, en, present int
-			var epTitle, airDate string
-			if epRows.Scan(&sn, &en, &epTitle, &airDate, &present) != nil {
+			if epRows.Scan(&epID, &sn, &en, &epTitle, &airDate, &present) != nil {
 				continue
 			}
 			if season.Valid && int64(sn) != season.Int64 {
@@ -1123,6 +1189,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 			}
 			epStatus := "missing"
 			invState := "missing"
+			var taskIDVal any
 			if present == 1 {
 				epStatus = "completed"
 				invState = "present"
@@ -1131,6 +1198,14 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 				}
 			} else if en >= startEp {
 				missingCount++
+			}
+			if ord, ok := episodeOrderMap[epID]; ok {
+				taskIDVal = ord["id"]
+				if present == 0 {
+					if st, _ := ord["status"].(string); st != "" {
+						epStatus = st
+					}
+				}
 			}
 			if en >= startEp {
 				expectedCount++
@@ -1144,7 +1219,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 				"airState":       "due",
 				"inventoryState": invState,
 				"status":         epStatus,
-				"taskId":         nil,
+				"taskId":         taskIDVal,
 			})
 		}
 	}
@@ -1184,11 +1259,11 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		"inventoryState":  "current",
 		"posterURL":       formatPosterURL(posterPath),
 		"episodes":        episodes,
-		"tasks":           []any{},
+		"tasks":           tasksList,
 		"presentCount":    presentCount,
 		"expectedCount":   expectedCount,
 		"taskCount":       len(episodes),
-		"activeTaskCount": 0,
+		"activeTaskCount": activeTaskCount,
 		"missingCount":    missingCount,
 		"resourceRefresh": map[string]any{
 			"lastResult":     refreshResult,

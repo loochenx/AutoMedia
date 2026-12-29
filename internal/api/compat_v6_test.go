@@ -948,3 +948,256 @@ func TestV6SettingsPersistenceAndHotReload(t *testing.T) {
 		t.Fatalf("expected cleared secrets, got %s", rec.Body.String())
 	}
 }
+
+func TestV6DecisionInboxAndTaskControls(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenDualStore: %v", err)
+	}
+	defer ds.Close(ctx)
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := ds.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO media_work (id, media_type, primary_tmdb_id, title, original_title, updated_at)
+			VALUES ('tv:3003', 'tv', 3003, '遮天', 'Shrouding the Heavens', ?)
+		`, now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO media_episode (id, work_id, season_number, episode_number, air_date, title)
+			VALUES ('tv:3003:S01E01', 'tv:3003', 1, 1, '2023-05-03', '第 1 集'),
+			       ('tv:3003:S01E02', 'tv:3003', 1, 2, '2023-05-10', '第 2 集')
+		`); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(wctx, `
+			INSERT INTO subscription (id, work_id, season_number, status, quality_policy_json, source_pref_json, created_at, updated_at)
+			VALUES ('sub_3003', 'tv:3003', 1, 'active', '{}', '{}', ?, ?)
+		`, now, now)
+		return err
+	}); err != nil {
+		t.Fatalf("seed core: %v", err)
+	}
+
+	shareOK := "code115://sw_ok_3003"
+	shareDead := "code115://sw_dead_3003"
+	if err := ds.Runtime.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO acquisition_order (
+				id, work_id, canonical_episode_id, trigger_type, trigger_ref_id, lane, stage, status,
+				active_lock_key, failure_code, failure_reason, retry_count, created_at, updated_at
+			) VALUES (
+				'ord_3003_e1', 'tv:3003', 'tv:3003:S01E01', 'subscription', 'sub_3003', 'express', 'select', 'waiting_user',
+				'tv:3003:S01E01', 'ambiguous_source', '存在多个候选源需要人工选择', 0, ?, ?
+			)
+		`, now, now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO discovered_resource (
+				id, work_id, work_title, subscription_id, title, share_url, access_code,
+				link_type, provider, source_name, matched, blocked, resolve_reason,
+				coverage_label, link_state, published_at, checked_at, created_at, updated_at
+			) VALUES
+				('res_ok_1', 'tv:3003', '遮天', 'sub_3003', '遮天 S01E01 4K', ?, '1234', 'pan115_share', 'pansou', 'tg:zhetian', 1, 0, 'matched', 'S01E01', 'unchecked', ?, '', ?, ?),
+				('res_dead_1', 'tv:3003', '遮天', 'sub_3003', '遮天 S01E01 失效', ?, '', 'pan115_share', 'pansou', 'tg:zhetian', 1, 0, 'matched', 'S01E01', 'permanent_invalid', ?, '', ?, ?)
+		`, shareOK, now, now, now, shareDead, now, now, now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO transfer_execution (
+				id, provider, transfer_mode, canonical_link_key, source_url, idempotency_key,
+				isolated_dir_path, state, received_files_json, error_code, error_message, created_at, updated_at
+			) VALUES (
+				'tr_3003_1', 'pan115', 'share_receive', 'sw_ok_3003', ?, 'idem_3003_1',
+				'/MediaTemp/_am_job_tr_3003_1', 'ready', '[{"id":"f1","path":"/MediaTemp/_am_job_tr_3003_1/S01E01.mkv","state":"received"}]',
+				'', '', ?, ?
+			)
+		`, shareOK, now, now); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(wctx, `INSERT INTO order_transfer_link (order_id, transfer_id) VALUES ('ord_3003_e1', 'tr_3003_1')`)
+		return err
+	}); err != nil {
+		t.Fatalf("seed runtime: %v", err)
+	}
+
+	newShareCode := "sw_new_3003"
+	pansouSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/search":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"data": map[string]any{
+					"total": 1,
+					"merged_by_type": map[string]any{
+						"115": []map[string]any{
+							{"url": newShareCode, "note": "遮天 S01E01 2160P HQ", "source": "tg:fresh", "password": "abcd"},
+						},
+					},
+				},
+			})
+		case "/api/check/links":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{"url": shareOK, "state": "ok"},
+					{"url": "code115://" + newShareCode + "?password=abcd", "state": "ok"},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer pansouSrv.Close()
+
+	psClient := pansou.NewClient(pansou.Config{BaseURL: pansouSrv.URL})
+	lm := lifecycle.NewManager()
+	sse := NewSSEHub()
+	logs := logbuf.New(100)
+	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
+	jc := jobcenter.New(jobcenter.Config{})
+	jc.Start(1, 1)
+	defer jc.Drain(ctx)
+
+	orch := orchestrator.New(ds, jc, psClient, sse, orchestrator.Config{ShadowMode: true})
+	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	srv.AttachStore(ds)
+	srv.AttachOrchestrator(orch)
+	srv.AttachClients(nil, psClient)
+	srv.AttachLogBuffer(logs)
+	h := srv.Handler()
+
+	// Login
+	loginBody, _ := json.Marshal(map[string]any{"username": "automedia", "password": "automedia"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	var loginResp struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+	cookie := rr.Result().Cookies()[0]
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		rq := httptest.NewRequest(method, path, rdr)
+		rq.AddCookie(cookie)
+		if method != http.MethodGet {
+			rq.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, rq)
+		return rec
+	}
+
+	// 1. Decision Inbox, Reviews Page & Upgrade Reviews
+	rec := doReq(http.MethodGet, "/api/v1/reviews/inbox?scope=all&limit=20", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ord_3003_e1") || !strings.Contains(rec.Body.String(), "遮天 S01E01") {
+		t.Fatalf("reviews inbox = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodGet, "/api/v1/reviews/page?limit=10", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ord_3003_e1") {
+		t.Fatalf("reviews page = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodGet, "/api/v1/reviews?scope=upgrade", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reviews upgrade = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Subscription detail & gaps expose real taskId
+	rec = doReq(http.MethodGet, "/api/v1/subscriptions/sub_3003", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ord_3003_e1") {
+		t.Fatalf("sub detail missing real taskId: %s", rec.Body.String())
+	}
+	rec = doReq(http.MethodGet, "/api/v1/subscriptions/gaps?subscriptionId=sub_3003", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"group":"review"`) {
+		t.Fatalf("sub gaps missing review group: %s", rec.Body.String())
+	}
+
+	// 3. Task detail, candidates, refresh & check
+	rec = doReq(http.MethodGet, "/api/v1/tasks/ord_3003_e1", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"stage":"select"`) {
+		t.Fatalf("task detail = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodGet, "/api/v1/tasks/ord_3003_e1/candidates", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "res_ok_1") {
+		t.Fatalf("task candidates = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/candidates/refresh", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "tg:fresh") {
+		t.Fatalf("candidates refresh = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/candidates/check", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"checked":2`) {
+		t.Fatalf("candidates check = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Select candidate: reject dead without force (409), reject stale expectedDecisionAt (409), succeed in shadow mode
+	if rec := doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/select-candidate", map[string]any{"candidateId": "res_dead_1"}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for dead candidate without force, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/select-candidate", map[string]any{"candidateId": "res_ok_1", "expectedDecisionAt": "1999-01-01T00:00:00Z"}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for stale expectedDecisionAt, got %d", rec.Code)
+	}
+	rec = doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/select-candidate", map[string]any{"candidateId": "res_ok_1", "expectedDecisionAt": now})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"shadow_recorded"`) {
+		t.Fatalf("select candidate shadow = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Transfer files, prior-file preflight & shadow-guarded write endpoints
+	rec = doReq(http.MethodGet, "/api/v1/tasks/ord_3003_e1/transfer-files?verify=true", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "S01E01.mkv") {
+		t.Fatalf("transfer files = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodGet, "/api/v1/tasks/ord_3003_e1/prior-file-preflight", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"reasonCode":"no_local_candidate"`) {
+		t.Fatalf("prior-file-preflight = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	for _, act := range []string{"confirm-file", "adopt-existing", "replace-source", "recheck-transfer-files"} {
+		if rec := doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/"+act, map[string]any{}); rec.Code != http.StatusConflict {
+			t.Fatalf("expected 409 shadow guard for %s, got %d", act, rec.Code)
+		}
+	}
+
+	// 6. Retry, Batch Retry (including virtual episode ID) & Cancel
+	if rec := doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/retry", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"retryCount":1`) {
+		t.Fatalf("task retry = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/tasks/batch-retry", map[string]any{"taskIds": []string{"ord_3003_e1", "tv:3003:S01E02"}}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"retried":2`) {
+		t.Fatalf("batch retry = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/cancel", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"cancelled"`) {
+		t.Fatalf("task cancel = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Transfer Batch List & Detail
+	if rec := doReq(http.MethodGet, "/api/v1/transfers", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "tr_3003_1") {
+		t.Fatalf("transfers list = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/transfers/tr_3003_1", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"work_title":"遮天"`) || !strings.Contains(rec.Body.String(), "S01E01.mkv") {
+		t.Fatalf("transfer detail = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 8. Pack Fill endpoints (shadow-guarded)
+	if rec := doReq(http.MethodGet, "/api/v1/subscriptions/sub_3003/pack/scan", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"scan":null`) {
+		t.Fatalf("pack scan resume = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/subscriptions/sub_3003/pack/scan", map[string]any{"url": shareOK}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 shadow guard for pack scan start, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/subscriptions/sub_3003/pack/commit", map[string]any{"url": shareOK}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 shadow guard for pack commit, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/subscriptions/sub_3003/pack/operations/missing_op", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown pack operation, got %d", rec.Code)
+	}
+}
