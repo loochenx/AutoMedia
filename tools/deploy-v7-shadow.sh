@@ -56,6 +56,37 @@ ls -lh '$SHADOW_ROOT/data/'
 if [ -f '$LIVE_ROOT/.env' ]; then
   grep -E '^AUTOMEDIA_ADMIN_(USERNAME|PASSWORD)=' '$LIVE_ROOT/.env' > '$SHADOW_ROOT/.env' || true
 fi
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+live_data = Path('$LIVE_ROOT/data')
+shadow_env = Path('$SHADOW_ROOT/.env')
+lines = []
+if shadow_env.exists():
+    lines = [l for l in shadow_env.read_text().splitlines() if l.strip()]
+
+cfg_path = live_data / 'config.json'
+sec_path = live_data / 'secrets.json'
+cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+sec = json.loads(sec_path.read_text()) if sec_path.exists() else {}
+
+def add(k, v):
+    if v is not None and str(v).strip() != '':
+        lines.append(f'{k}={str(v).strip()}')
+
+# Strictly read-only config sync: TMDB + PanSou + Shadow Mode flag. Never copy 115 cookies!
+add('AUTOMEDIA_SHADOW_MODE', 'true')
+add('AUTOMEDIA_TMDB_API_KEY', sec.get('tmdb.api_key'))
+add('AUTOMEDIA_TMDB_BASE_URL', cfg.get('tmdbAPIBaseURL'))
+add('AUTOMEDIA_TMDB_USE_PROXY', 'true' if cfg.get('tmdbUseProxy') else 'false')
+add('AUTOMEDIA_PANSOU_URL', cfg.get('pansouAPIAddress'))
+add('AUTOMEDIA_PANSOU_TOKEN', sec.get('pansou.token'))
+add('HTTP_PROXY', cfg.get('httpProxy'))
+add('HTTPS_PROXY', cfg.get('httpProxy'))
+
+shadow_env.write_text('\n'.join(lines) + '\n')
+PY
 chmod 600 '$SHADOW_ROOT/.env' 2>/dev/null || true
 "
 

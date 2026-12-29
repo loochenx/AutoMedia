@@ -27,16 +27,19 @@ type Config struct {
 
 // ReconcileSummary captures the outcome of one subscription reconciliation run.
 type ReconcileSummary struct {
-	JobID            string `json:"job_id"`
-	SubscriptionID   string `json:"subscription_id"`
-	WorkID           string `json:"work_id"`
-	WorkTitle        string `json:"work_title"`
-	PresentEpisodes  int    `json:"present_episodes"`
-	PlannedOrders    int    `json:"planned_orders"`
-	PanSouHits       int    `json:"pansou_hits"`
-	MatchedHits      int    `json:"matched_hits"`
-	ShadowMode       bool   `json:"shadow_mode"`
-	CompletedAt      string `json:"completed_at"`
+	JobID           string   `json:"job_id"`
+	SubscriptionID  string   `json:"subscription_id"`
+	WorkID          string   `json:"work_id"`
+	WorkTitle       string   `json:"work_title"`
+	Source          string   `json:"source,omitempty"`
+	PresentEpisodes int      `json:"present_episodes"`
+	PlannedOrders   int      `json:"planned_orders"`
+	PanSouHits      int      `json:"pansou_hits"`
+	MatchedHits     int      `json:"matched_hits"`
+	BlockedHits     int      `json:"blocked_hits,omitempty"`
+	SampleHits      []string `json:"sample_hits,omitempty"`
+	ShadowMode      bool     `json:"shadow_mode"`
+	CompletedAt     string   `json:"completed_at"`
 }
 
 // Orchestrator connects Core 1 (identity), Core 2 (reconciler + coalescer + executor),
@@ -164,7 +167,7 @@ func (o *Orchestrator) EnqueueReconcile(ctx context.Context, subID string, lane 
 		Lane: lane,
 		Kind: "subscription_reconcile",
 		Run: func(runCtx context.Context) error {
-			return o.executeReconcile(runCtx, jobID, subID, lane)
+			return o.executeReconcile(runCtx, jobID, subID, lane, triggerSource)
 		},
 	})
 	if err != nil {
@@ -244,7 +247,7 @@ func (o *Orchestrator) EnqueueSweepAll(ctx context.Context) (int, error) {
 	return count, nil
 }
 
-func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string, lane jobcenter.Lane) error {
+func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string, lane jobcenter.Lane, triggerSource string) error {
 	_ = o.markJobStatus(ctx, jobID, "running", "", nil)
 
 	var workID, title string
@@ -319,19 +322,23 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 	}
 	planned := pipeline.ReconcileDesiredEpisodes(desired, assetStates, activeLocks, pipeLane, 3)
 
-	// 3. Optional live PanSou search + Core 1 deterministic resolution (strictly read-only in shadow mode).
+	// 3. Live read-only PanSou search + Core 1 deterministic resolution (runs when missing episodes exist or prewarm is triggered).
 	pansouHits := 0
 	matchedHits := 0
-	if o.pansou != nil && len(planned) > 0 {
+	blockedHits := 0
+	sampleHits := make([]string, 0, 3)
+	if o.pansou != nil && (len(planned) > 0 || triggerSource == "prewarm") {
 		o.publish("order.stage", map[string]any{
 			"job_id":     jobID,
 			"lane":       string(lane),
 			"stage":      "search",
 			"work_title": title,
-			"message":    fmt.Sprintf("正在检索《%s》的可用资源…", title),
+			"message":    fmt.Sprintf("正在通过 PanSou 检索《%s》并执行 Core 1 识别…", title),
 		})
 		hits, sErr := o.pansou.Search(ctx, title, false)
-		if sErr == nil {
+		if sErr != nil {
+			slog.Warn("pansou search failed during reconcile", "work", title, "error", sErr)
+		} else {
 			pansouHits = len(hits)
 			workCtx := identity.WorkContext{
 				WorkID:        workID,
@@ -349,6 +356,11 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 				})
 				if res.Matched {
 					matchedHits++
+					if len(sampleHits) < 3 {
+						sampleHits = append(sampleHits, fmt.Sprintf("[%s] %s", h.Source, h.Title))
+					}
+				} else if strings.HasPrefix(res.Reason, "blocked_sibling") {
+					blockedHits++
 				}
 			}
 		}
@@ -359,10 +371,13 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 		SubscriptionID:  subID,
 		WorkID:          workID,
 		WorkTitle:       title,
+		Source:          triggerSource,
 		PresentEpisodes: presentCount,
 		PlannedOrders:   len(planned),
 		PanSouHits:      pansouHits,
 		MatchedHits:     matchedHits,
+		BlockedHits:     blockedHits,
+		SampleHits:      sampleHits,
 		ShadowMode:      o.cfg.ShadowMode,
 		CompletedAt:     time.Now().UTC().Format(time.RFC3339),
 	}
@@ -372,15 +387,24 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 	// Emit completion SSE event so ExpressLivePill updates in real time.
 	if lane == jobcenter.LaneExpress {
 		msg := fmt.Sprintf("《%s》对账完成：库中已有 %d 集，待补 %d 集", title, presentCount, len(planned))
+		if pansouHits > 0 {
+			msg += fmt.Sprintf(" · 盘搜 %d 条，识别命中 %d 条", pansouHits, matchedHits)
+			if blockedHits > 0 {
+				msg += fmt.Sprintf("（拦截同族 %d 条）", blockedHits)
+			}
+		}
 		if o.cfg.ShadowMode {
-			msg += "（影子只读模式）"
+			msg += "（影子只读）"
 		}
 		o.publish("express.ready", map[string]any{
-			"job_id":     jobID,
-			"lane":       string(lane),
-			"work_title": title,
-			"count":      presentCount,
-			"message":    msg,
+			"job_id":       jobID,
+			"lane":         string(lane),
+			"work_title":   title,
+			"count":        presentCount,
+			"pansou_hits":  pansouHits,
+			"matched_hits": matchedHits,
+			"blocked_hits": blockedHits,
+			"message":      msg,
 		})
 	}
 	return nil

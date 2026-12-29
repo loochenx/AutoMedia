@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"automedia/internal/adapter/tmdb"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/storage/db"
 )
@@ -153,6 +154,11 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/reconcile", s.withV6Auth(s.handleV6SubscriptionReconcile))
 	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/prewarm", s.withV6Auth(s.handleV6SubscriptionPrewarm))
 
+	// Discovery (Live TMDB Search & Details)
+	s.mux.HandleFunc("GET /api/v1/discovery/search", s.withV6Auth(s.handleV6DiscoverySearch))
+	s.mux.HandleFunc("GET /api/v1/discovery/tv/{tmdbId}/seasons/{season}/subscription-preview", s.withV6Auth(s.handleV6SubscriptionPreview))
+	s.mux.HandleFunc("GET /api/v1/discovery/{mediaType}/{tmdbId}", s.withV6Auth(s.handleV6DiscoveryDetail))
+
 	// Library, Assets, Temp Import & Upgrades
 	s.mux.HandleFunc("GET /api/v1/library", s.withV6Auth(s.handleV6LibraryList))
 	s.mux.HandleFunc("POST /api/v1/library/scan", s.withV6Auth(s.handleV6LibraryScan))
@@ -234,6 +240,8 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("POST /api/v1/notifications/read", s.withV6Auth(s.handleV6NotificationsAck))
 	s.mux.HandleFunc("POST /api/v1/notifications/clear", s.withV6Auth(s.handleV6NotificationsAck))
 	s.mux.HandleFunc("GET /api/v1/settings", s.withV6Auth(s.handleV6SettingsGet))
+	s.mux.HandleFunc("POST /api/v1/settings/test/pansou", s.withV6Auth(s.handleV6TestPansou))
+	s.mux.HandleFunc("POST /api/v1/settings/test/tmdb", s.withV6Auth(s.handleV6TestTMDB))
 }
 
 func (s *Server) withV6Auth(next http.HandlerFunc) http.HandlerFunc {
@@ -684,7 +692,7 @@ func (s *Server) handleV6Logs(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) handleV6Dashboard(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 	var subsCount, worksCount, activeTasks, completedTasks, failedTasks int
 	if s.store != nil && s.store.Core != nil {
 		_ = s.store.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM subscription WHERE status != 'archived'`).Scan(&subsCount)
@@ -696,13 +704,41 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, _ *http.Request) {
 		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM acquisition_order WHERE status = 'failed'`).Scan(&failedTasks)
 	}
 
+	pansouConn := map[string]any{
+		"configured":    false,
+		"healthy":       false,
+		"ready":         false,
+		"authEnabled":   false,
+		"pluginCount":   0,
+		"channelCount":  0,
+		"lastCheckedAt": nil,
+		"errorCode":     nil,
+	}
+	if s.psClient != nil && s.psClient.BaseURL() != "" {
+		pansouConn["configured"] = true
+		pansouConn["lastCheckedAt"] = time.Now().UTC().Format(time.RFC3339)
+		probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		info, err := s.psClient.HealthDetails(probeCtx)
+		cancel()
+		if err == nil {
+			pansouConn["healthy"] = true
+			pansouConn["ready"] = true
+			pansouConn["authEnabled"] = info.AuthEnabled
+			pansouConn["pluginCount"] = info.PluginCount
+			pansouConn["channelCount"] = info.ChannelCount
+		} else {
+			pansouConn["errorCode"] = "unreachable"
+		}
+	}
+	tmdbConfigured := s.tmdbClient != nil || os.Getenv("AUTOMEDIA_TMDB_API_KEY") != ""
+
 	drives := s.loadCloudDrives()
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"connections": map[string]any{
 			"inventory": map[string]any{"configured": true, "ready": true, "status": "ok"},
 			"pan115":    drives,
-			"pansou":    map[string]any{"configured": false, "ready": false},
-			"tmdb":      map[string]any{"configured": os.Getenv("AUTOMEDIA_TMDB_API_KEY") != "", "ready": os.Getenv("AUTOMEDIA_TMDB_API_KEY") != ""},
+			"pansou":    pansouConn,
+			"tmdb":      map[string]any{"configured": tmdbConfigured, "ready": tmdbConfigured},
 			"telegram":  map[string]any{"configured": false, "ready": false},
 		},
 		"stats": map[string]any{
@@ -1192,14 +1228,25 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 	case "subscription_reconcile":
 		module = "subscriptions"
 		function = "reconcile"
-		title = "订阅对账"
+		label := "订阅对账"
+		if source == "prewarm" {
+			function = "prewarm"
+			label = "资源预热"
+		}
+		title = label
 		if payload != nil {
 			if wt, ok := payload["work_title"].(string); ok && wt != "" {
-				title = "订阅对账 · " + wt
+				title = label + " · " + wt
 			}
 			if present, ok := payload["present_episodes"].(float64); ok {
 				planned, _ := payload["planned_orders"].(float64)
 				summary = fmt.Sprintf("库中 %d 集，待补 %d 集", int(present), int(planned))
+				pansouHits, hasHits := payload["pansou_hits"].(float64)
+				if hasHits && (pansouHits > 0 || source == "prewarm") {
+					matched, _ := payload["matched_hits"].(float64)
+					blocked, _ := payload["blocked_hits"].(float64)
+					summary += fmt.Sprintf(" · 盘搜 %d 条（命中 %d，拦截 %d）", int(pansouHits), int(matched), int(blocked))
+				}
 				if shadow, _ := payload["shadow_mode"].(bool); shadow {
 					summary += "（影子只读）"
 				}
@@ -1421,17 +1468,37 @@ func (s *Server) handleV6NotificationsAck(w http.ResponseWriter, _ *http.Request
 }
 
 func (s *Server) handleV6SettingsGet(w http.ResponseWriter, _ *http.Request) {
-	tmdbBase := "https" + "://api.themoviedb.org/3"
+	tmdbDefault := "https" + "://api.themoviedb.org/3"
+	tmdbAlt := "https" + "://api.tmdb.org/3"
+	tmdbBase := strings.TrimSpace(os.Getenv("AUTOMEDIA_TMDB_BASE_URL"))
+	if s.tmdbClient != nil && s.tmdbClient.BaseURL() != "" {
+		tmdbBase = s.tmdbClient.BaseURL()
+	}
+	if tmdbBase == "" {
+		tmdbBase = tmdbDefault
+	}
+	choices := []string{tmdbDefault, tmdbAlt}
+	if tmdbBase != tmdbDefault && tmdbBase != tmdbAlt {
+		choices = append(choices, tmdbBase)
+	}
+	tmdbUseProxy := strings.EqualFold(os.Getenv("AUTOMEDIA_TMDB_USE_PROXY"), "true") || os.Getenv("AUTOMEDIA_TMDB_USE_PROXY") == "1"
+	pansouURL := strings.TrimSpace(os.Getenv("AUTOMEDIA_PANSOU_URL"))
+	if s.psClient != nil && s.psClient.BaseURL() != "" {
+		pansouURL = s.psClient.BaseURL()
+	}
+	pansouTokenConfigured := (s.psClient != nil && s.psClient.HasToken()) || os.Getenv("AUTOMEDIA_PANSOU_TOKEN") != ""
+	tmdbConfigured := s.tmdbClient != nil || os.Getenv("AUTOMEDIA_TMDB_API_KEY") != ""
+
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"assetDelivery":               map[string]any{},
 		"inventory":                   map[string]any{},
-		"tmdbAPIKeyConfigured":        os.Getenv("AUTOMEDIA_TMDB_API_KEY") != "",
+		"tmdbAPIKeyConfigured":        tmdbConfigured,
 		"redirectBaseURL":             "",
 		"tmdbAPIBaseURL":              tmdbBase,
-		"tmdbAPIBaseURLChoices":       []string{tmdbBase},
-		"tmdbUseProxy":                false,
-		"pansouAPIAddress":            os.Getenv("AUTOMEDIA_PANSOU_URL"),
-		"pansouTokenConfigured":       os.Getenv("AUTOMEDIA_PANSOU_TOKEN") != "",
+		"tmdbAPIBaseURLChoices":       choices,
+		"tmdbUseProxy":                tmdbUseProxy,
+		"pansouAPIAddress":            pansouURL,
+		"pansouTokenConfigured":       pansouTokenConfigured,
 		"monitoredTgChannels":         "",
 		"strReplaceRules":             []any{},
 		"httpProxy":                   os.Getenv("HTTP_PROXY"),
@@ -1448,5 +1515,376 @@ func (s *Server) handleV6SettingsGet(w http.ResponseWriter, _ *http.Request) {
 		"jobRetentionDays":            14,
 		"taskEventRetentionDays":      14,
 		"logBufferSize":               500,
+	})
+}
+
+func (s *Server) handleV6TestPansou(w http.ResponseWriter, r *http.Request) {
+	if s.psClient == nil || s.psClient.BaseURL() == "" {
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"status":       "error",
+			"message":      "未配置盘搜 API 地址",
+			"authEnabled":  false,
+			"pluginCount":  0,
+			"channelCount": 0,
+			"plugins":      []string{},
+			"channels":     []string{},
+		})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	info, err := s.psClient.HealthDetails(ctx)
+	if err != nil {
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"status":       "error",
+			"message":      fmt.Sprintf("盘搜连接失败：%v", err),
+			"authEnabled":  false,
+			"pluginCount":  0,
+			"channelCount": 0,
+			"plugins":      []string{},
+			"channels":     []string{},
+		})
+		return
+	}
+	plugins := info.Plugins
+	if plugins == nil {
+		plugins = []string{}
+	}
+	channels := info.Channels
+	if channels == nil {
+		channels = []string{}
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"status":       "ok",
+		"message":      fmt.Sprintf("连接正常 · %d 个插件 · %d 个频道", info.PluginCount, info.ChannelCount),
+		"authEnabled":  info.AuthEnabled,
+		"pluginCount":  info.PluginCount,
+		"channelCount": info.ChannelCount,
+		"plugins":      plugins,
+		"channels":     channels,
+	})
+}
+
+func (s *Server) handleV6TestTMDB(w http.ResponseWriter, r *http.Request) {
+	if s.tmdbClient == nil {
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"status":  "error",
+			"message": "未配置 TMDB API Key",
+		})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	if err := s.tmdbClient.Ping(ctx); err != nil {
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"status":  "error",
+			"message": fmt.Sprintf("TMDB 连接失败：%v", err),
+		})
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"message": "TMDB 连接正常",
+	})
+}
+
+func yearFromDate(d string) any {
+	if len(d) >= 4 {
+		if y, err := strconv.Atoi(d[:4]); err == nil && y > 1800 {
+			return y
+		}
+	}
+	return nil
+}
+
+func (s *Server) lookupLocalWorkState(ctx context.Context, mediaType string, tmdbID int) (subscribed bool, subID any, inLibrary bool) {
+	if s.store == nil || s.store.Core == nil {
+		return false, nil, false
+	}
+	workID := fmt.Sprintf("%s:%d", mediaType, tmdbID)
+	var sid string
+	if err := s.store.Core.ReadDB().QueryRowContext(ctx,
+		`SELECT id FROM subscription WHERE work_id = ? AND status != 'archived' ORDER BY created_at DESC LIMIT 1`,
+		workID,
+	).Scan(&sid); err == nil && sid != "" {
+		subscribed = true
+		subID = sid
+	}
+	var assetCnt int
+	if err := s.store.Core.ReadDB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM media_asset WHERE work_id = ? AND status = 'active'`,
+		workID,
+	).Scan(&assetCnt); err == nil && assetCnt > 0 {
+		inLibrary = true
+	}
+	return subscribed, subID, inLibrary
+}
+
+func (s *Server) formatDiscoverySearchItem(ctx context.Context, mediaType string, r tmdb.SearchResult) map[string]any {
+	dateStr := r.FirstAirDate
+	if mediaType == "movie" {
+		dateStr = r.ReleaseDate
+	}
+	posterURL := formatPosterURL(r.PosterPath)
+	subscribed, subID, inLibrary := s.lookupLocalWorkState(ctx, mediaType, r.ID)
+	return map[string]any{
+		"id":                  r.ID,
+		"tmdbId":              r.ID,
+		"mediaType":           mediaType,
+		"kind":                mediaType,
+		"title":               r.Title,
+		"name":                r.Title,
+		"originalTitle":       r.OriginalTitle,
+		"firstAirDate":        r.FirstAirDate,
+		"releaseDate":         r.ReleaseDate,
+		"year":                yearFromDate(dateStr),
+		"posterPath":          r.PosterPath,
+		"posterURL":           posterURL,
+		"posterUrl":           posterURL,
+		"subscribed":          subscribed,
+		"subscriptionTracked": subscribed,
+		"subscriptionId":      subID,
+		"inLibrary":           inLibrary,
+	}
+}
+
+func (s *Server) handleV6DiscoverySearch(w http.ResponseWriter, r *http.Request) {
+	query := strings.TrimSpace(r.URL.Query().Get("query"))
+	if query == "" {
+		query = strings.TrimSpace(r.URL.Query().Get("q"))
+	}
+	if query == "" {
+		WriteJSON(w, http.StatusOK, []any{})
+		return
+	}
+	if s.tmdbClient == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "未配置 TMDB API Key"})
+		return
+	}
+	kind := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind")))
+	if kind == "" {
+		kind = strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mediaType")))
+	}
+	year, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("year")))
+
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+
+	items := make([]map[string]any, 0)
+	if kind == "" || kind == "all" || kind == "tv" {
+		if tvHits, err := s.tmdbClient.SearchTV(ctx, query, year); err == nil {
+			for _, hit := range tvHits {
+				items = append(items, s.formatDiscoverySearchItem(ctx, "tv", hit))
+				if len(items) >= 20 {
+					break
+				}
+			}
+		} else if kind == "tv" {
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("TMDB 搜索失败：%v", err)})
+			return
+		}
+	}
+	if kind == "" || kind == "all" || kind == "movie" {
+		if movieHits, err := s.tmdbClient.SearchMovie(ctx, query, year); err == nil {
+			for _, hit := range movieHits {
+				items = append(items, s.formatDiscoverySearchItem(ctx, "movie", hit))
+				if len(items) >= 30 {
+					break
+				}
+			}
+		} else if kind == "movie" {
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("TMDB 搜索失败：%v", err)})
+			return
+		}
+	}
+	WriteJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleV6DiscoveryDetail(w http.ResponseWriter, r *http.Request) {
+	if s.tmdbClient == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "未配置 TMDB API Key"})
+		return
+	}
+	mediaType := strings.ToLower(strings.TrimSpace(r.PathValue("mediaType")))
+	tmdbID, err := strconv.Atoi(strings.TrimSpace(r.PathValue("tmdbId")))
+	if err != nil || tmdbID <= 0 || (mediaType != "tv" && mediaType != "movie") {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "无效的媒体标识"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+
+	subscribed, subID, inLibrary := s.lookupLocalWorkState(ctx, mediaType, tmdbID)
+	workID := fmt.Sprintf("%s:%d", mediaType, tmdbID)
+
+	var wholeSeriesSubID any
+	var archivedSubID any
+	seasonSubMap := make(map[int]string)
+	seasonArchivedMap := make(map[int]string)
+	if s.store != nil && s.store.Core != nil {
+		rows, qErr := s.store.Core.ReadDB().QueryContext(ctx,
+			`SELECT id, season_number, status FROM subscription WHERE work_id = ?`, workID,
+		)
+		if qErr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var sid, st string
+				var sn sql.NullInt64
+				if rows.Scan(&sid, &sn, &st) == nil {
+					if st == "archived" {
+						if sn.Valid {
+							seasonArchivedMap[int(sn.Int64)] = sid
+						} else if archivedSubID == nil {
+							archivedSubID = sid
+						}
+					} else {
+						if sn.Valid {
+							seasonSubMap[int(sn.Int64)] = sid
+						} else {
+							wholeSeriesSubID = sid
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if mediaType == "movie" {
+		details, err := s.tmdbClient.MovieDetails(ctx, tmdbID, false)
+		if err != nil {
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("获取电影详情失败：%v", err)})
+			return
+		}
+		genres := details.Genres
+		if genres == nil {
+			genres = []string{}
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"id":                        details.ID,
+			"tmdbId":                    details.ID,
+			"mediaType":                 "movie",
+			"title":                     details.Title,
+			"name":                      details.Title,
+			"originalTitle":             details.OriginalTitle,
+			"overview":                  details.Overview,
+			"status":                    details.Status,
+			"firstAirDate":              "",
+			"releaseDate":               details.ReleaseDate,
+			"posterPath":                details.PosterPath,
+			"posterURL":                 formatPosterURL(details.PosterPath),
+			"rating":                    details.Rating,
+			"runtime":                   details.Runtime,
+			"genres":                    genres,
+			"seasons":                   []any{},
+			"subscribed":                subscribed,
+			"subscriptionId":            subID,
+			"wholeSeriesSubscriptionId": wholeSeriesSubID,
+			"archivedSubscriptionId":    archivedSubID,
+			"inLibrary":                 inLibrary,
+		})
+		return
+	}
+
+	details, err := s.tmdbClient.TVDetails(ctx, tmdbID, false)
+	if err != nil {
+		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("获取剧集详情失败：%v", err)})
+		return
+	}
+	genres := details.Genres
+	if genres == nil {
+		genres = []string{}
+	}
+	seasons := make([]map[string]any, 0, len(details.Seasons))
+	for _, sn := range details.Seasons {
+		var sSubID any
+		if id, ok := seasonSubMap[sn.SeasonNumber]; ok {
+			sSubID = id
+		}
+		var sArchID any
+		if id, ok := seasonArchivedMap[sn.SeasonNumber]; ok {
+			sArchID = id
+		}
+		seasons = append(seasons, map[string]any{
+			"season":                 sn.SeasonNumber,
+			"name":                   sn.Name,
+			"episodeCount":           sn.EpisodeCount,
+			"subscriptionId":         sSubID,
+			"archivedSubscriptionId": sArchID,
+		})
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"id":                        details.ID,
+		"tmdbId":                    details.ID,
+		"mediaType":                 "tv",
+		"title":                     details.Name,
+		"name":                      details.Name,
+		"originalTitle":             details.OriginalName,
+		"overview":                  details.Overview,
+		"status":                    details.Status,
+		"firstAirDate":              details.FirstAirDate,
+		"releaseDate":               "",
+		"posterPath":                details.PosterPath,
+		"posterURL":                 formatPosterURL(details.PosterPath),
+		"rating":                    details.Rating,
+		"runtime":                   nil,
+		"genres":                    genres,
+		"seasons":                   seasons,
+		"subscribed":                subscribed,
+		"subscriptionId":            subID,
+		"wholeSeriesSubscriptionId": wholeSeriesSubID,
+		"archivedSubscriptionId":    archivedSubID,
+		"inLibrary":                 inLibrary,
+	})
+}
+
+func (s *Server) handleV6SubscriptionPreview(w http.ResponseWriter, r *http.Request) {
+	tmdbID, err := strconv.Atoi(strings.TrimSpace(r.PathValue("tmdbId")))
+	seasonNum, err2 := strconv.Atoi(strings.TrimSpace(r.PathValue("season")))
+	if err != nil || err2 != nil || tmdbID <= 0 || seasonNum < 0 {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "无效的季数参数"})
+		return
+	}
+	airedCount := 0
+	scheduleState := "unknown"
+	if s.tmdbClient != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		details, dErr := s.tmdbClient.TVDetails(ctx, tmdbID, false)
+		cancel()
+		if dErr == nil {
+			for _, sn := range details.Seasons {
+				if sn.SeasonNumber == seasonNum {
+					airedCount = sn.EpisodeCount
+					scheduleState = "known"
+					break
+				}
+			}
+		}
+	}
+	presentCount := 0
+	inventoryState := "current"
+	if s.store != nil && s.store.Core != nil {
+		workID := fmt.Sprintf("tv:%d", tmdbID)
+		_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `
+			SELECT COUNT(DISTINCT e.episode_number)
+			FROM media_asset a
+			JOIN media_episode e ON e.id = a.episode_id
+			WHERE a.work_id = ? AND a.status = 'active' AND e.season_number = ?
+		`, workID, seasonNum).Scan(&presentCount)
+	}
+	missingCount := airedCount - presentCount
+	if missingCount < 0 {
+		missingCount = 0
+	}
+	followFrom := presentCount + 1
+	if followFrom < 1 {
+		followFrom = 1
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"scheduleState":     scheduleState,
+		"inventoryState":    inventoryState,
+		"airedCount":        airedCount,
+		"presentCount":      presentCount,
+		"missingCount":      missingCount,
+		"followFromEpisode": followFrom,
 	})
 }

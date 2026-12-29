@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"automedia/internal/adapter/pan115"
+	"automedia/internal/adapter/pansou"
+	"automedia/internal/adapter/tmdb"
 	"automedia/internal/identity"
 	"automedia/internal/runtime/lifecycle"
 	"automedia/internal/runtime/orchestrator"
@@ -21,6 +23,8 @@ type Server struct {
 	panCoord   *pan115.Coordinator
 	store      *db.DualStore
 	orch       *orchestrator.Orchestrator
+	tmdbClient *tmdb.Client
+	psClient   *pansou.Client
 	v6         *v6CompatState
 	webDistDir string
 	version    string
@@ -74,6 +78,12 @@ func (s *Server) AttachStore(store *db.DualStore) {
 // AttachOrchestrator wires the live v7 background orchestrator into API handlers.
 func (s *Server) AttachOrchestrator(orch *orchestrator.Orchestrator) {
 	s.orch = orch
+}
+
+// AttachClients wires read-only TMDB and PanSou clients into API handlers.
+func (s *Server) AttachClients(tc *tmdb.Client, ps *pansou.Client) {
+	s.tmdbClient = tc
+	s.psClient = ps
 }
 
 func (s *Server) routes() {

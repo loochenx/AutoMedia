@@ -49,8 +49,23 @@ type TVDetails struct {
 	FirstAirDate string          `json:"first_air_date"`
 	PosterPath   string          `json:"poster_path"`
 	Overview     string          `json:"overview"`
+	Rating       float64         `json:"rating,omitempty"`
+	Genres       []string        `json:"genres,omitempty"`
 	Seasons      []SeasonSummary `json:"seasons"`
 	SnapshotHash string          `json:"snapshot_hash"`
+}
+
+type MovieDetails struct {
+	ID            int      `json:"id"`
+	Title         string   `json:"title"`
+	OriginalTitle string   `json:"original_title"`
+	Status        string   `json:"status"`
+	ReleaseDate   string   `json:"release_date"`
+	PosterPath    string   `json:"poster_path"`
+	Overview      string   `json:"overview"`
+	Runtime       int      `json:"runtime,omitempty"`
+	Rating        float64  `json:"rating,omitempty"`
+	Genres        []string `json:"genres,omitempty"`
 }
 
 type EpisodeGroup struct {
@@ -67,10 +82,11 @@ type cacheEntry[T any] struct {
 }
 
 type Client struct {
-	cfg     Config
-	http    *http.Client
-	mu      sync.RWMutex
-	tvCache map[int]cacheEntry[TVDetails]
+	cfg        Config
+	http       *http.Client
+	mu         sync.RWMutex
+	tvCache    map[int]cacheEntry[TVDetails]
+	movieCache map[int]cacheEntry[MovieDetails]
 }
 
 func NewClient(cfg Config) *Client {
@@ -86,10 +102,18 @@ func NewClient(cfg Config) *Client {
 		hc = &http.Client{Timeout: 15 * time.Second}
 	}
 	return &Client{
-		cfg:     cfg,
-		http:    hc,
-		tvCache: make(map[int]cacheEntry[TVDetails]),
+		cfg:        cfg,
+		http:       hc,
+		tvCache:    make(map[int]cacheEntry[TVDetails]),
+		movieCache: make(map[int]cacheEntry[MovieDetails]),
 	}
+}
+
+func (c *Client) BaseURL() string {
+	if c == nil {
+		return ""
+	}
+	return c.cfg.BaseURL
 }
 
 func (c *Client) getJSON(ctx context.Context, path string, params url.Values) ([]byte, error) {
@@ -178,6 +202,10 @@ func (c *Client) TVDetails(ctx context.Context, tmdbID int, force bool) (TVDetai
 		FirstAirDate string          `json:"first_air_date"`
 		PosterPath   string          `json:"poster_path"`
 		Overview     string          `json:"overview"`
+		VoteAverage  float64         `json:"vote_average"`
+		Genres       []struct {
+			Name string `json:"name"`
+		} `json:"genres"`
 		Seasons      []SeasonSummary `json:"seasons"`
 		Translations struct {
 			Translations []struct {
@@ -205,6 +233,12 @@ func (c *Client) TVDetails(ctx context.Context, tmdbID int, force bool) (TVDetai
 			}
 		}
 	}
+	genres := make([]string, 0, len(payload.Genres))
+	for _, g := range payload.Genres {
+		if strings.TrimSpace(g.Name) != "" {
+			genres = append(genres, strings.TrimSpace(g.Name))
+		}
+	}
 	seasons := payload.Seasons
 	if seasons == nil {
 		seasons = make([]SeasonSummary, 0)
@@ -218,11 +252,101 @@ func (c *Client) TVDetails(ctx context.Context, tmdbID int, force bool) (TVDetai
 		FirstAirDate: payload.FirstAirDate,
 		PosterPath:   payload.PosterPath,
 		Overview:     payload.Overview,
+		Rating:       payload.VoteAverage,
+		Genres:       genres,
 		Seasons:      seasons,
 		SnapshotHash: hex.EncodeToString(sum[:]),
 	}
 	c.mu.Lock()
 	c.tvCache[tmdbID] = cacheEntry[TVDetails]{val: details, expiresAt: time.Now().Add(30 * time.Minute)}
+	c.mu.Unlock()
+	return details, nil
+}
+
+func (c *Client) SearchMovie(ctx context.Context, query string, year int) ([]SearchResult, error) {
+	params := url.Values{"query": {query}}
+	if year > 0 {
+		params.Set("year", strconv.Itoa(year))
+	}
+	raw, err := c.getJSON(ctx, "/search/movie", params)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Results []struct {
+			ID            int    `json:"id"`
+			Title         string `json:"title"`
+			OriginalTitle string `json:"original_title"`
+			ReleaseDate   string `json:"release_date"`
+			PosterPath    string `json:"poster_path"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]SearchResult, 0, len(payload.Results))
+	for _, r := range payload.Results {
+		out = append(out, SearchResult{
+			ID:            r.ID,
+			Title:         r.Title,
+			OriginalTitle: r.OriginalTitle,
+			ReleaseDate:   r.ReleaseDate,
+			PosterPath:    r.PosterPath,
+		})
+	}
+	return out, nil
+}
+
+func (c *Client) MovieDetails(ctx context.Context, tmdbID int, force bool) (MovieDetails, error) {
+	if !force {
+		c.mu.RLock()
+		if entry, ok := c.movieCache[tmdbID]; ok && time.Now().Before(entry.expiresAt) {
+			c.mu.RUnlock()
+			return entry.val, nil
+		}
+		c.mu.RUnlock()
+	}
+	raw, err := c.getJSON(ctx, fmt.Sprintf("/movie/%d", tmdbID), nil)
+	if err != nil {
+		return MovieDetails{}, err
+	}
+	var payload struct {
+		ID            int     `json:"id"`
+		Title         string  `json:"title"`
+		OriginalTitle string  `json:"original_title"`
+		Status        string  `json:"status"`
+		ReleaseDate   string  `json:"release_date"`
+		PosterPath    string  `json:"poster_path"`
+		Overview      string  `json:"overview"`
+		Runtime       int     `json:"runtime"`
+		VoteAverage   float64 `json:"vote_average"`
+		Genres        []struct {
+			Name string `json:"name"`
+		} `json:"genres"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return MovieDetails{}, err
+	}
+	genres := make([]string, 0, len(payload.Genres))
+	for _, g := range payload.Genres {
+		if strings.TrimSpace(g.Name) != "" {
+			genres = append(genres, strings.TrimSpace(g.Name))
+		}
+	}
+	details := MovieDetails{
+		ID:            payload.ID,
+		Title:         payload.Title,
+		OriginalTitle: payload.OriginalTitle,
+		Status:        payload.Status,
+		ReleaseDate:   payload.ReleaseDate,
+		PosterPath:    payload.PosterPath,
+		Overview:      payload.Overview,
+		Runtime:       payload.Runtime,
+		Rating:        payload.VoteAverage,
+		Genres:        genres,
+	}
+	c.mu.Lock()
+	c.movieCache[tmdbID] = cacheEntry[MovieDetails]{val: details, expiresAt: time.Now().Add(30 * time.Minute)}
 	c.mu.Unlock()
 	return details, nil
 }

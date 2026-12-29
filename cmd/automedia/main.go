@@ -12,6 +12,7 @@ import (
 
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/adapter/pansou"
+	"automedia/internal/adapter/tmdb"
 	"automedia/internal/api"
 	"automedia/internal/proxy"
 	"automedia/internal/runtime/jobcenter"
@@ -20,7 +21,7 @@ import (
 	"automedia/internal/storage/db"
 )
 
-const version = "7.0.0-alpha.2"
+const version = "7.0.0-alpha.3"
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -65,6 +66,20 @@ func main() {
 			Token:   os.Getenv("AUTOMEDIA_PANSOU_TOKEN"),
 		})
 	}
+	var tmdbClient *tmdb.Client
+	if tmdbKey := os.Getenv("AUTOMEDIA_TMDB_API_KEY"); tmdbKey != "" {
+		var hc *http.Client
+		if os.Getenv("AUTOMEDIA_TMDB_USE_PROXY") != "true" && os.Getenv("AUTOMEDIA_TMDB_USE_PROXY") != "1" {
+			tr := http.DefaultTransport.(*http.Transport).Clone()
+			tr.Proxy = nil
+			hc = &http.Client{Timeout: 15 * time.Second, Transport: tr}
+		}
+		tmdbClient = tmdb.NewClient(tmdb.Config{
+			APIKey:     tmdbKey,
+			BaseURL:    os.Getenv("AUTOMEDIA_TMDB_BASE_URL"),
+			HTTPClient: hc,
+		})
+	}
 	shadowMode := panCookie == "" || os.Getenv("AUTOMEDIA_SHADOW_MODE") == "true" || os.Getenv("AUTOMEDIA_SHADOW_MODE") == "1"
 	orch := orchestrator.New(dualStore, jc, psClient, sse, orchestrator.Config{
 		Interval:   15 * time.Minute,
@@ -76,6 +91,7 @@ func main() {
 	apiServer := api.NewServer(lm, sse, panCoord, webDist, version)
 	apiServer.AttachStore(dualStore)
 	apiServer.AttachOrchestrator(orch)
+	apiServer.AttachClients(tmdbClient, psClient)
 	apiServer.MountPlaybackProxy(playbackProxy)
 	httpSrv := &http.Server{
 		Addr:              addr,

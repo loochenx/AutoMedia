@@ -61,7 +61,15 @@ type Client struct {
 func NewClient(cfg Config) *Client {
 	hc := cfg.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: 45 * time.Second}
+		// PanSou is typically self-hosted on Docker/LAN; bypass HTTP_PROXY by default.
+		hc = &http.Client{
+			Timeout: 45 * time.Second,
+			Transport: &http.Transport{
+				Proxy:           nil,
+				MaxIdleConns:    16,
+				IdleConnTimeout: 60 * time.Second,
+			},
+		}
 	}
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
@@ -141,9 +149,82 @@ func (c *Client) Search(ctx context.Context, query string, refresh bool) ([]Reso
 	return parseSearchResponse(raw)
 }
 
+type HealthInfo struct {
+	Status       string   `json:"status"`
+	AuthEnabled  bool     `json:"auth_enabled"`
+	PluginCount  int      `json:"plugin_count"`
+	ChannelCount int      `json:"channel_count"`
+	Plugins      []string `json:"plugins,omitempty"`
+	Channels     []string `json:"channels,omitempty"`
+}
+
+func (c *Client) BaseURL() string {
+	if c == nil {
+		return ""
+	}
+	return c.baseURL
+}
+
+func (c *Client) HasToken() bool {
+	return c != nil && c.token != ""
+}
+
 func (c *Client) Health(ctx context.Context) error {
 	_, err := c.doJSON(ctx, http.MethodGet, "/api/health", nil)
 	return err
+}
+
+func (c *Client) HealthDetails(ctx context.Context) (HealthInfo, error) {
+	raw, err := c.doJSON(ctx, http.MethodGet, "/api/health", nil)
+	if err != nil {
+		return HealthInfo{}, err
+	}
+	var payload struct {
+		Status        string   `json:"status"`
+		AuthEnabled   bool     `json:"auth_enabled"`
+		PluginCount   int      `json:"plugin_count"`
+		PluginsCount  int      `json:"plugins_count"`
+		ChannelCount  int      `json:"channel_count"`
+		ChannelsCount int      `json:"channels_count"`
+		Plugins       []string `json:"plugins"`
+		Channels      []string `json:"channels"`
+		Liveness      struct {
+			PluginTotal  int `json:"plugin_total"`
+			ChannelTotal int `json:"channel_total"`
+		} `json:"liveness"`
+	}
+	_ = json.Unmarshal(raw, &payload)
+	if payload.Status == "" {
+		payload.Status = "ok"
+	}
+	pluginCount := payload.PluginCount
+	if pluginCount == 0 {
+		pluginCount = payload.PluginsCount
+	}
+	if pluginCount == 0 {
+		pluginCount = payload.Liveness.PluginTotal
+	}
+	if pluginCount == 0 && len(payload.Plugins) > 0 {
+		pluginCount = len(payload.Plugins)
+	}
+	channelCount := payload.ChannelCount
+	if channelCount == 0 {
+		channelCount = payload.ChannelsCount
+	}
+	if channelCount == 0 {
+		channelCount = payload.Liveness.ChannelTotal
+	}
+	if channelCount == 0 && len(payload.Channels) > 0 {
+		channelCount = len(payload.Channels)
+	}
+	return HealthInfo{
+		Status:       payload.Status,
+		AuthEnabled:  payload.AuthEnabled,
+		PluginCount:  pluginCount,
+		ChannelCount: channelCount,
+		Plugins:      payload.Plugins,
+		Channels:     payload.Channels,
+	}, nil
 }
 
 func (c *Client) CheckLinks(ctx context.Context, items []map[string]string) ([]LinkCheck, error) {
