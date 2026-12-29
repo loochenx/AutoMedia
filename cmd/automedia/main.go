@@ -10,12 +10,13 @@ import (
 	"syscall"
 	"time"
 
+	"automedia/internal/adapter/pan115"
 	"automedia/internal/api"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/runtime/lifecycle"
 )
 
-const version = "7.0.0-alpha.0"
+const version = "7.0.0-alpha.1"
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -27,11 +28,16 @@ func main() {
 	lm := lifecycle.NewManager()
 	sse := api.NewSSEHub()
 
+	panCoord := pan115.NewCoordinator(350*time.Millisecond, func(reason string) {
+		slog.Warn("pan115 global risk circuit breaker tripped", "reason", reason)
+		sse.Publish("pan115.circuit", map[string]any{"open": true, "reason": reason})
+	})
+
 	jc := jobcenter.New(jobcenter.DefaultConfig())
 	jc.Start(2, 2)
 	lm.Register("jobcenter", jc.Drain)
 
-	apiServer := api.NewServer(lm, sse, webDist, version)
+	apiServer := api.NewServer(lm, sse, panCoord, webDist, version)
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           apiServer.Handler(),

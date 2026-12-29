@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"automedia/internal/adapter/pan115"
+	"automedia/internal/identity"
 	"automedia/internal/runtime/lifecycle"
 )
 
@@ -14,22 +16,41 @@ type Server struct {
 	mux        *http.ServeMux
 	lifecycle  *lifecycle.Manager
 	sse        *SSEHub
+	panCoord   *pan115.Coordinator
 	webDistDir string
 	version    string
 }
 
 type HealthResponse struct {
-	Status   string   `json:"status"`
-	Version  string   `json:"version"`
-	Draining bool     `json:"draining"`
-	Lanes    []string `json:"lanes"`
+	Status   string              `json:"status"`
+	Version  string              `json:"version"`
+	Draining bool                `json:"draining"`
+	Lanes    []string            `json:"lanes"`
+	Pan115   pan115.CircuitState `json:"pan115"`
 }
 
-func NewServer(lm *lifecycle.Manager, sse *SSEHub, webDistDir, version string) *Server {
+type DryRunRequest struct {
+	Work           identity.WorkContext `json:"work"`
+	SourceOrigin   string               `json:"source_origin"`
+	Filenames      []string             `json:"filenames"`
+	WantedEpisodes []string             `json:"wanted_episodes"`
+}
+
+type DryRunResponse struct {
+	Actions []identity.DryRunAction `json:"actions"`
+}
+
+type DiagnosticExportRequest struct {
+	Work   identity.WorkContext    `json:"work"`
+	Inputs []identity.ResolveInput `json:"inputs"`
+}
+
+func NewServer(lm *lifecycle.Manager, sse *SSEHub, panCoord *pan115.Coordinator, webDistDir, version string) *Server {
 	s := &Server{
 		mux:        http.NewServeMux(),
 		lifecycle:  lm,
 		sse:        sse,
+		panCoord:   panCoord,
 		webDistDir: webDistDir,
 		version:    version,
 	}
@@ -40,6 +61,10 @@ func NewServer(lm *lifecycle.Manager, sse *SSEHub, webDistDir, version string) *
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v7/health", s.handleHealth)
 	s.mux.Handle("GET /api/v7/events", s.sse)
+	s.mux.HandleFunc("POST /api/v7/diagnostics/dry-run", s.handleDryRun)
+	s.mux.HandleFunc("POST /api/v7/diagnostics/export", s.handleDiagnosticExport)
+	s.mux.HandleFunc("GET /api/v7/pan115/circuit", s.handleCircuitState)
+	s.mux.HandleFunc("POST /api/v7/pan115/circuit/reset", s.handleCircuitReset)
 	if s.webDistDir != "" {
 		s.mux.HandleFunc("/", s.handleSPA)
 	}
@@ -54,13 +79,57 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	if s.lifecycle.IsDraining() {
 		status = "draining"
 	}
-	// Non-nil slice guarantee prevents JSON "null" from crashing frontend .map() calls.
+	var cs pan115.CircuitState
+	if s.panCoord != nil {
+		cs = s.panCoord.State()
+	}
 	WriteJSON(w, http.StatusOK, HealthResponse{
 		Status:   status,
 		Version:  s.version,
 		Draining: s.lifecycle.IsDraining(),
 		Lanes:    []string{"express", "unattended"},
+		Pan115:   cs,
 	})
+}
+
+func (s *Server) handleDryRun(w http.ResponseWriter, r *http.Request) {
+	var req DryRunRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
+		return
+	}
+	wanted := make(map[string]bool, len(req.WantedEpisodes))
+	for _, ep := range req.WantedEpisodes {
+		wanted[ep] = true
+	}
+	actions := identity.DryRunOrganize(req.Work, req.SourceOrigin, req.Filenames, wanted)
+	WriteJSON(w, http.StatusOK, DryRunResponse{Actions: actions})
+}
+
+func (s *Server) handleDiagnosticExport(w http.ResponseWriter, r *http.Request) {
+	var req DiagnosticExportRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
+		return
+	}
+	bundle := identity.ExportDiagnosticBundle(req.Work, req.Inputs)
+	WriteJSON(w, http.StatusOK, bundle)
+}
+
+func (s *Server) handleCircuitState(w http.ResponseWriter, _ *http.Request) {
+	if s.panCoord == nil {
+		WriteJSON(w, http.StatusOK, pan115.CircuitState{})
+		return
+	}
+	WriteJSON(w, http.StatusOK, s.panCoord.State())
+}
+
+func (s *Server) handleCircuitReset(w http.ResponseWriter, _ *http.Request) {
+	if s.panCoord != nil {
+		s.panCoord.ResetCircuit()
+		s.sse.Publish("pan115.circuit", s.panCoord.State())
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "open": false})
 }
 
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
