@@ -1426,3 +1426,199 @@ func TestV6UpgradesStorageAndRecycle(t *testing.T) {
 		t.Fatalf("expected 409 shadow guard for temp-import start, got %d", rec.Code)
 	}
 }
+
+func TestV6IntegrationsAndSystemEndpoints(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenDualStore: %v", err)
+	}
+	defer ds.Close(ctx)
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := ds.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO media_work (id, media_type, primary_tmdb_id, title, original_title, updated_at)
+			VALUES ('tv:5005', 'tv', 5005, '灵笼', 'Ling Cage', ?)
+		`, now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO media_episode (id, work_id, season_number, episode_number, air_date, title)
+			VALUES ('tv:5005:S01E01', 'tv:5005', 1, 1, '2019-07-13', '第 1 集')
+		`); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(wctx, `
+			INSERT INTO media_asset (
+				id, work_id, episode_id, remote_id, remote_path, strm_path, file_size_bytes,
+				status, created_at, updated_at
+			) VALUES (
+				'ast_5005_orphan', 'tv:5005', 'tv:5005:S01E01', 'fid_5005', '/Media/灵笼/S01E01.mkv', '/strm/灵笼/S01E01.strm', 1024,
+				'missing', ?, ?
+			)
+		`, now, now)
+		return err
+	}); err != nil {
+		t.Fatalf("seed core: %v", err)
+	}
+
+	extSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<rss><channel><title>OK</title></channel></rss>`))
+	}))
+	defer extSrv.Close()
+
+	lm := lifecycle.NewManager()
+	sse := NewSSEHub()
+	logs := logbuf.New(100)
+	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
+	jc := jobcenter.New(jobcenter.Config{})
+	jc.Start(1, 1)
+	defer jc.Drain(ctx)
+
+	orch := orchestrator.New(ds, jc, nil, sse, orchestrator.Config{ShadowMode: true})
+	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	srv.AttachStore(ds)
+	srv.AttachOrchestrator(orch)
+	srv.AttachLogBuffer(logs)
+	h := srv.Handler()
+
+	// Login
+	loginBody, _ := json.Marshal(map[string]any{"username": "automedia", "password": "automedia"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	var loginResp struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+	cookie := rr.Result().Cookies()[0]
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		rq := httptest.NewRequest(method, path, rdr)
+		rq.AddCookie(cookie)
+		if method != http.MethodGet {
+			rq.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, rq)
+		return rec
+	}
+
+	// 1. Account update (wrong currentPassword -> 401; valid -> 200)
+	if rec := doReq(http.MethodPost, "/api/v1/auth/account", map[string]any{"username": "automedia", "currentPassword": "wrong", "newPassword": "newpassword1"}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on wrong password, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/auth/account", map[string]any{"username": "admin_v7", "currentPassword": "automedia", "newPassword": "newpassword1"}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"admin_v7"`) {
+		t.Fatalf("account update = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. 115 Drive shadow-guarded endpoints
+	for _, ep := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/drives/115/folders?cid=0"},
+		{http.MethodGet, "/api/v1/drives/115/qrcode/token?app=web"},
+		{http.MethodPost, "/api/v1/drives/default/test"},
+		{http.MethodPost, "/api/v1/drives/default/capabilities/check"},
+		{http.MethodPost, "/api/v1/drives/default/transfer-test"},
+		{http.MethodDelete, "/api/v1/drives/default"},
+	} {
+		if rec := doReq(ep.method, ep.path, map[string]any{}); rec.Code != http.StatusConflict {
+			t.Fatalf("expected 409 shadow guard for %s %s, got %d", ep.method, ep.path, rec.Code)
+		}
+	}
+
+	// 3. External Sources CRUD + draft/saved HTTP connectivity test + token masking
+	if rec := doReq(http.MethodPost, "/api/v1/external-sources/test", map[string]any{"kind": "rss", "url": extSrv.URL}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("external source draft test = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec := doReq(http.MethodPost, "/api/v1/external-sources", map[string]any{
+		"name":    "测试 RSS",
+		"kind":    "rss",
+		"url":     extSrv.URL,
+		"token":   "super-secret-ext-token",
+		"enabled": true,
+	})
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "super-secret-ext-token") || !strings.Contains(rec.Body.String(), `"tokenConfigured":true`) {
+		t.Fatalf("external source create = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var createdExt struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &createdExt)
+	if rec := doReq(http.MethodPost, "/api/v1/external-sources/"+createdExt.ID+"/test", nil); rec.Code != http.StatusOK {
+		t.Fatalf("external source saved test = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPatch, "/api/v1/external-sources/"+createdExt.ID, map[string]any{"enabled": false, "clearToken": true}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"tokenConfigured":false`) {
+		t.Fatalf("external source patch = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodDelete, "/api/v1/external-sources/"+createdExt.ID, nil); rec.Code != http.StatusOK {
+		t.Fatalf("external source delete = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Player Subscriptions GET / PUT / DELETE sessions
+	rec = doReq(http.MethodGet, "/api/v1/player-subscriptions", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"admin_v7"`) {
+		t.Fatalf("player-subscriptions get = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPut, "/api/v1/player-subscriptions", map[string]any{"enabled": true, "allowRemove": true})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"allowRemove":true`) {
+		t.Fatalf("player-subscriptions put = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodDelete, "/api/v1/player-subscriptions/sessions", nil); rec.Code != http.StatusOK {
+		t.Fatalf("player-subscriptions revoke = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Telegram channels preview, CRUD, status & shadow-guarded sync
+	rec = doReq(http.MethodPost, "/api/v1/telegram/channels/preview", map[string]any{"raw": "@my_anime_ch\ninvalid_line"})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"canSave":true`) || !strings.Contains(rec.Body.String(), `"canSave":false`) {
+		t.Fatalf("telegram preview = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/telegram/channels", map[string]any{"raw": "@my_anime_ch", "trustScore": 80})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "@my_anime_ch") {
+		t.Fatalf("telegram create = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var tgSaved []struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &tgSaved)
+	if len(tgSaved) != 1 {
+		t.Fatalf("expected 1 saved tg channel, got %d", len(tgSaved))
+	}
+	if rec := doReq(http.MethodPatch, "/api/v1/telegram/channels/"+tgSaved[0].ID, map[string]any{"enabled": false}); rec.Code != http.StatusOK {
+		t.Fatalf("telegram patch = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodDelete, "/api/v1/telegram/channels/"+tgSaved[0].ID, nil); rec.Code != http.StatusOK {
+		t.Fatalf("telegram delete = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	for _, ep := range []string{"/api/v1/telegram/account", "/api/v1/telegram/index/status", "/api/v1/telegram/access-codes/status", "/api/v1/telegram/access-codes/reconcile/status"} {
+		if rec := doReq(http.MethodGet, ep, nil); rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d", ep, rec.Code)
+		}
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/telegram/sync", map[string]any{}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 shadow guard for telegram sync, got %d", rec.Code)
+	}
+
+	// 6. STRM Orphans list & shadow-guarded delete/generate/rebuild
+	rec = doReq(http.MethodGet, "/api/v1/system/strm/orphans", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/strm/灵笼/S01E01.strm") {
+		t.Fatalf("strm orphans = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/system/strm/orphans/delete", map[string]any{"paths": []string{"/strm/灵笼/S01E01.strm"}}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 shadow guard for strm orphans delete, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/system/strm/generate", map[string]any{}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 shadow guard for strm generate, got %d", rec.Code)
+	}
+}

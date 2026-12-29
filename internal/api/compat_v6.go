@@ -207,15 +207,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/drives", s.withV6Auth(s.handleV6DrivesList))
 	s.mux.HandleFunc("GET /api/v1/drives/115/risk-status", s.withV6Auth(s.handleV6DrivesRiskStatus))
 	s.mux.HandleFunc("GET /api/v1/telegram/stats", s.withV6Auth(s.handleV6TelegramStats))
-	s.mux.HandleFunc("GET /api/v1/telegram/account", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]any{"configured": false, "loggedIn": false})
-	}))
-	s.mux.HandleFunc("GET /api/v1/telegram/channels", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, []any{})
-	}))
-	s.mux.HandleFunc("GET /api/v1/telegram/index/status", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]any{"running": false, "indexedCount": 0})
-	}))
+	s.registerV6IntegrationRoutes()
 	s.mux.HandleFunc("GET /api/v1/resources", s.withV6Auth(s.handleV6ResourcesList))
 	s.mux.HandleFunc("GET /api/v1/resources/stats", s.withV6Auth(s.handleV6ResourcesStats))
 	s.mux.HandleFunc("GET /api/v1/resources/media-options", s.withV6Auth(s.handleV6ResourceMediaOptions))
@@ -224,18 +216,9 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/resources/{id}", s.withV6Auth(s.handleV6ResourceDetail))
 	s.mux.HandleFunc("GET /api/v1/resources/{id}/episode-resolution", s.withV6Auth(s.handleV6ResourceEpisodeResolution))
 
-	s.mux.HandleFunc("GET /api/v1/external-sources", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, []any{})
-	}))
-	s.mux.HandleFunc("GET /api/v1/player-subscriptions", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, []any{})
-	}))
 	s.mux.HandleFunc("GET /api/v1/operations", s.withV6Auth(s.handleV6OperationsList))
 	s.mux.HandleFunc("POST /api/v1/operations/{id}/run", s.withV6Auth(s.handleV6OperationRun))
 	s.mux.HandleFunc("PUT /api/v1/operations/{id}/schedule", s.withV6Auth(s.handleV6OperationSchedule))
-	s.mux.HandleFunc("GET /api/v1/system/strm/orphans", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}})
-	}))
 	s.mux.HandleFunc("GET /api/v1/system/updates", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, map[string]any{
 			"currentVersion":  s.version,
@@ -438,21 +421,36 @@ func (s *Server) loadCloudDrives() []map[string]any {
 		return out
 	}
 	circuitOpen := s.panCoord != nil && s.panCoord.State().Open
+	cookieReady := !s.isShadowMode()
 	for _, d := range drives {
 		circuitState := "closed"
 		if circuitOpen {
 			circuitState = "open"
 		}
+		capState := "unknown"
+		if cookieReady {
+			capState = "ok"
+		}
 		out = append(out, map[string]any{
 			"id":                   d.ID,
 			"name":                 d.Name,
 			"kind":                 d.Kind,
+			"loginApp":             "web",
 			"isDefault":            d.IsDefault,
 			"configured":           true,
-			"credentialConfigured": true,
+			"cookieConfigured":     cookieReady,
+			"credentialConfigured": cookieReady,
 			"credentialValid":      true,
 			"circuitState":         circuitState,
-			"configs":              []any{},
+			"capabilities": map[string]string{
+				"account":        capState,
+				"files":          capState,
+				"folders":        capState,
+				"receiveHistory": capState,
+				"shareReceive":   capState,
+			},
+			"capabilityCheckedAt": nil,
+			"configs":             []any{},
 		})
 	}
 	return out
