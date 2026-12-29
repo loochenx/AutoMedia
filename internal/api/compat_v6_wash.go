@@ -15,6 +15,10 @@ import (
 	"time"
 )
 
+// washExecutionEnabled stays false until real 115 manifest listing, transfer,
+// media probing, and atomic replacement are wired (P0-08).
+var washExecutionEnabled = false
+
 var (
 	washOpIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{8,100}$`)
 	washHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -1109,8 +1113,11 @@ func (s *Server) handleV6WashCatalogSources(w http.ResponseWriter, r *http.Reque
 // --- 3. POST /api/v1/wash/source-manifest ---
 
 func (s *Server) handleV6WashSourceManifest(w http.ResponseWriter, r *http.Request) {
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "本次核实未发起，请重新查看资源"})
+	// P0-08 guard: do not fabricate verified episode manifests from titles without real 115 listing.
+	if !washExecutionEnabled {
+		WriteJSON(w, http.StatusConflict, map[string]string{
+			"detail": "真实 115 分享清单核实尚未接入，已暂停洗版核实以避免推测结果被误标为已核实",
+		})
 		return
 	}
 	var req struct {
@@ -1301,9 +1308,10 @@ func (s *Server) handleV6WashBatchesList(w http.ResponseWriter, r *http.Request)
 // --- 6. POST /api/v1/wash/batches ---
 
 func (s *Server) handleV6WashBatchCreate(w http.ResponseWriter, r *http.Request) {
-	if s.isShadowMode() {
+	// P0-08 guard: block fake wash swaps that generate synthetic file IDs without real 115 replacement.
+	if !washExecutionEnabled {
 		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式已保护：洗版批次执行涉及 115 网盘操作，当前实例已禁用",
+			"detail": "洗版功能已暂停：真实 115 文件转存、核验与替换流程完成前，禁止生成虚假洗版完成记录",
 		})
 		return
 	}
@@ -1684,9 +1692,10 @@ func (s *Server) handleV6WashDecisionGet(w http.ResponseWriter, r *http.Request)
 // --- 12. POST /api/v1/wash/batches/{key}/decisions/{member} ---
 
 func (s *Server) handleV6WashDecisionSubmit(w http.ResponseWriter, r *http.Request) {
-	if s.isShadowMode() {
+	// P0-08 guard: block fake wash decision acceptance without real 115 replacement.
+	if !washExecutionEnabled {
 		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式已保护：洗版人工确认涉及文件替换，当前实例已禁用",
+			"detail": "洗版功能已暂停：真实 115 文件替换流程完成前，禁止提交虚假替换确认",
 		})
 		return
 	}

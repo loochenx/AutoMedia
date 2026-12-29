@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"automedia/internal/adapter/pan115"
@@ -16,7 +17,9 @@ import (
 )
 
 var (
-	ErrSpecNotMet = errors.New("wash file failed media spec verification")
+	ErrSpecNotMet                 = errors.New("wash file failed media spec verification")
+	ErrTransferIdempotentConflict = errors.New("transfer idempotency key already active or completed")
+	ErrUnknownRemotePending       = errors.New("transfer is in unknown_remote state and requires manual verification")
 )
 
 // MediaSpec describes verified technical properties used for wash/upgrade gating.
@@ -44,6 +47,13 @@ type IntentStore interface {
 	MarkTransferState(ctx context.Context, transferID string, state TransferState, errMsg string) error
 }
 
+// TransferLedgerStore is an optional extension of IntentStore for persisting source URLs,
+// order-to-transfer links, and received file manifests.
+type TransferLedgerStore interface {
+	RecordTransferMeta(ctx context.Context, transferID, sourceURL, accessCode string, orderIDs []string) error
+	RecordReceivedFiles(ctx context.Context, transferID string, files []storage.RemoteFile) error
+}
+
 // EpisodeOrderTarget describes one episode inside a coalesced transfer batch.
 type EpisodeOrderTarget struct {
 	OrderID            string
@@ -68,6 +78,8 @@ type BatchExecutionRequest struct {
 	PlayBaseURL    string // fallback proxy play endpoint base when STRMURLBuilder is nil
 	// STRMURLBuilder optionally builds a signed v6.8-compatible /redirect URL for each delivered file.
 	STRMURLBuilder func(formalCloudPath string, file storage.RemoteFile) (string, error)
+	// OnEpisodeDelivered is invoked immediately after each episode's STRM is written so DB state stays consistent on partial failure.
+	OnEpisodeDelivered func(ctx context.Context, del DeliveredEpisode) error
 }
 
 type DeliveredEpisode struct {
@@ -89,11 +101,12 @@ type BatchExecutionResult struct {
 }
 
 // Executor runs the unified Transfer -> Organize -> Deliver pipeline with:
-// - Write-Ahead Intent safety
+// - Write-Ahead Intent safety (never overwrites active/unknown_remote/completed idempotency keys)
 // - Isolated /MediaTemp/_am_job_<id>/ staging
-// - Core 1 deterministic identity resolution on real filenames
-// - Selective extraction (never overwrites unwanted episodes)
+// - Core 1 deterministic identity resolution on real filenames (never fabricates title prefixes)
+// - Selective extraction & single-version deduplication per episode
 // - Wash spec verification BEFORE touching existing formal files
+// - Per-episode immediate persistence callback on partial batch failures
 // - Atomic STRM write + targeted Emby refresh + /MediaRecycle rollback protection
 type Executor struct {
 	storage  storage.StorageProvider
@@ -152,7 +165,19 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 	// Step 1: Write-Ahead Intent persisted BEFORE calling external 115.
 	if e.intents != nil {
 		if err := e.intents.RecordSubmitting(ctx, req.TransferID, req.IdempotencyKey, isolatedDirPath); err != nil {
+			if errors.Is(err, ErrUnknownRemotePending) {
+				res.TransferState = TransferUnknownRemote
+			}
 			return res, fmt.Errorf("record write-ahead intent: %w", err)
+		}
+		if ledger, ok := e.intents.(TransferLedgerStore); ok {
+			orderIDs := make([]string, 0, len(req.Targets))
+			for _, t := range req.Targets {
+				if t.OrderID != "" {
+					orderIDs = append(orderIDs, t.OrderID)
+				}
+			}
+			_ = ledger.RecordTransferMeta(ctx, req.TransferID, req.SourceURL, req.AccessCode, orderIDs)
 		}
 	}
 
@@ -219,6 +244,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		res.TransferState = TransferFailed
 		return res, err
 	}
+	if ledger, ok := e.intents.(TransferLedgerStore); ok && len(files) > 0 {
+		_ = ledger.RecordReceivedFiles(ctx, req.TransferID, files)
+	}
 
 	e.publish("order.stage", map[string]any{
 		"transfer_id": req.TransferID,
@@ -227,8 +255,17 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		"message":     "正在二次校验集数并移动入正式目录",
 	})
 
-	// Step 5: Organize (Core 1 deterministic resolution + selective extraction + wash spec check).
-	for _, f := range files {
+	// Prefer largest video file when a single pack contains multiple versions of the same episode.
+	sortedFiles := make([]storage.RemoteFile, len(files))
+	copy(sortedFiles, files)
+	sort.SliceStable(sortedFiles, func(i, j int) bool {
+		return sortedFiles[i].SizeBytes > sortedFiles[j].SizeBytes
+	})
+
+	handledEpisodes := make(map[string]bool)
+
+	// Step 5: Organize (Core 1 deterministic resolution + selective extraction + per-ep dedupe + wash spec check).
+	for _, f := range sortedFiles {
 		if f.IsDir || !isVideoFileName(f.Name) {
 			continue
 		}
@@ -236,19 +273,12 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			SourceOrigin: req.SourceOrigin,
 			RawText:      f.Name,
 		})
-		if !resolved.Matched && resolved.Reason == "title_mismatch" {
-			if f.Path != "" && f.Path != f.Name {
-				resolved = identity.ResolveDeterministically(req.WorkCtx, identity.ResolveInput{
-					SourceOrigin: req.SourceOrigin,
-					RawText:      f.Path,
-				})
-			}
-			if !resolved.Matched && resolved.Reason == "title_mismatch" && req.WorkCtx.Title != "" {
-				resolved = identity.ResolveDeterministically(req.WorkCtx, identity.ResolveInput{
-					SourceOrigin: req.SourceOrigin,
-					RawText:      req.WorkCtx.Title + " " + f.Name,
-				})
-			}
+		if !resolved.Matched && resolved.Reason == "title_mismatch" && f.Path != "" && f.Path != f.Name {
+			// Check the real parent path inside the share only; NEVER fabricate work title prefixes.
+			resolved = identity.ResolveDeterministically(req.WorkCtx, identity.ResolveInput{
+				SourceOrigin: req.SourceOrigin,
+				RawText:      f.Path,
+			})
 		}
 		if !resolved.Matched {
 			res.SkippedFiles = append(res.SkippedFiles, f.Name)
@@ -257,6 +287,11 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		target, wanted := req.Targets[resolved.CanonicalEpisodeID]
 		if !wanted {
 			// Selective extraction: never touch or overwrite already-owned episodes.
+			res.SkippedFiles = append(res.SkippedFiles, f.Name)
+			continue
+		}
+		if handledEpisodes[resolved.CanonicalEpisodeID] {
+			// Deduplicate multiple versions of the same episode inside a single batch.
 			res.SkippedFiles = append(res.SkippedFiles, f.Name)
 			continue
 		}
@@ -337,7 +372,7 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		if f.ProviderMeta != nil {
 			pc = f.ProviderMeta["pickcode"]
 		}
-		res.Delivered = append(res.Delivered, DeliveredEpisode{
+		del := DeliveredEpisode{
 			OrderID:            target.OrderID,
 			CanonicalEpisodeID: resolved.CanonicalEpisodeID,
 			RemoteID:           f.RemoteID,
@@ -346,7 +381,15 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			FormalCloudPath:    formalCloudPath,
 			LocalSTRMPath:      localSTRM,
 			ReplacedOldID:      replacedOld,
-		})
+		}
+		handledEpisodes[resolved.CanonicalEpisodeID] = true
+		if req.OnEpisodeDelivered != nil {
+			if cbErr := req.OnEpisodeDelivered(ctx, del); cbErr != nil {
+				res.Delivered = append(res.Delivered, del)
+				return res, cbErr
+			}
+		}
+		res.Delivered = append(res.Delivered, del)
 	}
 
 	// Step 8: Clean isolated temp directory (also removes unwanted extra files from multi-ep pack).

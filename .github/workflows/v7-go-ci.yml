@@ -47,10 +47,11 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: WebFrontend/package-lock.json
-      - name: Install & build WebFrontend
+      - name: Install, test & build WebFrontend
         working-directory: WebFrontend
         run: |
           npm ci --no-audit --no-fund
+          npm test
           npm run build
 
   docker-build-check:

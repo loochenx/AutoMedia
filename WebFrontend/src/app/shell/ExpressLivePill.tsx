@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { AlertTriangle, CheckCircle2, Command, Loader2, Play, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -152,12 +153,12 @@ export function ExpressLivePill() {
         >
           <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
             <Search className="h-4 w-4 text-muted-foreground" />
-            <input
+            <Input
               autoFocus
               value={query}
               onChange={e => setQuery(e.target.value)}
               placeholder="输入命令或页面名称…"
-              className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+              className="h-auto border-0 bg-transparent px-0 py-0 shadow-none focus-visible:ring-0"
             />
             <span className="inline-flex items-center gap-0.5 rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
               <Command className="h-2.5 w-2.5" />K
@@ -167,14 +168,15 @@ export function ExpressLivePill() {
             {filtered.length === 0 ? (
               <div className="px-3 py-6 text-center text-xs text-muted-foreground">没有匹配的快捷入口</div>
             ) : filtered.map(item => (
-              <button
+              <Button
                 key={item.path}
                 type="button"
-                className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground"
+                variant="ghost"
+                className="flex h-auto w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm font-normal"
                 onClick={() => { navigate(item.path); setCmdOpen(false); }}
               >
                 <span>{item.label}</span>
-              </button>
+              </Button>
             ))}
           </div>
         </div>

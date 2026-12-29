@@ -150,14 +150,38 @@ func TestV6WashWorkspaceEndToEnd(t *testing.T) {
 	if e1SourceID == "" {
 		t.Fatalf("missing S01E01 catalog source")
 	}
+	// P0-08: real 115 manifest listing and replacement are not yet wired, so
+	// source-manifest, batch create, and decision submit must return 409 Conflict
+	// even outside shadow mode rather than fabricating verified/completed records.
 	rec = doReq(http.MethodPost, "/api/v1/wash/source-manifest", map[string]any{
 		"workspace":   wsReq,
 		"sourceId":    e1SourceID,
 		"operationId": "op_manifest_001",
 		"confirm":     true,
 	})
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"ready"`) || !strings.Contains(rec.Body.String(), `"verifiedEpisodes":1`) {
-		t.Fatalf("source-manifest = %d, body = %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on paused source-manifest (P0-08), got %d body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/wash/batches", map[string]any{
+		"previewId":   strings.Repeat("p", 32),
+		"intentHash":  strings.Repeat("0", 64),
+		"operationId": "op_submit_batch_01",
+		"confirm":     true,
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on paused wash batch create (P0-08), got %d body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/wash/batches/wbat_any/decisions/wm_any", map[string]any{
+		"operationId":  "op_decide_accept_01",
+		"decisionHash": strings.Repeat("0", 64),
+		"choice":       "accept",
+		"confirm":      true,
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on paused wash decision submit (P0-08), got %d body = %s", rec.Code, rec.Body.String())
+	}
+	if !washExecutionEnabled {
+		return
 	}
 
 	// 3. POST /api/v1/wash/workspace

@@ -82,10 +82,11 @@ jobs:
           cache: npm
           cache-dependency-path: WebFrontend/package-lock.json
 
-      - name: Build WebFrontend
+      - name: Test & build WebFrontend
         working-directory: WebFrontend
         run: |
           npm ci --no-audit --no-fund
+          npm test
           npm run build
 
   docker:

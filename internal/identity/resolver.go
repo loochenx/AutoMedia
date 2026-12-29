@@ -10,6 +10,7 @@ import (
 // used by the deterministic Resolver (zero external I/O).
 type WorkContext struct {
 	WorkID        string             `json:"work_id"`
+	MediaType     string             `json:"media_type,omitempty"`
 	PrimaryTMDBID int                `json:"primary_tmdb_id"`
 	Title         string             `json:"title"`
 	OriginalTitle string             `json:"original_title"`
@@ -105,6 +106,25 @@ func ResolveDeterministically(ctx WorkContext, in ResolveInput) ResolveResult {
 	}
 	if !titleMatched {
 		return ResolveResult{Reason: "title_mismatch"}
+	}
+
+	// 2b. Movies map deterministically to S00E00 without requiring SxxExx numbering.
+	if strings.EqualFold(strings.TrimSpace(ctx.MediaType), "movie") || strings.HasPrefix(ctx.WorkID, "movie:") {
+		coord := EpisodeCoord{Season: 0, Episode: 0}
+		canon := CanonicalEpisodeID(ctx.WorkID, coord)
+		anchorID := ""
+		if matchedAnchor != nil {
+			anchorID = matchedAnchor.ID
+		}
+		return ResolveResult{
+			Matched:            true,
+			WorkID:             ctx.WorkID,
+			CanonicalEpisodeID: canon,
+			Coord:              coord,
+			MatchedAnchorID:    anchorID,
+			Confidence:         0.92,
+			Reason:             "movie_title_match",
+		}
 	}
 
 	// 3. Extract raw season/episode coordinates.

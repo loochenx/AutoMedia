@@ -73,7 +73,7 @@ func (s *Server) registerV6DecisionRoutes() {
 }
 
 func (s *Server) resolveTaskContext(ctx context.Context, taskID string) (v6TaskContext, bool) {
-	taskID = strings.TrimSpace(taskID)
+	taskID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(taskID), "job:"))
 	if taskID == "" || s.store == nil {
 		return v6TaskContext{}, false
 	}
@@ -346,6 +346,14 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 				var tmdbID, sn, en int
 				subID := trigRef
 				if s.store.Core != nil {
+					if subID != "" {
+						var subStatus string
+						if s.store.Core.ReadDB().QueryRowContext(r.Context(),
+							`SELECT status FROM subscription WHERE id = ?`, subID,
+						).Scan(&subStatus) == nil && subStatus == "archived" {
+							continue
+						}
+					}
 					_ = s.store.Core.ReadDB().QueryRowContext(r.Context(),
 						`SELECT title, primary_tmdb_id FROM media_work WHERE id = ?`, workID,
 					).Scan(&workTitle, &tmdbID)
@@ -908,7 +916,8 @@ func (s *Server) handleV6TaskSelectCandidate(w http.ResponseWriter, r *http.Requ
 	}
 
 	err = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		if err := s.upsertOrderFromTask(ctx, tx, &tc, targetStage, targetStatus, candID, failCode, failReason, false, false); err != nil {
+		// Never strand active_lock_key when handing back to orchestrator reconcile.
+		if err := s.upsertOrderFromTask(ctx, tx, &tc, targetStage, targetStatus, candID, failCode, failReason, false, true); err != nil {
 			return err
 		}
 		recordOrderEvent(ctx, tx, tc, eventType, msg, map[string]any{
@@ -923,6 +932,12 @@ func (s *Server) handleV6TaskSelectCandidate(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 		return
+	}
+	if !shadow && s.orch != nil && tc.SubscriptionID != "" {
+		if _, enqErr := s.orch.EnqueueReconcile(r.Context(), tc.SubscriptionID, "express", "manual_select"); enqErr != nil {
+			msg = "已记录选源并释放剧集锁，后台对账入队失败：" + enqErr.Error()
+			respStatus = "waiting_resource"
+		}
 	}
 
 	s.logEvent("info", "decision", fmt.Sprintf("任务 %s 选定候选 %s（shadow=%v）", tc.ID, candID, shadow))
@@ -956,7 +971,7 @@ func (s *Server) handleV6TaskRetry(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		if err := s.upsertOrderFromTask(ctx, tx, &tc, "search", targetStatus, tc.SelectedResourceID, failCode, failReason, true, false); err != nil {
+		if err := s.upsertOrderFromTask(ctx, tx, &tc, "search", targetStatus, tc.SelectedResourceID, failCode, failReason, true, true); err != nil {
 			return err
 		}
 		recordOrderEvent(ctx, tx, tc, "manual_retry", "人工触发任务重试", map[string]any{"shadowMode": s.isShadowMode()})
@@ -966,10 +981,17 @@ func (s *Server) handleV6TaskRetry(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 		return
 	}
+	jobID := ""
+	if !s.isShadowMode() && s.orch != nil && tc.SubscriptionID != "" {
+		if jid, enqErr := s.orch.EnqueueReconcile(r.Context(), tc.SubscriptionID, "express", "manual_retry"); enqErr == nil {
+			jobID = jid
+		}
+	}
 
-	s.logEvent("info", "decision", fmt.Sprintf("任务 %s 已触发重试（retryCount=%d）", tc.ID, tc.RetryCount))
+	s.logEvent("info", "decision", fmt.Sprintf("任务 %s 已触发重试（retryCount=%d, job=%s）", tc.ID, tc.RetryCount, jobID))
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"status":     tc.Status,
+		"jobId":      jobID,
 		"shadowMode": s.isShadowMode(),
 		"task":       s.formatTaskObject(tc),
 	})
@@ -1029,6 +1051,7 @@ func (s *Server) handleV6TasksBatchRetry(w http.ResponseWriter, r *http.Request)
 		failReason = "影子只读模式已批量重置重试状态"
 	}
 
+	enqueuedSubs := make(map[string]bool)
 	for _, rawID := range req.TaskIDs {
 		tc, ok := s.resolveTaskContext(r.Context(), rawID)
 		if !ok {
@@ -1036,7 +1059,7 @@ func (s *Server) handleV6TasksBatchRetry(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 		err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			if err := s.upsertOrderFromTask(ctx, tx, &tc, "search", targetStatus, tc.SelectedResourceID, failCode, failReason, true, false); err != nil {
+			if err := s.upsertOrderFromTask(ctx, tx, &tc, "search", targetStatus, tc.SelectedResourceID, failCode, failReason, true, true); err != nil {
 				return err
 			}
 			recordOrderEvent(ctx, tx, tc, "batch_retry", "批量重试任务", map[string]any{"shadowMode": s.isShadowMode()})
@@ -1045,6 +1068,11 @@ func (s *Server) handleV6TasksBatchRetry(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			skipped++
 			continue
+		}
+		if !s.isShadowMode() && s.orch != nil && tc.SubscriptionID != "" && !enqueuedSubs[tc.SubscriptionID] {
+			if _, enqErr := s.orch.EnqueueReconcile(r.Context(), tc.SubscriptionID, "unattended", "batch_retry"); enqErr == nil {
+				enqueuedSubs[tc.SubscriptionID] = true
+			}
 		}
 		retried = append(retried, tc.ID)
 	}
@@ -1135,7 +1163,7 @@ func (s *Server) handleV6TaskPriorFilePreflight(w http.ResponseWriter, r *http.R
 
 func (s *Server) handleV6TaskShadowWriteAction(actionCode, label string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		tc, ok := s.resolveTaskContext(r.Context(), r.PathValue("taskId"))
+		_, ok := s.resolveTaskContext(r.Context(), r.PathValue("taskId"))
 		if !ok {
 			WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "任务不存在"})
 			return
@@ -1146,17 +1174,8 @@ func (s *Server) handleV6TaskShadowWriteAction(actionCode, label string) http.Ha
 			})
 			return
 		}
-		if s.store != nil && s.store.Runtime != nil {
-			_ = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-				recordOrderEvent(ctx, tx, tc, actionCode, "执行 "+label, map[string]any{"action": actionCode})
-				return nil
-			})
-		}
-		s.logEvent("info", "decision", fmt.Sprintf("任务 %s 执行 %s", tc.ID, label))
-		WriteJSON(w, http.StatusOK, map[string]any{
-			"status": "ok",
-			"action": actionCode,
-			"task":   s.formatTaskObject(tc),
+		WriteJSON(w, http.StatusNotImplemented, map[string]string{
+			"detail": fmt.Sprintf("「%s」的真实 115 执行链路尚未接入，已拒绝返回虚假成功状态", label),
 		})
 	}
 }

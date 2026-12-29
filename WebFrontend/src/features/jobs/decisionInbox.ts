@@ -119,5 +119,8 @@ export function decisionTarget(item:Decision,scope:DecisionScope){
     original_file: fileDecisionLabel(item).action,
     file_target_conflict: "核对文件身份",
   };
+  if(item.id.startsWith("transfer:")){
+    return {href:"/resources/transfers?id="+encodeURIComponent(item.ownerId),action:"查看转存记录"};
+  }
   return {href:"/jobs/"+encodeURIComponent(item.id),action:action[item.reason||""]||"查看任务"};
 }

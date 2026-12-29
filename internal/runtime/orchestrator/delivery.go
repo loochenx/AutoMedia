@@ -46,7 +46,8 @@ func (o *Orchestrator) getDelivery() DeliveryDeps {
 	return o.delivery
 }
 
-// SQLiteIntentStore implements pipeline.IntentStore backed by runtime.db transfer_execution.
+// SQLiteIntentStore implements pipeline.IntentStore and pipeline.TransferLedgerStore
+// backed by runtime.db transfer_execution & order_transfer_link.
 type SQLiteIntentStore struct {
 	store *db.DualStore
 }
@@ -61,17 +62,121 @@ func (s *SQLiteIntentStore) RecordSubmitting(ctx context.Context, transferID, id
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	return s.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
+		var existingID, existingState string
+		err := tx.QueryRowContext(ctx,
+			`SELECT id, state FROM transfer_execution WHERE idempotency_key = ?`,
+			idempotencyKey,
+		).Scan(&existingID, &existingState)
+		if err == nil {
+			switch existingState {
+			case string(pipeline.TransferUnknownRemote):
+				return fmt.Errorf("%w (existing=%s)", pipeline.ErrUnknownRemotePending, existingID)
+			case string(pipeline.TransferSubmitting),
+				string(pipeline.TransferPolling),
+				string(pipeline.TransferReady),
+				string(pipeline.TransferCleaned):
+				return fmt.Errorf("%w (existing=%s, state=%s)", pipeline.ErrTransferIdempotentConflict, existingID, existingState)
+			case string(pipeline.TransferFailed), string(pipeline.TransferCancelled):
+				// Explicitly settled failure/cancel may be retried with a fresh transfer attempt.
+				_, uErr := tx.ExecContext(ctx, `
+					UPDATE transfer_execution
+					SET isolated_dir_path = ?, state = 'submitting', error_code = '', error_message = '', updated_at = ?
+					WHERE idempotency_key = ?
+				`, isolatedDir, now, idempotencyKey)
+				return uErr
+			default:
+				return fmt.Errorf("%w (existing=%s, state=%s)", pipeline.ErrTransferIdempotentConflict, existingID, existingState)
+			}
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
 			INSERT INTO transfer_execution (
 				id, provider, transfer_mode, canonical_link_key, source_url, access_code,
 				idempotency_key, isolated_dir_path, state, created_at, updated_at
 			) VALUES (?, 'pan115', 'share_receive', ?, '', '', ?, ?, 'submitting', ?, ?)
-			ON CONFLICT(idempotency_key) DO UPDATE SET
-				isolated_dir_path = excluded.isolated_dir_path,
-				state = 'submitting',
-				error_message = '',
-				updated_at = excluded.updated_at
 		`, transferID, idempotencyKey, idempotencyKey, isolatedDir, now, now)
+		return err
+	})
+}
+
+func (s *SQLiteIntentStore) RecordTransferMeta(ctx context.Context, transferID, sourceURL, accessCode string, orderIDs []string) error {
+	if s.store == nil || s.store.Runtime == nil {
+		return nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	return s.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if strings.TrimSpace(sourceURL) != "" || strings.TrimSpace(accessCode) != "" {
+			_, _ = tx.ExecContext(ctx, `
+				UPDATE transfer_execution
+				SET source_url = COALESCE(NULLIF(?, ''), source_url),
+				    access_code = COALESCE(NULLIF(?, ''), access_code),
+				    updated_at = ?
+				WHERE id = ?
+			`, strings.TrimSpace(sourceURL), strings.TrimSpace(accessCode), now, transferID)
+		}
+		for _, oid := range orderIDs {
+			oid = strings.TrimSpace(oid)
+			if oid == "" {
+				continue
+			}
+			_, _ = tx.ExecContext(ctx, `
+				INSERT OR IGNORE INTO order_transfer_link (order_id, transfer_id)
+				VALUES (?, ?)
+			`, oid, transferID)
+		}
+		return nil
+	})
+}
+
+func (s *SQLiteIntentStore) RecordReceivedFiles(ctx context.Context, transferID string, files []storage.RemoteFile) error {
+	if s.store == nil || s.store.Runtime == nil || len(files) == 0 {
+		return nil
+	}
+	type manifestFile struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		Path      string `json:"path"`
+		SizeBytes int64  `json:"sizeBytes"`
+		Pickcode  string `json:"pickcode,omitempty"`
+		IsDir     bool   `json:"isDir"`
+		State     string `json:"state"`
+	}
+	manifest := make([]manifestFile, 0, len(files))
+	for _, f := range files {
+		if f.IsDir {
+			continue
+		}
+		pc := ""
+		if f.ProviderMeta != nil {
+			pc = strings.TrimSpace(f.ProviderMeta["pickcode"])
+		}
+		p := strings.TrimSpace(f.Path)
+		if p == "" {
+			p = f.Name
+		}
+		manifest = append(manifest, manifestFile{
+			ID:        f.RemoteID,
+			Name:      f.Name,
+			Path:      p,
+			SizeBytes: f.SizeBytes,
+			Pickcode:  pc,
+			IsDir:     f.IsDir,
+			State:     "received",
+		})
+	}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	return s.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE transfer_execution
+			SET received_files_json = ?, updated_at = ?
+			WHERE id = ?
+		`, string(raw), now, transferID)
 		return err
 	})
 }
@@ -108,9 +213,21 @@ func sanitizePathPart(s string) string {
 	return clean
 }
 
+func (o *Orchestrator) isSubscriptionActive(ctx context.Context, subID string) bool {
+	if strings.TrimSpace(subID) == "" || o.store == nil || o.store.Core == nil {
+		return true
+	}
+	var st string
+	err := o.store.Core.ReadDB().QueryRowContext(ctx, `SELECT status FROM subscription WHERE id = ?`, subID).Scan(&st)
+	if err != nil {
+		return false
+	}
+	return st == "active"
+}
+
 // executeAutoChase runs the real production write pipeline for missing planned episodes:
-// acquisition_order lock -> 115 isolated transfer -> Core 1 selective organize ->
-// signed v6.8-compatible .strm write -> core.db media_asset upsert -> Emby refresh.
+// subscription active check -> acquisition_order lock -> 115 isolated transfer (strict idempotency) ->
+// Core 1 selective organize -> signed v6.8-compatible .strm write -> immediate per-episode core.db media_asset upsert -> Emby refresh.
 func (o *Orchestrator) executeAutoChase(
 	ctx context.Context,
 	workCtx identity.WorkContext,
@@ -124,9 +241,17 @@ func (o *Orchestrator) executeAutoChase(
 	if o.cfg.ShadowMode {
 		return 0
 	}
+	if !o.isSubscriptionActive(ctx, subID) {
+		return 0
+	}
 	deps := o.getDelivery()
 	if deps.Executor == nil || len(planned) == 0 || len(candidates) == 0 {
 		return 0
+	}
+
+	// Ensure workCtx carries mediaType for movie S00E00 resolution.
+	if workCtx.MediaType == "" {
+		workCtx.MediaType = mediaType
 	}
 
 	// Filter to live 115 share links not in negative cache.
@@ -228,11 +353,17 @@ func (o *Orchestrator) executeAutoChase(
 		return 0
 	}
 
-	// Ensure any undelivered orders release their active_lock_key when this function exits.
+	// Track per-order terminal state so unknown_remote stays waiting_user for manual review rather than blind re-queue.
 	deliveredSet := make(map[string]bool)
+	reviewSet := make(map[string]bool)
+	archivedStop := false
 	defer func() {
 		for epID, ordID := range orderIDs {
-			if deliveredSet[epID] {
+			if deliveredSet[epID] || reviewSet[epID] {
+				continue
+			}
+			if archivedStop {
+				o.finishOrder(context.Background(), ordID, epID, "cancelled", "subscription_archived", "订阅已归档，已停止自动转存")
 				continue
 			}
 			o.finishOrder(context.Background(), ordID, epID, "waiting_resource", "no_deliverable_file", "本轮候选未命中目标集数")
@@ -247,6 +378,11 @@ func (o *Orchestrator) executeAutoChase(
 	totalDelivered := 0
 
 	for attempt := 0; attempt < maxAttempts && len(targets) > 0; attempt++ {
+		if !o.isSubscriptionActive(ctx, subID) {
+			archivedStop = true
+			o.log("INFO", "pipeline", fmt.Sprintf("《%s》订阅已归档，中止后续转存尝试", workCtx.Title))
+			break
+		}
 		hit := shareHits[attempt]
 		transferID := newJobID("tr")
 		idemKey := fmt.Sprintf("sub:%s:%s", subID, resourceIDFor(workCtx.WorkID, hit.Link))
@@ -278,6 +414,17 @@ func (o *Orchestrator) executeAutoChase(
 			RecycleDirPath: recycleRoot,
 			PlayBaseURL:    deps.PlayBaseURL,
 			STRMURLBuilder: strmBuilder,
+			OnEpisodeDelivered: func(cbCtx context.Context, del pipeline.DeliveredEpisode) error {
+				if err := o.persistDeliveredAsset(cbCtx, workCtx.WorkID, del); err != nil {
+					slog.Warn("failed to persist delivered media_asset", "episode", del.CanonicalEpisodeID, "error", err)
+					return err
+				}
+				deliveredSet[del.CanonicalEpisodeID] = true
+				delete(targets, del.CanonicalEpisodeID)
+				o.finishOrder(cbCtx, del.OrderID, del.CanonicalEpisodeID, "succeeded", "", "已自动转存并写入 STRM")
+				totalDelivered++
+				return nil
+			},
 		}
 
 		o.log("INFO", "transfer", fmt.Sprintf("《%s》开始自动转存（候选 %d/%d，待补 %d 集）", workCtx.Title, attempt+1, maxAttempts, len(targets)))
@@ -285,6 +432,20 @@ func (o *Orchestrator) executeAutoChase(
 		if err != nil {
 			slog.Warn("auto-chase transfer attempt failed", "work", workCtx.Title, "attempt", attempt+1, "error", err)
 			o.log("WARNING", "transfer", fmt.Sprintf("《%s》转存失败：%v", workCtx.Title, err))
+			if errors.Is(err, pipeline.ErrUnknownRemotePending) || batchRes.TransferState == pipeline.TransferUnknownRemote {
+				for epID, ordID := range orderIDs {
+					if deliveredSet[epID] {
+						continue
+					}
+					reviewSet[epID] = true
+					o.finishOrder(context.Background(), ordID, epID, "waiting_user", "unknown_remote", "远端转存状态未知，已阻止重复提交，请人工核验")
+				}
+				break
+			}
+			if errors.Is(err, pipeline.ErrTransferIdempotentConflict) {
+				// Already submitting/polling/completed for this share link; skip without double-submitting.
+				continue
+			}
 			if errors.Is(err, pan115.ErrShareExpired) || errors.Is(err, pan115.ErrAccessCodeInvalid) {
 				o.recordDeadLink(ctx, hit.Link, "share_invalid")
 			}
@@ -292,17 +453,6 @@ func (o *Orchestrator) executeAutoChase(
 				break
 			}
 			continue
-		}
-
-		for _, del := range batchRes.Delivered {
-			if err := o.persistDeliveredAsset(ctx, workCtx.WorkID, del); err != nil {
-				slog.Warn("failed to persist delivered media_asset", "episode", del.CanonicalEpisodeID, "error", err)
-				continue
-			}
-			deliveredSet[del.CanonicalEpisodeID] = true
-			delete(targets, del.CanonicalEpisodeID)
-			o.finishOrder(ctx, del.OrderID, del.CanonicalEpisodeID, "succeeded", "", "已自动转存并写入 STRM")
-			totalDelivered++
 		}
 	}
 

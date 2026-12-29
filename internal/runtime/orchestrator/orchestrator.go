@@ -370,18 +370,45 @@ func (o *Orchestrator) EnqueuePrewarmBatch(ctx context.Context, limit int, trigg
 func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string, lane jobcenter.Lane, triggerSource string) error {
 	_ = o.markJobStatus(ctx, jobID, "running", "", nil)
 
-	var workID, title, mediaType string
+	var workID, title, mediaType, subStatus, qualityPolicyJSON string
 	var tmdbID int
-	var year sql.NullInt64
+	var year, seasonNum sql.NullInt64
 	err := o.store.Core.ReadDB().QueryRowContext(ctx, `
-		SELECT s.work_id, w.title, w.media_type, w.primary_tmdb_id, w.year
+		SELECT s.work_id, w.title, w.media_type, w.primary_tmdb_id, w.year,
+		       s.status, s.season_number, COALESCE(s.quality_policy_json, '')
 		FROM subscription s
 		JOIN media_work w ON w.id = s.work_id
 		WHERE s.id = ?
-	`, subID).Scan(&workID, &title, &mediaType, &tmdbID, &year)
+	`, subID).Scan(&workID, &title, &mediaType, &tmdbID, &year, &subStatus, &seasonNum, &qualityPolicyJSON)
 	if err != nil {
 		_ = o.markJobStatus(ctx, jobID, "failed", "subscription not found: "+err.Error(), nil)
 		return err
+	}
+	if subStatus != "active" {
+		_ = o.markJobStatus(ctx, jobID, "cancelled", "subscription is not active: "+subStatus, map[string]any{
+			"job_id":          jobID,
+			"subscription_id": subID,
+			"work_id":         workID,
+			"work_title":      title,
+			"status":          subStatus,
+			"skipped":         true,
+		})
+		o.log("INFO", "pipeline", fmt.Sprintf("《%s》订阅状态为 %s，跳过对账与自动转存", title, subStatus))
+		return nil
+	}
+
+	// Parse optional start_episode / startEpisode bound from subscription quality_policy_json.
+	startEpisode := 0
+	if strings.TrimSpace(qualityPolicyJSON) != "" {
+		var policy map[string]any
+		if json.Unmarshal([]byte(qualityPolicyJSON), &policy) == nil {
+			for _, k := range []string{"start_episode", "startEpisode"} {
+				if v, ok := policy[k].(float64); ok && int(v) > 0 {
+					startEpisode = int(v)
+					break
+				}
+			}
+		}
 	}
 
 	o.publish("order.stage", map[string]any{
@@ -392,12 +419,13 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 		"message":    fmt.Sprintf("正在对账《%s》的现有集数与缺集计划…", title),
 	})
 
-	// 1. Load known episodes & active assets from core.db (4-layer fact separation).
+	// 1. Load known episodes & active assets from core.db (4-layer fact separation),
+	// strictly scoped by subscription season_number and start_episode bounds.
 	desired := make([]string, 0)
 	assetStates := make(map[string]pipeline.AssetStatus)
 	presentCount := 0
 	epRows, err := o.store.Core.ReadDB().QueryContext(ctx, `
-		SELECT e.id, COALESCE(a.status, 'missing')
+		SELECT e.id, e.season_number, e.episode_number, COALESCE(a.status, 'missing')
 		FROM media_episode e
 		LEFT JOIN media_asset a ON a.episode_id = e.id AND a.status IN ('active', 'unverified')
 		WHERE e.work_id = ?
@@ -407,7 +435,16 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 		defer epRows.Close()
 		for epRows.Next() {
 			var epID, st string
-			if epRows.Scan(&epID, &st) == nil {
+			var sn, en int
+			if epRows.Scan(&epID, &sn, &en, &st) == nil {
+				if mediaType != "movie" {
+					if seasonNum.Valid && int(seasonNum.Int64) > 0 && sn != int(seasonNum.Int64) {
+						continue
+					}
+					if startEpisode > 0 && en < startEpisode {
+						continue
+					}
+				}
 				desired = append(desired, epID)
 				switch st {
 				case "active":
@@ -455,6 +492,7 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 		WorkID:        workID,
 		PrimaryTMDBID: tmdbID,
 		Title:         title,
+		MediaType:     mediaType,
 		Siblings:      o.loadBlockedSiblings(ctx, workID),
 	}
 	if o.pansou != nil && (len(planned) > 0 || triggerSource == "prewarm") {
