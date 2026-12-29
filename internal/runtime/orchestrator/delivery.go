@@ -66,9 +66,10 @@ func (s *SQLiteIntentStore) RecordSubmitting(ctx context.Context, transferID, id
 				id, provider, transfer_mode, canonical_link_key, source_url, access_code,
 				idempotency_key, isolated_dir_path, state, created_at, updated_at
 			) VALUES (?, 'pan115', 'share_receive', ?, '', '', ?, ?, 'submitting', ?, ?)
-			ON CONFLICT(id) DO UPDATE SET
+			ON CONFLICT(idempotency_key) DO UPDATE SET
 				isolated_dir_path = excluded.isolated_dir_path,
 				state = 'submitting',
+				error_message = '',
 				updated_at = excluded.updated_at
 		`, transferID, idempotencyKey, idempotencyKey, isolatedDir, now, now)
 		return err
@@ -84,8 +85,8 @@ func (s *SQLiteIntentStore) MarkTransferState(ctx context.Context, transferID st
 		_, err := tx.ExecContext(ctx, `
 			UPDATE transfer_execution
 			SET state = ?, error_message = ?, updated_at = ?
-			WHERE id = ?
-		`, string(state), strings.TrimSpace(errMsg), now, transferID)
+			WHERE id = ? OR idempotency_key = ?
+		`, string(state), strings.TrimSpace(errMsg), now, transferID, transferID)
 		return err
 	})
 }
@@ -238,8 +239,8 @@ func (o *Orchestrator) executeAutoChase(
 		}
 	}()
 
-	// Attempt up to 2 distinct candidate share links to bound 115 API usage per reconcile.
-	maxAttempts := 2
+	// Attempt up to 5 distinct candidate share links to skip expired shares while bounding 115 API usage.
+	maxAttempts := 5
 	if len(shareHits) < maxAttempts {
 		maxAttempts = len(shareHits)
 	}

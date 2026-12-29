@@ -450,6 +450,7 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 	deliveredCount := 0
 	sampleHits := make([]string, 0, 3)
 	matchedResources := make([]pansou.ResourceHit, 0)
+	packResources := make([]pansou.ResourceHit, 0)
 	workCtx := identity.WorkContext{
 		WorkID:        workID,
 		PrimaryTMDBID: tmdbID,
@@ -487,6 +488,8 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 						}
 					} else if blocked {
 						blockedHits++
+					} else if res.Reason == "episode_not_found" && isPan115ShareLink(h.Link, h.LinkType) {
+						packResources = append(packResources, h)
 					}
 				}
 				cov := ""
@@ -515,12 +518,13 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 	}
 
 	// 4. Production write-side auto-chase loop (skipped in shadow mode and on read-only prewarm).
-	if !o.cfg.ShadowMode && triggerSource != "prewarm" && len(planned) > 0 && len(matchedResources) > 0 {
+	chaseCandidates := append(matchedResources, packResources...)
+	if !o.cfg.ShadowMode && triggerSource != "prewarm" && len(planned) > 0 && len(chaseCandidates) > 0 {
 		workYear := 0
 		if year.Valid {
 			workYear = int(year.Int64)
 		}
-		deliveredCount = o.executeAutoChase(ctx, workCtx, mediaType, workYear, subID, planned, matchedResources, lane)
+		deliveredCount = o.executeAutoChase(ctx, workCtx, mediaType, workYear, subID, planned, chaseCandidates, lane)
 	}
 
 	summary := ReconcileSummary{

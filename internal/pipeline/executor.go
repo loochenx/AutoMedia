@@ -236,6 +236,20 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			SourceOrigin: req.SourceOrigin,
 			RawText:      f.Name,
 		})
+		if !resolved.Matched && resolved.Reason == "title_mismatch" {
+			if f.Path != "" && f.Path != f.Name {
+				resolved = identity.ResolveDeterministically(req.WorkCtx, identity.ResolveInput{
+					SourceOrigin: req.SourceOrigin,
+					RawText:      f.Path,
+				})
+			}
+			if !resolved.Matched && resolved.Reason == "title_mismatch" && req.WorkCtx.Title != "" {
+				resolved = identity.ResolveDeterministically(req.WorkCtx, identity.ResolveInput{
+					SourceOrigin: req.SourceOrigin,
+					RawText:      req.WorkCtx.Title + " " + f.Name,
+				})
+			}
+		}
 		if !resolved.Matched {
 			res.SkippedFiles = append(res.SkippedFiles, f.Name)
 			continue
