@@ -153,11 +153,15 @@ func (s *Server) registerV6CompatRoutes() {
 	}))
 	s.mux.HandleFunc("GET /api/v1/library/{id}", s.withV6Auth(s.handleV6LibraryDetail))
 
-	// Jobs
+	// Jobs & Reviews Inbox
 	s.mux.HandleFunc("GET /api/v1/jobs/summary", s.withV6Auth(s.handleV6JobsSummary))
 	s.mux.HandleFunc("GET /api/v1/jobs", s.withV6Auth(s.handleV6JobsList))
+	s.mux.HandleFunc("GET /api/v1/reviews/inbox", s.withV6Auth(s.handleV6ReviewsInbox))
 
-	// Resources, Notifications & Settings
+	// Drives, Telegram, Resources, Notifications & Settings
+	s.mux.HandleFunc("GET /api/v1/drives", s.withV6Auth(s.handleV6DrivesList))
+	s.mux.HandleFunc("GET /api/v1/drives/115/risk-status", s.withV6Auth(s.handleV6DrivesRiskStatus))
+	s.mux.HandleFunc("GET /api/v1/telegram/stats", s.withV6Auth(s.handleV6TelegramStats))
 	s.mux.HandleFunc("GET /api/v1/resources", s.withV6Auth(s.handleV6ResourcesList))
 	s.mux.HandleFunc("GET /api/v1/resources/stats", s.withV6Auth(s.handleV6ResourcesStats))
 	s.mux.HandleFunc("GET /api/v1/notifications", s.withV6Auth(s.handleV6Notifications))
@@ -355,16 +359,59 @@ func (s *Server) loadCloudDrives() []map[string]any {
 			circuitState = "open"
 		}
 		out = append(out, map[string]any{
-			"id":              d.ID,
-			"name":            d.Name,
-			"kind":            d.Kind,
-			"isDefault":       d.IsDefault,
-			"configured":      true,
-			"credentialValid": true,
-			"circuitState":    circuitState,
+			"id":                   d.ID,
+			"name":                 d.Name,
+			"kind":                 d.Kind,
+			"isDefault":            d.IsDefault,
+			"configured":           true,
+			"credentialConfigured": true,
+			"credentialValid":      true,
+			"circuitState":         circuitState,
+			"configs":              []any{},
 		})
 	}
 	return out
+}
+
+func (s *Server) handleV6DrivesList(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, s.loadCloudDrives())
+}
+
+func (s *Server) handleV6DrivesRiskStatus(w http.ResponseWriter, _ *http.Request) {
+	items := make([]map[string]any, 0)
+	if s.panCoord != nil && s.panCoord.State().Open {
+		st := s.panCoord.State()
+		items = append(items, map[string]any{
+			"driveId":      "default",
+			"name":         "115",
+			"circuitState": "open",
+			"reason":       st.Reason,
+		})
+	}
+	WriteJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"items":      []any{},
+		"nextCursor": nil,
+		"counts": map[string]int{
+			"all":      0,
+			"episode":  0,
+			"transfer": 0,
+			"conflict": 0,
+		},
+	})
+}
+
+func (s *Server) handleV6TelegramStats(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"configured":   false,
+		"loggedIn":     false,
+		"channelCount": 0,
+		"messageCount": 0,
+		"lastSyncAt":   nil,
+	})
 }
 
 func (s *Server) handleV6SystemConnections(w http.ResponseWriter, _ *http.Request) {
