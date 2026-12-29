@@ -30,9 +30,8 @@ func (s *Server) registerV6CloseoutRoutes() {
 	// Tasks list
 	s.mux.HandleFunc("GET /api/v1/tasks", s.withV6Auth(s.handleV6TasksList))
 
-	// Cloud file history & shadow-guarded asset register
+	// Cloud file history
 	s.mux.HandleFunc("GET /api/v1/cloud-files/{id}", s.withV6Auth(s.handleV6CloudFileDetail))
-	s.mux.HandleFunc("POST /api/v1/assets/register", s.withV6Auth(s.handleV6Drive115ShadowBlocked("登记云盘资产")))
 
 	// Message intake preview / commit / operation receipt
 	s.mux.HandleFunc("POST /api/v1/message/preview", s.withV6Auth(s.handleV6MessagePreview))
