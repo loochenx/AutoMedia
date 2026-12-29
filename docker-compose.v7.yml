@@ -1,30 +1,47 @@
-# AutoMedia v7.0 Go — NAS Shadow-Mode Side-by-Side Compose
-# Runs on host port 1159 so live v6.8.0 on port 1158 stays untouched.
+# AutoMedia v7.0 Go — Production Docker Compose (ports 1158 UI/API & 11580 STRM 302 redirect)
 #
-# Shadow migration audit (read-only on v6.8 DB):
+# Pull official multi-arch image:
+#   docker compose -f docker-compose.v7.yml up -d
+#
+# Build locally from source instead:
+#   docker compose -f docker-compose.v7.yml up -d --build
+#
+# Migrate existing v6.8 SQLite DB (read-only on v6.8 DB):
 #   docker compose -f docker-compose.v7.yml run --rm automedia-v7 \
-#     automedia-migrate --v6-db /v6/automedia.db --v7-dir /data/v7 --dry-run=true
+#     automedia-migrate --v6-db /v6/automedia.sqlite --v7-dir /data --dry-run=true
 
 services:
   automedia-v7:
+    image: ${AUTOMEDIA_IMAGE:-ghcr.io/loochenx/automedia:v7}
     build:
       context: .
       dockerfile: Dockerfile.v7
-    container_name: automedia-v7
+    container_name: automedia-v7-prod
     restart: unless-stopped
     stop_grace_period: 30s
     ports:
-      - "1159:1158"
+      - "${AUTOMEDIA_PORT:-1158}:1158"
+      - "${AUTOMEDIA_REDIRECT_PORT:-11580}:11580"
+    env_file:
+      - path: .env
+        required: false
     environment:
-      TZ: Asia/Shanghai
+      TZ: ${TZ:-Asia/Shanghai}
       AUTOMEDIA_ADDR: ":1158"
-      AUTOMEDIA_DATA_DIR: "/data/v7"
+      AUTOMEDIA_REDIRECT_ADDR: ":11580"
+      AUTOMEDIA_DATA_DIR: "/data"
+      AUTOMEDIA_STRM_KEY_PATH: "/data/strm-sign.key"
       AUTOMEDIA_WEB_DIST: "/app/WebFrontend/dist"
-      # Optional live credentials for shadow/cutover testing:
+      AUTOMEDIA_CLOUD_MEDIA_ROOT: "${AUTOMEDIA_CLOUD_MEDIA_ROOT:-/Media}"
+      AUTOMEDIA_CLOUD_TEMP_ROOT: "${AUTOMEDIA_CLOUD_TEMP_ROOT:-/MediaTemp}"
+      AUTOMEDIA_CLOUD_RECYCLE_ROOT: "${AUTOMEDIA_CLOUD_RECYCLE_ROOT:-/MediaRecycle}"
+      AUTOMEDIA_LOCAL_STRM_ROOT: "${AUTOMEDIA_LOCAL_STRM_ROOT:-/media}"
+      AUTOMEDIA_SHADOW_MODE: "${AUTOMEDIA_SHADOW_MODE:-false}"
       AUTOMEDIA_PAN115_COOKIE: "${AUTOMEDIA_PAN115_COOKIE:-}"
       AUTOMEDIA_PAN115_UA: "${AUTOMEDIA_PAN115_UA:-Mozilla/5.0}"
     volumes:
-      - ./data/v7:/data/v7
+      - ./data:/data
       - ./media:/media
-      # Mount existing v6.8 DB strictly read-only for shadow migration checks:
-      # - /path/to/v6/automedia.db:/v6/automedia.db:ro
+      # Mount existing v6.8 DB strictly read-only when running automedia-migrate:
+      # - /path/to/v6/automedia.sqlite:/v6/automedia.sqlite:ro
+    mem_limit: 512m

@@ -17,6 +17,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Run go vet
+        run: go vet ./cmd/... ./internal/...
       - name: Run Go race tests
         run: go test -race -count=1 ./cmd/... ./internal/...
       - name: Cross-compile NAS linux/amd64 and linux/arm64 binaries
@@ -41,3 +43,18 @@ jobs:
         run: |
           npm ci
           npm run build
+
+  docker-build-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Validate Dockerfile.v7 build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.v7
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

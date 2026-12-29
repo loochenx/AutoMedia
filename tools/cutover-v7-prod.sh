@@ -163,6 +163,7 @@ services:
     image: automedia-v7-prod:local
     container_name: ${V7_CONTAINER}
     restart: unless-stopped
+    stop_grace_period: 30s
     ports:
       - \"${MAIN_PORT}:1158\"
       - \"${REDIRECT_PORT}:11580\"
