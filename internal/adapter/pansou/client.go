@@ -1,0 +1,276 @@
+package pansou
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var (
+	ErrUnavailable = errors.New("pansou service unavailable")
+	ErrRateLimited = errors.New("pansou rate limited")
+)
+
+var (
+	keywordSepRe = regexp.MustCompile(`[^\p{L}\p{N}_]+`)
+	code115Re    = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+)
+
+// SearchCloudTypes restricts PanSou results to links 115 can actually ingest.
+var SearchCloudTypes = []string{"115", "ed2k", "magnet"}
+
+// ResourceHit represents a normalized PanSou search match ready for Core 1 identity resolution.
+type ResourceHit struct {
+	Title       string `json:"title"`
+	Link        string `json:"link"`
+	Source      string `json:"source"`
+	PublishedAt string `json:"published_at,omitempty"`
+	WorkTitle   string `json:"work_title,omitempty"`
+	Password    string `json:"password,omitempty"`
+	LinkType    string `json:"link_type"` // "pan115_share" | "magnet" | "ed2k"
+}
+
+type LinkCheck struct {
+	URL           string `json:"url"`
+	State         string `json:"state"` // ok | bad | locked | unsupported | uncertain
+	Summary       string `json:"summary,omitempty"`
+	NormalizedURL string `json:"normalized_url,omitempty"`
+	CacheHit      bool   `json:"cache_hit"`
+}
+
+type Config struct {
+	BaseURL    string
+	Token      string
+	HTTPClient *http.Client
+}
+
+type Client struct {
+	baseURL string
+	token   string
+	http    *http.Client
+}
+
+func NewClient(cfg Config) *Client {
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 45 * time.Second}
+	}
+	return &Client{
+		baseURL: strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+		token:   strings.TrimSpace(cfg.Token),
+		http:    hc,
+	}
+}
+
+// NormalizeKeyword replaces punctuation with spaces so PanSou token matching
+// matches titles like "八仙！" or "灵魂摆渡·蝴蝶梦".
+func NormalizeKeyword(query string) string {
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := strings.TrimSpace(keywordSepRe.ReplaceAllString(trimmed, " "))
+	if cleaned == "" {
+		return trimmed
+	}
+	return strings.Join(strings.Fields(cleaned), " ")
+}
+
+func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody any) ([]byte, error) {
+	if c.baseURL == "" {
+		return nil, fmt.Errorf("%w: base url not configured", ErrUnavailable)
+	}
+	var reader io.Reader
+	if reqBody != nil {
+		raw, err := json.Marshal(reqBody)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+endpoint, reader)
+	if err != nil {
+		return nil, err
+	}
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, fmt.Errorf("%w: http 429", ErrRateLimited)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("%w: http %d", ErrUnavailable, resp.StatusCode)
+	}
+	return raw, nil
+}
+
+// Search queries PanSou across 115/ed2k/magnet and returns normalized ResourceHits.
+func (c *Client) Search(ctx context.Context, query string, refresh bool) ([]ResourceHit, error) {
+	payload := map[string]any{
+		"kw":          NormalizeKeyword(query),
+		"res":         "merge",
+		"src":         "all",
+		"cloud_types": SearchCloudTypes,
+		"refresh":     refresh,
+	}
+	raw, err := c.doJSON(ctx, http.MethodPost, "/api/search", payload)
+	if err != nil {
+		return nil, err
+	}
+	return parseSearchResponse(raw)
+}
+
+func (c *Client) Health(ctx context.Context) error {
+	_, err := c.doJSON(ctx, http.MethodGet, "/api/health", nil)
+	return err
+}
+
+func (c *Client) CheckLinks(ctx context.Context, items []map[string]string) ([]LinkCheck, error) {
+	if len(items) == 0 {
+		return make([]LinkCheck, 0), nil
+	}
+	raw, err := c.doJSON(ctx, http.MethodPost, "/api/check/links", map[string]any{"items": items})
+	if err != nil {
+		return nil, err
+	}
+	var envelope struct {
+		Results []LinkCheck `json:"results"`
+		Data    []LinkCheck `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, err
+	}
+	rows := envelope.Results
+	if len(rows) == 0 {
+		rows = envelope.Data
+	}
+	if rows == nil {
+		rows = make([]LinkCheck, 0)
+	}
+	return rows, nil
+}
+
+func parseSearchResponse(raw []byte) ([]ResourceHit, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("invalid pansou json: %w", err)
+	}
+	if okVal, exists := doc["success"]; exists {
+		if b, isBool := okVal.(bool); isBool && !b {
+			return nil, fmt.Errorf("%w: success=false", ErrUnavailable)
+		}
+	}
+	data, _ := doc["data"].(map[string]any)
+	if data == nil {
+		data = doc
+	}
+	if total, ok := data["total"].(float64); ok && total == 0 {
+		if _, hasMerged := data["merged_by_type"]; !hasMerged {
+			return make([]ResourceHit, 0), nil
+		}
+	}
+	grouped, _ := data["merged_by_type"].(map[string]any)
+	if grouped == nil {
+		grouped, _ = data["mergedByType"].(map[string]any)
+	}
+	if grouped == nil {
+		return make([]ResourceHit, 0), nil
+	}
+
+	hits := make([]ResourceHit, 0)
+	for _, cloudType := range SearchCloudTypes {
+		rows, _ := grouped[cloudType].([]any)
+		for _, r := range rows {
+			item, ok := r.(map[string]any)
+			if !ok {
+				continue
+			}
+			link := firstString(item, "url", "link", "path")
+			if link == "" {
+				continue
+			}
+			if code115Re.MatchString(link) {
+				link = "code115://" + link
+			}
+			linkType := classifyLinkType(link)
+			if linkType == "" {
+				continue
+			}
+			pwd := ""
+			if linkType == "pan115_share" {
+				pwd = firstString(item, "password")
+				if pwd != "" && !strings.Contains(link, "password=") {
+					sep := "?"
+					if strings.Contains(link, "?") {
+						sep = "&"
+					}
+					link += sep + "password=" + url.QueryEscape(pwd)
+				}
+			}
+			title := firstString(item, "note", "title", "name")
+			if title == "" {
+				title = "115 资源"
+			}
+			source := firstString(item, "source", "channel")
+			if source == "" {
+				source = "盘搜"
+			}
+			hits = append(hits, ResourceHit{
+				Title:       title,
+				Link:        link,
+				Source:      source,
+				PublishedAt: firstString(item, "datetime"),
+				WorkTitle:   firstString(item, "work_title", "workTitle"),
+				Password:    pwd,
+				LinkType:    linkType,
+			})
+		}
+	}
+	return hits, nil
+}
+
+func classifyLinkType(link string) string {
+	lower := strings.ToLower(link)
+	switch {
+	case strings.HasPrefix(lower, "magnet:?"):
+		return "magnet"
+	case strings.HasPrefix(lower, "ed2k://"):
+		return "ed2k"
+	case strings.HasPrefix(lower, "code115://"):
+		return "pan115_share"
+	case strings.Contains(lower, "/s/") && (strings.Contains(lower, "115.com") || strings.Contains(lower, "115cdn.com") || strings.Contains(lower, "anxia.com")):
+		return "pan115_share"
+	default:
+		return ""
+	}
+}
+
+func firstString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
