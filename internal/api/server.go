@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/adapter/pansou"
+	"automedia/internal/adapter/telegram"
 	"automedia/internal/adapter/tmdb"
 	"automedia/internal/identity"
 	"automedia/internal/runtime/lifecycle"
@@ -19,19 +21,20 @@ import (
 )
 
 type Server struct {
-	mux        *http.ServeMux
-	lifecycle  *lifecycle.Manager
-	sse        *SSEHub
-	panCoord   *pan115.Coordinator
-	store      *db.DualStore
-	orch       *orchestrator.Orchestrator
-	logs       *logbuf.Buffer
-	clientMu   sync.RWMutex
-	tmdbClient *tmdb.Client
-	psClient   *pansou.Client
-	v6         *v6CompatState
-	webDistDir string
-	version    string
+	mux          *http.ServeMux
+	lifecycle    *lifecycle.Manager
+	sse          *SSEHub
+	panCoord     *pan115.Coordinator
+	store        *db.DualStore
+	orch         *orchestrator.Orchestrator
+	logs         *logbuf.Buffer
+	clientMu     sync.RWMutex
+	tmdbClient   *tmdb.Client
+	psClient     *pansou.Client
+	tgUserClient *telegram.UserClient
+	v6           *v6CompatState
+	webDistDir   string
+	version      string
 }
 
 type HealthResponse struct {
@@ -82,6 +85,7 @@ func (s *Server) AttachStore(store *db.DualStore) {
 // AttachOrchestrator wires the live v7 background orchestrator into API handlers.
 func (s *Server) AttachOrchestrator(orch *orchestrator.Orchestrator) {
 	s.orch = orch
+	s.maybeRestoreTelegramSession(context.Background())
 }
 
 // AttachClients wires read-only TMDB and PanSou clients into API handlers.

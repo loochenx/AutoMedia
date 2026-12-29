@@ -201,7 +201,7 @@ func (s *Server) registerV6CompatRoutes() {
 	// Drives, Telegram, Resources, Operations, Updates, Notifications & Settings
 	s.mux.HandleFunc("GET /api/v1/drives", s.withV6Auth(s.handleV6DrivesList))
 	s.mux.HandleFunc("GET /api/v1/drives/115/risk-status", s.withV6Auth(s.handleV6DrivesRiskStatus))
-	s.mux.HandleFunc("GET /api/v1/telegram/stats", s.withV6Auth(s.handleV6TelegramStats))
+	s.registerV6TelegramRoutes()
 	s.registerV6IntegrationRoutes()
 	s.mux.HandleFunc("GET /api/v1/resources", s.withV6Auth(s.handleV6ResourcesList))
 	s.mux.HandleFunc("GET /api/v1/resources/stats", s.withV6Auth(s.handleV6ResourcesStats))
@@ -275,7 +275,25 @@ func (s *Server) v6Components() map[string]any {
 		"scheduler":     map[string]any{"ready": !s.lifecycle.IsDraining(), "disabled": false, "lastError": nil},
 		"redirect":      map[string]any{"ready": true, "lastError": nil},
 		"agentPlayback": map[string]any{"ready": true, "enabled": false, "lastError": nil},
-		"telegram":      map[string]any{"ready": true, "optional": true, "configured": false, "lastError": nil},
+		"telegram":      s.telegramComponentStatus(),
+	}
+}
+
+func (s *Server) telegramComponentStatus() map[string]any {
+	cfg := s.loadPersistedSettings(context.Background())
+	configured := strings.TrimSpace(cfg.TelegramAPIID) != "" && strings.TrimSpace(cfg.TelegramAPIHash) != ""
+	st := s.telegramUserClient().State()
+	ready := !configured || st.LoggedIn
+	var lastErr any
+	if st.Error != "" {
+		lastErr = st.Error
+	}
+	return map[string]any{
+		"ready":      ready,
+		"optional":   true,
+		"configured": configured,
+		"loggedIn":   st.LoggedIn,
+		"lastError":  lastErr,
 	}
 }
 
@@ -469,15 +487,6 @@ func (s *Server) handleV6DrivesRiskStatus(w http.ResponseWriter, _ *http.Request
 	WriteJSON(w, http.StatusOK, items)
 }
 
-func (s *Server) handleV6TelegramStats(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"configured":   false,
-		"loggedIn":     false,
-		"channelCount": 0,
-		"messageCount": 0,
-		"lastSyncAt":   nil,
-	})
-}
 
 
 
@@ -780,6 +789,9 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	tmdbConfigured := s.tmdbClient != nil || os.Getenv("AUTOMEDIA_TMDB_API_KEY") != ""
+	tgCfg := s.loadPersistedSettings(r.Context())
+	tgConfigured := strings.TrimSpace(tgCfg.TelegramAPIID) != "" && strings.TrimSpace(tgCfg.TelegramAPIHash) != ""
+	tgReady := s.telegramUserClient().State().LoggedIn
 
 	drives := s.loadCloudDrives()
 	WriteJSON(w, http.StatusOK, map[string]any{
@@ -788,7 +800,7 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 			"pan115":    drives,
 			"pansou":    pansouConn,
 			"tmdb":      map[string]any{"configured": tmdbConfigured, "ready": tmdbConfigured},
-			"telegram":  map[string]any{"configured": false, "ready": false},
+			"telegram":  map[string]any{"configured": tgConfigured, "ready": tgReady},
 		},
 		"stats": map[string]any{
 			"subscriptions":      subsCount,

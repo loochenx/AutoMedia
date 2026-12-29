@@ -1,0 +1,849 @@
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gotd/td/session"
+	gotd "github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/auth/qrlogin"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+	"rsc.io/qr"
+)
+
+const (
+	tgShortHost = "t" + ".me"
+	tgAltHost   = "telegram" + ".me"
+)
+
+var (
+	ErrNotConfigured   = errors.New("未配置 Telegram API ID 或 API Hash")
+	ErrNoActiveQR      = errors.New("二维码不存在或已过期")
+	ErrNotAwaiting2FA  = errors.New("当前不在两步验证阶段")
+	ErrNotAuthorized   = errors.New("Telegram 账号未登录")
+	ErrInvalidPassword = errors.New("两步验证密码无效")
+)
+
+// SessionStore persists opaque MTProto session bytes (e.g. in core.db app_config).
+type SessionStore interface {
+	LoadSession(ctx context.Context) ([]byte, error)
+	SaveSession(ctx context.Context, data []byte) error
+	ClearSession(ctx context.Context) error
+}
+
+type sessionStorageAdapter struct {
+	store SessionStore
+}
+
+func (a *sessionStorageAdapter) LoadSession(ctx context.Context) ([]byte, error) {
+	if a.store == nil {
+		return nil, session.ErrNotFound
+	}
+	b, err := a.store.LoadSession(ctx)
+	if err != nil || len(b) == 0 {
+		return nil, session.ErrNotFound
+	}
+	return b, nil
+}
+
+func (a *sessionStorageAdapter) StoreSession(ctx context.Context, data []byte) error {
+	if a.store == nil {
+		return nil
+	}
+	return a.store.SaveSession(ctx, data)
+}
+
+// AccountUser holds safe display info for the logged-in Telegram user account.
+type AccountUser struct {
+	ID        int64  `json:"id"`
+	Username  string `json:"username,omitempty"`
+	FirstName string `json:"firstName,omitempty"`
+	LastName  string `json:"lastName,omitempty"`
+	Phone     string `json:"phone,omitempty"`
+}
+
+// AccountState mirrors the frontend TelegramAccountState contract.
+type AccountState struct {
+	Status      string       `json:"status"` // logged_out | connecting | pending | password_required | authorized | expired | failed
+	LoggedIn    bool         `json:"loggedIn"`
+	QRExpiresAt string       `json:"qrExpiresAt,omitempty"`
+	User        *AccountUser `json:"user,omitempty"`
+	Error       string       `json:"error,omitempty"`
+}
+
+// ResolvedChannel represents a parsed/resolved Telegram channel entry.
+type ResolvedChannel struct {
+	Raw        string `json:"raw"`
+	ChannelID  string `json:"channelId"`
+	NumericID  int64  `json:"numericId,omitempty"`
+	AccessHash int64  `json:"accessHash,omitempty"`
+	Username   string `json:"username,omitempty"`
+	Title      string `json:"title"`
+	Display    string `json:"display"`
+	Status     string `json:"status"` // ready | private | invalid | inaccessible
+	CanSave    bool   `json:"canSave"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// ChannelMessage represents a message read from a monitored Telegram channel.
+type ChannelMessage struct {
+	ID    int             `json:"id"`
+	Date  time.Time       `json:"date"`
+	Text  string          `json:"text"`
+	Links []ExtractedLink `json:"links"`
+}
+
+// UserClient manages a real MTProto user session (QR login, 2FA, channel resolution & history sync).
+type UserClient struct {
+	mu    sync.RWMutex
+	store SessionStore
+
+	state       AccountState
+	qrURL       string
+	qrPNG       []byte
+	qrExpiresAt time.Time
+
+	cancel     context.CancelFunc
+	api        *tg.Client
+	twoFACh    chan string
+	twoFAResCh chan error
+
+	// Optional hooks for unit tests without live MTProto traffic.
+	FetchHook   func(ctx context.Context, channelID, username string, accessHash int64, minID, limit int) ([]ChannelMessage, error)
+	ResolveHook func(ctx context.Context, raw string) (ResolvedChannel, bool)
+}
+
+func NewUserClient(store SessionStore) *UserClient {
+	return &UserClient{
+		store: store,
+		state: AccountState{
+			Status:   "logged_out",
+			LoggedIn: false,
+		},
+	}
+}
+
+// State returns a snapshot of the current account login state.
+func (c *UserClient) State() AccountState {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	st := c.state
+	if st.Status == "pending" && !c.qrExpiresAt.IsZero() && time.Now().After(c.qrExpiresAt) {
+		st.Status = "expired"
+		st.LoggedIn = false
+	}
+	return st
+}
+
+// QRImagePNG returns the current pending QR code as PNG bytes.
+func (c *UserClient) QRImagePNG() ([]byte, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.state.Status != "pending" || len(c.qrPNG) == 0 {
+		return nil, ErrNoActiveQR
+	}
+	if !c.qrExpiresAt.IsZero() && time.Now().After(c.qrExpiresAt) {
+		return nil, ErrNoActiveQR
+	}
+	out := make([]byte, len(c.qrPNG))
+	copy(out, c.qrPNG)
+	return out, nil
+}
+
+// SetPendingQRForTest populates a pending QR state (used in unit tests).
+func (c *UserClient) SetPendingQRForTest(qrURL string, ttl time.Duration) error {
+	pngBytes, err := RenderQRPNG(qrURL, 256)
+	if err != nil {
+		return err
+	}
+	exp := time.Now().UTC().Add(ttl)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.qrURL = qrURL
+	c.qrPNG = pngBytes
+	c.qrExpiresAt = exp
+	c.state = AccountState{
+		Status:      "pending",
+		LoggedIn:    false,
+		QRExpiresAt: exp.Format(time.RFC3339),
+	}
+	return nil
+}
+
+// SetAuthorizedForTest marks the client authorized (used in unit tests).
+func (c *UserClient) SetAuthorizedForTest(u *AccountUser) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.qrURL = ""
+	c.qrPNG = nil
+	c.qrExpiresAt = time.Time{}
+	c.state = AccountState{
+		Status:   "authorized",
+		LoggedIn: true,
+		User:     u,
+	}
+}
+
+// RenderQRPNG encodes content into a crisp square PNG QR code with a white quiet zone.
+func RenderQRPNG(content string, targetPx int) ([]byte, error) {
+	code, err := qr.Encode(content, qr.M)
+	if err != nil {
+		return nil, err
+	}
+	if targetPx < 128 {
+		targetPx = 256
+	}
+	quiet := 4
+	totalModules := code.Size + quiet*2
+	scale := targetPx / totalModules
+	if scale < 2 {
+		scale = 2
+	}
+	imgSize := totalModules * scale
+	img := image.NewGray(image.Rect(0, 0, imgSize, imgSize))
+	white := color.Gray{Y: 255}
+	black := color.Gray{Y: 0}
+	for y := 0; y < imgSize; y++ {
+		for x := 0; x < imgSize; x++ {
+			img.SetGray(x, y, white)
+		}
+	}
+	for my := 0; my < code.Size; my++ {
+		for mx := 0; mx < code.Size; mx++ {
+			if code.Black(mx, my) {
+				x0 := (mx + quiet) * scale
+				y0 := (my + quiet) * scale
+				for dy := 0; dy < scale; dy++ {
+					for dx := 0; dx < scale; dx++ {
+						img.SetGray(x0+dx, y0+dy, black)
+					}
+				}
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// RestoreIfSessionExists reconnects in the background if a persisted MTProto session is present.
+func (c *UserClient) RestoreIfSessionExists(ctx context.Context, apiID int, apiHash string) {
+	if apiID <= 0 || strings.TrimSpace(apiHash) == "" || c.store == nil {
+		return
+	}
+	data, err := c.store.LoadSession(ctx)
+	if err != nil || len(data) == 0 {
+		return
+	}
+	c.mu.Lock()
+	if c.cancel != nil {
+		c.mu.Unlock()
+		return
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	c.cancel = cancel
+	c.state = AccountState{Status: "connecting", LoggedIn: false}
+	c.mu.Unlock()
+
+	go c.runExistingSession(runCtx, apiID, strings.TrimSpace(apiHash))
+}
+
+func (c *UserClient) runExistingSession(runCtx context.Context, apiID int, apiHash string) {
+	client := gotd.NewClient(apiID, apiHash, gotd.Options{
+		SessionStorage: &sessionStorageAdapter{store: c.store},
+	})
+	err := client.Run(runCtx, func(ctx context.Context) error {
+		st, err := client.Auth().Status(ctx)
+		if err != nil {
+			return err
+		}
+		if !st.Authorized {
+			c.mu.Lock()
+			c.state = AccountState{Status: "logged_out", LoggedIn: false}
+			c.api = nil
+			c.mu.Unlock()
+			return nil
+		}
+		self, _ := client.Self(ctx)
+		c.markAuthorized(client.API(), self)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		c.mu.Lock()
+		if c.state.Status == "connecting" {
+			c.state = AccountState{Status: "logged_out", LoggedIn: false, Error: err.Error()}
+		}
+		c.api = nil
+		c.mu.Unlock()
+	}
+}
+
+// StartQR starts a new MTProto QR login session and waits for the first QR token (or existing auth).
+func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash string) (AccountState, error) {
+	apiHash = strings.TrimSpace(apiHash)
+	if apiID <= 0 || apiHash == "" {
+		return c.State(), ErrNotConfigured
+	}
+
+	c.stopLocked()
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	twoFACh := make(chan string, 1)
+	twoFAResCh := make(chan error, 1)
+	readyCh := make(chan error, 1)
+
+	c.mu.Lock()
+	c.cancel = cancel
+	c.twoFACh = twoFACh
+	c.twoFAResCh = twoFAResCh
+	c.qrURL = ""
+	c.qrPNG = nil
+	c.qrExpiresAt = time.Time{}
+	c.state = AccountState{Status: "connecting", LoggedIn: false}
+	c.mu.Unlock()
+
+	go func() {
+		dispatcher := tg.NewUpdateDispatcher()
+		loggedIn := qrlogin.OnLoginToken(dispatcher)
+		client := gotd.NewClient(apiID, apiHash, gotd.Options{
+			SessionStorage: &sessionStorageAdapter{store: c.store},
+			UpdateHandler:  dispatcher,
+		})
+
+		signalReady := func(err error) {
+			select {
+			case readyCh <- err:
+			default:
+			}
+		}
+
+		err := client.Run(runCtx, func(mctx context.Context) error {
+			status, err := client.Auth().Status(mctx)
+			if err != nil {
+				signalReady(err)
+				return err
+			}
+			if status.Authorized {
+				self, _ := client.Self(mctx)
+				c.markAuthorized(client.API(), self)
+				signalReady(nil)
+				<-mctx.Done()
+				return mctx.Err()
+			}
+
+			qrFlow := qrlogin.NewQR(client.API(), apiID, apiHash, qrlogin.Options{
+				Migrate: client.MigrateTo,
+			})
+			_, authErr := qrFlow.Auth(mctx, loggedIn, func(_ context.Context, token qrlogin.Token) error {
+				pngBytes, pErr := RenderQRPNG(token.URL(), 256)
+				if pErr != nil {
+					return pErr
+				}
+				exp := token.Expires().UTC()
+				c.mu.Lock()
+				c.qrURL = token.URL()
+				c.qrPNG = pngBytes
+				c.qrExpiresAt = exp
+				c.state = AccountState{
+					Status:      "pending",
+					LoggedIn:    false,
+					QRExpiresAt: exp.Format(time.RFC3339),
+				}
+				c.mu.Unlock()
+				signalReady(nil)
+				return nil
+			})
+
+			if authErr != nil {
+				if tgerr.Is(authErr, "SESSION_PASSWORD_NEEDED") {
+					c.mu.Lock()
+					c.qrURL = ""
+					c.qrPNG = nil
+					c.state = AccountState{Status: "password_required", LoggedIn: false}
+					c.mu.Unlock()
+					signalReady(nil)
+
+					for {
+						select {
+						case <-mctx.Done():
+							return mctx.Err()
+						case pwd := <-twoFACh:
+							if _, pErr := client.Auth().Password(mctx, pwd); pErr != nil {
+								select {
+								case twoFAResCh <- pErr:
+								default:
+								}
+								continue
+							}
+							self, _ := client.Self(mctx)
+							c.markAuthorized(client.API(), self)
+							select {
+							case twoFAResCh <- nil:
+							default:
+							}
+							<-mctx.Done()
+							return mctx.Err()
+						}
+					}
+				}
+				signalReady(authErr)
+				return authErr
+			}
+
+			self, _ := client.Self(mctx)
+			c.markAuthorized(client.API(), self)
+			signalReady(nil)
+			<-mctx.Done()
+			return mctx.Err()
+		})
+
+		if err != nil && !errors.Is(err, context.Canceled) {
+			c.mu.Lock()
+			c.api = nil
+			c.qrURL = ""
+			c.qrPNG = nil
+			c.state = AccountState{Status: "failed", LoggedIn: false, Error: err.Error()}
+			c.mu.Unlock()
+			signalReady(err)
+		}
+	}()
+
+	waitCtx, waitCancel := context.WithTimeout(ctx, 20*time.Second)
+	defer waitCancel()
+	select {
+	case err := <-readyCh:
+		if err != nil {
+			return c.State(), err
+		}
+		return c.State(), nil
+	case <-waitCtx.Done():
+		return c.State(), fmt.Errorf("连接 Telegram 服务器超时，请检查网络或代理设置")
+	}
+}
+
+func (c *UserClient) markAuthorized(api *tg.Client, self *tg.User) {
+	var u *AccountUser
+	if self != nil {
+		u = &AccountUser{
+			ID:        self.ID,
+			Username:  self.Username,
+			FirstName: self.FirstName,
+			LastName:  self.LastName,
+			Phone:     self.Phone,
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.api = api
+	c.qrURL = ""
+	c.qrPNG = nil
+	c.qrExpiresAt = time.Time{}
+	c.state = AccountState{
+		Status:   "authorized",
+		LoggedIn: true,
+		User:     u,
+	}
+}
+
+// Submit2FA submits the Telegram 2FA password when the account is waiting for it.
+func (c *UserClient) Submit2FA(ctx context.Context, password string) (AccountState, error) {
+	password = strings.TrimSpace(password)
+	if password == "" {
+		return c.State(), ErrInvalidPassword
+	}
+	c.mu.RLock()
+	st := c.state.Status
+	ch := c.twoFACh
+	resCh := c.twoFAResCh
+	c.mu.RUnlock()
+
+	if st != "password_required" || ch == nil || resCh == nil {
+		return c.State(), ErrNotAwaiting2FA
+	}
+
+	select {
+	case ch <- password:
+	case <-ctx.Done():
+		return c.State(), ctx.Err()
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	select {
+	case err := <-resCh:
+		if err != nil {
+			return c.State(), fmt.Errorf("两步验证失败: %w", err)
+		}
+		return c.State(), nil
+	case <-waitCtx.Done():
+		return c.State(), fmt.Errorf("两步验证超时")
+	}
+}
+
+// Logout signs out of Telegram, stops the background client, and removes the saved session.
+func (c *UserClient) Logout(ctx context.Context) error {
+	c.mu.RLock()
+	api := c.api
+	c.mu.RUnlock()
+
+	if api != nil {
+		loCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, _ = api.AuthLogOut(loCtx)
+		cancel()
+	}
+	c.stopLocked()
+	if c.store != nil {
+		_ = c.store.ClearSession(ctx)
+	}
+	c.mu.Lock()
+	c.qrURL = ""
+	c.qrPNG = nil
+	c.qrExpiresAt = time.Time{}
+	c.state = AccountState{Status: "logged_out", LoggedIn: false}
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *UserClient) stopLocked() {
+	c.mu.Lock()
+	cancel := c.cancel
+	c.cancel = nil
+	c.api = nil
+	c.twoFACh = nil
+	c.twoFAResCh = nil
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// ParseChannelInput normalizes @username, short links, invite links, and -100 IDs.
+func ParseChannelInput(entry string) (kind string, normalized string) {
+	trimmed := strings.TrimSpace(entry)
+	if trimmed == "" {
+		return "invalid", ""
+	}
+	if strings.Contains(trimmed, "://") {
+		if u, err := url.Parse(trimmed); err == nil && (strings.EqualFold(u.Host, tgShortHost) || strings.EqualFold(u.Host, tgAltHost)) {
+			p := strings.Trim(u.Path, "/")
+			if strings.HasPrefix(p, "+") && len(p) > 1 {
+				return "invite", p[1:]
+			}
+			if strings.HasPrefix(p, "joinchat/") && len(p) > 9 {
+				return "invite", strings.TrimPrefix(p, "joinchat/")
+			}
+			if p != "" && !strings.Contains(p, "/") {
+				return "username", "@" + p
+			}
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	shortPrefix := tgShortHost + "/"
+	if strings.HasPrefix(lower, shortPrefix) {
+		p := strings.Trim(trimmed[len(shortPrefix):], "/")
+		if strings.HasPrefix(p, "+") && len(p) > 1 {
+			return "invite", p[1:]
+		}
+		if strings.HasPrefix(p, "joinchat/") && len(p) > 9 {
+			return "invite", strings.TrimPrefix(p, "joinchat/")
+		}
+		if p != "" && !strings.Contains(p, "/") {
+			return "username", "@" + p
+		}
+	}
+	if strings.HasPrefix(trimmed, "@") && len(trimmed) > 2 && !strings.ContainsAny(trimmed, " \t/") {
+		return "username", trimmed
+	}
+	if strings.HasPrefix(trimmed, "-100") && len(trimmed) > 5 {
+		if _, err := strconv.ParseInt(trimmed[4:], 10, 64); err == nil {
+			return "id", trimmed
+		}
+	}
+	return "invalid", trimmed
+}
+
+// ResolveChannel resolves a single channel line using live MTProto if logged in, or format validation otherwise.
+func (c *UserClient) ResolveChannel(ctx context.Context, rawEntry string) ResolvedChannel {
+	if c.ResolveHook != nil {
+		if res, ok := c.ResolveHook(ctx, rawEntry); ok {
+			return res
+		}
+	}
+	kind, norm := ParseChannelInput(rawEntry)
+	if kind == "invalid" {
+		return ResolvedChannel{
+			Raw:     rawEntry,
+			Title:   rawEntry,
+			Display: rawEntry,
+			Status:  "invalid",
+			CanSave: false,
+			Reason:  "请输入 @username、频道短链、-100 频道 ID 或私有邀请链接",
+		}
+	}
+
+	c.mu.RLock()
+	api := c.api
+	loggedIn := c.state.LoggedIn
+	c.mu.RUnlock()
+
+	if !loggedIn || api == nil {
+		if kind == "invite" {
+			return ResolvedChannel{
+				Raw:     rawEntry,
+				Title:   rawEntry,
+				Display: rawEntry,
+				Status:  "private",
+				CanSave: false,
+				Reason:  "请先登录 Telegram 账号以校验私有邀请链接",
+			}
+		}
+		uname := strings.TrimPrefix(norm, "@")
+		if kind == "id" {
+			uname = ""
+		}
+		return ResolvedChannel{
+			Raw:       rawEntry,
+			ChannelID: norm,
+			Username:  uname,
+			Title:     norm,
+			Display:   norm,
+			Status:    "ready",
+			CanSave:   true,
+		}
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	switch kind {
+	case "username":
+		uname := strings.TrimPrefix(norm, "@")
+		resolved, err := api.ContactsResolveUsername(callCtx, &tg.ContactsResolveUsernameRequest{Username: uname})
+		if err != nil {
+			return ResolvedChannel{
+				Raw:     rawEntry,
+				Title:   norm,
+				Display: norm,
+				Status:  "inaccessible",
+				CanSave: false,
+				Reason:  fmt.Sprintf("频道解析失败：%v", err),
+			}
+		}
+		for _, chat := range resolved.Chats {
+			if ch, ok := chat.(*tg.Channel); ok {
+				return ResolvedChannel{
+					Raw:        rawEntry,
+					ChannelID:  fmt.Sprintf("-100%d", ch.ID),
+					NumericID:  ch.ID,
+					AccessHash: ch.AccessHash,
+					Username:   ch.Username,
+					Title:      ch.Title,
+					Display:    ch.Title,
+					Status:     "ready",
+					CanSave:    true,
+				}
+			}
+		}
+		return ResolvedChannel{
+			Raw:     rawEntry,
+			Title:   norm,
+			Display: norm,
+			Status:  "inaccessible",
+			CanSave: false,
+			Reason:  "未找到对应的 Telegram 频道",
+		}
+
+	case "invite":
+		invite, err := api.MessagesCheckChatInvite(callCtx, norm)
+		if err != nil {
+			return ResolvedChannel{
+				Raw:     rawEntry,
+				Title:   rawEntry,
+				Display: rawEntry,
+				Status:  "inaccessible",
+				CanSave: false,
+				Reason:  fmt.Sprintf("邀请链接校验失败：%v", err),
+			}
+		}
+		if already, ok := invite.(*tg.ChatInviteAlready); ok {
+			if ch, ok := already.Chat.(*tg.Channel); ok {
+				return ResolvedChannel{
+					Raw:        rawEntry,
+					ChannelID:  fmt.Sprintf("-100%d", ch.ID),
+					NumericID:  ch.ID,
+					AccessHash: ch.AccessHash,
+					Username:   ch.Username,
+					Title:      ch.Title,
+					Display:    ch.Title,
+					Status:     "ready",
+					CanSave:    true,
+				}
+			}
+		}
+		return ResolvedChannel{
+			Raw:     rawEntry,
+			Title:   rawEntry,
+			Display: rawEntry,
+			Status:  "private",
+			CanSave: false,
+			Reason:  "请先在官方 Telegram 客户端加入此私有频道",
+		}
+
+	case "id":
+		numID, _ := strconv.ParseInt(strings.TrimPrefix(norm, "-100"), 10, 64)
+		dialogs, err := api.MessagesGetDialogs(callCtx, &tg.MessagesGetDialogsRequest{
+			OffsetPeer: &tg.InputPeerEmpty{},
+			Limit:      200,
+		})
+		if err == nil {
+			var chats []tg.ChatClass
+			switch d := dialogs.(type) {
+			case *tg.MessagesDialogs:
+				chats = d.Chats
+			case *tg.MessagesDialogsSlice:
+				chats = d.Chats
+			}
+			for _, chat := range chats {
+				if ch, ok := chat.(*tg.Channel); ok && ch.ID == numID {
+					return ResolvedChannel{
+						Raw:        rawEntry,
+						ChannelID:  norm,
+						NumericID:  ch.ID,
+						AccessHash: ch.AccessHash,
+						Username:   ch.Username,
+						Title:      ch.Title,
+						Display:    ch.Title,
+						Status:     "ready",
+						CanSave:    true,
+					}
+				}
+			}
+		}
+		return ResolvedChannel{
+			Raw:       rawEntry,
+			ChannelID: norm,
+			NumericID: numID,
+			Title:     norm,
+			Display:   norm,
+			Status:    "ready",
+			CanSave:   true,
+		}
+	}
+
+	return ResolvedChannel{Raw: rawEntry, Title: rawEntry, Display: rawEntry, Status: "invalid", CanSave: false}
+}
+
+// FetchChannelMessages reads recent messages from a channel via MTProto and extracts resource links.
+func (c *UserClient) FetchChannelMessages(ctx context.Context, channelID, username string, accessHash int64, minID, limit int) ([]ChannelMessage, error) {
+	if c.FetchHook != nil {
+		return c.FetchHook(ctx, channelID, username, accessHash, minID, limit)
+	}
+	c.mu.RLock()
+	api := c.api
+	loggedIn := c.state.LoggedIn
+	c.mu.RUnlock()
+
+	if !loggedIn || api == nil {
+		return nil, ErrNotAuthorized
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	var peer tg.InputPeerClass
+	if strings.HasPrefix(channelID, "-100") && accessHash != 0 {
+		if numID, err := strconv.ParseInt(strings.TrimPrefix(channelID, "-100"), 10, 64); err == nil {
+			peer = &tg.InputPeerChannel{ChannelID: numID, AccessHash: accessHash}
+		}
+	}
+	if peer == nil && strings.TrimSpace(username) != "" {
+		res, err := api.ContactsResolveUsername(callCtx, &tg.ContactsResolveUsernameRequest{
+			Username: strings.TrimPrefix(strings.TrimSpace(username), "@"),
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, chat := range res.Chats {
+			if ch, ok := chat.(*tg.Channel); ok {
+				peer = &tg.InputPeerChannel{ChannelID: ch.ID, AccessHash: ch.AccessHash}
+				break
+			}
+		}
+	}
+	if peer == nil {
+		return nil, fmt.Errorf("无法定位频道 %s（缺少 accessHash 或 username）", channelID)
+	}
+
+	hist, err := api.MessagesGetHistory(callCtx, &tg.MessagesGetHistoryRequest{
+		Peer:  peer,
+		MinID: minID,
+		Limit: limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var rawMsgs []tg.MessageClass
+	switch h := hist.(type) {
+	case *tg.MessagesMessages:
+		rawMsgs = h.Messages
+	case *tg.MessagesMessagesSlice:
+		rawMsgs = h.Messages
+	case *tg.MessagesChannelMessages:
+		rawMsgs = h.Messages
+	}
+
+	out := make([]ChannelMessage, 0, len(rawMsgs))
+	for _, rm := range rawMsgs {
+		m, ok := rm.(*tg.Message)
+		if !ok {
+			continue
+		}
+		var sb strings.Builder
+		sb.WriteString(m.Message)
+		for _, ent := range m.Entities {
+			if tu, ok := ent.(*tg.MessageEntityTextURL); ok && tu.URL != "" {
+				sb.WriteString("\n")
+				sb.WriteString(tu.URL)
+			}
+		}
+		if m.ReplyMarkup != nil {
+			if inline, ok := m.ReplyMarkup.(*tg.ReplyInlineMarkup); ok {
+				for _, row := range inline.Rows {
+					for _, btn := range row.Buttons {
+						if ub, ok := btn.Type.(*tg.InlineButtonTypeURL); ok && ub.URL != "" {
+							sb.WriteString("\n")
+							sb.WriteString(ub.URL)
+						}
+					}
+				}
+			}
+		}
+		combined := sb.String()
+		links := ExtractLinks(combined)
+		out = append(out, ChannelMessage{
+			ID:    m.ID,
+			Date:  time.Unix(int64(m.Date), 0).UTC(),
+			Text:  m.Message,
+			Links: links,
+		})
+	}
+	return out, nil
+}
