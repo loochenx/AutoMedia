@@ -12,6 +12,7 @@ import (
 	"automedia/internal/adapter/tmdb"
 	"automedia/internal/identity"
 	"automedia/internal/runtime/lifecycle"
+	"automedia/internal/runtime/logbuf"
 	"automedia/internal/runtime/orchestrator"
 	"automedia/internal/storage/db"
 )
@@ -23,6 +24,7 @@ type Server struct {
 	panCoord   *pan115.Coordinator
 	store      *db.DualStore
 	orch       *orchestrator.Orchestrator
+	logs       *logbuf.Buffer
 	tmdbClient *tmdb.Client
 	psClient   *pansou.Client
 	v6         *v6CompatState
@@ -84,6 +86,11 @@ func (s *Server) AttachOrchestrator(orch *orchestrator.Orchestrator) {
 func (s *Server) AttachClients(tc *tmdb.Client, ps *pansou.Client) {
 	s.tmdbClient = tc
 	s.psClient = ps
+}
+
+// AttachLogBuffer wires the in-memory structured log ring buffer into API handlers.
+func (s *Server) AttachLogBuffer(b *logbuf.Buffer) {
+	s.logs = b
 }
 
 func (s *Server) routes() {

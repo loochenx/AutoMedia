@@ -17,6 +17,7 @@ import (
 	"automedia/internal/identity"
 	"automedia/internal/pipeline"
 	"automedia/internal/runtime/jobcenter"
+	"automedia/internal/runtime/logbuf"
 	"automedia/internal/storage/db"
 )
 
@@ -51,6 +52,7 @@ type Orchestrator struct {
 	pansou   *pansou.Client
 	negCache *pipeline.LinkNegativeCache
 	events   pipeline.EventPublisher
+	logs     *logbuf.Buffer
 	cfg      Config
 
 	mu      sync.Mutex
@@ -79,6 +81,27 @@ func New(
 		cfg:      cfg,
 		stopCh:   make(chan struct{}),
 		doneCh:   make(chan struct{}),
+	}
+}
+
+// SetLogBuffer attaches a structured log ring buffer for runtime observability.
+func (o *Orchestrator) SetLogBuffer(b *logbuf.Buffer) {
+	o.mu.Lock()
+	o.logs = b
+	o.mu.Unlock()
+}
+
+// IsShadowMode reports whether destructive 115/STRM/metadata mutations are disabled.
+func (o *Orchestrator) IsShadowMode() bool {
+	return o.cfg.ShadowMode
+}
+
+func (o *Orchestrator) log(level, category, message string) {
+	o.mu.Lock()
+	b := o.logs
+	o.mu.Unlock()
+	if b != nil {
+		b.Add(level, category, message)
 	}
 }
 
@@ -214,6 +237,58 @@ func (o *Orchestrator) EnqueueLibraryScan(ctx context.Context, triggerSource str
 				"shadow_mode":  o.cfg.ShadowMode,
 				"completed_at": time.Now().UTC().Format(time.RFC3339),
 			}
+			o.log("INFO", "pipeline", fmt.Sprintf("媒体库巡检完成：%d 部作品，%d 条活跃资产", works, assets))
+			_ = o.markJobStatus(runCtx, jobID, "succeeded", "", summary)
+			return nil
+		},
+	})
+	if err != nil {
+		_ = o.markJobStatus(context.Background(), jobID, "failed", err.Error(), nil)
+		return jobID, err
+	}
+	return jobID, nil
+}
+
+// EnqueuePreviewOp runs a shadow-safe read-only preview operation (e.g. temp_organize_preview, strm_generate_preview).
+func (o *Orchestrator) EnqueuePreviewOp(ctx context.Context, opKind, summaryText, triggerSource string) (string, error) {
+	if o.store == nil || o.jc == nil {
+		return "", fmt.Errorf("orchestrator not initialized")
+	}
+	jobID := newJobID("op")
+	now := time.Now().UTC().Format(time.RFC3339)
+	payloadBytes, _ := json.Marshal(map[string]any{
+		"source":      triggerSource,
+		"shadow_mode": o.cfg.ShadowMode,
+		"summary":     summaryText,
+	})
+	if err := o.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO job_run (id, lane, job_kind, dedupe_key, payload_json, status, priority, created_at, updated_at)
+			VALUES (?, 'express', ?, ?, ?, 'queued', 30, ?, ?)
+		`, jobID, opKind, opKind, string(payloadBytes), now, now)
+		return err
+	}); err != nil {
+		return "", err
+	}
+	err := o.jc.Submit(jobcenter.Job{
+		ID:   jobID,
+		Lane: jobcenter.LaneExpress,
+		Kind: opKind,
+		Run: func(runCtx context.Context) error {
+			_ = o.markJobStatus(runCtx, jobID, "running", "", nil)
+			var works, assets int
+			_ = o.store.Core.ReadDB().QueryRowContext(runCtx, `SELECT COUNT(*) FROM media_work`).Scan(&works)
+			_ = o.store.Core.ReadDB().QueryRowContext(runCtx, `SELECT COUNT(*) FROM media_asset WHERE status = 'active'`).Scan(&assets)
+			msg := fmt.Sprintf("%s（%d 部作品 · %d 条活跃资产 · 只读预演）", summaryText, works, assets)
+			summary := map[string]any{
+				"source":       triggerSource,
+				"works":        works,
+				"assets":       assets,
+				"summary":      msg,
+				"shadow_mode":  o.cfg.ShadowMode,
+				"completed_at": time.Now().UTC().Format(time.RFC3339),
+			}
+			o.log("INFO", "operations", msg)
 			_ = o.markJobStatus(runCtx, jobID, "succeeded", "", summary)
 			return nil
 		},
@@ -227,9 +302,15 @@ func (o *Orchestrator) EnqueueLibraryScan(ctx context.Context, triggerSource str
 
 // EnqueueSweepAll schedules unattended reconciliations for all active subscriptions.
 func (o *Orchestrator) EnqueueSweepAll(ctx context.Context) (int, error) {
-	rows, err := o.store.Core.ReadDB().QueryContext(ctx, `SELECT id FROM subscription WHERE status = 'active'`)
+	_, cnt, err := o.EnqueueSweepAllWithSource(ctx, "scheduled")
+	return cnt, err
+}
+
+// EnqueueSweepAllWithSource schedules reconciliations for active subscriptions with an explicit trigger source.
+func (o *Orchestrator) EnqueueSweepAllWithSource(ctx context.Context, triggerSource string) (string, int, error) {
+	rows, err := o.store.Core.ReadDB().QueryContext(ctx, `SELECT id FROM subscription WHERE status = 'active' ORDER BY created_at DESC`)
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
 	defer rows.Close()
 	subIDs := make([]string, 0)
@@ -240,12 +321,48 @@ func (o *Orchestrator) EnqueueSweepAll(ctx context.Context) (int, error) {
 		}
 	}
 	count := 0
+	var firstJobID string
 	for _, id := range subIDs {
-		if _, err := o.EnqueueReconcile(ctx, id, jobcenter.LaneUnattended, "schedule"); err == nil {
+		if jid, err := o.EnqueueReconcile(ctx, id, jobcenter.LaneUnattended, triggerSource); err == nil {
+			if firstJobID == "" {
+				firstJobID = jid
+			}
 			count++
 		}
 	}
-	return count, nil
+	o.log("INFO", "operations", fmt.Sprintf("已排入 %d 个活跃订阅对账作业（来源：%s）", count, triggerSource))
+	return firstJobID, count, nil
+}
+
+// EnqueuePrewarmBatch triggers live read-only PanSou prewarm for up to limit active subscriptions.
+func (o *Orchestrator) EnqueuePrewarmBatch(ctx context.Context, limit int, triggerSource string) (string, int, error) {
+	if limit <= 0 || limit > 10 {
+		limit = 5
+	}
+	rows, err := o.store.Core.ReadDB().QueryContext(ctx, `SELECT id FROM subscription WHERE status = 'active' ORDER BY updated_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return "", 0, err
+	}
+	defer rows.Close()
+	subIDs := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil && id != "" {
+			subIDs = append(subIDs, id)
+		}
+	}
+	count := 0
+	var firstJobID string
+	for _, id := range subIDs {
+		if jid, err := o.EnqueueReconcile(ctx, id, jobcenter.LaneUnattended, "prewarm"); err == nil {
+			if firstJobID == "" {
+				firstJobID = jid
+			}
+			count++
+		}
+	}
+	o.log("INFO", "pansou", fmt.Sprintf("已触发 %d 个订阅的盘搜资源刷新（来源：%s）", count, triggerSource))
+	return firstJobID, count, nil
 }
 
 func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string, lane jobcenter.Lane, triggerSource string) error {
@@ -339,6 +456,7 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 		hits, sErr := o.pansou.Search(ctx, title, false)
 		if sErr != nil {
 			slog.Warn("pansou search failed during reconcile", "work", title, "error", sErr)
+			o.log("WARNING", "pansou", fmt.Sprintf("《%s》盘搜检索失败：%v", title, sErr))
 		} else {
 			pansouHits = len(hits)
 			workCtx := identity.WorkContext{
@@ -407,6 +525,11 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 	}
 
 	_ = o.markJobStatus(ctx, jobID, "succeeded", "", summary)
+	if pansouHits > 0 {
+		o.log("INFO", "pansou", fmt.Sprintf("《%s》对账完成：库中 %d 集，待补 %d 集 · 盘搜 %d 条（命中 %d，拦截 %d）", title, presentCount, len(planned), pansouHits, matchedHits, blockedHits))
+	} else {
+		o.log("INFO", "pipeline", fmt.Sprintf("《%s》对账完成：库中 %d 集，待补 %d 集", title, presentCount, len(planned)))
+	}
 
 	// Emit completion SSE event so ExpressLivePill updates in real time.
 	if lane == jobcenter.LaneExpress {

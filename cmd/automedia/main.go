@@ -17,6 +17,7 @@ import (
 	"automedia/internal/proxy"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/runtime/lifecycle"
+	"automedia/internal/runtime/logbuf"
 	"automedia/internal/runtime/orchestrator"
 	"automedia/internal/storage/db"
 )
@@ -33,6 +34,10 @@ func main() {
 
 	lm := lifecycle.NewManager()
 	sse := api.NewSSEHub()
+	logs := logbuf.New(1000)
+	logs.SetOnAdd(func(e logbuf.Entry) {
+		sse.Publish("log.entry", e)
+	})
 
 	bootCtx, bootCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	dualStore, err := db.OpenDualStore(bootCtx, dataDir)
@@ -85,13 +90,21 @@ func main() {
 		Interval:   15 * time.Minute,
 		ShadowMode: shadowMode,
 	})
+	orch.SetLogBuffer(logs)
 	orch.Start()
 	lm.Register("orchestrator", orch.Stop)
+
+	modeLabel := "正式模式"
+	if shadowMode {
+		modeLabel = "影子只读模式"
+	}
+	logs.Info("main", "AutoMedia v7 Go 运行时已启动（"+version+" · "+modeLabel+"）")
 
 	apiServer := api.NewServer(lm, sse, panCoord, webDist, version)
 	apiServer.AttachStore(dualStore)
 	apiServer.AttachOrchestrator(orch)
 	apiServer.AttachClients(tmdbClient, psClient)
+	apiServer.AttachLogBuffer(logs)
 	apiServer.MountPlaybackProxy(playbackProxy)
 	httpSrv := &http.Server{
 		Addr:              addr,

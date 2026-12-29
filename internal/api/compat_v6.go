@@ -173,6 +173,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/assets/scans/{id}/issues", s.withV6Auth(s.handleV6AssetScanIssues))
 	s.mux.HandleFunc("GET /api/v1/assets/{id}/versions", s.withV6Auth(s.handleV6AssetVersions))
 	s.mux.HandleFunc("POST /api/v1/assets/roots/{id}/scan", s.withV6Auth(s.handleV6LibraryScan))
+	s.mux.HandleFunc("PUT /api/v1/assets/roots/{id}/schedule", s.withV6Auth(s.handleV6AssetRootSchedule))
 	s.mux.HandleFunc("GET /api/v1/temp-import/runs/latest", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, map[string]any{})
 	}))
@@ -231,7 +232,10 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/player-subscriptions", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, []any{})
 	}))
-	s.mux.HandleFunc("GET /api/v1/operations", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+	s.mux.HandleFunc("GET /api/v1/operations", s.withV6Auth(s.handleV6OperationsList))
+	s.mux.HandleFunc("POST /api/v1/operations/{id}/run", s.withV6Auth(s.handleV6OperationRun))
+	s.mux.HandleFunc("PUT /api/v1/operations/{id}/schedule", s.withV6Auth(s.handleV6OperationSchedule))
+	s.mux.HandleFunc("GET /api/v1/system/strm/orphans", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}})
 	}))
 	s.mux.HandleFunc("GET /api/v1/system/updates", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
@@ -494,10 +498,22 @@ func (s *Server) handleV6TelegramStats(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (s *Server) handleV6AssetsOverview(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleV6AssetsOverview(w http.ResponseWriter, r *http.Request) {
 	var present int
+	schedEnabled := false
 	if s.store != nil && s.store.Core != nil {
-		_ = s.store.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM media_asset WHERE status = 'active'`).Scan(&present)
+		_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_asset WHERE status = 'active'`).Scan(&present)
+		var raw string
+		if s.store.Core.ReadDB().QueryRowContext(r.Context(),
+			`SELECT value_json FROM app_config WHERE section = 'inventory_schedule' AND key = 'root_default'`,
+		).Scan(&raw) == nil && raw != "" {
+			var cfg struct {
+				Enabled bool `json:"enabled"`
+			}
+			if json.Unmarshal([]byte(raw), &cfg) == nil {
+				schedEnabled = cfg.Enabled
+			}
+		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	WriteJSON(w, http.StatusOK, map[string]any{
@@ -531,9 +547,9 @@ func (s *Server) handleV6AssetsOverview(w http.ResponseWriter, _ *http.Request) 
 					"startedAt": now,
 				},
 				"schedule": map[string]any{
-					"enabled":         false,
+					"enabled":         schedEnabled,
 					"intervalSeconds": 900,
-					"nextScanAt":      nil,
+					"nextScanAt":      nextRunPreview("*/15 * * * *", schedEnabled),
 				},
 			},
 		},
@@ -887,14 +903,7 @@ func (s *Server) handleV6SystemConnections(w http.ResponseWriter, _ *http.Reques
 	})
 }
 
-func (s *Server) handleV6Logs(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"items":         []any{},
-		"oldestEventAt": nil,
-		"newestEventAt": nil,
-		"nextCursor":    nil,
-	})
-}
+
 
 func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 	var subsCount, worksCount, activeTasks, completedTasks, failedTasks int
@@ -1522,6 +1531,24 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 			if works, ok := payload["works"].(float64); ok {
 				assets, _ := payload["assets"].(float64)
 				summary = fmt.Sprintf("%d 部作品 · %d 条活跃资产", int(works), int(assets))
+			}
+		}
+	case "temp_organize_preview":
+		module = "system"
+		function = "organize"
+		title = "整理 115 临时目录（预演）"
+		if payload != nil {
+			if sText, ok := payload["summary"].(string); ok {
+				summary = sText
+			}
+		}
+	case "strm_generate_preview":
+		module = "system"
+		function = "strm"
+		title = "全量生成 STRM（预览）"
+		if payload != nil {
+			if sText, ok := payload["summary"].(string); ok {
+				summary = sText
 			}
 		}
 	}

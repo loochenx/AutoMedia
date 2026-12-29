@@ -16,6 +16,7 @@ import (
 	"automedia/internal/adapter/tmdb"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/runtime/lifecycle"
+	"automedia/internal/runtime/logbuf"
 	"automedia/internal/runtime/orchestrator"
 	"automedia/internal/storage/db"
 )
@@ -488,5 +489,124 @@ func TestV6CompatDiscoveryAndPansouPrewarm(t *testing.T) {
 	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("gaps = %d, body = %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestV6CompatOperationsAndLogs(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("open dual store: %v", err)
+	}
+	defer ds.Close(ctx)
+
+	lm := lifecycle.NewManager()
+	sse := NewSSEHub()
+	logs := logbuf.New(100)
+	logs.Info("main", "v7 runtime test started")
+	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
+	jc := jobcenter.New(jobcenter.Config{})
+	jc.Start(1, 1)
+	defer jc.Drain(ctx)
+
+	orch := orchestrator.New(ds, jc, nil, sse, orchestrator.Config{ShadowMode: true})
+	orch.SetLogBuffer(logs)
+	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	srv.AttachStore(ds)
+	srv.AttachOrchestrator(orch)
+	srv.AttachLogBuffer(logs)
+	h := srv.Handler()
+
+	// Login
+	loginBody, _ := json.Marshal(map[string]any{"username": "automedia", "password": "automedia"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	var loginResp struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+	cookie := rr.Result().Cookies()[0]
+
+	// 1. GET /api/v1/operations lists canonical ops
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/operations", nil)
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "temp.organize.preview") {
+		t.Fatalf("operations = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	// 2. POST /api/v1/operations/temp.organize.preview/run -> 202 and job succeeds
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/operations/temp.organize.preview/run", nil)
+	req.AddCookie(cookie)
+	req.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("run preview = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var runResp struct {
+		JobID string `json:"jobId"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &runResp)
+
+	deadline := time.Now().Add(3 * time.Second)
+	var state string
+	for time.Now().Before(deadline) {
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/jobs/"+runResp.JobID, nil)
+		req.AddCookie(cookie)
+		rr = httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		var detail struct {
+			State string `json:"state"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &detail)
+		state = detail.State
+		if state == "succeeded" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if state != "succeeded" {
+		t.Fatalf("preview job state = %q, want succeeded", state)
+	}
+
+	// 3. Shadow-mode write guard blocks temp.organize (409) and emits WARNING log
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/operations/temp.organize/run", nil)
+	req.AddCookie(cookie)
+	req.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("shadow guard status = %d, want 409", rr.Code)
+	}
+
+	// 4. PUT /api/v1/operations/subscription.reconcile/schedule persists toggle
+	schedBody, _ := json.Marshal(map[string]any{"enabled": false, "cron": "*/15 * * * *"})
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/operations/subscription.reconcile/schedule", bytes.NewReader(schedBody))
+	req.AddCookie(cookie)
+	req.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("schedule update = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	// 5. GET /api/v1/logs?level=all & ?level=problems returns structured entries
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/logs?level=all&limit=50", nil)
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "v7 runtime test started") {
+		t.Fatalf("logs all = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/logs?level=problems&limit=50", nil)
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "temp.organize") {
+		t.Fatalf("logs problems = %d, body = %s", rr.Code, rr.Body.String())
 	}
 }
