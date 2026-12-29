@@ -7345,6 +7345,8 @@ export interface components {
         RecheckTransferFiles: {
             /** Taskversion */
             taskVersion: string;
+            /** Transferid */
+            transferId?: string;
             /** Transferversion */
             transferVersion: string;
         };
@@ -12565,7 +12567,9 @@ export interface operations {
     };
     transfer_facts_api_v1_jobs__job_id__transfer_facts_get: {
         parameters: {
-            query?: never;
+            query?: {
+                batch?: string;
+            };
             header?: never;
             path: {
                 job_id: string;

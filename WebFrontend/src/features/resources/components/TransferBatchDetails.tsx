@@ -1,9 +1,10 @@
+import { Button } from "@/components/ui/button";
 import { CardSection } from "@/components/ui/card";
 import { EpisodeFactsDisclosure } from "../../jobs/components/TransferFacts";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api } from "../../../api";
+import { api, post } from "../../../api";
 import { ErrorState, Loading, PageHeader } from "../../../shared/ui";
 import { formatTransferBatchTitle, sidecarLabel, storageStateLabel } from "../model/storageShared";
 
@@ -12,6 +13,8 @@ type Batch = {
   single_season?: number;
   single_episode?: number;
   state?: string;
+  canRecheck?: boolean;
+  transferVersion?: string;
   failure_code?: string | null;
   summary: {
     files: number;
@@ -26,6 +29,7 @@ type Batch = {
   items: { id: string; path: string; state: string }[];
   linked: {
     id: string;
+    taskVersion?: string;
     season: number;
     episode: number;
     state: string;
@@ -57,6 +61,17 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
     queryFn: () => api<Batch>("/api/v1/transfers/" + encodeURIComponent(id)),
   });
   const info = batch.data;
+  const pending = info?.linked.find(row => row.state === "waiting_user" && row.failure_code === "unknown_remote");
+  const recheck = useMutation({
+    retry: false,
+    mutationFn: async () => {
+      if (!pending?.taskVersion || !info?.canRecheck || !info.transferVersion) throw new Error("请刷新转存记录");
+      return post<void>(`/api/v1/tasks/${encodeURIComponent(pending.id)}/recheck-transfer-files`, {
+        taskVersion: pending.taskVersion, transferId: id, transferVersion: info.transferVersion,
+      });
+    },
+    onSuccess: () => batch.refetch(),
+  });
 
   const content = (
     <div className="detail-stack">
@@ -68,6 +83,16 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
             {info.state && <span>本地获取记录：{storageStateLabel("transfers", info.state)}</span>}
             <p>云端文件 <strong>{info.summary.files}</strong> 个 · 入库回执 <strong>{info.summary.subscriptionDelivered}</strong> 项</p>
           </div>
+          {info.state === "unknown_remote" && <CardSection aria-label="核对转存">
+            <p>115 尚未确认转存结果，已暂停重复下载。</p>
+            {info.canRecheck && pending?.taskVersion && info.transferVersion
+              ? <Button type="button" variant="outline" disabled={recheck.isPending || batch.isFetching} onClick={() => recheck.mutate()}>
+                {recheck.isPending ? "读取中…" : "重新读取原目录"}
+              </Button>
+              : <p>请在 115 查看原下载记录。</p>}
+            {recheck.error && <p role="alert">{recheck.error.message}</p>}
+            {recheck.isSuccess && <p role="status">已更新原目录清单，未重新下载。</p>}
+          </CardSection>}
           {info.summary.subscriptionRequests > 0 && (
             <CardSection aria-label="订阅交付">
               <div className="panel-head">

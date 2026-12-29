@@ -50,6 +50,7 @@ type IntentStore interface {
 // TransferLedgerStore is an optional extension of IntentStore for persisting source URLs,
 // order-to-transfer links, and received file manifests.
 type TransferLedgerStore interface {
+	RecordDirectory(ctx context.Context, transferID, dirID string) error
 	RecordTransferMeta(ctx context.Context, transferID, sourceURL, accessCode string, orderIDs []string) error
 	RecordReceivedFiles(ctx context.Context, transferID string, files []storage.RemoteFile) error
 }
@@ -141,8 +142,8 @@ func NewExecutor(
 	}
 }
 
-func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) (BatchExecutionResult, error) {
-	res := BatchExecutionResult{
+func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) (res BatchExecutionResult, resultErr error) {
+	res = BatchExecutionResult{
 		TransferState: TransferPreparing,
 		Delivered:     make([]DeliveredEpisode, 0),
 		SkippedFiles:  make([]string, 0),
@@ -177,7 +178,10 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 					orderIDs = append(orderIDs, t.OrderID)
 				}
 			}
-			_ = ledger.RecordTransferMeta(ctx, req.TransferID, req.SourceURL, req.AccessCode, orderIDs)
+			if err := ledger.RecordTransferMeta(ctx, req.TransferID, req.SourceURL, req.AccessCode, orderIDs); err != nil {
+				e.markState(ctx, req.TransferID, TransferFailed, err.Error())
+				return res, err
+			}
 		}
 	}
 
@@ -201,6 +205,15 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		})
 	}
 
+	if ledger, ok := e.intents.(TransferLedgerStore); ok {
+		if err := ledger.RecordDirectory(ctx, req.TransferID, isolatedDirID); err != nil {
+			e.markState(ctx, req.TransferID, TransferFailed, err.Error())
+			res.TransferState = TransferFailed
+			cleanupTemp()
+			return res, err
+		}
+	}
+
 	// Step 3: Acquire content into isolated temp dir.
 	var acqRes storage.AcquireResult
 	err = e.coord.Do(ctx, pri, func(c context.Context) error {
@@ -215,7 +228,7 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		return aErr
 	})
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, pan115.ErrReceiveUnknown) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			// Ambiguous timeout -> enter UNKNOWN_REMOTE manual reconciliation instead of blind retry.
 			e.markState(ctx, req.TransferID, TransferUnknownRemote, err.Error())
 			res.TransferState = TransferUnknownRemote
@@ -232,6 +245,13 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		return res, nil
 	}
 
+	// Once accepted, any interruption requires reconciliation against the original directory.
+	defer func() {
+		if resultErr != nil {
+			e.markState(ctx, req.TransferID, TransferUnknownRemote, resultErr.Error())
+			res.TransferState = TransferUnknownRemote
+		}
+	}()
 	// Step 4: List files in isolated temp dir (100% owned by this transfer).
 	var files []storage.RemoteFile
 	err = e.coord.Do(ctx, pri, func(c context.Context) error {
@@ -240,12 +260,12 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		return listErr
 	})
 	if err != nil {
-		e.markState(ctx, req.TransferID, TransferFailed, err.Error())
-		res.TransferState = TransferFailed
 		return res, err
 	}
 	if ledger, ok := e.intents.(TransferLedgerStore); ok && len(files) > 0 {
-		_ = ledger.RecordReceivedFiles(ctx, req.TransferID, files)
+		if err := ledger.RecordReceivedFiles(ctx, req.TransferID, files); err != nil {
+			return res, err
+		}
 	}
 
 	e.publish("order.stage", map[string]any{
@@ -273,7 +293,7 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			SourceOrigin: req.SourceOrigin,
 			RawText:      f.Name,
 		})
-		if !resolved.Matched && resolved.Reason == "title_mismatch" && f.Path != "" && f.Path != f.Name {
+		if !resolved.Matched && resolved.Reason == "title_mismatch" && f.Path != "" && f.Path != f.Name && identity.NumberOnlyFilename(f.Name) {
 			// Check the real parent path inside the share only; NEVER fabricate work title prefixes.
 			resolved = identity.ResolveDeterministically(req.WorkCtx, identity.ResolveInput{
 				SourceOrigin: req.SourceOrigin,
@@ -411,7 +431,7 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 
 func (e *Executor) markState(ctx context.Context, transferID string, state TransferState, errMsg string) {
 	if e.intents != nil {
-		_ = e.intents.MarkTransferState(ctx, transferID, state, errMsg)
+		_ = e.intents.MarkTransferState(context.WithoutCancel(ctx), transferID, state, errMsg)
 	}
 }
 
@@ -428,4 +448,19 @@ func isVideoFileName(name string) bool {
 	default:
 		return false
 	}
+}
+
+// InspectOriginal lists only a previously bound transfer directory. It cannot create a
+// directory, submit a transfer, move files or infer a failed transfer from an empty list.
+func (e *Executor) InspectOriginal(ctx context.Context, transferID, directory, cid string) ([]storage.RemoteFile, error) {
+	if cid == "" || cid == "0" || directory != e.paths.IsolatedTempDir(transferID) {
+		return nil, fmt.Errorf("原目录绑定不完整")
+	}
+	var files []storage.RemoteFile
+	err := e.coord.Do(ctx, pan115.PriorityP1Background, func(c context.Context) error {
+		var err error
+		files, err = e.storage.ListRecursive(c, cid)
+		return err
+	})
+	return files, err
 }

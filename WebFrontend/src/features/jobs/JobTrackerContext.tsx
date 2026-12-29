@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import {
   createContext,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -89,7 +90,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   const action = useActionFeedback();
   const confirmation = useConfirm();
 
-  const track = (job: AsyncJobResponse, reviewScope?: string) => {
+  const track = useCallback((job: AsyncJobResponse, reviewScope?: string) => {
     if (reviewScope !== undefined && reviewScope !== fileReviewScope) return;
     const id = /^(job|media|resource|telegram):/.test(job.jobId)
       ? job.jobId
@@ -100,7 +101,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
       if (existing && (!reviewScope || existing.reviewScope === reviewScope)) return current;
       return [...scoped.filter(item => item.id !== id), { id, addedAt: Date.now(), ...(reviewScope ? {reviewScope} : {}) }].slice(-20);
     });
-  };
+  }, [fileReviewScope]);
 
   useEffect(() => {
     configureApi({
@@ -117,7 +118,7 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
       },
     });
     return () => configureApi({ onJob: null });
-  }, [queryClient, fileReviewScope]);
+  }, [queryClient, track]);
   useEffect(() => () => {
     completionTimers.current.forEach((timer) => window.clearTimeout(timer));
     completionTimers.current.clear();

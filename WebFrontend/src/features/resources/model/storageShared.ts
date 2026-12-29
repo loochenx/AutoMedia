@@ -87,6 +87,10 @@ export function ownershipLabel(ownership?: string): string {
 }
 
 export function storageStateLabel(view: StorageView, state: string): string {
+  if (view === "transfers") {
+    const phases: Record<string, string> = { unknown_remote: "待核对结果", polling: "转存中", cleaned: "已完成", preparing: "准备中", ready: "已接收" };
+    if (phases[state]) return phases[state];
+  }
   return storageFilterOptions(view, state).find(([key]) => key === state)?.[1] ?? upgradeLabels[state] ?? state;
 }
 

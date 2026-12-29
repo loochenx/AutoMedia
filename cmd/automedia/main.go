@@ -139,6 +139,10 @@ func main() {
 		slog.Warn("failed to initialize pathmap resolver; auto-chase delivery disabled", "error", pErr)
 	}
 
+	if err := orch.RecoverInterrupted(context.Background()); err != nil {
+		slog.Error("cannot reconcile interrupted transfers", "error", err)
+		os.Exit(1)
+	}
 	orch.Start()
 	lm.Register("orchestrator", orch.Stop)
 

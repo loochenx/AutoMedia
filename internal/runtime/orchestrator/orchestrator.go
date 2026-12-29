@@ -107,6 +107,31 @@ func (o *Orchestrator) log(level, category, message string) {
 	}
 }
 
+// RecoverInterrupted is called at boot, before any jobs are admitted. In-memory
+// jobs cannot be resumed. Preserve ambiguous transfers for explicit inspection.
+func (o *Orchestrator) RecoverInterrupted(ctx context.Context) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	return o.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		statements := []string{
+			`UPDATE transfer_execution SET state='unknown_remote',error_code='interrupted',updated_at=? WHERE state IN ('submitting','polling')`,
+			`UPDATE acquisition_order SET status='waiting_user',failure_code='unknown_remote',failure_reason='上次转存中断，请核对原目录',updated_at=?
+             WHERE trigger_type='subscription' AND status IN ('running','queued') AND EXISTS(
+               SELECT 1 FROM order_transfer_link l JOIN transfer_execution t ON t.id=l.transfer_id
+               WHERE l.order_id=acquisition_order.id AND t.state IN ('unknown_remote','polling','ready'))`,
+			`UPDATE acquisition_order SET status='failed',active_lock_key=NULL,failure_code='interrupted',
+            failure_reason='上次任务已中断，请核对后重试',updated_at=? WHERE trigger_type='subscription' AND status IN ('queued','running')`,
+			`UPDATE job_run SET status='failed',last_error='服务重启，原任务已中断',updated_at=?
+             WHERE job_kind='subscription_reconcile' AND status IN ('queued','running')`,
+		}
+		for _, q := range statements {
+			if _, err := tx.ExecContext(ctx, q, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // Start launches the periodic unattended subscription sweep loop.
 func (o *Orchestrator) Start() {
 	o.mu.Lock()
@@ -167,6 +192,59 @@ func newJobID(prefix string) string {
 
 // EnqueueReconcile persists a job_run in runtime.db and schedules it on the requested lane.
 func (o *Orchestrator) EnqueueReconcile(ctx context.Context, subID string, lane jobcenter.Lane, triggerSource string) (string, error) {
+	return o.enqueue(ctx, subID, lane, triggerSource, orderScope{})
+}
+
+type orderScope struct {
+	id, episode string
+	selected    *pansou.ResourceHit
+}
+
+// EnqueueOrder preserves the original reservation, target and selected source through execution.
+func (o *Orchestrator) EnqueueOrder(ctx context.Context, subID, orderID, episode, source string, lane jobcenter.Lane) (string, error) {
+	scope := orderScope{id: orderID, episode: episode}
+	submit := func() (string, error) {
+		if o.cfg.ShadowMode || !o.isSubscriptionActive(ctx, subID) || o.getDelivery().Executor == nil {
+			return "", fmt.Errorf("订阅未启用或转存服务未就绪")
+		}
+		var work, id string
+		err := o.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT work_id,selected_resource_id FROM acquisition_order
+            WHERE id=? AND trigger_ref_id=? AND canonical_episode_id=? AND active_lock_key=canonical_episode_id AND status='queued'`, orderID, subID, episode).Scan(&work, &id)
+		if err != nil {
+			return "", fmt.Errorf("任务状态已变化，请刷新")
+		}
+		if id != "" {
+			var h pansou.ResourceHit
+			err := o.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT title,share_url,access_code,source_name,link_type
+                FROM discovered_resource WHERE id=? AND work_id=? AND blocked=0 AND link_state!='permanent_invalid'`, id, work).Scan(&h.Title, &h.Link, &h.Password, &h.Source, &h.LinkType)
+			if err != nil || !isPan115ShareLink(h.Link, h.LinkType) {
+				return "", fmt.Errorf("所选资源不可用，请重新选源")
+			}
+			scope.selected = &h
+		}
+		return o.enqueue(ctx, subID, lane, source, scope)
+	}
+	job, err := submit()
+	if err != nil {
+		o.releaseQueuedOrder(orderID, "failed", err.Error())
+	}
+	return job, err
+}
+
+func (o *Orchestrator) releaseQueuedOrder(id, status, reason string) {
+	if id == "" {
+		return
+	}
+	err := o.store.Runtime.Write(context.Background(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE acquisition_order SET status=?,active_lock_key=NULL,failure_reason=?,updated_at=? WHERE id=? AND status='queued'`, status, reason, time.Now().UTC().Format(time.RFC3339Nano), id)
+		return err
+	})
+	if err != nil {
+		slog.Error("release queued order", "error", err)
+	}
+}
+
+func (o *Orchestrator) enqueue(ctx context.Context, subID string, lane jobcenter.Lane, triggerSource string, scope orderScope) (string, error) {
 	if o.store == nil || o.jc == nil {
 		return "", fmt.Errorf("orchestrator not initialized")
 	}
@@ -174,6 +252,7 @@ func (o *Orchestrator) EnqueueReconcile(ctx context.Context, subID string, lane 
 	now := time.Now().UTC().Format(time.RFC3339)
 	payloadBytes, _ := json.Marshal(map[string]any{
 		"subscription_id": subID,
+		"order_id":        scope.id,
 		"source":          triggerSource,
 		"shadow_mode":     o.cfg.ShadowMode,
 	})
@@ -193,7 +272,7 @@ func (o *Orchestrator) EnqueueReconcile(ctx context.Context, subID string, lane 
 		Lane: lane,
 		Kind: "subscription_reconcile",
 		Run: func(runCtx context.Context) error {
-			return o.executeReconcile(runCtx, jobID, subID, lane, triggerSource)
+			return o.runReconcile(runCtx, jobID, subID, lane, triggerSource, scope)
 		},
 	})
 	if err != nil {
@@ -367,7 +446,9 @@ func (o *Orchestrator) EnqueuePrewarmBatch(ctx context.Context, limit int, trigg
 	return firstJobID, count, nil
 }
 
-func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string, lane jobcenter.Lane, triggerSource string) error {
+func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, lane jobcenter.Lane, triggerSource string, scope orderScope) error {
+	releaseReason := "暂未找到可用资源"
+	defer func() { o.releaseQueuedOrder(scope.id, "waiting_resource", releaseReason) }()
 	_ = o.markJobStatus(ctx, jobID, "running", "", nil)
 
 	var workID, title, mediaType, subStatus, qualityPolicyJSON string
@@ -385,6 +466,7 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 		return err
 	}
 	if subStatus != "active" {
+		o.releaseQueuedOrder(scope.id, "cancelled", "订阅已停用")
 		_ = o.markJobStatus(ctx, jobID, "cancelled", "subscription is not active: "+subStatus, map[string]any{
 			"job_id":          jobID,
 			"subscription_id": subID,
@@ -437,6 +519,9 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 			var epID, st string
 			var sn, en int
 			if epRows.Scan(&epID, &sn, &en, &st) == nil {
+				if scope.id != "" && scope.episode != epID {
+					continue
+				}
 				if mediaType != "movie" {
 					if seasonNum.Valid && int(seasonNum.Int64) > 0 && sn != int(seasonNum.Int64) {
 						continue
@@ -462,18 +547,32 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 	// 2. Load active locks from runtime.db acquisition_order.
 	activeLocks := make(map[string]bool)
 	lockRows, err := o.store.Runtime.ReadDB().QueryContext(ctx,
-		`SELECT active_lock_key FROM acquisition_order WHERE work_id = ? AND active_lock_key IS NOT NULL`, workID,
+		`SELECT canonical_episode_id FROM acquisition_order WHERE work_id = ? AND id<>?
+        AND (active_lock_key IS NOT NULL OR (failure_code='unknown_remote' AND status='waiting_user'))`, workID, scope.id,
 	)
-	if err == nil {
+	if err != nil {
+		releaseReason = "无法核对当前剧集锁"
+		_ = o.markJobStatus(ctx, jobID, "failed", releaseReason, nil)
+		return err
+	}
+	{
 		defer lockRows.Close()
 		for lockRows.Next() {
 			var key string
-			if lockRows.Scan(&key) == nil && key != "" {
-				activeLocks[key] = true
+			if err := lockRows.Scan(&key); err != nil {
+				releaseReason = "读取剧集锁失败"
+				_ = o.markJobStatus(ctx, jobID, "failed", releaseReason, nil)
+				return err
 			}
+			activeLocks[key] = true
 		}
 	}
 
+	if err := lockRows.Err(); err != nil {
+		releaseReason = "读取剧集锁失败"
+		_ = o.markJobStatus(ctx, jobID, "failed", releaseReason, nil)
+		return err
+	}
 	pipeLane := pipeline.LaneUnattended
 	if lane == jobcenter.LaneExpress {
 		pipeLane = pipeline.LaneExpress
@@ -485,6 +584,7 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 	matchedHits := 0
 	blockedHits := 0
 	deliveredCount := 0
+	var chaseErr error
 	sampleHits := make([]string, 0, 3)
 	matchedResources := make([]pansou.ResourceHit, 0)
 	packResources := make([]pansou.ResourceHit, 0)
@@ -493,9 +593,12 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 		PrimaryTMDBID: tmdbID,
 		Title:         title,
 		MediaType:     mediaType,
+		Year:          int(year.Int64),
 		Siblings:      o.loadBlockedSiblings(ctx, workID),
 	}
-	if o.pansou != nil && (len(planned) > 0 || triggerSource == "prewarm") {
+	if scope.selected != nil {
+		matchedResources = append(matchedResources, *scope.selected)
+	} else if o.pansou != nil && (len(planned) > 0 || triggerSource == "prewarm") {
 		o.publish("order.stage", map[string]any{
 			"job_id":     jobID,
 			"lane":       string(lane),
@@ -505,6 +608,8 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 		})
 		hits, sErr := o.pansou.Search(ctx, title, false)
 		if sErr != nil {
+			chaseErr = fmt.Errorf("资源检索失败，请检查盘搜连接")
+			releaseReason = chaseErr.Error()
 			slog.Warn("pansou search failed during reconcile", "work", title, "error", sErr)
 			o.log("WARNING", "pansou", fmt.Sprintf("《%s》盘搜检索失败：%v", title, sErr))
 		} else {
@@ -562,7 +667,7 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 		if year.Valid {
 			workYear = int(year.Int64)
 		}
-		deliveredCount = o.executeAutoChase(ctx, workCtx, mediaType, workYear, subID, planned, chaseCandidates, lane)
+		deliveredCount, chaseErr = o.executeAutoChase(ctx, workCtx, mediaType, workYear, subID, planned, chaseCandidates, lane, scope.id)
 	}
 
 	summary := ReconcileSummary{
@@ -582,6 +687,18 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 		CompletedAt:     time.Now().UTC().Format(time.RFC3339),
 	}
 
+	if (scope.id != "" && deliveredCount == 0) || chaseErr != nil {
+		if chaseErr != nil {
+			_ = o.markJobStatus(context.WithoutCancel(ctx), jobID, "failed", chaseErr.Error(), summary)
+			return chaseErr
+		}
+		if len(planned) == 0 {
+			o.releaseQueuedOrder(scope.id, "cancelled", "剧集已入库或不在当前订阅范围内")
+		}
+		err := fmt.Errorf("本次任务未入库，请查看剧集处理状态")
+		_ = o.markJobStatus(context.WithoutCancel(ctx), jobID, "failed", err.Error(), summary)
+		return err
+	}
 	_ = o.markJobStatus(ctx, jobID, "succeeded", "", summary)
 	if deliveredCount > 0 {
 		o.log("INFO", "pipeline", fmt.Sprintf("《%s》对账并入库完成：原有 %d 集，新入库 %d 集（盘搜命中 %d）", title, presentCount, deliveredCount, matchedHits))

@@ -479,9 +479,6 @@ func (s *Server) handleV6DrivesRiskStatus(w http.ResponseWriter, _ *http.Request
 	WriteJSON(w, http.StatusOK, items)
 }
 
-
-
-
 func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request) {
 	counts := map[string]int{
 		"all":         0,
@@ -582,6 +579,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		JOIN media_episode e ON e.work_id = s.work_id
 		WHERE s.status = 'active'
 		  AND (s.season_number IS NULL OR s.season_number = e.season_number)
+          AND (w.media_type='movie' OR e.episode_number>=COALESCE(json_extract(s.quality_policy_json,'$.start_episode'),json_extract(s.quality_policy_json,'$.startEpisode'),1))
 		  AND NOT EXISTS (
 		      SELECT 1 FROM media_asset a
 		      WHERE a.episode_id = e.id AND a.status = 'active'
@@ -619,7 +617,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 					reason = "盘搜已检索，暂未识别到匹配本集的资源"
 					statusLabel = "无匹配"
 				} else {
-					reason = fmt.Sprintf("盘搜已命中 %d 条资源（影子只读模式待转存）", ss.Matched)
+					reason = fmt.Sprintf("盘搜已命中 %d 条资源", ss.Matched)
 				}
 				searches = append(searches, map[string]any{
 					"source":    "PanSou",
@@ -749,7 +747,7 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM media_work`).Scan(&worksCount)
 	}
 	if s.store != nil && s.store.Runtime != nil {
-		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM acquisition_order WHERE status IN ('queued','running','waiting_resource','waiting_user')`).Scan(&activeTasks)
+		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(DISTINCT canonical_episode_id) FROM acquisition_order WHERE status IN ('queued','running','waiting_user') AND active_lock_key IS NOT NULL`).Scan(&activeTasks)
 		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM acquisition_order WHERE status = 'succeeded'`).Scan(&completedTasks)
 		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM acquisition_order WHERE status = 'failed'`).Scan(&failedTasks)
 	}
@@ -925,9 +923,9 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		oRows, oErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
 			SELECT id, canonical_episode_id, stage, status, selected_resource_id, failure_code, failure_reason, retry_count, created_at, updated_at
 			FROM acquisition_order
-			WHERE work_id = ?
-			ORDER BY updated_at DESC
-		`, workID)
+			WHERE work_id = ? AND trigger_ref_id=?
+			ORDER BY updated_at DESC,rowid DESC
+		`, workID, subID)
 		if oErr == nil {
 			defer oRows.Close()
 			for oRows.Next() {
@@ -948,7 +946,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 						"updatedAt":          uAt,
 					}
 					tasksList = append(tasksList, tObj)
-					if st == "queued" || st == "running" || st == "waiting_user" || st == "waiting_resource" {
+					if _, seen := episodeOrderMap[epID]; !seen && status == "active" && (st == "queued" || st == "running" || st == "waiting_user" || st == "waiting_resource") {
 						activeTaskCount++
 					}
 					if _, exists := episodeOrderMap[epID]; !exists && st != "cancelled" {
@@ -987,10 +985,10 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 			if present == 1 {
 				epStatus = "completed"
 				invState = "present"
-				if en >= startEp {
+				if mediaType == "movie" || en >= startEp {
 					presentCount++
 				}
-			} else if en >= startEp {
+			} else if mediaType == "movie" || en >= startEp {
 				missingCount++
 			}
 			if ord, ok := episodeOrderMap[epID]; ok {
@@ -1001,7 +999,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 					}
 				}
 			}
-			if en >= startEp {
+			if mediaType == "movie" || en >= startEp {
 				expectedCount++
 			}
 			episodes = append(episodes, map[string]any{
@@ -1764,6 +1762,23 @@ func (s *Server) handleV6JobDetail(w http.ResponseWriter, r *http.Request) {
 		rawID, jobID,
 	).Scan(&id, &lane, &kind, &status, &payloadJSON, &lastErr, &createdAt, &updatedAt)
 	if err != nil {
+		if strings.HasPrefix(jobID, "media:") || strings.HasPrefix(jobID, "job:") {
+			if tc, ok := s.resolveTaskContext(r.Context(), jobID); ok && tc.HasOrderRow {
+				item := s.formatTaskObject(tc)
+				item["id"] = jobID
+				item["module"] = "media"
+				item["kind"] = "acquisition_order"
+				item["domainTaskId"] = tc.ID
+				item["state"] = tc.Status
+				item["summary"] = tc.FailureReason
+				item["pipelineState"] = tc.Status
+				item["pipelineStage"] = tc.Stage
+				item["source"] = "subscription"
+				item["events"] = []any{}
+				WriteJSON(w, http.StatusOK, item)
+				return
+			}
+		}
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "作业不存在"})
 		return
 	}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -62,33 +63,27 @@ func (s *SQLiteIntentStore) RecordSubmitting(ctx context.Context, transferID, id
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	return s.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// Keep unresolved legacy intents effective even when the target set changes.
+		shareKey, _, _ := strings.Cut(idempotencyKey, "/episodes/")
 		var existingID, existingState string
-		err := tx.QueryRowContext(ctx,
-			`SELECT id, state FROM transfer_execution WHERE idempotency_key = ?`,
-			idempotencyKey,
-		).Scan(&existingID, &existingState)
+		err := tx.QueryRowContext(ctx, `SELECT id,state FROM transfer_execution
+            WHERE idempotency_key = ? OR ((canonical_link_key = ? OR idempotency_key = ?)
+                AND state IN ('submitting','polling','unknown_remote','ready','preparing'))
+            ORDER BY CASE state WHEN 'unknown_remote' THEN 0 WHEN 'failed' THEN 2 WHEN 'cancelled' THEN 2 ELSE 1 END LIMIT 1`,
+			idempotencyKey, shareKey, shareKey).Scan(&existingID, &existingState)
 		if err == nil {
 			switch existingState {
 			case string(pipeline.TransferUnknownRemote):
 				return fmt.Errorf("%w (existing=%s)", pipeline.ErrUnknownRemotePending, existingID)
-			case string(pipeline.TransferSubmitting),
-				string(pipeline.TransferPolling),
-				string(pipeline.TransferReady),
-				string(pipeline.TransferCleaned):
-				return fmt.Errorf("%w (existing=%s, state=%s)", pipeline.ErrTransferIdempotentConflict, existingID, existingState)
 			case string(pipeline.TransferFailed), string(pipeline.TransferCancelled):
-				// Explicitly settled failure/cancel may be retried with a fresh transfer attempt.
-				_, uErr := tx.ExecContext(ctx, `
-					UPDATE transfer_execution
-					SET isolated_dir_path = ?, state = 'submitting', error_code = '', error_message = '', updated_at = ?
-					WHERE idempotency_key = ?
-				`, isolatedDir, now, idempotencyKey)
-				return uErr
+				// Preserve the previous attempt, its order links and manifest under its original ID.
+				if _, err = tx.ExecContext(ctx, `UPDATE transfer_execution SET idempotency_key=idempotency_key||'/history/'||id WHERE id=?`, existingID); err != nil {
+					return err
+				}
 			default:
 				return fmt.Errorf("%w (existing=%s, state=%s)", pipeline.ErrTransferIdempotentConflict, existingID, existingState)
 			}
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `
@@ -96,7 +91,7 @@ func (s *SQLiteIntentStore) RecordSubmitting(ctx context.Context, transferID, id
 				id, provider, transfer_mode, canonical_link_key, source_url, access_code,
 				idempotency_key, isolated_dir_path, state, created_at, updated_at
 			) VALUES (?, 'pan115', 'share_receive', ?, '', '', ?, ?, 'submitting', ?, ?)
-		`, transferID, idempotencyKey, idempotencyKey, isolatedDir, now, now)
+		`, transferID, shareKey, idempotencyKey, isolatedDir, now, now)
 		return err
 	})
 }
@@ -108,29 +103,86 @@ func (s *SQLiteIntentStore) RecordTransferMeta(ctx context.Context, transferID, 
 	now := time.Now().UTC().Format(time.RFC3339)
 	return s.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if strings.TrimSpace(sourceURL) != "" || strings.TrimSpace(accessCode) != "" {
-			_, _ = tx.ExecContext(ctx, `
+			result, err := tx.ExecContext(ctx, `
 				UPDATE transfer_execution
 				SET source_url = COALESCE(NULLIF(?, ''), source_url),
 				    access_code = COALESCE(NULLIF(?, ''), access_code),
 				    updated_at = ?
 				WHERE id = ?
 			`, strings.TrimSpace(sourceURL), strings.TrimSpace(accessCode), now, transferID)
+			if err := requireSingleRow(result, err); err != nil {
+				return err
+			}
 		}
 		for _, oid := range orderIDs {
 			oid = strings.TrimSpace(oid)
 			if oid == "" {
 				continue
 			}
-			_, _ = tx.ExecContext(ctx, `
+			_, err := tx.ExecContext(ctx, `
 				INSERT OR IGNORE INTO order_transfer_link (order_id, transfer_id)
 				VALUES (?, ?)
 			`, oid, transferID)
+			if err != nil {
+				return err
+			}
 		}
 		return nil
 	})
 }
 
+func requireSingleRow(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("transfer update affected %d rows", n)
+	}
+	return nil
+}
+
+func (s *SQLiteIntentStore) RecordDirectory(ctx context.Context, transferID, dirID string) error {
+	if dirID == "" || dirID == "0" {
+		return fmt.Errorf("转存目录无效")
+	}
+	return s.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return requireSingleRow(tx.ExecContext(ctx, `UPDATE transfer_execution SET isolated_dir_cid=? WHERE id=? AND state='submitting' AND isolated_dir_cid=''`, dirID, transferID))
+	})
+}
+
+func (o *Orchestrator) RecheckTransfer(ctx context.Context, orderID, transferID, version string) (int, error) {
+	exec := o.getDelivery().Executor
+	if o.cfg.ShadowMode || exec == nil {
+		return 0, fmt.Errorf("当前未启用 115 文件核对")
+	}
+	var directory, cid string
+	err := o.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT t.isolated_dir_path,t.isolated_dir_cid FROM transfer_execution t
+       JOIN order_transfer_link l ON l.transfer_id=t.id JOIN acquisition_order a ON a.id=l.order_id
+       WHERE t.id=? AND t.updated_at=? AND l.order_id=? AND t.state='unknown_remote'
+          AND a.status='waiting_user' AND a.failure_code='unknown_remote'`, transferID, version, orderID).Scan(&directory, &cid)
+	if err != nil {
+		return 0, fmt.Errorf("原转存记录已变化，请刷新")
+	}
+	files, err := exec.InspectOriginal(ctx, transferID, directory, cid)
+	if err != nil {
+		return 0, fmt.Errorf("无法读取原目录，请检查 115 连接")
+	}
+	if len(files) == 0 {
+		return 0, fmt.Errorf("原目录暂未发现文件，仍需核实转存结果")
+	}
+	err = NewSQLiteIntentStore(o.store).recordFiles(ctx, transferID, files, version)
+	return len(files), err
+}
+
 func (s *SQLiteIntentStore) RecordReceivedFiles(ctx context.Context, transferID string, files []storage.RemoteFile) error {
+	return s.recordFiles(ctx, transferID, files, "")
+}
+
+func (s *SQLiteIntentStore) recordFiles(ctx context.Context, transferID string, files []storage.RemoteFile, version string) error {
 	if s.store == nil || s.store.Runtime == nil || len(files) == 0 {
 		return nil
 	}
@@ -170,14 +222,14 @@ func (s *SQLiteIntentStore) RecordReceivedFiles(ctx context.Context, transferID 
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	return s.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
+		res, err := tx.ExecContext(ctx, `
 			UPDATE transfer_execution
 			SET received_files_json = ?, updated_at = ?
-			WHERE id = ?
-		`, string(raw), now, transferID)
-		return err
+			WHERE id = ? AND (?='' OR (state='unknown_remote' AND updated_at=?))
+		`, string(raw), now, transferID, version, version)
+		return requireSingleRow(res, err)
 	})
 }
 
@@ -187,12 +239,12 @@ func (s *SQLiteIntentStore) MarkTransferState(ctx context.Context, transferID st
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	return s.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
+		res, err := tx.ExecContext(ctx, `
 			UPDATE transfer_execution
 			SET state = ?, error_message = ?, updated_at = ?
-			WHERE id = ? OR idempotency_key = ?
-		`, string(state), strings.TrimSpace(errMsg), now, transferID, transferID)
-		return err
+			WHERE id = ?
+		`, string(state), strings.TrimSpace(errMsg), now, transferID)
+		return requireSingleRow(res, err)
 	})
 }
 
@@ -237,16 +289,17 @@ func (o *Orchestrator) executeAutoChase(
 	planned []pipeline.PlannedOrder,
 	candidates []pansou.ResourceHit,
 	lane jobcenter.Lane,
-) int {
+	manualID string,
+) (int, error) {
 	if o.cfg.ShadowMode {
-		return 0
+		return 0, nil
 	}
 	if !o.isSubscriptionActive(ctx, subID) {
-		return 0
+		return 0, nil
 	}
 	deps := o.getDelivery()
 	if deps.Executor == nil || len(planned) == 0 || len(candidates) == 0 {
-		return 0
+		return 0, nil
 	}
 
 	// Ensure workCtx carries mediaType for movie S00E00 resolution.
@@ -272,7 +325,7 @@ func (o *Orchestrator) executeAutoChase(
 		shareHits = append(shareHits, h)
 	}
 	if len(shareHits) == 0 {
-		return 0
+		return 0, nil
 	}
 
 	// Resolve episode coordinates from core.db.
@@ -282,7 +335,7 @@ func (o *Orchestrator) executeAutoChase(
 	}
 	coords := o.loadEpisodeCoords(ctx, workCtx.WorkID, epIDs)
 	if len(coords) == 0 {
-		return 0
+		return 0, nil
 	}
 
 	// Resolve runtime redirect base URL & signing key (prefer persisted settings, fallback to env/deps).
@@ -316,24 +369,29 @@ func (o *Orchestrator) executeAutoChase(
 	}
 
 	for _, ep := range coords {
-		ordID := newJobID("ord")
-		inserted := false
-		_ = o.store.Runtime.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
-			res, err := tx.ExecContext(wctx, `
-				INSERT OR IGNORE INTO acquisition_order (
-					id, work_id, canonical_episode_id, trigger_type, trigger_ref_id,
-					lane, stage, status, active_lock_key, created_at, updated_at
-				) VALUES (?, ?, ?, 'subscription', ?, ?, 'transfer', 'running', ?, ?, ?)
-			`, ordID, workCtx.WorkID, ep.ID, subID, string(pipeLane), ep.ID, now, now)
-			if err != nil {
-				return err
+		ordID := manualID
+		if ordID == "" {
+			ordID = newJobID("ord")
+		}
+		err := o.store.Runtime.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+			if manualID != "" {
+				return requireSingleRow(tx.ExecContext(wctx, `UPDATE acquisition_order SET stage='transfer',status='running',updated_at=?
+                    WHERE id=? AND status='queued' AND active_lock_key=? AND trigger_ref_id=? AND work_id=?`, now, ordID, ep.ID, subID, workCtx.WorkID))
 			}
-			if n, _ := res.RowsAffected(); n > 0 {
-				inserted = true
-			}
-			return nil
+			return requireSingleRow(tx.ExecContext(wctx, `
+                INSERT OR IGNORE INTO acquisition_order (
+                    id, work_id, canonical_episode_id, trigger_type, trigger_ref_id,
+                    lane, stage, status, active_lock_key, created_at, updated_at
+                ) VALUES (?, ?, ?, 'subscription', ?, ?, 'transfer', 'running', ?, ?, ?)
+            `, ordID, workCtx.WorkID, ep.ID, subID, string(pipeLane), ep.ID, now, now))
 		})
-		if !inserted {
+		if err != nil {
+			continue
+		}
+		// Revalidate after acquiring the lock. Another job may have delivered during search.
+		var owned int
+		if err := o.store.Core.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM media_asset WHERE episode_id=? AND status IN ('active','unverified'))`, ep.ID).Scan(&owned); err != nil || owned != 0 {
+			o.finishOrder(context.Background(), ordID, ep.ID, "cancelled", "inventory_changed", "库存已变化，已停止转存")
 			continue
 		}
 		orderIDs[ep.ID] = ordID
@@ -350,7 +408,7 @@ func (o *Orchestrator) executeAutoChase(
 		}
 	}
 	if len(targets) == 0 {
-		return 0
+		return 0, nil
 	}
 
 	// Track per-order terminal state so unknown_remote stays waiting_user for manual review rather than blind re-queue.
@@ -376,6 +434,7 @@ func (o *Orchestrator) executeAutoChase(
 		maxAttempts = len(shareHits)
 	}
 	totalDelivered := 0
+	var lastFailure error
 
 	for attempt := 0; attempt < maxAttempts && len(targets) > 0; attempt++ {
 		if !o.isSubscriptionActive(ctx, subID) {
@@ -385,7 +444,12 @@ func (o *Orchestrator) executeAutoChase(
 		}
 		hit := shareHits[attempt]
 		transferID := newJobID("tr")
-		idemKey := fmt.Sprintf("sub:%s:%s", subID, resourceIDFor(workCtx.WorkID, hit.Link))
+		episodes := make([]string, 0, len(targets))
+		for id := range targets {
+			episodes = append(episodes, id)
+		}
+		sort.Strings(episodes)
+		idemKey := fmt.Sprintf("sub:%s:%s/episodes/%s", subID, resourceIDFor(workCtx.WorkID, hit.Link), resourceIDFor(workCtx.WorkID, strings.Join(episodes, "|")))
 
 		var strmBuilder func(formalCloudPath string, file storage.RemoteFile) (string, error)
 		if redirectBase != "" && len(signingKey) >= 32 {
@@ -415,7 +479,7 @@ func (o *Orchestrator) executeAutoChase(
 			PlayBaseURL:    deps.PlayBaseURL,
 			STRMURLBuilder: strmBuilder,
 			OnEpisodeDelivered: func(cbCtx context.Context, del pipeline.DeliveredEpisode) error {
-				if err := o.persistDeliveredAsset(cbCtx, workCtx.WorkID, del); err != nil {
+				if err := o.persistDeliveredAsset(context.WithoutCancel(cbCtx), workCtx.WorkID, transferID, del); err != nil {
 					slog.Warn("failed to persist delivered media_asset", "episode", del.CanonicalEpisodeID, "error", err)
 					return err
 				}
@@ -429,7 +493,11 @@ func (o *Orchestrator) executeAutoChase(
 
 		o.log("INFO", "transfer", fmt.Sprintf("《%s》开始自动转存（候选 %d/%d，待补 %d 集）", workCtx.Title, attempt+1, maxAttempts, len(targets)))
 		batchRes, err := deps.Executor.ExecuteBatch(ctx, batchReq)
+		if batchRes.TransferState == pipeline.TransferPolling {
+			err = pipeline.ErrUnknownRemotePending
+		}
 		if err != nil {
+			lastFailure = fmt.Errorf("转存未完成，请查看获取记录")
 			slog.Warn("auto-chase transfer attempt failed", "work", workCtx.Title, "attempt", attempt+1, "error", err)
 			o.log("WARNING", "transfer", fmt.Sprintf("《%s》转存失败：%v", workCtx.Title, err))
 			if errors.Is(err, pipeline.ErrUnknownRemotePending) || batchRes.TransferState == pipeline.TransferUnknownRemote {
@@ -437,6 +505,7 @@ func (o *Orchestrator) executeAutoChase(
 					if deliveredSet[epID] {
 						continue
 					}
+					lastFailure = fmt.Errorf("转存结果未确认，已暂停重复下载")
 					reviewSet[epID] = true
 					o.finishOrder(context.Background(), ordID, epID, "waiting_user", "unknown_remote", "远端转存状态未知，已阻止重复提交，请人工核验")
 				}
@@ -459,7 +528,10 @@ func (o *Orchestrator) executeAutoChase(
 	if totalDelivered > 0 {
 		o.log("INFO", "pipeline", fmt.Sprintf("《%s》自动追更完成：新入库 %d 集并已生成 STRM", workCtx.Title, totalDelivered))
 	}
-	return totalDelivered
+	if len(targets) > 0 {
+		return totalDelivered, lastFailure
+	}
+	return totalDelivered, nil
 }
 
 func isPan115ShareLink(link, linkType string) bool {
@@ -575,10 +647,10 @@ func (o *Orchestrator) resolvePrimaryDriveID(ctx context.Context, fallback strin
 	return "default"
 }
 
-func (o *Orchestrator) persistDeliveredAsset(ctx context.Context, workID string, del pipeline.DeliveredEpisode) error {
+func (o *Orchestrator) persistDeliveredAsset(ctx context.Context, workID, transferID string, del pipeline.DeliveredEpisode) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	assetID := newJobID("ast")
-	metaBytes, _ := json.Marshal(map[string]string{"pickcode": del.Pickcode})
+	metaBytes, _ := json.Marshal(map[string]string{"pickcode": del.Pickcode, "transfer_id": transferID, "order_id": del.OrderID})
 	return o.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(wctx, `
 			INSERT INTO media_asset (
@@ -592,23 +664,27 @@ func (o *Orchestrator) persistDeliveredAsset(ctx context.Context, workID string,
 }
 
 func (o *Orchestrator) finishOrder(ctx context.Context, orderID, epID, status, failCode, summary string) {
-	if o.store == nil || o.store.Runtime == nil {
-		return
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	stage := "deliver"
+	var lock any
+	if status == "waiting_user" {
+		stage = "transfer"
+		lock = epID
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	_ = o.store.Runtime.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
-		_, _ = tx.ExecContext(wctx, `
-			UPDATE acquisition_order
-			SET status = ?, stage = 'deliver', active_lock_key = NULL,
-				failure_code = ?, failure_reason = ?, updated_at = ?
-			WHERE id = ?
-		`, status, failCode, summary, now, orderID)
-		_, _ = tx.ExecContext(wctx, `
-			INSERT INTO order_event (order_id, canonical_episode_id, stage, event_type, summary, created_at)
-			VALUES (?, ?, 'deliver', ?, ?, ?)
-		`, orderID, epID, status, summary, now)
-		return nil
+	reason := summary
+	if status == "succeeded" {
+		reason = ""
+	}
+	err := o.store.Runtime.Write(context.WithoutCancel(ctx), func(ctx context.Context, tx *sql.Tx) error {
+		if err := requireSingleRow(tx.ExecContext(ctx, `UPDATE acquisition_order SET status=?,stage=?,active_lock_key=?,failure_code=?,failure_reason=?,updated_at=? WHERE id=? AND status='running'`, status, stage, lock, failCode, reason, now, orderID)); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO order_event(order_id,canonical_episode_id,stage,event_type,summary,created_at) VALUES(?,?,?,?,?,?)`, orderID, epID, stage, status, summary, now)
+		return err
 	})
+	if err != nil {
+		slog.Error("settle order", "id", orderID, "error", err)
+	}
 }
 
 func (o *Orchestrator) recordDeadLink(ctx context.Context, link, reasonCode string) {

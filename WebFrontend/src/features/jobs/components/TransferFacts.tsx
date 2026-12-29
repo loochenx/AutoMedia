@@ -23,8 +23,8 @@ export function EpisodeFactsDisclosure({taskId, batchId}: {taskId:string; batchI
 
 export function TransferFacts({jobId, parentUpdatedAt, readOnly=false, batchId}: {jobId: string; parentUpdatedAt:number; readOnly?:boolean; batchId?:string}) {
   const query = useQuery({
-    queryKey: ["transfer-facts", jobId],
-    queryFn: ({signal}) => api<Facts>(`/api/v1/jobs/${encodeURIComponent(jobId)}/transfer-facts`, {signal}),
+    queryKey: batchId ? ["transfer-facts", jobId, batchId] : ["transfer-facts", jobId],
+    queryFn: ({signal}) => api<Facts>(`/api/v1/jobs/${encodeURIComponent(jobId)}/transfer-facts` + (batchId ? "?batch=" + encodeURIComponent(batchId) : ""), {signal}),
     retry: false, refetchOnWindowFocus: false, staleTime: 30000, refetchOnMount:"always",
     refetchInterval:readOnly ? () => document.hidden ? false : 30000 : false,
   });

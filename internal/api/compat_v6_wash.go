@@ -17,7 +17,9 @@ import (
 
 // washExecutionEnabled stays false until real 115 manifest listing, transfer,
 // media probing, and atomic replacement are wired (P0-08).
-var washExecutionEnabled = false
+const washExecutionEnabled = false
+
+func (s *Server) washAvailable() bool { return washExecutionEnabled && !s.isShadowMode() }
 
 var (
 	washOpIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{8,100}$`)
@@ -987,7 +989,7 @@ func (s *Server) buildWashWorkspace(ctx context.Context, req washWorkspaceReques
 			MissingEpisodeKeys: missingKeys,
 		},
 		CanExecute:    false,
-		WritesEnabled: !s.isShadowMode(),
+		WritesEnabled: s.washAvailable(),
 		ShadowMode:    s.isShadowMode(),
 	}
 
@@ -1083,7 +1085,7 @@ func (s *Server) handleV6WashCatalogSources(w http.ResponseWriter, r *http.Reque
 				}
 				canCheck := true
 				var disabledReason *string
-				if s.isShadowMode() {
+				if !s.washAvailable() {
 					canCheck = false
 					disabledReason = strPtr("execution_disabled")
 				} else if ws.Inventory.Present == 0 {
@@ -1114,9 +1116,9 @@ func (s *Server) handleV6WashCatalogSources(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleV6WashSourceManifest(w http.ResponseWriter, r *http.Request) {
 	// P0-08 guard: do not fabricate verified episode manifests from titles without real 115 listing.
-	if !washExecutionEnabled {
+	if !s.washAvailable() {
 		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "真实 115 分享清单核实尚未接入，已暂停洗版核实以避免推测结果被误标为已核实",
+			"detail": "当前暂不能核实分享文件",
 		})
 		return
 	}
@@ -1244,7 +1246,7 @@ func (s *Server) handleV6WashPreview(w http.ResponseWriter, r *http.Request) {
 	canConfirm := true
 	var unavailableReason *string
 	switch {
-	case s.isShadowMode():
+	case !s.washAvailable():
 		canConfirm = false
 		unavailableReason = strPtr("execution_disabled")
 	case s.panCoord != nil && s.panCoord.State().Open:
@@ -1309,9 +1311,9 @@ func (s *Server) handleV6WashBatchesList(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleV6WashBatchCreate(w http.ResponseWriter, r *http.Request) {
 	// P0-08 guard: block fake wash swaps that generate synthetic file IDs without real 115 replacement.
-	if !washExecutionEnabled {
+	if !s.washAvailable() {
 		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "洗版功能已暂停：真实 115 文件转存、核验与替换流程完成前，禁止生成虚假洗版完成记录",
+			"detail": "洗版已暂停，未替换任何文件",
 		})
 		return
 	}
@@ -1583,7 +1585,7 @@ func (s *Server) handleV6WashBatchDetail(w http.ResponseWriter, r *http.Request)
 // --- 9. POST /api/v1/wash/batches/{key}/cancel ---
 
 func (s *Server) handleV6WashBatchCancel(w http.ResponseWriter, r *http.Request) {
-	if s.isShadowMode() {
+	if !s.washAvailable() {
 		WriteJSON(w, http.StatusConflict, map[string]string{
 			"detail": "影子只读模式已保护：停止洗版批次在当前实例已禁用",
 		})
@@ -1693,9 +1695,9 @@ func (s *Server) handleV6WashDecisionGet(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleV6WashDecisionSubmit(w http.ResponseWriter, r *http.Request) {
 	// P0-08 guard: block fake wash decision acceptance without real 115 replacement.
-	if !washExecutionEnabled {
+	if !s.washAvailable() {
 		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "洗版功能已暂停：真实 115 文件替换流程完成前，禁止提交虚假替换确认",
+			"detail": "洗版已暂停，暂不能确认替换",
 		})
 		return
 	}
@@ -1825,10 +1827,10 @@ func (s *Server) handleV6WashUndoPreview(w http.ResponseWriter, r *http.Request)
 		if m.State != "completed" || m.ReceiptID == nil || *m.ReceiptID == "" {
 			continue
 		}
-		elig := m.CanRestore && !s.isShadowMode()
+		elig := m.CanRestore && s.washAvailable()
 		var reason *string
 		if !elig {
-			if s.isShadowMode() {
+			if !s.washAvailable() {
 				reason = strPtr("execution_disabled")
 			} else if m.RestoreReason != nil && *m.RestoreReason != "" {
 				reason = m.RestoreReason
@@ -1850,7 +1852,7 @@ func (s *Server) handleV6WashUndoPreview(w http.ResponseWriter, r *http.Request)
 	previewID := "wupv_" + randomHex(20)
 	expiresAt := now.Add(15 * time.Minute).Format(time.RFC3339)
 	deadlineAt := now.Add(24 * time.Hour).Format(time.RFC3339)
-	canConfirm := eligibleCount > 0 && !s.isShadowMode()
+	canConfirm := eligibleCount > 0 && s.washAvailable()
 
 	rawMembers, _ := json.Marshal(undoMembers)
 	intentHash := sha256Hex("wash-undo-v1", previewID, batchID, string(rawMembers))
@@ -1876,9 +1878,9 @@ func (s *Server) handleV6WashUndoPreview(w http.ResponseWriter, r *http.Request)
 // --- 15. POST /api/v1/wash/batches/{key}/undo ---
 
 func (s *Server) handleV6WashBatchUndo(w http.ResponseWriter, r *http.Request) {
-	if s.isShadowMode() {
+	if !s.washAvailable() {
 		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式已保护：撤销洗版涉及 115 文件恢复，当前实例已禁用",
+			"detail": "当前仅可查看洗版记录，暂不能撤销",
 		})
 		return
 	}
