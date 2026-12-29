@@ -17,6 +17,7 @@ import (
 )
 
 var (
+	ErrReceiveUnknown    = errors.New("115 receive outcome unknown")
 	ErrShareExpired      = errors.New("115 share expired or cancelled")
 	ErrAccessCodeInvalid = errors.New("115 share access code invalid")
 	ErrFileGone          = errors.New("115 file not found or deleted")
@@ -25,12 +26,12 @@ var (
 
 // ClientConfig holds connection settings for a 115 account instance.
 type ClientConfig struct {
-	Cookie       string
-	UserAgent    string
-	WebAPIBase   string // optional override for testing
-	ProAPIBase   string // optional override for testing
-	OfflineBase  string // optional override for testing
-	HTTPClient   *http.Client
+	Cookie      string
+	UserAgent   string
+	WebAPIBase  string // optional override for testing
+	ProAPIBase  string // optional override for testing
+	OfflineBase string // optional override for testing
+	HTTPClient  *http.Client
 }
 
 // Client implements storage.StorageProvider and storage.Acquirer for 115 Cloud,
@@ -405,13 +406,17 @@ func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest) (
 	}
 	recv, err := c.doJSON(ctx, PriorityP05Express, http.MethodPost, c.cfg.WebAPIBase+"/share/receive", form, nil)
 	if err != nil {
-		return storage.AcquireResult{}, err
+		return storage.AcquireResult{}, fmt.Errorf("%w: %w", ErrReceiveUnknown, err)
 	}
 	if !truthyState(recv["state"]) {
 		if stringField(recv, "errno", "errcode", "code") == "4100024" {
 			return storage.AcquireResult{ProviderTaskID: shareCode, Completed: true}, nil
 		}
-		return storage.AcquireResult{}, classifyShareErr(recv)
+		err := classifyShareErr(recv)
+		if errors.Is(err, ErrShareExpired) || errors.Is(err, ErrAccessCodeInvalid) {
+			return storage.AcquireResult{}, err
+		}
+		return storage.AcquireResult{}, fmt.Errorf("%w: %w", ErrReceiveUnknown, err)
 	}
 	return storage.AcquireResult{ProviderTaskID: shareCode, Completed: true}, nil
 }

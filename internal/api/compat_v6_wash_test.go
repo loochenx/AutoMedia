@@ -136,7 +136,7 @@ func TestV6WashWorkspaceEndToEnd(t *testing.T) {
 		Limited bool                `json:"limited"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &catResp)
-	if len(catResp.Items) != 2 || !catResp.Items[0].CanCheck || len(catResp.Items[0].ID) != 64 {
+	if len(catResp.Items) != 2 || catResp.Items[0].CanCheck || catResp.Items[0].DisabledReason == nil || *catResp.Items[0].DisabledReason != "execution_disabled" || len(catResp.Items[0].ID) != 64 {
 		t.Fatalf("unexpected catalog-sources: %+v", catResp)
 	}
 
@@ -181,6 +181,16 @@ func TestV6WashWorkspaceEndToEnd(t *testing.T) {
 		t.Fatalf("expected 409 on paused wash decision submit (P0-08), got %d body = %s", rec.Code, rec.Body.String())
 	}
 	if !washExecutionEnabled {
+		rec = doReq(http.MethodPost, "/api/v1/wash/workspace", wsReq)
+		var paused washWorkspace
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &paused) != nil || paused.WritesEnabled || paused.CanExecute {
+			t.Fatal("paused workspace advertises writes")
+		}
+		rec = doReq(http.MethodPost, "/api/v1/wash/preview", map[string]any{"workspace": wsReq, "expectedPlanHash": paused.PlanHash, "maxAdditionalBytes": 1000000000000, "deadlineHours": 24})
+		var preview washPreview
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &preview) != nil || preview.CanConfirm {
+			t.Fatalf("paused preview: %s", rec.Body.String())
+		}
 		return
 	}
 

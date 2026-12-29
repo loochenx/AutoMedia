@@ -10,6 +10,7 @@ import (
 // used by the deterministic Resolver (zero external I/O).
 type WorkContext struct {
 	WorkID        string             `json:"work_id"`
+	Year          int                `json:"year,omitempty"`
 	MediaType     string             `json:"media_type,omitempty"`
 	PrimaryTMDBID int                `json:"primary_tmdb_id"`
 	Title         string             `json:"title"`
@@ -51,6 +52,107 @@ var (
 	reEpPrefix  = regexp.MustCompile(`(?i)(?:\bEP?|\s-\s)\s*(\d{1,4})\b`)
 	reBracketEp = regexp.MustCompile(`\[(\d{1,4})\]`)
 )
+
+var numberOnly = regexp.MustCompile(`(?i)^(?:S\d{1,2}[\s._-]*E\d{1,4}|EP?\d{1,4}|第\s*\d{1,4}\s*[集话話]|\[\d{1,4}\])(?:[ ._-]+(?:\d{3,4}p|4k|hdr10?|hevc|[hx]26[45]|web|dl|bluray))*\.[a-z0-9]+$`)
+var movieYear = regexp.MustCompile(`(?:^|[^0-9])((?:19|20)\d{2})(?:[^0-9]|$)`)
+var movieLeadingTag = regexp.MustCompile(`^(?:\[[^\]]+\]|【[^】]+】)[\s._-]*`)
+var movieExtraToken = regexp.MustCompile(`(?i)(?:预告|花絮|特辑|先导|片花|(?:^|[^a-z0-9])(?:trailer|teaser|sample|featurette|pv)(?:[^a-z0-9]|$))`)
+var movieSuffix = regexp.MustCompile(`(?i)^(?:(?:19|20)\d{2}|(?:480|720|1080|2160|4320)p|4k|8k|web(?:dl|rip)?|uhd|bluray|blu-ray|bd(?:rip|1080p|720p|2160p)?|hdrip|dvd(?:rip)?|remux|hdr10?|dv|imax|hevc|[hx]26[45]|av1|10bit|8bit|aac|dts|atmos|flac|mkv|mp4|avi|mov|iso|ts|m2ts)(?:[^a-z0-9]|$)`)
+
+// NumberOnlyFilename permits folder evidence only for filenames without a competing title.
+func NumberOnlyFilename(name string) bool { return numberOnly.MatchString(strings.TrimSpace(name)) }
+
+func stripLeadingReleaseTags(s string) string {
+	s = strings.TrimSpace(s)
+	for {
+		next := movieLeadingTag.ReplaceAllString(s, "")
+		if next == s {
+			return s
+		}
+		s = strings.TrimSpace(next)
+	}
+}
+
+func matchTitlePrefix(raw, titleKey string) (string, bool) {
+	if titleKey == "" {
+		return "", false
+	}
+	if normalizeTitle(raw) == titleKey {
+		return "", true
+	}
+	for i, r := range raw {
+		if !strings.ContainsRune(" ._-([（【", r) {
+			continue
+		}
+		prefix := normalizeTitle(raw[:i])
+		if len(prefix) > len(titleKey) {
+			break
+		}
+		if prefix != titleKey {
+			continue
+		}
+		return strings.TrimLeft(raw[i:], " ._-([（【"), true
+	}
+	return "", false
+}
+
+// Require a complete movie title before accepting release metadata.
+func movieMatches(ctx WorkContext, raw string, anchor *ExternalAnchor) bool {
+	titles := []string{ctx.Title, ctx.OriginalTitle}
+	if anchor != nil {
+		titles = append(titles, anchor.Title)
+		titles = append(titles, anchor.Aliases...)
+	}
+	orig := strings.TrimSpace(raw)
+	raw = stripLeadingReleaseTags(orig)
+	if leading := strings.TrimSpace(orig[:len(orig)-len(raw)]); leading != "" {
+		if movieExtraToken.MatchString(leading) {
+			return false
+		}
+		if ctx.Year > 0 {
+			if y := movieYear.FindStringSubmatch(leading); len(y) > 1 && y[1] != strconv.Itoa(ctx.Year) {
+				return false
+			}
+		}
+	}
+	for _, title := range titles {
+		key := normalizeTitle(title)
+		if key == "" {
+			continue
+		}
+		tail, ok := matchTitlePrefix(raw, key)
+		if !ok {
+			continue
+		}
+		if tail == "" {
+			return true
+		}
+		// Allow bilingual titles such as "流浪地球.The.Wandering.Earth.2019.1080p.mkv".
+		for _, alt := range titles {
+			altKey := normalizeTitle(alt)
+			if altKey == "" || altKey == key {
+				continue
+			}
+			if altTail, altOk := matchTitlePrefix(tail, altKey); altOk {
+				tail = altTail
+				if tail == "" {
+					return true
+				}
+				break
+			}
+		}
+		if movieExtraToken.MatchString(tail) {
+			continue
+		}
+		if y := movieYear.FindStringSubmatch(tail); len(y) > 1 && ctx.Year > 0 && y[1] != strconv.Itoa(ctx.Year) {
+			continue
+		}
+		if movieSuffix.MatchString(tail) {
+			return true
+		}
+	}
+	return false
+}
 
 // ResolveDeterministically maps any caption/filename to a canonical episode ID
 // using only observed anchors, blocked sibling guards, finite numbering segments,
@@ -110,6 +212,9 @@ func ResolveDeterministically(ctx WorkContext, in ResolveInput) ResolveResult {
 
 	// 2b. Movies map deterministically to S00E00 without requiring SxxExx numbering.
 	if strings.EqualFold(strings.TrimSpace(ctx.MediaType), "movie") || strings.HasPrefix(ctx.WorkID, "movie:") {
+		if !movieMatches(ctx, in.RawText, matchedAnchor) {
+			return ResolveResult{Reason: "movie_identity_ambiguous"}
+		}
 		coord := EpisodeCoord{Season: 0, Episode: 0}
 		canon := CanonicalEpisodeID(ctx.WorkID, coord)
 		anchorID := ""

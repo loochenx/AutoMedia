@@ -1101,7 +1101,7 @@ func TestV6DecisionInboxAndTaskControls(t *testing.T) {
 
 	// 1. Decision Inbox, Reviews Page & Upgrade Reviews
 	rec := doReq(http.MethodGet, "/api/v1/reviews/inbox?scope=all&limit=20", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ord_3003_e1") || !strings.Contains(rec.Body.String(), "遮天 S01E01") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ord_3003_e1") || !strings.Contains(rec.Body.String(), "遮天 S01E01") || !strings.Contains(rec.Body.String(), `"reason":"source_choice"`) || !strings.Contains(rec.Body.String(), `"id":"media:ord_3003_e1"`) {
 		t.Fatalf("reviews inbox = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(http.MethodGet, "/api/v1/reviews/page?limit=10", nil)
@@ -1111,6 +1111,13 @@ func TestV6DecisionInboxAndTaskControls(t *testing.T) {
 	rec = doReq(http.MethodGet, "/api/v1/reviews?scope=upgrade", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("reviews upgrade = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	for _, prefix := range []string{"media:", "job:"} {
+		detail := doReq(http.MethodGet, "/api/v1/jobs/"+prefix+"ord_3003_e1", nil)
+		if detail.Code != 200 || !strings.Contains(detail.Body.String(), `"domainTaskId":"ord_3003_e1"`) {
+			t.Fatalf("missing decision detail %s", detail.Body.String())
+		}
 	}
 
 	// 2. Subscription detail & gaps expose real taskId
@@ -1169,7 +1176,7 @@ func TestV6DecisionInboxAndTaskControls(t *testing.T) {
 	}
 
 	// 6. Retry, Batch Retry (including virtual episode ID) & Cancel
-	if rec := doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/retry", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"retryCount":1`) {
+	if rec := doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/retry", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"retryCount":1`) || !strings.Contains(rec.Body.String(), `"selectedResourceId":null`) {
 		t.Fatalf("task retry = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	if rec := doReq(http.MethodPost, "/api/v1/tasks/batch-retry", map[string]any{"taskIds": []string{"ord_3003_e1", "tv:3003:S01E02"}}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"retried":2`) {
@@ -1804,5 +1811,73 @@ func TestV6CloseoutParityEndpoints(t *testing.T) {
 	}
 	if rec := doReq(http.MethodPost, "/api/v1/wash/batches", map[string]any{"kind": "tv", "tmdbId": 6006}); rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 shadow guard for wash batches, got %d", rec.Code)
+	}
+}
+
+func TestV6ReviewsInboxFiltersArchivedAndSupersededFailedTransfers(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("open dual store: %v", err)
+	}
+	defer ds.Close(ctx)
+
+	lm := lifecycle.NewManager()
+	sse := NewSSEHub()
+	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
+	jc := jobcenter.New(jobcenter.Config{})
+	jc.Start(1, 1)
+	defer jc.Drain(ctx)
+	orch := orchestrator.New(ds, jc, nil, sse, orchestrator.Config{ShadowMode: true})
+	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	srv.AttachStore(ds)
+	srv.AttachOrchestrator(orch)
+	h := srv.Handler()
+
+	if err := ds.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		stmts := []string{
+			`INSERT INTO acquisition_order (id, work_id, canonical_episode_id, trigger_type, trigger_ref_id, lane, stage, status, created_at, updated_at)
+			 VALUES ('ord_ok', 'tv:1', 'tv:1:S01E01', 'subscription', 'sub_1', 'express', 'deliver', 'succeeded', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			        ('ord_fail', 'tv:1', 'tv:1:S01E02', 'subscription', 'sub_1', 'express', 'transfer', 'failed', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+			`INSERT INTO transfer_execution (id, provider, transfer_mode, canonical_link_key, source_url, idempotency_key, isolated_dir_path, state, error_message, created_at, updated_at)
+			 VALUES ('tr_hist', 'pan115', 'share_receive', 'sub:1:a', 'code115://a', 'sub:1:a/episodes/e1/history/tr_hist', '/Temp/h', 'failed', 'old failure', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			        ('tr_fallback_ok', 'pan115', 'share_receive', 'sub:1:b', 'code115://b', 'sub:1:b/episodes/e1', '/Temp/b', 'failed', 'share b failed before share c succeeded', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			        ('tr_still_fail', 'pan115', 'share_receive', 'sub:1:c', 'code115://c', 'sub:1:c/episodes/e2', '/Temp/c', 'failed', 'still failing', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+			        ('tr_unknown', 'pan115', 'share_receive', 'sub:1:d', 'code115://d', 'sub:1:d/episodes/e3', '/Temp/d', 'unknown_remote', 'needs inspection', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+			`INSERT INTO order_transfer_link (order_id, transfer_id)
+			 VALUES ('ord_ok', 'tr_fallback_ok'), ('ord_fail', 'tr_still_fail')`,
+		}
+		for _, q := range stmts {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed runtime: %v", err)
+	}
+
+	loginBody, _ := json.Marshal(map[string]any{"username": "automedia", "password": "automedia"})
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	cookie := loginRec.Result().Cookies()[0]
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/reviews/inbox?scope=all&limit=20", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("inbox status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "tr_hist") {
+		t.Fatalf("archived history failed transfer should be hidden: %s", body)
+	}
+	if strings.Contains(body, "tr_fallback_ok") {
+		t.Fatalf("failed transfer superseded by succeeded order should be hidden: %s", body)
+	}
+	if !strings.Contains(body, "tr_still_fail") || !strings.Contains(body, "tr_unknown") {
+		t.Fatalf("active failed and unknown_remote transfers should remain visible: %s", body)
 	}
 }

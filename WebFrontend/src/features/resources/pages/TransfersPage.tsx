@@ -36,7 +36,7 @@ function transferListSearch(params: URLSearchParams, view: "transfers" | "files"
 export function TransfersPage() {
   const { batchId } = useParams();
   const list = useStorageList("transfers", { enabled: !batchId });
-  const batch = batchId || list.params.get("batch") || "";
+  const batch = batchId || list.params.get("batch") || list.params.get("id") || "";
   const { key, state } = useLocation();
   const scope = transferListSearch(list.params);
   const fileOrigin = batch && state?.openedTransferBatch === batch && typeof state?.cloudFileId === "string" && typeof state?.cloudFilesSearch === "string"
@@ -71,7 +71,7 @@ export function TransfersPage() {
       {!batch && <PageHeader title={STORAGE_TITLES.transfers} />}
       {batch ? (
         <section className="detail-stack">
-          <TransferBatchDetails id={batch} initiallyOpen />
+          <TransferBatchDetails key={batch} id={batch} initiallyOpen />
         </section>
       ) : (
         <>

@@ -39,7 +39,7 @@ func TestP0_02_NoTitlePrefixFabrication(t *testing.T) {
 	acq := &fakeAcquirer{
 		store: fs,
 		files: []storage.RemoteFile{
-			{RemoteID: "r1", Name: "其他电视剧.S01E02.2160p.mkv", Path: "/tmp/其他电视剧.S01E02.2160p.mkv", SizeBytes: 1000},
+			{RemoteID: "r1", Name: "其他电视剧.S01E02.2160p.mkv", Path: "/凡人修仙传/其他电视剧.S01E02.2160p.mkv", SizeBytes: 1000},
 		},
 	}
 	exec := NewExecutor(fs, acq, pan115.NewCoordinator(0, nil), resolver, nil, nil, nil, nil)

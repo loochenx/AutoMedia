@@ -195,6 +195,12 @@ export function TransferFilePicker({
   </section>;
   const rows = files.data?.files || [];
   const recovery = files.data?.recovery;
+  if (recovery?.reasonCode === "read_only") return <section className="decision-panel-body">
+    <p>{recovery.reason}</p>
+    {recovery.transferId && <Button asChild variant="outline">
+      <Link to={"/resources/transfers/" + encodeURIComponent(recovery.transferId)}>查看转存记录</Link>
+    </Button>}
+  </section>;
   if (!verify && !recovery) return <Empty>没有可执行的文件核对记录</Empty>;
   if (recovery?.reasonCode === "identity_prior_acquisition_requires_reconciliation") return <PriorFileRecord taskId={taskId} />;
   if (expectedTransferId && recovery?.transferId !== expectedTransferId) {

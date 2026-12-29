@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"automedia/internal/adapter/pansou"
+	"automedia/internal/runtime/jobcenter"
 )
 
 type v6TaskContext struct {
@@ -58,8 +59,9 @@ func (s *Server) registerV6DecisionRoutes() {
 	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/confirm-file", s.withV6Auth(s.handleV6TaskShadowWriteAction("confirm_file", "确认转存文件")))
 	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/adopt-existing", s.withV6Auth(s.handleV6TaskShadowWriteAction("adopt_existing", "采纳已有文件")))
 	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/replace-source", s.withV6Auth(s.handleV6TaskShadowWriteAction("replace_source", "替换来源重下")))
-	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/recheck-transfer-files", s.withV6Auth(s.handleV6TaskShadowWriteAction("recheck_transfer_files", "复查转存文件")))
+	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/recheck-transfer-files", s.withV6Auth(s.handleV6RecheckOriginal))
 
+	s.mux.HandleFunc("GET /api/v1/jobs/{id}/transfer-facts", s.withV6Auth(s.handleV6TransferFacts))
 	// Transfer Batch Details
 	s.mux.HandleFunc("GET /api/v1/transfers", s.withV6Auth(s.handleV6TransfersList))
 	s.mux.HandleFunc("GET /api/v1/transfers/{id}", s.withV6Auth(s.handleV6TransferDetail))
@@ -73,7 +75,7 @@ func (s *Server) registerV6DecisionRoutes() {
 }
 
 func (s *Server) resolveTaskContext(ctx context.Context, taskID string) (v6TaskContext, bool) {
-	taskID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(taskID), "job:"))
+	taskID = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(taskID), "job:"), "media:")
 	if taskID == "" || s.store == nil {
 		return v6TaskContext{}, false
 	}
@@ -144,8 +146,8 @@ func (s *Server) resolveTaskContext(ctx context.Context, taskID string) (v6TaskC
 				HasOrderRow:        false,
 			}
 			_ = s.store.Core.ReadDB().QueryRowContext(ctx,
-				`SELECT id FROM subscription WHERE work_id = ? AND status != 'archived' ORDER BY created_at DESC LIMIT 1`,
-				workID,
+				`SELECT id FROM subscription WHERE work_id = ? AND status='active' AND (season_number IS NULL OR season_number=?) ORDER BY created_at DESC LIMIT 1`,
+				workID, sn,
 			).Scan(&tc.SubscriptionID)
 			tc.TriggerRefID = tc.SubscriptionID
 			return tc, true
@@ -380,6 +382,13 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				var transferReview any
+				if failCode == "unknown_remote" {
+					// The transfer row below owns this decision and its original manifest.
+					var linked int
+					if s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM order_transfer_link l JOIN transfer_execution t ON t.id=l.transfer_id WHERE l.order_id=? AND t.state IN ('unknown_remote','polling','submitting')`, id).Scan(&linked) == nil && linked > 0 {
+						continue
+					}
+				}
 				if stage == "transfer" || strings.Contains(failCode, "transfer") {
 					transferReview = "files"
 					counts["transfer"]++
@@ -389,6 +398,14 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 				counts["all"]++
 
 				itemID := "job:" + id
+				if trigType == "subscription" && failCode != "unknown_remote" {
+					kind = "media"
+					itemID = "media:" + id
+					reason = "source_choice"
+				}
+				if decisionIDFilter == "job:"+id {
+					itemID = decisionIDFilter
+				}
 				if decisionIDFilter != "" && decisionIDFilter != itemID && decisionIDFilter != id {
 					continue
 				}
@@ -425,7 +442,17 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 		tRows, tErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
 			SELECT id, source_url, state, error_code, error_message, updated_at
 			FROM transfer_execution
-			WHERE state IN ('unknown_remote', 'failed')
+			WHERE state IN ('unknown_remote','polling')
+			   OR (state = 'failed'
+			       AND idempotency_key NOT LIKE '%/history/%'
+			       AND (
+			           NOT EXISTS (SELECT 1 FROM order_transfer_link l WHERE l.transfer_id = transfer_execution.id)
+			           OR EXISTS (
+			               SELECT 1 FROM order_transfer_link l
+			               JOIN acquisition_order o ON o.id = l.order_id
+			               WHERE l.transfer_id = transfer_execution.id AND o.status IN ('failed','waiting_user')
+			           )
+			       ))
 			ORDER BY updated_at DESC, id ASC
 			LIMIT 50
 		`)
@@ -784,8 +811,11 @@ func (s *Server) handleV6TaskCandidatesCheck(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) upsertOrderFromTask(ctx context.Context, tx *sql.Tx, tc *v6TaskContext, stage, status, selectedResID, failCode, failReason string, incRetry bool, clearLock bool) error {
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if tc.HasOrderRow {
+		if tc.FailureCode == "unknown_remote" || tc.Status == "running" || (tc.Status == "queued" && status != "cancelled") || tc.Status == "succeeded" || tc.Status == "cancelled" {
+			return fmt.Errorf("当前任务不能重复提交或取消，请先核对原记录")
+		}
 		newRetry := tc.RetryCount
 		if incRetry {
 			newRetry++
@@ -794,14 +824,17 @@ func (s *Server) upsertOrderFromTask(ctx context.Context, tx *sql.Tx, tc *v6Task
 		if clearLock || status == "succeeded" || status == "failed" || status == "cancelled" {
 			lockVal = nil
 		}
-		_, err := tx.ExecContext(ctx, `
+		res, err := tx.ExecContext(ctx, `
 			UPDATE acquisition_order
 			SET stage = ?, status = ?, selected_resource_id = ?, failure_code = ?, failure_reason = ?,
 			    retry_count = ?, active_lock_key = ?, updated_at = ?
-			WHERE id = ?
-		`, stage, status, selectedResID, failCode, failReason, newRetry, lockVal, now, tc.ID)
+			WHERE id = ? AND status=? AND updated_at=?
+		`, stage, status, selectedResID, failCode, failReason, newRetry, lockVal, now, tc.ID, tc.Status, tc.UpdatedAt)
 		if err != nil {
 			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("任务已变化，请刷新后重试")
 		}
 		tc.Stage = stage
 		tc.Status = status
@@ -885,18 +918,22 @@ func (s *Server) handleV6TaskSelectCandidate(w http.ResponseWriter, r *http.Requ
 	var candTitle, linkState string
 	var blocked int
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-		`SELECT title, link_state, blocked FROM discovered_resource WHERE id = ?`, candID,
+		`SELECT title, link_state, blocked FROM discovered_resource WHERE id = ? AND work_id=?`, candID, tc.WorkID,
 	).Scan(&candTitle, &linkState, &blocked)
 	if err != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "候选资源不存在"})
 		return
 	}
-	if !req.Force && (blocked == 1 || linkState == "permanent_invalid") {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "候选资源已被拦截或已失效，如需强制选用请启用强制选择"})
+	if blocked == 1 || linkState == "permanent_invalid" {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "候选资源已被拦截或已失效，请重新选择"})
 		return
 	}
 
 	shadow := s.isShadowMode()
+	if !shadow && s.orch == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "后台调度服务未就绪"})
+		return
+	}
 	targetStage := "transfer"
 	targetStatus := "queued"
 	failCode := ""
@@ -916,8 +953,8 @@ func (s *Server) handleV6TaskSelectCandidate(w http.ResponseWriter, r *http.Requ
 	}
 
 	err = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		// Never strand active_lock_key when handing back to orchestrator reconcile.
-		if err := s.upsertOrderFromTask(ctx, tx, &tc, targetStage, targetStatus, candID, failCode, failReason, false, true); err != nil {
+		// Preserve the episode reservation until the scoped worker settles it.
+		if err := s.upsertOrderFromTask(ctx, tx, &tc, targetStage, targetStatus, candID, failCode, failReason, false, shadow); err != nil {
 			return err
 		}
 		recordOrderEvent(ctx, tx, tc, eventType, msg, map[string]any{
@@ -930,19 +967,21 @@ func (s *Server) handleV6TaskSelectCandidate(w http.ResponseWriter, r *http.Requ
 		return nil
 	})
 	if err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": err.Error()})
 		return
 	}
-	if !shadow && s.orch != nil && tc.SubscriptionID != "" {
-		if _, enqErr := s.orch.EnqueueReconcile(r.Context(), tc.SubscriptionID, "express", "manual_select"); enqErr != nil {
-			msg = "已记录选源并释放剧集锁，后台对账入队失败：" + enqErr.Error()
-			respStatus = "waiting_resource"
+	jobID := ""
+	if !shadow {
+		jobID, err = s.orch.EnqueueOrder(r.Context(), tc.SubscriptionID, tc.ID, tc.CanonicalEpisodeID, "manual_select", jobcenter.LaneExpress)
+		if err != nil {
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": err.Error()})
+			return
 		}
 	}
-
 	s.logEvent("info", "decision", fmt.Sprintf("任务 %s 选定候选 %s（shadow=%v）", tc.ID, candID, shadow))
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"status":      respStatus,
+		"jobId":       jobID,
 		"shadowMode":  shadow,
 		"candidateId": candID,
 		"message":     msg,
@@ -960,6 +999,10 @@ func (s *Server) handleV6TaskRetry(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "运行态存储未就绪"})
 		return
 	}
+	if !s.isShadowMode() && s.orch == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "后台调度服务未就绪"})
+		return
+	}
 
 	targetStatus := "queued"
 	failCode := ""
@@ -971,23 +1014,24 @@ func (s *Server) handleV6TaskRetry(w http.ResponseWriter, r *http.Request) {
 	}
 
 	err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		if err := s.upsertOrderFromTask(ctx, tx, &tc, "search", targetStatus, tc.SelectedResourceID, failCode, failReason, true, true); err != nil {
+		if err := s.upsertOrderFromTask(ctx, tx, &tc, "search", targetStatus, "", failCode, failReason, true, s.isShadowMode()); err != nil {
 			return err
 		}
 		recordOrderEvent(ctx, tx, tc, "manual_retry", "人工触发任务重试", map[string]any{"shadowMode": s.isShadowMode()})
 		return nil
 	})
 	if err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": err.Error()})
 		return
 	}
 	jobID := ""
-	if !s.isShadowMode() && s.orch != nil && tc.SubscriptionID != "" {
-		if jid, enqErr := s.orch.EnqueueReconcile(r.Context(), tc.SubscriptionID, "express", "manual_retry"); enqErr == nil {
-			jobID = jid
+	if !s.isShadowMode() {
+		jobID, err = s.orch.EnqueueOrder(r.Context(), tc.SubscriptionID, tc.ID, tc.CanonicalEpisodeID, "manual_retry", jobcenter.LaneExpress)
+		if err != nil {
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": err.Error()})
+			return
 		}
 	}
-
 	s.logEvent("info", "decision", fmt.Sprintf("任务 %s 已触发重试（retryCount=%d, job=%s）", tc.ID, tc.RetryCount, jobID))
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"status":     tc.Status,
@@ -1016,7 +1060,7 @@ func (s *Server) handleV6TaskCancel(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": err.Error()})
 		return
 	}
 
@@ -1039,6 +1083,10 @@ func (s *Server) handleV6TasksBatchRetry(w http.ResponseWriter, r *http.Request)
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "运行态存储未就绪"})
 		return
 	}
+	if !s.isShadowMode() && s.orch == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "后台调度服务未就绪"})
+		return
+	}
 
 	retried := make([]string, 0, len(req.TaskIDs))
 	skipped := 0
@@ -1051,15 +1099,15 @@ func (s *Server) handleV6TasksBatchRetry(w http.ResponseWriter, r *http.Request)
 		failReason = "影子只读模式已批量重置重试状态"
 	}
 
-	enqueuedSubs := make(map[string]bool)
+	seen := make(map[string]bool)
 	for _, rawID := range req.TaskIDs {
 		tc, ok := s.resolveTaskContext(r.Context(), rawID)
-		if !ok {
+		if !ok || seen[tc.ID] {
 			skipped++
 			continue
 		}
 		err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			if err := s.upsertOrderFromTask(ctx, tx, &tc, "search", targetStatus, tc.SelectedResourceID, failCode, failReason, true, true); err != nil {
+			if err := s.upsertOrderFromTask(ctx, tx, &tc, "search", targetStatus, "", failCode, failReason, true, s.isShadowMode()); err != nil {
 				return err
 			}
 			recordOrderEvent(ctx, tx, tc, "batch_retry", "批量重试任务", map[string]any{"shadowMode": s.isShadowMode()})
@@ -1069,9 +1117,11 @@ func (s *Server) handleV6TasksBatchRetry(w http.ResponseWriter, r *http.Request)
 			skipped++
 			continue
 		}
-		if !s.isShadowMode() && s.orch != nil && tc.SubscriptionID != "" && !enqueuedSubs[tc.SubscriptionID] {
-			if _, enqErr := s.orch.EnqueueReconcile(r.Context(), tc.SubscriptionID, "unattended", "batch_retry"); enqErr == nil {
-				enqueuedSubs[tc.SubscriptionID] = true
+		seen[tc.ID] = true
+		if !s.isShadowMode() {
+			if _, err := s.orch.EnqueueOrder(r.Context(), tc.SubscriptionID, tc.ID, tc.CanonicalEpisodeID, "batch_retry", jobcenter.LaneUnattended); err != nil {
+				skipped++
+				continue
 			}
 		}
 		retried = append(retried, tc.ID)
@@ -1091,12 +1141,12 @@ func (s *Server) handleV6TaskTransferFiles(w http.ResponseWriter, r *http.Reques
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "任务不存在"})
 		return
 	}
-	verify := strings.EqualFold(r.URL.Query().Get("verify"), "true")
+	var latestID, latestVersion string
 	files := make([]map[string]any, 0)
 
 	if s.store != nil && s.store.Runtime != nil && tc.HasOrderRow {
 		rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
-			SELECT t.id, t.state, t.received_files_json
+			SELECT t.id, t.state, t.received_files_json,t.updated_at
 			FROM transfer_execution t
 			JOIN order_transfer_link l ON l.transfer_id = t.id
 			WHERE l.order_id = ?
@@ -1105,9 +1155,13 @@ func (s *Server) handleV6TaskTransferFiles(w http.ResponseWriter, r *http.Reques
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
-				var tid, tState, rawFiles string
-				if rows.Scan(&tid, &tState, &rawFiles) != nil {
+				var tid, tState, rawFiles, version string
+				if rows.Scan(&tid, &tState, &rawFiles, &version) != nil {
 					continue
+				}
+				if latestID == "" {
+					latestID = tid
+					latestVersion = version
 				}
 				var parsed []map[string]any
 				if json.Unmarshal([]byte(rawFiles), &parsed) == nil {
@@ -1115,6 +1169,8 @@ func (s *Server) handleV6TaskTransferFiles(w http.ResponseWriter, r *http.Reques
 						if _, hasID := f["id"]; !hasID {
 							f["id"] = fmt.Sprintf("%s:%d", tid, i)
 						}
+						f["fileId"] = f["id"]
+						f["size"] = f["sizeBytes"]
 						f["transferId"] = tid
 						f["transferState"] = tState
 						files = append(files, f)
@@ -1125,9 +1181,14 @@ func (s *Server) handleV6TaskTransferFiles(w http.ResponseWriter, r *http.Reques
 	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"taskId":     tc.ID,
-		"files":      files,
-		"verified":   verify,
+		"taskId":   tc.ID,
+		"files":    files,
+		"verified": false,
+		"recovery": map[string]any{
+			"taskId": tc.ID, "taskVersion": tc.UpdatedAt, "transferId": emptyToNil(latestID), "transferVersion": emptyToNil(latestVersion),
+			"status": "blocked", "reasonCode": "read_only", "reason": "当前仅可查看已保存的转存记录，未核验远端文件。",
+			"canReplaceSource": false, "canRecheckFiles": false, "confirmableFileIds": []string{},
+		},
 		"shadowMode": s.isShadowMode(),
 	})
 }
@@ -1161,21 +1222,101 @@ func (s *Server) handleV6TaskPriorFilePreflight(w http.ResponseWriter, r *http.R
 	})
 }
 
+func (s *Server) handleV6RecheckOriginal(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil || s.store.Runtime == nil || s.orch == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "后台核对服务未就绪"})
+		return
+	}
+	tc, ok := s.resolveTaskContext(r.Context(), r.PathValue("taskId"))
+	var req struct {
+		TaskVersion     string `json:"taskVersion"`
+		TransferID      string `json:"transferId"`
+		TransferVersion string `json:"transferVersion"`
+	}
+	if !ok || s.isShadowMode() || json.NewDecoder(r.Body).Decode(&req) != nil || req.TaskVersion != tc.UpdatedAt || req.TransferVersion == "" {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "缺少原转存记录或当前仅可查看"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if req.TransferID == "" {
+		_ = s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT t.id FROM transfer_execution t JOIN order_transfer_link l ON l.transfer_id=t.id WHERE l.order_id=? AND t.state='unknown_remote' AND t.updated_at=? ORDER BY t.rowid DESC LIMIT 1`, tc.ID, req.TransferVersion).Scan(&req.TransferID)
+	}
+	_, err := s.orch.RecheckTransfer(ctx, tc.ID, req.TransferID, req.TransferVersion)
+	if err != nil {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": err.Error()})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Receipts must refer to this exact delivery, even if a later attempt succeeded.
+func (s *Server) deliveryReceipt(ctx context.Context, episode, order, transfer string) string {
+	if s.store == nil || s.store.Core == nil {
+		return ""
+	}
+	var id string
+	_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT id FROM media_asset WHERE episode_id=? AND strm_path!=''
+    AND json_extract(provider_meta_json,'$.order_id')=? AND json_extract(provider_meta_json,'$.transfer_id')=? LIMIT 1`, episode, order, transfer).Scan(&id)
+	return id
+}
+
+func (s *Server) handleV6TransferFacts(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil || s.store.Runtime == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "运行态存储未就绪"})
+		return
+	}
+	tc, ok := s.resolveTaskContext(r.Context(), r.PathValue("id"))
+	if !ok || !tc.HasOrderRow {
+		WriteJSON(w, 404, map[string]string{"detail": "任务不存在"})
+		return
+	}
+	var transfer, state string
+	requested := r.URL.Query().Get("batch")
+	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `SELECT t.id,t.state FROM transfer_execution t JOIN order_transfer_link l ON t.id=l.transfer_id
+        WHERE l.order_id=? AND (?='' OR t.id=?) ORDER BY t.rowid DESC LIMIT 1`, tc.ID, requested, requested).Scan(&transfer, &state)
+	if err != nil && err != sql.ErrNoRows {
+		WriteJSON(w, 503, map[string]string{"detail": "暂时无法读取转存记录"})
+		return
+	}
+	facts := map[string]any{"scope": "no_linked_request", "reason": "unconfirmed", "submission": "unknown", "cloud": "unknown", "fileIdentity": "unknown",
+		"inventory": "unverified", "inventoryCheckedAt": nil, "receiptAt": nil, "lastProviderAt": nil, "lastProviderState": nil, "linkedTransferId": emptyToNil(transfer)}
+	if transfer != "" {
+		facts["scope"] = "request"
+		if state == "cleaned" || state == "ready" {
+			facts["submission"] = "accepted"
+			facts["reason"] = "response"
+			facts["cloud"] = "completed"
+		}
+		if state == "polling" {
+			facts["cloud"] = "processing"
+		}
+		if s.deliveryReceipt(r.Context(), tc.CanonicalEpisodeID, tc.ID, transfer) != "" {
+			facts["fileIdentity"] = "matched"
+		}
+	}
+	if s.store.Core != nil {
+		var present int
+		if err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_asset WHERE episode_id=? AND status='active'`, tc.CanonicalEpisodeID).Scan(&present); err == nil && present > 0 {
+			facts["inventory"] = "present"
+		}
+	}
+	WriteJSON(w, 200, facts)
+}
+
 func (s *Server) handleV6TaskShadowWriteAction(actionCode, label string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		_, ok := s.resolveTaskContext(r.Context(), r.PathValue("taskId"))
-		if !ok {
+		taskID := r.PathValue("taskId")
+		if _, ok := s.resolveTaskContext(r.Context(), taskID); !ok {
 			WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "任务不存在"})
 			return
 		}
-		if s.isShadowMode() {
-			WriteJSON(w, http.StatusConflict, map[string]string{
-				"detail": fmt.Sprintf("影子只读模式已保护：当前实例禁用了「%s」115 写操作", label),
-			})
-			return
-		}
-		WriteJSON(w, http.StatusNotImplemented, map[string]string{
-			"detail": fmt.Sprintf("「%s」的真实 115 执行链路尚未接入，已拒绝返回虚假成功状态", label),
+		WriteJSON(w, http.StatusConflict, map[string]any{
+			"detail": fmt.Sprintf("当前仅可查看记录，未执行「%s」", label),
+			"reviewRejection": map[string]string{
+				"outcome": "not_submitted", "taskId": taskID, "operation": strings.ReplaceAll(actionCode, "_", "-"),
+				"requestId": r.Header.Get("X-AutoMedia-Review-Request"),
+			},
 		})
 	}
 }
@@ -1248,12 +1389,12 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var id, state, errCode, rawFiles string
+	var id, state, errCode, rawFiles, version, cid string
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `
-		SELECT id, state, error_code, received_files_json
+		SELECT id, state, error_code, received_files_json,updated_at,isolated_dir_cid
 		FROM transfer_execution
 		WHERE id = ?
-	`, transferID).Scan(&id, &state, &errCode, &rawFiles)
+	`, transferID).Scan(&id, &state, &errCode, &rawFiles, &version, &cid)
 	if err != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "转存批次不存在"})
 		return
@@ -1289,7 +1430,7 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 	subReq, subDeliv, upgReq, upgDeliv, upgRev := 0, 0, 0, 0, 0
 
 	lRows, lErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
-		SELECT o.id, o.work_id, o.canonical_episode_id, o.trigger_type, o.status, o.failure_code
+		SELECT o.id, o.work_id, o.canonical_episode_id, o.trigger_type, o.status, o.failure_code,o.updated_at
 		FROM acquisition_order o
 		JOIN order_transfer_link l ON l.order_id = o.id
 		WHERE l.transfer_id = ?
@@ -1298,10 +1439,11 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 	if lErr == nil {
 		defer lRows.Close()
 		for lRows.Next() {
-			var oid, wid, epID, trigType, oStatus, oFailCode string
-			if lRows.Scan(&oid, &wid, &epID, &trigType, &oStatus, &oFailCode) != nil {
+			var oid, wid, epID, trigType, oStatus, oFailCode, orderVersion string
+			if lRows.Scan(&oid, &wid, &epID, &trigType, &oStatus, &oFailCode, &orderVersion) != nil {
 				continue
 			}
+			receipt := s.deliveryReceipt(r.Context(), epID, oid, transferID)
 			var sn, en int
 			var wt string
 			if s.store.Core != nil {
@@ -1324,7 +1466,7 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 				}
 			} else {
 				subReq++
-				if oStatus == "succeeded" {
+				if receipt != "" {
 					subDeliv++
 				}
 			}
@@ -1334,7 +1476,8 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 				"episode":             en,
 				"state":               oStatus,
 				"failure_code":        emptyToNil(oFailCode),
-				"delivery_receipt_id": nil,
+				"delivery_receipt_id": emptyToNil(receipt),
+				"taskVersion":         orderVersion,
 			})
 		}
 	}
@@ -1344,8 +1487,9 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"id":             id,
-		"work_title":     workTitle,
+		"id":         id,
+		"work_title": workTitle,
+		"canRecheck": !s.isShadowMode() && cid != "" && state == "unknown_remote", "transferVersion": version,
 		"single_season":  singleSeason,
 		"single_episode": singleEpisode,
 		"state":          state,

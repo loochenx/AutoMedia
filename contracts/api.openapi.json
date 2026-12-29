@@ -11247,6 +11247,10 @@
             "title": "Taskversion",
             "type": "string"
           },
+          "transferId": {
+            "title": "Transferid",
+            "type": "string"
+          },
           "transferVersion": {
             "title": "Transferversion",
             "type": "string"
@@ -25648,6 +25652,15 @@
             "required": true,
             "schema": {
               "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "batch",
+            "required": false,
+            "schema": {
+              "title": "Batch",
               "type": "string"
             }
           }

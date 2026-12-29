@@ -1,0 +1,185 @@
+package orchestrator
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"automedia/internal/adapter/pan115"
+	"automedia/internal/adapter/pansou"
+	"automedia/internal/adapter/storage"
+	"automedia/internal/pipeline"
+	"automedia/internal/runtime/jobcenter"
+	"automedia/internal/storage/db"
+	"automedia/internal/storage/pathmap"
+)
+
+const reviewShare = "code115://selected"
+
+func setupDelivery(t *testing.T) (*Orchestrator, *fakeStorageAcquirer) {
+	t.Helper()
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	jc := jobcenter.New(jobcenter.DefaultConfig())
+	jc.Start(1, 1)
+	t.Cleanup(func() { jc.Drain(ctx); ds.Close(ctx) })
+	if err := ds.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO media_work(id,media_type,primary_tmdb_id,title,year,updated_at) VALUES('tv:1','tv',1,'测试剧',2022,'1');
+ INSERT INTO subscription(id,work_id,status,created_at,updated_at) VALUES('sub','tv:1','active','1','1');
+ INSERT INTO media_episode(id,work_id,season_number,episode_number) VALUES('tv:1:S01E01','tv:1',1,1);`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := pathmap.NewResolver(pathmap.Config{CloudLibraryRoot: "/Media", CloudTempRoot: "/Temp", CloudRecycleRoot: "/Recycle", LocalSTRMRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeStorageAcquirer{failURLs: map[string]error{}, filesToList: []storage.RemoteFile{{RemoteID: "one", Name: "测试剧.S01E01.mkv"}, {RemoteID: "two", Name: "测试剧.S01E02.mkv"}}}
+	o := New(ds, jc, nil, &spyPublisher{}, Config{})
+	o.SetDelivery(DeliveryDeps{Executor: pipeline.NewExecutor(f, f, pan115.NewCoordinator(0, nil), paths, NewSQLiteIntentStore(ds), nil, nil, nil), PlayBaseURL: "http://localhost/play"})
+	return o, f
+}
+
+func runReview(t *testing.T, o *Orchestrator, link string) error {
+	t.Helper()
+	scope := orderScope{selected: &pansou.ResourceHit{Link: link, LinkType: "pan115_share"}}
+	return o.runReconcile(context.Background(), "audit", "sub", jobcenter.LaneUnattended, "scheduled", scope)
+}
+
+func addEpisode(t *testing.T, o *Orchestrator) {
+	t.Helper()
+	if err := o.store.Core.Write(context.Background(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO media_episode(id,work_id,season_number,episode_number) VALUES('tv:1:S01E02','tv:1',1,2)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnconfirmedReceiveHoldsEpisodeAcrossSources(t *testing.T) {
+	o, f := setupDelivery(t)
+	f.failURLs[reviewShare] = pan115.ErrReceiveUnknown
+	for i, link := range []string{reviewShare, reviewShare, "code115://another"} {
+		if err := runReview(t, o, link); i == 0 && err == nil {
+			t.Fatal("unknown transfer reported success")
+		}
+	}
+	if len(f.acquiredURLs) != 1 || len(f.deletedDirs) != 0 || len(f.movedFiles) != 0 {
+		t.Fatalf("unexpected retry or cleanup: %+v", f)
+	}
+	var n, locked int
+	if err := o.store.Runtime.ReadDB().QueryRow(`SELECT count(*),count(active_lock_key) FROM acquisition_order WHERE status='waiting_user'`).Scan(&n, &locked); err != nil || n != 1 || locked != 1 {
+		t.Fatalf("pending=%d locks=%d err=%v", n, locked, err)
+	}
+}
+
+func TestSettledRetryCreatesFreshLinkedAttempt(t *testing.T) {
+	o, f := setupDelivery(t)
+	f.failURLs[reviewShare] = errors.New("snapshot unavailable before submission")
+	runReview(t, o, reviewShare)
+	delete(f.failURLs, reviewShare)
+	runReview(t, o, reviewShare)
+	var failed, delivered int
+	err := o.store.Runtime.ReadDB().QueryRow(`SELECT SUM(t.state='failed'),SUM(t.state='cleaned' AND o.status='succeeded' AND t.received_files_json!='[]')
+ FROM transfer_execution t JOIN order_transfer_link l ON t.id=l.transfer_id JOIN acquisition_order o ON o.id=l.order_id`).Scan(&failed, &delivered)
+	if err != nil || failed != 1 || delivered != 1 {
+		t.Fatalf("failed=%d delivered=%d err=%v", failed, delivered, err)
+	}
+}
+
+func TestContinuingShareCanDeliverAnotherEpisode(t *testing.T) {
+	o, f := setupDelivery(t)
+	runReview(t, o, reviewShare)
+	addEpisode(t, o)
+	runReview(t, o, reviewShare)
+	runReview(t, o, reviewShare)
+	if len(f.acquiredURLs) != 2 || len(f.movedFiles) != 2 {
+		t.Fatalf("acquires=%v moved=%v", f.acquiredURLs, f.movedFiles)
+	}
+}
+
+func TestSelectionUsesOnlyReservedOrderAndResource(t *testing.T) {
+	o, f := setupDelivery(t)
+	addEpisode(t, o)
+	ctx := context.Background()
+	if err := o.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO acquisition_order(id,work_id,canonical_episode_id,trigger_type,trigger_ref_id,stage,status,active_lock_key,selected_resource_id,created_at,updated_at)
+ VALUES('ord','tv:1','tv:1:S01E01','subscription','sub','transfer','queued','tv:1:S01E01','selected','1','1');
+ INSERT INTO discovered_resource(id,work_id,title,share_url,created_at,updated_at) VALUES('selected','tv:1','测试剧','code115://selected','1','1');`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := o.EnqueueOrder(ctx, "sub", "ord", "tv:1:S01E01", "manual_select", jobcenter.LaneExpress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond * 10) {
+		if err := o.store.Runtime.ReadDB().QueryRow("SELECT status FROM job_run WHERE id=?", job).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		if state == "succeeded" || state == "failed" {
+			break
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if state != "succeeded" || len(f.acquiredURLs) != 1 || f.acquiredURLs[0] != reviewShare || len(f.movedFiles) != 1 || !strings.HasPrefix(f.movedFiles[0], "one->") {
+		t.Fatalf("state=%s acquired=%v moved=%v", state, f.acquiredURLs, f.movedFiles)
+	}
+	var n int
+	if err := o.store.Runtime.ReadDB().QueryRow("SELECT count(*) FROM acquisition_order WHERE id='ord' AND status='succeeded' AND active_lock_key IS NULL").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("original order did not settle: %v", err)
+	}
+}
+
+func TestRecheckRequiresCurrentDirectoryBindingAndNeverResubmits(t *testing.T) {
+	o, f := setupDelivery(t)
+	f.failURLs[reviewShare] = pan115.ErrReceiveUnknown
+	if runReview(t, o, reviewShare) == nil {
+		t.Fatal("ambiguous result reported success")
+	}
+	var id, order, version string
+	if err := o.store.Runtime.ReadDB().QueryRow(`SELECT t.id,l.order_id,t.updated_at FROM transfer_execution t JOIN order_transfer_link l ON l.transfer_id=t.id`).Scan(&id, &order, &version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.RecheckTransfer(context.Background(), order, id, "stale"); err == nil {
+		t.Fatal("stale recheck allowed")
+	}
+	if n, err := o.RecheckTransfer(context.Background(), order, id, version); err != nil || n != 2 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if len(f.acquiredURLs) != 1 || len(f.deletedDirs) != 0 || len(f.movedFiles) != 0 {
+		t.Fatal("recheck changed remote state")
+	}
+}
+
+func TestRecoverInterruptedConvertsPollingToUnknownRemote(t *testing.T) {
+	o, _ := setupDelivery(t)
+	ctx := context.Background()
+	if err := o.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO transfer_execution(id,provider,transfer_mode,canonical_link_key,source_url,idempotency_key,isolated_dir_path,isolated_dir_cid,state,created_at,updated_at)
+ VALUES('tr_poll','pan115','share_receive','code115://poll','code115://poll','idem_poll','/Temp/_am_job_tr_poll','cid_poll','polling','1','1')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.RecoverInterrupted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var state, errCode string
+	if err := o.store.Runtime.ReadDB().QueryRow(`SELECT state,error_code FROM transfer_execution WHERE id='tr_poll'`).Scan(&state, &errCode); err != nil {
+		t.Fatal(err)
+	}
+	if state != "unknown_remote" || errCode != "interrupted" {
+		t.Fatalf("expected unknown_remote/interrupted after boot recovery, got %s/%s", state, errCode)
+	}
+}

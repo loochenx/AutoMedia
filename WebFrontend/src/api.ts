@@ -85,7 +85,7 @@ export async function api<T>(
   if (
     mutation && requestSession === csrfToken && payload &&
     typeof payload === "object" &&
-    typeof payload.jobId === "string" && (!canTrackJob || canTrackJob(payload))
+    typeof payload.jobId === "string" && payload.jobId.length > 0 && (!canTrackJob || canTrackJob(payload))
   ) {
     jobHandler?.(payload as AsyncJobResponse);
   }

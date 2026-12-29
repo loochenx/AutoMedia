@@ -79,3 +79,22 @@ func TestClientShareAcquireAndCircuitBreakerOn429(t *testing.T) {
 		t.Fatalf("expected global risk circuit breaker to be open")
 	}
 }
+
+func TestAmbiguousShareReceivePreservesIntent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/share/snap":
+			w.Write([]byte(`{"state":true,"data":{"list":[{"fid":"123"}]}}`))
+		case "/share/receive":
+			w.Write([]byte(`{"state":`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	client := NewClient(ClientConfig{WebAPIBase: srv.URL}, NewCoordinator(0, nil))
+	_, err := client.Acquire(context.Background(), storage.AcquireRequest{Mode: storage.AcquireShareReceive, SourceURL: "code115://sample", TargetDirID: "test"})
+	if !errors.Is(err, ErrReceiveUnknown) {
+		t.Fatalf("unconfirmed receive was retryable: %v", err)
+	}
+}
