@@ -267,6 +267,13 @@ func TestV6CompatDiscoveryAndPansouPrewarm(t *testing.T) {
 				},
 			}
 			_ = json.NewEncoder(w).Encode(resp)
+		case "/api/check/links":
+			resp := map[string]any{
+				"results": []map[string]any{
+					{"url": sampleMagnet, "state": "bad", "summary": "expired"},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -410,5 +417,76 @@ func TestV6CompatDiscoveryAndPansouPrewarm(t *testing.T) {
 	}
 	if finalState != "succeeded" || !strings.Contains(finalSummary, "盘搜 1 条") {
 		t.Fatalf("prewarm job state=%q summary=%q", finalState, finalSummary)
+	}
+
+	// 5. Persisted resources list, detail, stats, and live PanSou link check -> link_negative_cache
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/resources?query=凡人", nil)
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("resources list = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resList struct {
+		Total int `json:"total"`
+		Items []struct {
+			ID            string `json:"id"`
+			CoverageLabel string `json:"coverageLabel"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &resList)
+	if resList.Total != 1 || len(resList.Items) != 1 || resList.Items[0].CoverageLabel != "S01E01" {
+		t.Fatalf("unexpected resources list: %+v", resList)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/resources/"+resList.Items[0].ID, nil)
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "tg:test") {
+		t.Fatalf("resource detail = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/resources/"+resList.Items[0].ID+"/episode-resolution", nil)
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"status":"resolved"`) || !strings.Contains(rr.Body.String(), `"declaredEpisode":1`) {
+		t.Fatalf("resource episode-resolution = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	checkBody, _ := json.Marshal(map[string]any{"resourceId": resList.Items[0].ID})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/resources/check", bytes.NewReader(checkBody))
+	req.AddCookie(cookie)
+	req.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"invalid":1`) {
+		t.Fatalf("resources check = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/resources/stats", nil)
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"permanentInvalidCount":1`) {
+		t.Fatalf("resources stats = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	// 6. Subscription detail reports prewarm count and gaps lists missing episodes
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions/"+subResp.ID, nil)
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"resultCount":1`) {
+		t.Fatalf("subscription detail = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions/gaps", nil)
+	req.AddCookie(cookie)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("gaps = %d, body = %s", rr.Code, rr.Body.String())
 	}
 }

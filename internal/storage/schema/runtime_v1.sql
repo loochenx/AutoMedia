@@ -106,3 +106,28 @@ CREATE TABLE IF NOT EXISTS order_event (
     created_at           TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_event_episode ON order_event(canonical_episode_id, id DESC);
+
+-- 7. 盘搜/外部资源检索命中读模型（与负缓存联动，供资源检索页与缺集中心实时展示）
+CREATE TABLE IF NOT EXISTS discovered_resource (
+    id                 TEXT PRIMARY KEY,
+    work_id            TEXT NOT NULL DEFAULT '',
+    work_title         TEXT NOT NULL DEFAULT '',
+    subscription_id    TEXT NOT NULL DEFAULT '',
+    title              TEXT NOT NULL,
+    share_url          TEXT NOT NULL,
+    access_code        TEXT NOT NULL DEFAULT '',
+    link_type          TEXT NOT NULL DEFAULT 'pan115_share',
+    provider           TEXT NOT NULL DEFAULT 'pansou',
+    source_name        TEXT NOT NULL DEFAULT '',
+    matched            INTEGER NOT NULL DEFAULT 0,
+    blocked            INTEGER NOT NULL DEFAULT 0,
+    resolve_reason     TEXT NOT NULL DEFAULT '',
+    coverage_label     TEXT NOT NULL DEFAULT '',
+    link_state         TEXT NOT NULL DEFAULT 'unchecked',
+    published_at       TEXT NOT NULL DEFAULT '',
+    checked_at         TEXT NOT NULL DEFAULT '',
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_resource_work ON discovered_resource(work_id, matched, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_resource_state ON discovered_resource(link_state, updated_at DESC);

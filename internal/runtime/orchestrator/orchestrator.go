@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -346,22 +347,45 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 				Title:         title,
 				Siblings:      o.loadBlockedSiblings(ctx, workID),
 			}
+			persisted := make([]discoveredRow, 0, len(hits))
 			for _, h := range hits {
-				if o.negCache.IsDead(h.Link, time.Now()) {
-					continue
-				}
+				dead := o.negCache.IsDead(h.Link, time.Now())
 				res := identity.ResolveDeterministically(workCtx, identity.ResolveInput{
 					SourceOrigin: h.Source,
 					RawText:      h.Title,
 				})
-				if res.Matched {
-					matchedHits++
-					if len(sampleHits) < 3 {
-						sampleHits = append(sampleHits, fmt.Sprintf("[%s] %s", h.Source, h.Title))
+				blocked := strings.HasPrefix(res.Reason, "blocked_sibling")
+				if !dead {
+					if res.Matched {
+						matchedHits++
+						if len(sampleHits) < 3 {
+							sampleHits = append(sampleHits, fmt.Sprintf("[%s] %s", h.Source, h.Title))
+						}
+					} else if blocked {
+						blockedHits++
 					}
-				} else if strings.HasPrefix(res.Reason, "blocked_sibling") {
-					blockedHits++
 				}
+				cov := ""
+				if res.Matched && res.Coord.Episode > 0 {
+					cov = fmt.Sprintf("S%02dE%02d", res.Coord.Season, res.Coord.Episode)
+				}
+				linkState := "unchecked"
+				if dead {
+					linkState = "permanent_invalid"
+				}
+				if len(persisted) < 200 {
+					persisted = append(persisted, discoveredRow{
+						Hit:           h,
+						Matched:       res.Matched,
+						Blocked:       blocked,
+						ResolveReason: res.Reason,
+						CoverageLabel: cov,
+						LinkState:     linkState,
+					})
+				}
+			}
+			if len(persisted) > 0 {
+				_ = o.persistDiscoveredResources(ctx, workID, title, subID, persisted)
 			}
 		}
 	}
@@ -408,6 +432,71 @@ func (o *Orchestrator) executeReconcile(ctx context.Context, jobID, subID string
 		})
 	}
 	return nil
+}
+
+type discoveredRow struct {
+	Hit           pansou.ResourceHit
+	Matched       bool
+	Blocked       bool
+	ResolveReason string
+	CoverageLabel string
+	LinkState     string
+}
+
+func resourceIDFor(workID, shareURL string) string {
+	sum := sha256.Sum256([]byte(workID + "\x00" + strings.TrimSpace(shareURL)))
+	return "res_" + hex.EncodeToString(sum[:8])
+}
+
+func (o *Orchestrator) persistDiscoveredResources(ctx context.Context, workID, workTitle, subID string, rows []discoveredRow) error {
+	if o.store == nil || o.store.Runtime == nil || len(rows) == 0 {
+		return nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	return o.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		for _, r := range rows {
+			id := resourceIDFor(workID, r.Hit.Link)
+			matchedInt := 0
+			if r.Matched {
+				matchedInt = 1
+			}
+			blockedInt := 0
+			if r.Blocked {
+				blockedInt = 1
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO discovered_resource (
+					id, work_id, work_title, subscription_id, title, share_url, access_code,
+					link_type, provider, source_name, matched, blocked, resolve_reason,
+					coverage_label, link_state, published_at, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pansou', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					work_title = excluded.work_title,
+					subscription_id = excluded.subscription_id,
+					title = excluded.title,
+					matched = excluded.matched,
+					blocked = excluded.blocked,
+					resolve_reason = excluded.resolve_reason,
+					coverage_label = excluded.coverage_label,
+					published_at = CASE WHEN excluded.published_at != '' THEN excluded.published_at ELSE discovered_resource.published_at END,
+					updated_at = excluded.updated_at
+			`, id, workID, workTitle, subID, r.Hit.Title, r.Hit.Link, r.Hit.Password,
+				r.Hit.LinkType, r.Hit.Source, matchedInt, blockedInt, r.ResolveReason,
+				r.CoverageLabel, r.LinkState, r.Hit.PublishedAt, now, now); err != nil {
+				return err
+			}
+			if r.Hit.Source != "" {
+				_, _ = tx.ExecContext(ctx, `
+					INSERT INTO source_reputation (source_origin, matched_count, failed_count, spec_verified_hits, score, updated_at)
+					VALUES (?, ?, 0, 0, 0.5, ?)
+					ON CONFLICT(source_origin) DO UPDATE SET
+						matched_count = source_reputation.matched_count + excluded.matched_count,
+						updated_at = excluded.updated_at
+				`, r.Hit.Source, matchedInt, now)
+			}
+		}
+		return nil
+	})
 }
 
 func (o *Orchestrator) loadBlockedSiblings(ctx context.Context, workID string) []identity.SiblingEntry {

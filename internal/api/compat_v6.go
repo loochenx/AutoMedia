@@ -145,6 +145,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("POST /api/v1/subscriptions", s.withV6Auth(s.handleV6SubscriptionCreate))
 	s.mux.HandleFunc("POST /api/v1/subscriptions/create-only", s.withV6Auth(s.handleV6SubscriptionCreate))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps", s.withV6Auth(s.handleV6SubscriptionGaps))
+	s.mux.HandleFunc("POST /api/v1/subscriptions/gaps/refresh", s.withV6Auth(s.handleV6SubscriptionGapsRefresh))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps/numbering-audit", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "total": 0})
 	}))
@@ -210,6 +211,11 @@ func (s *Server) registerV6CompatRoutes() {
 	}))
 	s.mux.HandleFunc("GET /api/v1/resources", s.withV6Auth(s.handleV6ResourcesList))
 	s.mux.HandleFunc("GET /api/v1/resources/stats", s.withV6Auth(s.handleV6ResourcesStats))
+	s.mux.HandleFunc("GET /api/v1/resources/media-options", s.withV6Auth(s.handleV6ResourceMediaOptions))
+	s.mux.HandleFunc("POST /api/v1/resources/check", s.withV6Auth(s.handleV6ResourcesCheck))
+	s.mux.HandleFunc("POST /api/v1/resources/recheck-permanent", s.withV6Auth(s.handleV6ResourcesCheck))
+	s.mux.HandleFunc("GET /api/v1/resources/{id}", s.withV6Auth(s.handleV6ResourceDetail))
+	s.mux.HandleFunc("GET /api/v1/resources/{id}/episode-resolution", s.withV6Auth(s.handleV6ResourceEpisodeResolution))
 	s.mux.HandleFunc("GET /api/v1/storage/resources", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "nextCursor": nil, "total": 0})
 	}))
@@ -661,19 +667,217 @@ func (s *Server) handleV6AssetVersions(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request) {
+	counts := map[string]int{
+		"all":         0,
+		"review":      0,
+		"processing":  0,
+		"waiting":     0,
+		"unavailable": 0,
+		"watched":     0,
+	}
+	items := make([]map[string]any, 0)
+	if s.store == nil || s.store.Core == nil {
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"items":            items,
+			"total":            0,
+			"inventoryBlocked": 0,
+			"searchable":       0,
+			"scope":            nil,
+			"counts":           counts,
+			"outcomes":         []any{},
+		})
+		return
+	}
+
+	filter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("filter")))
+	if filter == "" {
+		filter = "all"
+	}
+	subFilter := strings.TrimSpace(r.URL.Query().Get("subscriptionId"))
+	seasonFilterStr := strings.TrimSpace(r.URL.Query().Get("season"))
+	episodeFilterStr := strings.TrimSpace(r.URL.Query().Get("episode"))
+	var seasonFilter, episodeFilter int
+	hasSeasonFilter := false
+	hasEpisodeFilter := false
+	if seasonFilterStr != "" {
+		if v, err := strconv.Atoi(seasonFilterStr); err == nil {
+			seasonFilter = v
+			hasSeasonFilter = true
+		}
+	}
+	if episodeFilterStr != "" {
+		if v, err := strconv.Atoi(episodeFilterStr); err == nil {
+			episodeFilter = v
+			hasEpisodeFilter = true
+		}
+	}
+
+	type searchSummary struct {
+		Total     int
+		Matched   int
+		CheckedAt string
+	}
+	workSearches := make(map[string]searchSummary)
+	if s.store.Runtime != nil {
+		sRows, sErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
+			SELECT work_id, COUNT(*), COALESCE(SUM(matched), 0), MAX(updated_at)
+			FROM discovered_resource
+			GROUP BY work_id
+		`)
+		if sErr == nil {
+			defer sRows.Close()
+			for sRows.Next() {
+				var wid, ts string
+				var tot, mat int
+				if sRows.Scan(&wid, &tot, &mat, &ts) == nil {
+					workSearches[wid] = searchSummary{Total: tot, Matched: mat, CheckedAt: ts}
+				}
+			}
+		}
+	}
+
+	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
+		SELECT s.id, s.work_id, w.title, e.id, e.season_number, e.episode_number, COALESCE(e.air_date, ''), s.created_at
+		FROM subscription s
+		JOIN media_work w ON w.id = s.work_id
+		JOIN media_episode e ON e.work_id = s.work_id
+		WHERE s.status = 'active'
+		  AND (s.season_number IS NULL OR s.season_number = e.season_number)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM media_asset a
+		      WHERE a.episode_id = e.id AND a.status = 'active'
+		  )
+		ORDER BY w.title ASC, e.season_number ASC, e.episode_number ASC
+		LIMIT 500
+	`)
+	searchable := 0
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var subID, workID, title, epID, airDate, createdAt string
+			var sn, en int
+			if rows.Scan(&subID, &workID, &title, &epID, &sn, &en, &airDate, &createdAt) != nil {
+				continue
+			}
+			if subFilter != "" && subID != subFilter {
+				continue
+			}
+			if hasSeasonFilter && sn != seasonFilter {
+				continue
+			}
+			if hasEpisodeFilter && en != episodeFilter {
+				continue
+			}
+			group := "waiting"
+			reason := "待盘搜检索并补齐"
+			searches := make([]map[string]any, 0)
+			if ss, ok := workSearches[workID]; ok && ss.Total > 0 {
+				statusLabel := "缓存有效"
+				if ss.Matched == 0 {
+					group = "unavailable"
+					reason = "盘搜已检索，暂未识别到匹配本集的资源"
+					statusLabel = "无匹配"
+				} else {
+					reason = fmt.Sprintf("盘搜已命中 %d 条资源（影子只读模式待转存）", ss.Matched)
+				}
+				searches = append(searches, map[string]any{
+					"source":    "PanSou",
+					"scope":     "盘搜预热",
+					"query":     title,
+					"status":    statusLabel,
+					"hits":      ss.Total,
+					"checkedAt": ss.CheckedAt,
+				})
+			}
+			counts["all"]++
+			counts[group]++
+			searchable++
+			if filter != "all" && filter != group {
+				continue
+			}
+			items = append(items, map[string]any{
+				"subscriptionId":   subID,
+				"title":            title,
+				"season":           sn,
+				"episode":          en,
+				"taskId":           epID,
+				"group":            group,
+				"reason":           reason,
+				"canSearch":        true,
+				"requiresDecision": false,
+				"firstSeenAt":      createdAt,
+				"nextSearchAt":     nil,
+				"airDate":          airDate,
+				"searches":         searches,
+			})
+		}
+	}
+
+	var scope any
+	if subFilter != "" {
+		var snVal, enVal any
+		if hasSeasonFilter {
+			snVal = seasonFilter
+		}
+		if hasEpisodeFilter {
+			enVal = episodeFilter
+		}
+		scope = map[string]any{
+			"subscriptionId": subFilter,
+			"season":         snVal,
+			"episode":        enVal,
+		}
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"items":            []any{},
-		"total":            0,
+		"items":            items,
+		"total":            len(items),
 		"inventoryBlocked": 0,
-		"counts": map[string]int{
-			"all":        0,
-			"review":     0,
-			"processing": 0,
-			"waiting":    0,
-			"watched":    0,
-		},
-		"outcomes": []any{},
+		"searchable":       searchable,
+		"scope":            scope,
+		"counts":           counts,
+		"outcomes":         []any{},
+	})
+}
+
+func (s *Server) handleV6SubscriptionGapsRefresh(w http.ResponseWriter, r *http.Request) {
+	if s.orch == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "后台调度器未就绪"})
+		return
+	}
+	var req struct {
+		SubscriptionID string   `json:"subscriptionId"`
+		TaskIDs        []string `json:"taskIds"`
+		Deep           bool     `json:"deep"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	subIDs := make([]string, 0)
+	if strings.TrimSpace(req.SubscriptionID) != "" {
+		subIDs = append(subIDs, strings.TrimSpace(req.SubscriptionID))
+	} else if s.store != nil && s.store.Core != nil {
+		rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `SELECT id FROM subscription WHERE status = 'active' LIMIT 10`)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id string
+				if rows.Scan(&id) == nil && id != "" {
+					subIDs = append(subIDs, id)
+				}
+			}
+		}
+	}
+	var lastJobID string
+	accepted := 0
+	for _, sid := range subIDs {
+		if jid, err := s.orch.EnqueueReconcile(r.Context(), sid, jobcenter.LaneExpress, "prewarm"); err == nil {
+			lastJobID = jid
+			accepted++
+		}
+	}
+	WriteJSON(w, http.StatusAccepted, map[string]any{
+		"jobId":         lastJobID,
+		"acceptedCount": accepted,
 	})
 }
 
@@ -753,12 +957,7 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 		"nextRun":        nil,
 		"recentImported": []any{},
 		"recentFailed":   []any{},
-		"resources": map[string]any{
-			"total":   0,
-			"valid":   0,
-			"invalid": 0,
-			"pending": 0,
-		},
+		"resources": s.loadResourceStatsSummary(r.Context()),
 	})
 }
 
@@ -860,6 +1059,63 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	if season.Valid {
 		seasonVal = season.Int64
 	}
+
+	episodes := make([]map[string]any, 0)
+	presentCount := 0
+	missingCount := 0
+	epRows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `
+		SELECT e.season_number, e.episode_number, COALESCE(e.title, ''), COALESCE(e.air_date, ''),
+		       EXISTS(SELECT 1 FROM media_asset a WHERE a.episode_id = e.id AND a.status = 'active') AS present
+		FROM media_episode e
+		WHERE e.work_id = ?
+		ORDER BY e.season_number ASC, e.episode_number ASC
+	`, workID)
+	if qErr == nil {
+		defer epRows.Close()
+		for epRows.Next() {
+			var sn, en, present int
+			var epTitle, airDate string
+			if epRows.Scan(&sn, &en, &epTitle, &airDate, &present) != nil {
+				continue
+			}
+			if season.Valid && int64(sn) != season.Int64 {
+				continue
+			}
+			epStatus := "missing"
+			if present == 1 {
+				epStatus = "completed"
+				presentCount++
+			} else {
+				missingCount++
+			}
+			episodes = append(episodes, map[string]any{
+				"season":   sn,
+				"episode":  en,
+				"title":    epTitle,
+				"airDate":  airDate,
+				"aired":    true,
+				"airState": "due",
+				"status":   epStatus,
+				"taskId":   nil,
+			})
+		}
+	}
+
+	prewarmStatus := "untracked"
+	var prewarmLastAt any
+	prewarmCount := 0
+	if s.store.Runtime != nil {
+		var maxAt sql.NullString
+		if s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
+			`SELECT COUNT(*), MAX(updated_at) FROM discovered_resource WHERE work_id = ?`, workID,
+		).Scan(&prewarmCount, &maxAt) == nil && prewarmCount > 0 {
+			prewarmStatus = "ready"
+			if maxAt.Valid {
+				prewarmLastAt = maxAt.String
+			}
+		}
+	}
+
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"id":              id,
 		"workId":          workID,
@@ -871,12 +1127,18 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		"enabled":         status == "active",
 		"status":          status,
 		"posterURL":       formatPosterURL(posterPath),
-		"episodes":        []any{},
-		"taskCount":       0,
+		"episodes":        episodes,
+		"presentCount":    presentCount,
+		"taskCount":       len(episodes),
 		"activeTaskCount": 0,
-		"missingCount":    0,
-		"createdAt":       createdAt,
-		"updatedAt":       updatedAt,
+		"missingCount":    missingCount,
+		"prewarm": map[string]any{
+			"status":          prewarmStatus,
+			"lastCompletedAt": prewarmLastAt,
+			"resultCount":     prewarmCount,
+		},
+		"createdAt": createdAt,
+		"updatedAt": updatedAt,
 	})
 }
 
@@ -1421,23 +1683,484 @@ func (s *Server) handleV6JobsClearCompleted(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 }
 
-func (s *Server) handleV6ResourcesList(w http.ResponseWriter, _ *http.Request) {
+func transferTypeForLink(linkType string) string {
+	switch linkType {
+	case "magnet":
+		return "magnet"
+	case "ed2k":
+		return "ed2k"
+	default:
+		return "115"
+	}
+}
+
+func (s *Server) loadResourceStatsSummary(ctx context.Context) map[string]any {
+	var total, available, unchecked, suspected, invalid int
+	var latestAt any
+	if s.store != nil && s.store.Runtime != nil {
+		rows, err := s.store.Runtime.ReadDB().QueryContext(ctx, `SELECT link_state, COUNT(*) FROM discovered_resource GROUP BY link_state`)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var st string
+				var cnt int
+				if rows.Scan(&st, &cnt) == nil {
+					total += cnt
+					switch st {
+					case "available":
+						available += cnt
+					case "suspected":
+						suspected += cnt
+					case "permanent_invalid":
+						invalid += cnt
+					default:
+						unchecked += cnt
+					}
+				}
+			}
+		}
+		var maxTS sql.NullString
+		if s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT MAX(updated_at) FROM discovered_resource`).Scan(&maxTS) == nil && maxTS.Valid {
+			latestAt = maxTS.String
+		}
+		var negCnt int
+		_ = s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM link_negative_cache`).Scan(&negCnt)
+		if negCnt > invalid {
+			invalid = negCnt
+		}
+	}
+	return map[string]any{
+		"resourceCount":         total,
+		"availableCount":        available,
+		"uncheckedCount":        unchecked,
+		"suspectedCount":        suspected,
+		"permanentInvalidCount": invalid,
+		"latestResourceAt":      latestAt,
+		"total":                 total,
+		"valid":                 available,
+		"invalid":               invalid,
+		"pending":               unchecked,
+	}
+}
+
+func (s *Server) handleV6ResourcesList(w http.ResponseWriter, r *http.Request) {
+	items := make([]map[string]any, 0)
+	if s.store == nil || s.store.Runtime == nil {
+		WriteJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": nil, "total": 0})
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("query"))
+	transferType := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("transferType")))
+	provider := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+	linkState := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("linkState")))
+	workIDFilter := strings.TrimSpace(r.URL.Query().Get("workId"))
+	limit := 50
+	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 100 {
+		limit = l
+	}
+	offset := 0
+	if o, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && o >= 0 {
+		offset = o
+	}
+
+	where := "WHERE 1=1"
+	args := make([]any, 0)
+	if q != "" {
+		where += " AND (title LIKE ? OR work_title LIKE ? OR share_url LIKE ?)"
+		pat := "%" + q + "%"
+		args = append(args, pat, pat, pat)
+	}
+	if transferType == "magnet" || transferType == "ed2k" {
+		where += " AND link_type = ?"
+		args = append(args, transferType)
+	} else if transferType == "115" || transferType == "pan115_share" {
+		where += " AND link_type = 'pan115_share'"
+	}
+	if provider != "" && provider != "all" {
+		where += " AND provider = ?"
+		args = append(args, provider)
+	}
+	if linkState != "" && linkState != "all" {
+		where += " AND link_state = ?"
+		args = append(args, linkState)
+	}
+	if workIDFilter != "" {
+		where += " AND work_id = ?"
+		args = append(args, workIDFilter)
+	}
+
+	var total int
+	_ = s.store.Runtime.ReadDB().QueryRowContext(r.Context(), "SELECT COUNT(*) FROM discovered_resource "+where, args...).Scan(&total)
+
+	queryArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
+		SELECT id, work_id, work_title, title, share_url, access_code, link_type, provider, source_name,
+		       matched, blocked, resolve_reason, coverage_label, link_state, published_at, updated_at
+		FROM discovered_resource `+where+`
+		ORDER BY matched DESC, blocked ASC, updated_at DESC
+		LIMIT ? OFFSET ?
+	`, queryArgs...)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id, workID, workTitle, title, shareURL, accessCode, linkType, prov, sourceName, reason, cov, state, pubAt, updatedAt string
+			var matched, blocked int
+			if rows.Scan(&id, &workID, &workTitle, &title, &shareURL, &accessCode, &linkType, &prov, &sourceName, &matched, &blocked, &reason, &cov, &state, &pubAt, &updatedAt) != nil {
+				continue
+			}
+			displayName := title
+			if workTitle != "" && cov != "" {
+				displayName = workTitle + " · " + cov
+			}
+			structuredKind := "tv"
+			if strings.HasPrefix(workID, "movie:") {
+				structuredKind = "movie"
+			}
+			latestPub := pubAt
+			if latestPub == "" {
+				latestPub = updatedAt
+			}
+			items = append(items, map[string]any{
+				"id":                 id,
+				"title":              title,
+				"displayTitle":       workTitle,
+				"displayName":        displayName,
+				"compactDisplayName": displayName,
+				"coverageLabel":      cov,
+				"structuredKind":     structuredKind,
+				"shareURL":           shareURL,
+				"accessCode":         accessCode,
+				"transferType":       transferTypeForLink(linkType),
+				"providers":          []string{prov},
+				"sourceCount":        1,
+				"sourceName":         sourceName,
+				"linkState":          state,
+				"matched":            matched == 1,
+				"blocked":            blocked == 1,
+				"resolveReason":      reason,
+				"latestPublishedAt":  latestPub,
+			})
+		}
+	}
+	var nextCursor any
+	if offset+len(items) < total {
+		nextCursor = strconv.Itoa(offset + len(items))
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"items":      []any{},
-		"nextCursor": nil,
+		"items":      items,
+		"nextCursor": nextCursor,
+		"total":      total,
 	})
 }
 
-func (s *Server) handleV6ResourcesStats(w http.ResponseWriter, _ *http.Request) {
-	var invalid int
-	if s.store != nil && s.store.Runtime != nil {
-		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM link_negative_cache`).Scan(&invalid)
+func (s *Server) handleV6ResourcesStats(w http.ResponseWriter, r *http.Request) {
+	WriteJSON(w, http.StatusOK, s.loadResourceStatsSummary(r.Context()))
+}
+
+func (s *Server) handleV6ResourceMediaOptions(w http.ResponseWriter, r *http.Request) {
+	options := make([]map[string]any, 0)
+	if s.store == nil || s.store.Core == nil {
+		WriteJSON(w, http.StatusOK, options)
+		return
+	}
+	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(),
+		`SELECT id, media_type, primary_tmdb_id, title FROM media_work ORDER BY title ASC LIMIT 200`,
+	)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id, mediaType, title string
+			var tmdbID int
+			if rows.Scan(&id, &mediaType, &tmdbID, &title) == nil {
+				options = append(options, map[string]any{
+					"id":     id,
+					"workId": id,
+					"kind":   mediaType,
+					"tmdbId": tmdbID,
+					"title":  title,
+				})
+			}
+		}
+	}
+	WriteJSON(w, http.StatusOK, options)
+}
+
+func (s *Server) handleV6ResourceDetail(w http.ResponseWriter, r *http.Request) {
+	resID := r.PathValue("id")
+	if s.store == nil || s.store.Runtime == nil {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "资源不存在"})
+		return
+	}
+	var id, workID, workTitle, title, shareURL, accessCode, linkType, prov, sourceName, reason, cov, state, pubAt, checkedAt, updatedAt string
+	var matched, blocked int
+	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `
+		SELECT id, work_id, work_title, title, share_url, access_code, link_type, provider, source_name,
+		       matched, blocked, resolve_reason, coverage_label, link_state, published_at, checked_at, updated_at
+		FROM discovered_resource WHERE id = ?
+	`, resID).Scan(&id, &workID, &workTitle, &title, &shareURL, &accessCode, &linkType, &prov, &sourceName, &matched, &blocked, &reason, &cov, &state, &pubAt, &checkedAt, &updatedAt)
+	if err != nil {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "资源不存在"})
+		return
+	}
+	displayName := title
+	if workTitle != "" && cov != "" {
+		displayName = workTitle + " · " + cov
+	}
+	structuredKind := "tv"
+	if strings.HasPrefix(workID, "movie:") {
+		structuredKind = "movie"
+	}
+	mediaBindings := make([]map[string]any, 0)
+	if workID != "" {
+		mediaBindings = append(mediaBindings, map[string]any{
+			"workId":  workID,
+			"title":   workTitle,
+			"kind":    structuredKind,
+			"matched": matched == 1,
+			"reason":  reason,
+		})
+	}
+	validationEvents := make([]map[string]any, 0)
+	if checkedAt != "" {
+		validationEvents = append(validationEvents, map[string]any{
+			"checkedAt": checkedAt,
+			"state":     state,
+			"provider":  "pansou",
+		})
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"total":   invalid,
-		"valid":   0,
-		"invalid": invalid,
-		"pending": 0,
+		"id":                  id,
+		"title":               title,
+		"displayTitle":        workTitle,
+		"displayName":         displayName,
+		"coverageLabel":       cov,
+		"structuredKind":      structuredKind,
+		"shareURL":            shareURL,
+		"shareURLWithAccess":  shareURL,
+		"accessCode":          accessCode,
+		"transferType":        transferTypeForLink(linkType),
+		"providers":           []string{prov},
+		"sourceCount":         1,
+		"linkState":           state,
+		"canCheck":            s.psClient != nil,
+		"canRecheckPermanent": state == "permanent_invalid" && s.psClient != nil,
+		"mediaBindings":       mediaBindings,
+		"validationEvents":    validationEvents,
+		"origins": []map[string]any{
+			{
+				"id":            "origin_" + id,
+				"provider":      prov,
+				"sourceName":    sourceName,
+				"title":         title,
+				"trustScore":    80,
+				"enabled":       blocked == 0,
+				"stale":         false,
+				"shareURL":      shareURL,
+				"coverageLabel": cov,
+			},
+		},
+		"latestPublishedAt": pubAt,
+		"updatedAt":         updatedAt,
+	})
+}
+
+func (s *Server) handleV6ResourceEpisodeResolution(w http.ResponseWriter, r *http.Request) {
+	resID := r.PathValue("id")
+	if s.store == nil || s.store.Runtime == nil {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "资源不存在"})
+		return
+	}
+	var id, workID, workTitle, reason, cov string
+	var matched, blocked int
+	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `
+		SELECT id, work_id, work_title, matched, blocked, resolve_reason, coverage_label
+		FROM discovered_resource WHERE id = ?
+	`, resID).Scan(&id, &workID, &workTitle, &matched, &blocked, &reason, &cov)
+	if err != nil {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "资源不存在"})
+		return
+	}
+
+	items := make([]map[string]any, 0)
+	seriesOptions := make([]map[string]any, 0)
+	var tmdbID int
+	if parts := strings.SplitN(workID, ":", 2); len(parts) == 2 {
+		tmdbID, _ = strconv.Atoi(parts[1])
+	}
+	var sn, ep int
+	if _, scanErr := fmt.Sscanf(strings.ToUpper(strings.TrimSpace(cov)), "S%dE%d", &sn, &ep); scanErr == nil && ep > 0 {
+		status := "ambiguous"
+		if blocked == 1 {
+			status = "excluded"
+		} else if matched == 1 {
+			status = "resolved"
+		}
+		if reason == "" {
+			reason = status
+		}
+		var primaryTMDB any
+		var targets []map[string]any
+		if tmdbID > 0 {
+			primaryTMDB = tmdbID
+			coord := map[string]any{"season": sn, "episode": ep}
+			targets = []map[string]any{
+				{
+					"episodeId":  fmt.Sprintf("%s:S%02dE%02d", workID, sn, ep),
+					"output":     map[string]any{"tmdbId": tmdbID, "season": sn, "episode": ep},
+					"continuous": []map[string]any{coord},
+					"seasonal":   []map[string]any{coord},
+				},
+			}
+		} else {
+			targets = []map[string]any{}
+		}
+		items = append(items, map[string]any{
+			"statementId":     "stmt_" + id,
+			"originId":        "origin_" + id,
+			"seriesId":        workID,
+			"primaryTmdbId":   primaryTMDB,
+			"workTitle":       workTitle,
+			"declaredSeason":  sn,
+			"declaredEpisode": ep,
+			"status":          status,
+			"reason":          reason,
+			"revision":        1,
+			"pendingDecision": nil,
+			"selected": map[string]any{
+				"mode":         "auto",
+				"sourceTmdbId": nil,
+				"variantId":    nil,
+			},
+			"targets": targets,
+		})
+		seriesOptions = append(seriesOptions, map[string]any{
+			"seriesId":  workID,
+			"truncated": false,
+			"options": []map[string]any{
+				{
+					"label":        "自动识别（Core 1）",
+					"mode":         "auto",
+					"sourceTmdbId": nil,
+					"variantId":    nil,
+				},
+			},
+		})
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"items":         items,
+		"nextCursor":    nil,
+		"pending":       false,
+		"preview":       r.URL.Query().Get("previewMode") != "",
+		"seriesOptions": seriesOptions,
+	})
+}
+
+func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) {
+	if s.psClient == nil || s.store == nil || s.store.Runtime == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "盘搜校验服务未就绪"})
+		return
+	}
+	var req struct {
+		ResourceIDs []string `json:"resourceIds"`
+		ResourceID  string   `json:"resourceId"`
+		Limit       int      `json:"limit"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	ids := req.ResourceIDs
+	if req.ResourceID != "" {
+		ids = append(ids, req.ResourceID)
+	}
+	limit := req.Limit
+	if limit <= 0 || limit > 20 {
+		limit = 10
+	}
+
+	type targetItem struct {
+		ID   string
+		URL  string
+		Type string
+	}
+	targets := make([]targetItem, 0)
+	if len(ids) > 0 {
+		for _, id := range ids {
+			var u, lt string
+			if s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
+				`SELECT share_url, link_type FROM discovered_resource WHERE id = ?`, id,
+			).Scan(&u, &lt) == nil && u != "" {
+				targets = append(targets, targetItem{ID: id, URL: u, Type: lt})
+			}
+		}
+	} else {
+		rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(),
+			`SELECT id, share_url, link_type FROM discovered_resource WHERE link_state = 'unchecked' ORDER BY matched DESC, updated_at DESC LIMIT ?`,
+			limit,
+		)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id, u, lt string
+				if rows.Scan(&id, &u, &lt) == nil {
+					targets = append(targets, targetItem{ID: id, URL: u, Type: lt})
+				}
+			}
+		}
+	}
+
+	if len(targets) == 0 {
+		WriteJSON(w, http.StatusOK, map[string]any{"checked": 0, "available": 0, "invalid": 0, "results": []any{}})
+		return
+	}
+
+	checkReq := make([]map[string]string, 0, len(targets))
+	urlToID := make(map[string]string, len(targets))
+	for _, t := range targets {
+		checkReq = append(checkReq, map[string]string{"url": t.URL, "type": transferTypeForLink(t.Type)})
+		urlToID[t.URL] = t.ID
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	results, err := s.psClient.CheckLinks(ctx, checkReq)
+	if err != nil {
+		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("链接校验失败：%v", err)})
+		return
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	available := 0
+	invalid := 0
+	_ = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		for _, res := range results {
+			newState := "unchecked"
+			switch strings.ToLower(res.State) {
+			case "ok", "valid", "available":
+				newState = "available"
+				available++
+			case "bad", "invalid", "dead":
+				newState = "permanent_invalid"
+				invalid++
+				_, _ = tx.ExecContext(ctx,
+					`INSERT OR REPLACE INTO link_negative_cache (canonical_link_key, reason_code, expires_at, created_at) VALUES (?, 'pansou_dead', NULL, ?)`,
+					res.URL, now,
+				)
+			case "locked", "uncertain":
+				newState = "suspected"
+			}
+			if rid, ok := urlToID[res.URL]; ok {
+				_, _ = tx.ExecContext(ctx,
+					`UPDATE discovered_resource SET link_state = ?, checked_at = ?, updated_at = ? WHERE id = ?`,
+					newState, now, now, rid,
+				)
+			}
+		}
+		return nil
+	})
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"checked":   len(results),
+		"available": available,
+		"invalid":   invalid,
+		"results":   results,
 	})
 }
 
