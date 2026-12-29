@@ -1,0 +1,113 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"automedia/internal/adapter/pan115"
+	"automedia/internal/runtime/lifecycle"
+	"automedia/internal/storage/db"
+)
+
+func TestV6CompatAuthCSRFAndCRUD(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("open dual store: %v", err)
+	}
+	defer ds.Close(ctx)
+
+	lm := lifecycle.NewManager()
+	sse := NewSSEHub()
+	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
+	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	srv.AttachStore(ds)
+	h := srv.Handler()
+
+	// 1. /readyz should be 200 without auth
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("readyz status = %d, want 200", rr.Code)
+	}
+
+	// 2. Unauthenticated /api/v1/dashboard -> 401
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/dashboard", nil)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth dashboard = %d, want 401", rr.Code)
+	}
+
+	// 3. Login with default credentials -> cookie + csrfToken + 64-hex fileReviewScope
+	loginBody, _ := json.Marshal(map[string]any{"username": "automedia", "password": "automedia", "remember": true})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	req.Header.Set("Content-Type", "application/json")
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("login status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var loginResp struct {
+		Authenticated   bool   `json:"authenticated"`
+		CSRFToken       string `json:"csrfToken"`
+		FileReviewScope string `json:"fileReviewScope"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("decode login: %v", err)
+	}
+	if !loginResp.Authenticated || loginResp.CSRFToken == "" || len(loginResp.FileReviewScope) != 64 {
+		t.Fatalf("unexpected login response: %+v", loginResp)
+	}
+	cookies := rr.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatalf("expected session cookie")
+	}
+
+	// 4. POST /api/v1/subscriptions without CSRF -> 403
+	subBody, _ := json.Marshal(map[string]any{"title": "逆天邪神", "tmdbId": 259231, "kind": "tv"})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subscriptions", bytes.NewReader(subBody))
+	req.AddCookie(cookies[0])
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("missing csrf status = %d, want 403", rr.Code)
+	}
+
+	// 5. POST /api/v1/subscriptions with CSRF -> 200
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subscriptions", bytes.NewReader(subBody))
+	req.AddCookie(cookies[0])
+	req.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create sub status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	// 6. GET /api/v1/subscriptions & /api/v1/dashboard & /api/v1/library & /api/v1/jobs/summary
+	for _, ep := range []string{
+		"/api/v1/subscriptions",
+		"/api/v1/dashboard",
+		"/api/v1/library",
+		"/api/v1/jobs/summary",
+		"/api/v1/jobs",
+		"/api/v1/notifications",
+		"/api/v1/settings",
+		"/api/v1/system/connections",
+		"/api/v1/system/status",
+	} {
+		req = httptest.NewRequest(http.MethodGet, ep, nil)
+		req.AddCookie(cookies[0])
+		rr = httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, body = %s", ep, rr.Code, rr.Body.String())
+		}
+	}
+}

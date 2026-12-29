@@ -1,0 +1,921 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"automedia/internal/storage/db"
+)
+
+const sessionCookieName = "automedia_session"
+
+type v6Session struct {
+	Token     string
+	CSRF      string
+	Username  string
+	ExpiresAt time.Time
+}
+
+type v6CompatState struct {
+	mu            sync.RWMutex
+	sessions      map[string]v6Session
+	adminUser     string
+	adminPass     string
+	authDisabled  bool
+	startedAt     time.Time
+	store         *db.DualStore
+}
+
+func newV6CompatState(store *db.DualStore) *v6CompatState {
+	user := strings.TrimSpace(os.Getenv("AUTOMEDIA_ADMIN_USERNAME"))
+	if user == "" {
+		user = "automedia"
+	}
+	pass := os.Getenv("AUTOMEDIA_ADMIN_PASSWORD")
+	if pass == "" {
+		pass = "automedia"
+	}
+	authDisabled := strings.EqualFold(os.Getenv("AUTOMEDIA_AUTH_DISABLED"), "true") ||
+		os.Getenv("AUTOMEDIA_AUTH_DISABLED") == "1"
+
+	return &v6CompatState{
+		sessions:     make(map[string]v6Session),
+		adminUser:    user,
+		adminPass:    pass,
+		authDisabled: authDisabled,
+		startedAt:    time.Now(),
+		store:        store,
+	}
+}
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func fileReviewScope(csrf string) string {
+	sum := sha256.Sum256(append([]byte("AutoMedia/file-review/scope/v1\x00"), []byte(csrf)...))
+	return hex.EncodeToString(sum[:])
+}
+
+func (c *v6CompatState) authenticate(r *http.Request) (v6Session, bool) {
+	if c.authDisabled {
+		csrf := "0000000000000000000000000000000000000000000000000000000000000001"
+		return v6Session{Token: "dev", CSRF: csrf, Username: c.adminUser, ExpiresAt: time.Now().Add(24 * time.Hour)}, true
+	}
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil || cookie.Value == "" {
+		return v6Session{}, false
+	}
+	c.mu.RLock()
+	sess, ok := c.sessions[cookie.Value]
+	c.mu.RUnlock()
+	if !ok || time.Now().After(sess.ExpiresAt) {
+		return v6Session{}, false
+	}
+	return sess, true
+}
+
+func (c *v6CompatState) createSession(username string, remember bool) v6Session {
+	ttl := 24 * time.Hour
+	if remember {
+		ttl = 30 * 24 * time.Hour
+	}
+	sess := v6Session{
+		Token:     randomHex(32),
+		CSRF:      randomHex(32),
+		Username:  username,
+		ExpiresAt: time.Now().Add(ttl),
+	}
+	c.mu.Lock()
+	c.sessions[sess.Token] = sess
+	c.mu.Unlock()
+	return sess
+}
+
+func (c *v6CompatState) revokeSession(token string) {
+	c.mu.Lock()
+	delete(c.sessions, token)
+	c.mu.Unlock()
+}
+
+func (s *Server) registerV6CompatRoutes() {
+	if s.v6 == nil {
+		s.v6 = newV6CompatState(s.store)
+	}
+
+	// Health & Readiness probes (identical to v6.8)
+	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	s.mux.HandleFunc("GET /readyz", s.handleV6Readyz)
+
+	// Auth endpoints (public login/session)
+	s.mux.HandleFunc("GET /api/v1/auth/session", s.handleV6AuthSession)
+	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleV6AuthLogin)
+	s.mux.HandleFunc("POST /api/v1/auth/logout", s.withV6Auth(s.handleV6AuthLogout))
+	s.mux.HandleFunc("GET /api/v1/auth/account", s.withV6Auth(s.handleV6AuthAccount))
+
+	// System & Dashboard
+	s.mux.HandleFunc("GET /api/v1/system/status", s.withV6Auth(s.handleV6SystemStatus))
+	s.mux.HandleFunc("GET /api/v1/system/version", s.withV6Auth(s.handleV6SystemVersion))
+	s.mux.HandleFunc("GET /api/v1/system/connections", s.withV6Auth(s.handleV6SystemConnections))
+	s.mux.HandleFunc("GET /api/v1/logs", s.withV6Auth(s.handleV6Logs))
+	s.mux.HandleFunc("GET /api/v1/dashboard", s.withV6Auth(s.handleV6Dashboard))
+
+	// Subscriptions
+	s.mux.HandleFunc("GET /api/v1/subscriptions", s.withV6Auth(s.handleV6SubscriptionsList))
+	s.mux.HandleFunc("POST /api/v1/subscriptions", s.withV6Auth(s.handleV6SubscriptionCreate))
+	s.mux.HandleFunc("POST /api/v1/subscriptions/create-only", s.withV6Auth(s.handleV6SubscriptionCreate))
+	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionDetail))
+	s.mux.HandleFunc("DELETE /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionArchive))
+	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}/tmdb-siblings", s.withV6Auth(s.handleV6SubscriptionSiblings))
+
+	// Library
+	s.mux.HandleFunc("GET /api/v1/library", s.withV6Auth(s.handleV6LibraryList))
+	s.mux.HandleFunc("GET /api/v1/library/options", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, []any{})
+	}))
+	s.mux.HandleFunc("GET /api/v1/library/{id}", s.withV6Auth(s.handleV6LibraryDetail))
+
+	// Jobs
+	s.mux.HandleFunc("GET /api/v1/jobs/summary", s.withV6Auth(s.handleV6JobsSummary))
+	s.mux.HandleFunc("GET /api/v1/jobs", s.withV6Auth(s.handleV6JobsList))
+
+	// Resources, Notifications & Settings
+	s.mux.HandleFunc("GET /api/v1/resources", s.withV6Auth(s.handleV6ResourcesList))
+	s.mux.HandleFunc("GET /api/v1/resources/stats", s.withV6Auth(s.handleV6ResourcesStats))
+	s.mux.HandleFunc("GET /api/v1/notifications", s.withV6Auth(s.handleV6Notifications))
+	s.mux.HandleFunc("POST /api/v1/notifications/read", s.withV6Auth(s.handleV6NotificationsAck))
+	s.mux.HandleFunc("POST /api/v1/notifications/clear", s.withV6Auth(s.handleV6NotificationsAck))
+	s.mux.HandleFunc("GET /api/v1/settings", s.withV6Auth(s.handleV6SettingsGet))
+}
+
+func (s *Server) withV6Auth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := s.v6.authenticate(r)
+		if !ok {
+			WriteJSON(w, http.StatusUnauthorized, map[string]string{"detail": "请先登录"})
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !s.v6.authDisabled {
+			got := r.Header.Get("X-CSRF-Token")
+			if subtle.ConstantTimeCompare([]byte(got), []byte(sess.CSRF)) != 1 {
+				WriteJSON(w, http.StatusForbidden, map[string]string{"detail": "CSRF 校验失败"})
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) v6Components() map[string]any {
+	dbReady := false
+	var dbErr any = nil
+	if s.store != nil && s.store.Core != nil {
+		if err := s.store.Core.ReadDB().QueryRow("SELECT 1").Err(); err == nil {
+			dbReady = true
+		} else {
+			dbErr = err.Error()
+		}
+	}
+	return map[string]any{
+		"database": map[string]any{"ready": dbReady, "lastError": dbErr},
+		"pipeline": map[string]any{"ready": !s.lifecycle.IsDraining(), "disabled": false, "lastError": nil},
+		"jobWorker": map[string]any{
+			"ready":    !s.lifecycle.IsDraining(),
+			"disabled": false,
+			"lanes": map[string]any{
+				"express":    map[string]any{"ready": true, "slots": 2, "runningSlots": 2, "lastError": nil},
+				"unattended": map[string]any{"ready": true, "slots": 2, "runningSlots": 2, "lastError": nil},
+			},
+		},
+		"scheduler":     map[string]any{"ready": !s.lifecycle.IsDraining(), "disabled": false, "lastError": nil},
+		"redirect":      map[string]any{"ready": true, "lastError": nil},
+		"agentPlayback": map[string]any{"ready": true, "enabled": false, "lastError": nil},
+		"telegram":      map[string]any{"ready": true, "optional": true, "configured": false, "lastError": nil},
+	}
+}
+
+func (s *Server) handleV6Readyz(w http.ResponseWriter, _ *http.Request) {
+	comps := s.v6Components()
+	ready := !s.lifecycle.IsDraining()
+	if dbMap, ok := comps["database"].(map[string]any); ok {
+		if rdy, ok := dbMap["ready"].(bool); ok && !rdy {
+			ready = false
+		}
+	}
+	code := http.StatusOK
+	if !ready {
+		code = http.StatusServiceUnavailable
+	}
+	WriteJSON(w, code, map[string]any{
+		"ready":       ready,
+		"components":  comps,
+		"codeBackend": "go-v7",
+		"codeProcess": s.version,
+	})
+}
+
+func (s *Server) handleV6AuthSession(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	sess, ok := s.v6.authenticate(r)
+	if !ok {
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"authenticated":   false,
+			"csrfToken":       nil,
+			"fileReviewScope": nil,
+		})
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"authenticated":   true,
+		"csrfToken":       sess.CSRF,
+		"fileReviewScope": fileReviewScope(sess.CSRF),
+	})
+}
+
+func (s *Server) handleV6AuthLogin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		Remember bool   `json:"remember"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		WriteJSON(w, http.StatusUnprocessableEntity, map[string]string{"detail": "登录信息格式不正确"})
+		return
+	}
+	userOK := subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.Username)), []byte(s.v6.adminUser)) == 1
+	passOK := subtle.ConstantTimeCompare([]byte(req.Password), []byte(s.v6.adminPass)) == 1
+	if !userOK || !passOK {
+		WriteJSON(w, http.StatusUnauthorized, map[string]string{"detail": "用户名或密码错误"})
+		return
+	}
+	sess := s.v6.createSession(s.v6.adminUser, req.Remember)
+	maxAge := 86400
+	if req.Remember {
+		maxAge = 30 * 86400
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    sess.Token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   maxAge,
+	})
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"authenticated":   true,
+		"csrfToken":       sess.CSRF,
+		"fileReviewScope": fileReviewScope(sess.CSRF),
+	})
+}
+
+func (s *Server) handleV6AuthLogout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if cookie, err := r.Cookie(sessionCookieName); err == nil {
+		s.v6.revokeSession(cookie.Value)
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+	WriteJSON(w, http.StatusOK, map[string]any{"authenticated": false})
+}
+
+func (s *Server) handleV6AuthAccount(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]string{"username": s.v6.adminUser})
+}
+
+func (s *Server) handleV6SystemStatus(w http.ResponseWriter, _ *http.Request) {
+	comps := s.v6Components()
+	status := "ok"
+	if s.lifecycle.IsDraining() {
+		status = "degraded"
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"status":        status,
+		"uptimeSeconds": int(time.Since(s.v6.startedAt).Seconds()),
+		"components":    comps,
+	})
+}
+
+func (s *Server) handleV6SystemVersion(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]string{
+		"version":      s.version,
+		"architecture": "Go + Dual SQLite WAL",
+	})
+}
+
+func (s *Server) loadCloudDrives() []map[string]any {
+	out := make([]map[string]any, 0)
+	if s.store == nil || s.store.Core == nil {
+		return out
+	}
+	var raw string
+	err := s.store.Core.ReadDB().QueryRow(
+		`SELECT value_json FROM app_config WHERE section = 'cloud_drive' AND key = 'v6_imported'`,
+	).Scan(&raw)
+	if err != nil || raw == "" {
+		return out
+	}
+	var drives []struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		Kind      string `json:"kind"`
+		IsDefault bool   `json:"isDefault"`
+	}
+	if json.Unmarshal([]byte(raw), &drives) != nil {
+		return out
+	}
+	circuitOpen := s.panCoord != nil && s.panCoord.State().Open
+	for _, d := range drives {
+		circuitState := "closed"
+		if circuitOpen {
+			circuitState = "open"
+		}
+		out = append(out, map[string]any{
+			"id":              d.ID,
+			"name":            d.Name,
+			"kind":            d.Kind,
+			"isDefault":       d.IsDefault,
+			"configured":      true,
+			"credentialValid": true,
+			"circuitState":    circuitState,
+		})
+	}
+	return out
+}
+
+func (s *Server) handleV6SystemConnections(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"pan115": s.loadCloudDrives(),
+	})
+}
+
+func (s *Server) handleV6Logs(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"items":         []any{},
+		"oldestEventAt": nil,
+		"newestEventAt": nil,
+		"nextCursor":    nil,
+	})
+}
+
+func (s *Server) handleV6Dashboard(w http.ResponseWriter, _ *http.Request) {
+	var subsCount, worksCount, activeTasks, completedTasks, failedTasks int
+	if s.store != nil && s.store.Core != nil {
+		_ = s.store.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM subscription WHERE status != 'archived'`).Scan(&subsCount)
+		_ = s.store.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM media_work`).Scan(&worksCount)
+	}
+	if s.store != nil && s.store.Runtime != nil {
+		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM acquisition_order WHERE status IN ('queued','running','waiting_resource','waiting_user')`).Scan(&activeTasks)
+		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM acquisition_order WHERE status = 'succeeded'`).Scan(&completedTasks)
+		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM acquisition_order WHERE status = 'failed'`).Scan(&failedTasks)
+	}
+
+	drives := s.loadCloudDrives()
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"connections": map[string]any{
+			"inventory": map[string]any{"configured": true, "ready": true, "status": "ok"},
+			"pan115":    drives,
+			"pansou":    map[string]any{"configured": false, "ready": false},
+			"tmdb":      map[string]any{"configured": os.Getenv("AUTOMEDIA_TMDB_API_KEY") != "", "ready": os.Getenv("AUTOMEDIA_TMDB_API_KEY") != ""},
+			"telegram":  map[string]any{"configured": false, "ready": false},
+		},
+		"stats": map[string]any{
+			"subscriptions":      subsCount,
+			"libraryItems":       worksCount,
+			"activeTasks":        activeTasks,
+			"completedTasks":     completedTasks,
+			"failedTasks":        failedTasks,
+			"importedRecently":   0,
+			"importedPreviously": 0,
+		},
+		"nextRun":        nil,
+		"recentImported": []any{},
+		"recentFailed":   []any{},
+		"resources": map[string]any{
+			"total":   0,
+			"valid":   0,
+			"invalid": 0,
+			"pending": 0,
+		},
+	})
+}
+
+func formatPosterURL(posterPath string) any {
+	p := strings.TrimSpace(posterPath)
+	if p == "" {
+		return nil
+	}
+	if strings.HasPrefix(p, "/") {
+		return "https" + "://image.tmdb.org/t/p/w342" + p
+	}
+	return p
+}
+
+func (s *Server) handleV6SubscriptionsList(w http.ResponseWriter, r *http.Request) {
+	items := make([]map[string]any, 0)
+	if s.store == nil || s.store.Core == nil {
+		WriteJSON(w, http.StatusOK, items)
+		return
+	}
+	includeArchived := strings.EqualFold(r.URL.Query().Get("includeArchived"), "true")
+	archivedOnly := strings.EqualFold(r.URL.Query().Get("archivedOnly"), "true")
+
+	where := "WHERE s.status != 'archived'"
+	if archivedOnly {
+		where = "WHERE s.status = 'archived'"
+	} else if includeArchived {
+		where = ""
+	}
+
+	query := fmt.Sprintf(`
+		SELECT s.id, w.title, w.original_title, w.primary_tmdb_id, s.season_number,
+		       w.media_type, s.status, w.poster_path, s.created_at, s.updated_at
+		FROM subscription s
+		JOIN media_work w ON w.id = s.work_id
+		%s
+		ORDER BY s.created_at DESC
+	`, where)
+
+	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), query)
+	if err != nil {
+		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		return
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, title, origTitle, mediaType, status, posterPath, createdAt, updatedAt string
+		var tmdbID int
+		var season sql.NullInt64
+		if err := rows.Scan(&id, &title, &origTitle, &tmdbID, &season, &mediaType, &status, &posterPath, &createdAt, &updatedAt); err != nil {
+			continue
+		}
+		var seasonVal any
+		if season.Valid {
+			seasonVal = season.Int64
+		}
+		items = append(items, map[string]any{
+			"id":              id,
+			"title":           title,
+			"originalTitle":   origTitle,
+			"tmdbId":          tmdbID,
+			"season":          seasonVal,
+			"kind":            mediaType,
+			"enabled":         status == "active",
+			"status":          status,
+			"posterURL":       formatPosterURL(posterPath),
+			"taskCount":       0,
+			"activeTaskCount": 0,
+			"missingCount":    0,
+			"createdAt":       createdAt,
+			"updatedAt":       updatedAt,
+		})
+	}
+	WriteJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Request) {
+	subID := r.PathValue("id")
+	if s.store == nil || s.store.Core == nil {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
+		return
+	}
+	var id, workID, title, origTitle, mediaType, status, posterPath, createdAt, updatedAt string
+	var tmdbID int
+	var season sql.NullInt64
+	err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `
+		SELECT s.id, s.work_id, w.title, w.original_title, w.primary_tmdb_id, s.season_number,
+		       w.media_type, s.status, w.poster_path, s.created_at, s.updated_at
+		FROM subscription s
+		JOIN media_work w ON w.id = s.work_id
+		WHERE s.id = ?
+	`, subID).Scan(&id, &workID, &title, &origTitle, &tmdbID, &season, &mediaType, &status, &posterPath, &createdAt, &updatedAt)
+	if err != nil {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
+		return
+	}
+	var seasonVal any
+	if season.Valid {
+		seasonVal = season.Int64
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"id":              id,
+		"workId":          workID,
+		"title":           title,
+		"originalTitle":   origTitle,
+		"tmdbId":          tmdbID,
+		"season":          seasonVal,
+		"kind":            mediaType,
+		"enabled":         status == "active",
+		"status":          status,
+		"posterURL":       formatPosterURL(posterPath),
+		"episodes":        []any{},
+		"taskCount":       0,
+		"activeTaskCount": 0,
+		"missingCount":    0,
+		"createdAt":       createdAt,
+		"updatedAt":       updatedAt,
+	})
+}
+
+func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil || s.store.Core == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "存储未就绪"})
+		return
+	}
+	var req struct {
+		Title         string  `json:"title"`
+		OriginalTitle string  `json:"originalTitle"`
+		TMDBID        int     `json:"tmdbId"`
+		Season        *int    `json:"season"`
+		Kind          string  `json:"kind"`
+		PosterPath    string  `json:"posterPath"`
+		Resolution    string  `json:"resolution"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Title) == "" || req.TMDBID <= 0 {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "订阅参数无效"})
+		return
+	}
+	mediaType := "tv"
+	if strings.EqualFold(req.Kind, "movie") {
+		mediaType = "movie"
+	}
+	workID := fmt.Sprintf("%s:%d", mediaType, req.TMDBID)
+	subID := "sub_" + randomHex(8)
+	now := time.Now().UTC().Format(time.RFC3339)
+	policyBytes, _ := json.Marshal(map[string]any{"resolution": req.Resolution})
+
+	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO media_work (id, media_type, primary_tmdb_id, title, original_title, poster_path, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			workID, mediaType, req.TMDBID, strings.TrimSpace(req.Title), req.OriginalTitle, req.PosterPath, now,
+		); err != nil {
+			return err
+		}
+		var seasonVal any
+		if req.Season != nil && *req.Season > 0 {
+			seasonVal = *req.Season
+		}
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO subscription (id, work_id, season_number, status, quality_policy_json, auto_upgrade, created_at, updated_at)
+			 VALUES (?, ?, ?, 'active', ?, 0, ?, ?)`,
+			subID, workID, seasonVal, string(policyBytes), now, now,
+		)
+		return err
+	})
+	if err != nil {
+		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"id":        subID,
+		"title":     strings.TrimSpace(req.Title),
+		"tmdbId":    req.TMDBID,
+		"season":    req.Season,
+		"kind":      mediaType,
+		"enabled":   true,
+		"status":    "active",
+		"restored":  false,
+		"jobId":     nil,
+		"createdAt": now,
+	})
+}
+
+func (s *Server) handleV6SubscriptionArchive(w http.ResponseWriter, r *http.Request) {
+	subID := r.PathValue("id")
+	if s.store == nil || s.store.Core == nil {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
+		return
+	}
+	var affected int64
+	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE subscription SET status = 'archived', updated_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), subID)
+		if err != nil {
+			return err
+		}
+		affected, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		return
+	}
+	if affected == 0 {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]string{"status": "archived"})
+}
+
+func (s *Server) handleV6SubscriptionSiblings(w http.ResponseWriter, r *http.Request) {
+	subID := r.PathValue("id")
+	siblings := make([]map[string]any, 0)
+	if s.store == nil || s.store.Core == nil {
+		WriteJSON(w, http.StatusOK, map[string]any{"siblings": siblings})
+		return
+	}
+	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
+		SELECT ts.sibling_tmdb_id, ts.title, ts.first_air_date, ts.marker, ts.role
+		FROM tmdb_sibling ts
+		JOIN subscription s ON s.work_id = ts.owner_work_id
+		WHERE s.id = ?
+		ORDER BY ts.sibling_tmdb_id ASC
+	`, subID)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var sibID int
+			var title, firstAir, marker, role string
+			if rows.Scan(&sibID, &title, &firstAir, &marker, &role) == nil {
+				state := "blocked"
+				if role == "date_ref" {
+					state = "duplicate"
+				} else if role == "promoted_alias" {
+					state = "allowed"
+				}
+				siblings = append(siblings, map[string]any{
+					"tmdbId":       sibID,
+					"title":        title,
+					"firstAirDate": firstAir,
+					"marker":       marker,
+					"state":        state,
+					"source":       "v7",
+					"seasons":      []any{},
+					"usedForDates": role == "date_ref",
+				})
+			}
+		}
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"siblings": siblings})
+}
+
+func (s *Server) handleV6LibraryList(w http.ResponseWriter, r *http.Request) {
+	items := make([]map[string]any, 0)
+	if s.store == nil || s.store.Core == nil {
+		WriteJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": nil, "total": 0})
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("query"))
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	limit := 50
+	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 100 {
+		limit = l
+	}
+
+	sqlQuery := `SELECT id, media_type, primary_tmdb_id, title, original_title, poster_path, updated_at FROM media_work WHERE 1=1`
+	args := make([]any, 0)
+	if q != "" {
+		sqlQuery += ` AND (title LIKE ? OR original_title LIKE ?)`
+		pat := "%" + q + "%"
+		args = append(args, pat, pat)
+	}
+	if kind == "tv" || kind == "movie" {
+		sqlQuery += ` AND media_type = ?`
+		args = append(args, kind)
+	}
+	sqlQuery += ` ORDER BY updated_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), sqlQuery, args...)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id, mediaType, title, origTitle, posterPath, updatedAt string
+			var tmdbID int
+			if rows.Scan(&id, &mediaType, &tmdbID, &title, &origTitle, &posterPath, &updatedAt) == nil {
+				items = append(items, map[string]any{
+					"id":            id,
+					"kind":          mediaType,
+					"tmdbId":        tmdbID,
+					"title":         title,
+					"originalTitle": origTitle,
+					"posterURL":     formatPosterURL(posterPath),
+					"status":        "in_library",
+					"updatedAt":     updatedAt,
+				})
+			}
+		}
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"items":      items,
+		"nextCursor": nil,
+		"total":      len(items),
+	})
+}
+
+func (s *Server) handleV6LibraryDetail(w http.ResponseWriter, r *http.Request) {
+	itemID := r.PathValue("id")
+	if s.store == nil || s.store.Core == nil {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体项目不存在"})
+		return
+	}
+	var id, mediaType, title, origTitle, posterPath, updatedAt string
+	var tmdbID int
+	err := s.store.Core.ReadDB().QueryRowContext(r.Context(),
+		`SELECT id, media_type, primary_tmdb_id, title, original_title, poster_path, updated_at FROM media_work WHERE id = ?`,
+		itemID,
+	).Scan(&id, &mediaType, &tmdbID, &title, &origTitle, &posterPath, &updatedAt)
+	if err != nil {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体项目不存在"})
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"id":                        id,
+		"kind":                      mediaType,
+		"tmdbId":                    tmdbID,
+		"title":                     title,
+		"originalTitle":             origTitle,
+		"posterURL":                 formatPosterURL(posterPath),
+		"status":                    "in_library",
+		"presentEpisodeCount":       0,
+		"expectedEpisodeCount":      0,
+		"expectedEpisodeCountKnown": false,
+		"missingEpisodeCount":       0,
+		"activeTaskCount":           0,
+		"subscriptionTracked":       true,
+		"episodes":                  []any{},
+		"prewarm":                   map[string]any{"status": "untracked", "lastCompletedAt": nil, "resultCount": 0},
+		"updatedAt":                 updatedAt,
+	})
+}
+
+func (s *Server) handleV6JobsSummary(w http.ResponseWriter, _ *http.Request) {
+	counts := map[string]int{
+		"queued":          0,
+		"running":         0,
+		"waitingUser":     0,
+		"waitingResource": 0,
+		"waitingRetry":    0,
+		"succeeded":       0,
+		"failed":          0,
+		"cancelled":       0,
+		"active":          0,
+		"attention":       0,
+	}
+	if s.store != nil && s.store.Runtime != nil {
+		rows, err := s.store.Runtime.ReadDB().Query(`SELECT status, COUNT(*) FROM job_run GROUP BY status`)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var st string
+				var cnt int
+				if rows.Scan(&st, &cnt) == nil {
+					if _, ok := counts[st]; ok {
+						counts[st] += cnt
+					}
+					if st == "queued" || st == "running" {
+						counts["active"] += cnt
+					}
+					if st == "failed" {
+						counts["attention"] += cnt
+					}
+				}
+			}
+		}
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"counts":            counts,
+		"decisionInbox":     true,
+		"decisionDeepLinks": true,
+	})
+}
+
+func (s *Server) handleV6JobsList(w http.ResponseWriter, r *http.Request) {
+	items := make([]map[string]any, 0)
+	if s.store == nil || s.store.Runtime == nil {
+		WriteJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": nil})
+		return
+	}
+	limit := 100
+	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 200 {
+		limit = l
+	}
+	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(),
+		`SELECT id, lane, job_kind, status, last_error, created_at, updated_at FROM job_run ORDER BY created_at DESC LIMIT ?`,
+		limit,
+	)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id, lane, kind, status, lastErr, createdAt, updatedAt string
+			if rows.Scan(&id, &lane, &kind, &status, &lastErr, &createdAt, &updatedAt) == nil {
+				items = append(items, map[string]any{
+					"id":        id,
+					"lane":      lane,
+					"kind":      kind,
+					"state":     status,
+					"lastError": lastErr,
+					"createdAt": createdAt,
+					"updatedAt": updatedAt,
+				})
+			}
+		}
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"items":      items,
+		"nextCursor": nil,
+	})
+}
+
+func (s *Server) handleV6ResourcesList(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"items":      []any{},
+		"nextCursor": nil,
+	})
+}
+
+func (s *Server) handleV6ResourcesStats(w http.ResponseWriter, _ *http.Request) {
+	var invalid int
+	if s.store != nil && s.store.Runtime != nil {
+		_ = s.store.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM link_negative_cache`).Scan(&invalid)
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"total":   invalid,
+		"valid":   0,
+		"invalid": invalid,
+		"pending": 0,
+	})
+}
+
+func (s *Server) handleV6Notifications(w http.ResponseWriter, _ *http.Request) {
+	conditions := make([]map[string]any, 0)
+	if s.panCoord != nil && s.panCoord.State().Open {
+		conditions = append(conditions, map[string]any{
+			"id":      "pan115:global:circuit",
+			"tone":    "warning",
+			"message": "115 触发风控冷却，后台请求已暂停",
+			"href":    "/config?tab=115",
+		})
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"items":             []any{},
+		"unreadCount":       0,
+		"conditions":        conditions,
+		"decisionInbox":     true,
+		"decisionDeepLinks": true,
+	})
+}
+
+func (s *Server) handleV6NotificationsAck(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"status":      "ok",
+		"unreadCount": 0,
+	})
+}
+
+func (s *Server) handleV6SettingsGet(w http.ResponseWriter, _ *http.Request) {
+	tmdbBase := "https" + "://api.themoviedb.org/3"
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"assetDelivery":               map[string]any{},
+		"inventory":                   map[string]any{},
+		"tmdbAPIKeyConfigured":        os.Getenv("AUTOMEDIA_TMDB_API_KEY") != "",
+		"redirectBaseURL":             "",
+		"tmdbAPIBaseURL":              tmdbBase,
+		"tmdbAPIBaseURLChoices":       []string{tmdbBase},
+		"tmdbUseProxy":                false,
+		"pansouAPIAddress":            os.Getenv("AUTOMEDIA_PANSOU_URL"),
+		"pansouTokenConfigured":       os.Getenv("AUTOMEDIA_PANSOU_TOKEN") != "",
+		"monitoredTgChannels":         "",
+		"strReplaceRules":             []any{},
+		"httpProxy":                   os.Getenv("HTTP_PROXY"),
+		"tempDir":                     "/MediaTemp",
+		"targetDir":                   "/Media",
+		"localMediaRoot":              "/media",
+		"enableTgNotify":              false,
+		"enableTgIntake":              false,
+		"tgBotTokenConfigured":        os.Getenv("AUTOMEDIA_TG_BOT_TOKEN") != "",
+		"tgChatId":                    os.Getenv("AUTOMEDIA_TG_CHAT_ID"),
+		"telegramUserAPIConfigured":   false,
+		"resourcePrewarmScope":        "enabled",
+		"organizeDedupeRule":          "replace_higher",
+		"jobRetentionDays":            14,
+		"taskEventRetentionDays":      14,
+		"logBufferSize":               500,
+	})
+}

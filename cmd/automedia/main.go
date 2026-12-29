@@ -56,6 +56,7 @@ func main() {
 	lm.Register("jobcenter", jc.Drain)
 
 	apiServer := api.NewServer(lm, sse, panCoord, webDist, version)
+	apiServer.AttachStore(dualStore)
 	apiServer.MountPlaybackProxy(playbackProxy)
 	httpSrv := &http.Server{
 		Addr:              addr,

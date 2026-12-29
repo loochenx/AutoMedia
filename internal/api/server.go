@@ -10,6 +10,7 @@ import (
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/identity"
 	"automedia/internal/runtime/lifecycle"
+	"automedia/internal/storage/db"
 )
 
 type Server struct {
@@ -17,6 +18,8 @@ type Server struct {
 	lifecycle  *lifecycle.Manager
 	sse        *SSEHub
 	panCoord   *pan115.Coordinator
+	store      *db.DualStore
+	v6         *v6CompatState
 	webDistDir string
 	version    string
 }
@@ -58,6 +61,14 @@ func NewServer(lm *lifecycle.Manager, sse *SSEHub, panCoord *pan115.Coordinator,
 	return s
 }
 
+// AttachStore injects the v7 DualStore used by the v6.8 WebFrontend compatibility routes.
+func (s *Server) AttachStore(store *db.DualStore) {
+	s.store = store
+	if s.v6 != nil {
+		s.v6.store = store
+	}
+}
+
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v7/health", s.handleHealth)
 	s.mux.Handle("GET /api/v7/events", s.sse)
@@ -65,6 +76,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v7/diagnostics/export", s.handleDiagnosticExport)
 	s.mux.HandleFunc("GET /api/v7/pan115/circuit", s.handleCircuitState)
 	s.mux.HandleFunc("POST /api/v7/pan115/circuit/reset", s.handleCircuitReset)
+	s.registerV6CompatRoutes()
 	if s.webDistDir != "" {
 		s.mux.HandleFunc("/", s.handleSPA)
 	}
