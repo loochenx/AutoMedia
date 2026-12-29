@@ -1073,19 +1073,162 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (s *Server) syncSubscriptionEpisodes(ctx context.Context, mediaType string, tmdbID int, season *int) int {
+	if s.store == nil || s.store.Core == nil || tmdbID <= 0 {
+		return 0
+	}
+	workID := fmt.Sprintf("%s:%d", mediaType, tmdbID)
+	now := time.Now().UTC().Format(time.RFC3339)
+	syncCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	if mediaType == "movie" {
+		var releaseDate, title, origTitle, posterPath string
+		var yearVal any
+		if s.tmdbClient != nil {
+			if md, err := s.tmdbClient.MovieDetails(syncCtx, tmdbID, false); err == nil {
+				releaseDate = md.ReleaseDate
+				title = md.Title
+				origTitle = md.OriginalTitle
+				posterPath = md.PosterPath
+				yearVal = yearFromDate(md.ReleaseDate)
+			}
+		}
+		epID := fmt.Sprintf("movie:%d:S00E00", tmdbID)
+		_ = s.store.Core.Write(syncCtx, func(wctx context.Context, tx *sql.Tx) error {
+			if posterPath != "" || yearVal != nil {
+				_, _ = tx.ExecContext(wctx, `
+					UPDATE media_work SET
+						poster_path = CASE WHEN poster_path = '' THEN ? ELSE poster_path END,
+						original_title = CASE WHEN original_title = '' THEN ? ELSE original_title END,
+						year = COALESCE(year, ?),
+						updated_at = ?
+					WHERE id = ?`, posterPath, origTitle, yearVal, now, workID)
+			}
+			_, err := tx.ExecContext(wctx, `
+				INSERT INTO media_episode (id, work_id, season_number, episode_number, air_date, title)
+				VALUES (?, ?, 0, 0, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					air_date = CASE WHEN excluded.air_date != '' THEN excluded.air_date ELSE media_episode.air_date END,
+					title = CASE WHEN excluded.title != '' THEN excluded.title ELSE media_episode.title END
+			`, epID, workID, releaseDate, title)
+			return err
+		})
+		return 1
+	}
+
+	if s.tmdbClient == nil {
+		return 0
+	}
+	seasonsToSync := make([]int, 0)
+	var posterPath, origTitle string
+	var yearVal any
+	if details, err := s.tmdbClient.TVDetails(syncCtx, tmdbID, false); err == nil {
+		posterPath = details.PosterPath
+		origTitle = details.OriginalName
+		yearVal = yearFromDate(details.FirstAirDate)
+		if season != nil && *season > 0 {
+			seasonsToSync = append(seasonsToSync, *season)
+		} else {
+			for _, sn := range details.Seasons {
+				if sn.SeasonNumber > 0 {
+					seasonsToSync = append(seasonsToSync, sn.SeasonNumber)
+				}
+			}
+		}
+	} else if season != nil && *season > 0 {
+		seasonsToSync = append(seasonsToSync, *season)
+	}
+	if len(seasonsToSync) == 0 {
+		return 0
+	}
+
+	var allEps []tmdb.EpisodeSummary
+	for _, sn := range seasonsToSync {
+		if eps, err := s.tmdbClient.TVSeasonEpisodes(syncCtx, tmdbID, sn); err == nil {
+			allEps = append(allEps, eps...)
+		}
+	}
+	if len(allEps) == 0 && posterPath == "" && yearVal == nil {
+		return 0
+	}
+	_ = s.store.Core.Write(syncCtx, func(wctx context.Context, tx *sql.Tx) error {
+		if posterPath != "" || yearVal != nil || origTitle != "" {
+			_, _ = tx.ExecContext(wctx, `
+				UPDATE media_work SET
+					poster_path = CASE WHEN poster_path = '' THEN ? ELSE poster_path END,
+					original_title = CASE WHEN original_title = '' THEN ? ELSE original_title END,
+					year = COALESCE(year, ?),
+					updated_at = ?
+				WHERE id = ?`, posterPath, origTitle, yearVal, now, workID)
+		}
+		for _, ep := range allEps {
+			epID := fmt.Sprintf("tv:%d:S%02dE%02d", tmdbID, ep.SeasonNumber, ep.EpisodeNumber)
+			var rt any
+			if ep.Runtime > 0 {
+				rt = ep.Runtime
+			}
+			_, _ = tx.ExecContext(wctx, `
+				INSERT INTO media_episode (id, work_id, season_number, episode_number, air_date, title, runtime_minutes)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					air_date = CASE WHEN excluded.air_date != '' THEN excluded.air_date ELSE media_episode.air_date END,
+					title = CASE WHEN excluded.title != '' THEN excluded.title ELSE media_episode.title END,
+					runtime_minutes = COALESCE(excluded.runtime_minutes, media_episode.runtime_minutes)
+			`, epID, workID, ep.SeasonNumber, ep.EpisodeNumber, ep.AirDate, ep.Name, rt)
+		}
+		return nil
+	})
+	return len(allEps)
+}
+
+func (s *Server) ensureSubscriptionEpisodes(ctx context.Context, subID string) {
+	if s.store == nil || s.store.Core == nil || strings.TrimSpace(subID) == "" {
+		return
+	}
+	var workID, mediaType string
+	var tmdbID int
+	var season sql.NullInt64
+	if err := s.store.Core.ReadDB().QueryRowContext(ctx, `
+		SELECT s.work_id, w.media_type, w.primary_tmdb_id, s.season_number
+		FROM subscription s JOIN media_work w ON w.id = s.work_id
+		WHERE s.id = ?
+	`, subID).Scan(&workID, &mediaType, &tmdbID, &season); err != nil {
+		return
+	}
+	var epCount int
+	if season.Valid {
+		_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM media_episode WHERE work_id = ? AND season_number = ?`, workID, season.Int64).Scan(&epCount)
+	} else {
+		_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM media_episode WHERE work_id = ?`, workID).Scan(&epCount)
+	}
+	if epCount > 0 {
+		return
+	}
+	var snPtr *int
+	if season.Valid && season.Int64 > 0 {
+		v := int(season.Int64)
+		snPtr = &v
+	}
+	s.syncSubscriptionEpisodes(ctx, mediaType, tmdbID, snPtr)
+}
+
 func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil || s.store.Core == nil {
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "存储未就绪"})
 		return
 	}
 	var req struct {
-		Title         string `json:"title"`
-		OriginalTitle string `json:"originalTitle"`
-		TMDBID        int    `json:"tmdbId"`
-		Season        *int   `json:"season"`
-		Kind          string `json:"kind"`
-		PosterPath    string `json:"posterPath"`
-		Resolution    string `json:"resolution"`
+		Title           string `json:"title"`
+		OriginalTitle   string `json:"originalTitle"`
+		TMDBID          int    `json:"tmdbId"`
+		Season          *int   `json:"season"`
+		StartEpisode    int    `json:"startEpisode"`
+		PreferredSource string `json:"preferredSource"`
+		Quality         string `json:"quality"`
+		Kind            string `json:"kind"`
+		PosterPath      string `json:"posterPath"`
+		Resolution      string `json:"resolution"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Title) == "" || req.TMDBID <= 0 {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "订阅参数无效"})
@@ -1098,7 +1241,18 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 	workID := fmt.Sprintf("%s:%d", mediaType, req.TMDBID)
 	subID := "sub_" + randomHex(8)
 	now := time.Now().UTC().Format(time.RFC3339)
-	policyBytes, _ := json.Marshal(map[string]any{"resolution": req.Resolution})
+	startEp := req.StartEpisode
+	if startEp < 1 {
+		startEp = 1
+	}
+	policyBytes, _ := json.Marshal(map[string]any{
+		"resolution":    req.Resolution,
+		"quality":       req.Quality,
+		"start_episode": startEp,
+	})
+	sourceBytes, _ := json.Marshal(map[string]any{
+		"preferred_source": req.PreferredSource,
+	})
 
 	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx,
@@ -1113,9 +1267,9 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 			seasonVal = *req.Season
 		}
 		_, err := tx.ExecContext(ctx,
-			`INSERT INTO subscription (id, work_id, season_number, status, quality_policy_json, auto_upgrade, created_at, updated_at)
-			 VALUES (?, ?, ?, 'active', ?, 0, ?, ?)`,
-			subID, workID, seasonVal, string(policyBytes), now, now,
+			`INSERT INTO subscription (id, work_id, season_number, status, quality_policy_json, source_pref_json, auto_upgrade, created_at, updated_at)
+			 VALUES (?, ?, ?, 'active', ?, ?, 0, ?, ?)`,
+			subID, workID, seasonVal, string(policyBytes), string(sourceBytes), now, now,
 		)
 		return err
 	})
@@ -1123,6 +1277,8 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 		return
 	}
+
+	s.syncSubscriptionEpisodes(r.Context(), mediaType, req.TMDBID, req.Season)
 
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"id":        subID,
@@ -1504,6 +1660,7 @@ func (s *Server) handleV6SubscriptionReconcile(w http.ResponseWriter, r *http.Re
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "后台调度器未就绪"})
 		return
 	}
+	s.ensureSubscriptionEpisodes(r.Context(), subID)
 	jobID, err := s.orch.EnqueueReconcile(r.Context(), subID, jobcenter.LaneExpress, "manual")
 	if err != nil {
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
@@ -1522,6 +1679,7 @@ func (s *Server) handleV6SubscriptionPrewarm(w http.ResponseWriter, r *http.Requ
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "后台调度器未就绪"})
 		return
 	}
+	s.ensureSubscriptionEpisodes(r.Context(), subID)
 	jobID, err := s.orch.EnqueueReconcile(r.Context(), subID, jobcenter.LaneExpress, "prewarm")
 	if err != nil {
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
