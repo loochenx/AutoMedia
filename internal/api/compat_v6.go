@@ -183,9 +183,7 @@ func (s *Server) registerV6CompatRoutes() {
 	// Library, Assets, Temp Import & Upgrades
 	s.mux.HandleFunc("GET /api/v1/library", s.withV6Auth(s.handleV6LibraryList))
 	s.mux.HandleFunc("POST /api/v1/library/scan", s.withV6Auth(s.handleV6LibraryScan))
-	s.mux.HandleFunc("GET /api/v1/library/options", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, []any{})
-	}))
+	s.mux.HandleFunc("GET /api/v1/library/options", s.withV6Auth(s.handleV6LibraryOptions))
 	s.mux.HandleFunc("GET /api/v1/library/{id}", s.withV6Auth(s.handleV6LibraryDetail))
 	s.registerV6AssetRoutes()
 	s.registerV6UpgradeAndStorageRoutes()
@@ -215,14 +213,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/operations", s.withV6Auth(s.handleV6OperationsList))
 	s.mux.HandleFunc("POST /api/v1/operations/{id}/run", s.withV6Auth(s.handleV6OperationRun))
 	s.mux.HandleFunc("PUT /api/v1/operations/{id}/schedule", s.withV6Auth(s.handleV6OperationSchedule))
-	s.mux.HandleFunc("GET /api/v1/system/updates", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]any{
-			"currentVersion":  s.version,
-			"latestVersion":   s.version,
-			"updateAvailable": false,
-			"checkedAt":       time.Now().UTC().Format(time.RFC3339),
-		})
-	}))
+	s.registerV6UpdateRoutes()
 	s.mux.HandleFunc("GET /api/v1/notifications", s.withV6Auth(s.handleV6Notifications))
 	s.mux.HandleFunc("POST /api/v1/notifications/read", s.withV6Auth(s.handleV6NotificationsAck))
 	s.mux.HandleFunc("POST /api/v1/notifications/clear", s.withV6Auth(s.handleV6NotificationsAck))
@@ -1223,6 +1214,10 @@ func (s *Server) handleV6LibraryList(w http.ResponseWriter, r *http.Request) {
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("query"))
 	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	libraryID := strings.TrimSpace(r.URL.Query().Get("libraryId"))
+	if kind == "" && (libraryID == "tv" || libraryID == "movie") {
+		kind = libraryID
+	}
 	limit := 50
 	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 100 {
 		limit = l
@@ -1599,15 +1594,16 @@ func (s *Server) handleV6JobsList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleV6JobDetail(w http.ResponseWriter, r *http.Request) {
-	jobID := r.PathValue("id")
-	if s.store == nil || s.store.Runtime == nil {
+	jobID := strings.TrimSpace(r.PathValue("id"))
+	rawID := strings.TrimPrefix(jobID, "job:")
+	if s.store == nil || s.store.Runtime == nil || rawID == "" {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "作业不存在"})
 		return
 	}
 	var id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-		`SELECT id, lane, job_kind, status, COALESCE(payload_json, '{}'), COALESCE(last_error, ''), created_at, updated_at FROM job_run WHERE id = ?`,
-		jobID,
+		`SELECT id, lane, job_kind, status, COALESCE(payload_json, '{}'), COALESCE(last_error, ''), created_at, updated_at FROM job_run WHERE id = ? OR id = ? LIMIT 1`,
+		rawID, jobID,
 	).Scan(&id, &lane, &kind, &status, &payloadJSON, &lastErr, &createdAt, &updatedAt)
 	if err != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "作业不存在"})
