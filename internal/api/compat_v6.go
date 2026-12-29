@@ -194,21 +194,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/assets/{id}/versions", s.withV6Auth(s.handleV6AssetVersions))
 	s.mux.HandleFunc("POST /api/v1/assets/roots/{id}/scan", s.withV6Auth(s.handleV6LibraryScan))
 	s.mux.HandleFunc("PUT /api/v1/assets/roots/{id}/schedule", s.withV6Auth(s.handleV6AssetRootSchedule))
-	s.mux.HandleFunc("GET /api/v1/temp-import/runs/latest", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]any{})
-	}))
-	s.mux.HandleFunc("GET /api/v1/upgrade-capabilities", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]any{})
-	}))
-	s.mux.HandleFunc("GET /api/v1/upgrade-assets", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, []any{})
-	}))
-	s.mux.HandleFunc("GET /api/v1/upgrade-rules", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, []any{})
-	}))
-	s.mux.HandleFunc("GET /api/v1/upgrade-runs/page", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "nextCursor": nil})
-	}))
+	s.registerV6UpgradeAndStorageRoutes()
 
 	// Jobs & Reviews Inbox
 	s.mux.HandleFunc("GET /api/v1/jobs/summary", s.withV6Auth(s.handleV6JobsSummary))
@@ -237,12 +223,6 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("POST /api/v1/resources/recheck-permanent", s.withV6Auth(s.handleV6ResourcesCheck))
 	s.mux.HandleFunc("GET /api/v1/resources/{id}", s.withV6Auth(s.handleV6ResourceDetail))
 	s.mux.HandleFunc("GET /api/v1/resources/{id}/episode-resolution", s.withV6Auth(s.handleV6ResourceEpisodeResolution))
-	s.mux.HandleFunc("GET /api/v1/storage/resources", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "nextCursor": nil, "total": 0})
-	}))
-	s.mux.HandleFunc("GET /api/v1/recycle-entries", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "nextCursor": nil, "total": 0})
-	}))
 
 	s.mux.HandleFunc("GET /api/v1/external-sources", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, []any{})

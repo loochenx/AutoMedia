@@ -1201,3 +1201,228 @@ func TestV6DecisionInboxAndTaskControls(t *testing.T) {
 		t.Fatalf("expected 404 for unknown pack operation, got %d", rec.Code)
 	}
 }
+
+func TestV6UpgradesStorageAndRecycle(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenDualStore: %v", err)
+	}
+	defer ds.Close(ctx)
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := ds.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO media_work (id, media_type, primary_tmdb_id, title, original_title, updated_at)
+			VALUES ('tv:4004', 'tv', 4004, '吞噬星空', 'Swallowed Star', ?)
+		`, now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO media_episode (id, work_id, season_number, episode_number, air_date, title)
+			VALUES ('tv:4004:S01E01', 'tv:4004', 1, 1, '2020-11-29', '第 1 集')
+		`); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(wctx, `
+			INSERT INTO media_asset (
+				id, work_id, episode_id, remote_id, remote_path, strm_path, file_size_bytes,
+				resolution, hdr_format, bit_depth, status, created_at, updated_at
+			) VALUES
+				('ast_4004_active', 'tv:4004', 'tv:4004:S01E01', 'fid_4004_active', '/Media/吞噬星空/S01E01.2160p.mkv', '/strm/吞噬星空/S01E01.strm', 4294967296, '2160p', 'HDR10', 10, 'active', ?, ?),
+				('ast_4004_replaced', 'tv:4004', 'tv:4004:S01E01', 'fid_4004_replaced', '/Media/吞噬星空/S01E01.1080p.mkv', '/strm/吞噬星空/S01E01.old.strm', 2147483648, '1080p', '', 8, 'replaced', ?, ?)
+		`, now, now, now, now)
+		return err
+	}); err != nil {
+		t.Fatalf("seed core: %v", err)
+	}
+
+	if err := ds.Runtime.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(wctx, `
+			INSERT INTO transfer_execution (
+				id, provider, transfer_mode, canonical_link_key, source_url, idempotency_key,
+				isolated_dir_path, state, received_files_json, error_code, error_message, created_at, updated_at
+			) VALUES (
+				'tr_4004_1', 'pan115', 'share_receive', 'sw_4004', 'code115://sw_4004', 'idem_4004_1',
+				'/MediaTemp/_am_job_tr_4004_1', 'ready', '[{"id":"f1","path":"S01E01.mkv"}]',
+				'', '', ?, ?
+			)
+		`, now, now)
+		return err
+	}); err != nil {
+		t.Fatalf("seed runtime: %v", err)
+	}
+
+	lm := lifecycle.NewManager()
+	sse := NewSSEHub()
+	logs := logbuf.New(100)
+	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
+	jc := jobcenter.New(jobcenter.Config{})
+	jc.Start(1, 1)
+	defer jc.Drain(ctx)
+
+	orch := orchestrator.New(ds, jc, nil, sse, orchestrator.Config{ShadowMode: true})
+	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	srv.AttachStore(ds)
+	srv.AttachOrchestrator(orch)
+	srv.AttachLogBuffer(logs)
+	h := srv.Handler()
+
+	// Login
+	loginBody, _ := json.Marshal(map[string]any{"username": "automedia", "password": "automedia"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	var loginResp struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+	cookie := rr.Result().Cookies()[0]
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		rq := httptest.NewRequest(method, path, rdr)
+		rq.AddCookie(cookie)
+		if method != http.MethodGet {
+			rq.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, rq)
+		return rec
+	}
+
+	// 1. Capabilities & Assets & Shadow-guarded asset bind
+	rec := doReq(http.MethodGet, "/api/v1/upgrade-capabilities", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"automaticAcquisition":false`) {
+		t.Fatalf("upgrade-capabilities = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodGet, "/api/v1/upgrade-assets", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ast_4004_active") {
+		t.Fatalf("upgrade-assets = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/upgrade-assets/ast_4004_active/bind", map[string]any{"ownership": "user", "confirm": true}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 shadow guard for asset bind, got %d", rec.Code)
+	}
+
+	// 2. Upgrade Rules CRUD + Shadow Guard + Version Guard + Check & Receipt
+	if rec := doReq(http.MethodPost, "/api/v1/upgrade-rules", map[string]any{
+		"enabled": true,
+		"policy":  map[string]any{"kind": "tv", "tmdbId": 4004, "season": 1, "autoAcquire": true},
+	}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 shadow guard for autoAcquire rule, got %d", rec.Code)
+	}
+
+	rec = doReq(http.MethodPost, "/api/v1/upgrade-rules", map[string]any{
+		"enabled": true,
+		"policy":  map[string]any{"kind": "tv", "tmdbId": 4004, "season": 1, "minResolution": 2160},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create rule = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var createdRule struct {
+		ID      string `json:"id"`
+		Version int    `json:"version"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &createdRule)
+	if createdRule.ID == "" || createdRule.Version != 1 {
+		t.Fatalf("unexpected created rule: %+v", createdRule)
+	}
+
+	// Stale version -> 409
+	if rec := doReq(http.MethodPatch, "/api/v1/upgrade-rules/"+createdRule.ID, map[string]any{"version": 99, "enabled": false}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on stale rule version, got %d", rec.Code)
+	}
+
+	// Valid patch -> version 2
+	rec = doReq(http.MethodPatch, "/api/v1/upgrade-rules/"+createdRule.ID, map[string]any{"version": 1, "enabled": false})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"version":2`) {
+		t.Fatalf("patch rule = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// Rule check -> creates preview run + receipt
+	rec = doReq(http.MethodPost, "/api/v1/upgrade-rules/"+createdRule.ID+"/check", map[string]any{"operationId": "chk_test_1", "version": 2})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"checked"`) {
+		t.Fatalf("rule check = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var checkResp struct {
+		RunID string `json:"runId"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &checkResp)
+	if checkResp.RunID == "" {
+		t.Fatalf("expected runId from rule check")
+	}
+
+	rec = doReq(http.MethodGet, "/api/v1/upgrade-rules/"+createdRule.ID+"/checks/chk_test_1", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), checkResp.RunID) {
+		t.Fatalf("rule check receipt = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Upgrade Runs Page, Legacy List, Manual Preview & Detail
+	rec = doReq(http.MethodGet, "/api/v1/upgrade-runs/page?limit=10", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), checkResp.RunID) || !strings.Contains(rec.Body.String(), `"total":1`) {
+		t.Fatalf("upgrade-runs page = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodGet, "/api/v1/upgrade-runs/"+checkResp.RunID, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ast_4004_active") {
+		t.Fatalf("upgrade-run detail = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/upgrade-runs", map[string]any{
+		"policy":    map[string]any{"kind": "tv", "tmdbId": 4004, "season": 1},
+		"scopeMode": "selected",
+		"assets":    []string{"ast_4004_active"},
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"id":"urun_`) {
+		t.Fatalf("manual upgrade run = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// Delete rule
+	if rec := doReq(http.MethodDelete, "/api/v1/upgrade-rules/"+createdRule.ID, map[string]any{"version": 2}); rec.Code != http.StatusOK {
+		t.Fatalf("delete rule = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Storage Resources (files, recycle, transfers) & Recycle Bin Decisions
+	for _, view := range []string{"files", "recycle", "transfers"} {
+		rec = doReq(http.MethodGet, "/api/v1/storage/resources?view="+view, nil)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"total":`) {
+			t.Fatalf("storage resources view=%s -> %d, body = %s", view, rec.Code, rec.Body.String())
+		}
+	}
+	rec = doReq(http.MethodGet, "/api/v1/recycle-entries", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ast_4004_replaced") {
+		t.Fatalf("recycle-entries = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	// Restore/confirm blocked in shadow mode (409)
+	if rec := doReq(http.MethodPost, "/api/v1/recycle-entries/ast_4004_replaced/restore", map[string]any{"version": 1}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 shadow guard for recycle restore, got %d", rec.Code)
+	}
+	// Stale version -> 409
+	if rec := doReq(http.MethodPost, "/api/v1/recycle-entries/ast_4004_replaced/keep", map[string]any{"version": 99}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on stale recycle version, got %d", rec.Code)
+	}
+	// Valid keep -> version 2 + operation receipt
+	rec = doReq(http.MethodPost, "/api/v1/recycle-entries/ast_4004_replaced/keep", map[string]any{"operationId": "rop_keep_1", "version": 1})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"kept"`) {
+		t.Fatalf("recycle keep = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodGet, "/api/v1/recycle-entries/ast_4004_replaced/operations/rop_keep_1", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"kept"`) {
+		t.Fatalf("recycle op receipt = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Temp Import endpoints
+	if rec := doReq(http.MethodGet, "/api/v1/temp-import/runs/latest", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"idle"`) {
+		t.Fatalf("temp-import latest = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/temp-import/sources", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"/MediaTemp"`) {
+		t.Fatalf("temp-import sources = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/temp-import/runs", map[string]any{}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 shadow guard for temp-import start, got %d", rec.Code)
+	}
+}
