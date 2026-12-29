@@ -1,0 +1,273 @@
+name: v7 Release
+
+on:
+  push:
+    tags:
+      - "v7.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag to release (e.g. v7.0.3 or v7.1.0-rc.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: v7-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Go & Frontend
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      version_no_v: ${{ steps.meta.outputs.version_no_v }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      revision: ${{ steps.meta.outputs.revision }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      created: ${{ steps.meta.outputs.created }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            ver="$INPUT_TAG"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            ver="${GITHUB_REF#refs/tags/}"
+          else
+            echo "Unable to resolve release tag." >&2
+            exit 1
+          fi
+          case "$ver" in
+            v7.*) ;;
+            *) echo "Tag must start with v7.: $ver" >&2; exit 1 ;;
+          esac
+          ver_no_v="${ver#v}"
+          if [[ "$ver_no_v" == *-* ]]; then
+            is_pre="true"
+          else
+            is_pre="false"
+          fi
+          short_sha="$(git rev-parse --short=8 HEAD)"
+          created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "version_no_v=$ver_no_v" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$is_pre" >> "$GITHUB_OUTPUT"
+          echo "revision=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$short_sha" >> "$GITHUB_OUTPUT"
+          echo "created=$created" >> "$GITHUB_OUTPUT"
+          echo "Release: $ver (prerelease=$is_pre, revision=${GITHUB_SHA})"
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet & race tests
+        run: |
+          go vet ./cmd/... ./internal/...
+          go test -race -count=1 ./cmd/... ./internal/...
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: WebFrontend/package-lock.json
+
+      - name: Build WebFrontend
+        working-directory: WebFrontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+  docker:
+    name: Build & Publish Multi-Arch Docker
+    needs: verify
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      tags: ${{ steps.tags.outputs.list }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check Docker Hub credentials
+        id: dockerhub
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "DOCKERHUB_TOKEN not configured; publishing to GHCR only."
+          fi
+
+      - name: Login to Docker Hub
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: docker.io
+          username: loochenx
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Smoke build linux/amd64 image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.v7
+          platforms: linux/amd64
+          load: true
+          tags: automedia-v7-smoke:test
+          build-args: |
+            VERSION=${{ needs.verify.outputs.version_no_v }}
+            REVISION=${{ needs.verify.outputs.revision }}
+            CREATED=${{ needs.verify.outputs.created }}
+          cache-from: type=gha,scope=v7-docker
+          cache-to: type=gha,scope=v7-docker,mode=max
+
+      - name: Run container healthz, readyz & version smoke test
+        env:
+          EXPECTED_VER: ${{ needs.verify.outputs.version_no_v }}
+        run: |
+          docker run -d --name am-smoke -p 1158:1158 -p 11580:11580 \
+            -e AUTOMEDIA_SHADOW_MODE=true \
+            automedia-v7-smoke:test
+          trap 'docker logs am-smoke || true; docker rm -f am-smoke >/dev/null 2>&1 || true' EXIT
+          P=http
+          for i in $(seq 1 20); do
+            if curl -fsS "${P}://127.0.0.1:1158/healthz" >/dev/null 2>&1 \
+               && curl -fsS "${P}://127.0.0.1:11580/healthz" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          echo -n "main /healthz: " && curl -fsS "${P}://127.0.0.1:1158/healthz" && echo ""
+          echo -n "redir /healthz: " && curl -fsS "${P}://127.0.0.1:11580/healthz" && echo ""
+          curl -fsS "${P}://127.0.0.1:1158/readyz" | tee /tmp/readyz.json && echo ""
+          grep -q '"ready":true' /tmp/readyz.json
+          grep -q "\"codeProcess\":\"${EXPECTED_VER}\"" /tmp/readyz.json
+
+      - name: Compute image tags
+        id: tags
+        env:
+          VER: ${{ needs.verify.outputs.version }}
+          VER_NO_V: ${{ needs.verify.outputs.version_no_v }}
+          IS_PRE: ${{ needs.verify.outputs.is_prerelease }}
+          SHORT_SHA: ${{ needs.verify.outputs.short_sha }}
+          DH_ENABLED: ${{ steps.dockerhub.outputs.enabled }}
+        run: |
+          OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          GHCR="ghcr.io/${OWNER_LOWER}/automedia"
+          TAGS="${GHCR}:${VER},${GHCR}:${VER_NO_V},${GHCR}:sha-${SHORT_SHA}"
+          if [ "$IS_PRE" = "false" ]; then
+            TAGS="${TAGS},${GHCR}:v7,${GHCR}:v7-latest,${GHCR}:latest"
+          fi
+          if [ "$DH_ENABLED" = "true" ]; then
+            DH="docker.io/loochenx/automedia"
+            TAGS="${TAGS},${DH}:${VER},${DH}:${VER_NO_V},${DH}:sha-${SHORT_SHA}"
+            if [ "$IS_PRE" = "false" ]; then
+              TAGS="${TAGS},${DH}:v7,${DH}:v7-latest,${DH}:latest"
+            fi
+          fi
+          echo "list=$TAGS" >> "$GITHUB_OUTPUT"
+          echo "Publishing tags (prerelease=$IS_PRE): $TAGS"
+
+      - name: Build and push multi-arch images (linux/amd64, linux/arm64)
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile.v7
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.list }}
+          build-args: |
+            VERSION=${{ needs.verify.outputs.version_no_v }}
+            REVISION=${{ needs.verify.outputs.revision }}
+            CREATED=${{ needs.verify.outputs.created }}
+          cache-from: type=gha,scope=v7-docker
+          cache-to: type=gha,scope=v7-docker,mode=max
+
+      - name: Write Docker publish summary
+        env:
+          VER: ${{ needs.verify.outputs.version }}
+          IS_PRE: ${{ needs.verify.outputs.is_prerelease }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.list }}
+        run: |
+          {
+            echo "## Docker Multi-Arch Publish (${VER})"
+            echo "- Prerelease: \`${IS_PRE}\`"
+            echo "- Digest: \`${DIGEST}\`"
+            echo "- Tags:"
+            echo "$TAGS" | tr ',' '\n' | sed 's/^/  - `/' | sed 's/$/`/'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  github-release:
+    name: Publish GitHub Release & Binaries
+    needs: [verify, docker]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Cross-compile release binaries & checksums
+        env:
+          VER_NO_V: ${{ needs.verify.outputs.version_no_v }}
+        run: |
+          mkdir -p release-assets
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=${VER_NO_V}" -o release-assets/automedia-linux-amd64 ./cmd/automedia
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=${VER_NO_V}" -o release-assets/automedia-linux-arm64 ./cmd/automedia
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o release-assets/automedia-migrate-linux-amd64 ./cmd/automedia-migrate
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o release-assets/automedia-migrate-linux-arm64 ./cmd/automedia-migrate
+          (cd release-assets && sha256sum automedia-* > SHA256SUMS.txt)
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ needs.verify.outputs.version }}
+          IS_PRE: ${{ needs.verify.outputs.is_prerelease }}
+          DIGEST: ${{ needs.docker.outputs.digest }}
+        run: |
+          if gh release view "$VER" >/dev/null 2>&1; then
+            gh release upload "$VER" release-assets/* --clobber
+          else
+            extra_flags=()
+            if [ "$IS_PRE" = "true" ]; then
+              extra_flags+=(--prerelease)
+            fi
+            gh release create "$VER" release-assets/* \
+              --title "AutoMedia ${VER}" \
+              --generate-notes \
+              --notes "Docker multi-arch digest: \`${DIGEST}\`" \
+              "${extra_flags[@]}"
+          fi
+          {
+            echo "## GitHub Release (${VER})"
+            echo "- Digest: \`${DIGEST}\`"
+            echo '```'
+            cat release-assets/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

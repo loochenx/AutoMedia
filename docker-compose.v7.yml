@@ -12,7 +12,7 @@
 
 services:
   automedia-v7:
-    image: ${AUTOMEDIA_IMAGE:-ghcr.io/loochenx/automedia:v7}
+    image: ${AUTOMEDIA_IMAGE:-loochenx/automedia:latest}
     build:
       context: .
       dockerfile: Dockerfile.v7

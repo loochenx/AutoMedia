@@ -4,16 +4,25 @@ on:
   push:
     branches:
       - codex/v7-go
+      - main
   pull_request:
     branches:
       - codex/v7-go
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v7-go-ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   go-test-and-cross-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -32,29 +41,29 @@ jobs:
   frontend-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: WebFrontend/package-lock.json
       - name: Install & build WebFrontend
         working-directory: WebFrontend
         run: |
-          npm ci
+          npm ci --no-audit --no-fund
           npm run build
 
   docker-build-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
       - name: Validate Dockerfile.v7 build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile.v7
           platforms: linux/amd64
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=v7-docker
+          cache-to: type=gha,scope=v7-docker,mode=max

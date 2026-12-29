@@ -26,7 +26,7 @@ import (
 	"automedia/internal/storage/pathmap"
 )
 
-const version = "7.0.0"
+var version = "7.0.0"
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
