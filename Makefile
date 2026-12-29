@@ -1,69 +1,45 @@
-DEV_PYTHON ?= python3.12
-export TMPDIR := $(CURDIR)/.tmp
-
-.PHONY: help setup setup-backend setup-frontend git-setup backend frontend check check-backend check-frontend check-compose browsers e2e contracts clean require-root require-python require-node temp
+.PHONY: help setup-frontend backend frontend vet test build docker-build clean require-root require-node
 
 help:
-	@printf '%s\n' 'make setup          安装锁定依赖并配置 Git' 'make backend        启动本地后端（先设置 AUTOMEDIA_ADMIN_PASSWORD）' 'make frontend       启动前端' 'make check          完整检查' 'make e2e            浏览器回归' 'make contracts      更新 API 类型' 'make clean          清理缓存和构建产物'
+	@printf '%s\n' \
+		'make setup-frontend 安装前端锁定依赖' \
+		'make backend        启动本地 Go v7 后端' \
+		'make frontend       启动前端开发服务器' \
+		'make vet            运行 go vet' \
+		'make test           运行 Go 竞态测试' \
+		'make build          构建本地 automedia 与 automedia-migrate' \
+		'make docker-build   本地构建 Dockerfile.v7 镜像' \
+		'make clean          清理构建产物与前端缓存'
 
 require-root:
-	@test -f app/main.py -a -f WebFrontend/package.json || { printf '%s\n' '请在项目根目录运行 make'; exit 1; }
-
-require-python: require-root
-	@command -v "$(DEV_PYTHON)" >/dev/null || { printf '%s\n' '请先安装 Python 3.12，或设置 DEV_PYTHON'; exit 1; }
-	@"$(DEV_PYTHON)" -c 'import sys; assert sys.version_info[:2] == (3, 12), "需要 Python 3.12"'
+	@test -f go.mod -a -f WebFrontend/package.json || { printf '%s\n' '请在项目根目录运行 make'; exit 1; }
 
 require-node: require-root
 	@node -e 'if (process.versions.node.split(".")[0] !== "22") throw new Error("请按 .nvmrc 使用 Node.js 22")'
 
-temp: require-root
-	@mkdir -p "$(TMPDIR)"
-
-git-setup: require-root
-	@git config --local pull.ff only
-	@git config --local fetch.prune true
-	@git config --local push.default simple
-
-setup: git-setup setup-backend setup-frontend
-
-setup-backend: require-python temp
-	@test ! -L .venv || { printf '%s\n' '.venv 不能是指向其他目录的链接'; exit 1; }
-	"$(DEV_PYTHON)" -m venv --clear .venv
-	.venv/bin/python -m pip install --require-hashes -r requirements-dev.txt
-
-setup-frontend: require-node temp
+setup-frontend: require-node
 	npm --prefix WebFrontend ci --no-audit --no-fund
 
-backend: temp
-	@test -n "$$AUTOMEDIA_ADMIN_PASSWORD" || { printf '%s\n' '请先设置 AUTOMEDIA_ADMIN_PASSWORD'; exit 1; }
-	AUTOMEDIA_DATA_DIR="$(CURDIR)/data/dev" AUTOMEDIA_COOKIE_SECURE=false AUTOMEDIA_DISABLE_WORKER="$${AUTOMEDIA_DISABLE_WORKER:-true}" .venv/bin/python -m app.main
+backend: require-root
+	AUTOMEDIA_DATA_DIR="$(CURDIR)/data/dev" go run ./cmd/automedia
 
 frontend: require-node
 	npm --prefix WebFrontend run dev
 
-check: temp
-	bash tools/check.sh
+vet: require-root
+	go vet ./cmd/... ./internal/...
 
-check-backend: temp
-	bash tools/check.sh backend
+test: require-root
+	go test -race -count=1 ./cmd/... ./internal/...
 
-check-frontend: require-node temp
-	bash tools/check.sh frontend
+build: require-root
+	mkdir -p dist
+	go build -trimpath -o dist/automedia ./cmd/automedia
+	go build -trimpath -o dist/automedia-migrate ./cmd/automedia-migrate
 
-check-compose: temp
-	bash tools/check.sh compose
-
-e2e: require-node temp
-	npm --prefix WebFrontend run test:e2e
-
-browsers: require-node temp
-	cd WebFrontend && npx --no-install playwright install --with-deps chromium webkit
-
-contracts: require-node temp
-	.venv/bin/python tools/export_api_contracts.py
-	npm --prefix WebFrontend run contracts:generate
+docker-build: require-root
+	docker build -f Dockerfile.v7 -t automedia:v7-local .
 
 clean: require-root
-	rm -rf -- .tmp .mypy_cache .pytest_cache .ruff_cache .coverage htmlcov WebFrontend/dist WebFrontend/test-results WebFrontend/playwright-report
-	find app tests tools -type d -name __pycache__ -prune -exec rm -rf -- {} +
+	rm -rf -- dist WebFrontend/dist WebFrontend/test-results WebFrontend/playwright-report
 	rm -f -- WebFrontend/*.tsbuildinfo
