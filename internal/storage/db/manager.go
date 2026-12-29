@@ -1,0 +1,192 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+var (
+	ErrWriteQueueFull = errors.New("sqlite write queue full")
+	ErrClosed         = errors.New("database manager closed")
+)
+
+type writeReq struct {
+	ctx  context.Context
+	fn   func(ctx context.Context, tx *sql.Tx) error
+	done chan error
+}
+
+// SingleWriterPool wraps a SQLite database with concurrent read connections
+// and a bounded single-writer goroutine to eliminate "database is locked" errors.
+type SingleWriterPool struct {
+	name     string
+	readDB   *sql.DB
+	writeDB  *sql.DB
+	writeCh  chan writeReq
+	closed   atomic.Bool
+	wg       sync.WaitGroup
+}
+
+func NewSingleWriterPool(name string, readDB, writeDB *sql.DB, queueSize int) *SingleWriterPool {
+	if queueSize <= 0 {
+		queueSize = 128
+	}
+	p := &SingleWriterPool{
+		name:    name,
+		readDB:  readDB,
+		writeDB: writeDB,
+		writeCh: make(chan writeReq, queueSize),
+	}
+	p.wg.Add(1)
+	go p.writeLoop()
+	return p
+}
+
+func (p *SingleWriterPool) ReadDB() *sql.DB {
+	return p.readDB
+}
+
+func (p *SingleWriterPool) writeLoop() {
+	defer p.wg.Done()
+	for req := range p.writeCh {
+		req.done <- p.execTx(req.ctx, req.fn)
+	}
+}
+
+func (p *SingleWriterPool) execTx(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx) error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if p.writeDB == nil {
+		return fn(ctx, nil)
+	}
+	tx, err := p.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("%s begin tx: %w", p.name, err)
+	}
+	if err := fn(ctx, tx); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("%s commit tx: %w", p.name, err)
+	}
+	return nil
+}
+
+// Write serializes a mutating transaction through the bounded single-writer queue.
+func (p *SingleWriterPool) Write(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx) error) error {
+	if p.closed.Load() {
+		return ErrClosed
+	}
+	req := writeReq{
+		ctx:  ctx,
+		fn:   fn,
+		done: make(chan error, 1),
+	}
+	select {
+	case p.writeCh <- req:
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return ErrWriteQueueFull
+	}
+	select {
+	case err := <-req.done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Checkpoint truncates the WAL journal during maintenance or graceful shutdown.
+func (p *SingleWriterPool) Checkpoint(ctx context.Context) error {
+	if p.writeDB == nil {
+		return nil
+	}
+	return p.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE);")
+		return err
+	})
+}
+
+// Close drains all queued writes, checkpoints WAL, and closes underlying pools.
+func (p *SingleWriterPool) Close(ctx context.Context) error {
+	if p.closed.Swap(true) {
+		return nil
+	}
+	close(p.writeCh)
+	done := make(chan struct{})
+	go func() {
+		p.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	var errs []error
+	if p.writeDB != nil {
+		_, _ = p.writeDB.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE);")
+		if err := p.writeDB.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if p.readDB != nil && p.readDB != p.writeDB {
+		if err := p.readDB.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// DualStore separates high-value cold state (core.db) from regenerable hot state (runtime.db).
+type DualStore struct {
+	Core    *SingleWriterPool
+	Runtime *SingleWriterPool
+}
+
+// PruneBackups retains only the newest keepCount backup files matching prefix in dir.
+func PruneBackups(dir, prefix string, keepCount int) ([]string, error) {
+	if keepCount <= 0 {
+		keepCount = 7
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var matched []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), prefix) && strings.HasSuffix(e.Name(), ".db") {
+			matched = append(matched, e.Name())
+		}
+	}
+	sort.Strings(matched) // timestamped names sort oldest -> newest
+	removed := make([]string, 0)
+	if len(matched) <= keepCount {
+		return removed, nil
+	}
+	for _, name := range matched[:len(matched)-keepCount] {
+		full := filepath.Join(dir, name)
+		if err := os.Remove(full); err != nil {
+			return removed, err
+		}
+		removed = append(removed, name)
+	}
+	return removed, nil
+}
+
+// BackupFilename builds a deterministic UTC timestamped snapshot name for core.db.
+func BackupFilename(now time.Time) string {
+	return fmt.Sprintf("core-%s.db", now.UTC().Format("20060102-150405"))
+}
