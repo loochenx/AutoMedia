@@ -143,13 +143,17 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/subscriptions", s.withV6Auth(s.handleV6SubscriptionsList))
 	s.mux.HandleFunc("POST /api/v1/subscriptions", s.withV6Auth(s.handleV6SubscriptionCreate))
 	s.mux.HandleFunc("POST /api/v1/subscriptions/create-only", s.withV6Auth(s.handleV6SubscriptionCreate))
+	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps", s.withV6Auth(s.handleV6SubscriptionGaps))
+	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps/numbering-audit", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "total": 0})
+	}))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionDetail))
 	s.mux.HandleFunc("DELETE /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionArchive))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}/tmdb-siblings", s.withV6Auth(s.handleV6SubscriptionSiblings))
 	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/reconcile", s.withV6Auth(s.handleV6SubscriptionReconcile))
 	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/prewarm", s.withV6Auth(s.handleV6SubscriptionPrewarm))
 
-	// Library & Assets Overview
+	// Library, Assets, Temp Import & Upgrades
 	s.mux.HandleFunc("GET /api/v1/library", s.withV6Auth(s.handleV6LibraryList))
 	s.mux.HandleFunc("POST /api/v1/library/scan", s.withV6Auth(s.handleV6LibraryScan))
 	s.mux.HandleFunc("GET /api/v1/library/options", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
@@ -160,7 +164,23 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/assets/roots/{id}/scans", s.withV6Auth(s.handleV6AssetRootScans))
 	s.mux.HandleFunc("GET /api/v1/assets/roots/{id}/assets", s.withV6Auth(s.handleV6AssetRootAssets))
 	s.mux.HandleFunc("GET /api/v1/assets/scans/{id}/issues", s.withV6Auth(s.handleV6AssetScanIssues))
+	s.mux.HandleFunc("GET /api/v1/assets/{id}/versions", s.withV6Auth(s.handleV6AssetVersions))
 	s.mux.HandleFunc("POST /api/v1/assets/roots/{id}/scan", s.withV6Auth(s.handleV6LibraryScan))
+	s.mux.HandleFunc("GET /api/v1/temp-import/runs/latest", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{})
+	}))
+	s.mux.HandleFunc("GET /api/v1/upgrade-capabilities", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{})
+	}))
+	s.mux.HandleFunc("GET /api/v1/upgrade-assets", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, []any{})
+	}))
+	s.mux.HandleFunc("GET /api/v1/upgrade-rules", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, []any{})
+	}))
+	s.mux.HandleFunc("GET /api/v1/upgrade-runs/page", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "nextCursor": nil})
+	}))
 
 	// Jobs & Reviews Inbox
 	s.mux.HandleFunc("GET /api/v1/jobs/summary", s.withV6Auth(s.handleV6JobsSummary))
@@ -169,12 +189,47 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/jobs/{id}", s.withV6Auth(s.handleV6JobDetail))
 	s.mux.HandleFunc("GET /api/v1/reviews/inbox", s.withV6Auth(s.handleV6ReviewsInbox))
 
-	// Drives, Telegram, Resources, Notifications & Settings
+	// Drives, Telegram, Resources, Operations, Updates, Notifications & Settings
 	s.mux.HandleFunc("GET /api/v1/drives", s.withV6Auth(s.handleV6DrivesList))
 	s.mux.HandleFunc("GET /api/v1/drives/115/risk-status", s.withV6Auth(s.handleV6DrivesRiskStatus))
 	s.mux.HandleFunc("GET /api/v1/telegram/stats", s.withV6Auth(s.handleV6TelegramStats))
+	s.mux.HandleFunc("GET /api/v1/telegram/account", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"configured": false, "loggedIn": false})
+	}))
+	s.mux.HandleFunc("GET /api/v1/telegram/channels", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, []any{})
+	}))
+	s.mux.HandleFunc("GET /api/v1/telegram/index/status", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"running": false, "indexedCount": 0})
+	}))
 	s.mux.HandleFunc("GET /api/v1/resources", s.withV6Auth(s.handleV6ResourcesList))
 	s.mux.HandleFunc("GET /api/v1/resources/stats", s.withV6Auth(s.handleV6ResourcesStats))
+	s.mux.HandleFunc("GET /api/v1/storage/resources", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "nextCursor": nil, "total": 0})
+	}))
+	s.mux.HandleFunc("GET /api/v1/recycle-entries", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "nextCursor": nil, "total": 0})
+	}))
+	s.mux.HandleFunc("GET /api/v1/transfers", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "nextCursor": nil})
+	}))
+	s.mux.HandleFunc("GET /api/v1/external-sources", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, []any{})
+	}))
+	s.mux.HandleFunc("GET /api/v1/player-subscriptions", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, []any{})
+	}))
+	s.mux.HandleFunc("GET /api/v1/operations", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+	}))
+	s.mux.HandleFunc("GET /api/v1/system/updates", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"currentVersion":  s.version,
+			"latestVersion":   s.version,
+			"updateAvailable": false,
+			"checkedAt":       time.Now().UTC().Format(time.RFC3339),
+		})
+	}))
 	s.mux.HandleFunc("GET /api/v1/notifications", s.withV6Auth(s.handleV6Notifications))
 	s.mux.HandleFunc("POST /api/v1/notifications/read", s.withV6Auth(s.handleV6NotificationsAck))
 	s.mux.HandleFunc("POST /api/v1/notifications/clear", s.withV6Auth(s.handleV6NotificationsAck))
@@ -551,6 +606,66 @@ func (s *Server) handleV6AssetRootAssets(w http.ResponseWriter, r *http.Request)
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"total": total,
 		"items": items,
+	})
+}
+
+func (s *Server) handleV6AssetVersions(w http.ResponseWriter, r *http.Request) {
+	assetID := r.PathValue("id")
+	out := make([]map[string]any, 0)
+	if s.store == nil || s.store.Core == nil {
+		WriteJSON(w, http.StatusOK, out)
+		return
+	}
+	var id, filePath, mediaType, createdAt string
+	var tmdbID, sn, en int
+	err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `
+		SELECT a.id, a.remote_path, w.media_type, w.primary_tmdb_id,
+		       COALESCE(e.season_number, 0), COALESCE(e.episode_number, 0), a.created_at
+		FROM media_asset a
+		JOIN media_work w ON w.id = a.work_id
+		LEFT JOIN media_episode e ON e.id = a.episode_id
+		WHERE a.id = ?
+	`, assetID).Scan(&id, &filePath, &mediaType, &tmdbID, &sn, &en, &createdAt)
+	if err == nil {
+		identity := map[string]any{"kind": mediaType, "tmdbId": tmdbID}
+		if mediaType == "tv" {
+			identity["season"] = sn
+			identity["episode"] = en
+		}
+		out = append(out, map[string]any{
+			"id":        id,
+			"createdAt": createdAt,
+			"observation": map[string]any{
+				"path":     filePath,
+				"status":   "verified",
+				"sha256":   id,
+				"identity": identity,
+			},
+			"provenance": []map[string]any{
+				{
+					"kind":       "local_scan",
+					"recordId":   id,
+					"observedAt": createdAt,
+				},
+			},
+		})
+	}
+	WriteJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"items":            []any{},
+		"total":            0,
+		"inventoryBlocked": 0,
+		"counts": map[string]int{
+			"all":        0,
+			"review":     0,
+			"processing": 0,
+			"waiting":    0,
+			"watched":    0,
+		},
+		"outcomes": []any{},
 	})
 }
 
