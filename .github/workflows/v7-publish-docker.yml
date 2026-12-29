@@ -121,10 +121,10 @@ jobs:
         run: |
           OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
           GHCR="ghcr.io/${OWNER_LOWER}/automedia"
-          TAGS="${GHCR}:${VER},${GHCR}:${VER_NO_V},${GHCR}:v7,${GHCR}:v7-latest,${GHCR}:sha-${SHORT_SHA}"
+          TAGS="${GHCR}:${VER},${GHCR}:${VER_NO_V},${GHCR}:v7,${GHCR}:v7-latest,${GHCR}:latest,${GHCR}:sha-${SHORT_SHA}"
           if [ "$DH_ENABLED" = "true" ]; then
             DH="docker.io/loochenx/automedia"
-            TAGS="${TAGS},${DH}:${VER},${DH}:${VER_NO_V},${DH}:v7,${DH}:v7-latest,${DH}:sha-${SHORT_SHA}"
+            TAGS="${TAGS},${DH}:${VER},${DH}:${VER_NO_V},${DH}:v7,${DH}:v7-latest,${DH}:latest,${DH}:sha-${SHORT_SHA}"
           fi
           echo "list=$TAGS" >> "$GITHUB_OUTPUT"
           echo "Publishing tags: $TAGS"
