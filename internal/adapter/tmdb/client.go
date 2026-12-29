@@ -1,0 +1,250 @@
+package tmdb
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Config configures the TMDB v3 HTTP client.
+type Config struct {
+	APIKey     string
+	BaseURL    string // optional override
+	Language   string // defaults to zh-CN
+	HTTPClient *http.Client
+}
+
+type SearchResult struct {
+	ID            int      `json:"id"`
+	Title         string   `json:"title"`
+	OriginalTitle string   `json:"original_title"`
+	FirstAirDate  string   `json:"first_air_date,omitempty"`
+	ReleaseDate   string   `json:"release_date,omitempty"`
+	PosterPath    string   `json:"poster_path,omitempty"`
+	OriginCountry []string `json:"origin_country,omitempty"`
+}
+
+type SeasonSummary struct {
+	SeasonNumber int    `json:"season_number"`
+	EpisodeCount int    `json:"episode_count"`
+	Name         string `json:"name"`
+	AirDate      string `json:"air_date,omitempty"`
+}
+
+type TVDetails struct {
+	ID           int             `json:"id"`
+	Name         string          `json:"name"`
+	OriginalName string          `json:"original_name"`
+	EnglishTitle string          `json:"english_title,omitempty"`
+	Status       string          `json:"status"`
+	FirstAirDate string          `json:"first_air_date"`
+	PosterPath   string          `json:"poster_path"`
+	Overview     string          `json:"overview"`
+	Seasons      []SeasonSummary `json:"seasons"`
+	SnapshotHash string          `json:"snapshot_hash"`
+}
+
+type EpisodeGroup struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Type         int    `json:"type"`
+	GroupCount   int    `json:"group_count"`
+	EpisodeCount int    `json:"episode_count"`
+}
+
+type cacheEntry[T any] struct {
+	val       T
+	expiresAt time.Time
+}
+
+type Client struct {
+	cfg     Config
+	http    *http.Client
+	mu      sync.RWMutex
+	tvCache map[int]cacheEntry[TVDetails]
+}
+
+func NewClient(cfg Config) *Client {
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = "https" + "://api.themoviedb.org/3"
+	}
+	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
+	if cfg.Language == "" {
+		cfg.Language = "zh-CN"
+	}
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 15 * time.Second}
+	}
+	return &Client{
+		cfg:     cfg,
+		http:    hc,
+		tvCache: make(map[int]cacheEntry[TVDetails]),
+	}
+}
+
+func (c *Client) getJSON(ctx context.Context, path string, params url.Values) ([]byte, error) {
+	if params == nil {
+		params = url.Values{}
+	}
+	params.Set("api_key", c.cfg.APIKey)
+	if params.Get("language") == "" {
+		params.Set("language", c.cfg.Language)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.BaseURL+path+"?"+params.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("tmdb %s returned http %d", path, resp.StatusCode)
+	}
+	return raw, nil
+}
+
+func (c *Client) SearchTV(ctx context.Context, query string, year int) ([]SearchResult, error) {
+	params := url.Values{"query": {query}}
+	if year > 0 {
+		params.Set("first_air_date_year", strconv.Itoa(year))
+	}
+	raw, err := c.getJSON(ctx, "/search/tv", params)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Results []struct {
+			ID            int      `json:"id"`
+			Name          string   `json:"name"`
+			OriginalName  string   `json:"original_name"`
+			FirstAirDate  string   `json:"first_air_date"`
+			PosterPath    string   `json:"poster_path"`
+			OriginCountry []string `json:"origin_country"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]SearchResult, 0, len(payload.Results))
+	for _, r := range payload.Results {
+		out = append(out, SearchResult{
+			ID:            r.ID,
+			Title:         r.Name,
+			OriginalTitle: r.OriginalName,
+			FirstAirDate:  r.FirstAirDate,
+			PosterPath:    r.PosterPath,
+			OriginCountry: r.OriginCountry,
+		})
+	}
+	return out, nil
+}
+
+func (c *Client) TVDetails(ctx context.Context, tmdbID int, force bool) (TVDetails, error) {
+	if !force {
+		c.mu.RLock()
+		if entry, ok := c.tvCache[tmdbID]; ok && time.Now().Before(entry.expiresAt) {
+			c.mu.RUnlock()
+			return entry.val, nil
+		}
+		c.mu.RUnlock()
+	}
+
+	params := url.Values{"append_to_response": {"translations"}}
+	raw, err := c.getJSON(ctx, fmt.Sprintf("/tv/%d", tmdbID), params)
+	if err != nil {
+		return TVDetails{}, err
+	}
+	var payload struct {
+		ID           int             `json:"id"`
+		Name         string          `json:"name"`
+		OriginalName string          `json:"original_name"`
+		Status       string          `json:"status"`
+		FirstAirDate string          `json:"first_air_date"`
+		PosterPath   string          `json:"poster_path"`
+		Overview     string          `json:"overview"`
+		Seasons      []SeasonSummary `json:"seasons"`
+		Translations struct {
+			Translations []struct {
+				ISO6391  string `json:"iso_639_1"`
+				ISO31661 string `json:"iso_3166_1"`
+				Data     struct {
+					Name string `json:"name"`
+				} `json:"data"`
+			} `json:"translations"`
+		} `json:"translations"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return TVDetails{}, err
+	}
+	sum := sha256.Sum256(raw)
+	english := ""
+	for _, tr := range payload.Translations.Translations {
+		if tr.ISO6391 == "en" && strings.TrimSpace(tr.Data.Name) != "" {
+			if tr.ISO31661 == "US" {
+				english = strings.TrimSpace(tr.Data.Name)
+				break
+			}
+			if english == "" {
+				english = strings.TrimSpace(tr.Data.Name)
+			}
+		}
+	}
+	seasons := payload.Seasons
+	if seasons == nil {
+		seasons = make([]SeasonSummary, 0)
+	}
+	details := TVDetails{
+		ID:           payload.ID,
+		Name:         payload.Name,
+		OriginalName: payload.OriginalName,
+		EnglishTitle: english,
+		Status:       payload.Status,
+		FirstAirDate: payload.FirstAirDate,
+		PosterPath:   payload.PosterPath,
+		Overview:     payload.Overview,
+		Seasons:      seasons,
+		SnapshotHash: hex.EncodeToString(sum[:]),
+	}
+	c.mu.Lock()
+	c.tvCache[tmdbID] = cacheEntry[TVDetails]{val: details, expiresAt: time.Now().Add(30 * time.Minute)}
+	c.mu.Unlock()
+	return details, nil
+}
+
+func (c *Client) EpisodeGroups(ctx context.Context, tmdbID int) ([]EpisodeGroup, error) {
+	raw, err := c.getJSON(ctx, fmt.Sprintf("/tv/%d/episode_groups", tmdbID), nil)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Results []EpisodeGroup `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	if payload.Results == nil {
+		return make([]EpisodeGroup, 0), nil
+	}
+	return payload.Results, nil
+}
+
+func (c *Client) Ping(ctx context.Context) error {
+	_, err := c.getJSON(ctx, "/configuration", nil)
+	return err
+}

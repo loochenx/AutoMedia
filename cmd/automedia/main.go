@@ -12,11 +12,13 @@ import (
 
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/api"
+	"automedia/internal/proxy"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/runtime/lifecycle"
+	"automedia/internal/storage/db"
 )
 
-const version = "7.0.0-alpha.1"
+const version = "7.0.0-alpha.2"
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -24,20 +26,37 @@ func main() {
 
 	addr := envOr("AUTOMEDIA_ADDR", ":1158")
 	webDist := envOr("AUTOMEDIA_WEB_DIST", "WebFrontend/dist")
+	dataDir := envOr("AUTOMEDIA_DATA_DIR", "data/v7")
 
 	lm := lifecycle.NewManager()
 	sse := api.NewSSEHub()
+
+	bootCtx, bootCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	dualStore, err := db.OpenDualStore(bootCtx, dataDir)
+	bootCancel()
+	if err != nil {
+		slog.Error("failed to open dual SQLite store", "data_dir", dataDir, "error", err)
+		os.Exit(1)
+	}
+	lm.Register("dual_sqlite", dualStore.Close)
 
 	panCoord := pan115.NewCoordinator(350*time.Millisecond, func(reason string) {
 		slog.Warn("pan115 global risk circuit breaker tripped", "reason", reason)
 		sse.Publish("pan115.circuit", map[string]any{"open": true, "reason": reason})
 	})
 
+	panClient := pan115.NewClient(pan115.ClientConfig{
+		Cookie:    os.Getenv("AUTOMEDIA_PAN115_COOKIE"),
+		UserAgent: envOr("AUTOMEDIA_PAN115_UA", "Mozilla/5.0"),
+	}, panCoord)
+	playbackProxy := proxy.NewPlaybackProxy(panClient, panCoord, 5*time.Minute)
+
 	jc := jobcenter.New(jobcenter.DefaultConfig())
 	jc.Start(2, 2)
 	lm.Register("jobcenter", jc.Drain)
 
 	apiServer := api.NewServer(lm, sse, panCoord, webDist, version)
+	apiServer.MountPlaybackProxy(playbackProxy)
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           apiServer.Handler(),
@@ -47,7 +66,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("AutoMedia v7 Go runtime starting", "addr", addr, "version", version, "web_dist", webDist)
+		slog.Info("AutoMedia v7 Go runtime starting", "addr", addr, "version", version, "data_dir", dataDir, "web_dist", webDist)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}

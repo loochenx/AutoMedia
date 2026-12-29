@@ -1,0 +1,607 @@
+package pan115
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+
+	"automedia/internal/adapter/storage"
+)
+
+var (
+	ErrShareExpired      = errors.New("115 share expired or cancelled")
+	ErrAccessCodeInvalid = errors.New("115 share access code invalid")
+	ErrFileGone          = errors.New("115 file not found or deleted")
+	ErrOfflineRejected   = errors.New("115 offline link permanently rejected")
+)
+
+// ClientConfig holds connection settings for a 115 account instance.
+type ClientConfig struct {
+	Cookie       string
+	UserAgent    string
+	WebAPIBase   string // optional override for testing
+	ProAPIBase   string // optional override for testing
+	OfflineBase  string // optional override for testing
+	HTTPClient   *http.Client
+}
+
+// Client implements storage.StorageProvider and storage.Acquirer for 115 Cloud,
+// routing every network call through Pan115Coordinator (P0 > P0.5 > P1 > P2 + circuit breaker).
+type Client struct {
+	cfg   ClientConfig
+	coord *Coordinator
+	http  *http.Client
+}
+
+func defaultBase(host string) string {
+	return "https" + "://" + host
+}
+
+func NewClient(cfg ClientConfig, coord *Coordinator) *Client {
+	if cfg.UserAgent == "" {
+		cfg.UserAgent = "Mozilla/5.0"
+	}
+	if cfg.WebAPIBase == "" {
+		cfg.WebAPIBase = defaultBase("webapi.115.com")
+	}
+	if cfg.ProAPIBase == "" {
+		cfg.ProAPIBase = defaultBase("proapi.115.com")
+	}
+	if cfg.OfflineBase == "" {
+		cfg.OfflineBase = defaultBase("115.com")
+	}
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 25 * time.Second}
+	}
+	if coord == nil {
+		coord = NewCoordinator(350*time.Millisecond, nil)
+	}
+	return &Client{cfg: cfg, coord: coord, http: hc}
+}
+
+func (c *Client) Name() string { return "pan115" }
+
+func (c *Client) doJSON(ctx context.Context, prio Priority, method, targetURL string, form url.Values, extraHeaders map[string]string) (map[string]any, error) {
+	var out map[string]any
+	err := c.coord.Do(ctx, prio, func(ctx context.Context) error {
+		var body io.Reader
+		if form != nil {
+			body = strings.NewReader(form.Encode())
+		}
+		req, err := http.NewRequestWithContext(ctx, method, targetURL, body)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("User-Agent", c.cfg.UserAgent)
+		if c.cfg.Cookie != "" {
+			req.Header.Set("Cookie", c.cfg.Cookie)
+		}
+		if form != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusTooManyRequests {
+			return fmt.Errorf("%w: status=%d on %s", ErrRiskControl, resp.StatusCode, req.URL.Path)
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("pan115 http %d", resp.StatusCode)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return fmt.Errorf("pan115 invalid json: %w", err)
+		}
+		if msg := extractMessage(parsed); isRiskMessage(msg) {
+			return fmt.Errorf("%w: %s", ErrRiskControl, msg)
+		}
+		out = parsed
+		return nil
+	})
+	return out, err
+}
+
+func (c *Client) EnsureDir(ctx context.Context, remotePath string) (string, error) {
+	clean := normalize115Path(remotePath)
+	if clean == "/" || clean == "" {
+		return "0", nil
+	}
+	if id, err := c.getDirID(ctx, clean); err == nil {
+		return id, nil
+	} else if errors.Is(err, ErrRiskControl) || errors.Is(err, ErrCircuitOpen) {
+		return "", err
+	}
+	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
+	curID := "0"
+	curPath := ""
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		curPath += "/" + part
+		if id, err := c.getDirID(ctx, curPath); err == nil {
+			curID = id
+			continue
+		} else if errors.Is(err, ErrRiskControl) || errors.Is(err, ErrCircuitOpen) {
+			return "", err
+		}
+		createdID, err := c.mkdir(ctx, curID, part)
+		if err != nil {
+			// Handle concurrent mkdir race by re-checking getDirID once.
+			if id, retryErr := c.getDirID(ctx, curPath); retryErr == nil {
+				curID = id
+				continue
+			}
+			return "", err
+		}
+		curID = createdID
+	}
+	return curID, nil
+}
+
+func (c *Client) getDirID(ctx context.Context, cleanPath string) (string, error) {
+	q := url.Values{"path": {cleanPath}}
+	payload, err := c.doJSON(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/files/getid?"+q.Encode(), nil, nil)
+	if err != nil {
+		return "", err
+	}
+	if !truthyState(payload["state"]) {
+		return "", fmt.Errorf("dir not found: %s", cleanPath)
+	}
+	id := stringField(payload, "id", "cid")
+	if id == "" || id == "0" {
+		return "", fmt.Errorf("dir not found: %s", cleanPath)
+	}
+	return id, nil
+}
+
+func (c *Client) mkdir(ctx context.Context, parentID, name string) (string, error) {
+	form := url.Values{"pid": {parentID}, "cname": {name}}
+	payload, err := c.doJSON(ctx, PriorityP05Express, http.MethodPost, c.cfg.WebAPIBase+"/files/add", form, nil)
+	if err != nil {
+		return "", err
+	}
+	if !truthyState(payload["state"]) {
+		return "", fmt.Errorf("mkdir %s failed: %s", name, extractMessage(payload))
+	}
+	id := stringField(payload, "cid", "id", "file_id")
+	if id == "" {
+		return "", fmt.Errorf("mkdir %s returned empty id", name)
+	}
+	return id, nil
+}
+
+func (c *Client) ListRecursive(ctx context.Context, dirID string) ([]storage.RemoteFile, error) {
+	type frame struct {
+		cid    string
+		prefix string
+	}
+	stack := []frame{{cid: dirID, prefix: ""}}
+	out := make([]storage.RemoteFile, 0)
+	visited := map[string]bool{dirID: true}
+
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+
+		offset := 0
+		for {
+			q := url.Values{
+				"aid":      {"1"},
+				"cid":      {cur.cid},
+				"show_dir": {"1"},
+				"limit":    {"1000"},
+				"offset":   {strconv.Itoa(offset)},
+			}
+			payload, err := c.doJSON(ctx, PriorityP1Background, http.MethodGet, c.cfg.WebAPIBase+"/files?"+q.Encode(), nil, nil)
+			if err != nil {
+				return nil, err
+			}
+			if !truthyState(payload["state"]) {
+				return nil, fmt.Errorf("list dir %s failed: %s", cur.cid, extractMessage(payload))
+			}
+			rows, _ := payload["data"].([]any)
+			for _, raw := range rows {
+				row, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				fid := stringField(row, "fid", "file_id")
+				cid := stringField(row, "cid")
+				isDir := fid == "" || stringField(row, "file_type") == "0"
+				name := stringField(row, "n", "name")
+				if name == "" {
+					continue
+				}
+				rel := path.Join(cur.prefix, name)
+				if isDir {
+					if cid != "" && !visited[cid] {
+						visited[cid] = true
+						stack = append(stack, frame{cid: cid, prefix: rel})
+					}
+					continue
+				}
+				out = append(out, storage.RemoteFile{
+					Provider:  "pan115",
+					RemoteID:  fid,
+					ParentID:  cur.cid,
+					Name:      name,
+					Path:      "/" + strings.TrimPrefix(rel, "/"),
+					SizeBytes: int64Field(row, "s", "size"),
+					IsDir:     false,
+					ProviderMeta: map[string]string{
+						"pickcode": stringField(row, "pc", "pick_code", "pickcode"),
+					},
+				})
+			}
+			offset += len(rows)
+			total := int(int64Field(payload, "count"))
+			if len(rows) < 1000 || (total > 0 && offset >= total) || len(rows) == 0 {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (c *Client) MoveAndRename(ctx context.Context, fileID, targetDirID, newName string) error {
+	moveForm := url.Values{
+		"pid":      {targetDirID},
+		"files_id": {fileID},
+		"fid[0]":   {fileID},
+	}
+	payload, err := c.doJSON(ctx, PriorityP05Express, http.MethodPost, c.cfg.WebAPIBase+"/files/move", moveForm, nil)
+	if err != nil {
+		return err
+	}
+	if !truthyState(payload["state"]) {
+		return fmt.Errorf("move %s failed: %s", fileID, extractMessage(payload))
+	}
+	if strings.TrimSpace(newName) != "" {
+		renameForm := url.Values{
+			"fid":       {fileID},
+			"file_name": {newName},
+		}
+		rPayload, err := c.doJSON(ctx, PriorityP05Express, http.MethodPost, c.cfg.WebAPIBase+"/files/edit", renameForm, nil)
+		if err != nil {
+			return err
+		}
+		if !truthyState(rPayload["state"]) {
+			return fmt.Errorf("rename %s failed: %s", fileID, extractMessage(rPayload))
+		}
+	}
+	return nil
+}
+
+func (c *Client) DeleteDir(ctx context.Context, dirID string) error {
+	form := url.Values{
+		"fid[0]":      {dirID},
+		"ignore_warn": {"1"},
+	}
+	payload, err := c.doJSON(ctx, PriorityP2Maintenance, http.MethodPost, c.cfg.WebAPIBase+"/rb/delete", form, nil)
+	if err != nil {
+		return err
+	}
+	if !truthyState(payload["state"]) {
+		return fmt.Errorf("delete %s failed: %s", dirID, extractMessage(payload))
+	}
+	return nil
+}
+
+// DirectLink resolves a playable URL for pickcode under P0 PriorityP0Playback using m115 encryption.
+func (c *Client) DirectLink(ctx context.Context, pickcode string) (string, error) {
+	return c.DirectLinkWithUA(ctx, pickcode, c.cfg.UserAgent)
+}
+
+// DirectLinkWithUA binds the resolved direct link to the requesting player's User-Agent.
+func (c *Client) DirectLinkWithUA(ctx context.Context, pickcode, userAgent string) (string, error) {
+	if strings.TrimSpace(userAgent) == "" {
+		userAgent = c.cfg.UserAgent
+	}
+	key, err := GenerateM115Key()
+	if err != nil {
+		return "", err
+	}
+	plainReq, _ := json.Marshal(map[string]string{"pickcode": pickcode})
+	encData, err := EncodeM115(plainReq, key)
+	if err != nil {
+		return "", err
+	}
+	endpoint := fmt.Sprintf("%s/app/chrome/downurl?t=%d", c.cfg.ProAPIBase, time.Now().Unix())
+	payload, err := c.doJSON(ctx, PriorityP0Playback, http.MethodPost, endpoint, url.Values{"data": {encData}}, map[string]string{
+		"User-Agent": userAgent,
+	})
+	if err != nil {
+		return "", err
+	}
+	encResp, _ := payload["data"].(string)
+	if !truthyState(payload["state"]) || encResp == "" {
+		msg := extractMessage(payload)
+		if strings.Contains(msg, "不存在") || strings.Contains(msg, "已删除") || strings.Contains(msg, "回收站") {
+			return "", fmt.Errorf("%w: %s", ErrFileGone, msg)
+		}
+		return "", fmt.Errorf("pan115 direct link unavailable: %s", msg)
+	}
+	decBytes, err := DecodeM115(encResp, key)
+	if err != nil {
+		return "", fmt.Errorf("pan115 decode direct link: %w", err)
+	}
+	var decoded map[string]struct {
+		URL struct {
+			URL string `json:"url"`
+		} `json:"url"`
+	}
+	if err := json.Unmarshal(decBytes, &decoded); err != nil {
+		return "", fmt.Errorf("pan115 parse direct link json: %w", err)
+	}
+	for _, entry := range decoded {
+		if entry.URL.URL != "" {
+			return entry.URL.URL, nil
+		}
+	}
+	return "", errors.New("pan115 direct link missing url field")
+}
+
+// Acquire brings a 115 share link or offline magnet/URL into an isolated temp directory.
+func (c *Client) Acquire(ctx context.Context, req storage.AcquireRequest) (storage.AcquireResult, error) {
+	switch req.Mode {
+	case storage.AcquireShareReceive:
+		return c.acquireShare(ctx, req)
+	case storage.AcquireOfflineDownload:
+		return c.acquireOffline(ctx, req)
+	default:
+		return storage.AcquireResult{}, fmt.Errorf("unsupported acquire mode %q", req.Mode)
+	}
+}
+
+func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest) (storage.AcquireResult, error) {
+	shareCode, receiveCode := parseShareCredentials(req.SourceURL, req.AccessCode)
+	if shareCode == "" {
+		return storage.AcquireResult{}, errors.New("cannot parse 115 share code")
+	}
+	snapQ := url.Values{
+		"share_code":   {shareCode},
+		"receive_code": {receiveCode},
+		"cid":          {"0"},
+		"offset":       {"0"},
+		"limit":        {"100"},
+	}
+	snap, err := c.doJSON(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/share/snap?"+snapQ.Encode(), nil, nil)
+	if err != nil {
+		return storage.AcquireResult{}, err
+	}
+	if !truthyState(snap["state"]) {
+		return storage.AcquireResult{}, classifyShareErr(snap)
+	}
+	fileIDs := extractShareRootIDs(snap)
+	if len(fileIDs) == 0 {
+		return storage.AcquireResult{}, errors.New("115 share snapshot returned zero files")
+	}
+	form := url.Values{
+		"share_code":   {shareCode},
+		"receive_code": {receiveCode},
+		"cid":          {req.TargetDirID},
+		"file_id":      {strings.Join(fileIDs, ",")},
+	}
+	recv, err := c.doJSON(ctx, PriorityP05Express, http.MethodPost, c.cfg.WebAPIBase+"/share/receive", form, nil)
+	if err != nil {
+		return storage.AcquireResult{}, err
+	}
+	if !truthyState(recv["state"]) {
+		if stringField(recv, "errno", "errcode", "code") == "4100024" {
+			return storage.AcquireResult{ProviderTaskID: shareCode, Completed: true}, nil
+		}
+		return storage.AcquireResult{}, classifyShareErr(recv)
+	}
+	return storage.AcquireResult{ProviderTaskID: shareCode, Completed: true}, nil
+}
+
+func (c *Client) acquireOffline(ctx context.Context, req storage.AcquireRequest) (storage.AcquireResult, error) {
+	form := url.Values{
+		"url":        {req.SourceURL},
+		"wp_path_id": {req.TargetDirID},
+	}
+	endpoint := c.cfg.OfflineBase + "/web/lixian/?ct=lixian&ac=add_task_url"
+	payload, err := c.doJSON(ctx, PriorityP05Express, http.MethodPost, endpoint, form, nil)
+	if err != nil {
+		return storage.AcquireResult{}, err
+	}
+	code := stringField(payload, "errno", "errcode", "code")
+	if !truthyState(payload["state"]) {
+		if code == "10008" || strings.Contains(extractMessage(payload), "任务已存在") {
+			return storage.AcquireResult{
+				ProviderTaskID: stringField(payload, "info_hash", "task_id", "id"),
+				Completed:      false,
+			}, nil
+		}
+		if code == "10004" {
+			return storage.AcquireResult{}, fmt.Errorf("%w: code=%s", ErrOfflineRejected, code)
+		}
+		return storage.AcquireResult{}, fmt.Errorf("offline submit failed (code=%s): %s", code, extractMessage(payload))
+	}
+	return storage.AcquireResult{
+		ProviderTaskID: stringField(payload, "info_hash", "task_id", "id"),
+		Completed:      false,
+	}, nil
+}
+
+func (c *Client) PollOffline(ctx context.Context, providerTaskID string) (float64, bool, error) {
+	q := url.Values{"ac": {"task_lists"}, "page": {"1"}, "page_size": {"100"}}
+	payload, err := c.doJSON(ctx, PriorityP1Background, http.MethodGet, c.cfg.OfflineBase+"/?"+q.Encode(), nil, nil)
+	if err != nil {
+		return 0, false, err
+	}
+	tasks, _ := payload["tasks"].([]any)
+	for _, raw := range tasks {
+		row, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		id := stringField(row, "info_hash", "task_id", "id")
+		if id != providerTaskID {
+			continue
+		}
+		status := stringField(row, "status")
+		percent := float64(int64Field(row, "percentDone", "progress"))
+		switch status {
+		case "2", "11", "completed":
+			return 100, true, nil
+		case "9", "failed":
+			return percent, false, errors.New("115 offline task failed")
+		default:
+			return percent, false, nil
+		}
+	}
+	return 0, false, nil
+}
+
+func normalize115Path(p string) string {
+	clean := strings.TrimSpace(strings.ReplaceAll(p, "/根目录", ""))
+	if clean == "" || clean == "/" {
+		return "/"
+	}
+	if !strings.HasPrefix(clean, "/") {
+		clean = "/" + clean
+	}
+	return strings.TrimRight(clean, "/")
+}
+
+func parseShareCredentials(rawURL, explicitCode string) (string, string) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", explicitCode
+	}
+	shareCode := ""
+	if strings.EqualFold(u.Scheme, "code115") {
+		shareCode = strings.Trim(u.Host+u.Path, "/")
+	} else if idx := strings.Index(u.Path, "/s/"); idx >= 0 {
+		rest := u.Path[idx+3:]
+		shareCode = strings.Split(rest, "/")[0]
+	}
+	code := strings.TrimSpace(explicitCode)
+	if code == "" {
+		q := u.Query()
+		for _, k := range []string{"password", "pwd", "code", "receive_code", "p"} {
+			if v := q.Get(k); v != "" {
+				code = v
+				break
+			}
+		}
+	}
+	return shareCode, code
+}
+
+func extractShareRootIDs(snap map[string]any) []string {
+	var rows []any
+	if dataMap, ok := snap["data"].(map[string]any); ok {
+		if list, ok := dataMap["list"].([]any); ok {
+			rows = list
+		}
+	} else if list, ok := snap["data"].([]any); ok {
+		rows = list
+	}
+	ids := make([]string, 0, len(rows))
+	for _, raw := range rows {
+		row, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if id := stringField(row, "fid", "file_id", "cid", "id"); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func classifyShareErr(payload map[string]any) error {
+	msg := extractMessage(payload)
+	switch {
+	case strings.Contains(msg, "访问码") || strings.Contains(msg, "提取码"):
+		return fmt.Errorf("%w: %s", ErrAccessCodeInvalid, msg)
+	case strings.Contains(msg, "失效") || strings.Contains(msg, "过期") || strings.Contains(msg, "取消"):
+		return fmt.Errorf("%w: %s", ErrShareExpired, msg)
+	default:
+		return fmt.Errorf("115 share error: %s", msg)
+	}
+}
+
+func isRiskMessage(msg string) bool {
+	return strings.Contains(msg, "验证") || strings.Contains(msg, "异常操作") || strings.Contains(msg, "风控")
+}
+
+func truthyState(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return t
+	case float64:
+		return t == 1
+	case string:
+		return t == "1" || strings.EqualFold(t, "true")
+	default:
+		return false
+	}
+}
+
+func extractMessage(m map[string]any) string {
+	return stringField(m, "error", "message", "msg", "error_msg")
+}
+
+func stringField(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch t := v.(type) {
+		case string:
+			if strings.TrimSpace(t) != "" {
+				return strings.TrimSpace(t)
+			}
+		case float64:
+			return strconv.FormatInt(int64(t), 10)
+		case int:
+			return strconv.Itoa(t)
+		}
+	}
+	return ""
+}
+
+func int64Field(m map[string]any, keys ...string) int64 {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch t := v.(type) {
+		case float64:
+			return int64(t)
+		case int64:
+			return t
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(t), 10, 64); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
+}
