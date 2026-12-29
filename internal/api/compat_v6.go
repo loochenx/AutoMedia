@@ -202,6 +202,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/jobs", s.withV6Auth(s.handleV6JobsList))
 	s.mux.HandleFunc("GET /api/v1/jobs/{id}", s.withV6Auth(s.handleV6JobDetail))
 	s.registerV6DecisionRoutes()
+	s.registerV6CloseoutRoutes()
 
 	// Drives, Telegram, Resources, Operations, Updates, Notifications & Settings
 	s.mux.HandleFunc("GET /api/v1/drives", s.withV6Auth(s.handleV6DrivesList))

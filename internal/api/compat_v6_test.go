@@ -1622,3 +1622,187 @@ func TestV6IntegrationsAndSystemEndpoints(t *testing.T) {
 		t.Fatalf("expected 409 shadow guard for strm generate, got %d", rec.Code)
 	}
 }
+
+func TestV6CloseoutParityEndpoints(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenDualStore: %v", err)
+	}
+	defer ds.Close(ctx)
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := ds.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO media_work (id, media_type, primary_tmdb_id, title, original_title, updated_at)
+			VALUES ('tv:6006', 'tv', 6006, '仙逆', 'Renegade Immortal', ?)
+		`, now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO media_episode (id, work_id, season_number, episode_number, air_date, title)
+			VALUES ('tv:6006:S01E01', 'tv:6006', 1, 1, '2023-09-25', '第 1 集')
+		`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO subscription (id, work_id, season_number, status, quality_policy_json, source_pref_json, created_at, updated_at)
+			VALUES ('sub_6006', 'tv:6006', 1, 'active', '{}', '{}', ?, ?)
+		`, now, now); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(wctx, `
+			INSERT INTO media_asset (
+				id, work_id, episode_id, remote_id, remote_path, strm_path, file_size_bytes,
+				resolution, hdr_format, bit_depth, status, created_at, updated_at
+			) VALUES (
+				'ast_6006_1', 'tv:6006', 'tv:6006:S01E01', 'fid_6006_1', '/Media/仙逆/S01E01.2160p.mkv', '/strm/仙逆/S01E01.strm', 3145728,
+				'2160p', 'HDR10', 10, 'active', ?, ?
+			)
+		`, now, now)
+		return err
+	}); err != nil {
+		t.Fatalf("seed core: %v", err)
+	}
+
+	if err := ds.Runtime.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO job_run (id, lane, job_kind, status, payload_json, last_error, created_at, updated_at)
+			VALUES
+				('job_track_1', 'express', 'subscription_reconcile', 'succeeded', '{"work_title":"仙逆","present_episodes":1,"planned_orders":0}', '', ?, ?),
+				('job_fail_1', 'unattended', 'library_scan', 'failed', '{}', 'mock failure', ?, ?)
+		`, now, now, now, now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(wctx, `
+			INSERT INTO acquisition_order (
+				id, work_id, canonical_episode_id, trigger_type, trigger_ref_id, lane, stage, status,
+				active_lock_key, failure_code, failure_reason, retry_count, created_at, updated_at
+			) VALUES (
+				'ord_6006_1', 'tv:6006', 'tv:6006:S01E01', 'subscription', 'sub_6006', 'express', 'select', 'queued',
+				'tv:6006:S01E01', '', '', 0, ?, ?
+			)
+		`, now, now); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(wctx, `
+			INSERT INTO discovered_resource (
+				id, work_id, work_title, subscription_id, title, share_url, access_code,
+				link_type, provider, source_name, matched, blocked, resolve_reason,
+				coverage_label, link_state, published_at, checked_at, created_at, updated_at
+			) VALUES (
+				'res_6006_1', 'tv:6006', '仙逆', 'sub_6006', '仙逆 S01E01 4K', 'magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01', '',
+				'magnet', 'pansou', 'tg:xianni', 1, 0, 'matched', 'S01E01', 'available', ?, ?, ?, ?
+			)
+		`, now, now, now, now)
+		return err
+	}); err != nil {
+		t.Fatalf("seed runtime: %v", err)
+	}
+
+	lm := lifecycle.NewManager()
+	sse := NewSSEHub()
+	logs := logbuf.New(100)
+	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
+	jc := jobcenter.New(jobcenter.Config{})
+	jc.Start(1, 1)
+	defer jc.Drain(ctx)
+
+	orch := orchestrator.New(ds, jc, nil, sse, orchestrator.Config{ShadowMode: true})
+	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	srv.AttachStore(ds)
+	srv.AttachOrchestrator(orch)
+	srv.AttachLogBuffer(logs)
+	h := srv.Handler()
+
+	loginBody, _ := json.Marshal(map[string]any{"username": "automedia", "password": "automedia"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	var loginResp struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+	cookie := rr.Result().Cookies()[0]
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		rq := httptest.NewRequest(method, path, rdr)
+		rq.AddCookie(cookie)
+		if method != http.MethodGet {
+			rq.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, rq)
+		return rec
+	}
+
+	// 1. GET /api/v1/jobs/track (with job: prefix & missing ID) + POST /api/v1/jobs/clear-failed
+	rec := doReq(http.MethodGet, "/api/v1/jobs/track?ids=job:job_track_1&ids=job:does_not_exist", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"id":"job:job_track_1"`) || !strings.Contains(rec.Body.String(), `"job:does_not_exist"`) {
+		t.Fatalf("jobs track = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/jobs/clear-failed", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":1`) {
+		t.Fatalf("jobs clear-failed = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Notification item ack / delete
+	if rec := doReq(http.MethodPost, "/api/v1/notifications/n1/read", nil); rec.Code != http.StatusOK {
+		t.Fatalf("notification item read = %d", rec.Code)
+	}
+	if rec := doReq(http.MethodDelete, "/api/v1/notifications/n1", nil); rec.Code != http.StatusOK {
+		t.Fatalf("notification item delete = %d", rec.Code)
+	}
+
+	// 3. GET /api/v1/tasks
+	rec = doReq(http.MethodGet, "/api/v1/tasks?state=queued", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ord_6006_1") {
+		t.Fatalf("tasks list = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. GET /api/v1/cloud-files/{id} + POST /api/v1/assets/register (shadow 409)
+	rec = doReq(http.MethodGet, "/api/v1/cloud-files/ast_6006_1", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"history"`) || !strings.Contains(rec.Body.String(), "/Media/仙逆/S01E01.2160p.mkv") {
+		t.Fatalf("cloud-files detail = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/assets/register", map[string]any{"path": "/Media/test.mkv"}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 shadow guard for assets register, got %d", rec.Code)
+	}
+
+	// 5. Message intake preview / commit (409) / operations/{id} (404)
+	rec = doReq(http.MethodPost, "/api/v1/message/preview", map[string]any{
+		"text": "仙逆 S01E01 4K magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01",
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"linkCount":1`) || !strings.Contains(rec.Body.String(), `"subscriptionId":"sub_6006"`) {
+		t.Fatalf("message preview = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/message/commit", map[string]any{"text": "test"}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 shadow guard for message commit, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/message/operations/op_missing", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing message op, got %d", rec.Code)
+	}
+
+	// 6. Wash workspace (read-only W1 facts) & wash batches (shadow 409)
+	rec = doReq(http.MethodPost, "/api/v1/wash/workspace", map[string]any{
+		"kind":   "tv",
+		"tmdbId": 6006,
+		"scope":  "season",
+		"season": 1,
+		"goal":   "4k",
+		"mode":   "standard",
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"present":1`) || !strings.Contains(rec.Body.String(), `"writesEnabled":false`) || !strings.Contains(rec.Body.String(), "S01E01") {
+		t.Fatalf("wash workspace = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/wash/batches", map[string]any{"kind": "tv", "tmdbId": 6006}); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 shadow guard for wash batches, got %d", rec.Code)
+	}
+}
