@@ -112,10 +112,13 @@ func (s *Server) Handler() http.Handler {
 	return s.mux
 }
 
-// MountPlaybackProxy registers the P0 302 playback redirect handler at /proxy/play.
+// MountPlaybackProxy registers the P0 302 playback redirect handlers at /proxy/play/
+// and v6.8-compatible GET/HEAD /redirect.
 func (s *Server) MountPlaybackProxy(h http.Handler) {
 	if h != nil {
-		s.mux.Handle("/proxy/play", h)
+		s.mux.Handle("/proxy/play/", h)
+		s.mux.Handle("GET /redirect", h)
+		s.mux.Handle("HEAD /redirect", h)
 	}
 }
 

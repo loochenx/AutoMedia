@@ -13,9 +13,14 @@
    TS=$(date +%Y%m%d_%H%M%S)
    cp -a /vol1/1000/docker/automedia/data /vol1/1000/docker/automedia/data.bak_${TS}
    ```
-3. **STRM 302 播放代理路径核对**
-   - v7.0 `internal/proxy/playback.go` 已将 302 播放代理挂载于 `/proxy/play/{fileID}`（P0 最高优先级直链解析 + 10 分钟内存缓存）。
-   - 切流前在 NAS 上随机抽查一条 `.strm` 文件内容，确认其重定向前缀与 `AUTOMEDIA_REDIRECT_BASE_URL` 及挂载路径一致。若存量 `.strm` 使用旧路径前缀，在切流窗口内确认兼容转发或执行一次受控重建。
+3. **STRM 302 播放代理与签名密钥核对（关键）**
+   - v7.0 `internal/proxy/playback.go` 已原生兼容 v6.8 的 `GET/HEAD /redirect?path=...&pickcode=...&driveId=...&sig=...`（HMAC-SHA256 签名算法与 `app/contracts/strm.py` 逐字节一致），并保留 `/proxy/play/{fileID}`。
+   - **必须原样复制 v6.8 的 `strm-sign.key`** 到 v7.0 数据目录（或通过 `AUTOMEDIA_STRM_KEY_PATH` 指定），否则存量 `.strm` 的签名校验会返回 `503`/`403`：
+     ```bash
+     cp -p /vol1/1000/docker/automedia/data/strm-sign.key /vol1/1000/docker/automedia-v7/data/strm-sign.key
+     chmod 600 /vol1/1000/docker/automedia-v7/data/strm-sign.key
+     ```
+   - 若存量 `.strm` 指向独立重定向端口 `11580`，在 v7.0 生产容器设置 `AUTOMEDIA_REDIRECT_ADDR=:11580` 并映射 `11580:11580`，即可无需重写任何 `.strm` 文件实现零感切换。
 4. **115 Cookie 与影子开关确认**
    - 影子实例（`1159`）固定 `AUTOMEDIA_SHADOW_MODE=true` 且不挂载 115 Cookie。
    - 正式切流实例（`1158`）需显式设置 `AUTOMEDIA_SHADOW_MODE=false`，并注入生产 `.env` 中的 115 凭证、TMDB Key、PanSou 地址及管理员账号密码。

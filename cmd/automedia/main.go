@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -29,8 +30,10 @@ func main() {
 	slog.SetDefault(logger)
 
 	addr := envOr("AUTOMEDIA_ADDR", ":1158")
+	redirectAddr := os.Getenv("AUTOMEDIA_REDIRECT_ADDR")
 	webDist := envOr("AUTOMEDIA_WEB_DIST", "WebFrontend/dist")
 	dataDir := envOr("AUTOMEDIA_DATA_DIR", "data/v7")
+	strmKeyPath := envOr("AUTOMEDIA_STRM_KEY_PATH", filepath.Join(dataDir, "strm-sign.key"))
 
 	lm := lifecycle.NewManager()
 	sse := api.NewSSEHub()
@@ -54,11 +57,14 @@ func main() {
 	})
 
 	panCookie := os.Getenv("AUTOMEDIA_PAN115_COOKIE")
+	shadowMode := panCookie == "" || os.Getenv("AUTOMEDIA_SHADOW_MODE") == "true" || os.Getenv("AUTOMEDIA_SHADOW_MODE") == "1"
 	panClient := pan115.NewClient(pan115.ClientConfig{
 		Cookie:    panCookie,
 		UserAgent: envOr("AUTOMEDIA_PAN115_UA", "Mozilla/5.0"),
 	}, panCoord)
 	playbackProxy := proxy.NewPlaybackProxy(panClient, panCoord, 5*time.Minute)
+	playbackProxy.SetSigningKeyPath(strmKeyPath)
+	playbackProxy.SetShadowMode(shadowMode)
 
 	jc := jobcenter.New(jobcenter.DefaultConfig())
 	jc.Start(2, 2)
@@ -85,7 +91,6 @@ func main() {
 			HTTPClient: hc,
 		})
 	}
-	shadowMode := panCookie == "" || os.Getenv("AUTOMEDIA_SHADOW_MODE") == "true" || os.Getenv("AUTOMEDIA_SHADOW_MODE") == "1"
 	orch := orchestrator.New(dualStore, jc, psClient, sse, orchestrator.Config{
 		Interval:   15 * time.Minute,
 		ShadowMode: shadowMode,
@@ -112,6 +117,29 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	lm.Register("http", httpSrv.Shutdown)
+
+	if redirectAddr != "" {
+		redirectMux := http.NewServeMux()
+		redirectMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		})
+		redirectMux.Handle("GET /redirect", playbackProxy)
+		redirectMux.Handle("HEAD /redirect", playbackProxy)
+		redirectSrv := &http.Server{
+			Addr:              redirectAddr,
+			Handler:           redirectMux,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		lm.Register("redirect_http", redirectSrv.Shutdown)
+		go func() {
+			slog.Info("AutoMedia v7 dedicated redirect server starting", "addr", redirectAddr)
+			if err := redirectSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("redirect server exited with error", "error", err)
+			}
+		}()
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
