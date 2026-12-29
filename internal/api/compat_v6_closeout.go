@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 )
 
 var (
@@ -37,10 +36,6 @@ func (s *Server) registerV6CloseoutRoutes() {
 	s.mux.HandleFunc("POST /api/v1/message/preview", s.withV6Auth(s.handleV6MessagePreview))
 	s.mux.HandleFunc("POST /api/v1/message/commit", s.withV6Auth(s.handleV6Drive115ShadowBlocked("消息入库转存")))
 	s.mux.HandleFunc("GET /api/v1/message/operations/{id}", s.withV6Auth(s.handleV6MessageOperationDetail))
-
-	// Wash workspace facts & shadow-guarded batch execution
-	s.mux.HandleFunc("POST /api/v1/wash/workspace", s.withV6Auth(s.handleV6WashWorkspace))
-	s.mux.HandleFunc("POST /api/v1/wash/batches", s.withV6Auth(s.handleV6Drive115ShadowBlocked("洗版批次执行")))
 }
 
 // --- Jobs Track & Clear Failed ---
@@ -378,154 +373,5 @@ func (s *Server) handleV6MessageOperationDetail(w http.ResponseWriter, r *http.R
 	opID := strings.TrimSpace(r.PathValue("id"))
 	WriteJSON(w, http.StatusNotFound, map[string]string{
 		"detail": fmt.Sprintf("未找到入库操作回执 %s", opID),
-	})
-}
-
-// --- Wash Workspace Facts ---
-
-func (s *Server) handleV6WashWorkspace(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Kind   string `json:"kind"`
-		TMDBID int    `json:"tmdbId"`
-		Scope  string `json:"scope"`
-		Season *int   `json:"season"`
-		Goal   string `json:"goal"`
-		Mode   string `json:"mode"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.TMDBID <= 0 {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "洗版工作区请求参数无效"})
-		return
-	}
-	kind := strings.ToLower(strings.TrimSpace(req.Kind))
-	if kind != "movie" {
-		kind = "tv"
-	}
-	scope := strings.TrimSpace(req.Scope)
-	if scope == "" {
-		if kind == "movie" {
-			scope = "movie"
-		} else {
-			scope = "series"
-		}
-	}
-	mode := strings.TrimSpace(req.Mode)
-	if mode == "" {
-		mode = "standard"
-	}
-	var seasonVal any
-	if scope == "season" && req.Season != nil {
-		seasonVal = *req.Season
-	}
-	var goalVal any
-	if g := strings.TrimSpace(req.Goal); g != "" {
-		goalVal = g
-	}
-
-	workID := fmt.Sprintf("%s:%d", kind, req.TMDBID)
-	presentCount := 0
-	episodeKeys := make([]string, 0)
-	retainedMembers := make([]map[string]any, 0)
-
-	if s.store != nil && s.store.Core != nil {
-		var rows *sql.Rows
-		var err error
-		if scope == "season" && req.Season != nil {
-			rows, err = s.store.Core.ReadDB().QueryContext(r.Context(), `
-				SELECT a.id, COALESCE(e.season_number, 0), COALESCE(e.episode_number, 0),
-				       COALESCE(a.remote_path, ''), COALESCE(a.resolution, '')
-				FROM media_asset a
-				LEFT JOIN media_episode e ON e.id = a.episode_id
-				WHERE a.work_id = ? AND a.status = 'active' AND e.season_number = ?
-				ORDER BY e.season_number ASC, e.episode_number ASC
-				LIMIT 200
-			`, workID, *req.Season)
-		} else {
-			rows, err = s.store.Core.ReadDB().QueryContext(r.Context(), `
-				SELECT a.id, COALESCE(e.season_number, 0), COALESCE(e.episode_number, 0),
-				       COALESCE(a.remote_path, ''), COALESCE(a.resolution, '')
-				FROM media_asset a
-				LEFT JOIN media_episode e ON e.id = a.episode_id
-				WHERE a.work_id = ? AND a.status = 'active'
-				ORDER BY e.season_number ASC, e.episode_number ASC
-				LIMIT 200
-			`, workID)
-		}
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var aid, path, res string
-				var sn, en int
-				if rows.Scan(&aid, &sn, &en, &path, &res) == nil {
-					presentCount++
-					epKey := fmt.Sprintf("S%02dE%02d", sn, en)
-					if kind == "movie" {
-						epKey = "movie"
-					}
-					episodeKeys = append(episodeKeys, epKey)
-					retainedMembers = append(retainedMembers, map[string]any{
-						"assetId":    aid,
-						"episodeKey": epKey,
-						"path":       path,
-						"resolution": res,
-					})
-				}
-			}
-		}
-	}
-
-	sources := make([]map[string]any, 0)
-	if s.store != nil && s.store.Runtime != nil {
-		sRows, sErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
-			SELECT id, title, share_url, provider, source_name, coverage_label, link_state
-			FROM discovered_resource
-			WHERE work_id = ? AND blocked = 0
-			ORDER BY matched DESC, updated_at DESC
-			LIMIT 50
-		`, workID)
-		if sErr == nil {
-			defer sRows.Close()
-			for sRows.Next() {
-				var rid, title, shareURL, prov, srcName, cov, lState string
-				if sRows.Scan(&rid, &title, &shareURL, &prov, &srcName, &cov, &lState) == nil {
-					sources = append(sources, map[string]any{
-						"id":            rid,
-						"title":         title,
-						"shareURL":      shareURL,
-						"provider":      prov,
-						"sourceName":    srcName,
-						"coverageLabel": cov,
-						"linkState":     lState,
-					})
-				}
-			}
-		}
-	}
-
-	var unavailableReason any
-	if s.isShadowMode() {
-		unavailableReason = "影子只读模式已保护：当前仅展示洗版盘点与候选预览，禁止执行实盘替换"
-	}
-
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"kind":   kind,
-		"tmdbId": req.TMDBID,
-		"scope":  scope,
-		"season": seasonVal,
-		"goal":   goalVal,
-		"mode":   mode,
-		"inventory": map[string]any{
-			"present":    presentCount,
-			"unverified": 0,
-			"total":      presentCount,
-		},
-		"plan": map[string]any{
-			"episodeKeys":       episodeKeys,
-			"retainedMembers":   retainedMembers,
-			"unavailableReason": unavailableReason,
-		},
-		"sources":       sources,
-		"writesEnabled": !s.isShadowMode(),
-		"shadowMode":    s.isShadowMode(),
-		"generatedAt":   time.Now().UTC().Format(time.RFC3339),
 	})
 }

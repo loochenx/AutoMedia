@@ -189,6 +189,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/library/{id}", s.withV6Auth(s.handleV6LibraryDetail))
 	s.registerV6AssetRoutes()
 	s.registerV6UpgradeAndStorageRoutes()
+	s.registerV6WashRoutes()
 
 	// Jobs & Reviews Inbox
 	s.mux.HandleFunc("GET /api/v1/jobs/summary", s.withV6Auth(s.handleV6JobsSummary))
