@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"automedia/internal/adapter/pan115"
+	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/runtime/lifecycle"
+	"automedia/internal/runtime/orchestrator"
 	"automedia/internal/storage/db"
 )
 
@@ -95,8 +97,13 @@ func TestV6CompatAuthCSRFAndCRUD(t *testing.T) {
 		"/api/v1/subscriptions",
 		"/api/v1/dashboard",
 		"/api/v1/library",
+		"/api/v1/assets/overview",
 		"/api/v1/jobs/summary",
 		"/api/v1/jobs",
+		"/api/v1/reviews/inbox",
+		"/api/v1/drives",
+		"/api/v1/drives/115/risk-status",
+		"/api/v1/telegram/stats",
 		"/api/v1/notifications",
 		"/api/v1/settings",
 		"/api/v1/system/connections",
@@ -109,5 +116,103 @@ func TestV6CompatAuthCSRFAndCRUD(t *testing.T) {
 		if rr.Code != http.StatusOK {
 			t.Fatalf("GET %s = %d, body = %s", ep, rr.Code, rr.Body.String())
 		}
+	}
+}
+
+func TestV6CompatOrchestratorEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("open dual store: %v", err)
+	}
+	defer ds.Close(ctx)
+
+	lm := lifecycle.NewManager()
+	sse := NewSSEHub()
+	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
+	jc := jobcenter.New(jobcenter.Config{})
+	jc.Start(1, 1)
+	defer jc.Drain(ctx)
+
+	orch := orchestrator.New(ds, jc, nil, sse, orchestrator.Config{ShadowMode: true})
+	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	srv.AttachStore(ds)
+	srv.AttachOrchestrator(orch)
+	h := srv.Handler()
+
+	// Login
+	loginBody, _ := json.Marshal(map[string]any{"username": "automedia", "password": "automedia"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	var loginResp struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+	cookie := rr.Result().Cookies()[0]
+
+	// Create subscription
+	subBody, _ := json.Marshal(map[string]any{"title": "完美世界", "tmdbId": 124003, "kind": "tv"})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subscriptions", bytes.NewReader(subBody))
+	req.AddCookie(cookie)
+	req.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	var subResp struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &subResp)
+	if subResp.ID == "" {
+		t.Fatalf("expected subscription id, got %s", rr.Body.String())
+	}
+
+	// Trigger manual Express reconcile
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subscriptions/"+subResp.ID+"/reconcile", nil)
+	req.AddCookie(cookie)
+	req.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("reconcile status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var recResp struct {
+		JobID string `json:"jobId"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &recResp)
+	if recResp.JobID == "" {
+		t.Fatalf("expected jobId")
+	}
+
+	// Poll GET /api/v1/jobs/{id} until succeeded
+	deadline := time.Now().Add(3 * time.Second)
+	var state string
+	for time.Now().Before(deadline) {
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/jobs/"+recResp.JobID, nil)
+		req.AddCookie(cookie)
+		rr = httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		var detail struct {
+			State string `json:"state"`
+			Title string `json:"title"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &detail)
+		state = detail.State
+		if state == "succeeded" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if state != "succeeded" {
+		t.Fatalf("job state = %q, want succeeded", state)
+	}
+
+	// Clear completed jobs
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/jobs/clear-completed", nil)
+	req.AddCookie(cookie)
+	req.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("clear-completed status = %d, body = %s", rr.Code, rr.Body.String())
 	}
 }

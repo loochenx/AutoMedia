@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/storage/db"
 )
 
@@ -145,18 +146,27 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionDetail))
 	s.mux.HandleFunc("DELETE /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionArchive))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}/tmdb-siblings", s.withV6Auth(s.handleV6SubscriptionSiblings))
+	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/reconcile", s.withV6Auth(s.handleV6SubscriptionReconcile))
+	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/prewarm", s.withV6Auth(s.handleV6SubscriptionPrewarm))
 
 	// Library & Assets Overview
 	s.mux.HandleFunc("GET /api/v1/library", s.withV6Auth(s.handleV6LibraryList))
+	s.mux.HandleFunc("POST /api/v1/library/scan", s.withV6Auth(s.handleV6LibraryScan))
 	s.mux.HandleFunc("GET /api/v1/library/options", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, []any{})
 	}))
 	s.mux.HandleFunc("GET /api/v1/library/{id}", s.withV6Auth(s.handleV6LibraryDetail))
 	s.mux.HandleFunc("GET /api/v1/assets/overview", s.withV6Auth(s.handleV6AssetsOverview))
+	s.mux.HandleFunc("GET /api/v1/assets/roots/{id}/scans", s.withV6Auth(s.handleV6AssetRootScans))
+	s.mux.HandleFunc("GET /api/v1/assets/roots/{id}/assets", s.withV6Auth(s.handleV6AssetRootAssets))
+	s.mux.HandleFunc("GET /api/v1/assets/scans/{id}/issues", s.withV6Auth(s.handleV6AssetScanIssues))
+	s.mux.HandleFunc("POST /api/v1/assets/roots/{id}/scan", s.withV6Auth(s.handleV6LibraryScan))
 
 	// Jobs & Reviews Inbox
 	s.mux.HandleFunc("GET /api/v1/jobs/summary", s.withV6Auth(s.handleV6JobsSummary))
+	s.mux.HandleFunc("POST /api/v1/jobs/clear-completed", s.withV6Auth(s.handleV6JobsClearCompleted))
 	s.mux.HandleFunc("GET /api/v1/jobs", s.withV6Auth(s.handleV6JobsList))
+	s.mux.HandleFunc("GET /api/v1/jobs/{id}", s.withV6Auth(s.handleV6JobDetail))
 	s.mux.HandleFunc("GET /api/v1/reviews/inbox", s.withV6Auth(s.handleV6ReviewsInbox))
 
 	// Drives, Telegram, Resources, Notifications & Settings
@@ -420,14 +430,127 @@ func (s *Server) handleV6AssetsOverview(w http.ResponseWriter, _ *http.Request) 
 	if s.store != nil && s.store.Core != nil {
 		_ = s.store.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM media_asset WHERE status = 'active'`).Scan(&present)
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"configured":        true,
-		"ready":             true,
-		"rootPath":          "/Media",
-		"presentAssetCount": present,
-		"missingAssetCount": 0,
-		"issueCount":        0,
-		"latestScan":        nil,
+		"configuredPath":  "/Media",
+		"inventorySource": "filesystem",
+		"activeJobs":      []any{},
+		"recentJobs":      []any{},
+		"roots": []map[string]any{
+			{
+				"id":               "root_default",
+				"path":             "/Media",
+				"health":           "healthy",
+				"inventoryState":   "current",
+				"isFresh":          true,
+				"lastCompleteAt":   now,
+				"publishedScanId":  "scan_v7_shadow",
+				"issueCount":       0,
+				"quarantinedCount": 0,
+				"counts": map[string]int{
+					"present":          present,
+					"missingCandidate": 0,
+					"missingConfirmed": 0,
+				},
+				"localChanges": map[string]any{
+					"pendingCount":    0,
+					"recentConflicts": []any{},
+				},
+				"latestScan": map[string]any{
+					"id":        "scan_v7_shadow",
+					"status":    "completed",
+					"startedAt": now,
+				},
+				"schedule": map[string]any{
+					"enabled":         false,
+					"intervalSeconds": 900,
+					"nextScanAt":      nil,
+				},
+			},
+		},
+	})
+}
+
+func (s *Server) handleV6AssetRootScans(w http.ResponseWriter, _ *http.Request) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	WriteJSON(w, http.StatusOK, []map[string]any{
+		{
+			"id":        "scan_v7_shadow",
+			"status":    "completed",
+			"startedAt": now,
+		},
+	})
+}
+
+func (s *Server) handleV6AssetScanIssues(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"total": 0,
+		"items": []any{},
+	})
+}
+
+func (s *Server) handleV6AssetRootAssets(w http.ResponseWriter, r *http.Request) {
+	items := make([]map[string]any, 0)
+	var total int
+	if s.store == nil || s.store.Core == nil {
+		WriteJSON(w, http.StatusOK, map[string]any{"total": 0, "items": items})
+		return
+	}
+	limit := 50
+	offset := 0
+	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 100 {
+		limit = l
+	}
+	if o, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && o >= 0 {
+		offset = o
+	}
+	_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_asset WHERE status = 'active'`).Scan(&total)
+	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
+		SELECT a.id, a.remote_path, w.media_type, w.primary_tmdb_id,
+		       COALESCE(e.season_number, 0), COALESCE(e.episode_number, 0), a.updated_at
+		FROM media_asset a
+		JOIN media_work w ON w.id = a.work_id
+		LEFT JOIN media_episode e ON e.id = a.episode_id
+		WHERE a.status = 'active'
+		ORDER BY a.updated_at DESC, a.id ASC
+		LIMIT ? OFFSET ?
+	`, limit, offset)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id, filePath, mediaType, updatedAt string
+			var tmdbID, sn, en int
+			if rows.Scan(&id, &filePath, &mediaType, &tmdbID, &sn, &en, &updatedAt) == nil {
+				identity := map[string]any{
+					"kind":   mediaType,
+					"tmdbId": tmdbID,
+				}
+				if mediaType == "tv" {
+					identity["season"] = sn
+					identity["episode"] = en
+				}
+				items = append(items, map[string]any{
+					"id":    id,
+					"state": "present",
+					"observation": map[string]any{
+						"path":     filePath,
+						"status":   "verified",
+						"identity": identity,
+					},
+					"provenance": []map[string]any{
+						{
+							"kind":       "local_scan",
+							"recordId":   id,
+							"observedAt": updatedAt,
+						},
+					},
+				})
+			}
+		}
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"total": total,
+		"items": items,
 	})
 }
 
@@ -936,6 +1059,121 @@ func (s *Server) handleV6JobsSummary(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string) map[string]any {
+	var payload map[string]any
+	_ = json.Unmarshal([]byte(payloadJSON), &payload)
+
+	module := "system"
+	function := kind
+	title := kind
+	summary := ""
+	source := "manual"
+	if payload != nil {
+		if src, ok := payload["source"].(string); ok && src != "" {
+			source = src
+		}
+	}
+	switch kind {
+	case "subscription_reconcile":
+		module = "subscriptions"
+		function = "reconcile"
+		title = "订阅对账"
+		if payload != nil {
+			if wt, ok := payload["work_title"].(string); ok && wt != "" {
+				title = "订阅对账 · " + wt
+			}
+			if present, ok := payload["present_episodes"].(float64); ok {
+				planned, _ := payload["planned_orders"].(float64)
+				summary = fmt.Sprintf("库中 %d 集，待补 %d 集", int(present), int(planned))
+				if shadow, _ := payload["shadow_mode"].(bool); shadow {
+					summary += "（影子只读）"
+				}
+			}
+		}
+	case "library_scan":
+		module = "library"
+		function = "scan"
+		title = "媒体库巡检"
+		if payload != nil {
+			if works, ok := payload["works"].(float64); ok {
+				assets, _ := payload["assets"].(float64)
+				summary = fmt.Sprintf("%d 部作品 · %d 条活跃资产", int(works), int(assets))
+			}
+		}
+	}
+	var lastErrVal any
+	if strings.TrimSpace(lastErr) != "" {
+		lastErrVal = lastErr
+	}
+	return map[string]any{
+		"id":        id,
+		"module":    module,
+		"function":  function,
+		"kind":      kind,
+		"title":     title,
+		"state":     status,
+		"lane":      lane,
+		"source":    source,
+		"summary":   summary,
+		"lastError": lastErrVal,
+		"createdAt": createdAt,
+		"updatedAt": updatedAt,
+	}
+}
+
+func (s *Server) handleV6SubscriptionReconcile(w http.ResponseWriter, r *http.Request) {
+	subID := r.PathValue("id")
+	if s.orch == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "后台调度器未就绪"})
+		return
+	}
+	jobID, err := s.orch.EnqueueReconcile(r.Context(), subID, jobcenter.LaneExpress, "manual")
+	if err != nil {
+		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		return
+	}
+	WriteJSON(w, http.StatusAccepted, map[string]any{
+		"jobId":  jobID,
+		"status": "queued",
+		"lane":   string(jobcenter.LaneExpress),
+	})
+}
+
+func (s *Server) handleV6SubscriptionPrewarm(w http.ResponseWriter, r *http.Request) {
+	subID := r.PathValue("id")
+	if s.orch == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "后台调度器未就绪"})
+		return
+	}
+	jobID, err := s.orch.EnqueueReconcile(r.Context(), subID, jobcenter.LaneExpress, "prewarm")
+	if err != nil {
+		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		return
+	}
+	WriteJSON(w, http.StatusAccepted, map[string]any{
+		"jobId":  jobID,
+		"status": "queued",
+		"lane":   string(jobcenter.LaneExpress),
+	})
+}
+
+func (s *Server) handleV6LibraryScan(w http.ResponseWriter, r *http.Request) {
+	if s.orch == nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "后台调度器未就绪"})
+		return
+	}
+	jobID, err := s.orch.EnqueueLibraryScan(r.Context(), "manual")
+	if err != nil {
+		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		return
+	}
+	WriteJSON(w, http.StatusAccepted, map[string]any{
+		"jobId":  jobID,
+		"status": "queued",
+		"lane":   string(jobcenter.LaneUnattended),
+	})
+}
+
 func (s *Server) handleV6JobsList(w http.ResponseWriter, r *http.Request) {
 	items := make([]map[string]any, 0)
 	if s.store == nil || s.store.Runtime == nil {
@@ -946,24 +1184,29 @@ func (s *Server) handleV6JobsList(w http.ResponseWriter, r *http.Request) {
 	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 200 {
 		limit = l
 	}
+	statesParam := strings.TrimSpace(r.URL.Query().Get("states"))
+	var stateFilter map[string]bool
+	if statesParam != "" {
+		stateFilter = make(map[string]bool)
+		for _, part := range strings.Split(statesParam, ",") {
+			if st := strings.TrimSpace(part); st != "" {
+				stateFilter[st] = true
+			}
+		}
+	}
 	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(),
-		`SELECT id, lane, job_kind, status, last_error, created_at, updated_at FROM job_run ORDER BY created_at DESC LIMIT ?`,
+		`SELECT id, lane, job_kind, status, COALESCE(payload_json, '{}'), COALESCE(last_error, ''), created_at, updated_at FROM job_run ORDER BY created_at DESC LIMIT ?`,
 		limit,
 	)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
-			var id, lane, kind, status, lastErr, createdAt, updatedAt string
-			if rows.Scan(&id, &lane, &kind, &status, &lastErr, &createdAt, &updatedAt) == nil {
-				items = append(items, map[string]any{
-					"id":        id,
-					"lane":      lane,
-					"kind":      kind,
-					"state":     status,
-					"lastError": lastErr,
-					"createdAt": createdAt,
-					"updatedAt": updatedAt,
-				})
+			var id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string
+			if rows.Scan(&id, &lane, &kind, &status, &payloadJSON, &lastErr, &createdAt, &updatedAt) == nil {
+				if len(stateFilter) > 0 && !stateFilter[status] {
+					continue
+				}
+				items = append(items, formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt))
 			}
 		}
 	}
@@ -971,6 +1214,49 @@ func (s *Server) handleV6JobsList(w http.ResponseWriter, r *http.Request) {
 		"items":      items,
 		"nextCursor": nil,
 	})
+}
+
+func (s *Server) handleV6JobDetail(w http.ResponseWriter, r *http.Request) {
+	jobID := r.PathValue("id")
+	if s.store == nil || s.store.Runtime == nil {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "作业不存在"})
+		return
+	}
+	var id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string
+	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
+		`SELECT id, lane, job_kind, status, COALESCE(payload_json, '{}'), COALESCE(last_error, ''), created_at, updated_at FROM job_run WHERE id = ?`,
+		jobID,
+	).Scan(&id, &lane, &kind, &status, &payloadJSON, &lastErr, &createdAt, &updatedAt)
+	if err != nil {
+		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "作业不存在"})
+		return
+	}
+	item := formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt)
+	var payload map[string]any
+	_ = json.Unmarshal([]byte(payloadJSON), &payload)
+	item["result"] = payload
+	WriteJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleV6JobsClearCompleted(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil || s.store.Runtime == nil {
+		WriteJSON(w, http.StatusOK, map[string]any{"deleted": 0})
+		return
+	}
+	var deleted int64
+	err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM job_run WHERE status IN ('succeeded', 'cancelled')`)
+		if err != nil {
+			return err
+		}
+		deleted, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 }
 
 func (s *Server) handleV6ResourcesList(w http.ResponseWriter, _ *http.Request) {

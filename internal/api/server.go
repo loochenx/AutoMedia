@@ -10,6 +10,7 @@ import (
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/identity"
 	"automedia/internal/runtime/lifecycle"
+	"automedia/internal/runtime/orchestrator"
 	"automedia/internal/storage/db"
 )
 
@@ -19,6 +20,7 @@ type Server struct {
 	sse        *SSEHub
 	panCoord   *pan115.Coordinator
 	store      *db.DualStore
+	orch       *orchestrator.Orchestrator
 	v6         *v6CompatState
 	webDistDir string
 	version    string
@@ -67,6 +69,11 @@ func (s *Server) AttachStore(store *db.DualStore) {
 	if s.v6 != nil {
 		s.v6.store = store
 	}
+}
+
+// AttachOrchestrator wires the live v7 background orchestrator into API handlers.
+func (s *Server) AttachOrchestrator(orch *orchestrator.Orchestrator) {
+	s.orch = orch
 }
 
 func (s *Server) routes() {

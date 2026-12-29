@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"automedia/internal/adapter/pan115"
+	"automedia/internal/adapter/pansou"
 	"automedia/internal/api"
 	"automedia/internal/proxy"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/runtime/lifecycle"
+	"automedia/internal/runtime/orchestrator"
 	"automedia/internal/storage/db"
 )
 
@@ -45,8 +47,9 @@ func main() {
 		sse.Publish("pan115.circuit", map[string]any{"open": true, "reason": reason})
 	})
 
+	panCookie := os.Getenv("AUTOMEDIA_PAN115_COOKIE")
 	panClient := pan115.NewClient(pan115.ClientConfig{
-		Cookie:    os.Getenv("AUTOMEDIA_PAN115_COOKIE"),
+		Cookie:    panCookie,
 		UserAgent: envOr("AUTOMEDIA_PAN115_UA", "Mozilla/5.0"),
 	}, panCoord)
 	playbackProxy := proxy.NewPlaybackProxy(panClient, panCoord, 5*time.Minute)
@@ -55,8 +58,24 @@ func main() {
 	jc.Start(2, 2)
 	lm.Register("jobcenter", jc.Drain)
 
+	var psClient *pansou.Client
+	if psURL := os.Getenv("AUTOMEDIA_PANSOU_URL"); psURL != "" {
+		psClient = pansou.NewClient(pansou.Config{
+			BaseURL: psURL,
+			Token:   os.Getenv("AUTOMEDIA_PANSOU_TOKEN"),
+		})
+	}
+	shadowMode := panCookie == "" || os.Getenv("AUTOMEDIA_SHADOW_MODE") == "true" || os.Getenv("AUTOMEDIA_SHADOW_MODE") == "1"
+	orch := orchestrator.New(dualStore, jc, psClient, sse, orchestrator.Config{
+		Interval:   15 * time.Minute,
+		ShadowMode: shadowMode,
+	})
+	orch.Start()
+	lm.Register("orchestrator", orch.Stop)
+
 	apiServer := api.NewServer(lm, sse, panCoord, webDist, version)
 	apiServer.AttachStore(dualStore)
+	apiServer.AttachOrchestrator(orch)
 	apiServer.MountPlaybackProxy(playbackProxy)
 	httpSrv := &http.Server{
 		Addr:              addr,
