@@ -270,8 +270,11 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("POST /api/v1/notifications/read", s.withV6Auth(s.handleV6NotificationsAck))
 	s.mux.HandleFunc("POST /api/v1/notifications/clear", s.withV6Auth(s.handleV6NotificationsAck))
 	s.mux.HandleFunc("GET /api/v1/settings", s.withV6Auth(s.handleV6SettingsGet))
+	s.mux.HandleFunc("PATCH /api/v1/settings", s.withV6Auth(s.handleV6SettingsPatch))
+	s.mux.HandleFunc("PUT /api/v1/settings", s.withV6Auth(s.handleV6SettingsPatch))
 	s.mux.HandleFunc("POST /api/v1/settings/test/pansou", s.withV6Auth(s.handleV6TestPansou))
 	s.mux.HandleFunc("POST /api/v1/settings/test/tmdb", s.withV6Auth(s.handleV6TestTMDB))
+	s.mux.HandleFunc("POST /api/v1/settings/test/telegram", s.withV6Auth(s.handleV6TestTelegram))
 }
 
 func (s *Server) withV6Auth(next http.HandlerFunc) http.HandlerFunc {
@@ -2264,127 +2267,6 @@ func (s *Server) handleV6NotificationsAck(w http.ResponseWriter, _ *http.Request
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"status":      "ok",
 		"unreadCount": 0,
-	})
-}
-
-func (s *Server) handleV6SettingsGet(w http.ResponseWriter, _ *http.Request) {
-	tmdbDefault := "https" + "://api.themoviedb.org/3"
-	tmdbAlt := "https" + "://api.tmdb.org/3"
-	tmdbBase := strings.TrimSpace(os.Getenv("AUTOMEDIA_TMDB_BASE_URL"))
-	if s.tmdbClient != nil && s.tmdbClient.BaseURL() != "" {
-		tmdbBase = s.tmdbClient.BaseURL()
-	}
-	if tmdbBase == "" {
-		tmdbBase = tmdbDefault
-	}
-	choices := []string{tmdbDefault, tmdbAlt}
-	if tmdbBase != tmdbDefault && tmdbBase != tmdbAlt {
-		choices = append(choices, tmdbBase)
-	}
-	tmdbUseProxy := strings.EqualFold(os.Getenv("AUTOMEDIA_TMDB_USE_PROXY"), "true") || os.Getenv("AUTOMEDIA_TMDB_USE_PROXY") == "1"
-	pansouURL := strings.TrimSpace(os.Getenv("AUTOMEDIA_PANSOU_URL"))
-	if s.psClient != nil && s.psClient.BaseURL() != "" {
-		pansouURL = s.psClient.BaseURL()
-	}
-	pansouTokenConfigured := (s.psClient != nil && s.psClient.HasToken()) || os.Getenv("AUTOMEDIA_PANSOU_TOKEN") != ""
-	tmdbConfigured := s.tmdbClient != nil || os.Getenv("AUTOMEDIA_TMDB_API_KEY") != ""
-
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"assetDelivery":             map[string]any{},
-		"inventory":                 map[string]any{},
-		"tmdbAPIKeyConfigured":      tmdbConfigured,
-		"redirectBaseURL":           "",
-		"tmdbAPIBaseURL":            tmdbBase,
-		"tmdbAPIBaseURLChoices":     choices,
-		"tmdbUseProxy":              tmdbUseProxy,
-		"pansouAPIAddress":          pansouURL,
-		"pansouTokenConfigured":     pansouTokenConfigured,
-		"monitoredTgChannels":       "",
-		"strReplaceRules":           []any{},
-		"httpProxy":                 os.Getenv("HTTP_PROXY"),
-		"tempDir":                   "/MediaTemp",
-		"targetDir":                 "/Media",
-		"localMediaRoot":            "/media",
-		"enableTgNotify":            false,
-		"enableTgIntake":            false,
-		"tgBotTokenConfigured":      os.Getenv("AUTOMEDIA_TG_BOT_TOKEN") != "",
-		"tgChatId":                  os.Getenv("AUTOMEDIA_TG_CHAT_ID"),
-		"telegramUserAPIConfigured": false,
-		"resourcePrewarmScope":      "enabled",
-		"organizeDedupeRule":        "replace_higher",
-		"jobRetentionDays":          14,
-		"taskEventRetentionDays":    14,
-		"logBufferSize":             500,
-	})
-}
-
-func (s *Server) handleV6TestPansou(w http.ResponseWriter, r *http.Request) {
-	if s.psClient == nil || s.psClient.BaseURL() == "" {
-		WriteJSON(w, http.StatusOK, map[string]any{
-			"status":       "error",
-			"message":      "未配置盘搜 API 地址",
-			"authEnabled":  false,
-			"pluginCount":  0,
-			"channelCount": 0,
-			"plugins":      []string{},
-			"channels":     []string{},
-		})
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-	defer cancel()
-	info, err := s.psClient.HealthDetails(ctx)
-	if err != nil {
-		WriteJSON(w, http.StatusOK, map[string]any{
-			"status":       "error",
-			"message":      fmt.Sprintf("盘搜连接失败：%v", err),
-			"authEnabled":  false,
-			"pluginCount":  0,
-			"channelCount": 0,
-			"plugins":      []string{},
-			"channels":     []string{},
-		})
-		return
-	}
-	plugins := info.Plugins
-	if plugins == nil {
-		plugins = []string{}
-	}
-	channels := info.Channels
-	if channels == nil {
-		channels = []string{}
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"status":       "ok",
-		"message":      fmt.Sprintf("连接正常 · %d 个插件 · %d 个频道", info.PluginCount, info.ChannelCount),
-		"authEnabled":  info.AuthEnabled,
-		"pluginCount":  info.PluginCount,
-		"channelCount": info.ChannelCount,
-		"plugins":      plugins,
-		"channels":     channels,
-	})
-}
-
-func (s *Server) handleV6TestTMDB(w http.ResponseWriter, r *http.Request) {
-	if s.tmdbClient == nil {
-		WriteJSON(w, http.StatusOK, map[string]any{
-			"status":  "error",
-			"message": "未配置 TMDB API Key",
-		})
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-	defer cancel()
-	if err := s.tmdbClient.Ping(ctx); err != nil {
-		WriteJSON(w, http.StatusOK, map[string]any{
-			"status":  "error",
-			"message": fmt.Sprintf("TMDB 连接失败：%v", err),
-		})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"status":  "ok",
-		"message": "TMDB 连接正常",
 	})
 }
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/adapter/pansou"
@@ -25,6 +26,7 @@ type Server struct {
 	store      *db.DualStore
 	orch       *orchestrator.Orchestrator
 	logs       *logbuf.Buffer
+	clientMu   sync.RWMutex
 	tmdbClient *tmdb.Client
 	psClient   *pansou.Client
 	v6         *v6CompatState

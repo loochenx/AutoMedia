@@ -828,3 +828,123 @@ func TestV6SubscriptionEditAndEpisodeIdentity(t *testing.T) {
 		t.Fatalf("DELETE numbering review = %d, body = %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestV6SettingsPersistenceAndHotReload(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenDualStore: %v", err)
+	}
+	defer ds.Close(ctx)
+
+	pansouSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","auth_enabled":true,"plugin_count":8,"channel_count":15,"plugins":["p1"],"channels":["c1"]}`))
+	}))
+	defer pansouSrv.Close()
+
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"images":{}}`))
+	}))
+	defer tmdbSrv.Close()
+
+	lm := lifecycle.NewManager()
+	sse := NewSSEHub()
+	logs := logbuf.New(100)
+	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
+	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	srv.AttachStore(ds)
+	srv.AttachLogBuffer(logs)
+	h := srv.Handler()
+
+	// Login
+	loginBody, _ := json.Marshal(map[string]any{"username": "automedia", "password": "automedia"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(loginBody))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	var loginResp struct {
+		CSRFToken string `json:"csrfToken"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+	cookie := rr.Result().Cookies()[0]
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		rq := httptest.NewRequest(method, path, rdr)
+		rq.AddCookie(cookie)
+		if method != http.MethodGet {
+			rq.Header.Set("X-CSRF-Token", loginResp.CSRFToken)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, rq)
+		return rec
+	}
+
+	// 1. Invalid path or URL must return 400
+	if rec := doReq(http.MethodPatch, "/api/v1/settings", map[string]any{"tempDir": "relative/path"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for relative tempDir, got %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPatch, "/api/v1/settings", map[string]any{"redirectBaseURL": "not-a-url"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid redirectBaseURL, got %d", rec.Code)
+	}
+
+	// 2. PATCH settings persists paths, retention, resources, PanSou, TMDB, Telegram and hot-reloads clients
+	rec := doReq(http.MethodPatch, "/api/v1/settings", map[string]any{
+		"tempDir":                "/MediaTemp2",
+		"targetDir":              "/Media2",
+		"localMediaRoot":         "/mnt/media",
+		"redirectBaseURL":        "http://192.168.0.4:1159",
+		"pansouAPIAddress":       pansouSrv.URL,
+		"pansouToken":            "secret-pansou-token",
+		"tmdbAPIKey":             "secret-tmdb-key",
+		"tmdbAPIBaseURL":         tmdbSrv.URL,
+		"tgBotToken":             "secret-tg-token",
+		"tgChatId":               "123456",
+		"enableTgIntake":         true,
+		"resourcePrewarmScope":   "missing",
+		"organizeDedupeRule":     "size",
+		"jobRetentionDays":       90,
+		"taskEventRetentionDays": 30,
+		"logBufferSize":          5000,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"ok"`) {
+		t.Fatalf("PATCH settings = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. GET settings returns persisted values and masks all secrets
+	rec = doReq(http.MethodGet, "/api/v1/settings", nil)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "/MediaTemp2") || !strings.Contains(body, `"jobRetentionDays":90`) || !strings.Contains(body, `"pansouTokenConfigured":true`) || !strings.Contains(body, `"tmdbAPIKeyConfigured":true`) {
+		t.Fatalf("GET settings = %d, body = %s", rec.Code, body)
+	}
+	if strings.Contains(body, "secret-pansou-token") || strings.Contains(body, "secret-tmdb-key") || strings.Contains(body, "secret-tg-token") {
+		t.Fatalf("settings leaked raw secret: %s", body)
+	}
+
+	// 4. Test hot-reloaded PanSou, TMDB & Telegram endpoints
+	if rec := doReq(http.MethodPost, "/api/v1/settings/test/pansou", map[string]any{}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"pluginCount":8`) {
+		t.Fatalf("test pansou = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/settings/test/tmdb", map[string]any{}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"ok"`) {
+		t.Fatalf("test tmdb = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/settings/test/telegram", map[string]any{}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"ok"`) {
+		t.Fatalf("test telegram = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Clear secrets flags work cleanly
+	if rec := doReq(http.MethodPatch, "/api/v1/settings", map[string]any{"clearPansouToken": true, "clearTMDBAPIKey": true, "clearTgBotToken": true}); rec.Code != http.StatusOK {
+		t.Fatalf("clear secrets = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodGet, "/api/v1/settings", nil)
+	if strings.Contains(rec.Body.String(), `"pansouTokenConfigured":true`) || strings.Contains(rec.Body.String(), `"tmdbAPIKeyConfigured":true`) || strings.Contains(rec.Body.String(), `"tgBotTokenConfigured":true`) {
+		t.Fatalf("expected cleared secrets, got %s", rec.Body.String())
+	}
+}
