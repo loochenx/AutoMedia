@@ -146,12 +146,13 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionArchive))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}/tmdb-siblings", s.withV6Auth(s.handleV6SubscriptionSiblings))
 
-	// Library
+	// Library & Assets Overview
 	s.mux.HandleFunc("GET /api/v1/library", s.withV6Auth(s.handleV6LibraryList))
 	s.mux.HandleFunc("GET /api/v1/library/options", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, []any{})
 	}))
 	s.mux.HandleFunc("GET /api/v1/library/{id}", s.withV6Auth(s.handleV6LibraryDetail))
+	s.mux.HandleFunc("GET /api/v1/assets/overview", s.withV6Auth(s.handleV6AssetsOverview))
 
 	// Jobs & Reviews Inbox
 	s.mux.HandleFunc("GET /api/v1/jobs/summary", s.withV6Auth(s.handleV6JobsSummary))
@@ -411,6 +412,22 @@ func (s *Server) handleV6TelegramStats(w http.ResponseWriter, _ *http.Request) {
 		"channelCount": 0,
 		"messageCount": 0,
 		"lastSyncAt":   nil,
+	})
+}
+
+func (s *Server) handleV6AssetsOverview(w http.ResponseWriter, _ *http.Request) {
+	var present int
+	if s.store != nil && s.store.Core != nil {
+		_ = s.store.Core.ReadDB().QueryRow(`SELECT COUNT(*) FROM media_asset WHERE status = 'active'`).Scan(&present)
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"configured":        true,
+		"ready":             true,
+		"rootPath":          "/Media",
+		"presentAssetCount": present,
+		"missingAssetCount": 0,
+		"issueCount":        0,
+		"latestScan":        nil,
 	})
 }
 
@@ -735,18 +752,24 @@ func (s *Server) handleV6LibraryList(w http.ResponseWriter, r *http.Request) {
 		limit = l
 	}
 
-	sqlQuery := `SELECT id, media_type, primary_tmdb_id, title, original_title, poster_path, updated_at FROM media_work WHERE 1=1`
+	sqlQuery := `
+		SELECT w.id, w.media_type, w.primary_tmdb_id, w.title, w.original_title,
+		       w.year, w.poster_path, w.updated_at,
+		       (SELECT COUNT(DISTINCT a.episode_id) FROM media_asset a WHERE a.work_id = w.id AND a.status = 'active') AS present_count,
+		       EXISTS(SELECT 1 FROM subscription s WHERE s.work_id = w.id AND s.status = 'active') AS sub_tracked
+		FROM media_work w
+		WHERE 1=1`
 	args := make([]any, 0)
 	if q != "" {
-		sqlQuery += ` AND (title LIKE ? OR original_title LIKE ?)`
+		sqlQuery += ` AND (w.title LIKE ? OR w.original_title LIKE ?)`
 		pat := "%" + q + "%"
 		args = append(args, pat, pat)
 	}
 	if kind == "tv" || kind == "movie" {
-		sqlQuery += ` AND media_type = ?`
+		sqlQuery += ` AND w.media_type = ?`
 		args = append(args, kind)
 	}
-	sqlQuery += ` ORDER BY updated_at DESC LIMIT ?`
+	sqlQuery += ` ORDER BY present_count DESC, w.updated_at DESC LIMIT ?`
 	args = append(args, limit)
 
 	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), sqlQuery, args...)
@@ -754,17 +777,32 @@ func (s *Server) handleV6LibraryList(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 		for rows.Next() {
 			var id, mediaType, title, origTitle, posterPath, updatedAt string
-			var tmdbID int
-			if rows.Scan(&id, &mediaType, &tmdbID, &title, &origTitle, &posterPath, &updatedAt) == nil {
+			var tmdbID, presentCount, subTracked int
+			var year sql.NullInt64
+			if rows.Scan(&id, &mediaType, &tmdbID, &title, &origTitle, &year, &posterPath, &updatedAt, &presentCount, &subTracked) == nil {
+				var prodYear any
+				if year.Valid && year.Int64 > 0 {
+					prodYear = year.Int64
+				}
+				status := "in_library"
+				if mediaType == "movie" && presentCount > 0 {
+					status = "complete"
+				} else if mediaType == "tv" && subTracked == 1 && presentCount > 0 {
+					status = "current_complete"
+				}
 				items = append(items, map[string]any{
-					"id":            id,
-					"kind":          mediaType,
-					"tmdbId":        tmdbID,
-					"title":         title,
-					"originalTitle": origTitle,
-					"posterURL":     formatPosterURL(posterPath),
-					"status":        "in_library",
-					"updatedAt":     updatedAt,
+					"id":                  id,
+					"kind":                mediaType,
+					"tmdbId":              tmdbID,
+					"title":               title,
+					"originalTitle":       origTitle,
+					"productionYear":      prodYear,
+					"posterURL":           formatPosterURL(posterPath),
+					"status":              status,
+					"presentEpisodeCount": presentCount,
+					"subscriptionTracked": subTracked == 1,
+					"missingEpisodeCount": 0,
+					"updatedAt":           updatedAt,
 				})
 			}
 		}
@@ -784,29 +822,74 @@ func (s *Server) handleV6LibraryDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	var id, mediaType, title, origTitle, posterPath, updatedAt string
 	var tmdbID int
+	var year sql.NullInt64
 	err := s.store.Core.ReadDB().QueryRowContext(r.Context(),
-		`SELECT id, media_type, primary_tmdb_id, title, original_title, poster_path, updated_at FROM media_work WHERE id = ?`,
+		`SELECT id, media_type, primary_tmdb_id, title, original_title, year, poster_path, updated_at FROM media_work WHERE id = ?`,
 		itemID,
-	).Scan(&id, &mediaType, &tmdbID, &title, &origTitle, &posterPath, &updatedAt)
+	).Scan(&id, &mediaType, &tmdbID, &title, &origTitle, &year, &posterPath, &updatedAt)
 	if err != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体项目不存在"})
 		return
 	}
+	var prodYear any
+	if year.Valid && year.Int64 > 0 {
+		prodYear = year.Int64
+	}
+	episodes := make([]map[string]any, 0)
+	var latestSeason, latestEp any
+	epRows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
+		SELECT e.season_number, e.episode_number, e.title, e.air_date
+		FROM media_episode e
+		WHERE e.work_id = ?
+		  AND EXISTS(SELECT 1 FROM media_asset a WHERE a.episode_id = e.id AND a.status = 'active')
+		ORDER BY e.season_number ASC, e.episode_number ASC
+	`, id)
+	if err == nil {
+		defer epRows.Close()
+		for epRows.Next() {
+			var sn, en int
+			var epTitle, airDate string
+			if epRows.Scan(&sn, &en, &epTitle, &airDate) == nil {
+				if sn > 0 || en > 0 {
+					latestSeason = sn
+					latestEp = en
+				}
+				episodes = append(episodes, map[string]any{
+					"season":   sn,
+					"episode":  en,
+					"title":    epTitle,
+					"airDate":  airDate,
+					"aired":    true,
+					"airState": "due",
+					"status":   "completed",
+					"taskId":   nil,
+				})
+			}
+		}
+	}
+	var subTracked int
+	_ = s.store.Core.ReadDB().QueryRowContext(r.Context(),
+		`SELECT EXISTS(SELECT 1 FROM subscription WHERE work_id = ? AND status = 'active')`, id,
+	).Scan(&subTracked)
+
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"id":                        id,
 		"kind":                      mediaType,
 		"tmdbId":                    tmdbID,
 		"title":                     title,
 		"originalTitle":             origTitle,
+		"productionYear":            prodYear,
 		"posterURL":                 formatPosterURL(posterPath),
 		"status":                    "in_library",
-		"presentEpisodeCount":       0,
-		"expectedEpisodeCount":      0,
-		"expectedEpisodeCountKnown": false,
+		"presentEpisodeCount":       len(episodes),
+		"expectedEpisodeCount":      len(episodes),
+		"expectedEpisodeCountKnown": len(episodes) > 0,
 		"missingEpisodeCount":       0,
 		"activeTaskCount":           0,
-		"subscriptionTracked":       true,
-		"episodes":                  []any{},
+		"subscriptionTracked":       subTracked == 1,
+		"latestEpisodeSeason":       latestSeason,
+		"latestEpisodeNumber":       latestEp,
+		"episodes":                  episodes,
 		"prewarm":                   map[string]any{"status": "untracked", "lastCompletedAt": nil, "resultCount": 0},
 		"updatedAt":                 updatedAt,
 	})

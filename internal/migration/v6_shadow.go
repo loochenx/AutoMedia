@@ -6,11 +6,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"automedia/internal/storage/db"
 	_ "modernc.org/sqlite"
+)
+
+var (
+	reAssetTMDB = regexp.MustCompile(`\{tmdb-(\d+)\}`)
+	reAssetEp   = regexp.MustCompile(`(?i)S(\d{1,2})E(\d{1,4})`)
 )
 
 // ShadowReport summarizes a read-only audit or shadow migration from a v6.8 SQLite DB.
@@ -24,6 +31,7 @@ type ShadowReport struct {
 	SeasonAliasesFound int      `json:"season_aliases_found"`
 	CloudDrivesFound   int      `json:"cloud_drives_found"`
 	MediaAssetsSeen    int      `json:"media_assets_seen"`
+	AssetsMigrated     int      `json:"assets_migrated"`
 	PathMappingsFound  int      `json:"path_mappings_found"`
 	DeadLinksSeeded    int      `json:"dead_links_seeded"`
 	CompletedTasksSeen int      `json:"completed_tasks_seen"`
@@ -43,6 +51,7 @@ type v6Sub struct {
 	BestVersion   bool
 	Resolution    sql.NullString
 	PosterPath    sql.NullString
+	Year          int
 	CreatedAt     string
 }
 
@@ -65,6 +74,14 @@ type v6CloudDrive struct {
 	CreatedAt string `json:"createdAt"`
 }
 
+type v6PresentAsset struct {
+	ID      string
+	Path    string
+	TMDBID  int
+	Season  int
+	Episode int
+}
+
 type v6PathMap struct {
 	DriveID   string
 	RuleID    string
@@ -78,7 +95,7 @@ type v6DeadLink struct {
 }
 
 // RunV6ShadowMigration opens the v6.8 SQLite database strictly in read-only mode,
-// audits all subscriptions, siblings, cloud drives, path mappings, task counts, and permanent dead links,
+// audits all subscriptions, siblings, cloud drives, media assets, path mappings, task counts, and permanent dead links,
 // and optionally materializes them into a fresh v7.0 DualStore without touching v6.8.
 func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool) (ShadowReport, error) {
 	report := ShadowReport{
@@ -102,6 +119,15 @@ func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRu
 	report.Warnings = append(report.Warnings, subWarnings...)
 	report.SubscriptionsFound = len(subs)
 
+	catalogYears := readV6CatalogYears(ctx, src)
+	for i := range subs {
+		if subs[i].Year == 0 {
+			if y, ok := catalogYears[subs[i].TMDBID]; ok {
+				subs[i].Year = y
+			}
+		}
+	}
+
 	siblings, _ := readV6Siblings(ctx, src)
 	report.SiblingsMigrated = len(siblings)
 
@@ -109,7 +135,9 @@ func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRu
 	report.CloudDrivesFound = len(drives)
 
 	_ = src.QueryRowContext(ctx, `SELECT COUNT(*) FROM season_alias`).Scan(&report.SeasonAliasesFound)
-	_ = src.QueryRowContext(ctx, `SELECT COUNT(*) FROM media_asset WHERE state = 'present'`).Scan(&report.MediaAssetsSeen)
+
+	presentAssets := readV6PresentAssets(ctx, src)
+	report.MediaAssetsSeen = len(presentAssets)
 
 	pathMaps, err := readV6PathMappings(ctx, src)
 	if err == nil {
@@ -125,8 +153,9 @@ func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRu
 	report.CompletedTasksSeen = completed
 	report.ActiveTasksSeen = active
 
-	// Deduplicate works by (media_type, primary_tmdb_id)
+	// Deduplicate works by (media_type, primary_tmdb_id) and index by tmdb_id for asset attachment.
 	workMap := make(map[string]v6Sub)
+	workByTMDB := make(map[int]string)
 	for _, s := range subs {
 		if s.TMDBID <= 0 {
 			report.Warnings = append(report.Warnings, fmt.Sprintf("subscription %s (%s) missing valid tmdb_id", s.ID, s.Title))
@@ -136,9 +165,19 @@ func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRu
 		workID := fmt.Sprintf("%s:%d", mediaType, s.TMDBID)
 		if _, exists := workMap[workID]; !exists {
 			workMap[workID] = s
+			workByTMDB[s.TMDBID] = workID
 		}
 	}
 	report.WorksMigrated = len(workMap)
+
+	// Filter assets belonging to migrated works.
+	matchedAssets := make([]v6PresentAsset, 0)
+	for _, a := range presentAssets {
+		if _, ok := workByTMDB[a.TMDBID]; ok {
+			matchedAssets = append(matchedAssets, a)
+		}
+	}
+	report.AssetsMigrated = len(matchedAssets)
 
 	if dryRun {
 		return report, nil
@@ -155,14 +194,18 @@ func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRu
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
-	// 1. Seed core.db: media_work, subscription, tmdb_sibling, and app_config.
+	// 1. Seed core.db: media_work, subscription, tmdb_sibling, media_episode, media_asset, and app_config.
 	if err := ds.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		for workID, w := range workMap {
 			mediaType := normalizeMediaType(w.Kind)
+			var yearVal any
+			if w.Year > 0 {
+				yearVal = w.Year
+			}
 			if _, err := tx.ExecContext(ctx,
-				`INSERT OR IGNORE INTO media_work (id, media_type, primary_tmdb_id, title, original_title, poster_path, updated_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				workID, mediaType, w.TMDBID, w.Title, w.OriginalTitle, w.PosterPath.String, nowStr,
+				`INSERT OR IGNORE INTO media_work (id, media_type, primary_tmdb_id, title, original_title, year, poster_path, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				workID, mediaType, w.TMDBID, w.Title, w.OriginalTitle, yearVal, w.PosterPath.String, nowStr,
 			); err != nil {
 				return fmt.Errorf("insert media_work %s: %w", workID, err)
 			}
@@ -226,6 +269,25 @@ func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRu
 			}
 		}
 
+		for _, a := range matchedAssets {
+			workID := workByTMDB[a.TMDBID]
+			epID := fmt.Sprintf("%s:S%02dE%02d", workID, a.Season, a.Episode)
+			if _, err := tx.ExecContext(ctx,
+				`INSERT OR IGNORE INTO media_episode (id, work_id, season_number, episode_number, title)
+				 VALUES (?, ?, ?, ?, ?)`,
+				epID, workID, a.Season, a.Episode, fmt.Sprintf("第 %d 集", a.Episode),
+			); err != nil {
+				return fmt.Errorf("insert media_episode %s: %w", epID, err)
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT OR IGNORE INTO media_asset (id, work_id, episode_id, provider, remote_id, remote_path, strm_path, status, created_at, updated_at)
+				 VALUES (?, ?, ?, 'pan115', ?, ?, ?, 'active', ?, ?)`,
+				a.ID, workID, epID, a.ID, a.Path, a.Path, nowStr, nowStr,
+			); err != nil {
+				return fmt.Errorf("insert media_asset %s: %w", a.ID, err)
+			}
+		}
+
 		if len(drives) > 0 {
 			raw, _ := json.Marshal(drives)
 			if _, err := tx.ExecContext(ctx,
@@ -271,12 +333,79 @@ func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRu
 	return report, nil
 }
 
+func parseYear(dateStr string) int {
+	s := strings.TrimSpace(dateStr)
+	if len(s) < 4 {
+		return 0
+	}
+	y, err := strconv.Atoi(s[:4])
+	if err != nil || y < 1900 || y > 2100 {
+		return 0
+	}
+	return y
+}
+
+func readV6CatalogYears(ctx context.Context, src *sql.DB) map[int]int {
+	out := make(map[int]int)
+	rows, err := src.QueryContext(ctx, `SELECT tmdb_id, COALESCE(first_air_date, release_date, '') FROM catalog_media`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var tid int
+		var dt string
+		if rows.Scan(&tid, &dt) == nil && tid > 0 {
+			if y := parseYear(dt); y > 0 {
+				out[tid] = y
+			}
+		}
+	}
+	return out
+}
+
+func readV6PresentAssets(ctx context.Context, src *sql.DB) []v6PresentAsset {
+	out := make([]v6PresentAsset, 0)
+	rows, err := src.QueryContext(ctx, `SELECT id, path FROM media_asset WHERE state = 'present'`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, p string
+		if rows.Scan(&id, &p) != nil {
+			continue
+		}
+		m := reAssetTMDB.FindStringSubmatch(p)
+		if len(m) < 2 {
+			continue
+		}
+		tid, err := strconv.Atoi(m[1])
+		if err != nil || tid <= 0 {
+			continue
+		}
+		season, episode := 0, 0
+		if em := reAssetEp.FindStringSubmatch(p); len(em) >= 3 {
+			season, _ = strconv.Atoi(em[1])
+			episode, _ = strconv.Atoi(em[2])
+		}
+		out = append(out, v6PresentAsset{
+			ID:      id,
+			Path:    p,
+			TMDBID:  tid,
+			Season:  season,
+			Episode: episode,
+		})
+	}
+	return out
+}
+
 func readV6Subscriptions(ctx context.Context, src *sql.DB) ([]v6Sub, []string, error) {
-	// Try rich v6.8 columns first; fall back to minimal columns for unit tests / older snapshots.
 	rows, err := src.QueryContext(ctx,
 		`SELECT id, title, COALESCE(original_title, ''), tmdb_id, season, kind, enabled,
 		        CASE WHEN archived_at IS NOT NULL AND archived_at != '' THEN 1 ELSE 0 END,
-		        COALESCE(best_version, 0), resolution, poster_path, created_at
+		        COALESCE(best_version, 0), resolution, poster_path,
+		        COALESCE(first_air_date, release_date, ''), created_at
 		 FROM subscription ORDER BY created_at ASC`,
 	)
 	rich := true
@@ -296,14 +425,16 @@ func readV6Subscriptions(ctx context.Context, src *sql.DB) ([]v6Sub, []string, e
 	for rows.Next() {
 		var s v6Sub
 		var enabledInt, archivedInt, bestInt int
+		var dateStr string
 		var created sql.NullString
 		if rich {
-			if err := rows.Scan(&s.ID, &s.Title, &s.OriginalTitle, &s.TMDBID, &s.Season, &s.Kind, &enabledInt, &archivedInt, &bestInt, &s.Resolution, &s.PosterPath, &created); err != nil {
+			if err := rows.Scan(&s.ID, &s.Title, &s.OriginalTitle, &s.TMDBID, &s.Season, &s.Kind, &enabledInt, &archivedInt, &bestInt, &s.Resolution, &s.PosterPath, &dateStr, &created); err != nil {
 				warnings = append(warnings, "skipped malformed subscription row: "+err.Error())
 				continue
 			}
 			s.Archived = archivedInt != 0
 			s.BestVersion = bestInt != 0
+			s.Year = parseYear(dateStr)
 		} else {
 			if err := rows.Scan(&s.ID, &s.Title, &s.TMDBID, &s.Season, &s.Kind, &enabledInt, &created); err != nil {
 				warnings = append(warnings, "skipped malformed subscription row: "+err.Error())
