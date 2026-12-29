@@ -69,6 +69,16 @@ func (s *Server) registerV6UpgradeAndStorageRoutes() {
 	s.mux.HandleFunc("GET /api/v1/upgrade-runs", s.withV6Auth(s.handleV6UpgradeRunsLegacy))
 	s.mux.HandleFunc("POST /api/v1/upgrade-runs", s.withV6Auth(s.handleV6UpgradeRunCreate))
 	s.mux.HandleFunc("GET /api/v1/upgrade-runs/{id}", s.withV6Auth(s.handleV6UpgradeRunDetail))
+	s.mux.HandleFunc("GET /api/v1/upgrade-runs/{key}/items/{item_id}/catalog-candidates", s.withV6Auth(s.handleV6UpgradeItemCatalogCandidates))
+	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/items/{item_id}/acquisition-preview", s.withV6Auth(s.handleV6UpgradeItemAcquisitionPreview))
+	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/items/{item_id}/acquisition-confirm", s.withV6Auth(s.handleV6UpgradeItemAcquisitionConfirm))
+	s.mux.HandleFunc("GET /api/v1/upgrade-runs/{key}/acquisition-operations/{operation_id}", s.withV6Auth(s.handleV6UpgradeAcquisitionOperationReceipt))
+	s.mux.HandleFunc("GET /api/v1/upgrade-runs/{key}/acquisition-groups", s.withV6Auth(s.handleV6UpgradeAcquisitionGroups))
+	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/acquisition-group-preview", s.withV6Auth(s.handleV6UpgradeAcquisitionGroupPreview))
+	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/acquisition-group-confirm", s.withV6Auth(s.handleV6UpgradeAcquisitionGroupConfirm))
+	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/items/{item_id}/inspect-tracks", s.withV6Auth(s.handleV6UpgradeItemInspectTracks))
+	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/cancel", s.withV6Auth(s.handleV6UpgradeRunCancel))
+	s.mux.HandleFunc("POST /api/v1/upgrade-runs/{key}/confirm", s.withV6Auth(s.handleV6UpgradeRunConfirm))
 
 	// Storage Resources & Recycle Bin
 	s.mux.HandleFunc("GET /api/v1/storage/resources", s.withV6Auth(s.handleV6StorageResources))
@@ -436,11 +446,48 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 	skipped := 0
 	review := 0
 
+	// Preload unverified candidate assets and discovered_resource catalog hints for this work
+	type candAsset struct {
+		id        string
+		episodeID string
+		path      string
+		size      int64
+		res       string
+		hdr       string
+		bitDepth  int
+	}
+	candByEpisode := make(map[string][]candAsset)
+	if s.store != nil && s.store.Core != nil && tmdbID > 0 {
+		if crows, cerr := s.store.Core.ReadDB().QueryContext(ctx, `
+			SELECT id, COALESCE(episode_id, ''), remote_path, strm_path, COALESCE(file_size_bytes, 0),
+			       COALESCE(resolution, ''), COALESCE(hdr_format, ''), COALESCE(bit_depth, 0)
+			FROM media_asset
+			WHERE work_id = ? AND status = 'unverified'
+			ORDER BY updated_at DESC
+			LIMIT 200
+		`, workID); cerr == nil {
+			defer crows.Close()
+			for crows.Next() {
+				var ca candAsset
+				var rp, sp string
+				if crows.Scan(&ca.id, &ca.episodeID, &rp, &sp, &ca.size, &ca.res, &ca.hdr, &ca.bitDepth) != nil {
+					continue
+				}
+				ca.path = strings.TrimSpace(sp)
+				if ca.path == "" {
+					ca.path = strings.TrimSpace(rp)
+				}
+				candByEpisode[ca.episodeID] = append(candByEpisode[ca.episodeID], ca)
+			}
+		}
+	}
+	hasCatalogCandidates := !s.isShadowMode() && len(s.queryCatalogCandidatesForWork(ctx, workID)) > 0
+
 	if s.store != nil && s.store.Core != nil && tmdbID > 0 {
 		rows, err := s.store.Core.ReadDB().QueryContext(ctx, `
-			SELECT a.id, a.remote_path, a.strm_path, COALESCE(a.file_size_bytes, 0),
+			SELECT a.id, COALESCE(a.episode_id, ''), a.remote_path, a.strm_path, COALESCE(a.file_size_bytes, 0),
 			       COALESCE(a.resolution, ''), COALESCE(a.hdr_format, ''), COALESCE(a.bit_depth, 0),
-			       COALESCE(e.season_number, 0)
+			       COALESCE(a.provider_meta_json, '{}'), COALESCE(e.season_number, 0)
 			FROM media_asset a
 			LEFT JOIN media_episode e ON e.id = a.episode_id
 			WHERE a.work_id = ? AND a.status = 'active'
@@ -450,10 +497,10 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
-				var aid, rPath, sPath, res, hdr string
+				var aid, epID, rPath, sPath, res, hdr, metaJSON string
 				var sizeBytes int64
 				var bitDepth, sn int
-				if rows.Scan(&aid, &rPath, &sPath, &sizeBytes, &res, &hdr, &bitDepth, &sn) != nil {
+				if rows.Scan(&aid, &epID, &rPath, &sPath, &sizeBytes, &res, &hdr, &bitDepth, &metaJSON, &sn) != nil {
 					continue
 				}
 				if len(assetSet) > 0 && !assetSet[aid] {
@@ -465,6 +512,13 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 				displayPath := strings.TrimSpace(sPath)
 				if displayPath == "" {
 					displayPath = strings.TrimSpace(rPath)
+				}
+				ownership := "system"
+				var meta map[string]any
+				if json.Unmarshal([]byte(metaJSON), &meta) == nil {
+					if ow, ok := meta["ownership"].(string); ok && ow != "" {
+						ownership = ow
+					}
 				}
 				var resNum any
 				if strings.Contains(res, "2160") || strings.Contains(strings.ToUpper(res), "4K") {
@@ -482,15 +536,62 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 				if sizeBytes > 0 {
 					sizeVal = sizeBytes
 				}
+
+				options := make([]any, 0)
+				var candidatePath any
+				for _, ca := range candByEpisode[epID] {
+					if candidatePath == nil {
+						candidatePath = ca.path
+					}
+					specs := parseSpecHints(ca.path)
+					if strings.Contains(ca.res, "2160") || strings.Contains(strings.ToUpper(ca.res), "4K") {
+						specs["resolution"] = 2160
+					} else if strings.Contains(ca.res, "1080") {
+						specs["resolution"] = 1080
+					}
+					if ca.bitDepth > 0 {
+						specs["depth"] = ca.bitDepth
+					}
+					if ca.hdr != "" {
+						specs["dynamic"] = ca.hdr
+					}
+					options = append(options, map[string]any{
+						"fileId":     ca.id,
+						"path":       ca.path,
+						"size":       ca.size,
+						"specs":      specs,
+						"reason":     "candidate_available",
+						"selectable": true,
+						"evidence":   "filename",
+					})
+				}
+
+				itemState := "skipped"
+				itemReason := "already_satisfied"
+				if s.isShadowMode() {
+					itemReason = "影子只读预览：已核对当前入库规格，暂未发现待替换候选"
+				}
+				if len(options) > 0 {
+					itemState = "review"
+					itemReason = "candidate_available"
+					review++
+				} else if hasCatalogCandidates {
+					itemState = "search"
+					itemReason = "catalog_candidate_available"
+					review++
+				} else {
+					skipped++
+				}
+
 				items = append(items, map[string]any{
 					"id":         "item_" + aid,
 					"asset_id":   aid,
 					"path":       displayPath,
-					"candidate":  nil,
+					"candidate":  candidatePath,
 					"file_id":    aid,
 					"version_id": aid,
-					"reason":     "影子只读预览：已核对当前入库规格，暂未发现待替换候选",
-					"state":      "skipped",
+					"reason":     itemReason,
+					"state":      itemState,
 					"stale":      0,
 					"current": map[string]any{
 						"path": displayPath,
@@ -500,13 +601,12 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 							"dynamic":    emptyToNil(hdr),
 						},
 						"size":      sizeVal,
-						"ownership": "system",
+						"ownership": ownership,
 						"evidence":  "filename",
 					},
-					"options":      []any{},
+					"options":      options,
 					"acquisitions": []any{},
 				})
-				skipped++
 			}
 		}
 	}
@@ -765,7 +865,7 @@ func (s *Server) handleV6UpgradeRunDetail(w http.ResponseWriter, r *http.Request
 		"version":                run.Version,
 		"writesEnabled":          run.WritesEnabled,
 		"acquisitionEnabled":     !s.isShadowMode(),
-		"trackInspectionEnabled": false,
+		"trackInspectionEnabled": !s.isShadowMode(),
 		"policy":                 run.Policy,
 		"rule_id":                ruleIDVal,
 		"items":                  run.Items,
