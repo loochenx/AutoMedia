@@ -11,16 +11,19 @@ import (
 	"syscall"
 	"time"
 
+	"automedia/internal/adapter/emby"
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/adapter/tmdb"
 	"automedia/internal/api"
+	"automedia/internal/pipeline"
 	"automedia/internal/proxy"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/runtime/lifecycle"
 	"automedia/internal/runtime/logbuf"
 	"automedia/internal/runtime/orchestrator"
 	"automedia/internal/storage/db"
+	"automedia/internal/storage/pathmap"
 )
 
 const version = "7.0.0-alpha.3"
@@ -96,6 +99,46 @@ func main() {
 		ShadowMode: shadowMode,
 	})
 	orch.SetLogBuffer(logs)
+
+	cloudLibRoot := envOr("AUTOMEDIA_CLOUD_MEDIA_ROOT", "/Media")
+	cloudTempRoot := envOr("AUTOMEDIA_CLOUD_TEMP_ROOT", "/MediaTemp")
+	cloudRecycleRoot := envOr("AUTOMEDIA_CLOUD_RECYCLE_ROOT", "/MediaRecycle")
+	localSTRMRoot := envOr("AUTOMEDIA_LOCAL_STRM_ROOT", "/media")
+	embyMediaRoot := envOr("AUTOMEDIA_EMBY_MEDIA_ROOT", localSTRMRoot)
+	if pathResolver, pErr := pathmap.NewResolver(pathmap.Config{
+		CloudLibraryRoot: cloudLibRoot,
+		CloudTempRoot:    cloudTempRoot,
+		CloudRecycleRoot: cloudRecycleRoot,
+		LocalSTRMRoot:    localSTRMRoot,
+		EmbyMediaRoot:    embyMediaRoot,
+	}); pErr == nil {
+		var embyRefresher pipeline.EmbyRefresher
+		if embyURL := os.Getenv("AUTOMEDIA_EMBY_URL"); embyURL != "" && os.Getenv("AUTOMEDIA_EMBY_API_KEY") != "" {
+			embyRefresher = emby.NewClient(embyURL, os.Getenv("AUTOMEDIA_EMBY_API_KEY"), nil)
+		}
+		exec := pipeline.NewExecutor(
+			panClient,
+			panClient,
+			panCoord,
+			pathResolver,
+			orchestrator.NewSQLiteIntentStore(dualStore),
+			nil,
+			embyRefresher,
+			sse,
+		)
+		orch.SetDelivery(orchestrator.DeliveryDeps{
+			Executor:         exec,
+			DriveID:          os.Getenv("AUTOMEDIA_PAN115_DRIVE_ID"),
+			CloudLibraryRoot: cloudLibRoot,
+			CloudRecycleRoot: cloudRecycleRoot,
+			RedirectBaseURL:  os.Getenv("AUTOMEDIA_REDIRECT_BASE_URL"),
+			STRMKeyPath:      strmKeyPath,
+			PlayBaseURL:      envOr("AUTOMEDIA_PLAY_BASE_URL", "/proxy/play"),
+		})
+	} else {
+		slog.Warn("failed to initialize pathmap resolver; auto-chase delivery disabled", "error", pErr)
+	}
+
 	orch.Start()
 	lm.Register("orchestrator", orch.Stop)
 

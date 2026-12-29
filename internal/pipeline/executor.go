@@ -65,13 +65,17 @@ type BatchExecutionRequest struct {
 	WorkCtx        identity.WorkContext
 	Targets        map[string]EpisodeOrderTarget // keyed by CanonicalEpisodeID
 	RecycleDirPath string
-	PlayBaseURL    string // configured proxy play endpoint base
+	PlayBaseURL    string // fallback proxy play endpoint base when STRMURLBuilder is nil
+	// STRMURLBuilder optionally builds a signed v6.8-compatible /redirect URL for each delivered file.
+	STRMURLBuilder func(formalCloudPath string, file storage.RemoteFile) (string, error)
 }
 
 type DeliveredEpisode struct {
 	OrderID            string
 	CanonicalEpisodeID string
 	RemoteID           string
+	Pickcode           string
+	SizeBytes          int64
 	FormalCloudPath    string
 	LocalSTRMPath      string
 	ReplacedOldID      string
@@ -225,7 +229,7 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 
 	// Step 5: Organize (Core 1 deterministic resolution + selective extraction + wash spec check).
 	for _, f := range files {
-		if f.IsDir {
+		if f.IsDir || !isVideoFileName(f.Name) {
 			continue
 		}
 		resolved := identity.ResolveDeterministically(req.WorkCtx, identity.ResolveInput{
@@ -279,7 +283,15 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		if err != nil {
 			return res, err
 		}
-		playURL := fmt.Sprintf("%s/%s", strings.TrimRight(req.PlayBaseURL, "/"), f.RemoteID)
+		var playURL string
+		if req.STRMURLBuilder != nil {
+			playURL, err = req.STRMURLBuilder(formalCloudPath, f)
+			if err != nil {
+				return res, err
+			}
+		} else {
+			playURL = fmt.Sprintf("%s/%s", strings.TrimRight(req.PlayBaseURL, "/"), f.RemoteID)
+		}
 		if err := strm.WriteAtomic(localSTRM, playURL); err != nil {
 			return res, err
 		}
@@ -307,10 +319,16 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			}
 		}
 
+		pc := ""
+		if f.ProviderMeta != nil {
+			pc = f.ProviderMeta["pickcode"]
+		}
 		res.Delivered = append(res.Delivered, DeliveredEpisode{
 			OrderID:            target.OrderID,
 			CanonicalEpisodeID: resolved.CanonicalEpisodeID,
 			RemoteID:           f.RemoteID,
+			Pickcode:           pc,
+			SizeBytes:          f.SizeBytes,
 			FormalCloudPath:    formalCloudPath,
 			LocalSTRMPath:      localSTRM,
 			ReplacedOldID:      replacedOld,
@@ -343,5 +361,14 @@ func (e *Executor) markState(ctx context.Context, transferID string, state Trans
 func (e *Executor) publish(eventType string, payload any) {
 	if e.events != nil {
 		e.events.Publish(eventType, payload)
+	}
+}
+
+func isVideoFileName(name string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(name))) {
+	case ".mkv", ".mp4", ".avi", ".mov", ".ts", ".m2ts", ".flv", ".wmv", ".webm", ".iso", ".rmvb":
+		return true
+	default:
+		return false
 	}
 }

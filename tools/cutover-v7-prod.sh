@@ -236,6 +236,10 @@ def put(k, v):
         env_map[k] = s
 
 put('AUTOMEDIA_SHADOW_MODE', 'false')
+put('AUTOMEDIA_REDIRECT_BASE_URL', cfg.get('redirectBaseURL'))
+put('AUTOMEDIA_CLOUD_MEDIA_ROOT', cfg.get('targetDir') or '/Media')
+put('AUTOMEDIA_CLOUD_TEMP_ROOT', cfg.get('tempDir') or '/MediaTemp')
+put('AUTOMEDIA_LOCAL_STRM_ROOT', cfg.get('localMediaRoot') or '/media')
 put('AUTOMEDIA_TMDB_API_KEY', sec.get('tmdb.api_key'))
 put('AUTOMEDIA_TMDB_BASE_URL', cfg.get('tmdbAPIBaseURL'))
 put('AUTOMEDIA_TMDB_USE_PROXY', 'true' if cfg.get('tmdbUseProxy') else 'false')
@@ -246,16 +250,19 @@ put('HTTPS_PROXY', cfg.get('httpProxy'))
 
 cookie_val = ''
 ua_val = ''
+drive_id_val = ''
 db_path = live_data / 'automedia.sqlite'
 if db_path.exists():
     conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
     try:
         rows = conn.execute(
-            \"SELECT key, value FROM cloud_drive_config WHERE key IN ('cookie','userAgent') ORDER BY drive_id\"
+            \"SELECT drive_id, key, value FROM cloud_drive_config WHERE key IN ('cookie','userAgent') ORDER BY drive_id\"
         ).fetchall()
-        for k, v in rows:
+        for did, k, v in rows:
             if k == 'cookie' and not cookie_val and str(v or '').strip():
                 cookie_val = str(v).strip()
+                if not drive_id_val and str(did or '').strip():
+                    drive_id_val = str(did).strip()
             elif k == 'userAgent' and not ua_val and str(v or '').strip():
                 ua_val = str(v).strip()
     finally:
@@ -269,6 +276,7 @@ if not cookie_val:
 
 put('AUTOMEDIA_PAN115_COOKIE', cookie_val)
 put('AUTOMEDIA_PAN115_UA', ua_val)
+put('AUTOMEDIA_PAN115_DRIVE_ID', drive_id_val)
 
 lines = [f'{k}={v}' for k, v in env_map.items()]
 prod_env.write_text('\n'.join(lines) + '\n')
