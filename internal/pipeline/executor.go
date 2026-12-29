@@ -1,0 +1,388 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"automedia/internal/adapter/pan115"
+	"automedia/internal/adapter/storage"
+	"automedia/internal/adapter/strm"
+	"automedia/internal/identity"
+	"automedia/internal/storage/pathmap"
+)
+
+var (
+	ErrSpecNotMet = errors.New("wash file failed media spec verification")
+)
+
+// MediaSpec describes verified technical properties used for wash/upgrade gating.
+type MediaSpec struct {
+	Resolution string
+	HDRFormat  string
+	BitDepth   int
+}
+
+type SpecVerifier interface {
+	Verify(ctx context.Context, file storage.RemoteFile, target MediaSpec) (bool, MediaSpec, error)
+}
+
+type EmbyRefresher interface {
+	RefreshPath(ctx context.Context, embyPath string) error
+}
+
+type EventPublisher interface {
+	Publish(eventType string, payload any)
+}
+
+// IntentStore persists Write-Ahead Intents before external side effects.
+type IntentStore interface {
+	RecordSubmitting(ctx context.Context, transferID, idempotencyKey, isolatedDir string) error
+	MarkTransferState(ctx context.Context, transferID string, state TransferState, errMsg string) error
+}
+
+// EpisodeOrderTarget describes one episode inside a coalesced transfer batch.
+type EpisodeOrderTarget struct {
+	OrderID            string
+	CanonicalEpisodeID string
+	FormalDirPath      string
+	FormalFilenameBase string // without extension
+	ReplaceRemoteID    string // non-empty for wash/upgrade replacement
+	TargetSpec         *MediaSpec
+}
+
+type BatchExecutionRequest struct {
+	TransferID     string
+	IdempotencyKey string
+	Lane           Lane
+	SourceOrigin   string
+	Mode           storage.AcquireMode
+	SourceURL      string
+	AccessCode     string
+	WorkCtx        identity.WorkContext
+	Targets        map[string]EpisodeOrderTarget // keyed by CanonicalEpisodeID
+	RecycleDirPath string
+	PlayBaseURL    string // fallback proxy play endpoint base when STRMURLBuilder is nil
+	// STRMURLBuilder optionally builds a signed v6.8-compatible /redirect URL for each delivered file.
+	STRMURLBuilder func(formalCloudPath string, file storage.RemoteFile) (string, error)
+}
+
+type DeliveredEpisode struct {
+	OrderID            string
+	CanonicalEpisodeID string
+	RemoteID           string
+	Pickcode           string
+	SizeBytes          int64
+	FormalCloudPath    string
+	LocalSTRMPath      string
+	ReplacedOldID      string
+}
+
+type BatchExecutionResult struct {
+	TransferState TransferState
+	Delivered     []DeliveredEpisode
+	SkippedFiles  []string
+	FailedSpecs   []string
+}
+
+// Executor runs the unified Transfer -> Organize -> Deliver pipeline with:
+// - Write-Ahead Intent safety
+// - Isolated /MediaTemp/_am_job_<id>/ staging
+// - Core 1 deterministic identity resolution on real filenames
+// - Selective extraction (never overwrites unwanted episodes)
+// - Wash spec verification BEFORE touching existing formal files
+// - Atomic STRM write + targeted Emby refresh + /MediaRecycle rollback protection
+type Executor struct {
+	storage  storage.StorageProvider
+	acquirer storage.Acquirer
+	coord    *pan115.Coordinator
+	paths    *pathmap.Resolver
+	intents  IntentStore
+	verifier SpecVerifier
+	emby     EmbyRefresher
+	events   EventPublisher
+}
+
+func NewExecutor(
+	sp storage.StorageProvider,
+	acq storage.Acquirer,
+	coord *pan115.Coordinator,
+	paths *pathmap.Resolver,
+	intents IntentStore,
+	verifier SpecVerifier,
+	emby EmbyRefresher,
+	events EventPublisher,
+) *Executor {
+	return &Executor{
+		storage:  sp,
+		acquirer: acq,
+		coord:    coord,
+		paths:    paths,
+		intents:  intents,
+		verifier: verifier,
+		emby:     emby,
+		events:   events,
+	}
+}
+
+func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) (BatchExecutionResult, error) {
+	res := BatchExecutionResult{
+		TransferState: TransferPreparing,
+		Delivered:     make([]DeliveredEpisode, 0),
+		SkippedFiles:  make([]string, 0),
+		FailedSpecs:   make([]string, 0),
+	}
+
+	pri := pan115.PriorityP1Background
+	if req.Lane == LaneExpress {
+		pri = pan115.PriorityP05Express
+	}
+
+	isolatedDirPath := e.paths.IsolatedTempDir(req.TransferID)
+	e.publish("order.stage", map[string]any{
+		"transfer_id": req.TransferID,
+		"lane":        req.Lane,
+		"stage":       "transfer",
+		"message":     "创建 115 任务隔离目录并提交转存",
+	})
+
+	// Step 1: Write-Ahead Intent persisted BEFORE calling external 115.
+	if e.intents != nil {
+		if err := e.intents.RecordSubmitting(ctx, req.TransferID, req.IdempotencyKey, isolatedDirPath); err != nil {
+			return res, fmt.Errorf("record write-ahead intent: %w", err)
+		}
+	}
+
+	// Step 2: Create isolated temp dir under /MediaTemp/_am_job_<id>/
+	var isolatedDirID string
+	err := e.coord.Do(ctx, pri, func(c context.Context) error {
+		var dirErr error
+		isolatedDirID, dirErr = e.storage.EnsureDir(c, isolatedDirPath)
+		return dirErr
+	})
+	if err != nil {
+		e.markState(ctx, req.TransferID, TransferFailed, err.Error())
+		res.TransferState = TransferFailed
+		return res, err
+	}
+
+	// Always clean up isolated temp directory once transfer is settled.
+	cleanupTemp := func() {
+		_ = e.coord.Do(context.Background(), pan115.PriorityP2Maintenance, func(c context.Context) error {
+			return e.storage.DeleteDir(c, isolatedDirID)
+		})
+	}
+
+	// Step 3: Acquire content into isolated temp dir.
+	var acqRes storage.AcquireResult
+	err = e.coord.Do(ctx, pri, func(c context.Context) error {
+		var aErr error
+		acqRes, aErr = e.acquirer.Acquire(c, storage.AcquireRequest{
+			Mode:          req.Mode,
+			SourceURL:     req.SourceURL,
+			AccessCode:    req.AccessCode,
+			TargetDirID:   isolatedDirID,
+			IdempotencyID: req.IdempotencyKey,
+		})
+		return aErr
+	})
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			// Ambiguous timeout -> enter UNKNOWN_REMOTE manual reconciliation instead of blind retry.
+			e.markState(ctx, req.TransferID, TransferUnknownRemote, err.Error())
+			res.TransferState = TransferUnknownRemote
+			return res, err
+		}
+		e.markState(ctx, req.TransferID, TransferFailed, err.Error())
+		res.TransferState = TransferFailed
+		cleanupTemp()
+		return res, err
+	}
+	if !acqRes.Completed {
+		e.markState(ctx, req.TransferID, TransferPolling, "")
+		res.TransferState = TransferPolling
+		return res, nil
+	}
+
+	// Step 4: List files in isolated temp dir (100% owned by this transfer).
+	var files []storage.RemoteFile
+	err = e.coord.Do(ctx, pri, func(c context.Context) error {
+		var listErr error
+		files, listErr = e.storage.ListRecursive(c, isolatedDirID)
+		return listErr
+	})
+	if err != nil {
+		e.markState(ctx, req.TransferID, TransferFailed, err.Error())
+		res.TransferState = TransferFailed
+		return res, err
+	}
+
+	e.publish("order.stage", map[string]any{
+		"transfer_id": req.TransferID,
+		"lane":        req.Lane,
+		"stage":       "organize",
+		"message":     "正在二次校验集数并移动入正式目录",
+	})
+
+	// Step 5: Organize (Core 1 deterministic resolution + selective extraction + wash spec check).
+	for _, f := range files {
+		if f.IsDir || !isVideoFileName(f.Name) {
+			continue
+		}
+		resolved := identity.ResolveDeterministically(req.WorkCtx, identity.ResolveInput{
+			SourceOrigin: req.SourceOrigin,
+			RawText:      f.Name,
+		})
+		if !resolved.Matched && resolved.Reason == "title_mismatch" {
+			if f.Path != "" && f.Path != f.Name {
+				resolved = identity.ResolveDeterministically(req.WorkCtx, identity.ResolveInput{
+					SourceOrigin: req.SourceOrigin,
+					RawText:      f.Path,
+				})
+			}
+			if !resolved.Matched && resolved.Reason == "title_mismatch" && req.WorkCtx.Title != "" {
+				resolved = identity.ResolveDeterministically(req.WorkCtx, identity.ResolveInput{
+					SourceOrigin: req.SourceOrigin,
+					RawText:      req.WorkCtx.Title + " " + f.Name,
+				})
+			}
+		}
+		if !resolved.Matched {
+			res.SkippedFiles = append(res.SkippedFiles, f.Name)
+			continue
+		}
+		target, wanted := req.Targets[resolved.CanonicalEpisodeID]
+		if !wanted {
+			// Selective extraction: never touch or overwrite already-owned episodes.
+			res.SkippedFiles = append(res.SkippedFiles, f.Name)
+			continue
+		}
+
+		// Wash safety gate: verify media specs INSIDE temp dir BEFORE touching existing formal file.
+		if target.TargetSpec != nil && e.verifier != nil {
+			ok, _, vErr := e.verifier.Verify(ctx, f, *target.TargetSpec)
+			if vErr != nil || !ok {
+				res.FailedSpecs = append(res.FailedSpecs, resolved.CanonicalEpisodeID)
+				continue
+			}
+		}
+
+		// Ensure formal target directory and move+rename into formal library.
+		var formalDirID string
+		err = e.coord.Do(ctx, pri, func(c context.Context) error {
+			var dErr error
+			formalDirID, dErr = e.storage.EnsureDir(c, target.FormalDirPath)
+			return dErr
+		})
+		if err != nil {
+			return res, err
+		}
+
+		ext := filepath.Ext(f.Name)
+		newName := target.FormalFilenameBase + ext
+		formalCloudPath := path.Join(target.FormalDirPath, newName)
+
+		err = e.coord.Do(ctx, pri, func(c context.Context) error {
+			return e.storage.MoveAndRename(c, f.RemoteID, formalDirID, newName)
+		})
+		if err != nil {
+			return res, err
+		}
+
+		// Step 6: Deliver — atomic .strm write + targeted Emby refresh.
+		localSTRM, err := e.paths.CloudToLocalSTRM(formalCloudPath)
+		if err != nil {
+			return res, err
+		}
+		var playURL string
+		if req.STRMURLBuilder != nil {
+			playURL, err = req.STRMURLBuilder(formalCloudPath, f)
+			if err != nil {
+				return res, err
+			}
+		} else {
+			playURL = fmt.Sprintf("%s/%s", strings.TrimRight(req.PlayBaseURL, "/"), f.RemoteID)
+		}
+		if err := strm.WriteAtomic(localSTRM, playURL); err != nil {
+			return res, err
+		}
+
+		if e.emby != nil {
+			if embyPath, mErr := e.paths.LocalSTRMToEmby(localSTRM); mErr == nil {
+				_ = e.emby.RefreshPath(ctx, embyPath)
+			}
+		}
+
+		// Step 7: Wash atomic replacement — ONLY after new STRM is live, move old file to /MediaRecycle.
+		replacedOld := ""
+		if target.ReplaceRemoteID != "" && req.RecycleDirPath != "" {
+			var recycleDirID string
+			if rErr := e.coord.Do(ctx, pri, func(c context.Context) error {
+				var dErr error
+				recycleDirID, dErr = e.storage.EnsureDir(c, req.RecycleDirPath)
+				return dErr
+			}); rErr == nil {
+				if mErr := e.coord.Do(ctx, pri, func(c context.Context) error {
+					return e.storage.MoveAndRename(c, target.ReplaceRemoteID, recycleDirID, "replaced_"+target.ReplaceRemoteID+ext)
+				}); mErr == nil {
+					replacedOld = target.ReplaceRemoteID
+				}
+			}
+		}
+
+		pc := ""
+		if f.ProviderMeta != nil {
+			pc = f.ProviderMeta["pickcode"]
+		}
+		res.Delivered = append(res.Delivered, DeliveredEpisode{
+			OrderID:            target.OrderID,
+			CanonicalEpisodeID: resolved.CanonicalEpisodeID,
+			RemoteID:           f.RemoteID,
+			Pickcode:           pc,
+			SizeBytes:          f.SizeBytes,
+			FormalCloudPath:    formalCloudPath,
+			LocalSTRMPath:      localSTRM,
+			ReplacedOldID:      replacedOld,
+		})
+	}
+
+	// Step 8: Clean isolated temp directory (also removes unwanted extra files from multi-ep pack).
+	cleanupTemp()
+	e.markState(ctx, req.TransferID, TransferCleaned, "")
+	res.TransferState = TransferCleaned
+
+	if len(res.Delivered) > 0 {
+		e.publish("express.ready", map[string]any{
+			"transfer_id": req.TransferID,
+			"lane":        req.Lane,
+			"count":       len(res.Delivered),
+			"work_title":  req.WorkCtx.Title,
+			"message":     fmt.Sprintf("%s 已入库 %d 集，现可播放", req.WorkCtx.Title, len(res.Delivered)),
+		})
+	}
+	return res, nil
+}
+
+func (e *Executor) markState(ctx context.Context, transferID string, state TransferState, errMsg string) {
+	if e.intents != nil {
+		_ = e.intents.MarkTransferState(ctx, transferID, state, errMsg)
+	}
+}
+
+func (e *Executor) publish(eventType string, payload any) {
+	if e.events != nil {
+		e.events.Publish(eventType, payload)
+	}
+}
+
+func isVideoFileName(name string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(name))) {
+	case ".mkv", ".mp4", ".avi", ".mov", ".ts", ".m2ts", ".flv", ".wmv", ".webm", ".iso", ".rmvb":
+		return true
+	default:
+		return false
+	}
+}

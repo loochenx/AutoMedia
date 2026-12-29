@@ -10,6 +10,7 @@ import { ConnectionAlert } from "./ConnectionAlert";
 import { useFormDrafts } from "../navigation/useFormDrafts";
 import { useNavObstruction } from "./useNavObstruction";
 import { GlobalProgress } from "./GlobalProgress";
+import { ExpressLivePill } from "./ExpressLivePill";
 import { NotificationBell, NotificationPanel } from "./NotificationBell";
 import { isSystemPath } from "./ModuleSections";
 import { ActionNotice } from "../../shared/ui";
@@ -106,6 +107,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {children}
     </main>
     <nav ref={mobileNav} className="mobile-nav" aria-label="底部导航"><NavigationLinks /></nav>
+    <ExpressLivePill />
     {notifications && <NotificationPanel onClose={() => setNotifications(false)} />}
   </div>;
 }
