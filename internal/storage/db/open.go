@@ -23,6 +23,13 @@ func OpenDualStore(ctx context.Context, dataDir string) (*DualStore, error) {
 	corePath := filepath.Join(dataDir, "core.db")
 	runtimePath := filepath.Join(dataDir, "runtime.db")
 
+	// core.db contains private provider settings and sessions. Pre-create new files
+	// owner-only rather than relying on SQLite/process umask. Leave existing NAS
+	// mounts, ownership and ACLs untouched (operators audit them before upgrade).
+	if err := createPrivate(corePath); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("create private core.db: %w", err)
+	}
+
 	corePool, err := openSinglePool(ctx, "core", corePath, schema.CoreV1+"\n"+schema.HistoryCatalog+"\n"+schema.HistoryHold, 256)
 	if err != nil {
 		return nil, fmt.Errorf("open core.db: %w", err)
@@ -36,6 +43,14 @@ func OpenDualStore(ctx context.Context, dataDir string) (*DualStore, error) {
 		Core:    corePool,
 		Runtime: runtimePool,
 	}, nil
+}
+
+func createPrivate(path string) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	return file.Close()
 }
 
 func openSinglePool(ctx context.Context, name, dbPath, ddl string, queueSize int) (*SingleWriterPool, error) {
@@ -104,8 +119,17 @@ func (ds *DualStore) BackupCore(ctx context.Context, backupDir string, now time.
 		return "", nil, err
 	}
 	target := filepath.Join(backupDir, BackupFilename(now))
-	escaped := strings.ReplaceAll(filepath.ToSlash(target), "'", "''")
-	err := ds.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	// Stage inside a private directory: VACUUM creates its destination itself;
+	// a file must never be discoverable at its final name before it is complete.
+	stage, err := os.MkdirTemp(backupDir, ".core-snapshot-")
+	if err != nil {
+		return "", nil, err
+	}
+	defer os.Remove(stage)
+	tmp := filepath.Join(stage, "snapshot.db")
+	defer os.Remove(tmp)
+	escaped := strings.ReplaceAll(filepath.ToSlash(tmp), "'", "''")
+	err = ds.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		// VACUUM INTO cannot run inside a transaction; run via writeDB directly while holding the writer slot.
 		return nil
 	})
@@ -114,6 +138,13 @@ func (ds *DualStore) BackupCore(ctx context.Context, backupDir string, now time.
 	}
 	if _, err := ds.Core.writeDB.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s';", escaped)); err != nil {
 		return "", nil, fmt.Errorf("vacuum into %s: %w", target, err)
+	}
+	if err = os.Chmod(tmp, 0600); err != nil {
+		return "", nil, err
+	}
+	// Same-filesystem, atomic, no-clobber publication; a same-time backup stays intact.
+	if err = os.Link(tmp, target); err != nil {
+		return "", nil, err
 	}
 	pruned, err := PruneBackups(backupDir, "core-", keepCount)
 	if err != nil {

@@ -88,3 +88,42 @@ func TestOpenDualStoreAndBackupCore(t *testing.T) {
 		t.Fatalf("expected non-empty backup file at %s, err=%v", snapPath, err)
 	}
 }
+
+func TestCoreAndBackupNewFilesPrivateExistingModeUntouched(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	d, e := OpenDualStore(ctx, dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	core := filepath.Join(dir, "core.db")
+	stamp := time.Now()
+	name, _, e := d.BackupCore(ctx, t.TempDir(), stamp, 7)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, n := range []string{core, name} {
+		i, e := os.Stat(n)
+		if e != nil || i.Mode().Perm()&0077 != 0 {
+			t.Fatalf("private file permissions: %s", filepath.Base(n))
+		}
+	}
+	if _, _, e = d.BackupCore(ctx, filepath.Dir(name), stamp, 7); e == nil {
+		t.Fatal("backup overwrote prior snapshot")
+	}
+	if e = d.Close(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Chmod(core, 0640); e != nil {
+		t.Fatal(e)
+	}
+	d, e = OpenDualStore(ctx, dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer d.Close(ctx)
+	i, e := os.Stat(core)
+	if e != nil || i.Mode().Perm() != 0640 {
+		t.Fatal("existing permissions changed")
+	}
+}
