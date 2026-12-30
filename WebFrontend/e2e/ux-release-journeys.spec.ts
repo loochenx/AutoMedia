@@ -266,7 +266,7 @@ test("两个订阅的本页补搜分别给出结果入口，刷新及从第二�
 
 test("重叠订阅只补选中范围；单集和本页都保留持久回执，已清历史不显示假链接",async({page,safeApi})=>{
   const a="gap:v1:WyJhIiwiZXAiXQ", b="gap:v1:WyJiIiwiZXAiXQ", prefix="/api/v1/subscriptions/gaps/refresh";
-  let requested:string[][]=[], n=0;
+  const requested:string[][]=[]; let n=0;
   safeApi.onRead(p=>{
     if(p==="/api/v1/subscriptions/gaps") return {...list,total:2,counts:{...list.counts,waiting:2},items:
       [a,b].map((target,i)=>({...fixtureGap,title:i?"订阅乙":"订阅甲",subscriptionId:i?"b":"a",taskId:"ep",searchTargetId:target,group:"waiting",requiresDecision:false,canSearch:true}))};
