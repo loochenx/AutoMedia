@@ -5,7 +5,7 @@
 
 // Parameters that only mean something on a detail view. They must not follow
 // the user back to the list, or the next detail link would inherit them.
-const DETAIL_ONLY = ["id", "job", "task", "action", "episode", "ep", "scan", "intakeOp", "receipt", "packOp", "packBatch", "gapOrigin", "fromArchived"];
+const DETAIL_ONLY = ["id", "job", "task", "action", "episode", "ep", "scan", "intakeOp", "receipt", "gapReceipt", "archivedJobs", "packOp", "packBatch", "gapOrigin", "fromArchived"];
 
 function listSearch(search: URLSearchParams) {
   const next = new URLSearchParams(search);
@@ -17,12 +17,13 @@ function listSearch(search: URLSearchParams) {
 // this route's own filters; the nested string can never supply a return path.
 function gapFilters(search: URLSearchParams) {
   const filters = new URLSearchParams();
-  for (const key of ["subscriptionId", "season", "episode", "filter", "offset", "receipt"]) {
+  for (const key of ["subscriptionId", "season", "episode", "filter", "offset", "receipt", "gapReceipt", "archivedJobs"]) {
     if (key === "receipt") {
       for (const id of search.getAll(key).slice(0,30)) filters.append(key,id);
     } else {
       const value = search.get(key);
-      if (value !== null) filters.set(key, value);
+      if (value !== null && (key!=="gapReceipt" || /^[a-zA-Z0-9_-]{1,128}$/.test(value))
+        && (key!=="archivedJobs" || /^[1-9][0-9]?$|^100$/.test(value))) filters.set(key, value);
     }
   }
   return filters;

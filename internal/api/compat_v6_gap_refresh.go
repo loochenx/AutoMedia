@@ -37,6 +37,7 @@ func (s *Server) handleV6GapRefreshReceipt(w http.ResponseWriter, r *http.Reques
 		WriteJSON(w, 404, map[string]string{"detail": "尚无补搜回执"})
 		return
 	}
+	receipt.RequestID = r.PathValue("request_id")
 	WriteJSON(w, 200, receipt)
 }
 
@@ -91,6 +92,7 @@ func (s *Server) handleV6SubscriptionGapsRefresh(w http.ResponseWriter, r *http.
 		return
 	}
 	if receipt.Found {
+		receipt.RequestID = req.RequestID
 		WriteJSON(w, 202, receipt)
 		return
 	}
@@ -117,6 +119,7 @@ func (s *Server) handleV6SubscriptionGapsRefresh(w http.ResponseWriter, r *http.
 		WriteJSON(w, 500, map[string]string{"detail": "补搜登记失败"})
 		return
 	}
+	receipt.RequestID = req.RequestID
 	WriteJSON(w, 202, receipt)
 }
 

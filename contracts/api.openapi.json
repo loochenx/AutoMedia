@@ -4738,6 +4738,10 @@
       },
       "GapJob": {
         "properties": {
+          "requestId": {
+            "type": "string",
+            "description": "Stable key to read this receipt after removable job history is cleaned."
+          },
           "acceptedCount": {
             "title": "Acceptedcount",
             "type": "integer"

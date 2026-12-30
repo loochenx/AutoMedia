@@ -39,6 +39,10 @@ function groupRepeatedReasons(rows: Gap[]): Gap[][] {
   return [...groups.values()];
 }
 
+function gapSearchId(gap: Gap) {
+  // v6 rows have no scope locator. Explicit null on v7 means no write target.
+  return gap.searchTargetId === undefined ? gap.taskId : gap.searchTargetId;
+}
 function gapId(gap: Gap) {
   return `${gap.subscriptionId}:${gap.season}:${gap.episode}`;
 }
@@ -105,8 +109,18 @@ export function SubscriptionGapsPage() {
     (checkedScope?.episode ?? null)!==(episode===null?null:Number(episode)));
   const data = wrongScope ? undefined : list.data;
   const gapList = usePosterListReturn(gapListUrl(params), data?.items.length ?? 0);
+  const durable = useQuery({
+    queryKey:["gap-receipt",receipt.gapRequestId], enabled:!!receipt.gapRequestId, retry:false, refetchOnMount:"always",
+    queryFn:({signal})=>api<components["schemas"]["GapJob"]>(endpoint+"/refresh/"+encodeURIComponent(receipt.gapRequestId),{signal}),
+  });
+  const durableResult=receipt.gapRequestId && !durable.isFetching && !durable.error && durable.data?.requestId===receipt.gapRequestId ? durable.data : null;
+  const ids = (values?:string[])=>[...new Set((values ?? []).filter((v):v is string=>typeof v==="string").map(v=>v.includes(":")?v:"job:"+v)
+    .filter(v=>/^job:[a-zA-Z0-9_-]{1,128}$/.test(v)))].slice(0,100);
+  const archived=receipt.gapRequestId ? ids(durableResult?.archivedJobIds) : [];
+  const archivedCount=receipt.gapRequestId ? archived.length : receipt.archived;
+  const live=receipt.gapRequestId ? ids(durableResult?.jobIds ?? (durableResult?.jobId ? [durableResult.jobId] : [])).filter(v=>!archived.includes(v)) : receipt.jobIds;
   const batchIds = filter === "waiting" ? (data?.items ?? []).flatMap(
-    item => item.taskId && item.canSearch && !episodeWorkActive(item.episodeWork) ? [item.taskId] : [],
+    item => { const target = gapSearchId(item); return target && item.canSearch && !episodeWorkActive(item.episodeWork) ? [target] : []; },
   ) : [];
   function refresh(ids: string[]) {
     if (!ids.length || action.busy) return;
@@ -120,7 +134,7 @@ export function SubscriptionGapsPage() {
       } finally {
         void refreshEpisodeViews(client);
       }
-    }, ({ acceptedCount }) => `已为 ${acceptedCount} 集登记补搜`).finally(() => setPendingIds([]));
+    }, ({ acceptedCount, archivedJobIds }) => archivedJobIds?.length ? `已找回 ${acceptedCount} 集的原补搜回执，未重复提交` : `已为 ${acceptedCount} 集登记补搜`).finally(() => setPendingIds([]));
   }
 
   return <>
@@ -152,9 +166,11 @@ export function SubscriptionGapsPage() {
         options={filters.map(key => [key, gapGroupLabels[key], data.inventoryBlocked && !data.counts[key] ? "—" : data.counts[key]])}
         onChange={value => setPage(value === "all" ? {} : { filter: value })} />
       <ActionNotice feedback={submittedScope === scopeKey ? action.feedback : null} />
-      {receipt.jobIds.length <= 1 ? <JobReceipt jobId={receipt.jobId} href={withGapOrigin(jobDetailUrl(receipt.jobId), params)} label="查看本轮补搜" />
-        : <details className="secondary-details"><summary>本轮补搜 · {receipt.jobIds.length} 个作业</summary>
-          <ol>{receipt.jobIds.map((id,index) => <li key={id}><Link to={withGapOrigin(jobDetailUrl(id), params)}>查看补搜作业 {index+1}</Link></li>)}</ol>
+      {receipt.gapRequestId && !durableResult && <p role="status">{durable.isFetching ? "正在读取本轮补搜回执…" : "暂未读到本轮补搜回执。"} {!durable.isFetching && <Button variant="outline" onClick={()=>void durable.refetch()}>重新读取回执</Button>}</p>}
+      {archivedCount>0 && <p role="status">{archivedCount} 个补搜作业的历史记录已清理，不会重复提交。</p>}
+      {live.length <= 1 ? <JobReceipt jobId={live[0] || ""} href={withGapOrigin(jobDetailUrl(live[0] || ""), params)} label="查看本轮补搜" />
+        : <details className="secondary-details"><summary>本轮补搜 · {live.length} 个作业</summary>
+          <ol>{live.map((id,index) => <li key={id}><Link to={withGapOrigin(jobDetailUrl(id), params)}>查看补搜作业 {index+1}</Link></li>)}</ol>
         </details>}
       {!data.items.length ? <Empty action={!offset && filter !== "all" && <Button variant="outline" type="button" onClick={() => setPage({})}>清除筛选</Button>}>
         {data.inventoryBlocked ? "库存核对中，缺集统计尚不完整" : offset ? "本页已无缺集" : filter === "all" ? "暂无已确认的缺集" : "此状态下暂无缺集"}
@@ -162,7 +178,8 @@ export function SubscriptionGapsPage() {
         <section className="list" ref={gapList.grid}>
           {groupRepeatedReasons(data.items).map(([first, ...others]) => {
             const renderGap = (gap: Gap, grouped = false) => {
-              const submitting = !!gap.taskId && pendingIds.includes(gap.taskId);
+              const target = gapSearchId(gap);
+              const submitting = !!target && pendingIds.includes(target);
               const workActive = episodeWorkActive(gap.episodeWork);
               const openDecision = canonical && inboxDecisions.has(gap.decisionLabel || "");
               return <article className="list-row gap-row"
@@ -190,6 +207,8 @@ export function SubscriptionGapsPage() {
                   ).join("、")}</p>}
                   {!workActive && gap.nextSearchAt && <p>下次补搜计划 {dateTimeLabel(gap.nextSearchAt)}</p>}
                 </div>
+                {target && gap.canSearch && !gap.requiresDecision && !workActive && <Button variant="outline" disabled={action.busy || !!list.error}
+                  onClick={()=>refresh([target])}>补搜本集</Button>}
                 {gap.taskId && gap.requiresDecision && !workActive && !submitting && <Button asChild variant="outline"><Link
                   to={openDecision ? decisionHref(`media:${gap.taskId}`, undefined, undefined, "/subscriptions/gaps?" + params.toString())
                     : withGapOrigin(jobDetailUrl(`media:${gap.taskId}`), params)}

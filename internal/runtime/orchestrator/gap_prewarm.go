@@ -19,6 +19,7 @@ type GapTarget struct {
 	EpisodeID      string
 }
 type GapReceipt struct {
+	RequestID      string   `json:"requestId,omitempty"`
 	Found          bool     `json:"-"`
 	ArchivedJobIDs []string `json:"archivedJobIds,omitempty"`
 	JobID          string   `json:"jobId"`

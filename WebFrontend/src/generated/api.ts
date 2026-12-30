@@ -5407,6 +5407,8 @@ export interface components {
         };
         /** GapJob */
         GapJob: {
+            /** @description Stable key to read this receipt after removable job history is cleaned. */
+            requestId?: string;
             /** Acceptedcount */
             acceptedCount: number;
             /** Jobid */
