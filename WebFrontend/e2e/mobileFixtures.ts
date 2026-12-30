@@ -172,6 +172,8 @@ export async function installMobileFixtures(page: Page): Promise<MobileFixtureSt
     localStorage.setItem("automedia.activeJobs.v1", JSON.stringify([{ id: job.id, addedAt: Date.now() }]));
   }, { job: trackedJob });
 
+  // 这些用例不消费实时事件。204 让 EventSource 停止重连，避免请求落到本机后端。
+  await page.route("**/api/v7/events", (route) => route.fulfill({ status: 204 }));
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
