@@ -7,8 +7,14 @@ const minimum = [
   ...["desktop","mobile"].flatMap(p => ["decision-inbox","workflow-review","telegram-login-rotation"].map(f=>[p,f+".spec.ts"])),
 ];
 const layouts = ["tablet","webkit-mobile","layout-chromium","layout-webkit"].map(p=>[p,"example.spec.ts"]);
+const titles = {
+  "remember.spec.ts":"勾选记住登录，更换 Go 进程并重开浏览器仍保留登录",
+  "decision-inbox.spec.ts":"通知与任务共用待办计数；下一项可以到未加载页，且仅执行读取",
+  "workflow-review.spec.ts":"缺集行说明处理进度，任务返回保留原筛选和分页",
+  "telegram-login-rotation.spec.ts":"账号凭据可修正，二维码轮换后自动换图，2FA 不改写密码",
+};
 const spec = ([projectName,file]) => ({
-  file,line:1,title:file,tags:file==="example.spec.ts"?[]:["pr-smoke"],tests:[{
+  file,line:1,title:titles[file] ?? file,tags:file==="example.spec.ts"?[]:["pr-smoke"],tests:[{
     projectName,status:"expected",expectedStatus:"passed",results:[{status:"passed"}],annotations:[],
   }],
 });
@@ -16,6 +22,8 @@ const report = specs => ({suites:[{specs}],errors:[]});
 test("mandatory cases must run and pass on the required PR projects",()=>{
   const all=minimum.map(spec), list=report(all);
   assert.equal(verify("smoke",list,[list]).passed,7);
+  const wrong = report([{...all[0],title:"unrelated case in the same file"},...all.slice(1)]);
+  assert.throws(()=>verify("smoke",wrong,[wrong]),/Required smoke missing/);
   const sha = "a".repeat(40);
   assert.throws(()=>verify("smoke",list,[list],sha),/Wrong or unrecorded/);
   const current = {...list,config:{metadata:{testedRevision:sha}}};

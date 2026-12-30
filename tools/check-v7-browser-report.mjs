@@ -5,10 +5,13 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const smoke = [
-  ["go-process", "remember.spec.ts"],
-  ...["desktop","mobile"].flatMap(project => ["telegram-login-rotation.spec.ts","workflow-review.spec.ts","decision-inbox.spec.ts"].map(file=>[project,file])),
+const smokeCases = [
+  [["go-process"],"remember.spec.ts","勾选记住登录，更换 Go 进程并重开浏览器仍保留登录"],
+  [["desktop","mobile"],"telegram-login-rotation.spec.ts","账号凭据可修正，二维码轮换后自动换图，2FA 不改写密码"],
+  [["desktop","mobile"],"workflow-review.spec.ts","缺集行说明处理进度，任务返回保留原筛选和分页"],
+  [["desktop","mobile"],"decision-inbox.spec.ts","通知与任务共用待办计数；下一项可以到未加载页，且仅执行读取"],
 ];
+const smoke = smokeCases.flatMap(([projects,file,title])=>projects.map(p=>JSON.stringify([p,file,title])));
 
 // Device-only cases: unsupported native mouse/clipboard gestures or an exact
 // viewport already exercised by the desktop test. A newly skipped regression
@@ -57,7 +60,7 @@ export function verify(mode, inventory, reports, revision) {
     const ok = t.run.status === "expected" && t.run.expectedStatus === "passed" && t.run.results.at(-1)?.status === "passed";
     if (ok) {
       seenProjects.add(t.project);
-      if (t.tags.includes("pr-smoke")) passedSmoke.add(t.project+"/"+t.file);
+      if (t.tags.includes("pr-smoke")) passedSmoke.add(JSON.stringify([t.project,t.file,t.title]));
     } else {
       assert(mode === "full" && !t.tags.includes("pr-smoke") && t.run.status === "skipped" &&
         allowedSkips.has(JSON.stringify([t.project,t.file,t.title])) && t.run.expectedStatus === "skipped" && t.run.annotations.some(a=>a.type === "skip"),
@@ -66,7 +69,7 @@ export function verify(mode, inventory, reports, revision) {
     }
   }
   assert.equal(observed.size,expected.size,"Missing browser cases compared to discovery");
-  for (const [project,file] of smoke) assert(passedSmoke.has(project+"/"+file),"Required smoke missing: "+project+"/"+file);
+  for (const id of smoke) assert(passedSmoke.has(id),"Required smoke missing: "+id);
   if (mode === "full") for (const p of ["desktop","tablet","mobile","webkit-mobile","layout-chromium","layout-webkit","go-process"]) {
     assert(seenProjects.has(p),"Missing browser project: "+p);
   }
