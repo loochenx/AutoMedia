@@ -1,0 +1,25 @@
+# Only build inputs. Exclude local data, credentials, tooling and test artifacts.
+**
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**
+!WebFrontend/
+WebFrontend/**
+!WebFrontend/src/
+!WebFrontend/src/**
+!WebFrontend/public/
+!WebFrontend/public/**
+!WebFrontend/index.html
+!WebFrontend/package*.json
+!WebFrontend/tsconfig*.json
+!WebFrontend/vite.config.ts
+**/.env*
+**/*.local
+**/*.db
+**/*.sqlite*
+**/*.key
+**/*.tsbuildinfo
+**/.DS_Store

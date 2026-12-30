@@ -1,21 +1,11 @@
-# AutoMedia v7.0 Go — Production Docker Compose (ports 1158 UI/API & 11580 STRM 302 redirect)
-#
-# Pull official multi-arch image:
-#   docker compose -f docker-compose.v7.yml up -d
-#
-# Build locally from source instead:
-#   docker compose -f docker-compose.v7.yml up -d --build
-#
-# Migrate existing v6.8 SQLite DB (read-only on v6.8 DB):
-#   docker compose -f docker-compose.v7.yml run --rm automedia \
-#     automedia-migrate --v6-db /v6/automedia.sqlite --v7-dir /data --dry-run=true
+# Single-service install only. Keep existing three-service NAS projects intact.
+# Set AUTOMEDIA_IMAGE to a tested version or digest before pulling.
+# Local builds use make docker-build and AUTOMEDIA_IMAGE=automedia:v7-local.
+# Migration CLI requires --entrypoint automedia-migrate (see docs/v7-release.md).
 
 services:
   automedia:
-    image: ${AUTOMEDIA_IMAGE:-loochenx/automedia:latest}
-    build:
-      context: .
-      dockerfile: Dockerfile.v7
+    image: ${AUTOMEDIA_IMAGE:-docker.io/loochenx/automedia:v7}
     container_name: automedia
     restart: unless-stopped
     stop_grace_period: 30s
@@ -27,6 +17,7 @@ services:
         required: false
     environment:
       TZ: ${TZ:-Asia/Shanghai}
+      AUTOMEDIA_ADMIN_PASSWORD: "${AUTOMEDIA_ADMIN_PASSWORD:?Set a private admin password in .env}"
       AUTOMEDIA_ADDR: ":1158"
       AUTOMEDIA_REDIRECT_ADDR: ":11580"
       AUTOMEDIA_DATA_DIR: "/data"

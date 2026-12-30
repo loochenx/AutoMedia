@@ -4,11 +4,11 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useMemo, useState } from "react";
 import { DiagnosticDetails } from "../../../shared/components/DiagnosticDetails";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
 import { Link } from "react-router-dom";
 import { ApiError, copyText, timedApi } from "../../../api";
-import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField } from "../../../shared/ui";
+import { ActionNotice, ErrorState, Loading, PageHeader, Status, SwitchField, useConfirm } from "../../../shared/ui";
 import { useActionFeedback } from "../../../hooks";
 import { createRequestId } from "../../../requestId";
 import type { SystemUpdateStatus, UpdateAccepted, UpdateRequestReceipt } from "../../../types";
@@ -125,6 +125,114 @@ function NasMigrationReceipt({ receipt }: { receipt: NonNullable<SystemUpdateSta
   </section>;
 }
 
+function NasUpdates({ value, offline, refreshing, refresh }: {
+  value: SystemUpdateStatus; offline: boolean; refreshing: boolean; refresh: () => void;
+}) {
+  const client = useQueryClient();
+  const check = useMutation({
+    retry: false,
+    mutationFn: async () => {
+      const next = await timedApi<SystemUpdateStatus>(`${path}/check`, { method: "POST" }, 18_000);
+      if (next?.updateMode !== "nas" || !next.nasVersionState || !next.checkedAt ||
+        !Number.isFinite(Date.parse(next.checkedAt)) || !/^v7\.\d+\.\d+$/.test(next.targetVersion || "")) {
+        throw new Error("版本信息不完整，请重新检查。");
+      }
+      return next;
+    },
+    onSuccess: async next => {
+      await client.cancelQueries({ queryKey: updateQueryKey });
+      client.setQueryData(updateQueryKey, next);
+    },
+  });
+  const confirm = useConfirm();
+  const component = value.components?.find(item => item.id === "automedia");
+  const method = component?.method;
+  const installable = component?.canUpdate && (method === "web" || method === "backend") &&
+    /^[a-f0-9]{64}$/.test(value.planToken || "");
+  const install = useMutation({
+    retry: false,
+    mutationFn: async (plan: { token: string; version: string; web: boolean }) => {
+      const result = await timedApi<SystemUpdateStatus & { status?: string }>(`${path}/run`, {
+        method: "POST", body: JSON.stringify({ services: ["automedia"], planToken: plan.token }),
+      }, 185_000);
+      if (plan.web && result?.suiteVersion === plan.version) {
+        await client.cancelQueries({ queryKey: updateQueryKey });
+        client.setQueryData(updateQueryKey, result);
+      } else if (plan.web || result?.status !== "accepted" || result.targetVersion !== plan.version) {
+        throw new Error("未收到有效回执");
+      }
+      return plan;
+    },
+  });
+  const waiting = install.data && !install.data.web ? install.data.version : undefined;
+  const probe = useQuery({
+    queryKey: ["hot-update-ready", waiting, install.submittedAt],
+    enabled: !!waiting, retry: false, gcTime: 0,
+    queryFn: ({ signal }) => timedApi<{ ready: boolean; suiteVersion?: string; updateRolledBack?: boolean }>(
+      "/readyz", { signal, cache: "no-store" }, 4000),
+    refetchInterval: query => query.state.data?.ready &&
+      (query.state.data.suiteVersion === waiting || query.state.data.updateRolledBack) ? false : 2000,
+  });
+  const done = install.data?.web || (!!waiting && probe.data?.ready && probe.data.suiteVersion === waiting);
+  const rolledBack = !!waiting && probe.data?.updateRolledBack && !done;
+  const busy = install.isPending || !!waiting || done;
+  const installLabel = method === "web" ? "安装网页更新" : "安装并重启应用";
+  const version = done && install.data ? install.data.version : value.suiteVersion === "dev" ? "开发版" : updateVersionLabel(value.suiteVersion);
+  const state = !busy && !install.isError && !offline && !check.isPending && !check.isError && value.checkedAt && value.targetVersion
+    ? value.nasVersionState : undefined;
+  const target = updateVersionLabel(value.targetVersion);
+  const label = state === "available" ? `发现新版本 ${target}`
+    : state === "current" ? updateAvailabilityLabels.latest
+    : state === "ahead" ? `运行版本高于正式版 ${target}`
+    : state === "unknown" ? `正式版 ${target}，无法比较当前版本` : updateAvailabilityLabels.unchecked;
+
+  return <>
+    <PageHeader title="系统更新" extra={busy ? null : <Button type="button" disabled={refreshing || check.isPending}
+      aria-busy={check.isPending} onClick={() => { install.reset(); if (offline) refresh(); else check.mutate(); }}>
+      {offline ? "重新连接" : check.isPending ? "检查中" : check.isError ? "重新检查" : "检查更新"}
+    </Button>} />
+    {confirm.element}
+    <CardSection className="update-versions" aria-label="应用更新">
+      <div className="section-heading"><h2>AutoMedia</h2>
+        <span>{offline ? "上次读取" : "运行版本"} {version}</span>
+      </div>
+      {done || rolledBack ? <div className="update-path">
+        {rolledBack ? <p role="alert">新进程启动失败，已恢复原版本。</p>
+          : <p role="status">已更新至 {install.data?.version}</p>}
+        <Button type="button" onClick={() => window.location.reload()}>刷新页面</Button>
+      </div> : install.isPending ? <p role="status">正在下载并校验更新…</p>
+        : waiting ? <p role="status">正在等待在途任务结束并切换应用，确认版本后会提示刷新。</p>
+        : install.isError ? <p role="alert">{install.error instanceof ApiError ? install.error.message : "安装结果待核实，请检查运行版本。不会自动重试。"}</p>
+        : offline ? <p role="alert">读取失败，请等待服务启动后再连接。</p>
+        : check.isError ? <p role="alert">{check.error instanceof ApiError ? check.error.message : "未能核实正式版，请重新检查。"}</p>
+        : <p role="status">{check.isPending ? "正在查询 Docker Hub…" : label}</p>}
+      {!busy && value.reason && <p role="status">{value.reason}</p>}
+      {state && <p className="muted">上次检查 <time dateTime={value.checkedAt!}>{dateTimeLabel(value.checkedAt)}</time></p>}
+      {state === "available" && installable && <section className="update-path" aria-label="安装预览">
+        <p>{method === "web" ? "刷新页面后使用新版，后台任务继续运行。" : "待在途任务结束后切换应用进程，容器保持运行。切换后需重新登录。"}</p>
+        <div className="row-actions">
+          <Button type="button" onClick={() => confirm.ask({
+            title: `安装 ${target}？`, danger: false, confirmLabel: "确认安装",
+            message: method === "web" ? "只切换网页资源，保留当前应用进程。" : "应用将短暂中断。若启动检查失败，将恢复原版本。",
+            onConfirm: () => install.mutate({ token: value.planToken!, version: target, web: method === "web" }),
+          })}>{installLabel}</Button>
+          {method === "backend" && <Button asChild variant="outline"><Link to="/jobs">查看在途任务</Link></Button>}
+        </div>
+      </section>}
+      {state === "available" && !installable && <section className="update-path" aria-label="升级步骤">
+        <h3>在飞牛 Web 升级</h3>
+        <p>打开 Docker，找到原项目中的 AutoMedia，点击「检查更新」并确认升级。保留原网络和目录映射。</p>
+        <p className="muted">若已固定版本或摘要，请先将镜像改为目标版本。</p>
+        <CopyUpdateText key={target} label="镜像地址" text={`docker.io/loochenx/automedia:${target}`} />
+        <div className="row-actions">
+          <Button asChild variant="outline"><Link to="/jobs">查看在途任务</Link></Button>
+          <Button variant="outline" type="button" disabled={refreshing} onClick={refresh}>刷新运行版本</Button>
+        </div>
+      </section>}
+    </CardSection>
+  </>;
+}
+
 export function SystemUpdatesPage() {
   const client = useQueryClient();
   const action = useActionFeedback();
@@ -143,7 +251,13 @@ export function SystemUpdatesPage() {
     refetchOnWindowFocus: true,
     staleTime: updateStatusFreshMs,
     placeholderData: cachedStatus,
-    refetchInterval: query => activeUpdatePhases.has(query.state.data ? query.state.data.run?.phase || "" : saved?.run.phase || "") || pending?.run || unconfirmedAt || query.state.data?.connected === false || query.state.status === "error" ? 1000 : 60_000,
+    refetchInterval: query => {
+      const data = query.state.data;
+      if (data?.updateMode === "nas") return false;
+      const phase = data ? data.run?.phase : saved?.run.phase;
+      return activeUpdatePhases.has(phase || "") || pending?.run || unconfirmedAt ||
+        data?.connected === false || query.state.status === "error" ? 1000 : 60_000;
+    },
   });
   const observedId = status.isPlaceholderData ? undefined : status.data?.run?.id;
   useEffect(() => {
@@ -191,7 +305,7 @@ export function SystemUpdatesPage() {
   const receipt = useQuery({
     queryKey: ["update-request", intent?.id],
     queryFn: ({ signal }) => timedApi<UpdateRequestReceipt>(`${path}/requests/${intent!.id}/resolve`, { method: "POST", signal }),
-    enabled: !!intent && (!!unconfirmedAt || !!awaitingRun),
+    enabled: status.data?.updateMode !== "nas" && !!intent && (!!unconfirmedAt || !!awaitingRun),
     retry: false,
     refetchInterval: 1000,
   });
@@ -285,6 +399,9 @@ export function SystemUpdatesPage() {
   };
   const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
   const migration = value?.nasMigration;
+  if (status.data?.updateMode === "nas") {
+    return <NasUpdates value={status.data} offline={status.isError} refreshing={status.isFetching} refresh={() => void status.refetch()} />;
+  }
   const installButton = <Button key="install" type="button"
     disabled={!fresh || !previewReady || !value?.available || !eligible.length || running || action.busy || !!unconfirmedAt}
     aria-busy={submitting === "update" || (running && operation === "update")}

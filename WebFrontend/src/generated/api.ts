@@ -8827,6 +8827,11 @@ export interface components {
              */
             intervalHours?: 24;
             nasMigration?: components["schemas"]["NasMigrationReport"] | null;
+            /**
+             * @description Comparison with the verified v7 image. Omitted until a successful check.
+             * @enum {string}
+             */
+            nasVersionState?: "available" | "current" | "ahead" | "unknown";
             /** Nativeimageversion */
             nativeImageVersion?: string | null;
             /** Plantoken */
@@ -8841,6 +8846,11 @@ export interface components {
             suiteVersion?: string | null;
             /** Targetversion */
             targetVersion?: string | null;
+            /**
+             * @description v7 standalone image with optional compatible web or application update. Omitted for legacy controllers.
+             * @enum {string}
+             */
+            updateMode?: "nas";
         };
         /** SystemVersion */
         SystemVersion: {
@@ -15428,6 +15438,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description NAS stable image check */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemUpdateView"];
+                };
+            };
             /** @description Successful Response */
             202: {
                 headers: {
@@ -15437,6 +15456,17 @@ export interface operations {
                     "application/json": components["schemas"]["UpdateAccepted"];
                 };
             };
+            /** @description Another check is in progress */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -15444,6 +15474,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Unable to verify stable image */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
                 };
             };
         };
@@ -15470,6 +15511,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateAccepted"];
+                };
+            };
+            /** @description Image managed by the NAS */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15503,6 +15555,17 @@ export interface operations {
                     "application/json": components["schemas"]["UpdateAccepted"];
                 };
             };
+            /** @description Image managed by the NAS */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -15534,6 +15597,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiagnosticReport"];
+                };
+            };
+            /** @description Image managed by the NAS */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15593,13 +15667,37 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Web resources switched */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemUpdateView"];
+                };
+            };
             /** @description Successful Response */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpdateAccepted"];
+                    "application/json": components["schemas"]["UpdateAccepted"] | {
+                        /** @enum {string} */
+                        status: "accepted";
+                        targetVersion: string;
+                    };
+                };
+            };
+            /** @description Plan changed, unavailable or installation already in progress */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15609,6 +15707,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Download or verification failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
                 };
             };
         };

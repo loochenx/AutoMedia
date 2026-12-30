@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -16,6 +19,7 @@ import (
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/adapter/tmdb"
 	"automedia/internal/api"
+	"automedia/internal/hotupdate"
 	"automedia/internal/pipeline"
 	"automedia/internal/proxy"
 	"automedia/internal/runtime/jobcenter"
@@ -26,11 +30,41 @@ import (
 	"automedia/internal/storage/pathmap"
 )
 
-var version = "7.0.0"
+var version = "dev"
+var updateRoot = hotupdate.Root
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
+
+	var updates *hotupdate.Manager
+	var swap <-chan struct{}
+	mode := ""
+	if len(os.Args) > 1 {
+		mode = os.Args[1]
+	}
+	base := "v" + envOr("AUTOMEDIA_IMAGE_VERSION", version)
+	abi, backend := os.Getenv("AUTOMEDIA_UPDATE_ABI"), os.Getenv("AUTOMEDIA_BACKEND_ID")
+	if mode == "--supervise" {
+		executable, err := os.Executable()
+		if err == nil {
+			err = hotupdate.Supervise(updateRoot, base, abi, backend, executable)
+		}
+		if err != nil {
+			slog.Error("supervisor stopped", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if mode == "--worker" || mode == "--candidate" {
+		var err error
+		updates, err = hotupdate.Open(updateRoot, base, abi, backend, mode == "--candidate")
+		if err != nil || updates.Current().BinaryVersion != "v"+version {
+			slog.Error("invalid update state")
+			os.Exit(1)
+		}
+		swap = updates.Switch
+	}
 
 	addr := envOr("AUTOMEDIA_ADDR", ":1158")
 	redirectAddr := os.Getenv("AUTOMEDIA_REDIRECT_ADDR")
@@ -71,7 +105,6 @@ func main() {
 
 	jc := jobcenter.New(jobcenter.DefaultConfig())
 	jc.Start(2, 2)
-	lm.Register("jobcenter", jc.Drain)
 
 	var psClient *pansou.Client
 	if psURL := os.Getenv("AUTOMEDIA_PANSOU_URL"); psURL != "" {
@@ -139,13 +172,6 @@ func main() {
 		slog.Warn("failed to initialize pathmap resolver; auto-chase delivery disabled", "error", pErr)
 	}
 
-	if err := orch.RecoverInterrupted(context.Background()); err != nil {
-		slog.Error("cannot reconcile interrupted transfers", "error", err)
-		os.Exit(1)
-	}
-	orch.Start()
-	lm.Register("orchestrator", orch.Stop)
-
 	modeLabel := "正式模式"
 	if shadowMode {
 		modeLabel = "影子只读模式"
@@ -154,10 +180,43 @@ func main() {
 
 	apiServer := api.NewServer(lm, sse, panCoord, webDist, version)
 	apiServer.AttachStore(dualStore)
-	apiServer.AttachOrchestrator(orch)
+	apiServer.AttachUpdates(updates)
 	apiServer.AttachClients(tmdbClient, psClient)
 	apiServer.AttachLogBuffer(logs)
 	apiServer.MountPlaybackProxy(playbackProxy)
+	mainListener, err := net.Listen("tcp", addr)
+	if err != nil {
+		slog.Error("main listen failed", "error", err)
+		os.Exit(1)
+	}
+	var redirectListener net.Listener
+	if redirectAddr != "" {
+		redirectListener, err = net.Listen("tcp", redirectAddr)
+		if err != nil {
+			slog.Error("redirect listen failed", "error", err)
+			os.Exit(1)
+		}
+	}
+	if mode == "--candidate" {
+		// Both ports are reserved, but no user traffic or scheduled work has
+		// started. Exercise the real handlers against the newly opened stores.
+		for _, path := range []string{"/readyz", "/"} {
+			rr := httptest.NewRecorder()
+			apiServer.Handler().ServeHTTP(rr, httptest.NewRequest("GET", path, nil))
+			if rr.Code != 200 || (path == "/" && !bytes.Contains(rr.Body.Bytes(), []byte(`id="root"`))) {
+				os.Exit(1)
+			}
+		}
+	}
+	if err := orch.RecoverInterrupted(context.Background()); err != nil {
+		slog.Error("cannot reconcile interrupted transfers", "error", err)
+		os.Exit(1)
+	}
+	if mode == "--candidate" && hotupdate.AwaitCommit() != nil {
+		os.Exit(1)
+	}
+	apiServer.AttachOrchestrator(orch)
+	orch.Start()
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           apiServer.Handler(),
@@ -182,16 +241,21 @@ func main() {
 		lm.Register("redirect_http", redirectSrv.Shutdown)
 		go func() {
 			slog.Info("AutoMedia v7 dedicated redirect server starting", "addr", redirectAddr)
-			if err := redirectSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := redirectSrv.Serve(redirectListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				slog.Error("redirect server exited with error", "error", err)
 			}
 		}()
 	}
 
+	// Hooks run in reverse. Keep reads, progress events and playback available
+	// while the last accepted jobs finish, then close both HTTP listeners.
+	lm.Register("event streams", func(context.Context) error { sse.Stop(); return nil })
+	lm.Register("jobcenter", jc.Drain)
+	lm.Register("orchestrator", orch.Stop)
 	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("AutoMedia v7 Go runtime starting", "addr", addr, "version", version, "data_dir", dataDir, "web_dist", webDist)
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpSrv.Serve(mainListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)
@@ -206,6 +270,15 @@ func main() {
 			slog.Error("server exited with error", "error", err)
 			os.Exit(1)
 		}
+	case <-swap:
+		// Never force-cancel an in-flight external write to install an update.
+		slog.Info("draining before compatible application update")
+		if err := lm.Drain(context.Background()); err != nil {
+			updates.RecordFailure()
+			slog.Error("update drain failed", "error", err)
+			os.Exit(1)
+		}
+		os.Exit(hotupdate.SwitchExit)
 	case sig := <-sigCh:
 		slog.Info("received signal, entering graceful drain", "signal", sig.String())
 		sse.Publish("system.draining", map[string]string{"reason": sig.String()})

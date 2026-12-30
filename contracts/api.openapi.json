@@ -16557,6 +16557,16 @@
               }
             ]
           },
+          "nasVersionState": {
+            "description": "Comparison with the verified v7 image. Omitted until a successful check.",
+            "enum": [
+              "available",
+              "current",
+              "ahead",
+              "unknown"
+            ],
+            "type": "string"
+          },
           "nativeImageVersion": {
             "anyOf": [
               {
@@ -16647,6 +16657,13 @@
               }
             ],
             "title": "Targetversion"
+          },
+          "updateMode": {
+            "description": "v7 standalone image with optional compatible web or application update. Omitted for legacy controllers.",
+            "enum": [
+              "nas"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -29910,6 +29927,16 @@
           }
         ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemUpdateView"
+                }
+              }
+            },
+            "description": "NAS stable image check"
+          },
           "202": {
             "content": {
               "application/json": {
@@ -29920,6 +29947,24 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Another check is in progress"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -29929,6 +29974,24 @@
               }
             },
             "description": "Validation Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unable to verify stable image"
           }
         },
         "summary": "Check"
@@ -29977,6 +30040,24 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Image managed by the NAS"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -30016,6 +30097,24 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Image managed by the NAS"
           },
           "422": {
             "content": {
@@ -30066,6 +30165,24 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Image managed by the NAS"
           },
           "422": {
             "content": {
@@ -30154,15 +30271,65 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemUpdateView"
+                }
+              }
+            },
+            "description": "Web resources switched"
+          },
           "202": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UpdateAccepted"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/UpdateAccepted"
+                    },
+                    {
+                      "properties": {
+                        "status": {
+                          "enum": [
+                            "accepted"
+                          ],
+                          "type": "string"
+                        },
+                        "targetVersion": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "targetVersion"
+                      ],
+                      "type": "object"
+                    }
+                  ]
                 }
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Plan changed, unavailable or installation already in progress"
           },
           "422": {
             "content": {
@@ -30173,6 +30340,24 @@
               }
             },
             "description": "Validation Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Download or verification failed"
           }
         },
         "summary": "Update"

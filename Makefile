@@ -1,5 +1,5 @@
 .PHONY: help setup setup-backend setup-frontend backend frontend vet test build docker-build clean require-root require-node
-.PHONY: check check-backend check-frontend check-compose contracts browsers e2e
+.PHONY: check check-backend check-frontend check-compose check-release verify-nas contracts browsers e2e
 
 help:
 	@printf '%s\n' \
@@ -8,9 +8,11 @@ help:
 		'make setup-frontend 安装前端锁定依赖' \
 		'make backend        启动本地 Go v7 后端（默认影子模式）' \
 		'make frontend       启动前端开发服务器' \
-		'make check          执行后端和前端检查' \
+		'make check          执行后端、前端及发布规则检查' \
 		'make check-backend  执行 go vet 和竞态测试' \
 		'make check-frontend 检查契约、ESLint、单测及生产构建' \
+		'make check-release  离线验证发布标签和主线归属' \
+		'make verify-nas     只读核对服务和版本，需设置 EXPECTED_VERSION' \
 		'make check-compose  校验 v7 Compose 模板（需要 Docker Compose）' \
 		'make contracts      从 OpenAPI 快照重新生成并校验前端类型' \
 		'make browsers       安装 Playwright Chromium 和 WebKit' \
@@ -42,7 +44,7 @@ backend: require-root
 frontend: require-node
 	npm --prefix WebFrontend run dev
 
-check: check-backend check-frontend
+check: check-backend check-frontend check-release
 
 check-backend: vet test
 
@@ -52,8 +54,16 @@ check-frontend: require-node
 	npm --prefix WebFrontend test
 	npm --prefix WebFrontend run build
 
+check-release: require-root
+	bash -n tools/v7-smoke.sh
+	bash -n tools/v7-verify.sh
+	bash tools/test-v7-release.sh
+
+verify-nas: require-root
+	bash tools/v7-verify.sh
+
 check-compose: require-root
-	docker compose --env-file /dev/null -f docker-compose.v7.yml config --no-env-resolution --quiet
+	AUTOMEDIA_ADMIN_PASSWORD=ci-template-only docker compose --env-file /dev/null -f docker-compose.v7.yml config --no-env-resolution --quiet
 
 contracts: require-node
 	npm --prefix WebFrontend run contracts:generate

@@ -17,6 +17,33 @@ import (
 	"automedia/internal/storage/db"
 )
 
+func TestUpdateDrainKeepsReadsAvailableAndRejectsNewWrites(t *testing.T) {
+	t.Setenv("AUTOMEDIA_AUTH_DISABLED", "true")
+	lm := lifecycle.NewManager()
+	h := NewServer(lm, NewSSEHub(), nil, "", "7.0.1").Handler()
+	lm.Register("waiting for jobs", func(context.Context) error {
+		for _, test := range []struct {
+			method, path string
+			want         int
+		}{
+			{"GET", "/api/v1/system/updates", 200},
+			{"GET", "/api/v7/health", 200},
+			{"POST", "/api/v1/system/updates/run", 503},
+			{"DELETE", "/api/v1/unknown", 503},
+		} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(test.method, test.path, nil))
+			if rec.Code != test.want {
+				t.Errorf("%s %s: got %d, want %d", test.method, test.path, rec.Code, test.want)
+			}
+		}
+		return nil
+	})
+	if err := lm.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestV6JobPrefixLibraryOptionsAndSystemUpdates(t *testing.T) {
 	t.Setenv("AUTOMEDIA_AUTH_DISABLED", "true")
 	ctx := context.Background()
@@ -96,35 +123,29 @@ func TestV6JobPrefixLibraryOptionsAndSystemUpdates(t *testing.T) {
 		t.Fatalf("libraryId filter failed: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 3. System updates GET / check / policy / resolve / diagnostics
-	rec = doReq(http.MethodGet, "/api/v1/system/updates", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"available":true`) || !strings.Contains(rec.Body.String(), `"components":[`) {
-		t.Fatalf("GET /api/v1/system/updates failed: status=%d body=%s", rec.Code, rec.Body.String())
+	// NAS manages the entire image. Never fabricate a registry check or receipt.
+	const base = "/api/v1/system/updates"
+	rec = doReq(http.MethodGet, base, nil)
+	var status map[string]any
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &status) != nil ||
+		status["updateMode"] != "nas" || status["suiteVersion"] != "v7.0.0-alpha.3" || status["available"] != true {
+		t.Fatalf("unexpected update capabilities: %s", rec.Body.String())
 	}
-
-	rec = doReq(http.MethodPost, "/api/v1/system/updates/check", nil)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("POST /api/v1/system/updates/check status=%d body=%s", rec.Code, rec.Body.String())
+	for _, field := range []string{"checkedAt", "latestVersion", "targetVersion", "run", "automatic", "suiteAutomatic"} {
+		if _, ok := status[field]; ok {
+			t.Errorf("unexpected %s", field)
+		}
 	}
-	var accepted struct {
-		RequestID string `json:"requestId"`
+	for _, tc := range []struct{ method, path string }{
+		{"PUT", "/policy"}, {"POST", "/run"}, {"POST", "/requests/old/cancel"}, {"GET", "/requests/old/diagnostics"},
+	} {
+		rec = doReq(tc.method, base+tc.path, nil)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), nasUpdateReason) {
+			t.Fatalf("%s returned %d: %s", tc.path, rec.Code, rec.Body.String())
+		}
 	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
-	if accepted.RequestID == "" {
-		t.Fatalf("missing requestId in check response: %s", rec.Body.String())
-	}
-
-	rec = doReq(http.MethodPost, "/api/v1/system/updates/requests/"+accepted.RequestID+"/resolve", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"confirmed"`) {
-		t.Fatalf("resolve failed: status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	rec = doReq(http.MethodPut, "/api/v1/system/updates/policy", map[string]any{"target": "suite", "automatic": true})
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("PUT policy status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	rec = doReq(http.MethodGet, "/api/v1/system/updates", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"suiteAutomatic":true`) {
-		t.Fatalf("policy did not persist: status=%d body=%s", rec.Code, rec.Body.String())
+	rec = doReq(http.MethodPost, base+"/requests/old/resolve", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"unconfirmed"`) {
+		t.Fatalf("unexpected legacy receipt: %s", rec.Body.String())
 	}
 }

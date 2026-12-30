@@ -33,7 +33,7 @@ make help
 
 | 命令 | 用途 |
 | --- | --- |
-| `make check` | 一次运行下面两组检查 |
+| `make check` | 运行前后端检查和发布规则测试 |
 | `make check-backend` | Go vet 和竞态测试 |
 | `make check-frontend` | OpenAPI 类型一致性、ESLint、Vitest、生产构建 |
 | `make contracts` | 按更新后的 `contracts/api.openapi.json` 重新生成并校验前端类型。另需测试 Go 实际响应 |
@@ -58,12 +58,12 @@ git switch -c codex/设备名-任务名
 
 ## 发布与部署
 
-合并到 `main` 不会自动发版。正式发布递增版本并保留 `[release]` 标记。通过 CI 和恢复验收后，推送对应提交的 `v7.*` 标签，或在 [v7 Release](.github/workflows/v7-release.yml) 选择对应引用并指定版本。核对镜像冒烟测试、双架构摘要、GitHub Release 附件与校验和。发布到 Docker Hub 需要配置 `DOCKERHUB_TOKEN`，需单独确认 `docker.io/loochenx/automedia` 对应版本可用。
+[v7 发布、飞牛升级与恢复](docs/v7-release.md) 记录完整步骤。合入 `main` 只跑 CI。授权发布后，给通过验证的主线提交打 `v7.x.y` 标签。GitHub Actions 检查版本和双架构产物，在隔离容器中验证启动和重启，再发布到 Docker Hub、GHCR 和 GitHub Releases。
 
-已有 v7 NAS 由飞牛在原项目内升级，保留 AutoMedia、Drivemby Agent 和 PanSou 的原网络、端口和数据卷。更新前阅读 [v7 现有安装与首次切流说明](docs/v7-cutover-runbook.md)。单服务模板 `docker-compose.v7.yml` 不能直接覆盖现有三服务配置。
+首次在飞牛 Web「检查更新」启用带启动器的镜像。之后在 AutoMedia「系统 → 更新 → 检查更新」确认安装。网页更新不中断任务，兼容的 Go 更新只切换应用进程。基础环境变化时才在飞牛原项目内更新 AutoMedia，沿用现有目录、网络和配套服务。使用 `make verify-nas EXPECTED_VERSION=v7.x.y` 复核目标版本与两个端口。仅首次由 v6 迁移时阅读[切流手册](docs/v7-cutover-runbook.md)。
 
 [v7 架构](docs/v7-go-architecture.md) · [Telegram 同步](docs/telegram-sync-v7.md) · [历史运维说明](docs/operations.md) · [恢复](docs/nas-release-recovery.md) · [剧集身份与只读核对](docs/episode-identity-implementation.md)
 
-### FFmpeg 许可与对应源码
+### 历史镜像的 FFmpeg 许可与对应源码
 
-官方镜像包含 [FFmpeg](https://ffmpeg.org/) 的精简版 ffprobe，按 [LGPL 2.1 或更新版本](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) 分发。每个已发布镜像摘要内都含该构建的对应源码与许可证，无需登录即可获取。见[如何从镜像取出源码、校验并重建](deploy/ffprobe/RELEASE.md#get-source-by-exact-image-digest)。
+部分 v6 历史镜像包含 [FFmpeg](https://ffmpeg.org/) 的精简版 ffprobe，按 [LGPL 2.1 或更新版本](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) 分发。这些镜像摘要内含该构建的对应源码与许可证，无需登录即可获取。见[如何从镜像取出源码、校验并重建](deploy/ffprobe/RELEASE.md#get-source-by-exact-image-digest)。

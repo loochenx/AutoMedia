@@ -1,0 +1,57 @@
+name: Build and verify NAS artifacts
+description: Export both architectures and test the same binaries in a fresh container and after restart.
+inputs:
+  version:
+    description: Version without the leading v
+    default: dev
+outputs:
+  runtime:
+    description: Image and schema compatibility fingerprint
+    value: ${{ steps.identity.outputs.runtime }}
+  backend:
+    description: Application code fingerprint
+    value: ${{ steps.identity.outputs.backend }}
+runs:
+  using: composite
+  steps:
+    - id: identity
+      shell: bash
+      run: |
+        # Changes to the launcher, storage layout or runtime require a base image.
+        fingerprint() { git ls-files -s -- "$@" | sha256sum | cut -d' ' -f1; }
+        echo "runtime=$(fingerprint Dockerfile.v7 go.mod go.sum cmd/automedia/main.go internal/hotupdate internal/storage)" >> "$GITHUB_OUTPUT"
+        echo "backend=$(fingerprint cmd/automedia internal go.mod go.sum ':!*_test.go')" >> "$GITHUB_OUTPUT"
+    - uses: docker/setup-buildx-action@v4
+    - shell: bash
+      run: make check-compose
+    - name: Export Linux binaries for both NAS architectures
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: Dockerfile.v7
+        platforms: linux/amd64,linux/arm64
+        target: binaries
+        build-args: VERSION=${{ inputs.version }}
+        outputs: type=local,dest=.tmp/nas
+        cache-from: type=gha,scope=v7-binaries
+        cache-to: type=gha,scope=v7-binaries,mode=max
+    - name: Load the amd64 runtime for isolated checks
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: Dockerfile.v7
+        platforms: linux/amd64
+        tags: automedia-v7-smoke:test
+        load: true
+        build-args: |
+          VERSION=${{ inputs.version }}
+          REVISION=${{ github.sha }}
+          UPDATE_ABI=${{ steps.identity.outputs.runtime }}
+          BACKEND_ID=${{ steps.identity.outputs.backend }}
+        cache-from: type=gha,scope=v7-docker
+        cache-to: type=gha,scope=v7-docker,mode=max
+    - name: Verify binaries, application, redirect and restart
+      shell: bash
+      env:
+        EXPECTED_VERSION: ${{ inputs.version }}
+      run: bash tools/v7-smoke.sh

@@ -24,6 +24,40 @@ beforeEach(() => { localStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("系统更新", () => {
+  it("飞牛模式仅手动查正式版，失败后不把上次结果当成最新", async () => {
+    const status = { available: true, connected: true, updateMode: "nas", suiteVersion: "v7.0.4" };
+    let fail = false;
+    const request = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const checking = String(input).endsWith("/check");
+      if (checking) expect(init?.method).toBe("POST");
+      const body = !checking ? status : fail ? { detail: "无法核实正式版" } : {
+        ...status, checkedAt: "2026-12-29T12:00:00Z", nasVersionState: "current", targetVersion: "v7.0.4",
+      };
+      return new Response(JSON.stringify(body), { status: checking && fail ? 502 : 200, headers: { "Content-Type": "application/json" } });
+    });
+    renderPage(request);
+    expect(await screen.findByText("运行版本 v7.0.4")).toBeVisible();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByText(/未发现更新|安装组件更新/)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
+    expect(await screen.findByText("未发现更新")).toBeVisible();
+    fail = true;
+    fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("无法核实正式版");
+    expect(screen.queryByText("未发现更新")).toBeNull();
+    expect(screen.queryByText(/上次检查/)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("开发版在没有版本证据时不提示已是最新", async () => {
+    mount({ available: true, connected: true, updateMode: "nas", suiteVersion: "dev" });
+    expect(await screen.findByText("运行版本 开发版")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("未能核实");
+    expect(screen.queryByText("未发现更新")).toBeNull();
+  });
+
   it("自建套件与 PanSou 独立保存，重新打开页面仍保持原策略", async () => {
     let automatic = true;
     let suiteAutomatic = false;
