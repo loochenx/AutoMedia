@@ -506,9 +506,11 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 
 	// Parse optional start_episode / startEpisode bound from subscription quality_policy_json.
 	startEpisode := 0
+	var category string
 	if strings.TrimSpace(qualityPolicyJSON) != "" {
 		var policy map[string]any
 		if json.Unmarshal([]byte(qualityPolicyJSON), &policy) == nil {
+			category, _ = policy["category"].(string)
 			for _, k := range []string{"start_episode", "startEpisode"} {
 				if v, ok := policy[k].(float64); ok && int(v) > 0 {
 					startEpisode = int(v)
@@ -692,7 +694,7 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 		if year.Valid {
 			workYear = int(year.Int64)
 		}
-		deliveredCount, chaseErr = o.executeAutoChase(ctx, workCtx, mediaType, workYear, subID, planned, chaseCandidates, lane, scope.id)
+		deliveredCount, chaseErr = o.executeAutoChase(ctx, workCtx, mediaType, category, workYear, subID, planned, chaseCandidates, lane, scope.id)
 	}
 
 	summary := ReconcileSummary{

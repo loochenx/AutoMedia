@@ -7,16 +7,16 @@
 #   docker compose -f docker-compose.v7.yml up -d --build
 #
 # Migrate existing v6.8 SQLite DB (read-only on v6.8 DB):
-#   docker compose -f docker-compose.v7.yml run --rm automedia-v7 \
+#   docker compose -f docker-compose.v7.yml run --rm automedia \
 #     automedia-migrate --v6-db /v6/automedia.sqlite --v7-dir /data --dry-run=true
 
 services:
-  automedia-v7:
+  automedia:
     image: ${AUTOMEDIA_IMAGE:-loochenx/automedia:latest}
     build:
       context: .
       dockerfile: Dockerfile.v7
-    container_name: automedia-v7-prod
+    container_name: automedia
     restart: unless-stopped
     stop_grace_period: 30s
     ports:
@@ -41,7 +41,11 @@ services:
       AUTOMEDIA_PAN115_UA: "${AUTOMEDIA_PAN115_UA:-Mozilla/5.0}"
     volumes:
       - ./data:/data
-      - ./media:/media
+      - type: bind
+        source: ${AUTOMEDIA_MEDIA_ROOT:-/vol1/1000/Media}
+        target: /media
+        bind:
+          create_host_path: false
       # Mount existing v6.8 DB strictly read-only when running automedia-migrate:
       # - /path/to/v6/automedia.sqlite:/v6/automedia.sqlite:ro
     mem_limit: 512m

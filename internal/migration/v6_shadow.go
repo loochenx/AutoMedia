@@ -75,6 +75,7 @@ type v6CloudDrive struct {
 }
 
 type v6PresentAsset struct {
+	Remote  string
 	ID      string
 	Path    string
 	TMDBID  int
@@ -98,6 +99,13 @@ type v6DeadLink struct {
 // audits all subscriptions, siblings, cloud drives, media assets, path mappings, task counts, and permanent dead links,
 // and optionally materializes them into a fresh v7.0 DualStore without touching v6.8.
 func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool) (ShadowReport, error) {
+	return ImportV6(ctx, v6DBPath, v7DataDir, dryRun, nil)
+}
+
+// ImportV6 optionally validates signed paths on an offline media mount.
+// Without the mount the original inventory remains readable but it cannot
+// authorize a cloud write using a local STRM as the remote video.
+func ImportV6(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, media *MediaPaths) (ShadowReport, error) {
 	report := ShadowReport{
 		V6Path:    v6DBPath,
 		DryRun:    dryRun,
@@ -178,6 +186,28 @@ func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRu
 		}
 	}
 	report.AssetsMigrated = len(matchedAssets)
+	if len(matchedAssets) > 0 {
+		if media == nil {
+			report.Warnings = append(report.Warnings, "未提供媒体目录，历史 STRM 尚未核实云端路径")
+		} else if err := media.verify(matchedAssets); err != nil {
+			return report, err
+		}
+	}
+	categories := map[string]string{}
+	if rows, err := src.QueryContext(ctx, `SELECT id,category FROM subscription WHERE category IN ('电影','剧集','动漫','综艺')`); err == nil {
+		for rows.Next() {
+			var id, category string
+			if err := rows.Scan(&id, &category); err != nil {
+				rows.Close()
+				return report, err
+			}
+			categories[id] = category
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return report, err
+		}
+	}
 
 	if dryRun {
 		return report, nil
@@ -224,6 +254,7 @@ func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRu
 			}
 			policyBytes, _ := json.Marshal(map[string]any{
 				"resolution": s.Resolution.String,
+				"category":   categories[s.ID],
 			})
 			var seasonVal any
 			if s.Season.Valid && s.Season.Int64 > 0 {
@@ -282,7 +313,7 @@ func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRu
 			if _, err := tx.ExecContext(ctx,
 				`INSERT OR IGNORE INTO media_asset (id, work_id, episode_id, provider, remote_id, remote_path, strm_path, status, created_at, updated_at)
 				 VALUES (?, ?, ?, 'pan115', ?, ?, ?, 'active', ?, ?)`,
-				a.ID, workID, epID, a.ID, a.Path, a.Path, nowStr, nowStr,
+				a.ID, workID, epID, a.ID, a.Remote, a.Path, nowStr, nowStr,
 			); err != nil {
 				return fmt.Errorf("insert media_asset %s: %w", a.ID, err)
 			}

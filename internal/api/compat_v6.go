@@ -870,6 +870,7 @@ func (s *Server) handleV6SubscriptionsList(w http.ResponseWriter, r *http.Reques
 			"originalTitle":   origTitle,
 			"tmdbId":          tmdbID,
 			"season":          seasonVal,
+			"category":        subscriptionCategory(qualityJSON),
 			"startEpisode":    startEp,
 			"preferredSource": prefSrc,
 			"resolution":      res,
@@ -1040,6 +1041,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		"originalTitle":   origTitle,
 		"tmdbId":          tmdbID,
 		"season":          seasonVal,
+		"category":        subscriptionCategory(qualityJSON),
 		"startEpisode":    startEp,
 		"preferredSource": prefSrc,
 		"resolution":      res,
@@ -1211,6 +1213,22 @@ func (s *Server) ensureSubscriptionEpisodes(ctx context.Context, subID string) {
 	s.syncSubscriptionEpisodes(ctx, mediaType, tmdbID, snPtr)
 }
 
+func validMediaCategory(category string) bool {
+	switch category {
+	case "", "电影", "剧集", "动漫", "综艺":
+		return true
+	}
+	return false
+}
+
+func subscriptionCategory(raw string) any {
+	var policy subQualityPolicy
+	if json.Unmarshal([]byte(raw), &policy) == nil && validMediaCategory(policy.Category) {
+		return emptyToNil(policy.Category)
+	}
+	return nil
+}
+
 func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil || s.store.Core == nil {
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "存储未就绪"})
@@ -1218,6 +1236,9 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 	}
 	var req struct {
 		Title           string `json:"title"`
+		Category        string `json:"category"`
+		FirstAirDate    string `json:"firstAirDate"`
+		ReleaseDate     string `json:"releaseDate"`
 		OriginalTitle   string `json:"originalTitle"`
 		TMDBID          int    `json:"tmdbId"`
 		Season          *int   `json:"season"`
@@ -1243,7 +1264,16 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 	if startEp < 1 {
 		startEp = 1
 	}
+	if !validMediaCategory(req.Category) {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "媒体分类无效"})
+		return
+	}
+	date := req.FirstAirDate
+	if mediaType == "movie" {
+		date = req.ReleaseDate
+	}
 	policyBytes, _ := json.Marshal(map[string]any{
+		"category":      req.Category,
 		"resolution":    req.Resolution,
 		"quality":       req.Quality,
 		"start_episode": startEp,
@@ -1254,9 +1284,9 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 
 	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT OR IGNORE INTO media_work (id, media_type, primary_tmdb_id, title, original_title, poster_path, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			workID, mediaType, req.TMDBID, strings.TrimSpace(req.Title), req.OriginalTitle, req.PosterPath, now,
+			`INSERT OR IGNORE INTO media_work (id, media_type, primary_tmdb_id, title, original_title, poster_path, year, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			workID, mediaType, req.TMDBID, strings.TrimSpace(req.Title), req.OriginalTitle, req.PosterPath, yearFromDate(date), now,
 		); err != nil {
 			return err
 		}
@@ -1281,6 +1311,7 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"id":        subID,
 		"title":     strings.TrimSpace(req.Title),
+		"category":  subscriptionCategory(string(policyBytes)),
 		"tmdbId":    req.TMDBID,
 		"season":    req.Season,
 		"kind":      mediaType,

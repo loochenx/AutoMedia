@@ -14,6 +14,7 @@ import (
 )
 
 type subQualityPolicy struct {
+	Category     string `json:"category,omitempty"`
 	Resolution   string `json:"resolution,omitempty"`
 	Quality      string `json:"quality,omitempty"`
 	StartEpisode int    `json:"startEpisode,omitempty"`
@@ -131,6 +132,15 @@ func (s *Server) handleV6SubscriptionUpdate(w http.ResponseWriter, r *http.Reque
 			}
 			newSeason = sql.NullInt64{Int64: sn, Valid: true}
 		}
+	}
+
+	if raw, ok := rawBody["category"]; ok {
+		var category string
+		if err := json.Unmarshal(raw, &category); err != nil || !validMediaCategory(category) {
+			WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "媒体分类无效"})
+			return
+		}
+		qp.Category = category
 	}
 
 	if raw, ok := rawBody["startEpisode"]; ok {
