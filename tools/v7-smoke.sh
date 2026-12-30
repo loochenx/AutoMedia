@@ -43,6 +43,10 @@ check_ready() {
   return 1
 }
 check_ready
+if EXPECTED_VERSION=mismatched-test-version bash tools/v7-verify.sh; then
+  echo "The probe accepted a mismatched version" >&2
+  exit 1
+fi
 before=$(stat -c %i "$root/data/core.db" "$root/data/runtime.db")
 docker restart -t 30 "$cid" >/dev/null
 check_ready

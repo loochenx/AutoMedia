@@ -8,7 +8,7 @@ get() { curl -q --fail --silent --show-error --max-time 5 --proto '=http,https' 
 ready=$(get "${main%/}/readyz")
 jq -e --arg ver "${expected#v}" '.ready == true and .codeBackend == "go-v7" and .codeProcess == $ver' <<<"$ready" >/dev/null ||
   { echo "Unexpected runtime version or database not ready" >&2; exit 1; }
-get "${main%/}/healthz" | jq -e '.status == "ok"' >/dev/null
+test "$(get "${main%/}/healthz")" = ok || { echo 'Main service not ready' >&2; exit 1; }
 test "$(get "${redirect%/}/healthz")" = ok || { echo 'Redirect service not ready' >&2; exit 1; }
 html=$(get "${main%/}/")
 grep -q 'id="root"' <<<"$html" || { echo 'Missing web app' >&2; exit 1; }

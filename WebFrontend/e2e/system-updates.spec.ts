@@ -382,6 +382,7 @@ test("检查更新发现镜像新版时，提供飞牛步骤和对应的正式�
 test("预览从网页更新变为后台重启时，须再次手动提交", async ({ page }) => {
   const web = "a".repeat(64), backend = "b".repeat(64);
   const submissions: string[] = [];
+  let accepted = "";
   await page.route("**/api/v1/**", async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/updates/run")) {
@@ -389,9 +390,20 @@ test("预览从网页更新变为后台重启时，须再次手动提交", async
       if (submissions.length === 1) {
         await route.fulfill({ status: 409, json: { detail: "更新内容已变化，请核对新的安装预览后再更新。" } });
       } else {
-        await route.fulfill({ status: 202, json: { requestId: route.request().headers()["x-update-request-id"] } });
+        accepted = route.request().headers()["x-update-request-id"];
+        await route.fulfill({ status: 202, json: { requestId: accepted } });
       }
       return;
+    }
+    if (accepted) {
+      const run = { id: accepted, phase: "succeeded", services: ["automedia"], startedAt: new Date().toISOString() };
+      if (path.endsWith(`/requests/${accepted}/resolve`)) {
+        return route.fulfill({ json: { requestId: accepted, operation: "update", state: "finished", run } });
+      }
+      if (path.endsWith("/system/updates")) {
+        return route.fulfill({ json: { available: true, connected: true, run, components: [],
+          runDetails: { runId: accepted, phase: run.phase, operation: "update", updatedAt: run.startedAt } } });
+      }
     }
     const changed = submissions.length > 0;
     await route.fulfill({ json: path.endsWith("/auth/session") ? { authenticated: true, csrfToken: "test" }
@@ -411,7 +423,8 @@ test("预览从网页更新变为后台重启时，须再次手动提交", async
   await expect(preview).toContainText("重启 AutoMedia");
   expect(submissions).toEqual([web]);
   await install.click();
-  await expect.poll(() => submissions).toEqual([web, backend]);
+  await expect(page.getByRole("heading", { name: "更新完成" })).toBeVisible();
+  expect(submissions).toEqual([web, backend]);
 });
 
 test("旧检查注明实际时间，主动重查前不声称实时最新，再次进入不重提", async ({ page }) => {
