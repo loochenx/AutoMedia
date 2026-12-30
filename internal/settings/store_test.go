@@ -370,3 +370,32 @@ func TestTGSessionFenceRechecksPairInsideWriter(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestProxyIsValidForAllConsumersBeforeBootstrapAndSave(t *testing.T) {
+	ctx := context.Background()
+	for _, bad := range []string{"http://x/path", "socks5://x/?", "https://x/?token=FAKE-PROXY", "http://x/#", "https://x/#frag", "http://x:0", "http://x:65536", "http://x:", "ftp://x"} {
+		s, d := openStore(t, t.TempDir())
+		_, e := s.Bootstrap(ctx, env(map[string]string{"HTTPS_PROXY": bad}))
+		if e == nil || strings.Contains(e.Error(), "FAKE-") {
+			t.Fatal("invalid proxy migrated or echoed")
+		}
+		if scalar(t, d, "SELECT count(*) FROM app_config") != "0" {
+			t.Fatal("failed proxy bootstrap changed DB")
+		}
+		st := boot(t, s, nil)
+		if _, e := s.Apply(ctx, st.Revision, []Change{str("httpProxy", bad)}); !errors.Is(e, ErrInvalid) {
+			t.Fatal("invalid proxy saved")
+		}
+	}
+	for _, valid := range []string{"http://proxy.test:80", "https://user:FAKE-PASS@proxy.test:443/", "socks5://[::1]:1080"} {
+		s, _ := openStore(t, t.TempDir())
+		st := boot(t, s, env(map[string]string{"HTTP_PROXY": valid, "HTTPS_PROXY": valid}))
+		if st.Public()["httpProxy"].Value != nil || st.String("httpProxy") != valid {
+			t.Fatal("proxy changed or private value exposed")
+		}
+		st, e := s.Apply(ctx, st.Revision, []Change{{Key: "httpProxy", Clear: true}})
+		if e != nil || st.String("httpProxy") != "" {
+			t.Fatal("explicit direct state not honored", e)
+		}
+	}
+}

@@ -134,6 +134,19 @@ func decode(k string, raw json.RawMessage, legacy bool) (any, error) {
 		if e != nil || u.Hostname() == "" || u.Opaque != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https" && !(d.kind == "proxy" && u.Scheme == "socks5")) {
 			return nil, invalid(k)
 		}
+		// A proxy endpoint is a host, not a service URL. Use the common subset
+		// understood by both HTTP transport and Telegram CONNECT/SOCKS5.
+		if d.kind == "proxy" {
+			if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || strings.Contains(s, "#") || strings.HasSuffix(u.Host, ":") {
+				return nil, invalid(k)
+			}
+			if port := u.Port(); port != "" {
+				n, err := strconv.Atoi(port)
+				if err != nil || n < 1 || n > 65535 {
+					return nil, invalid(k)
+				}
+			}
+		}
 		// Existing credentials embedded in a URL stay private; never propagate them via export.
 		if !legacy && d.kind != "proxy" && (u.User != nil || u.RawQuery != "" || u.ForceQuery) {
 			return nil, invalid(k)
