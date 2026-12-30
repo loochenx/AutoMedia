@@ -31,6 +31,15 @@ test("release requires complete disjoint shards, every project, and no hidden fa
   assert.equal(verify("full",list,shards).passed,11);
   assert.throws(()=>verify("full",list,shards.slice(1)),/Incomplete shard/);
   assert.throws(()=>verify("full",list,[...shards.slice(0,3),shards[0]]),/Overlapping shards/);
+  const scoped=spec(["desktop","mobile-first.spec.ts"]);
+  scoped.title="手机筛选先编辑再应用，重置取消不改变当前列表";
+  Object.assign(scoped.tests[0],{status:"skipped",expectedStatus:"skipped",results:[{status:"skipped"}],annotations:[{type:"skip"}]});
+  scoped.tags=[];
+  all.push(scoped); shards[3].suites[0].specs.push(scoped);
+  assert.equal(verify("full",list,shards).skipped,1);
+  scoped.title="arbitrary regression"; // No blanket permission for tagged/skipped cases.
+  assert.throws(()=>verify("full",list,shards),/did not pass/);
+  scoped.title="手机筛选先编辑再应用，重置取消不改变当前列表";
   all.at(-2).tests[0].status="unexpected";
   assert.throws(()=>verify("full",list,shards),/did not pass/);
 });

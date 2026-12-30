@@ -10,13 +10,27 @@ const smoke = [
   ...["desktop","mobile"].flatMap(project => ["telegram-login-rotation.spec.ts","workflow-review.spec.ts","decision-inbox.spec.ts"].map(file=>[project,file])),
 ];
 
+// Device-only cases: unsupported native mouse/clipboard gestures or an exact
+// viewport already exercised by the desktop test. A newly skipped regression
+// must not silently inherit permission just because Playwright annotated it.
+const compatibleSkips = [
+  [["webkit-mobile"],"resource-feedback-return","真实剪贴板分别复制页首与来源完整地址，并只在各自位置给出成功回馈"],
+  [["webkit-mobile"],"search-history","粘贴新词只新增一次，返回后保留订阅墙窗口、顺序与原行"],
+  ...[1680,390].map(w=>[["tablet","mobile","webkit-mobile"],"system-decision-surface",`系统页面不渲染重复内容，风险与阻塞指引仍可操作（${w}px）`]),
+  ...["中键打开新标签不改变原海报墙","快捷键打开新标签不改变原海报墙","浏览器原生右键命中可复制的链接，不截获菜单"].map(title=>[["mobile","webkit-mobile"],"poster-links",title]),
+  [["desktop","tablet"],"media-workbench","手机媒体筛选一次应用两项；Esc 恢复焦点，中文只提交组词结果"],
+  [["desktop","tablet"],"mobile-first","手机筛选先编辑再应用，重置取消不改变当前列表"],
+];
+const allowedSkips = new Set(compatibleSkips.flatMap(([projects,file,title])=>
+  projects.map(project=>JSON.stringify([project,file+".spec.ts",title]))));
+
 function rows(report) {
   const out = new Map();
   function collect(suite) {
     for (const s of suite.specs ?? []) for (const t of s.tests) {
       const key = JSON.stringify([t.projectName,s.file,s.line,s.title]);
       assert(!out.has(key), "Duplicate test: "+key);
-      out.set(key,{ project:t.projectName,file:basename(s.file),tags:s.tags,run:t });
+      out.set(key,{ project:t.projectName,file:basename(s.file),title:s.title,tags:s.tags,run:t });
     }
     for (const sub of suite.suites ?? []) collect(sub);
   }
@@ -46,7 +60,7 @@ export function verify(mode, inventory, reports, revision) {
       if (t.tags.includes("pr-smoke")) passedSmoke.add(t.project+"/"+t.file);
     } else {
       assert(mode === "full" && !t.tags.includes("pr-smoke") && t.run.status === "skipped" &&
-        t.run.expectedStatus === "skipped" && t.run.annotations.some(a=>a.type === "skip"),
+        allowedSkips.has(JSON.stringify([t.project,t.file,t.title])) && t.run.expectedStatus === "skipped" && t.run.annotations.some(a=>a.type === "skip"),
         "Browser case did not pass or explicitly skip: "+key);
       skipped++;
     }
