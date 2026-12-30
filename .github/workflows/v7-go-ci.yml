@@ -184,5 +184,5 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node --test tools/test-v7-browser-report.mjs
+          node --test tools/test-v7-browser-report.mjs tools/test-v7-real-browser.mjs
           node tools/check-v7-browser-report.mjs "$MODE" browser-results/inventory.json browser-results/result-*.json | tee -a "$GITHUB_STEP_SUMMARY"

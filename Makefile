@@ -110,4 +110,4 @@ browser-full: require-node
 
 # Real Go handlers, disposable SQLite fixtures and the built frontend.
 browser-real-regressions: require-node
-	AUTOMEDIA_TEST_INBOX_BROWSER=1 go test -race -count=1 ./internal/api -run '^(TestV6ReviewsInboxFiltersArchivedAndSupersededFailedTransfers|TestCatalogProjectionDoesNotManufactureInboxDecisions)$$' -v
+	bash -o pipefail -c 'AUTOMEDIA_TEST_INBOX_BROWSER=1 go test -json -race -count=1 ./internal/api -run "^(TestV6ReviewsInboxFiltersArchivedAndSupersededFailedTransfers|TestCatalogProjectionDoesNotManufactureInboxDecisions)$$" -v | node tools/check-v7-real-browser.mjs'

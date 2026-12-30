@@ -41,6 +41,7 @@ try {
       assert.deepEqual(writes,[]);
       assert.deepEqual(errors,[]);
       console.log(width+"px: historical gap read-only, no invented task, unknown transfer preserved, expired record history-only, zero writes.");
+      console.log("AM_REAL_BROWSER_SCENARIO catalog:"+width);
     } finally { await context.close(); }
   }
 } finally { await browser.close(); }

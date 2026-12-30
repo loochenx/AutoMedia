@@ -57,6 +57,7 @@ try {
     await expect(page.getByText("转存结果尚未确认，请勿重复提交。")).toBeVisible();
     assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
     console.log(width+"px: 54 decisions, notification/list agreement, page boundary next/return, load more, old held transfer and job bookmark, zero writes passed");
+      console.log("AM_REAL_BROWSER_SCENARIO pagination:"+width);
     await context.close();
   }
 } finally { await browser.close(); }

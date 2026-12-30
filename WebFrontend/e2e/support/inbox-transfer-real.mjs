@@ -50,6 +50,7 @@ try {
     await expect(page.getByRole("combobox",{name:"状态"})).toHaveValue("failed");
     assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
     console.log(width+"px: inbox, notice count, manual 115 check without network, backlink, old bookmark, record, history filter, reload, zero writes passed");
+      console.log("AM_REAL_BROWSER_SCENARIO inbox:"+width);
     await context.close();
   }
 } finally { await browser.close(); }
