@@ -2245,6 +2245,24 @@ func (s *Server) formatDiscoverySearchItem(ctx context.Context, mediaType string
 	}
 }
 
+// The API exposes only known diagnostic categories, never upstream errors or
+// request addresses. Preserve the HTTP status for a generic provider rejection.
+func tmdbDiscoveryError(err error) string {
+	var status *tmdb.HTTPStatusError
+	switch {
+	case errors.Is(err, tmdb.ErrAuthRejected):
+		return "请检查 API Key"
+	case errors.Is(err, tmdb.ErrRateLimited):
+		return "请求受限，请稍后再试"
+	case errors.Is(err, tmdb.ErrInvalidResponse):
+		return "服务返回格式错误"
+	case errors.As(err, &status):
+		return fmt.Sprintf("服务返回 HTTP %d", status.Code)
+	default:
+		return "服务暂不可用"
+	}
+}
+
 func (s *Server) handleV6DiscoverySearch(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("query"))
 	if query == "" {
@@ -2277,7 +2295,7 @@ func (s *Server) handleV6DiscoverySearch(w http.ResponseWriter, r *http.Request)
 				}
 			}
 		} else if kind == "tv" {
-			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("TMDB 搜索失败：%v", err)})
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "TMDB 搜索失败：" + tmdbDiscoveryError(err)})
 			return
 		}
 	}
@@ -2290,7 +2308,7 @@ func (s *Server) handleV6DiscoverySearch(w http.ResponseWriter, r *http.Request)
 				}
 			}
 		} else if kind == "movie" {
-			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("TMDB 搜索失败：%v", err)})
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "TMDB 搜索失败：" + tmdbDiscoveryError(err)})
 			return
 		}
 	}
@@ -2349,7 +2367,7 @@ func (s *Server) handleV6DiscoveryDetail(w http.ResponseWriter, r *http.Request)
 	if mediaType == "movie" {
 		details, err := s.tmdbClient.MovieDetails(ctx, tmdbID, false)
 		if err != nil {
-			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("获取电影详情失败：%v", err)})
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "获取电影详情失败：" + tmdbDiscoveryError(err)})
 			return
 		}
 		genres := details.Genres
@@ -2384,7 +2402,7 @@ func (s *Server) handleV6DiscoveryDetail(w http.ResponseWriter, r *http.Request)
 
 	details, err := s.tmdbClient.TVDetails(ctx, tmdbID, false)
 	if err != nil {
-		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("获取剧集详情失败：%v", err)})
+		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "获取剧集详情失败：" + tmdbDiscoveryError(err)})
 		return
 	}
 	genres := details.Genres

@@ -20,10 +20,26 @@ import (
 // or an upstream body. Callers may present a safe, specific result.
 var (
 	ErrAuthRejected    = errors.New("tmdb authentication rejected")
-	ErrInvalidResponse = errors.New("tmdb invalid configuration response")
+	ErrInvalidResponse = errors.New("tmdb invalid response")
 	ErrUnavailable     = errors.New("tmdb service unavailable")
 	ErrRateLimited     = errors.New("tmdb rate limited")
 )
+
+// HTTPStatusError retains a non-auth/non-rate status without the request
+// path, query, upstream body or response headers.
+type HTTPStatusError struct{ Code int }
+
+func (e *HTTPStatusError) Error() string { return fmt.Sprintf("tmdb returned HTTP %d", e.Code) }
+func (e *HTTPStatusError) Unwrap() error { return ErrUnavailable }
+
+// Transport errors may contain the complete URL (including api_key), a
+// self-hosted address, proxy credentials or a remote body. Never wrap them.
+func requestFailure(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return ErrUnavailable
+}
 
 // Config configures the TMDB v3 HTTP client.
 type Config struct {
@@ -144,17 +160,13 @@ func (c *Client) getJSON(ctx context.Context, path string, params url.Values) ([
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.BaseURL+path+"?"+params.Encode(), nil)
 	if err != nil {
-		return nil, err
+		return nil, requestFailure(ctx)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, requestFailure(ctx)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, err
-	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:
@@ -162,7 +174,11 @@ func (c *Client) getJSON(ctx context.Context, path string, params url.Values) ([
 	case http.StatusTooManyRequests:
 		return nil, ErrRateLimited
 	default:
-		return nil, fmt.Errorf("tmdb %s returned http %d", path, resp.StatusCode)
+		return nil, &HTTPStatusError{Code: resp.StatusCode}
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, requestFailure(ctx)
 	}
 	return raw, nil
 }
@@ -187,7 +203,7 @@ func (c *Client) SearchTV(ctx context.Context, query string, year int) ([]Search
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
+		return nil, ErrInvalidResponse
 	}
 	out := make([]SearchResult, 0, len(payload.Results))
 	for _, r := range payload.Results {
@@ -242,7 +258,7 @@ func (c *Client) TVDetails(ctx context.Context, tmdbID int, force bool) (TVDetai
 		} `json:"translations"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return TVDetails{}, err
+		return TVDetails{}, ErrInvalidResponse
 	}
 	sum := sha256.Sum256(raw)
 	english := ""
@@ -306,7 +322,7 @@ func (c *Client) SearchMovie(ctx context.Context, query string, year int) ([]Sea
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
+		return nil, ErrInvalidResponse
 	}
 	out := make([]SearchResult, 0, len(payload.Results))
 	for _, r := range payload.Results {
@@ -349,7 +365,7 @@ func (c *Client) MovieDetails(ctx context.Context, tmdbID int, force bool) (Movi
 		} `json:"genres"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return MovieDetails{}, err
+		return MovieDetails{}, ErrInvalidResponse
 	}
 	genres := make([]string, 0, len(payload.Genres))
 	for _, g := range payload.Genres {
@@ -384,7 +400,7 @@ func (c *Client) EpisodeGroups(ctx context.Context, tmdbID int) ([]EpisodeGroup,
 		Results []EpisodeGroup `json:"results"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
+		return nil, ErrInvalidResponse
 	}
 	if payload.Results == nil {
 		return make([]EpisodeGroup, 0), nil
@@ -401,7 +417,7 @@ func (c *Client) TVSeasonEpisodes(ctx context.Context, tmdbID, seasonNumber int)
 		Episodes []EpisodeSummary `json:"episodes"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
+		return nil, ErrInvalidResponse
 	}
 	if payload.Episodes == nil {
 		return make([]EpisodeSummary, 0), nil
