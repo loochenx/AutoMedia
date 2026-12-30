@@ -274,7 +274,7 @@ func TestV6CompatDiscoveryAndPansouPrewarm(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/configuration":
-			_, _ = w.Write([]byte(`{"images":{}}`))
+			_, _ = w.Write([]byte(`{"images":{"base_url":"https://images.fixture.invalid/","poster_sizes":["w185","original"]}}`))
 		case "/search/tv":
 			_, _ = w.Write([]byte(`{"results":[{"id":106557,"name":"凡人修仙传","original_name":"凡人修仙传","first_air_date":"2020-07-25","poster_path":"/fanren.jpg"}]}`))
 		case "/search/movie":
@@ -884,7 +884,7 @@ func TestV6SettingsPersistenceAndRestart(t *testing.T) {
 
 	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"images":{}}`))
+		_, _ = w.Write([]byte(`{"images":{"base_url":"https://images.fixture.invalid/","poster_sizes":["w185","original"]}}`))
 	}))
 	defer tmdbSrv.Close()
 

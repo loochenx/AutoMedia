@@ -15,8 +15,11 @@ import (
 )
 
 var (
-	ErrUnavailable = errors.New("pansou service unavailable")
-	ErrRateLimited = errors.New("pansou rate limited")
+	ErrUnavailable     = errors.New("pansou service unavailable")
+	ErrRateLimited     = errors.New("pansou rate limited")
+	ErrAuthRejected    = errors.New("pansou authentication rejected")
+	ErrInvalidResponse = errors.New("pansou invalid health response")
+	ErrUnhealthy       = errors.New("pansou unhealthy service")
 )
 
 var (
@@ -127,6 +130,9 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return nil, fmt.Errorf("%w: http 429", ErrRateLimited)
 	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, ErrAuthRejected)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("%w: http %d", ErrUnavailable, resp.StatusCode)
 	}
@@ -170,16 +176,24 @@ func (c *Client) HasToken() bool {
 }
 
 func (c *Client) Health(ctx context.Context) error {
-	_, err := c.doJSON(ctx, http.MethodGet, "/api/health", nil)
+	_, err := c.HealthDetails(ctx)
 	return err
 }
 
 func (c *Client) HealthDetails(ctx context.Context) (HealthInfo, error) {
 	raw, err := c.doJSON(ctx, http.MethodGet, "/api/health", nil)
 	if err != nil {
-		return HealthInfo{}, err
+		if errors.Is(err, ErrAuthRejected) || errors.Is(err, ErrRateLimited) {
+			return HealthInfo{}, err
+		}
+		return HealthInfo{}, ErrUnavailable
 	}
+	// The upstream health endpoint is public even when authentication is
+	// enabled. It proves a PanSou service response, not Token validity.
+	// https://github.com/fish2018/pansou#健康检查
 	var payload struct {
+		Success       *bool    `json:"success"`
+		Code          *int     `json:"code"`
 		Status        string   `json:"status"`
 		AuthEnabled   bool     `json:"auth_enabled"`
 		PluginCount   int      `json:"plugin_count"`
@@ -193,9 +207,17 @@ func (c *Client) HealthDetails(ctx context.Context) (HealthInfo, error) {
 			ChannelTotal int `json:"channel_total"`
 		} `json:"liveness"`
 	}
-	_ = json.Unmarshal(raw, &payload)
-	if payload.Status == "" {
-		payload.Status = "ok"
+	if json.Unmarshal(raw, &payload) != nil || strings.TrimSpace(payload.Status) == "" {
+		return HealthInfo{}, ErrInvalidResponse
+	}
+	if payload.Status != "ok" || (payload.Success != nil && !*payload.Success) ||
+		(payload.Code != nil && *payload.Code != 0 && *payload.Code != 200) {
+		return HealthInfo{}, ErrUnhealthy
+	}
+	for _, count := range []int{payload.PluginCount, payload.PluginsCount, payload.ChannelCount, payload.ChannelsCount, payload.Liveness.PluginTotal, payload.Liveness.ChannelTotal} {
+		if count < 0 {
+			return HealthInfo{}, ErrInvalidResponse
+		}
 	}
 	pluginCount := payload.PluginCount
 	if pluginCount == 0 {
