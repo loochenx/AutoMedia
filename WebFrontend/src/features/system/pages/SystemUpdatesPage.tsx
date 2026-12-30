@@ -143,7 +143,13 @@ export function SystemUpdatesPage() {
     refetchOnWindowFocus: true,
     staleTime: updateStatusFreshMs,
     placeholderData: cachedStatus,
-    refetchInterval: query => activeUpdatePhases.has(query.state.data ? query.state.data.run?.phase || "" : saved?.run.phase || "") || pending?.run || unconfirmedAt || query.state.data?.connected === false || query.state.status === "error" ? 1000 : 60_000,
+    refetchInterval: query => {
+      const data = query.state.data;
+      if (data?.updateMode === "nas") return false;
+      const phase = data ? data.run?.phase : saved?.run.phase;
+      return activeUpdatePhases.has(phase || "") || pending?.run || unconfirmedAt ||
+        data?.connected === false || query.state.status === "error" ? 1000 : 60_000;
+    },
   });
   const observedId = status.isPlaceholderData ? undefined : status.data?.run?.id;
   useEffect(() => {
@@ -191,7 +197,7 @@ export function SystemUpdatesPage() {
   const receipt = useQuery({
     queryKey: ["update-request", intent?.id],
     queryFn: ({ signal }) => timedApi<UpdateRequestReceipt>(`${path}/requests/${intent!.id}/resolve`, { method: "POST", signal }),
-    enabled: !!intent && (!!unconfirmedAt || !!awaitingRun),
+    enabled: status.data?.updateMode !== "nas" && !!intent && (!!unconfirmedAt || !!awaitingRun),
     retry: false,
     refetchInterval: 1000,
   });
@@ -285,6 +291,24 @@ export function SystemUpdatesPage() {
   };
   const title = run ? (running && updateStageLabel(details?.stage)) || runHeading(run, operation) : "";
   const migration = value?.nasMigration;
+  if (status.data?.updateMode === "nas") {
+    const version = status.data.suiteVersion;
+    return <>
+      <PageHeader title="系统更新" extra={<Button type="button" variant="outline" disabled={status.isFetching}
+        onClick={() => void status.refetch()}>{status.isFetching ? "刷新中" : "刷新运行版本"}</Button>} />
+      <CardSection className="update-versions" aria-label="飞牛镜像升级">
+        <div className="section-heading"><h2>AutoMedia</h2>
+          <span role="status">{status.isError ? "上次读取" : "运行版本"} {version === "dev" ? "开发版" : updateVersionLabel(version)}</span>
+        </div>
+        {status.isError && <p role="alert">读取失败，请等待服务启动后再刷新。</p>}
+        <p>在飞牛 Docker 的原项目中更新 AutoMedia 镜像，保留网络和目录映射。</p>
+        <div className="row-actions">
+          <Button asChild><a href="https://hub.docker.com/r/loochenx/automedia/tags" target="_blank" rel="noreferrer">查看镜像版本</a></Button>
+          <Button asChild variant="outline"><Link to="/jobs">查看在途任务</Link></Button>
+        </div>
+      </CardSection>
+    </>;
+  }
   const installButton = <Button key="install" type="button"
     disabled={!fresh || !previewReady || !value?.available || !eligible.length || running || action.busy || !!unconfirmedAt}
     aria-busy={submitting === "update" || (running && operation === "update")}

@@ -1,0 +1,41 @@
+name: Build and verify NAS artifacts
+description: Export both architectures and test the same binaries in a fresh container and after restart.
+inputs:
+  version:
+    description: Version without the leading v
+    default: dev
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@v4
+    - shell: bash
+      run: make check-compose
+    - name: Export Linux binaries for both NAS architectures
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: Dockerfile.v7
+        platforms: linux/amd64,linux/arm64
+        target: binaries
+        build-args: VERSION=${{ inputs.version }}
+        outputs: type=local,dest=.tmp/nas
+        cache-from: type=gha,scope=v7-binaries
+        cache-to: type=gha,scope=v7-binaries,mode=max
+    - name: Load the amd64 runtime for isolated checks
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: Dockerfile.v7
+        platforms: linux/amd64
+        tags: automedia-v7-smoke:test
+        load: true
+        build-args: |
+          VERSION=${{ inputs.version }}
+          REVISION=${{ github.sha }}
+        cache-from: type=gha,scope=v7-docker
+        cache-to: type=gha,scope=v7-docker,mode=max
+    - name: Verify binaries, application, redirect and restart
+      shell: bash
+      env:
+        EXPECTED_VERSION: ${{ inputs.version }}
+      run: bash tools/v7-smoke.sh

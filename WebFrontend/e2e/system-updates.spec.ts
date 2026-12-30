@@ -1,10 +1,39 @@
 import { expect, test } from "@playwright/test";
 
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/v7/events", route => route.fulfill({ status: 204 }));
+});
+
+test("v7 镜像由飞牛管理，刷新只读运行版本", async ({ page }) => {
+  let version = "v7.0.4";
+  const writes: string[] = [];
+  await page.route("**/api/v1/**", route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (path.includes("/system/updates") && req.method() !== "GET") writes.push(path);
+    const json = path.endsWith("/auth/session") ? { authenticated: true, csrfToken: "test" }
+      : path.endsWith("/system/updates") ? { available: false, connected: true, updateMode: "nas", suiteVersion: version }
+      : { items: [] };
+    return route.fulfill({ json });
+  });
+  await page.goto("/system/updates");
+  await expect(page.getByText("运行版本 v7.0.4")).toBeVisible();
+  await expect(page.getByRole("link", { name: "查看镜像版本" })).toHaveAttribute("href", "https://hub.docker.com/r/loochenx/automedia/tags");
+  await expect(page.getByRole("link", { name: "查看在途任务" })).toHaveAttribute("href", "/jobs");
+  await expect(page.getByText(/未发现更新|已是最新|更新设置|检查更新/)).toHaveCount(0);
+  version = "v7.1.0-rc.1";
+  await page.getByRole("button", { name: "刷新运行版本" }).click();
+  await expect(page.getByText("运行版本 v7.1.0-rc.1")).toBeVisible();
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
 test("HTTP NAS 页面可检查更新、保存策略和安装组件更新", async ({ page, baseURL }) => {
   const origin = "http://automedia.test";
   // Serve the built app on a real non-secure origin instead of trusted localhost.
   await page.route(`${origin}/**`, async route => {
     const url = new URL(route.request().url());
+    if (url.pathname === "/api/v7/events") return route.fulfill({ status: 204 });
     await route.fulfill({ response: await route.fetch({ url: new URL(url.pathname + url.search, baseURL).href }) });
   });
   const identifiers: string[] = [];

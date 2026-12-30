@@ -96,35 +96,29 @@ func TestV6JobPrefixLibraryOptionsAndSystemUpdates(t *testing.T) {
 		t.Fatalf("libraryId filter failed: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 3. System updates GET / check / policy / resolve / diagnostics
-	rec = doReq(http.MethodGet, "/api/v1/system/updates", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"available":true`) || !strings.Contains(rec.Body.String(), `"components":[`) {
-		t.Fatalf("GET /api/v1/system/updates failed: status=%d body=%s", rec.Code, rec.Body.String())
+	// NAS manages the entire image. Never fabricate a registry check or receipt.
+	const base = "/api/v1/system/updates"
+	rec = doReq(http.MethodGet, base, nil)
+	var status map[string]any
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &status) != nil ||
+		status["updateMode"] != "nas" || status["suiteVersion"] != "v7.0.0-alpha.3" || status["available"] != false {
+		t.Fatalf("unexpected update capabilities: %s", rec.Body.String())
 	}
-
-	rec = doReq(http.MethodPost, "/api/v1/system/updates/check", nil)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("POST /api/v1/system/updates/check status=%d body=%s", rec.Code, rec.Body.String())
+	for _, field := range []string{"checkedAt", "latestVersion", "targetVersion", "run", "automatic", "suiteAutomatic"} {
+		if _, ok := status[field]; ok {
+			t.Errorf("unexpected %s", field)
+		}
 	}
-	var accepted struct {
-		RequestID string `json:"requestId"`
+	for _, tc := range []struct{ method, path string }{
+		{"POST", "/check"}, {"PUT", "/policy"}, {"POST", "/run"}, {"POST", "/requests/old/cancel"}, {"GET", "/requests/old/diagnostics"},
+	} {
+		rec = doReq(tc.method, base+tc.path, nil)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), nasUpdateReason) {
+			t.Fatalf("%s returned %d: %s", tc.path, rec.Code, rec.Body.String())
+		}
 	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
-	if accepted.RequestID == "" {
-		t.Fatalf("missing requestId in check response: %s", rec.Body.String())
-	}
-
-	rec = doReq(http.MethodPost, "/api/v1/system/updates/requests/"+accepted.RequestID+"/resolve", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"confirmed"`) {
-		t.Fatalf("resolve failed: status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	rec = doReq(http.MethodPut, "/api/v1/system/updates/policy", map[string]any{"target": "suite", "automatic": true})
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("PUT policy status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	rec = doReq(http.MethodGet, "/api/v1/system/updates", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"suiteAutomatic":true`) {
-		t.Fatalf("policy did not persist: status=%d body=%s", rec.Code, rec.Body.String())
+	rec = doReq(http.MethodPost, base+"/requests/old/resolve", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"unconfirmed"`) {
+		t.Fatalf("unexpected legacy receipt: %s", rec.Body.String())
 	}
 }

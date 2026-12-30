@@ -16647,6 +16647,13 @@
               }
             ],
             "title": "Targetversion"
+          },
+          "updateMode": {
+            "description": "Image updates are managed by the NAS. Omitted for legacy controllers.",
+            "enum": [
+              "nas"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -29920,6 +29927,24 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Image managed by the NAS"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -29977,6 +30002,24 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Image managed by the NAS"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -30016,6 +30059,24 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Image managed by the NAS"
           },
           "422": {
             "content": {
@@ -30066,6 +30127,24 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Image managed by the NAS"
           },
           "422": {
             "content": {
@@ -30163,6 +30242,24 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Image managed by the NAS"
           },
           "422": {
             "content": {

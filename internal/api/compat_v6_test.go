@@ -22,6 +22,37 @@ import (
 	"automedia/internal/storage/db"
 )
 
+func TestReadinessReleasesBothPoolsAndFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close(ctx)
+	srv := NewServer(lifecycle.NewManager(), NewSSEHub(), pan115.NewCoordinator(time.Millisecond, nil), "", "7.0.4")
+	srv.AttachStore(ds)
+	probe := func(want int) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if rr.Code != want || strings.Contains(rr.Body.String(), `"telegram"`) {
+			t.Fatalf("readyz %d: %s", rr.Code, rr.Body.String())
+		}
+		for _, pool := range []*db.SingleWriterPool{ds.Core, ds.Runtime} {
+			if n := pool.ReadDB().Stats().InUse; n != 0 {
+				t.Fatalf("readiness leaked %d connections", n)
+			}
+		}
+	}
+	for i := 0; i < 16; i++ {
+		probe(http.StatusOK)
+	}
+	if err := ds.Runtime.ReadDB().Close(); err != nil {
+		t.Fatal(err)
+	}
+	probe(http.StatusServiceUnavailable)
+}
+
 func TestV6CompatAuthCSRFAndCRUD(t *testing.T) {
 	ctx := context.Background()
 	ds, err := db.OpenDualStore(ctx, t.TempDir())

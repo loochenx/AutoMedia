@@ -1,6 +1,11 @@
 name: v7 Go CI
 
 on:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -12,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: v7-go-ci-${{ github.ref }}
+  group: v7-go-ci-${{ inputs.release && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -24,15 +29,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - run: make check-release
       - name: Run Go vet and race tests
         run: make check-backend
-      - name: Cross-compile NAS linux/amd64 and linux/arm64 binaries
-        run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/automedia-linux-amd64 ./cmd/automedia
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/automedia-linux-arm64 ./cmd/automedia
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/automedia-migrate-linux-amd64 ./cmd/automedia-migrate
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/automedia-migrate-linux-arm64 ./cmd/automedia-migrate
-          ls -lh dist/
 
   frontend-build:
     runs-on: ubuntu-latest
@@ -49,18 +48,9 @@ jobs:
         run: make check-frontend
 
   docker-build-check:
+    # Release runs the same action on the publishing builder, with the real version.
+    if: ${{ !inputs.release }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
-      - name: Validate v7 Compose template
-        run: make check-compose
-      - name: Validate Dockerfile.v7 build
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: Dockerfile.v7
-          platforms: linux/amd64
-          push: false
-          cache-from: type=gha,scope=v7-docker
-          cache-to: type=gha,scope=v7-docker,mode=max
+      - uses: ./.github/actions/v7-image

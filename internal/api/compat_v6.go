@@ -243,36 +243,42 @@ func (s *Server) withV6Auth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) v6Components() map[string]any {
-	dbReady := false
-	var dbErr any = nil
-	if s.store != nil && s.store.Core != nil {
-		if err := s.store.Core.ReadDB().QueryRow("SELECT 1").Err(); err == nil {
-			dbReady = true
-		} else {
-			dbErr = err.Error()
+func (s *Server) v6Components(ctx context.Context) (map[string]any, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	dbReady := s.store != nil && s.store.Core != nil && s.store.Runtime != nil
+	var dbErr any
+	if dbReady {
+		for _, pool := range []*db.SingleWriterPool{s.store.Core, s.store.Runtime} {
+			// Row.Err alone leaves a successful query holding a pool connection.
+			var one int
+			if err := pool.ReadDB().QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+				dbReady = false
+				dbErr = "数据库暂不可用"
+				break
+			}
 		}
 	}
+	running := !s.lifecycle.IsDraining()
 	return map[string]any{
 		"database": map[string]any{"ready": dbReady, "lastError": dbErr},
-		"pipeline": map[string]any{"ready": !s.lifecycle.IsDraining(), "disabled": false, "lastError": nil},
+		"pipeline": map[string]any{"ready": running, "disabled": false, "lastError": nil},
 		"jobWorker": map[string]any{
-			"ready":    !s.lifecycle.IsDraining(),
+			"ready":    running,
 			"disabled": false,
 			"lanes": map[string]any{
 				"express":    map[string]any{"ready": true, "slots": 2, "runningSlots": 2, "lastError": nil},
 				"unattended": map[string]any{"ready": true, "slots": 2, "runningSlots": 2, "lastError": nil},
 			},
 		},
-		"scheduler":     map[string]any{"ready": !s.lifecycle.IsDraining(), "disabled": false, "lastError": nil},
+		"scheduler":     map[string]any{"ready": running, "disabled": false, "lastError": nil},
 		"redirect":      map[string]any{"ready": true, "lastError": nil},
 		"agentPlayback": map[string]any{"ready": true, "enabled": false, "lastError": nil},
-		"telegram":      s.telegramComponentStatus(),
-	}
+	}, dbReady && running
 }
 
-func (s *Server) telegramComponentStatus() map[string]any {
-	cfg := s.loadPersistedSettings(context.Background())
+func (s *Server) telegramComponentStatus(ctx context.Context) map[string]any {
+	cfg := s.loadPersistedSettings(ctx)
 	configured := strings.TrimSpace(cfg.TelegramAPIID) != "" && strings.TrimSpace(cfg.TelegramAPIHash) != ""
 	st := s.telegramUserClient().State()
 	ready := !configured || st.LoggedIn
@@ -289,14 +295,8 @@ func (s *Server) telegramComponentStatus() map[string]any {
 	}
 }
 
-func (s *Server) handleV6Readyz(w http.ResponseWriter, _ *http.Request) {
-	comps := s.v6Components()
-	ready := !s.lifecycle.IsDraining()
-	if dbMap, ok := comps["database"].(map[string]any); ok {
-		if rdy, ok := dbMap["ready"].(bool); ok && !rdy {
-			ready = false
-		}
-	}
+func (s *Server) handleV6Readyz(w http.ResponseWriter, r *http.Request) {
+	comps, ready := s.v6Components(r.Context())
 	code := http.StatusOK
 	if !ready {
 		code = http.StatusServiceUnavailable
@@ -384,10 +384,11 @@ func (s *Server) handleV6AuthAccount(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]string{"username": s.v6.adminUser})
 }
 
-func (s *Server) handleV6SystemStatus(w http.ResponseWriter, _ *http.Request) {
-	comps := s.v6Components()
+func (s *Server) handleV6SystemStatus(w http.ResponseWriter, r *http.Request) {
+	comps, ready := s.v6Components(r.Context())
+	comps["telegram"] = s.telegramComponentStatus(r.Context())
 	status := "ok"
-	if s.lifecycle.IsDraining() {
+	if !ready {
 		status = "degraded"
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{

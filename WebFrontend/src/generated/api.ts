@@ -8841,6 +8841,11 @@ export interface components {
             suiteVersion?: string | null;
             /** Targetversion */
             targetVersion?: string | null;
+            /**
+             * @description Image updates are managed by the NAS. Omitted for legacy controllers.
+             * @enum {string}
+             */
+            updateMode?: "nas";
         };
         /** SystemVersion */
         SystemVersion: {
@@ -15437,6 +15442,17 @@ export interface operations {
                     "application/json": components["schemas"]["UpdateAccepted"];
                 };
             };
+            /** @description Image managed by the NAS */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -15472,6 +15488,17 @@ export interface operations {
                     "application/json": components["schemas"]["UpdateAccepted"];
                 };
             };
+            /** @description Image managed by the NAS */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -15501,6 +15528,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateAccepted"];
+                };
+            };
+            /** @description Image managed by the NAS */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15534,6 +15572,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiagnosticReport"];
+                };
+            };
+            /** @description Image managed by the NAS */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -15600,6 +15649,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateAccepted"];
+                };
+            };
+            /** @description Image managed by the NAS */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
                 };
             };
             /** @description Validation Error */

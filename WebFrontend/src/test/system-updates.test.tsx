@@ -24,6 +24,16 @@ beforeEach(() => { localStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("系统更新", () => {
+  it("镜像模式下只展示实际运行版本，未核实的检查和安装不提供操作", async () => {
+    const request = mount({ available: false, connected: true, updateMode: "nas", suiteVersion: "dev" });
+    expect(await screen.findByText("运行版本 开发版")).toBeVisible();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByText(/检查更新|安装组件更新|未发现更新/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "刷新运行版本" }));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(request.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+  });
+
   it("自建套件与 PanSou 独立保存，重新打开页面仍保持原策略", async () => {
     let automatic = true;
     let suiteAutomatic = false;
