@@ -1,0 +1,7 @@
+# Optional for upgrades only. Do not enable until the original private inputs
+# and mounted data have been reviewed in an isolated copy; never commit them.
+services:
+  automedia:
+    env_file:
+      - path: ${AUTOMEDIA_LEGACY_ENV_FILE:?Set the path to the reviewed private legacy env file}
+        required: true

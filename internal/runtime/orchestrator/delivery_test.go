@@ -206,6 +206,16 @@ func TestAutoChaseEndToEndDeliveryAndShadowGuard(t *testing.T) {
 		RedirectBaseURL:  "http://172.17.0.1:11580",
 		STRMKeyPath:      keyPath,
 	})
+	// A later desired revision and unrelated drive record must not retarget
+	// a delivery admitted under the current boot snapshot.
+	if err := ds.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO app_config(section,key,value_json,updated_at)
+			VALUES ('runtime_settings','v7','{"redirectBaseURL":"https://later.invalid"}','later'),
+			('cloud_drives','other','{"id":"another-drive"}','later')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	jobID, err := prodOrch.EnqueueReconcile(ctx, "sub_1001", jobcenter.LaneExpress, "manual")
 	if err != nil {
 		t.Fatalf("prod enqueue: %v", err)
@@ -243,6 +253,9 @@ func TestAutoChaseEndToEndDeliveryAndShadowGuard(t *testing.T) {
 	strmBytes, err := os.ReadFile(strmPath)
 	if err != nil {
 		t.Fatalf("read written .strm %s: %v", strmPath, err)
+	}
+	if !strings.HasPrefix(string(strmBytes), "http://172.17.0.1:11580/redirect?") {
+		t.Fatal("STRM destination did not stay at the running revision")
 	}
 	cPath, pc, drv, sig, ok := proxy.ParseRedirectURL(string(strmBytes))
 	if !ok {

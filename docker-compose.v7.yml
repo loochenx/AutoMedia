@@ -12,24 +12,20 @@ services:
     ports:
       - "${AUTOMEDIA_PORT:-1158}:1158"
       - "${AUTOMEDIA_REDIRECT_PORT:-11580}:11580"
-    env_file:
-      - path: .env
-        required: false
+    # Standard .env interpolates deployment fields only. To bootstrap reviewed
+    # legacy business values for the first start, add the legacy-env override.
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       AUTOMEDIA_ADMIN_PASSWORD: "${AUTOMEDIA_ADMIN_PASSWORD:?Set a private admin password in .env}"
+      AUTOMEDIA_ADMIN_USERNAME: "${AUTOMEDIA_ADMIN_USERNAME:-automedia}"
+      AUTOMEDIA_COOKIE_SECURE: "${AUTOMEDIA_COOKIE_SECURE:-false}"
+      NO_PROXY: "${NO_PROXY:-${no_proxy:-}}"
       AUTOMEDIA_ADDR: ":1158"
       AUTOMEDIA_REDIRECT_ADDR: ":11580"
       AUTOMEDIA_DATA_DIR: "/data"
       AUTOMEDIA_STRM_KEY_PATH: "/data/strm-sign.key"
       AUTOMEDIA_WEB_DIST: "/app/WebFrontend/dist"
-      AUTOMEDIA_CLOUD_MEDIA_ROOT: "${AUTOMEDIA_CLOUD_MEDIA_ROOT:-/Media}"
-      AUTOMEDIA_CLOUD_TEMP_ROOT: "${AUTOMEDIA_CLOUD_TEMP_ROOT:-/MediaTemp}"
-      AUTOMEDIA_CLOUD_RECYCLE_ROOT: "${AUTOMEDIA_CLOUD_RECYCLE_ROOT:-/MediaRecycle}"
-      AUTOMEDIA_LOCAL_STRM_ROOT: "${AUTOMEDIA_LOCAL_STRM_ROOT:-/media}"
       AUTOMEDIA_SHADOW_MODE: "${AUTOMEDIA_SHADOW_MODE:-false}"
-      AUTOMEDIA_PAN115_COOKIE: "${AUTOMEDIA_PAN115_COOKIE:-}"
-      AUTOMEDIA_PAN115_UA: "${AUTOMEDIA_PAN115_UA:-Mozilla/5.0}"
     volumes:
       - ./data:/data
       - type: bind

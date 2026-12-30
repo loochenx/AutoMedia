@@ -264,12 +264,13 @@ def put(k, v):
 
 put('AUTOMEDIA_SHADOW_MODE', 'false')
 put('AUTOMEDIA_REDIRECT_BASE_URL', cfg.get('redirectBaseURL'))
-put('AUTOMEDIA_CLOUD_MEDIA_ROOT', cfg.get('targetDir') or '/Media')
-put('AUTOMEDIA_CLOUD_TEMP_ROOT', cfg.get('tempDir') or '/MediaTemp')
-put('AUTOMEDIA_LOCAL_STRM_ROOT', cfg.get('localMediaRoot') or '/media')
+put('AUTOMEDIA_CLOUD_MEDIA_ROOT', cfg.get('targetDir'))
+put('AUTOMEDIA_CLOUD_TEMP_ROOT', cfg.get('tempDir'))
+put('AUTOMEDIA_LOCAL_STRM_ROOT', cfg.get('localMediaRoot'))
 put('AUTOMEDIA_TMDB_API_KEY', sec.get('tmdb.api_key'))
 put('AUTOMEDIA_TMDB_BASE_URL', cfg.get('tmdbAPIBaseURL'))
-put('AUTOMEDIA_TMDB_USE_PROXY', 'true' if cfg.get('tmdbUseProxy') else 'false')
+if 'tmdbUseProxy' in cfg and type(cfg['tmdbUseProxy']) is bool:
+    put('AUTOMEDIA_TMDB_USE_PROXY', 'true' if cfg['tmdbUseProxy'] else 'false')
 put('AUTOMEDIA_PANSOU_URL', cfg.get('pansouAPIAddress'))
 put('AUTOMEDIA_PANSOU_TOKEN', sec.get('pansou.token'))
 put('HTTP_PROXY', cfg.get('httpProxy'))

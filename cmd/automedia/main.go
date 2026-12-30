@@ -14,20 +14,14 @@ import (
 	"syscall"
 	"time"
 
-	"automedia/internal/adapter/emby"
-	"automedia/internal/adapter/pan115"
-	"automedia/internal/adapter/pansou"
-	"automedia/internal/adapter/tmdb"
 	"automedia/internal/api"
 	"automedia/internal/hotupdate"
-	"automedia/internal/pipeline"
-	"automedia/internal/proxy"
+	"automedia/internal/netroute"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/runtime/lifecycle"
 	"automedia/internal/runtime/logbuf"
-	"automedia/internal/runtime/orchestrator"
+	"automedia/internal/settings"
 	"automedia/internal/storage/db"
-	"automedia/internal/storage/pathmap"
 )
 
 var version = "dev"
@@ -74,114 +68,53 @@ func main() {
 
 	lm := lifecycle.NewManager()
 	sse := api.NewSSEHub()
-	logs := logbuf.New(1000)
-	logs.SetOnAdd(func(e logbuf.Entry) {
-		sse.Publish("log.entry", e)
-	})
-
 	bootCtx, bootCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	dualStore, err := db.OpenDualStore(bootCtx, dataDir)
-	bootCancel()
 	if err != nil {
+		bootCancel()
 		slog.Error("failed to open dual SQLite store", "data_dir", dataDir, "error", err)
 		os.Exit(1)
 	}
 	lm.Register("dual_sqlite", dualStore.Close)
 
-	panCoord := pan115.NewCoordinator(350*time.Millisecond, func(reason string) {
+	// Only deployment boundaries are read from the environment after bootstrap.
+	// A failed migration is not a new installation: never substitute defaults.
+	configStore := settings.New(dualStore.Core)
+	effective, err := configStore.Bootstrap(bootCtx, os.LookupEnv)
+	bootCancel()
+	if err != nil {
+		slog.Error("cannot initialize persisted application settings", "error", err)
+		os.Exit(1)
+	}
+	if skipped := effective.BootstrapSkipped(); len(skipped) > 0 {
+		slog.Warn("legacy settings require review", "fields", skipped)
+	}
+	services, err := buildRuntime(effective, os.Getenv("AUTOMEDIA_SHADOW_MODE"), netroute.DeploymentBypass(), strmKeyPath, func(reason string) {
 		slog.Warn("pan115 global risk circuit breaker tripped", "reason", reason)
 		sse.Publish("pan115.circuit", map[string]any{"open": true, "reason": reason})
 	})
-
-	panCookie := os.Getenv("AUTOMEDIA_PAN115_COOKIE")
-	shadowMode := panCookie == "" || os.Getenv("AUTOMEDIA_SHADOW_MODE") == "true" || os.Getenv("AUTOMEDIA_SHADOW_MODE") == "1"
-	panClient := pan115.NewClient(pan115.ClientConfig{
-		Cookie:    panCookie,
-		UserAgent: envOr("AUTOMEDIA_PAN115_UA", "Mozilla/5.0"),
-	}, panCoord)
-	playbackProxy := proxy.NewPlaybackProxy(panClient, panCoord, 5*time.Minute)
-	playbackProxy.SetSigningKeyPath(strmKeyPath)
-	playbackProxy.SetShadowMode(shadowMode)
-
+	if err != nil {
+		slog.Error("cannot initialize configured services", "error", err)
+		os.Exit(1)
+	}
+	logs := services.logs
+	logs.SetOnAdd(func(e logbuf.Entry) { sse.Publish("log.entry", e) })
 	jc := jobcenter.New(jobcenter.DefaultConfig())
 	jc.Start(2, 2)
-
-	var psClient *pansou.Client
-	if psURL := os.Getenv("AUTOMEDIA_PANSOU_URL"); psURL != "" {
-		psClient = pansou.NewClient(pansou.Config{
-			BaseURL: psURL,
-			Token:   os.Getenv("AUTOMEDIA_PANSOU_TOKEN"),
-		})
-	}
-	var tmdbClient *tmdb.Client
-	if tmdbKey := os.Getenv("AUTOMEDIA_TMDB_API_KEY"); tmdbKey != "" {
-		var hc *http.Client
-		if os.Getenv("AUTOMEDIA_TMDB_USE_PROXY") != "true" && os.Getenv("AUTOMEDIA_TMDB_USE_PROXY") != "1" {
-			tr := http.DefaultTransport.(*http.Transport).Clone()
-			tr.Proxy = nil
-			hc = &http.Client{Timeout: 15 * time.Second, Transport: tr}
-		}
-		tmdbClient = tmdb.NewClient(tmdb.Config{
-			APIKey:     tmdbKey,
-			BaseURL:    os.Getenv("AUTOMEDIA_TMDB_BASE_URL"),
-			HTTPClient: hc,
-		})
-	}
-	orch := orchestrator.New(dualStore, jc, psClient, sse, orchestrator.Config{
-		Interval:   15 * time.Minute,
-		ShadowMode: shadowMode,
-	})
-	orch.SetLogBuffer(logs)
-
-	cloudLibRoot := envOr("AUTOMEDIA_CLOUD_MEDIA_ROOT", "/Media")
-	cloudTempRoot := envOr("AUTOMEDIA_CLOUD_TEMP_ROOT", "/MediaTemp")
-	cloudRecycleRoot := envOr("AUTOMEDIA_CLOUD_RECYCLE_ROOT", "/MediaRecycle")
-	localSTRMRoot := envOr("AUTOMEDIA_LOCAL_STRM_ROOT", "/media")
-	embyMediaRoot := envOr("AUTOMEDIA_EMBY_MEDIA_ROOT", localSTRMRoot)
-	if pathResolver, pErr := pathmap.NewResolver(pathmap.Config{
-		CloudLibraryRoot: cloudLibRoot,
-		CloudTempRoot:    cloudTempRoot,
-		CloudRecycleRoot: cloudRecycleRoot,
-		LocalSTRMRoot:    localSTRMRoot,
-		EmbyMediaRoot:    embyMediaRoot,
-	}); pErr == nil {
-		var embyRefresher pipeline.EmbyRefresher
-		if embyURL := os.Getenv("AUTOMEDIA_EMBY_URL"); embyURL != "" && os.Getenv("AUTOMEDIA_EMBY_API_KEY") != "" {
-			embyRefresher = emby.NewClient(embyURL, os.Getenv("AUTOMEDIA_EMBY_API_KEY"), nil)
-		}
-		exec := pipeline.NewExecutor(
-			panClient,
-			panClient,
-			panCoord,
-			pathResolver,
-			orchestrator.NewSQLiteIntentStore(dualStore),
-			nil,
-			embyRefresher,
-			sse,
-		)
-		orch.SetDelivery(orchestrator.DeliveryDeps{
-			Executor:         exec,
-			DriveID:          os.Getenv("AUTOMEDIA_PAN115_DRIVE_ID"),
-			CloudLibraryRoot: cloudLibRoot,
-			CloudRecycleRoot: cloudRecycleRoot,
-			RedirectBaseURL:  os.Getenv("AUTOMEDIA_REDIRECT_BASE_URL"),
-			STRMKeyPath:      strmKeyPath,
-			PlayBaseURL:      envOr("AUTOMEDIA_PLAY_BASE_URL", "/proxy/play"),
-		})
-	} else {
-		slog.Warn("failed to initialize pathmap resolver; auto-chase delivery disabled", "error", pErr)
-	}
+	orch := services.orchestrator(dualStore, jc, sse)
+	playbackProxy := services.playback
 
 	modeLabel := "正式模式"
-	if shadowMode {
+	if services.shadow {
 		modeLabel = "影子只读模式"
 	}
 	logs.Info("main", "AutoMedia v7 Go 运行时已启动（"+version+" · "+modeLabel+"）")
 
-	apiServer := api.NewServer(lm, sse, panCoord, webDist, version)
+	apiServer := api.NewServer(lm, sse, services.coord, webDist, version)
+	apiServer.AttachSettings(configStore, effective)
 	apiServer.AttachStore(dualStore)
 	apiServer.AttachUpdates(updates)
-	apiServer.AttachClients(tmdbClient, psClient)
+	apiServer.AttachClients(services.tmdb, services.pansou)
 	apiServer.AttachLogBuffer(logs)
 	apiServer.MountPlaybackProxy(playbackProxy)
 	mainListener, err := net.Listen("tcp", addr)
