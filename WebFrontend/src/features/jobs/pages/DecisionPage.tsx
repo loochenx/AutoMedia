@@ -267,6 +267,7 @@ function DecisionContent({ id, modal }: { id: string; modal: boolean }) {
       <div className="decision-status-card">
         <Empty>这项待办已结束或不再需要处理</Empty>
         <div className="button-row">
+          {id.startsWith("transfer:") && id.length > 9 && <Button asChild variant="outline"><Link to={"/resources/transfers/" + encodeURIComponent(id.slice(9))}>查看获取记录</Link></Button>}
           {/^(media|job):/.test(id) && <Button asChild variant="outline"><Link to={jobDetailUrl(id)} state={loc.state?.decisionReturnState}>查看任务记录</Link></Button>}
           {modal && <Button variant="default" type="button" onClick={closeModal}>关闭</Button>}
         </div>

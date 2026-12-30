@@ -119,8 +119,8 @@ export function decisionTarget(item:Decision,scope:DecisionScope){
     original_file: fileDecisionLabel(item).action,
     file_target_conflict: "核对文件身份",
   };
-  if(item.id.startsWith("transfer:")){
-    return {href:"/resources/transfers/"+encodeURIComponent(item.ownerId),action:"查看转存记录"};
+  if(item.id.startsWith("transfer:") || (item.kind === "import" && item.itemId == null && item.reason === "original_request")){
+    return {href:"/resources/transfers/"+encodeURIComponent(item.ownerId),action:item.reason === "original_request" ? "核对原转存" : "查看转存记录"};
   }
   return {href:"/jobs/"+encodeURIComponent(item.id),action:action[item.reason||""]||"查看任务"};
 }

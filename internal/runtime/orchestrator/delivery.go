@@ -66,16 +66,33 @@ func (s *SQLiteIntentStore) RecordSubmitting(ctx context.Context, transferID, id
 	return s.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		// Keep unresolved legacy intents effective even when the target set changes.
 		shareKey, _, _ := strings.Cut(idempotencyKey, "/episodes/")
-		var existingID, existingState string
-		err := tx.QueryRowContext(ctx, `SELECT id,state FROM transfer_execution
+		if strings.TrimSpace(shareKey) == "" {
+			return fmt.Errorf("转存防重键无效")
+		}
+		// Match the exact persisted source scope (not a fuzzy title or URL).
+		// An older implementation could archive a failed-but-uncertain key
+		// before the wrong state was detected; also recognize its original
+		// source prefix even if the legacy canonical_link_key is inconsistent.
+		episodePrefix := shareKey + "/episodes/"
+		var existingID, existingState, existingErrorCode string
+		err := tx.QueryRowContext(ctx, `SELECT id,state,error_code FROM transfer_execution
             WHERE idempotency_key = ? OR ((canonical_link_key = ? OR idempotency_key = ?)
-                AND state IN ('submitting','polling','unknown_remote','ready','preparing'))
-            ORDER BY CASE state WHEN 'unknown_remote' THEN 0 WHEN 'failed' THEN 2 WHEN 'cancelled' THEN 2 ELSE 1 END LIMIT 1`,
-			idempotencyKey, shareKey, shareKey).Scan(&existingID, &existingState)
+                AND (state IN ('submitting','polling','unknown_remote','ready','preparing')
+                     OR (state IN ('failed','cancelled') AND error_code='unknown_remote')))
+             OR ((state='unknown_remote' OR (state IN ('failed','cancelled') AND error_code='unknown_remote'))
+                 AND (substr(idempotency_key,1,length(?))=? OR idempotency_key=?||'/history/'||id))
+            ORDER BY CASE
+                WHEN state='unknown_remote' OR (state IN ('failed','cancelled') AND error_code='unknown_remote') THEN 0
+                WHEN state IN ('failed','cancelled') THEN 2 ELSE 1 END, updated_at DESC,id ASC LIMIT 1`,
+			idempotencyKey, shareKey, shareKey, episodePrefix, episodePrefix, idempotencyKey).Scan(&existingID, &existingState, &existingErrorCode)
 		if err == nil {
-			switch existingState {
-			case string(pipeline.TransferUnknownRemote):
+			// A legacy row may have been marked failed/cancelled without a
+			// conclusive remote receipt. Never archive/reissue that intent.
+			if existingState == string(pipeline.TransferUnknownRemote) ||
+				((existingState == string(pipeline.TransferFailed) || existingState == string(pipeline.TransferCancelled)) && existingErrorCode == "unknown_remote") {
 				return fmt.Errorf("%w (existing=%s)", pipeline.ErrUnknownRemotePending, existingID)
+			}
+			switch existingState {
 			case string(pipeline.TransferFailed), string(pipeline.TransferCancelled):
 				// Preserve the previous attempt, its order links and manifest under its original ID.
 				if _, err = tx.ExecContext(ctx, `UPDATE transfer_execution SET idempotency_key=idempotency_key||'/history/'||id WHERE id=?`, existingID); err != nil {
@@ -155,28 +172,24 @@ func (s *SQLiteIntentStore) RecordDirectory(ctx context.Context, transferID, dir
 	})
 }
 
+// RecheckTransfer never uses the currently configured credential for an
+// original request without persisted original-account evidence. Runtime v1
+// does not record such evidence; even a matching path + CID is not proof of
+// account ownership. Future submissions need a versioned credential binding
+// before this command can safely perform a provider read.
 func (o *Orchestrator) RecheckTransfer(ctx context.Context, orderID, transferID, version string) (int, error) {
-	exec := o.getDelivery().Executor
-	if o.cfg.ShadowMode || exec == nil {
+	if o.cfg.ShadowMode {
 		return 0, fmt.Errorf("当前未启用 115 文件核对")
 	}
-	var directory, cid string
-	err := o.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT t.isolated_dir_path,t.isolated_dir_cid FROM transfer_execution t
+	var exists int
+	err := o.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT 1 FROM transfer_execution t
        JOIN order_transfer_link l ON l.transfer_id=t.id JOIN acquisition_order a ON a.id=l.order_id
        WHERE t.id=? AND t.updated_at=? AND l.order_id=? AND t.state='unknown_remote'
-          AND a.status='waiting_user' AND a.failure_code='unknown_remote'`, transferID, version, orderID).Scan(&directory, &cid)
+          AND a.status='waiting_user' AND a.failure_code='unknown_remote'`, transferID, version, orderID).Scan(&exists)
 	if err != nil {
 		return 0, fmt.Errorf("原转存记录已变化，请刷新")
 	}
-	files, err := exec.InspectOriginal(ctx, transferID, directory, cid)
-	if err != nil {
-		return 0, fmt.Errorf("无法读取原目录，请检查 115 连接")
-	}
-	if len(files) == 0 {
-		return 0, fmt.Errorf("原目录暂未发现文件，仍需核实转存结果")
-	}
-	err = NewSQLiteIntentStore(o.store).recordFiles(ctx, transferID, files, version)
-	return len(files), err
+	return 0, fmt.Errorf("原转存账号未核实，未读取 115")
 }
 
 func (s *SQLiteIntentStore) RecordReceivedFiles(ctx context.Context, transferID string, files []storage.RemoteFile) error {
