@@ -85,6 +85,10 @@ type BatchExecutionRequest struct {
 	OnEpisodeDelivered func(ctx context.Context, del DeliveredEpisode) error
 	// Optional subscription-only gate: local evidence, no provider calls.
 	ValidateTarget func(ctx context.Context, target EpisodeOrderTarget) error
+	// Query local history at the actual submission boundary. Whole-share
+	// receive is forbidden when any protected coordinate of this work may
+	// be present; only an exact subset from the existing snapshot is safe.
+	RequireExactShareFiles func(context.Context) (bool, error)
 }
 
 type DeliveredEpisode struct {
@@ -167,6 +171,24 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		if _, err := e.paths.DeliverySTRM(path.Join(target.FormalDirPath, name+".mkv"), target.LocalFolderTMDB); err != nil {
 			return res, err
 		}
+	}
+	needsSelection := func(ctx context.Context) (bool, error) {
+		if req.RequireExactShareFiles == nil {
+			return false, nil
+		}
+		needed, err := req.RequireExactShareFiles(ctx)
+		if err != nil {
+			return false, fmt.Errorf("%w: local historical evidence unavailable", storage.ErrShareSelectionUnproven)
+		}
+		if needed {
+			if _, ok := e.acquirer.(storage.SelectedShareAcquirer); !ok || req.Mode != storage.AcquireShareReceive {
+				return false, storage.ErrShareSelectionUnproven
+			}
+		}
+		return needed, nil
+	}
+	if _, err := needsSelection(ctx); err != nil {
+		return res, err
 	}
 	pri := pan115.PriorityP1Background
 	if req.Lane == LaneExpress {
@@ -252,18 +274,33 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			}
 		}
 		var aErr error
-		acqRes, aErr = e.acquirer.Acquire(c, storage.AcquireRequest{
-			Mode:          req.Mode,
-			SourceURL:     req.SourceURL,
-			AccessCode:    req.AccessCode,
-			TargetDirID:   isolatedDirID,
-			IdempotencyID: req.IdempotencyKey,
-		})
+		acquireReq := storage.AcquireRequest{
+			Mode: req.Mode, SourceURL: req.SourceURL, AccessCode: req.AccessCode, TargetDirID: isolatedDirID, IdempotencyID: req.IdempotencyKey,
+		}
+		exact, err := needsSelection(c)
+		if err != nil {
+			return err
+		}
+		if exact {
+			selected := e.acquirer.(storage.SelectedShareAcquirer)
+			acqRes, aErr = selected.AcquireSelectedShare(c, acquireReq, func(snapshotCtx context.Context, files []storage.RemoteFile) ([]string, error) {
+				// The provider account/share snapshot is in hand. Recheck the exact
+				// target set against the current subscription, task ownership and hold.
+				for _, target := range req.Targets {
+					if err := validate(snapshotCtx, target); err != nil {
+						return nil, err
+					}
+				}
+				return selectProtectedFiles(snapshotCtx, req, files, validate)
+			})
+		} else {
+			acqRes, aErr = e.acquirer.Acquire(c, acquireReq)
+		}
 		return aErr
 	})
 	if err != nil {
-		if errors.Is(err, ErrTargetScopeChanged) {
-			// No Acquire was sent. The isolated directory belongs to this intent.
+		if errors.Is(err, ErrTargetScopeChanged) || errors.Is(err, storage.ErrShareSelectionUnproven) {
+			// No receive was sent. The isolated directory belongs to this intent.
 			e.markState(ctx, req.TransferID, TransferCancelled, err.Error())
 			res.TransferState = TransferCancelled
 			cleanupTemp()

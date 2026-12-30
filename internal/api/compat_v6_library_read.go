@@ -13,7 +13,7 @@ import (
 
 // Read the recorded v7 inventory. This view does not make provider calls, scan
 // the NAS or turn a partial result into a new acquisition/transfer.
-const activeInventorySQL = `EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='active')`
+const activeInventorySQL = `(e.native_row=1 AND EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='active'))`
 
 // Both spellings are produced by supported writers. Invalid/missing preference
 // JSON must not bring down a whole library page.

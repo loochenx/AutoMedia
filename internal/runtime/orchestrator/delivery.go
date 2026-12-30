@@ -500,6 +500,14 @@ func (o *Orchestrator) executeAutoChase(
 			RecycleDirPath: recycleRoot,
 			PlayBaseURL:    deps.PlayBaseURL,
 			STRMURLBuilder: strmBuilder,
+			RequireExactShareFiles: func(cbCtx context.Context) (bool, error) {
+				var held bool
+				// Whole shares can contain off-scope seasons of the same work.
+				// A new subscription ID, inventory change or renamed episode ID
+				// cannot erase the original unresolved external evidence.
+				err := o.store.Core.ReadDB().QueryRowContext(cbCtx, `SELECT EXISTS(SELECT 1 FROM migration_episode_evidence WHERE work_id=? AND hold=1)`, workCtx.WorkID).Scan(&held)
+				return held, err
+			},
 			ValidateTarget: func(cbCtx context.Context, target pipeline.EpisodeOrderTarget) error {
 				if !o.eligibleMissingEpisode(cbCtx, subID, workCtx.WorkID, target.CanonicalEpisodeID) {
 					return fmt.Errorf("订阅范围、播期或库存已变化")
@@ -559,6 +567,17 @@ func (o *Orchestrator) executeAutoChase(
 				return totalDelivered, lastFailure
 			}
 
+			if errors.Is(err, storage.ErrShareSelectionUnproven) {
+				// No receive has been sent. Don't scan another share in this run.
+				lastFailure = storage.ErrShareSelectionUnproven
+				for epID, ordID := range orderIDs {
+					if !deliveredSet[epID] && !reviewSet[epID] {
+						o.finishOrder(context.Background(), ordID, epID, "waiting_resource", "historical_share_unproven", "无法确定分享中仅包含可安全转存的文件，未提交")
+						reviewSet[epID] = true
+					}
+				}
+				break
+			}
 			if errors.Is(err, pipeline.ErrTransferIdempotentConflict) {
 				// Already submitting/polling/completed for this share link; skip without double-submitting.
 				continue

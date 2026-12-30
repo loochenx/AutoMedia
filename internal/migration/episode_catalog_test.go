@@ -22,8 +22,8 @@ func TestCatalogModesPreserveMissingAndNeverSeedOrders(t *testing.T) {
 	}
 	_, err = d.Exec(`
  CREATE TABLE subscription(id TEXT PRIMARY KEY,title TEXT,tmdb_id INTEGER,season INTEGER,kind TEXT,enabled INTEGER, created_at DATETIME,archived_at TEXT,reconcile_token TEXT,start_episode INTEGER);
- CREATE TABLE tmdb_episode_cache(tmdb_id INTEGER,season INTEGER,episode INTEGER,air_date TEXT,title TEXT);
- CREATE TABLE tmdb_subscription_schedule(tmdb_id INTEGER,season_counts_json TEXT);
+ CREATE TABLE tmdb_episode_cache(tmdb_id INTEGER,season INTEGER,episode INTEGER,air_date TEXT,title TEXT,fetched_at TEXT DEFAULT '2024-04-01T00:00:00Z');
+ CREATE TABLE tmdb_subscription_schedule(tmdb_id INTEGER,season_counts_json TEXT,fetched_at TEXT DEFAULT '2024-04-01T00:00:00Z');
  CREATE TABLE episode_external_series(tmdb_id INTEGER,series_id TEXT);
  CREATE TABLE episode_series(id TEXT, primary_tmdb_id INTEGER);
  CREATE TABLE episode_identity(id TEXT,series_id TEXT,kind TEXT);
@@ -32,12 +32,12 @@ func TestCatalogModesPreserveMissingAndNeverSeedOrders(t *testing.T) {
  INSERT INTO episode_series VALUES('series',74);
  INSERT INTO episode_external_series VALUES(74,'series'),(75,'series');
  INSERT INTO subscription VALUES('known','TV',74,NULL,'tv',1,'2024-01-01T12:34:56.123450',NULL,NULL,2),('alias','TV alias',75,1,'tv',1,'2024-01-01T12:34:56.123450',NULL,NULL,1);
- INSERT INTO tmdb_subscription_schedule VALUES(74,'{"1":10}');
- INSERT INTO tmdb_episode_cache VALUES(74,1,1,'2024-01-01','before start'),(74,1,2,'2024-01-01','present'),
+ INSERT INTO tmdb_subscription_schedule(tmdb_id,season_counts_json) VALUES(74,'{"1":10}');
+ INSERT INTO tmdb_episode_cache(tmdb_id,season,episode,air_date,title) VALUES(74,1,1,'2024-01-01','before start'),(74,1,2,'2024-01-01','present'),
  (74,1,3,'2024-01-01','missing'),(74,1,4,'','unknown'),(74,1,5,'2025-02-01','not yet aired at source capture'),(74,1,6,'2023-02-29','invalid'),
  (74,2,2,'2024-01-01','off manifest'),(74,0,3,'2024-01-01','special'),(75,1,2,'2024-01-01','alias no native coordinate'),
  (74,1,7,'2024-01-01','withdrawn'),(74,1,8,'2024-01-01','ambiguous'),(74,1,9,'2024-01-01','ambiguous');
- INSERT INTO tmdb_episode_cache VALUES(74,1,10,'2024-01-01','different series'), (74,1,11,'2024-01-01','special episode identity');
+ INSERT INTO tmdb_episode_cache(tmdb_id,season,episode,air_date,title) VALUES(74,1,10,'2024-01-01','different series'), (74,1,11,'2024-01-01','special episode identity');
  INSERT INTO episode_identity VALUES('x','series','main'),('other','other-series','main'),('sp','series','special');
  INSERT INTO episode_external_alias VALUES(74,1,10,'other','active'),(74,1,11,'sp','active'),(74,1,7,'v','withdrawn'),(74,1,8,'x','active'),(74,1,9,'x','active');
  INSERT INTO media_asset VALUES('asset','/library/TV {tmdb-74}/TV S01E02.strm','present');

@@ -11,8 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"time"
 
 	"automedia/internal/pipeline"
@@ -37,7 +35,7 @@ type Report struct {
 
 var ErrNoCatalog = errors.New("v6 episode metadata schema unavailable; no recovery performed")
 
-func open(ctx context.Context, path, mode string) (*sql.DB, error) {
+func OpenSnapshot(ctx context.Context, path, mode string) (*sql.DB, error) {
 	p, e := filepath.Abs(path)
 	if e != nil {
 		return nil, e
@@ -83,14 +81,55 @@ func Read(ctx context.Context, source *sql.DB, now time.Time) ([]Episode, error)
 	if n != 7 {
 		return nil, ErrNoCatalog
 	}
-	rows, err := source.QueryContext(ctx, `SELECT s.id, 'tv:'||s.tmdb_id, e.season,e.episode,e.air_date,min(coalesce(e.title,'')),CAST(s.created_at AS TEXT)
+	cutoff := schema.CanonicalCreationTime(now.UTC().Format(time.RFC3339Nano))
+	if cutoff == "" {
+		return nil, errors.New("缺少明确的备份时间")
+	}
+	// Critical timestamps exist throughout supported v6.8. Additional
+	// identity timestamps are fenced when available (older synthetic fixtures
+	// may contain only their identity relations).
+	optional := []struct{ table, column, alias string }{
+		{"episode_series", "created_at", "es"}, {"episode_series", "updated_at", "es"},
+		{"episode_external_series", "created_at", "x"},
+	}
+	identityTimeSQL := ""
+	for _, f := range optional {
+		var n int
+		if err := source.QueryRowContext(ctx, "SELECT count(*) FROM pragma_table_info(?) WHERE name=?", f.table, f.column).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			identityTimeSQL += " AND am_creation_utc(CAST(" + f.alias + "." + f.column + " AS TEXT))<=(SELECT cutoff FROM capture)"
+		}
+	}
+	// The optional identity schema columns are present in real v6.8. Never
+	// trust an identity revision made after the declared snapshot capture.
+	if n, err := hasColumn(ctx, source, "episode_external_series", "evidence_kind"); err != nil {
+		return nil, err
+	} else if n {
+		identityTimeSQL += " AND x.evidence_kind='native'"
+	}
+	aliasTimes := ""
+	if n, err := hasColumn(ctx, source, "episode_external_alias", "updated_at"); err != nil {
+		return nil, err
+	} else if n {
+		aliasTimes += " OR coalesce(am_creation_utc(CAST(a.updated_at AS TEXT))<=(SELECT cutoff FROM capture),0)=0"
+	}
+	identityTimes := ""
+	if n, err := hasColumn(ctx, source, "episode_identity", "created_at"); err != nil {
+		return nil, err
+	} else if n {
+		identityTimes += " AND am_creation_utc(CAST(i.created_at AS TEXT))<=(SELECT cutoff FROM capture)"
+	}
+	rows, err := source.QueryContext(ctx, `WITH capture(cutoff) AS(VALUES(?)) SELECT s.id, 'tv:'||s.tmdb_id, e.season,e.episode,e.air_date,min(coalesce(e.title,'')),CAST(s.created_at AS TEXT)
  FROM subscription s JOIN tmdb_episode_cache e ON e.tmdb_id=s.tmdb_id
  JOIN episode_external_series x ON x.tmdb_id=s.tmdb_id
  JOIN episode_series es ON es.id=x.series_id AND es.primary_tmdb_id=s.tmdb_id
  LEFT JOIN tmdb_subscription_schedule sc ON sc.tmdb_id=s.tmdb_id
  WHERE s.kind='tv' AND s.enabled=1 AND coalesce(s.archived_at,'')='' AND s.reconcile_token IS NULL
+ AND am_creation_utc(CAST(s.created_at AS TEXT))<=(SELECT cutoff FROM capture) AND am_creation_utc(CAST(e.fetched_at AS TEXT))<=(SELECT cutoff FROM capture)
  AND e.season>0 AND e.episode>=max(1,coalesce(s.start_episode,1))
- AND (e.season=s.season OR (s.season IS NULL AND (sc.tmdb_id IS NOT NULL AND EXISTS
+ AND (e.season=s.season OR (s.season IS NULL AND (sc.tmdb_id IS NOT NULL AND am_creation_utc(CAST(sc.fetched_at AS TEXT))<=(SELECT cutoff FROM capture) AND json_valid(sc.season_counts_json) AND EXISTS
     (SELECT 1 FROM json_each(sc.season_counts_json) WHERE key=cast(e.season AS text)))))
  AND NOT EXISTS (SELECT 1 FROM episode_external_series other WHERE other.tmdb_id=s.tmdb_id AND other.series_id!=es.id)
  AND (SELECT count(DISTINCT a.episode_id) FROM episode_external_alias a WHERE a.tmdb_id=s.tmdb_id AND a.season=e.season AND a.episode=e.episode)<=1
@@ -98,9 +137,9 @@ func Read(ctx context.Context, source *sql.DB, now time.Time) ([]Episode, error)
  AND NOT EXISTS (
    SELECT 1 FROM episode_external_alias a WHERE a.tmdb_id=s.tmdb_id AND a.season=e.season AND a.episode=e.episode
    AND (a.state!='active' OR NOT EXISTS (SELECT 1 FROM episode_identity i
-     WHERE i.id=a.episode_id AND i.series_id=es.id AND i.kind='main') OR EXISTS(SELECT 1 FROM episode_external_alias b WHERE b.episode_id=a.episode_id
+     WHERE i.id=a.episode_id AND i.series_id=es.id AND i.kind='main'`+identityTimes+`) `+aliasTimes+` OR EXISTS(SELECT 1 FROM episode_external_alias b WHERE b.episode_id=a.episode_id
     AND b.tmdb_id=s.tmdb_id AND b.state='active' AND (b.season!=e.season OR b.episode!=e.episode))))
- GROUP BY s.id,s.tmdb_id,e.season,e.episode,e.air_date,s.created_at ORDER BY s.id,e.season,e.episode`)
+  `+identityTimeSQL+` GROUP BY s.id,s.tmdb_id,e.season,e.episode,e.air_date,s.created_at ORDER BY s.id,e.season,e.episode`, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -124,32 +163,14 @@ func Read(ctx context.Context, source *sql.DB, now time.Time) ([]Episode, error)
 // SQLite DATETIME as RFC3339Nano. Match instants, not string formatting.
 // Reject date-only values, timezone names, invalid offsets, truncated precision
 // and unknown-offset -00:00, rather than guessing creation identity.
-var creationTimeSyntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-](0[0-9]|1[0-4]):[0-5][0-9])?$`)
-
-func parseCreationTime(v string) (time.Time, bool) {
-	if !creationTimeSyntax.MatchString(v) || strings.HasSuffix(v, "-00:00") {
-		return time.Time{}, false
-	}
-	// ±14:00 is the largest real UTC offset. A naive historical timestamp
-	// is UTC per the old schema contract, not the host's local timezone.
-	if strings.Contains(v[19:], "+14:") || strings.Contains(v[19:], "-14:") {
-		if !strings.HasSuffix(v, "14:00") {
-			return time.Time{}, false
-		}
-	}
-	v = strings.Replace(v, " ", "T", 1)
-	suffix := v[19:]
-	if !strings.ContainsAny(suffix, "Z+-") {
-		v += "Z"
-	}
-	t, err := time.Parse(time.RFC3339Nano, v)
-	return t, err == nil && t.Year() > 0
+func hasColumn(ctx context.Context, d *sql.DB, table, column string) (bool, error) {
+	var n int
+	err := d.QueryRowContext(ctx, "SELECT count(*) FROM pragma_table_info(?) WHERE name=?", table, column).Scan(&n)
+	return n > 0, err
 }
-
 func sameCreationInstant(src, dst string) bool {
-	a, ok := parseCreationTime(src)
-	b, bOK := parseCreationTime(dst)
-	return ok && bOK && a.Equal(b)
+	a, b := schema.CanonicalCreationTime(src), schema.CanonicalCreationTime(dst)
+	return a != "" && a == b
 }
 
 // Project checks current destination identity/scope before inserting only
@@ -176,9 +197,10 @@ func Project(ctx context.Context, tx *sql.Tx, eps []Episode, dry bool) (Report, 
 			return r, err
 		}
 		eligible := err == nil && sameCreationInstant(e.Created, destinationCreated)
+		destinationCreated = schema.CanonicalCreationTime(destinationCreated)
 		if eligible && table {
 			var exists bool
-			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM migration_episode_evidence WHERE subscription_id=? AND subscription_created=? AND work_id=? AND season_number=? AND episode_number=?)`, e.Sub, destinationCreated, e.Work, e.Season, e.Number).Scan(&exists)
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM migration_episode_evidence WHERE subscription_id=? AND am_creation_utc(subscription_created)=? AND work_id=? AND season_number=? AND episode_number=?)`, e.Sub, destinationCreated, e.Work, e.Season, e.Number).Scan(&exists)
 			if err != nil {
 				return r, err
 			}
@@ -221,7 +243,7 @@ func Existing(ctx context.Context, v6, dir string, dry bool, captured time.Time)
 	if os.SameFile(a, b) {
 		return Report{}, errors.New("source and target must differ")
 	}
-	src, e := open(ctx, v6, "ro")
+	src, e := OpenSnapshot(ctx, v6, "ro")
 	if e != nil {
 		return Report{}, e
 	}
@@ -234,7 +256,7 @@ func Existing(ctx context.Context, v6, dir string, dry bool, captured time.Time)
 	if !dry {
 		mode = "rw"
 	}
-	dst, e := open(ctx, path, mode)
+	dst, e := OpenSnapshot(ctx, path, mode)
 	if e != nil {
 		return Report{}, e
 	}

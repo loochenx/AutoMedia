@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"automedia/internal/storage/db"
+	"automedia/internal/storage/schema"
 	_ "modernc.org/sqlite"
 )
 
@@ -126,7 +127,13 @@ func ImportV6At(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, me
 	}
 
 	roDSN := "file:" + filepath.ToSlash(v6DBPath) + "?mode=ro&_pragma=busy_timeout(5000)"
-	src, err := sql.Open("sqlite", roDSN)
+	var src *sql.DB
+	var err error
+	if !captured.IsZero() {
+		src, err = catalogrecovery.OpenSnapshot(ctx, v6DBPath, "ro")
+	} else {
+		src, err = sql.Open("sqlite", roDSN)
+	}
 	if err != nil {
 		return report, fmt.Errorf("open v6 db read-only: %w", err)
 	}
@@ -236,23 +243,22 @@ func ImportV6At(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, me
 	} else {
 		report.Warnings = append(report.Warnings, "未提供快照时间：未导入历史播出目录，可独立运行 --catalog-only 核验")
 	}
-	if dryRun {
-		return report, nil
-	}
-	if strings.TrimSpace(v7DataDir) == "" {
+	if !dryRun && strings.TrimSpace(v7DataDir) == "" {
 		return report, fmt.Errorf("v7DataDir is required when dryRun=false")
 	}
 
-	ds, err := db.OpenDualStore(ctx, v7DataDir)
-	if err != nil {
-		return report, fmt.Errorf("open v7 dual store: %w", err)
+	var ds *db.DualStore
+	if !dryRun {
+		ds, err = db.OpenDualStore(ctx, v7DataDir)
+		if err != nil {
+			return report, fmt.Errorf("open v7 dual store: %w", err)
+		}
+		defer ds.Close(ctx)
 	}
-	defer ds.Close(ctx)
-
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	// 1. Seed core.db: media_work, subscription, tmdb_sibling, media_episode, media_asset, and app_config.
-	if err := ds.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	seedCore := func(ctx context.Context, tx *sql.Tx) error {
 		for workID, w := range workMap {
 			mediaType := normalizeMediaType(w.Kind)
 			var yearVal any
@@ -372,10 +378,30 @@ func ImportV6At(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, me
 			}
 		}
 		return nil
-	}); err != nil {
+	}
+	if dryRun {
+		if len(episodes) == 0 {
+			return report, nil
+		}
+		preview, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			return report, err
+		}
+		defer preview.Close()
+		if _, err = preview.ExecContext(ctx, schema.CoreV1+"\n"+schema.HistoryCatalog); err != nil {
+			return report, err
+		}
+		tx, err := preview.BeginTx(ctx, nil)
+		if err != nil {
+			return report, err
+		}
+		defer tx.Rollback()
+		err = seedCore(ctx, tx)
 		return report, err
 	}
-
+	if err := ds.Core.Write(ctx, seedCore); err != nil {
+		return report, err
+	}
 	// 2. Seed runtime.db: permanent dead links into link_negative_cache.
 	if len(deadLinks) > 0 {
 		if err := ds.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {

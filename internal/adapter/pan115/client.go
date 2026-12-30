@@ -367,7 +367,7 @@ func (c *Client) DirectLinkWithUA(ctx context.Context, pickcode, userAgent strin
 func (c *Client) Acquire(ctx context.Context, req storage.AcquireRequest) (storage.AcquireResult, error) {
 	switch req.Mode {
 	case storage.AcquireShareReceive:
-		return c.acquireShare(ctx, req)
+		return c.acquireShare(ctx, req, nil)
 	case storage.AcquireOfflineDownload:
 		return c.acquireOffline(ctx, req)
 	default:
@@ -375,7 +375,13 @@ func (c *Client) Acquire(ctx context.Context, req storage.AcquireRequest) (stora
 	}
 }
 
-func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest) (storage.AcquireResult, error) {
+func (c *Client) AcquireSelectedShare(ctx context.Context, req storage.AcquireRequest, selectFiles storage.SelectShareFiles) (storage.AcquireResult, error) {
+	if req.Mode != storage.AcquireShareReceive || selectFiles == nil {
+		return storage.AcquireResult{}, storage.ErrShareSelectionUnproven
+	}
+	return c.acquireShare(ctx, req, selectFiles)
+}
+func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest, selectFiles storage.SelectShareFiles) (storage.AcquireResult, error) {
 	shareCode, receiveCode := parseShareCredentials(req.SourceURL, req.AccessCode)
 	if shareCode == "" {
 		return storage.AcquireResult{}, errors.New("cannot parse 115 share code")
@@ -394,7 +400,24 @@ func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest) (
 	if !truthyState(snap["state"]) {
 		return storage.AcquireResult{}, classifyShareErr(snap)
 	}
-	fileIDs := extractShareRootIDs(snap)
+	var fileIDs []string
+	if selectFiles == nil {
+		fileIDs = extractShareRootIDs(snap)
+	} else {
+		// Use the same single snapshot already required by normal acquisition.
+		// Never query child directories or another account/share.
+		files, ok := selectableShareRoots(snap)
+		if !ok {
+			return storage.AcquireResult{}, storage.ErrShareSelectionUnproven
+		}
+		fileIDs, err = selectFiles(ctx, files)
+		if err != nil {
+			return storage.AcquireResult{}, err
+		}
+		if !validShareSubset(files, fileIDs) {
+			return storage.AcquireResult{}, storage.ErrShareSelectionUnproven
+		}
+	}
 	if len(fileIDs) == 0 {
 		return storage.AcquireResult{}, errors.New("115 share snapshot returned zero files")
 	}
@@ -410,6 +433,9 @@ func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest) (
 	}
 	if !truthyState(recv["state"]) {
 		if stringField(recv, "errno", "errcode", "code") == "4100024" {
+			if selectFiles != nil {
+				return storage.AcquireResult{}, fmt.Errorf("%w: selected file receipt cannot be confirmed", ErrReceiveUnknown)
+			}
 			return storage.AcquireResult{ProviderTaskID: shareCode, Completed: true}, nil
 		}
 		err := classifyShareErr(recv)

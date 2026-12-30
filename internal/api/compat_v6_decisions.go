@@ -1641,7 +1641,7 @@ func (s *Server) handleV6PackCommit(w http.ResponseWriter, r *http.Request) {
 	// be fabricated for a subscription scope containing held historical gaps.
 	var held bool
 	if err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM subscription s JOIN migration_episode_evidence e ON e.work_id=s.work_id
- WHERE s.id=? AND e.hold=1 AND (`+matchesScopeSQL+`) AND NOT EXISTS(SELECT 1 FROM media_episode n JOIN media_asset a ON a.work_id=n.work_id AND a.episode_id=n.id AND a.status='active' WHERE n.work_id=e.work_id AND n.season_number=e.season_number AND n.episode_number=e.episode_number))`, subID).Scan(&held); err != nil || held {
+ WHERE s.id=? AND e.hold=1)`, subID).Scan(&held); err != nil || held {
 		WriteJSON(w, 422, map[string]string{"detail": "无法确认整包是否涉及未核实的历史转存，未提交"})
 		return
 	}

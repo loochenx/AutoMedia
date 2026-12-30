@@ -98,3 +98,51 @@ func TestAmbiguousShareReceivePreservesIntent(t *testing.T) {
 		t.Fatalf("unconfirmed receive was retryable: %v", err)
 	}
 }
+
+func TestSelectedShareReceivePostsOnlySnapshotLeafIDs(t *testing.T) {
+	var posted string
+	snapshots := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/share/snap":
+			snapshots++
+			w.Write([]byte(`{"state":true,"data":{"list":[
+     {"fid":"11","n":"Exact.S01E01.mkv","cid":"0"},
+     {"fid":"22","n":"Exact.S01E02.mkv"},
+     {"cid":"33","n":"Folder"},
+     {"fid":"44","file_type":0,"n":"Looks.S01E01.mkv"},
+     {"fid":"55","n":"Duplicate.S01E01.mkv"},{"cid":"55","n":"Ambiguous directory"},
+     {"fid":9007199254740993,"n":"Unsafe numeric id"},
+     {"fid":"777,22","n":"Malformed id"}
+   ]}}`))
+		case "/share/receive":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("form: %v", err)
+			}
+			posted = r.Form.Get("file_id")
+			w.Write([]byte(`{"state":true}`))
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+			w.WriteHeader(400)
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(ClientConfig{WebAPIBase: srv.URL}, NewCoordinator(0, nil))
+	request := storage.AcquireRequest{Mode: storage.AcquireShareReceive, SourceURL: "code115://fixture", TargetDirID: "isolated"}
+	res, err := c.AcquireSelectedShare(context.Background(), request, func(_ context.Context, files []storage.RemoteFile) ([]string, error) {
+		if len(files) != 2 || files[0].RemoteID != "11" || files[1].RemoteID != "22" {
+			t.Errorf("unsafe snapshot leaf set: %+v", files)
+		}
+		return []string{"11"}, nil
+	})
+	if err != nil || !res.Completed || posted != "11" || snapshots != 1 {
+		t.Fatalf("selected share: %+v %v %q %d", res, err, posted, snapshots)
+	}
+	for _, ids := range [][]string{{"33"}, {"55"}, {"11", "11"}, {"11,22"}, {"987"}, {}} {
+		posted = ""
+		_, err = c.AcquireSelectedShare(context.Background(), request, func(context.Context, []storage.RemoteFile) ([]string, error) { return ids, nil })
+		if !errors.Is(err, storage.ErrShareSelectionUnproven) || posted != "" {
+			t.Fatalf("invalid IDs POSTed %v => %q, %v", ids, posted, err)
+		}
+	}
+}

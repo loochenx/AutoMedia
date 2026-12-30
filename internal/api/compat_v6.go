@@ -578,7 +578,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
         SELECT s.id, s.work_id, w.title, e.id, e.season_number, e.episode_number, COALESCE(e.air_date,''), s.created_at, ` + pipeline.HistoricalHoldSQL + `, EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified')
         FROM subscription s
         JOIN media_work w ON w.id=s.work_id
-        JOIN display_episodes e ON e.work_id=s.work_id AND ` + visibleToSub + `
+        JOIN subscription_display_episodes e ON e.work_id=s.work_id AND ` + visibleToSub + `
         WHERE s.status='active' AND (w.media_type='movie' OR (` + matchesScopeSQL + `))
           AND ` + validAirDateSQL + ` AND e.air_date<=?
           AND NOT ` + activeInventorySQL
@@ -847,7 +847,7 @@ func (s *Server) handleV6SubscriptionsList(w http.ResponseWriter, r *http.Reques
 		SELECT s.id, w.title, w.original_title, w.primary_tmdb_id, s.season_number,
 		       w.media_type, s.status, w.poster_path, COALESCE(s.quality_policy_json, '{}'),
 		       COALESCE(s.source_pref_json, '{}'), s.created_at, s.updated_at,
-  (SELECT count(*) FROM display_episodes e WHERE e.work_id=s.work_id AND `+visibleToSub+` AND
+  (SELECT count(*) FROM subscription_display_episodes e WHERE e.work_id=s.work_id AND `+visibleToSub+` AND
    (w.media_type='movie' OR (`+matchesScopeSQL+`)) AND `+validAirDateSQL+` AND e.air_date<=? AND NOT `+activeInventorySQL+`)
 		FROM subscription s
 		JOIN media_work w ON w.id = s.work_id
@@ -980,7 +980,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	epRows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `WITH `+catalogViews+` SELECT e.id,e.season_number,e.episode_number,e.title,e.air_date,
  CASE WHEN NOT coalesce(`+validAirDateSQL+`,0) THEN 'unknown' WHEN e.air_date<=? THEN 'due' ELSE 'scheduled' END,
  `+activeInventorySQL+`,EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified')
- FROM subscription s JOIN display_episodes e ON e.work_id=s.work_id AND `+visibleToSub+`
+ FROM subscription s JOIN subscription_display_episodes e ON e.work_id=s.work_id AND `+visibleToSub+`
  WHERE s.id=? AND (?='movie' OR (`+matchesScopeSQL+`)) ORDER BY e.season_number,e.episode_number`, libraryToday(), id, mediaType)
 	if qErr != nil {
 		libraryReadError(w)
