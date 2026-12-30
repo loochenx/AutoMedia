@@ -352,15 +352,16 @@ func (o *Orchestrator) executeAutoChase(
 		return 0, nil
 	}
 
-	// Resolve runtime redirect base URL & signing key (prefer persisted settings, fallback to env/deps).
-	redirectBase := o.resolveRedirectBaseURL(ctx, deps.RedirectBaseURL)
+	// All coordinates and the account binding come from the same effective boot revision.
+	// Never read a just-saved setting or choose the most recent cloud account mid-job.
+	redirectBase := strings.TrimRight(deps.RedirectBaseURL, "/")
 	var signingKey []byte
 	if deps.STRMKeyPath != "" {
 		if k, err := proxy.LoadSigningKey(deps.STRMKeyPath); err == nil {
 			signingKey = k
 		}
 	}
-	driveID := o.resolvePrimaryDriveID(ctx, deps.DriveID)
+	driveID := deps.DriveID
 	cloudLibRoot := deps.CloudLibraryRoot
 	if cloudLibRoot == "" {
 		cloudLibRoot = "/Media"
@@ -733,43 +734,6 @@ func buildFormalBaseName(title string, year int, mediaType string, season, episo
 		parts = append(parts, fmt.Sprintf("S%02dE%02d", season, episode), fmt.Sprintf("第%d集", episode))
 	}
 	return strings.Join(parts, ".")
-}
-
-func (o *Orchestrator) resolveRedirectBaseURL(ctx context.Context, fallback string) string {
-	if o.store != nil && o.store.Core != nil {
-		var raw string
-		if err := o.store.Core.ReadDB().QueryRowContext(ctx,
-			`SELECT value_json FROM app_config WHERE section = 'runtime_settings' AND key = 'v7'`,
-		).Scan(&raw); err == nil && strings.TrimSpace(raw) != "" {
-			var cfg struct {
-				RedirectBaseURL string `json:"redirectBaseURL"`
-			}
-			if json.Unmarshal([]byte(raw), &cfg) == nil && strings.TrimSpace(cfg.RedirectBaseURL) != "" {
-				return strings.TrimRight(strings.TrimSpace(cfg.RedirectBaseURL), "/")
-			}
-		}
-	}
-	return strings.TrimRight(strings.TrimSpace(fallback), "/")
-}
-
-func (o *Orchestrator) resolvePrimaryDriveID(ctx context.Context, fallback string) string {
-	if strings.TrimSpace(fallback) != "" {
-		return strings.TrimSpace(fallback)
-	}
-	if o.store != nil && o.store.Core != nil {
-		var raw string
-		if err := o.store.Core.ReadDB().QueryRowContext(ctx,
-			`SELECT value_json FROM app_config WHERE section = 'cloud_drives' ORDER BY updated_at DESC LIMIT 1`,
-		).Scan(&raw); err == nil && strings.TrimSpace(raw) != "" {
-			var d struct {
-				ID string `json:"id"`
-			}
-			if json.Unmarshal([]byte(raw), &d) == nil && strings.TrimSpace(d.ID) != "" {
-				return strings.TrimSpace(d.ID)
-			}
-		}
-	}
-	return "default"
 }
 
 func (o *Orchestrator) persistDeliveredAsset(ctx context.Context, workID, transferID string, del pipeline.DeliveredEpisode) error {
