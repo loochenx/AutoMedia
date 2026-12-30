@@ -79,6 +79,13 @@ func TestV6TelegramAuthChannelsSyncAndMaintenance(t *testing.T) {
 		t.Fatalf("expected 400 on unconfigured auth/qr, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
+	// An invalid stored API ID must never hide the credentials editor.
+	if rec := doReq(http.MethodPatch, "/api/v1/settings", map[string]any{"telegramAPIId": "not-an-id"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid app_id silently accepted: %d", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/telegram/account", nil); !strings.Contains(rec.Body.String(), `"configured":false`) {
+		t.Fatal("invalid credentials locked the login page")
+	}
 	// Save API ID + Hash via PATCH /api/v1/settings
 	if rec := doReq(http.MethodPatch, "/api/v1/settings", map[string]any{
 		"telegramAPIId":   "123456",

@@ -85,12 +85,14 @@ export function TelegramAccount() {
   const confirmation = useConfirm();
   const { account, authorized } = useTelegramAccount();
   const [qrNonce, setQrNonce] = useState(0);
-  const [qrImageError, setQrImageError] = useState("");
+  const [editCredentials, setEditCredentials] = useState(false);
+  const [failedImage, setFailedImage] = useState("");
+  const qrImage = `/api/v1/telegram/auth/qr/image?t=${qrNonce}&expires=${encodeURIComponent(account.data?.qrExpiresAt ?? "")}`;
 
   const startQr = () =>
     void action.run(async () => {
       const result = await post("/api/v1/telegram/auth/qr");
-      setQrImageError("");
+      setFailedImage("");
       setQrNonce(Date.now());
       await account.refetch();
       return result;
@@ -135,24 +137,30 @@ export function TelegramAccount() {
           </div>
         ) : (
           <div className="qr-login">
-            {!account.data?.configured && (
+            {account.data?.configured && !["pending", "connecting", "password_required", "waiting_scan", "waiting_confirm", "needs_2fa"].includes(account.data?.status ?? "") && (
+              <Button type="button" variant="ghost" aria-expanded={editCredentials} onClick={() => setEditCredentials(value => !value)}>
+                {editCredentials ? "收起 API 凭据" : "修改 API 凭据"}
+              </Button>
+            )}
+            {(!account.data?.configured || editCredentials) && (
               <TelegramCredentials
-                onDone={() => {
-                  void account.refetch();
+                onDone={async () => {
+                  setEditCredentials(false);
+                  await account.refetch();
                 }}
               />
             )}
-            <Button type="button" disabled={!account.data?.configured || action.busy} onClick={startQr}>
+            <Button type="button" disabled={!account.data?.configured || action.busy || editCredentials} onClick={startQr}>
               <QrCode size={16} />
               {action.busy ? "连接中…" : "生成二维码"}
             </Button>
-            {qrImageError && <ActionNotice feedback={{ tone: "error", message: qrImageError }} />}
+            {failedImage === qrImage && <ActionNotice feedback={{ tone: "error", message: "二维码加载失败，请重新生成" }} />}
             {["pending", "waiting_scan", "waiting_confirm"].includes(account.data?.status || "") && (
               <img
-                key={qrNonce}
-                src={`/api/v1/telegram/auth/qr/image?t=${qrNonce}`}
+                key={qrImage}
+                src={qrImage}
                 alt="Telegram 登录二维码"
-                onError={() => setQrImageError("二维码加载失败，请重新生成")}
+                onError={() => setFailedImage(qrImage)}
               />
             )}
             {["password_required", "needs_2fa"].includes(account.data?.status || "") && (

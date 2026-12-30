@@ -119,10 +119,10 @@ type UserClient struct {
 	qrPNG       []byte
 	qrExpiresAt time.Time
 
-	cancel     context.CancelFunc
-	api        *tg.Client
-	twoFACh    chan string
-	twoFAResCh chan error
+	cancel  context.CancelFunc
+	api     *tg.Client
+	twoFACh chan passwordAttempt
+	runDone <-chan struct{}
 
 	// Optional hooks for unit tests without live MTProto traffic.
 	FetchHook   func(ctx context.Context, channelID, username string, accessHash int64, minID, limit int) ([]ChannelMessage, error)
@@ -246,7 +246,7 @@ func RenderQRPNG(content string, targetPx int) ([]byte, error) {
 }
 
 // RestoreIfSessionExists reconnects in the background if a persisted MTProto session is present.
-func (c *UserClient) RestoreIfSessionExists(ctx context.Context, apiID int, apiHash string) {
+func (c *UserClient) RestoreIfSessionExists(ctx context.Context, apiID int, apiHash, proxyURL string) {
 	if apiID <= 0 || strings.TrimSpace(apiHash) == "" || c.store == nil {
 		return
 	}
@@ -264,14 +264,24 @@ func (c *UserClient) RestoreIfSessionExists(ctx context.Context, apiID int, apiH
 	c.state = AccountState{Status: "connecting", LoggedIn: false}
 	c.mu.Unlock()
 
-	go c.runExistingSession(runCtx, apiID, strings.TrimSpace(apiHash))
+	go c.runExistingSession(runCtx, apiID, strings.TrimSpace(apiHash), proxyURL)
 }
 
-func (c *UserClient) runExistingSession(runCtx context.Context, apiID int, apiHash string) {
+func (c *UserClient) runExistingSession(runCtx context.Context, apiID int, apiHash, proxyURL string) {
+	resolver, err := resolverForProxy(proxyURL)
+	if err != nil {
+		c.mu.Lock()
+		if runCtx.Err() == nil {
+			c.state = AccountState{Status: "failed", Error: err.Error()}
+		}
+		c.mu.Unlock()
+		return
+	}
 	client := gotd.NewClient(apiID, apiHash, gotd.Options{
+		Resolver:       resolver,
 		SessionStorage: &sessionStorageAdapter{store: c.store, runCtx: runCtx},
 	})
-	err := client.Run(runCtx, func(ctx context.Context) error {
+	err = client.Run(runCtx, func(ctx context.Context) error {
 		st, err := client.Auth().Status(ctx)
 		if err != nil {
 			return err
@@ -307,23 +317,26 @@ func (c *UserClient) runExistingSession(runCtx context.Context, apiID int, apiHa
 }
 
 // StartQR starts a new MTProto QR login session and waits for the first QR token (or existing auth).
-func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash string) (AccountState, error) {
+func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash, proxyURL string) (AccountState, error) {
 	apiHash = strings.TrimSpace(apiHash)
 	if apiID <= 0 || apiHash == "" {
 		return c.State(), ErrNotConfigured
 	}
 
+	resolver, err := resolverForProxy(proxyURL)
+	if err != nil {
+		return c.State(), err
+	}
 	c.stopLocked()
 
 	runCtx, cancel := context.WithCancel(context.Background())
-	twoFACh := make(chan string, 1)
-	twoFAResCh := make(chan error, 1)
+	twoFACh := make(chan passwordAttempt)
 	readyCh := make(chan error, 1)
 
 	c.mu.Lock()
 	c.cancel = cancel
 	c.twoFACh = twoFACh
-	c.twoFAResCh = twoFAResCh
+	c.runDone = runCtx.Done()
 	c.qrURL = ""
 	c.qrPNG = nil
 	c.qrExpiresAt = time.Time{}
@@ -334,6 +347,7 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash string) (Ac
 		dispatcher := tg.NewUpdateDispatcher()
 		loggedIn := qrlogin.OnLoginToken(dispatcher)
 		client := gotd.NewClient(apiID, apiHash, gotd.Options{
+			Resolver:       resolver,
 			SessionStorage: &sessionStorageAdapter{store: c.store, runCtx: runCtx},
 			UpdateHandler:  dispatcher,
 		})
@@ -403,20 +417,14 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash string) (Ac
 						select {
 						case <-mctx.Done():
 							return mctx.Err()
-						case pwd := <-twoFACh:
-							if _, pErr := client.Auth().Password(mctx, pwd); pErr != nil {
-								select {
-								case twoFAResCh <- pErr:
-								default:
-								}
+						case attempt := <-twoFACh:
+							if _, pErr := client.Auth().Password(mctx, attempt.password); pErr != nil {
+								attempt.result <- pErr
 								continue
 							}
 							self, _ := client.Self(mctx)
 							c.markAuthorized(runCtx, client.API(), self)
-							select {
-							case twoFAResCh <- nil:
-							default:
-							}
+							attempt.result <- nil
 							<-mctx.Done()
 							return mctx.Err()
 						}
@@ -489,32 +497,42 @@ func (c *UserClient) markAuthorized(runCtx context.Context, api *tg.Client, self
 	}
 }
 
+// A result belongs to its particular HTTP submission, even if the caller left.
+type passwordAttempt struct {
+	password string
+	result   chan error
+}
+
 // Submit2FA submits the Telegram 2FA password when the account is waiting for it.
 func (c *UserClient) Submit2FA(ctx context.Context, password string) (AccountState, error) {
-	password = strings.TrimSpace(password)
 	if password == "" {
 		return c.State(), ErrInvalidPassword
 	}
 	c.mu.RLock()
 	st := c.state.Status
 	ch := c.twoFACh
-	resCh := c.twoFAResCh
+	runDone := c.runDone
 	c.mu.RUnlock()
 
-	if st != "password_required" || ch == nil || resCh == nil {
+	if st != "password_required" || ch == nil {
 		return c.State(), ErrNotAwaiting2FA
-	}
-
-	select {
-	case ch <- password:
-	case <-ctx.Done():
-		return c.State(), ctx.Err()
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	attempt := passwordAttempt{password: password, result: make(chan error, 1)}
 	select {
-	case err := <-resCh:
+	case ch <- attempt:
+	case <-runDone:
+		return c.State(), ErrNotAwaiting2FA
+	case <-waitCtx.Done():
+		return c.State(), waitCtx.Err()
+	}
+
+	select {
+	case <-runDone:
+		return c.State(), ErrNotAwaiting2FA
+	case err := <-attempt.result:
 		if err != nil {
 			return c.State(), fmt.Errorf("两步验证失败: %w", err)
 		}
@@ -557,7 +575,7 @@ func (c *UserClient) stopLocked() {
 	c.cancel = nil
 	c.api = nil
 	c.twoFACh = nil
-	c.twoFAResCh = nil
+	c.runDone = nil
 	if cancel != nil {
 		cancel()
 	}

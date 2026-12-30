@@ -140,16 +140,22 @@ func (s *Server) TelegramUserClient() *telegram.UserClient {
 	return s.telegramUserClient()
 }
 
+// Telegram app_id is a positive TL int.
+func parseTelegramAPIID(raw string) (int, bool) {
+	id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
+	return int(id), err == nil && id > 0
+}
+
 func (s *Server) maybeRestoreTelegramSession(ctx context.Context) {
 	if s.isShadowMode() || s.store == nil || s.store.Core == nil {
 		return
 	}
-	cfg := s.loadPersistedSettings(ctx)
-	apiID, err := strconv.Atoi(strings.TrimSpace(cfg.TelegramAPIID))
-	if err != nil || apiID <= 0 || strings.TrimSpace(cfg.TelegramAPIHash) == "" {
+	cfg, _, _, _, proxyURL, _, _, _ := s.effectiveSettings(ctx)
+	apiID, valid := parseTelegramAPIID(cfg.TelegramAPIID)
+	if !valid || strings.TrimSpace(cfg.TelegramAPIHash) == "" {
 		return
 	}
-	s.telegramUserClient().RestoreIfSessionExists(ctx, apiID, cfg.TelegramAPIHash)
+	s.telegramUserClient().RestoreIfSessionExists(ctx, apiID, cfg.TelegramAPIHash, proxyURL)
 }
 
 func (s *Server) registerV6TelegramRoutes() {
@@ -179,7 +185,8 @@ func (s *Server) registerV6TelegramRoutes() {
 
 func (s *Server) buildTelegramAccountState(ctx context.Context) map[string]any {
 	cfg := s.loadPersistedSettings(ctx)
-	userAPIConfigured := strings.TrimSpace(cfg.TelegramAPIID) != "" && strings.TrimSpace(cfg.TelegramAPIHash) != ""
+	_, validID := parseTelegramAPIID(cfg.TelegramAPIID)
+	userAPIConfigured := validID && strings.TrimSpace(cfg.TelegramAPIHash) != ""
 	st := s.telegramUserClient().State()
 
 	channels := s.loadTelegramChannels(ctx)
@@ -241,15 +248,15 @@ func (s *Server) handleV6TelegramAuthQRStart(w http.ResponseWriter, r *http.Requ
 		})
 		return
 	}
-	cfg := s.loadPersistedSettings(r.Context())
-	apiID, err := strconv.Atoi(strings.TrimSpace(cfg.TelegramAPIID))
-	if err != nil || apiID <= 0 || strings.TrimSpace(cfg.TelegramAPIHash) == "" {
+	cfg, _, _, _, proxyURL, _, _, _ := s.effectiveSettings(r.Context())
+	apiID, valid := parseTelegramAPIID(cfg.TelegramAPIID)
+	if !valid || strings.TrimSpace(cfg.TelegramAPIHash) == "" {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{
 			"detail": "请先保存有效的 Telegram API ID 和 API Hash",
 		})
 		return
 	}
-	_, err = s.telegramUserClient().StartQR(r.Context(), apiID, cfg.TelegramAPIHash)
+	_, err := s.telegramUserClient().StartQR(r.Context(), apiID, cfg.TelegramAPIHash, proxyURL)
 	if err != nil {
 		if errors.Is(err, telegram.ErrNotConfigured) {
 			WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": err.Error()})
@@ -291,7 +298,7 @@ func (s *Server) handleV6TelegramAuth2FA(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Password) == "" {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "请输入两步验证密码"})
 		return
 	}
