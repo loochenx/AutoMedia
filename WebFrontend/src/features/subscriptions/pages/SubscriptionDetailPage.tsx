@@ -186,6 +186,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const exactEpisode = matchingEpisodes.length === 1 && (candidateTaskId || focusEpisode) ? matchingEpisodes[0] : null;
   const priorFile = exactEpisode?.failure?.code === "identity_prior_acquisition_requires_reconciliation" || exactEpisode?.watchReason === "incomplete_history";
   if (episodeAction && candidateTaskId && !exactEpisode) return <>{back}<Empty>这项待办已结束或无法对应到本集</Empty><Button variant="outline" onClick={closeCandidates}>查看订阅</Button></>;
+  if (episodeAction && exactEpisode?.watchReason === "historical_transfer")
+    return <>{back}<Empty>{exactEpisode.functionLabel || "历史转存结果未核实，暂不补集"}</Empty><Button variant="outline" onClick={closeCandidates}>查看订阅</Button></>;
   if(episodeAction && canonical){
     const candidates=matchingEpisodes;
     const origin=new URLSearchParams(params);

@@ -73,6 +73,10 @@ export const pipelineStageLabels: Record<string, string> = {
 
 export const episodeStatusLabels: Record<string, string> = {
   missing: "缺集",
+  queued: stateLabels.queued,
+  running: stateLabels.running,
+  waiting_user: stateLabels.waiting_user,
+  succeeded: stateLabels.succeeded,
   unverified: "库存待核对",
   not_aired: "待播出",
   air_date_unknown: "排期待确认",

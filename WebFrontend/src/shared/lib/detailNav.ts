@@ -13,6 +13,11 @@ function listSearch(search: URLSearchParams) {
   return next.toString();
 }
 
+// Older Go gap links used "watched"; the public contract uses "protected".
+export function normalizeGapFilter(filter: string | null) {
+  return filter === "watched" ? "protected" : filter;
+}
+
 // A gap episode is a *list filter*, not a detail-only parameter. Carry only
 // this route's own filters; the nested string can never supply a return path.
 function gapFilters(search: URLSearchParams) {
@@ -21,7 +26,7 @@ function gapFilters(search: URLSearchParams) {
     if (key === "receipt") {
       for (const id of search.getAll(key).slice(0,30)) filters.append(key,id);
     } else {
-      const value = search.get(key);
+      const value = key === "filter" ? normalizeGapFilter(search.get(key)) : search.get(key);
       if (value !== null && (key!=="gapReceipt" || /^[a-zA-Z0-9_-]{1,128}$/.test(value))
         && (key!=="archivedJobs" || /^[1-9][0-9]?$|^100$/.test(value))) filters.set(key, value);
     }

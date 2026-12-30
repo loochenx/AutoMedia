@@ -623,6 +623,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		group := "waiting"
 		reason := "待盘搜检索并补齐"
 		taskID := epID
+		hasOrder := false
 		requiresDecision := false
 		canSearch := runtimeReady
 		searches := make([]map[string]any, 0)
@@ -645,6 +646,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 			})
 		}
 		if ord, ok := epOrders[subID+"\x00"+epID]; ok {
+			hasOrder = true
 			taskID = ord.ID
 			canSearch = runtimeReady && ord.Status == "waiting_resource" && ord.FailureCode != "unknown_remote"
 			switch ord.Status {
@@ -663,14 +665,14 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		if blockedEpisodes[epID] {
 			canSearch = false
 			if !requiresDecision && group != "processing" {
-				group = "protected"
+				group = "review"
 				reason = "已有获取任务待核实，暂不补搜"
 			}
 		}
 		if unverified {
 			canSearch = false
 			if !requiresDecision {
-				group = "protected"
+				group = "review"
 				reason = "库存待核实，暂不补搜"
 			}
 		}
@@ -678,17 +680,20 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 			group, reason = "protected", historicalGapReason
 			canSearch = false
 			requiresDecision = false
-			taskID = ""
+			// Preserve an actual order ID for local read-only evidence. Never
+			// fabricate a task from the historical coordinate.
 		}
 		if !runtimeReady {
 			canSearch = false
-			reason = "任务状态暂无法核实"
+			if !held {
+				reason = "任务状态暂无法核实"
+			}
 		}
 		var searchTarget any
 		if canSearch {
 			searchTarget = gapTargetID(subID, epID)
 		}
-		if !canSearch && taskID == epID {
+		if !canSearch && !hasOrder {
 			taskID = ""
 		}
 		counts["all"]++
@@ -703,7 +708,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		if total <= offset || len(items) >= limit {
 			continue
 		}
-		items = append(items, map[string]any{
+		row := map[string]any{
 			"subscriptionId":   subID,
 			"title":            title,
 			"season":           sn,
@@ -718,7 +723,11 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 			"nextSearchAt":     nil,
 			"airDate":          airDate,
 			"searches":         searches,
-		})
+		}
+		if held {
+			row["watchReason"] = "historical_transfer"
+		}
+		items = append(items, row)
 	}
 	if rows.Err() != nil {
 		libraryReadError(w)
@@ -1032,8 +1041,8 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		}
 		row := map[string]any{"season": sn, "episode": en, "title": epTitle, "airDate": airDate, "aired": airState == "due", "airState": airState, "inventoryState": inv, "status": status, "taskId": taskIDVal}
 		// Carry the persisted hold, not a guess based on a synthetic ID or a missing date.
-		// Preserve real task links/status and any more specific inventory warning.
-		if held && !present && !unverified && airState == "due" && taskIDVal == nil {
+		// Preserve the actual task status and inventory fact independently of the hold.
+		if held && !present && airState == "due" {
 			row["watchReason"] = "historical_transfer"
 			row["functionLabel"] = historicalGapReason
 		}

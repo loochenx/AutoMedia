@@ -224,7 +224,7 @@ func TestGapProjectionBoundTargetsAndPaginationBeyond500(t *testing.T) {
 	if len(good.Items) != 1 || !good.Items[0].CanSearch || good.Items[0].SearchTargetID == nil {
 		t.Fatalf("bound row=%+v", good)
 	}
-	if len(un.Items) != 1 || un.Items[0].CanSearch || un.Items[0].SearchTargetID != nil || un.Items[0].Group != "protected" || !strings.Contains(un.Items[0].Reason, "库存待核实") {
+	if len(un.Items) != 1 || un.Items[0].CanSearch || un.Items[0].SearchTargetID != nil || un.Items[0].Group != "review" || !strings.Contains(un.Items[0].Reason, "库存待核实") {
 		t.Fatalf("unverified row=%+v", un)
 	}
 	post := func(id, key string) *httptest.ResponseRecorder {

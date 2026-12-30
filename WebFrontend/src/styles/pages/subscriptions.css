@@ -37,6 +37,11 @@
 .episode-head > * { flex: 0 0 auto; white-space: nowrap; }
 .episode-head > strong { margin-inline-end: auto; }
 
+/* A 170px desktop episode tile cannot fit the generic two-column facts grid
+   after card/details padding. Stack values with their labels so they stay readable. */
+.episode .secondary-details .detail-grid { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
+.episode .secondary-details .detail-grid > dd:not(:last-child) { margin-bottom: var(--s-2); }
+
 /* 两套编号并排。集号是答案，「别名：S03E49」是它为什么对得上，
    轻一档摆在底下。 */
 .episode-alias { font-size: var(--fs-2); font-variant-numeric: tabular-nums; }
