@@ -168,6 +168,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/notifications", s.withV6Auth(s.handleV6Notifications))
 	s.mux.HandleFunc("POST /api/v1/notifications/read", s.withV6Auth(s.handleV6NotificationsAck))
 	s.mux.HandleFunc("POST /api/v1/notifications/clear", s.withV6Auth(s.handleV6NotificationsAck))
+	s.registerConfigTransferRoutes()
 	s.mux.HandleFunc("GET /api/v1/settings", s.withV6Auth(s.handleV6SettingsGet))
 	s.mux.HandleFunc("PATCH /api/v1/settings", s.withV6Auth(s.handleV6SettingsPatch))
 	s.mux.HandleFunc("PUT /api/v1/settings", s.withV6Auth(s.handleV6SettingsPatch))
@@ -233,8 +234,7 @@ func (s *Server) v6Components(ctx context.Context) (map[string]any, bool) {
 }
 
 func (s *Server) telegramComponentStatus(ctx context.Context) map[string]any {
-	cfg := s.loadPersistedSettings(ctx)
-	configured := strings.TrimSpace(cfg.TelegramAPIID) != "" && strings.TrimSpace(cfg.TelegramAPIHash) != ""
+	configured := s.telegramConfigured()
 	st := s.telegramUserClient().State()
 	ready := !configured || st.LoggedIn
 	var lastErr any
@@ -394,8 +394,13 @@ func (s *Server) loadCloudDrives() []map[string]any {
 		return out
 	}
 	circuitOpen := s.panCoord != nil && s.panCoord.State().Open
-	cookieReady := !s.isShadowMode()
+	boundDrive := s.effectiveConfig.String("pan115DriveId")
 	for _, d := range drives {
+		cookieReady := d.ID != "" && d.ID == boundDrive && s.effectiveConfig.String("pan115Cookie") != ""
+		var loginApp any
+		if d.ID == boundDrive && s.effectiveConfig.State("pan115LoginApp") == "stored" {
+			loginApp = s.effectiveConfig.String("pan115LoginApp")
+		}
 		circuitState := "closed"
 		if circuitOpen {
 			circuitState = "open"
@@ -406,7 +411,7 @@ func (s *Server) loadCloudDrives() []map[string]any {
 			"id":                   d.ID,
 			"name":                 d.Name,
 			"kind":                 d.Kind,
-			"loginApp":             "web",
+			"loginApp":             loginApp,
 			"isDefault":            d.IsDefault,
 			"configured":           true,
 			"cookieConfigured":     cookieReady,
@@ -786,9 +791,8 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 			pansouConn["errorCode"] = "unreachable"
 		}
 	}
-	tmdbConfigured := s.tmdbClient != nil || os.Getenv("AUTOMEDIA_TMDB_API_KEY") != ""
-	tgCfg := s.loadPersistedSettings(r.Context())
-	tgConfigured := strings.TrimSpace(tgCfg.TelegramAPIID) != "" && strings.TrimSpace(tgCfg.TelegramAPIHash) != ""
+	tmdbConfigured := s.getTMDBClient() != nil
+	tgConfigured := s.telegramConfigured()
 	tgReady := s.telegramUserClient().State().LoggedIn
 
 	drives := s.loadCloudDrives()

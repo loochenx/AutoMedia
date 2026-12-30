@@ -153,12 +153,13 @@ func (s *Server) maybeRestoreTelegramSession(ctx context.Context) {
 	if s.isShadowMode() || s.store == nil || s.store.Core == nil {
 		return
 	}
-	cfg, _, _, _, proxyURL, _, _, _ := s.effectiveSettings(ctx)
-	apiID, valid := parseTelegramAPIID(cfg.TelegramAPIID)
-	if !valid || strings.TrimSpace(cfg.TelegramAPIHash) == "" {
+	cfg := s.effectiveConfig
+	proxyURL := cfg.String("httpProxy")
+	apiID, valid := parseTelegramAPIID(cfg.String("telegramAPIId"))
+	if !valid || strings.TrimSpace(cfg.String("telegramAPIHash")) == "" {
 		return
 	}
-	s.telegramUserClient().RestoreIfSessionExists(ctx, apiID, cfg.TelegramAPIHash, proxyURL)
+	s.telegramUserClient().RestoreIfSessionExists(ctx, apiID, cfg.String("telegramAPIHash"), proxyURL)
 }
 
 func (s *Server) registerV6TelegramRoutes() {
@@ -187,9 +188,7 @@ func (s *Server) registerV6TelegramRoutes() {
 }
 
 func (s *Server) buildTelegramAccountState(ctx context.Context) map[string]any {
-	cfg := s.loadPersistedSettings(ctx)
-	_, validID := parseTelegramAPIID(cfg.TelegramAPIID)
-	userAPIConfigured := validID && strings.TrimSpace(cfg.TelegramAPIHash) != ""
+	userAPIConfigured := s.telegramConfigured()
 	st := s.telegramUserClient().State()
 
 	channels := s.loadTelegramChannels(ctx)
@@ -251,15 +250,16 @@ func (s *Server) handleV6TelegramAuthQRStart(w http.ResponseWriter, r *http.Requ
 		})
 		return
 	}
-	cfg, _, _, _, proxyURL, _, _, _ := s.effectiveSettings(r.Context())
-	apiID, valid := parseTelegramAPIID(cfg.TelegramAPIID)
-	if !valid || strings.TrimSpace(cfg.TelegramAPIHash) == "" {
+	cfg := s.effectiveConfig
+	proxyURL := cfg.String("httpProxy")
+	apiID, valid := parseTelegramAPIID(cfg.String("telegramAPIId"))
+	if !valid || strings.TrimSpace(cfg.String("telegramAPIHash")) == "" {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{
 			"detail": "请先保存有效的 Telegram API ID 和 API Hash",
 		})
 		return
 	}
-	_, err := s.telegramUserClient().StartQR(r.Context(), apiID, cfg.TelegramAPIHash, proxyURL)
+	_, err := s.telegramUserClient().StartQR(r.Context(), apiID, cfg.String("telegramAPIHash"), proxyURL)
 	if err != nil {
 		if errors.Is(err, telegram.ErrSessionRead) || errors.Is(err, telegram.ErrSessionSave) {
 			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": err.Error()})

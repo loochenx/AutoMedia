@@ -71,6 +71,7 @@ func TestV6CompatAuthCSRFAndCRUD(t *testing.T) {
 	sse := NewSSEHub()
 	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
 	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	attachTestConfig(t, srv, ds)
 	srv.AttachStore(ds)
 	h := srv.Handler()
 
@@ -867,7 +868,7 @@ func TestV6SubscriptionEditAndEpisodeIdentity(t *testing.T) {
 	}
 }
 
-func TestV6SettingsPersistenceAndHotReload(t *testing.T) {
+func TestV6SettingsPersistenceAndRestart(t *testing.T) {
 	ctx := context.Background()
 	ds, err := db.OpenDualStore(ctx, t.TempDir())
 	if err != nil {
@@ -892,6 +893,7 @@ func TestV6SettingsPersistenceAndHotReload(t *testing.T) {
 	logs := logbuf.New(100)
 	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
 	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	attachTestConfig(t, srv, ds)
 	srv.AttachStore(ds)
 	srv.AttachLogBuffer(logs)
 	h := srv.Handler()
@@ -908,6 +910,13 @@ func TestV6SettingsPersistenceAndHotReload(t *testing.T) {
 	cookie := rr.Result().Cookies()[0]
 
 	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		if path == "/api/v1/settings" && method == http.MethodPatch {
+			snap, err := srv.configStore.Read(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = map[string]any{"expectedRevision": snap.Revision, "changes": body}
+		}
 		var rdr *bytes.Reader
 		if body != nil {
 			b, _ := json.Marshal(body)
@@ -933,7 +942,7 @@ func TestV6SettingsPersistenceAndHotReload(t *testing.T) {
 		t.Fatalf("expected 400 for invalid redirectBaseURL, got %d", rec.Code)
 	}
 
-	// 2. PATCH settings persists paths, retention, resources, PanSou, TMDB, Telegram and hot-reloads clients
+	// 2. PATCH settings persists paths, retention, resources, PanSou, TMDB, Telegram without changing active clients
 	rec := doReq(http.MethodPatch, "/api/v1/settings", map[string]any{
 		"tempDir":                "/MediaTemp2",
 		"targetDir":              "/Media2",
@@ -966,19 +975,26 @@ func TestV6SettingsPersistenceAndHotReload(t *testing.T) {
 		t.Fatalf("settings leaked raw secret: %s", body)
 	}
 
-	// 4. Test hot-reloaded PanSou, TMDB & Telegram endpoints
+	// 4. Saving did not hot-swap clients. Restart builds workers & API from the same snapshot.
+	if srv.getTMDBClient() != nil || srv.getPansouClient() != nil {
+		t.Fatal("save silently replaced boot clients")
+	}
+	attachTestConfig(t, srv, ds)
+	snap := srv.effectiveConfig
+	srv.AttachClients(tmdb.NewClient(tmdb.Config{APIKey: snap.String("tmdbAPIKey"), BaseURL: snap.String("tmdbAPIBaseURL")}), pansou.NewClient(pansou.Config{Token: snap.String("pansouToken"), BaseURL: snap.String("pansouAPIAddress")}))
+
 	if rec := doReq(http.MethodPost, "/api/v1/settings/test/pansou", map[string]any{}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"pluginCount":8`) {
 		t.Fatalf("test pansou = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	if rec := doReq(http.MethodPost, "/api/v1/settings/test/tmdb", map[string]any{}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"ok"`) {
 		t.Fatalf("test tmdb = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodPost, "/api/v1/settings/test/telegram", map[string]any{}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"ok"`) {
+	if rec := doReq(http.MethodPost, "/api/v1/settings/test/telegram", map[string]any{}); rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), `"status":"unsupported"`) {
 		t.Fatalf("test telegram = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
 	// 5. Clear secrets flags work cleanly
-	if rec := doReq(http.MethodPatch, "/api/v1/settings", map[string]any{"clearPansouToken": true, "clearTMDBAPIKey": true, "clearTgBotToken": true}); rec.Code != http.StatusOK {
+	if rec := doReq(http.MethodPatch, "/api/v1/settings", map[string]any{"pansouToken": nil, "tmdbAPIKey": nil, "tgBotToken": nil}); rec.Code != http.StatusOK {
 		t.Fatalf("clear secrets = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(http.MethodGet, "/api/v1/settings", nil)

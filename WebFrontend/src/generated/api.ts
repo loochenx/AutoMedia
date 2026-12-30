@@ -1789,9 +1789,9 @@ export interface paths {
         };
         /** Settings */
         get: operations["settings_api_v1_settings_get"];
-        put?: never;
-        /** Save */
-        post: operations["save_api_v1_settings_post"];
+        /** Patch */
+        put: operations["put_api_v1_settings_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4014,6 +4014,57 @@ export interface paths {
         put?: never;
         /** Manual Wash Workspace */
         post: operations["manual_wash_workspace_api_v1_wash_workspace_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** export_settings */
+        get: operations["export_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/import/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** apply_settings_import */
+        post: operations["apply_settings_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/import/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** preview_settings_import */
+        post: operations["preview_settings_import"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8021,10 +8072,14 @@ export interface components {
             assetDelivery?: {
                 [key: string]: unknown;
             } | null;
+            effectiveRevision: number;
             /** Enabletgintake */
             enableTgIntake: boolean;
             /** Enabletgnotify */
             enableTgNotify: boolean;
+            fields: {
+                [key: string]: components["schemas"]["SettingField"];
+            };
             /** Httpproxy */
             httpProxy?: string | null;
             inventory?: components["schemas"]["SettingsInventoryConfig"] | null;
@@ -8042,12 +8097,15 @@ export interface components {
             pansouAPIAddress?: string | null;
             /** Pansoutokenconfigured */
             pansouTokenConfigured: boolean;
+            portableKeys: string[];
             /** Redirectbaseurl */
-            redirectBaseURL: string;
+            redirectBaseURL?: string;
             /** Resourceprewarmscope */
             resourcePrewarmScope: string;
+            restartRequiredKeys: string[];
+            revision: number;
             /** Strreplacerules */
-            strReplaceRules: {
+            strReplaceRules?: {
                 [key: string]: unknown;
             }[];
             /** Targetdir */
@@ -8063,7 +8121,7 @@ export interface components {
             /** Tgchatid */
             tgChatId?: string | null;
             /** Tmdbapibaseurl */
-            tmdbAPIBaseURL: string;
+            tmdbAPIBaseURL?: string;
             /** Tmdbapibaseurlchoices */
             tmdbAPIBaseURLChoices: string[];
             /** Tmdbapikeyconfigured */
@@ -8073,94 +8131,25 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** SettingsSave */
         SettingsSave: {
-            /** Assetdelivery */
-            assetDelivery?: {
-                [key: string]: unknown;
-            } | null;
-            /**
-             * Clearpansoutoken
-             * @default false
-             */
-            clearPansouToken?: boolean;
-            /**
-             * Cleartmdbapikey
-             * @default false
-             */
-            clearTMDBAPIKey?: boolean;
-            /**
-             * Cleartelegramapicredentials
-             * @default false
-             */
-            clearTelegramAPICredentials?: boolean;
-            /**
-             * Cleartgbottoken
-             * @default false
-             */
-            clearTgBotToken?: boolean;
-            /** Enabletgintake */
-            enableTgIntake?: boolean | null;
-            /** Enabletgnotify */
-            enableTgNotify?: boolean | null;
-            /** Httpproxy */
-            httpProxy?: string | null;
-            /** Inventory */
-            inventory?: {
-                [key: string]: unknown;
-            } | null;
-            /** Jobretentiondays */
-            jobRetentionDays?: number | null;
-            /** Localmediaroot */
-            localMediaRoot?: string | null;
-            /** Logbuffersize */
-            logBufferSize?: number | null;
-            /** Monitoredtgchannels */
-            monitoredTgChannels?: string | null;
-            /** Organizededuperule */
-            organizeDedupeRule?: string | null;
-            /** Pansouapiaddress */
-            pansouAPIAddress?: string | null;
-            /** Pansoutoken */
-            pansouToken?: string | null;
-            /** Redirectbaseurl */
-            redirectBaseURL?: string | null;
-            /** Resourceprewarmscope */
-            resourcePrewarmScope?: string | null;
-            /** Strreplacerules */
-            strReplaceRules?: {
-                [key: string]: unknown;
-            }[] | null;
-            /** Targetdir */
-            targetDir?: string | null;
-            /** Taskeventretentiondays */
-            taskEventRetentionDays?: number | null;
-            /** Telegramapihash */
-            telegramAPIHash?: string | null;
-            /** Telegramapiid */
-            telegramAPIId?: string | null;
-            /** Tempdir */
-            tempDir?: string | null;
-            /** Tgbottoken */
-            tgBotToken?: string | null;
-            /** Tgchatid */
-            tgChatId?: string | null;
-            /** Tmdbapibaseurl */
-            tmdbAPIBaseURL?: string | null;
-            /** Tmdbapikey */
-            tmdbAPIKey?: string | null;
-            /** Tmdbuseproxy */
-            tmdbUseProxy?: boolean | null;
+            changes: {
+                [key: string]: string | number | boolean | null;
+            };
+            expectedRevision: number;
         };
         /** SettingsSaveResult */
         SettingsSaveResult: {
+            effectiveRevision: number;
             /** Message */
             message?: string | null;
+            restartRequiredKeys: string[];
+            revision: number;
             /**
              * Status
              * @enum {string}
              */
             status: "ok" | "warning";
+            updated: string[];
         } & {
             [key: string]: unknown;
         };
@@ -10550,6 +10539,61 @@ export interface components {
             sourceIds?: string[];
             /** Tmdbid */
             tmdbId: number;
+        };
+        PortableSettingsManifest: {
+            /** @enum {string} */
+            format: "automedia.settings.v1";
+            settings: {
+                [key: string]: string | number | boolean;
+            };
+        };
+        SettingField: {
+            configured: boolean;
+            restartRequired: boolean;
+            sensitive: boolean;
+            source: string;
+            /** @enum {string} */
+            state: "unset" | "stored" | "cleared";
+            supported: boolean;
+            value?: string | number | boolean;
+        };
+        SettingsApiError: {
+            detail: string;
+        };
+        SettingsImportConfirm: {
+            /** @enum {boolean} */
+            confirm: true;
+            previewId: string;
+        };
+        SettingsImportReceipt: {
+            replayed: boolean;
+            revision: number;
+            /** @enum {string} */
+            status: "ok";
+        };
+        SettingsPreviewChange: {
+            after: string | number | boolean;
+            before: string | number | boolean | null;
+            key: string;
+            restartRequired: boolean;
+            supported: boolean;
+        };
+        SettingsPreviewRequest: {
+            expectedRevision: number;
+            manifest: components["schemas"]["PortableSettingsManifest"];
+            selectedKeys?: string[];
+        } | {
+            expectedRevision: number;
+            manifestText: string;
+            selectedKeys?: string[];
+        };
+        SettingsPreviewResult: {
+            changedKeys: string[];
+            changes: components["schemas"]["SettingsPreviewChange"][];
+            expectedRevision: number;
+            /** Format: date-time */
+            expiresAt: string;
+            previewId: string;
         };
     };
     responses: never;
@@ -14010,9 +14054,36 @@ export interface operations {
                     "application/json": components["schemas"]["SettingsResponse"];
                 };
             };
+            /** @description 需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要 CSRF 校验 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
         };
     };
-    save_api_v1_settings_post: {
+    put_api_v1_settings_put: {
         parameters: {
             query?: never;
             header?: never;
@@ -14034,13 +14105,67 @@ export interface operations {
                     "application/json": components["schemas"]["SettingsSaveResult"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description 设置无效 */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要 CSRF 校验 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置版本已变化 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 请求过大 */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 缺少配置版本 */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
                 };
             };
         };
@@ -14067,13 +14192,67 @@ export interface operations {
                     "application/json": components["schemas"]["SettingsSaveResult"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description 设置无效 */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要 CSRF 校验 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置版本已变化 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 请求过大 */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 缺少配置版本 */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
                 };
             };
         };
@@ -14124,8 +14303,26 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description 需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要 CSRF 校验 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 未实现外部验证 */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14133,13 +14330,13 @@ export interface operations {
                     "application/json": components["schemas"]["ServiceTestResult"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description 配置不可用 */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["SettingsApiError"];
                 };
             };
         };
@@ -18459,6 +18656,236 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PortableSettingsManifest"];
+                };
+            };
+            /** @description 需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要 CSRF 校验 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+        };
+    };
+    apply_settings_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsImportConfirm"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsImportReceipt"];
+                };
+            };
+            /** @description 确认无效 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要 CSRF 校验 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 预览过期或版本冲突 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 预览失效 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 请求过大 */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+        };
+    };
+    preview_settings_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsPreviewResult"];
+                };
+            };
+            /** @description 设置无效 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要 CSRF 校验 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置版本已变化 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 请求过大 */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 缺少配置版本 */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 预览数量已满 */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
                 };
             };
         };

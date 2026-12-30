@@ -18,28 +18,32 @@ import (
 	"automedia/internal/runtime/lifecycle"
 	"automedia/internal/runtime/logbuf"
 	"automedia/internal/runtime/orchestrator"
+	"automedia/internal/settings"
 	"automedia/internal/storage/db"
 )
 
 type Server struct {
-	nas          nasChecks
-	hot          *hotupdate.Manager
-	mux          *http.ServeMux
-	lifecycle    *lifecycle.Manager
-	sse          *SSEHub
-	panCoord     *pan115.Coordinator
-	store        *db.DualStore
-	orch         *orchestrator.Orchestrator
-	logs         *logbuf.Buffer
-	clientMu     sync.RWMutex
-	tmdbClient   *tmdb.Client
-	psClient     *pansou.Client
-	tgUserClient *telegram.UserClient
-	tgSyncMu     sync.Mutex
-	tgEditMu     sync.Mutex
-	v6           *v6CompatState
-	webDistDir   string
-	version      string
+	configStore     *settings.Store
+	effectiveConfig settings.Snapshot
+	configPreviews  previewCache
+	nas             nasChecks
+	hot             *hotupdate.Manager
+	mux             *http.ServeMux
+	lifecycle       *lifecycle.Manager
+	sse             *SSEHub
+	panCoord        *pan115.Coordinator
+	store           *db.DualStore
+	orch            *orchestrator.Orchestrator
+	logs            *logbuf.Buffer
+	clientMu        sync.RWMutex
+	tmdbClient      *tmdb.Client
+	psClient        *pansou.Client
+	tgUserClient    *telegram.UserClient
+	tgSyncMu        sync.Mutex
+	tgEditMu        sync.Mutex
+	v6              *v6CompatState
+	webDistDir      string
+	version         string
 }
 
 // Public health is intentionally limited to process state. Provider details

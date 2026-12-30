@@ -13697,6 +13697,9 @@
             ],
             "title": "Assetdelivery"
           },
+          "effectiveRevision": {
+            "type": "integer"
+          },
           "enableTgIntake": {
             "title": "Enabletgintake",
             "type": "boolean"
@@ -13704,6 +13707,12 @@
           "enableTgNotify": {
             "title": "Enabletgnotify",
             "type": "boolean"
+          },
+          "fields": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SettingField"
+            },
+            "type": "object"
           },
           "httpProxy": {
             "anyOf": [
@@ -13775,6 +13784,12 @@
             "title": "Pansoutokenconfigured",
             "type": "boolean"
           },
+          "portableKeys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "redirectBaseURL": {
             "title": "Redirectbaseurl",
             "type": "string"
@@ -13782,6 +13797,15 @@
           "resourcePrewarmScope": {
             "title": "Resourceprewarmscope",
             "type": "string"
+          },
+          "restartRequiredKeys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "integer"
           },
           "strReplaceRules": {
             "items": {
@@ -13858,12 +13882,9 @@
         },
         "required": [
           "tmdbAPIKeyConfigured",
-          "redirectBaseURL",
-          "tmdbAPIBaseURL",
           "tmdbAPIBaseURLChoices",
           "tmdbUseProxy",
           "pansouTokenConfigured",
-          "strReplaceRules",
           "enableTgNotify",
           "enableTgIntake",
           "tgBotTokenConfigured",
@@ -13872,7 +13893,12 @@
           "organizeDedupeRule",
           "jobRetentionDays",
           "taskEventRetentionDays",
-          "logBufferSize"
+          "logBufferSize",
+          "revision",
+          "effectiveRevision",
+          "fields",
+          "portableKeys",
+          "restartRequiredKeys"
         ],
         "title": "SettingsResponse",
         "type": "object"
@@ -13880,314 +13906,41 @@
       "SettingsSave": {
         "additionalProperties": false,
         "properties": {
-          "assetDelivery": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Assetdelivery"
-          },
-          "clearPansouToken": {
-            "default": false,
-            "title": "Clearpansoutoken",
-            "type": "boolean"
-          },
-          "clearTMDBAPIKey": {
-            "default": false,
-            "title": "Cleartmdbapikey",
-            "type": "boolean"
-          },
-          "clearTelegramAPICredentials": {
-            "default": false,
-            "title": "Cleartelegramapicredentials",
-            "type": "boolean"
-          },
-          "clearTgBotToken": {
-            "default": false,
-            "title": "Cleartgbottoken",
-            "type": "boolean"
-          },
-          "enableTgIntake": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enabletgintake"
-          },
-          "enableTgNotify": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Enabletgnotify"
-          },
-          "httpProxy": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Httpproxy"
-          },
-          "inventory": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Inventory"
-          },
-          "jobRetentionDays": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Jobretentiondays"
-          },
-          "localMediaRoot": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Localmediaroot"
-          },
-          "logBufferSize": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Logbuffersize"
-          },
-          "monitoredTgChannels": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Monitoredtgchannels"
-          },
-          "organizeDedupeRule": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Organizededuperule"
-          },
-          "pansouAPIAddress": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pansouapiaddress"
-          },
-          "pansouToken": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pansoutoken"
-          },
-          "redirectBaseURL": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Redirectbaseurl"
-          },
-          "resourcePrewarmScope": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resourceprewarmscope"
-          },
-          "strReplaceRules": {
-            "anyOf": [
-              {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
+          "changes": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
                 },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Strreplacerules"
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object"
           },
-          "targetDir": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Targetdir"
-          },
-          "taskEventRetentionDays": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Taskeventretentiondays"
-          },
-          "telegramAPIHash": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Telegramapihash"
-          },
-          "telegramAPIId": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Telegramapiid"
-          },
-          "tempDir": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tempdir"
-          },
-          "tgBotToken": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tgbottoken"
-          },
-          "tgChatId": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tgchatid"
-          },
-          "tmdbAPIBaseURL": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tmdbapibaseurl"
-          },
-          "tmdbAPIKey": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tmdbapikey"
-          },
-          "tmdbUseProxy": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tmdbuseproxy"
+          "expectedRevision": {
+            "type": "integer"
           }
         },
-        "title": "SettingsSave",
+        "required": [
+          "expectedRevision",
+          "changes"
+        ],
         "type": "object"
       },
       "SettingsSaveResult": {
         "additionalProperties": true,
         "properties": {
+          "effectiveRevision": {
+            "type": "integer"
+          },
           "message": {
             "anyOf": [
               {
@@ -14199,6 +13952,15 @@
             ],
             "title": "Message"
           },
+          "restartRequiredKeys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "type": "integer"
+          },
           "status": {
             "enum": [
               "ok",
@@ -14206,10 +13968,20 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "updated": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
-          "status"
+          "status",
+          "revision",
+          "effectiveRevision",
+          "restartRequiredKeys",
+          "updated"
         ],
         "title": "SettingsSaveResult",
         "type": "object"
@@ -22474,6 +22246,276 @@
         ],
         "title": "WashWorkspaceRequest",
         "type": "object"
+      },
+      "PortableSettingsManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "automedia.settings.v1"
+            ],
+            "type": "string"
+          },
+          "settings": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "format",
+          "settings"
+        ],
+        "type": "object"
+      },
+      "SettingField": {
+        "additionalProperties": false,
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "restartRequired": {
+            "type": "boolean"
+          },
+          "sensitive": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "unset",
+              "stored",
+              "cleared"
+            ],
+            "type": "string"
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "source",
+          "configured",
+          "sensitive",
+          "supported",
+          "restartRequired"
+        ],
+        "type": "object"
+      },
+      "SettingsApiError": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "type": "object"
+      },
+      "SettingsImportConfirm": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          },
+          "previewId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "previewId",
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "SettingsImportReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "replayed": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "ok"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "revision",
+          "replayed"
+        ],
+        "type": "object"
+      },
+      "SettingsPreviewChange": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "restartRequired": {
+            "type": "boolean"
+          },
+          "supported": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "before",
+          "after",
+          "supported",
+          "restartRequired"
+        ],
+        "type": "object"
+      },
+      "SettingsPreviewRequest": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "expectedRevision": {
+                "type": "integer"
+              },
+              "manifest": {
+                "$ref": "#/components/schemas/PortableSettingsManifest"
+              },
+              "selectedKeys": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "manifest",
+              "expectedRevision"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "expectedRevision": {
+                "type": "integer"
+              },
+              "manifestText": {
+                "type": "string"
+              },
+              "selectedKeys": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "manifestText",
+              "expectedRevision"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SettingsPreviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "changedKeys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/SettingsPreviewChange"
+            },
+            "type": "array"
+          },
+          "expectedRevision": {
+            "type": "integer"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "previewId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "previewId",
+          "expectedRevision",
+          "expiresAt",
+          "changedKeys",
+          "changes"
+        ],
+        "type": "object"
       }
     }
   },
@@ -27966,6 +28008,36 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要登录"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要 CSRF 校验"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置不可用"
           }
         },
         "summary": "Settings"
@@ -27993,21 +28065,81 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/SettingsApiError"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "设置无效"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要登录"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要 CSRF 校验"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置版本已变化"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "请求过大"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "缺少配置版本"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置不可用"
           }
         },
         "summary": "Patch"
       },
-      "post": {
-        "operationId": "save_api_v1_settings_post",
+      "put": {
+        "operationId": "put_api_v1_settings_put",
         "requestBody": {
           "content": {
             "application/json": {
@@ -28029,18 +28161,78 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/SettingsApiError"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "设置无效"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要登录"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要 CSRF 校验"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置版本已变化"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "请求过大"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "缺少配置版本"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置不可用"
           }
         },
-        "summary": "Save"
+        "summary": "Patch"
       }
     },
     "/api/v1/settings/test/pansou": {
@@ -28095,7 +28287,27 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要登录"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要 CSRF 校验"
+          },
+          "501": {
             "content": {
               "application/json": {
                 "schema": {
@@ -28103,17 +28315,17 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "未实现外部验证"
           },
-          "422": {
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/SettingsApiError"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "配置不可用"
           }
         },
         "summary": "Test Telegram"
@@ -34156,6 +34368,260 @@
           }
         },
         "summary": "Manual Wash Workspace"
+      }
+    },
+    "/api/v1/settings/export": {
+      "get": {
+        "operationId": "export_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortableSettingsManifest"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要登录"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要 CSRF 校验"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置不可用"
+          }
+        },
+        "summary": "export_settings"
+      }
+    },
+    "/api/v1/settings/import/apply": {
+      "post": {
+        "operationId": "apply_settings_import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsImportConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsImportReceipt"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "确认无效"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要登录"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要 CSRF 校验"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "预览过期或版本冲突"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "预览失效"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "请求过大"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置不可用"
+          }
+        },
+        "summary": "apply_settings_import"
+      }
+    },
+    "/api/v1/settings/import/preview": {
+      "post": {
+        "operationId": "preview_settings_import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsPreviewResult"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "设置无效"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要登录"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要 CSRF 校验"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置版本已变化"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "请求过大"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "缺少配置版本"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "预览数量已满"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置不可用"
+          }
+        },
+        "summary": "preview_settings_import"
       }
     }
   }
