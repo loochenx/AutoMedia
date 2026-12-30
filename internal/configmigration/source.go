@@ -147,6 +147,22 @@ func ReadEnvelope(r io.Reader) (Source, Target, error) {
 	}
 	return e.Source, e.Target, nil
 }
+
+// DecodeProjectionObject rejects duplicate/case-aliased keys and trailing or
+// excessively nested input before decoding a privately reviewed JSON object.
+func DecodeProjectionObject(b []byte, dst any) error {
+	trim := bytes.TrimSpace(b)
+	if len(b) > maxProjectionBytes || len(trim) == 0 || trim[0] != '{' || !unambiguousJSON(b) {
+		return ErrInput
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(dst); err != nil {
+		return ErrInput
+	}
+	return nil
+}
+
 func unambiguousJSON(data []byte) bool {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
