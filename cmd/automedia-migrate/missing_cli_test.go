@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"automedia/internal/catalogrecovery"
@@ -185,4 +188,38 @@ SELECT id,work_id,id,id,'fixture','x','x' FROM media_episode WHERE episode_numbe
 	edit(src, "UPDATE tmdb_episode_cache SET title='revised' WHERE episode=1773")
 	call(false, applied...)
 	check(32, 32)
+}
+
+type brokenManifestReader struct{}
+
+func (brokenManifestReader) Read([]byte) (int, error) { return 0, errors.New("injected partial write") }
+func TestManifestPublishedAtomicallyWithoutOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "approved.json")
+	broken := io.MultiReader(strings.NewReader("partial"), brokenManifestReader{})
+	if err := publishManifest(path, broken); err == nil {
+		t.Fatal("injected failure accepted")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("partial or temporary manifest after failed write: %v, %v", entries, err)
+	}
+	if err = publishManifest(path, strings.NewReader("approved")); err != nil {
+		t.Fatal(err)
+	}
+	if err = publishManifest(path, strings.NewReader("replacement")); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing artifact not protected: %v", err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || string(b) != "approved" {
+		t.Fatalf("old manifest changed: %q %v", b, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatal("manifest is not private:", err)
+	}
+	entries, err = os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatal("stray manifest on collision")
+	}
 }

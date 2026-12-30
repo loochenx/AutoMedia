@@ -60,6 +60,12 @@ func TestCatalogModesPreserveMissingAndNeverSeedOrders(t *testing.T) {
 	if _, unsafe := migration.ImportV6At(ctx, src, dir, false, nil, captured); unsafe == nil {
 		t.Fatal("dated full import accepted existing catalog instead of manifest-gated repair")
 	}
+	if _, unsafe := migration.ImportV6(ctx, src, dir, false, nil); unsafe == nil {
+		t.Fatal("undated full import accepted existing target")
+	}
+	if _, err := migration.ImportV6(ctx, src, dir, true, nil); err != nil {
+		t.Fatal("existing dry audit was refused:", err)
+	}
 	ds, err := db.OpenDualStore(ctx, dir)
 	if err != nil {
 		t.Fatal(err)

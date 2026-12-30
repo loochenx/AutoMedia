@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"automedia/internal/catalogrecovery"
@@ -77,17 +80,8 @@ func main() {
 			if err != nil {
 				fail(err.Error())
 			}
-			f, err := os.OpenFile(*planOut, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-			if err != nil {
+			if err = publishManifest(*planOut, bytes.NewReader(raw)); err != nil {
 				fail(err.Error())
-			}
-			_, w := f.Write(raw)
-			cl := f.Close()
-			if w != nil {
-				fail(w.Error())
-			}
-			if cl != nil {
-				fail(cl.Error())
 			}
 		}
 		if err = json.NewEncoder(os.Stdout).Encode(r); err != nil {
@@ -107,4 +101,25 @@ func main() {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(report)
+}
+
+// Publish complete bytes under a fresh name. A failed write/sync/close cannot
+// leave a partial destination; a competing publisher cannot replace the winner.
+func publishManifest(path string, source io.Reader) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".am-missing-manifest-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if _, err = io.Copy(f, source); err != nil {
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Link(f.Name(), path)
 }
