@@ -149,7 +149,10 @@ export function JobDetailPage() {
   const review = episodeReviewAction(job);
   const waitAction = resourceWaitAction(job);
   const originalTransferReview = tracksOriginalTransfer(job);
-  const diagnosticUrl = `/api/v1/jobs/${encodeURIComponent(job.id)}/diagnostics`;
+  // A new order may arrive after the detail loaded. Follow the specific receipt
+  // displayed on screen, not the episode alias a second time.
+  const diagnosticId = job.kind === "acquisition_order" && job.domainTaskId ? `order:${job.domainTaskId}` : job.id;
+  const diagnosticUrl = `/api/v1/jobs/${encodeURIComponent(diagnosticId)}/diagnostics`;
   const inSearch = searchIsCurrent(job);
   // A previous search stays useful as history, not as the live transfer status.
   const hiddenSearchWork = job.episodeWork?.kind === "search" && (!inSearch || channelSearchHistory(job.episodeWork));

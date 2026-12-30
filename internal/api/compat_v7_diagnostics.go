@@ -32,8 +32,9 @@ func (s *Server) handleV7JobDiagnostics(w http.ResponseWriter, r *http.Request) 
 	db := s.store.Runtime.ReadDB()
 	var fact diagnosticFact
 	err := sql.ErrNoRows
-	if !strings.HasPrefix(id, "media:") {
-		err = db.QueryRowContext(ctx, `SELECT id,status,updated_at FROM job_run WHERE id IN (?,?) ORDER BY (id=?) DESC LIMIT 1`, strings.TrimPrefix(id, "job:"), id, strings.TrimPrefix(id, "job:")).Scan(&fact.ID, &fact.State, &fact.At)
+	strictOrder := strings.HasPrefix(id, "order:")
+	if !strictOrder && !strings.HasPrefix(id, "media:") {
+		err = db.QueryRowContext(ctx, `SELECT id,status,updated_at FROM job_run`+lookupJobSQL, strings.TrimPrefix(id, "job:"), id, strings.TrimPrefix(id, "job:")).Scan(&fact.ID, &fact.State, &fact.At)
 	}
 	facts := []diagnosticFact{}
 	report := map[string]any{"id": id}
@@ -45,8 +46,11 @@ func (s *Server) handleV7JobDiagnostics(w http.ResponseWriter, r *http.Request) 
 		raw := strings.TrimPrefix(strings.TrimPrefix(id, "job:"), "media:")
 		// The detail page can be opened by an episode alias; tie all further
 		// reads to the resolved order ID, never to another order of that episode.
-		err = db.QueryRowContext(ctx, `SELECT id, stage, status, updated_at FROM acquisition_order
-			WHERE id=? OR canonical_episode_id=? ORDER BY (id=?) DESC,updated_at DESC,id DESC LIMIT 1`, raw, raw, raw).Scan(&fact.ID, &fact.Stage, &fact.State, &fact.At)
+		if strictOrder {
+			err = db.QueryRowContext(ctx, `SELECT id,stage,status,updated_at FROM acquisition_order WHERE id=?`, strings.TrimPrefix(id, "order:")).Scan(&fact.ID, &fact.Stage, &fact.State, &fact.At)
+		} else if strings.HasPrefix(id, "media:") || strings.HasPrefix(id, "job:") {
+			err = db.QueryRowContext(ctx, `SELECT id,stage,status,updated_at FROM acquisition_order`+lookupOrderSQL, raw, raw, raw).Scan(&fact.ID, &fact.Stage, &fact.State, &fact.At)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "作业不存在"})
 			return

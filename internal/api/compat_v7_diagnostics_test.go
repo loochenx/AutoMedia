@@ -52,3 +52,36 @@ func TestV7RelatedDiagnosticsExactScopeAndDownload(t *testing.T) {
 		t.Fatalf("%d %s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestOrderDiagnosticsAliasTieAndPinnedOrder(t *testing.T) {
+	ds, do, cleanup := setupUpgradeRunsTestServer(t, true)
+	defer cleanup()
+	write := func(q string) {
+		t.Helper()
+		if err := ds.Runtime.Write(context.Background(), func(ctx context.Context, tx *sql.Tx) error { _, err := tx.ExecContext(ctx, q); return err }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`INSERT INTO acquisition_order(id,work_id,canonical_episode_id,trigger_type,stage,status,created_at,updated_at) VALUES('A-order','w','episode','manual_import','select','failed','0','1'),('Z-order','w','episode','manual_import','select','failed','0','1')`)
+	read := func(path string) map[string]any {
+		t.Helper()
+		res := do("GET", "/api/v1/jobs/"+path, nil)
+		var obj map[string]any
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &obj) != nil {
+			t.Fatalf("%s %d", path, res.Code)
+		}
+		return obj
+	}
+	detail := read("media:episode")
+	if detail["domainTaskId"] != "Z-order" || read("media:episode/diagnostics")["taskId"] != detail["domainTaskId"] {
+		t.Fatal("same-second alias resolved differently")
+	}
+	write("UPDATE acquisition_order SET updated_at='2' WHERE id='A-order'")
+	if read("media:episode/diagnostics")["taskId"] != "A-order" || read("order:Z-order/diagnostics")["taskId"] != "Z-order" {
+		t.Fatal("an old open detail followed a different order")
+	}
+	write("DELETE FROM acquisition_order WHERE id='Z-order'")
+	if w := do("GET", "/api/v1/jobs/order:Z-order/diagnostics", nil); w.Code != 404 {
+		t.Fatal("deleted pinned order fell back to another result")
+	}
+}

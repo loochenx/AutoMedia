@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -670,7 +671,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleV6SystemConnections(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"pan115": s.loadCloudDrives(),
+		"pan115":              s.loadCloudDrives(),
 		"driveManagementMode": "deployment",
 	})
 }
@@ -1539,10 +1540,17 @@ func (s *Server) handleV6JobDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string
-	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-		`SELECT id, lane, job_kind, status, COALESCE(payload_json, '{}'), COALESCE(last_error, ''), created_at, updated_at FROM job_run WHERE id = ? OR id = ? LIMIT 1`,
-		rawID, jobID,
-	).Scan(&id, &lane, &kind, &status, &payloadJSON, &lastErr, &createdAt, &updatedAt)
+	err := sql.ErrNoRows
+	if !strings.HasPrefix(jobID, "media:") {
+		err = s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
+			`SELECT id, lane, job_kind, status, COALESCE(payload_json, '{}'), COALESCE(last_error, ''), created_at, updated_at FROM job_run`+lookupJobSQL,
+			rawID, jobID, rawID,
+		).Scan(&id, &lane, &kind, &status, &payloadJSON, &lastErr, &createdAt, &updatedAt)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		WriteJSON(w, 503, map[string]string{"detail": "暂时无法读取作业"})
+		return
+	}
 	if err != nil {
 		if strings.HasPrefix(jobID, "media:") || strings.HasPrefix(jobID, "job:") {
 			if tc, ok := s.resolveTaskContext(r.Context(), jobID); ok && tc.HasOrderRow {
