@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import legacyReport from "../src/test/fixtures/v68-config-report.json";
+import {readFileSync} from "node:fs";
 import { installMobileFixtures } from "./mobileFixtures";
 import { type Snapshot } from "../src/features/system/config/persistent/model";
 
@@ -103,7 +103,7 @@ test("12 个原深链及导入页可达，没有页面级横向溢出",async({pa
 });
 
 test("旧版迁移报告只在本机读取，不上传、不写入",async({page})=>{
-  const report=legacyReport;
+  const report=JSON.parse(readFileSync(new URL("../src/test/fixtures/v68-config-report.json",import.meta.url),"utf8"));
   const f=await setup(page);await page.goto("/system/config/backup");
   const calls:string[]=[];page.on("request",r=>{if(r.method()!=="GET")calls.push(r.method());});
   await page.getByText("旧版配置迁移报告",{exact:true}).click();
