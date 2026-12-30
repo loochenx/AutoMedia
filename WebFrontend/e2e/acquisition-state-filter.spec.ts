@@ -16,6 +16,7 @@ test("获取记录按实际批次状态筛选，取消记录详情返回保留�
     await route.fulfill({ json: { items, total: items.length } });
   });
   await page.route("**/api/v1/transfers/sample-cancelled", route => route.fulfill({ json: {
+    // Compatibility response with no linked/upgrade arrays. Must still render and return.
     state: "cancelled", summary: { files: 0, subscriptionDelivered: 0 }, items: [],
   } }));
   await page.goto("/resources/transfers");

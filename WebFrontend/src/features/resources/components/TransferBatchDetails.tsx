@@ -61,7 +61,12 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
     queryFn: () => api<Batch>("/api/v1/transfers/" + encodeURIComponent(id)),
   });
   const info = batch.data;
-  const pending = info?.linked.find(row => row.state === "waiting_user" && row.failure_code === "unknown_remote");
+  // Older batch responses can omit lists with no linked records. Missing
+  // evidence must not crash this page or enable a remote recheck.
+  const linked = info?.linked ?? [];
+  const members = info?.upgradeMembers ?? [];
+  const files = info?.items ?? [];
+  const pending = linked.find(row => row.state === "waiting_user" && row.failure_code === "unknown_remote");
   const recheck = useMutation({
     retry: false,
     mutationFn: async () => {
@@ -100,7 +105,7 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
                 <span className="muted">订阅任务 {info.summary.subscriptionRequests} 项</span>
               </div>
               <ul className="storage-list">
-                {info.linked.map(item => (
+                {linked.map(item => (
                   <li className="list-row storage-row" key={item.id}>
                     <span>
                       <strong>{item.episode > 0 ? `第 ${item.season} 季第 ${item.episode} 集` : "电影"}</strong>
@@ -122,7 +127,7 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
                 </span>
               </div>
               <ul className="storage-list">
-                {info.upgradeMembers.map(member => (
+                {members.map(member => (
                   <li className="list-row storage-row" key={member.item_id}>
                     <span>
                       <strong>
@@ -150,11 +155,11 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
               </ul>
             </CardSection>
           )}
-          {info.items.length > 0 && (
+          {files.length > 0 && (
             <details className="secondary-details">
-              <summary>云端文件<span className="disclosure-meta">{info.items.length} 个</span></summary>
+              <summary>云端文件<span className="disclosure-meta">{files.length} 个</span></summary>
               <ul className="storage-list">
-                {info.items.map(file => (
+                {files.map(file => (
                   <li className="list-row storage-row" key={file.id}>
                     <span className="break-all">{title(file.path)}</span>
                     <span className="muted">{file.state === "candidate" ? sidecarLabel(file.path) || "待选文件" : storageStateLabel("files",file.state)}</span>

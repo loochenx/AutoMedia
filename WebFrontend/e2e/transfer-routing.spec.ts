@@ -45,8 +45,13 @@ test("同一集的订阅、缺集、批次共用本地证据；旧批次不能�
     items:[{...ep,title,subscriptionId:"show-r3",group:"protected",reason:"已有转存记录，未重新提交",requiresDecision:false,canSearch:false,searches:[]}]}}));
   await page.route(/\/api\/v1\/transfers\/(?:batch184|old184)$/,r=>r.fulfill({json:{state:"failed",summary:{subscriptionRequests:1,subscriptionDelivered:0,files:0,upgradeRequests:0},items:[],upgradeMembers:[],
     linked:[{id:task,state:"failed",season:1,episode:184,failure_code:"other_task_failure"}]}}));
-  await page.route("**/transfer-facts",r=>{reads.push(r.request().url());return r.fulfill({json:{scope:"request",submission:"accepted",
-    reason:"response",cloud:"completed",cloudObservedAt:"2026-12-25T00:00:00Z",linkedTransferId:batch,fileIdentity:"unknown",inventory:"missing"}})});
+  await page.route(u=>decodeURIComponent(u.pathname)==="/api/v1/jobs/media:"+task+"/transfer-facts",r=>{
+    const url=new URL(r.request().url()); reads.push(url.href);
+    const linked=url.searchParams.get("batch")!=="old184";
+    return r.fulfill({json:linked?{scope:"request",submission:"accepted",reason:"response",cloud:"completed",
+      cloudObservedAt:"2026-12-25T00:00:00Z",linkedTransferId:batch,fileIdentity:"unknown",inventory:"missing"}:
+      {scope:"no_linked_request",submission:"unknown",reason:"unconfirmed",cloud:"unknown",linkedTransferId:null,fileIdentity:"unknown",inventory:"missing"}});
+  });
   page.on("request",r=>{if(r.url().includes("/api/")&&(r.method()!=="GET"||r.url().includes("transfer-observations"))) writes.push(r.url());});
   for(const path of ["/subscriptions/show-r3?ep=waiting","/subscriptions/gaps?filter=protected","/resources/transfers/batch184","/resources/transfers/old184"]){
     const before=reads.length; await page.goto(path);
@@ -66,6 +71,7 @@ test("同一集的订阅、缺集、批次共用本地证据；旧批次不能�
       await expect(area.getByRole("button")).toHaveCount(0);
     }
     expect(reads.length).toBe(before+1);
+    expect(new URL(reads[before]).searchParams.get("batch")).toBe(path.startsWith("/resources/transfers/") ? path.split("/").at(-1) : null);
   }
   expect(writes).toEqual([]);
 });
