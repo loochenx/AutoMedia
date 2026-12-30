@@ -893,6 +893,7 @@ func TestV6SettingsPersistenceAndRestart(t *testing.T) {
 	logs := logbuf.New(100)
 	coord := pan115.NewCoordinator(10*time.Millisecond, nil)
 	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	seedLegacyHTTPSettings(t, ds, `{"tgBotToken":"secret-tg-token","jobRetentionDays":90}`)
 	attachTestConfig(t, srv, ds)
 	srv.AttachStore(ds)
 	srv.AttachLogBuffer(logs)
@@ -942,24 +943,17 @@ func TestV6SettingsPersistenceAndRestart(t *testing.T) {
 		t.Fatalf("expected 400 for invalid redirectBaseURL, got %d", rec.Code)
 	}
 
-	// 2. PATCH settings persists paths, retention, resources, PanSou, TMDB, Telegram without changing active clients
+	// 2. PATCH settings persists supported paths, limits, PanSou and TMDB without changing active clients
 	rec := doReq(http.MethodPatch, "/api/v1/settings", map[string]any{
-		"tempDir":                "/MediaTemp2",
-		"targetDir":              "/Media2",
-		"localMediaRoot":         "/mnt/media",
-		"redirectBaseURL":        "http://192.168.0.4:1159",
-		"pansouAPIAddress":       pansouSrv.URL,
-		"pansouToken":            "secret-pansou-token",
-		"tmdbAPIKey":             "secret-tmdb-key",
-		"tmdbAPIBaseURL":         tmdbSrv.URL,
-		"tgBotToken":             "secret-tg-token",
-		"tgChatId":               "123456",
-		"enableTgIntake":         true,
-		"resourcePrewarmScope":   "missing",
-		"organizeDedupeRule":     "size",
-		"jobRetentionDays":       90,
-		"taskEventRetentionDays": 30,
-		"logBufferSize":          5000,
+		"tempDir":          "/MediaTemp2",
+		"targetDir":        "/Media2",
+		"localMediaRoot":   "/mnt/media",
+		"redirectBaseURL":  "http://192.168.0.4:1159",
+		"pansouAPIAddress": pansouSrv.URL,
+		"pansouToken":      "secret-pansou-token",
+		"tmdbAPIKey":       "secret-tmdb-key",
+		"tmdbAPIBaseURL":   tmdbSrv.URL,
+		"logBufferSize":    5000,
 	})
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"ok"`) {
 		t.Fatalf("PATCH settings = %d, body = %s", rec.Code, rec.Body.String())
@@ -993,12 +987,12 @@ func TestV6SettingsPersistenceAndRestart(t *testing.T) {
 		t.Fatalf("test telegram = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
-	// 5. Clear secrets flags work cleanly
-	if rec := doReq(http.MethodPatch, "/api/v1/settings", map[string]any{"pansouToken": nil, "tmdbAPIKey": nil, "tgBotToken": nil}); rec.Code != http.StatusOK {
+	// 5. Clearing supported secrets preserves unsupported historical credentials.
+	if rec := doReq(http.MethodPatch, "/api/v1/settings", map[string]any{"pansouToken": nil, "tmdbAPIKey": nil}); rec.Code != http.StatusOK {
 		t.Fatalf("clear secrets = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(http.MethodGet, "/api/v1/settings", nil)
-	if strings.Contains(rec.Body.String(), `"pansouTokenConfigured":true`) || strings.Contains(rec.Body.String(), `"tmdbAPIKeyConfigured":true`) || strings.Contains(rec.Body.String(), `"tgBotTokenConfigured":true`) {
+	if strings.Contains(rec.Body.String(), `"pansouTokenConfigured":true`) || strings.Contains(rec.Body.String(), `"tmdbAPIKeyConfigured":true`) || !strings.Contains(rec.Body.String(), `"tgBotTokenConfigured":true`) {
 		t.Fatalf("expected cleared secrets, got %s", rec.Body.String())
 	}
 }

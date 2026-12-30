@@ -25,7 +25,23 @@ func attachTestConfig(t *testing.T, s *Server, ds *db.DualStore) {
 	}
 	s.AttachSettings(st, snap)
 }
+func seedLegacyHTTPSettings(t *testing.T, d *db.DualStore, raw string) {
+	t.Helper()
+	if raw == "" {
+		return
+	}
+	if err := d.Core.Write(context.Background(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO app_config(section,key,value_json,updated_at) VALUES('runtime_settings','v7',?,'fixture')", raw)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
 func settingsHTTP(t *testing.T) (*Server, *db.DualStore, *http.Cookie, string) {
+	t.Helper()
+	return settingsHTTPWithLegacy(t, "")
+}
+func settingsHTTPWithLegacy(t *testing.T, raw string) (*Server, *db.DualStore, *http.Cookie, string) {
 	t.Helper()
 	ctx := context.Background()
 	d, e := db.OpenDualStore(ctx, t.TempDir())
@@ -33,6 +49,7 @@ func settingsHTTP(t *testing.T) (*Server, *db.DualStore, *http.Cookie, string) {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { d.Close(ctx) })
+	seedLegacyHTTPSettings(t, d, raw)
 	s := NewServer(lifecycle.NewManager(), NewSSEHub(), pan115.NewCoordinator(time.Millisecond, nil), "", "test")
 	attachTestConfig(t, s, d)
 	s.AttachStore(d)
@@ -244,9 +261,9 @@ func TestConfigImportReceiptFailureDoesNotCommitSettings(t *testing.T) {
 	}
 }
 func TestConfigUnavailableDuringCorruptionAndNoPrivateExport(t *testing.T) {
-	s, d, c, csrf := settingsHTTP(t)
+	s, d, c, csrf := settingsHTTPWithLegacy(t, `{"tgBotToken":"private-bot"}`)
 	const path = "/api/v1/settings"
-	w := configReq(s, "PATCH", path, `{"expectedRevision":1,"changes":{"httpProxy":"http://name:never-echo-me@127.0.0.1:9999","embyURL":"https://secret-service.invalid/path-private","tgBotToken":"private-bot"}}`, c, csrf)
+	w := configReq(s, "PATCH", path, `{"expectedRevision":1,"changes":{"httpProxy":"http://name:never-echo-me@127.0.0.1:9999","embyURL":"https://secret-service.invalid/path-private"}}`, c, csrf)
 	if w.Code != 200 {
 		t.Fatal(w.Code)
 	}
@@ -271,9 +288,9 @@ func TestConfigUnavailableDuringCorruptionAndNoPrivateExport(t *testing.T) {
 }
 
 func TestPortableOrdinarySettingsCoverageAndRedactions(t *testing.T) {
-	s, _, c, csrf := settingsHTTP(t)
+	s, _, c, csrf := settingsHTTPWithLegacy(t, `{"jobRetentionDays":73}`)
 	const p = "/api/v1/settings"
-	cfg := `{"expectedRevision":1,"changes":{"tmdbUseProxy":false,"tmdbAPIBaseURL":"https://api.tmdb.org/3","playBaseURL":"/proxy/play","embyURL":"https://hidden.invalid/private","jobRetentionDays":73,"tmdbAPIKey":"never-publish-key"}}`
+	cfg := `{"expectedRevision":1,"changes":{"tmdbUseProxy":false,"tmdbAPIBaseURL":"https://api.tmdb.org/3","playBaseURL":"/proxy/play","embyURL":"https://hidden.invalid/private","tmdbAPIKey":"never-publish-key"}}`
 	if w := configReq(s, "PATCH", p, cfg, c, csrf); w.Code != 200 {
 		t.Fatal(w.Code)
 	}

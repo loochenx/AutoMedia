@@ -10817,26 +10817,15 @@
         "type": "object"
       },
       "PansouTest": {
+        "additionalProperties": false,
         "properties": {
           "pansouAPIAddress": {
-            "title": "Pansouapiaddress",
             "type": "string"
           },
           "pansouToken": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pansoutoken"
+            "type": "string"
           }
         },
-        "required": [
-          "pansouAPIAddress"
-        ],
         "title": "PansouTest",
         "type": "object"
       },
@@ -16499,39 +16488,19 @@
         "type": "object"
       },
       "TMDBTest": {
+        "additionalProperties": false,
         "properties": {
           "httpProxy": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Httpproxy"
+            "type": "string"
           },
           "tmdbAPIBaseURL": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tmdbapibaseurl"
+            "type": "string"
           },
           "tmdbAPIKey": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tmdbapikey"
+            "type": "string"
+          },
+          "tmdbUseProxy": {
+            "type": "boolean"
           }
         },
         "title": "TMDBTest",
@@ -22448,6 +22417,10 @@
               }
             ]
           },
+          "beforeRedacted": {
+            "description": "A private current address or other nonportable previous value is intentionally hidden, rather than unset.",
+            "type": "boolean"
+          },
           "key": {
             "type": "string"
           },
@@ -28279,7 +28252,7 @@
               }
             }
           },
-          "required": true
+          "required": false
         },
         "responses": {
           "200": {
@@ -28292,15 +28265,45 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/SettingsApiError"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "设置无效"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要登录"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要 CSRF 校验"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "请求过大"
           }
         },
         "summary": "Test Pansou"
@@ -28375,7 +28378,7 @@
               }
             }
           },
-          "required": true
+          "required": false
         },
         "responses": {
           "200": {
@@ -28388,15 +28391,45 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "400": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/SettingsApiError"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "设置无效"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要登录"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要 CSRF 校验"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "请求过大"
           }
         },
         "summary": "Test Tmdb"

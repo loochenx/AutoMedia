@@ -92,14 +92,24 @@ func (st *coreTelegramSessionStore) LoadSession(ctx context.Context) ([]byte, er
 	if st.store == nil || st.store.Core == nil {
 		return nil, nil
 	}
+	// Read the session and verify its current application-credential binding
+	// from the same database snapshot; a stale process must not load a newer pair.
+	tx, err := st.store.Core.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	var b64 string
-	err := st.store.Core.ReadDB().QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		`SELECT value_json FROM app_config WHERE section = 'telegram_session' AND key = 'mtproto'`,
 	).Scan(&b64)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil || strings.TrimSpace(b64) == "" {
+		return nil, err
+	}
+	if err := settings.CheckTelegramPairTx(ctx, tx, st.effective); err != nil {
 		return nil, err
 	}
 	return base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
@@ -129,6 +139,16 @@ func (st *coreTelegramSessionStore) ClearSession(ctx context.Context) error {
 		return nil
 	}
 	return st.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		var exists bool
+		if err := tx.QueryRowContext(wctx, `SELECT EXISTS (SELECT 1 FROM app_config WHERE section = 'telegram_session' AND key = 'mtproto')`).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return nil
+		}
+		if err := settings.CheckTelegramClearPairTx(wctx, tx, st.effective); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(wctx, `DELETE FROM app_config WHERE section = 'telegram_session' AND key = 'mtproto'`)
 		return err
 	})

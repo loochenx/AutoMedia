@@ -98,7 +98,14 @@ func TestV6TelegramAuthChannelsSyncAndMaintenance(t *testing.T) {
 	}); rec.Code != http.StatusOK {
 		t.Fatalf("patch telegram settings = %d body=%s", rec.Code, rec.Body.String())
 	}
-	attachTestConfig(t, srv, ds) // simulate process restart, no external I/O
+	// Restart the server (not just its settings pointer): a Telegram client is
+	// bound to the immutable startup credentials, including for durable logout.
+	srv = NewServer(lm, sse, coord, "", "7.0.0-test")
+	attachTestConfig(t, srv, ds)
+	srv.AttachStore(ds)
+	srv.AttachOrchestrator(orch)
+	srv.AttachLogBuffer(logs)
+	h = srv.Handler()
 	rec = doReq(http.MethodGet, "/api/v1/telegram/account", nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"configured":true`) {
 		t.Fatalf("account configured = %d body=%s", rec.Code, rec.Body.String())

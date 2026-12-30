@@ -21,7 +21,7 @@ import (
 // integration activation or collection membership. Missing keys are not resets.
 const manifestFormat = "automedia.settings.v1"
 
-var portable = map[string]bool{"tempDir": true, "targetDir": true, "recycleDir": true, "localMediaRoot": true, "embyMediaRoot": true, "organizeDedupeRule": true, "resourcePrewarmScope": true, "jobRetentionDays": true, "taskEventRetentionDays": true, "logBufferSize": true, "tmdbUseProxy": true, "tmdbAPIBaseURL": true, "playBaseURL": true}
+var portable = map[string]bool{"tempDir": true, "targetDir": true, "recycleDir": true, "localMediaRoot": true, "embyMediaRoot": true, "logBufferSize": true, "tmdbUseProxy": true, "tmdbAPIBaseURL": true, "playBaseURL": true}
 
 func portableKeys(fields map[string]settings.PublicField) []string {
 	v := make([]string, 0, len(portable))
@@ -79,6 +79,9 @@ type portableOmission struct {
 }
 
 func portableValue(k string, v any) bool {
+	if !portable[k] || settings.ValidateScalar(k, v) != nil {
+		return false
+	}
 	switch k {
 	case "tmdbAPIBaseURL":
 		return v == defaultTMDBBaseURL || v == altTMDBBaseURL
@@ -126,11 +129,45 @@ func validOmissions(raw json.RawMessage, present map[string]bool) bool {
 }
 
 type previewEntry struct {
-	changes       []settings.Change
-	rev           int64
-	owner, digest string
-	until         time.Time
+	changes                     []settings.Change
+	rev                         int64
+	owner, sourceDigest, digest string
+	nonce                       string
+	until                       time.Time
 }
+
+// Never marshal settings.Change itself: its redacting Marshaler deliberately
+// rejects serialization. Only these validated nonsecret values enter the hash;
+// neither the serialization nor the input manifest is persisted or displayed.
+type previewBindingChange struct {
+	Key   string          `json:"key"`
+	Value json.RawMessage `json:"value"`
+	Clear bool            `json:"clear"`
+}
+
+func (p previewEntry) bindingDigest() (string, error) {
+	selected := make([]previewBindingChange, 0, len(p.changes))
+	for _, c := range p.changes {
+		selected = append(selected, previewBindingChange{Key: c.Key, Value: c.Value, Clear: c.Clear})
+	}
+	encoded, err := json.Marshal(struct {
+		Format, SourceDigest, Owner string
+		Revision, ExpiresAt         int64
+		Selected                    []previewBindingChange
+	}{
+		Format: manifestFormat, SourceDigest: p.sourceDigest, Owner: p.owner,
+		Revision: p.rev, ExpiresAt: p.until.UnixNano(), Selected: selected,
+	})
+	if err != nil {
+		return "", err
+	}
+	return digestConfig(string(encoded)), nil
+}
+
+func previewID(nonce, digest string) string {
+	return digestConfig("config-preview-id-v1\x00" + nonce + "\x00" + digest)
+}
+
 type previewCache struct {
 	mu   sync.Mutex
 	data map[string]previewEntry
@@ -167,7 +204,8 @@ func (c *previewCache) put(p previewEntry, now time.Time) (string, bool) {
 	}
 	// The opaque random ID binds to the exact normalized manifest, selection, actor,
 	// target revision and expiration (digest is never a substitute for authentication).
-	id := digestConfig(hex.EncodeToString(rnd[:]) + p.digest + p.owner)
+	p.nonce = hex.EncodeToString(rnd[:])
+	id := previewID(p.nonce, p.digest)
 	c.data[id] = p
 	return id, true
 }
@@ -176,6 +214,10 @@ func (c *previewCache) get(id, owner string, now time.Time) (previewEntry, bool)
 	defer c.mu.Unlock()
 	p, ok := c.data[id]
 	if !ok || !now.Before(p.until) || p.owner != owner {
+		return previewEntry{}, false
+	}
+	digest, err := p.bindingDigest()
+	if err != nil || digest != p.digest || previewID(p.nonce, digest) != id {
 		return previewEntry{}, false
 	}
 	return p, true
@@ -286,10 +328,25 @@ func (s *Server) previewSettings(w http.ResponseWriter, r *http.Request) {
 		keys = []string{}
 	}
 	beforePublic, afterPublic := before.Public(), after.Public()
+	needsRestart := map[string]bool{}
+	for _, key := range s.pendingKeys(after) {
+		needsRestart[key] = true
+	}
 	delta := []map[string]any{}
 	for _, k := range keys {
-		f := afterPublic[k]
-		delta = append(delta, map[string]any{"key": k, "before": beforePublic[k].Value, "after": f.Value, "supported": f.Supported, "restartRequired": f.RestartRequired})
+		f, prior := afterPublic[k], beforePublic[k]
+		// A custom URL may legally contain a private host or a path token even
+		// without userinfo/query. Use the same positive value allowlist as export.
+		beforeValue := prior.Value
+		redacted := prior.Sensitive || !portableValue(k, beforeValue)
+		if redacted {
+			beforeValue = nil
+		}
+		row := map[string]any{"key": k, "before": beforeValue, "after": f.Value, "supported": f.Supported, "restartRequired": needsRestart[k]}
+		if redacted {
+			row["beforeRedacted"] = true
+		}
+		delta = append(delta, row)
 	}
 	owner := configOwner(r)
 	if owner == "" {
@@ -298,8 +355,19 @@ func (s *Server) previewSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	until := now.Add(previewTTL)
-	bind, _ := json.Marshal([]any{manifestFormat, rev, body, all, changes, until.UnixNano()})
-	p := previewEntry{changes: changes, rev: rev, owner: owner, digest: digestConfig(string(bind)), until: until}
+	// Commit to the entire validated request (including unselected keys and
+	// omissions), plus the exact validated selected changes, actor, version and TTL.
+	bind, e := json.Marshal(body)
+	if e != nil {
+		configError(w, settings.ErrInvalid)
+		return
+	}
+	p := previewEntry{changes: changes, rev: rev, owner: owner, sourceDigest: digestConfig(string(bind)), until: until}
+	p.digest, e = p.bindingDigest()
+	if e != nil {
+		configError(w, settings.ErrInvalid)
+		return
+	}
 	id, ok := s.configPreviews.put(p, now)
 	if !ok {
 		configFailure(w, 429, "预览过多，请稍后再试")
@@ -312,6 +380,7 @@ type configReceipt struct {
 	Revision  int64  `json:"revision"`
 	ExpiresAt int64  `json:"expiresAt"`
 	Digest    string `json:"digest"`
+	Nonce     string `json:"nonce"`
 }
 
 var errPreviewGone = errors.New("preview unavailable")
@@ -352,7 +421,7 @@ func (s *Server) applySettings(w http.ResponseWriter, r *http.Request) {
 		e := tx.QueryRowContext(c, "SELECT value_json FROM app_config WHERE section='config_import_receipts' AND key=?", receiptKey).Scan(&raw)
 		if e == nil {
 			var receipt configReceipt
-			if json.Unmarshal([]byte(raw), &receipt) != nil || receipt.Revision < 1 || len(receipt.Digest) != 64 {
+			if json.Unmarshal([]byte(raw), &receipt) != nil || receipt.Revision < 1 || len(receipt.Digest) != 64 || len(receipt.Nonce) != 64 || previewID(receipt.Nonce, receipt.Digest) != id {
 				return settings.ErrCorrupt
 			}
 			if receipt.ExpiresAt <= now.UnixNano() {
@@ -373,7 +442,7 @@ func (s *Server) applySettings(w http.ResponseWriter, r *http.Request) {
 			return e
 		}
 		revision = snap.Revision
-		rawReceipt, e := json.Marshal(configReceipt{revision, p.until.UnixNano(), p.digest})
+		rawReceipt, e := json.Marshal(configReceipt{Revision: revision, ExpiresAt: p.until.UnixNano(), Digest: p.digest, Nonce: p.nonce})
 		if e != nil {
 			return e
 		}

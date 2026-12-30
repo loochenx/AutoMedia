@@ -1,18 +1,19 @@
 package api
 
 import (
+	"bytes"
 	"context"
-
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
-	"net/url"
-
 	"strings"
 	"time"
 
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/adapter/tmdb"
+	"automedia/internal/netroute"
+	"automedia/internal/settings"
 )
 
 const (
@@ -32,41 +33,52 @@ func (s *Server) getPansouClient() *pansou.Client {
 	return s.psClient
 }
 
-func buildTMDBHTTPClient(useProxy bool, proxyRaw string) *http.Client {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = nil
-	if useProxy && strings.TrimSpace(proxyRaw) != "" {
-		if u, err := url.Parse(strings.TrimSpace(proxyRaw)); err == nil && (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "socks5") {
-			tr.Proxy = http.ProxyURL(u)
+// A bodyless request is the existing "test running configuration" API. A
+// present body must be one strict object; never fall back to stored credentials
+// when a user-provided diagnostic request is malformed.
+func diagnosticBody(w http.ResponseWriter, r *http.Request, dst any, keys ...string) bool {
+	b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
+	if e != nil {
+		configFailure(w, 413, "测试参数过大或无法读取")
+		return false
+	}
+	if len(b) == 0 {
+		return true
+	}
+	m, e := settings.ParseObject(b)
+	if e != nil || !configKeys(m, keys...) {
+		configError(w, settings.ErrInvalid)
+		return false
+	}
+	for _, v := range m {
+		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			configError(w, settings.ErrInvalid)
+			return false
 		}
 	}
-	return &http.Client{Timeout: 15 * time.Second, Transport: tr}
-}
-
-func validateURLIfPresent(raw string, label string) error {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
+	if json.Unmarshal(b, dst) != nil {
+		configError(w, settings.ErrInvalid)
+		return false
 	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") || u.Host == "" {
-		return fmt.Errorf("%s格式无效，请以 http:// 或 https:// 开头", label)
-	}
-	return nil
+	return true
 }
-
 func (s *Server) handleV6TestPansou(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PansouAPIAddress string `json:"pansouAPIAddress"`
 		PansouToken      string `json:"pansouToken"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !diagnosticBody(w, r, &req, "pansouAPIAddress", "pansouToken") {
+		return
+	}
 
 	client := s.getPansouClient()
 	addr := strings.TrimRight(strings.TrimSpace(req.PansouAPIAddress), "/")
-	if addr != "" {
-		if err := validateURLIfPresent(addr, "PanSou 服务地址"); err != nil {
-			WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": err.Error()})
+	if addr != "" || strings.TrimSpace(req.PansouToken) != "" {
+		if addr == "" {
+			addr = s.effectiveConfig.String("pansouAPIAddress")
+		}
+		if err := settings.ValidateDiagnosticValue("pansouAPIAddress", addr); err != nil {
+			configError(w, err)
 			return
 		}
 		tok := strings.TrimSpace(req.PansouToken)
@@ -131,10 +143,12 @@ func (s *Server) handleV6TestTMDB(w http.ResponseWriter, r *http.Request) {
 		TMDBUseProxy   *bool  `json:"tmdbUseProxy"`
 		HTTPProxy      string `json:"httpProxy"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !diagnosticBody(w, r, &req, "tmdbAPIKey", "tmdbAPIBaseURL", "tmdbUseProxy", "httpProxy") {
+		return
+	}
 
 	client := s.getTMDBClient()
-	if strings.TrimSpace(req.TMDBAPIKey) != "" || strings.TrimSpace(req.TMDBAPIBaseURL) != "" {
+	if strings.TrimSpace(req.TMDBAPIKey) != "" || strings.TrimSpace(req.TMDBAPIBaseURL) != "" || strings.TrimSpace(req.HTTPProxy) != "" || req.TMDBUseProxy != nil {
 		cfg := s.effectiveConfig
 		effKey, effBase, effUseProxy, effProxy := cfg.String("tmdbAPIKey"), cfg.String("tmdbAPIBaseURL"), cfg.Bool("tmdbUseProxy"), cfg.String("httpProxy")
 		key := strings.TrimSpace(req.TMDBAPIKey)
@@ -143,13 +157,7 @@ func (s *Server) handleV6TestTMDB(w http.ResponseWriter, r *http.Request) {
 		if base == "" {
 			base = effBase
 		}
-		if key == "" && strings.TrimRight(effBase, "/") == base && req.HTTPProxy == "" && req.TMDBUseProxy == nil {
-			key = effKey
-		}
-		if key == "" {
-			WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "测试新地址需要重新输入凭据"})
-			return
-		}
+
 		useProxy := effUseProxy
 		if req.TMDBUseProxy != nil {
 			useProxy = *req.TMDBUseProxy
@@ -158,13 +166,33 @@ func (s *Server) handleV6TestTMDB(w http.ResponseWriter, r *http.Request) {
 		if proxyURL == "" {
 			proxyURL = effProxy
 		}
-		if key != "" {
-			client = tmdb.NewClient(tmdb.Config{
-				APIKey:     key,
-				BaseURL:    base,
-				HTTPClient: buildTMDBHTTPClient(useProxy, proxyURL),
-			})
+		if err := settings.ValidateDiagnosticValue("tmdbAPIBaseURL", base); err != nil {
+			configError(w, err)
+			return
 		}
+		if proxyURL != "" {
+			if err := settings.ValidateDiagnosticValue("httpProxy", proxyURL); err != nil {
+				configError(w, err)
+				return
+			}
+		}
+		if key == "" && strings.TrimRight(effBase, "/") == base && useProxy == effUseProxy && (!useProxy || proxyURL == effProxy) {
+			key = effKey
+		}
+		if key == "" {
+			configFailure(w, 400, "测试新地址或代理需要重新输入凭据")
+			return
+		}
+		if !useProxy {
+			proxyURL = ""
+		}
+		hc := netroute.NewHTTP(proxyURL, netroute.DeploymentBypass(), 15*time.Second)
+		defer hc.CloseIdleConnections()
+		client = tmdb.NewClient(tmdb.Config{
+			APIKey:     key,
+			BaseURL:    base,
+			HTTPClient: hc,
+		})
 	}
 
 	if client == nil {

@@ -96,7 +96,7 @@ func expectedRevision(w http.ResponseWriter, m map[string]json.RawMessage) (int6
 func (s *Server) pendingKeys(now settings.Snapshot) []string {
 	fields := now.Public()
 	keys := []string{}
-	for _, k := range now.DiffKeys(s.effectiveConfig) {
+	for _, k := range now.EffectiveDiffKeys(s.effectiveConfig) {
 		if f := fields[k]; f.Supported && f.RestartRequired {
 			keys = append(keys, k)
 		}
@@ -129,7 +129,7 @@ func (s *Server) handleV6SettingsGet(w http.ResponseWriter, r *http.Request) {
 	fields := snap.Public()
 	public := make(map[string]apiSettingField, len(fields))
 	for key, f := range fields {
-		public[key] = apiSettingField{f, !deploymentOwnedSetting(key)}
+		public[key] = apiSettingField{f, f.Supported && !deploymentOwnedSetting(key)}
 	}
 	out := map[string]any{"fields": public, "portableKeys": portableKeys(fields), "revision": snap.Revision, "effectiveRevision": s.effectiveConfig.Revision, "restartRequiredKeys": s.pendingKeys(snap), "tmdbAPIBaseURLChoices": []string{defaultTMDBBaseURL, altTMDBBaseURL}}
 	// Safe scalar projections for previous clients. Unknown sections and masked inputs
@@ -185,9 +185,14 @@ func (s *Server) handleV6SettingsPatch(w http.ResponseWriter, r *http.Request) {
 		configError(w, settings.ErrInvalid)
 		return
 	}
+	fields := prev.Public()
 	for _, c := range changes {
 		if deploymentOwnedSetting(c.Key) {
 			configFailure(w, 409, "115 账号由部署管理，未修改设置")
+			return
+		}
+		if !fields[c.Key].Supported {
+			configError(w, settings.ErrInvalid)
 			return
 		}
 	}

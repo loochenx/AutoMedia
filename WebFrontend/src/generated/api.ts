@@ -7266,10 +7266,8 @@ export interface components {
         };
         /** PansouTest */
         PansouTest: {
-            /** Pansouapiaddress */
-            pansouAPIAddress: string;
-            /** Pansoutoken */
-            pansouToken?: string | null;
+            pansouAPIAddress?: string;
+            pansouToken?: string;
         };
         /** PansouTestResult */
         PansouTestResult: {
@@ -8861,12 +8859,10 @@ export interface components {
         };
         /** TMDBTest */
         TMDBTest: {
-            /** Httpproxy */
-            httpProxy?: string | null;
-            /** Tmdbapibaseurl */
-            tmdbAPIBaseURL?: string | null;
-            /** Tmdbapikey */
-            tmdbAPIKey?: string | null;
+            httpProxy?: string;
+            tmdbAPIBaseURL?: string;
+            tmdbAPIKey?: string;
+            tmdbUseProxy?: boolean;
         };
         /** TaskActionResult */
         TaskActionResult: {
@@ -10581,6 +10577,8 @@ export interface components {
         SettingsPreviewChange: {
             after: string | number | boolean;
             before: string | number | boolean | null;
+            /** @description A private current address or other nonportable previous value is intentionally hidden, rather than unset. */
+            beforeRedacted?: boolean;
             key: string;
             restartRequired: boolean;
             supported: boolean;
@@ -14271,7 +14269,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["PansouTest"];
             };
@@ -14286,13 +14284,40 @@ export interface operations {
                     "application/json": components["schemas"]["PansouTestResult"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description 设置无效 */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要 CSRF 校验 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 请求过大 */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
                 };
             };
         };
@@ -14355,7 +14380,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["TMDBTest"];
             };
@@ -14370,13 +14395,40 @@ export interface operations {
                     "application/json": components["schemas"]["ServiceTestResult"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description 设置无效 */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要 CSRF 校验 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 请求过大 */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
                 };
             };
         };
