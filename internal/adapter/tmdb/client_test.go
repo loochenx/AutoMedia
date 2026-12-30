@@ -3,8 +3,12 @@ package tmdb
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -51,5 +55,75 @@ func TestTMDBClientTVDetailsAndCASHash(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("expected 1 HTTP call due to cache, got %d", calls)
+	}
+}
+
+type tmdbTestTransport func(*http.Request) (*http.Response, error)
+
+func (f tmdbTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type failingBody struct{ closed bool }
+
+func (*failingBody) Read([]byte) (int, error) { return 0, errors.New("fixture-private-body") }
+func (b *failingBody) Close() error           { b.closed = true; return nil }
+
+func TestTMDBProviderFailureNeverLeaksRequestOrUpstreamDetails(t *testing.T) {
+	ctx := context.Background()
+	const key = "fixture-private-key"
+	const host = "fixture-private-endpoint.invalid"
+	const query = "fixture-private-query"
+	base := "https://" + host
+	body := &failingBody{}
+	for _, tc := range []struct {
+		name, base string
+		transport  tmdbTestTransport
+		want       error
+		code       int
+	}{
+		{"request construction", "https://%zz." + host, func(*http.Request) (*http.Response, error) { t.Fatal("malformed URL hit transport"); return nil, nil }, ErrUnavailable, 0},
+		{"malicious transport error", base, func(r *http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("fixture-private-transport: %s", r.URL.String())
+		}, ErrUnavailable, 0},
+		{"body IO error", base, func(*http.Request) (*http.Response, error) { return &http.Response{StatusCode: 200, Body: body}, nil }, ErrUnavailable, 0},
+		{"invalid JSON", base, func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("<fixture-private-response>"))}, nil
+		}, ErrInvalidResponse, 0},
+		{"auth rejected", base, func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader("fixture-private-response"))}, nil
+		}, ErrAuthRejected, 0},
+		{"rate limited", base, func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 429, Body: io.NopCloser(strings.NewReader("fixture-private-response"))}, nil
+		}, ErrRateLimited, 0},
+		{"not found", base, func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("fixture-private-response"))}, nil
+		}, ErrUnavailable, 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := NewClient(Config{BaseURL: tc.base, APIKey: key, HTTPClient: &http.Client{Transport: tc.transport}})
+			// Exercise every method that decodes ordinary TMDB results.
+			operations := []func() error{
+				func() error { _, err := client.SearchTV(ctx, query, 0); return err },
+				func() error { _, err := client.SearchMovie(ctx, query, 0); return err },
+				func() error { _, err := client.TVDetails(ctx, 1, true); return err },
+				func() error { _, err := client.MovieDetails(ctx, 1, true); return err },
+				func() error { _, err := client.EpisodeGroups(ctx, 1); return err },
+				func() error { _, err := client.TVSeasonEpisodes(ctx, 1, 1); return err },
+			}
+			for _, run := range operations {
+				err := run()
+				if !errors.Is(err, tc.want) || strings.Contains(err.Error(), "fixture-private-") {
+					t.Fatalf("expected safe provider category (%s)", tc.name)
+				}
+				if tc.code != 0 {
+					var st *HTTPStatusError
+					if !errors.As(err, &st) || st.Code != tc.code {
+						t.Fatal("provider status lost")
+					}
+				}
+			}
+		})
+	}
+	if !body.closed {
+		t.Fatal("failed response body was not closed")
 	}
 }

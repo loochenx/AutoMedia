@@ -228,3 +228,80 @@ func TestConfigReviewProviderHealthUsesActualReply(t *testing.T) {
 		})
 	}
 }
+
+type discoveryTMDBTransport func(*http.Request) (*http.Response, error)
+
+func (f discoveryTMDBTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDiscoveryTMDBErrorsNeverExposeCredentials(t *testing.T) {
+	const key = "fixture-private-key"
+	type probe struct{ path, result string }
+	paths := []probe{
+		{"/api/v1/discovery/search?kind=tv&q=fixture-private-query", "Fixture TV"},
+		{"/api/v1/discovery/search?kind=movie&q=fixture-private-query", "Fixture film"},
+		{"/api/v1/discovery/tv/91", "Fixture TV"},
+		{"/api/v1/discovery/movie/92", "Fixture film"},
+	}
+	for _, tc := range []struct {
+		name             string
+		code             int
+		upstream, detail string
+	}{
+		{"transport failure", 0, "", "服务暂不可用"},
+		{"authentication rejected", 401, "fixture-private-response", "请检查 API Key"},
+		{"rate limit", 429, "fixture-private-response", "请求受限"},
+		{"generic provider status", 404, "fixture-private-response", "HTTP 404"},
+		{"bad response", 200, "<fixture-private-response>", "服务返回格式错误"},
+		{"valid", 200, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				if r.URL.Query().Get("api_key") != key {
+					t.Error("expected fixture credential sent to own endpoint")
+				}
+				w.WriteHeader(tc.code)
+				if tc.name != "valid" {
+					fmt.Fprint(w, tc.upstream)
+					return
+				}
+				switch r.URL.Path {
+				case "/search/tv":
+					fmt.Fprint(w, `{"results":[{"id":91,"name":"Fixture TV"}]}`)
+				case "/search/movie":
+					fmt.Fprint(w, `{"results":[{"id":92,"title":"Fixture film"}]}`)
+				case "/tv/91":
+					fmt.Fprint(w, `{"id":91,"name":"Fixture TV"}`)
+				case "/movie/92":
+					fmt.Fprint(w, `{"id":92,"title":"Fixture film"}`)
+				default:
+					t.Error("unexpected fixture path")
+				}
+			}))
+			defer fake.Close()
+			cfg := tmdb.Config{APIKey: key, BaseURL: fake.URL}
+			if tc.code == 0 {
+				cfg.HTTPClient = &http.Client{Transport: discoveryTMDBTransport(func(r *http.Request) (*http.Response, error) {
+					hits.Add(1)
+					return nil, fmt.Errorf("fixture-private-transport %s", r.URL.String())
+				})}
+			}
+			s, _, c, csrf := settingsHTTP(t)
+			s.AttachClients(tmdb.NewClient(cfg), nil)
+			for _, p := range paths {
+				w := configReq(s, "GET", p.path, "", c, csrf)
+				status, want := 502, tc.detail
+				if tc.name == "valid" {
+					status, want = 200, p.result
+				}
+				if w.Code != status || !strings.Contains(w.Body.String(), want) || strings.Contains(w.Body.String(), "fixture-private-") || strings.Contains(w.Body.String(), fake.URL) {
+					t.Fatalf("unexpected status or unsafe discovery response (status %d, category %s)", w.Code, tc.name)
+				}
+			}
+			if hits.Load() != int32(len(paths)) {
+				t.Fatal("unexpected request count")
+			}
+		})
+	}
+}
