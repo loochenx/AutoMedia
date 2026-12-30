@@ -24,6 +24,11 @@ func TestNASCheckVersionOrdering(t *testing.T) {
 func TestNASCheckOnlyOnRequest(t *testing.T) {
 	t.Setenv("AUTOMEDIA_AUTH_DISABLED", "true")
 	s := NewServer(nil, nil, nil, "", "7.0.9")
+	version := httptest.NewRecorder()
+	s.Handler().ServeHTTP(version, httptest.NewRequest("GET", "/api/v1/system/version", nil))
+	if version.Code != 200 || version.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("running version must be served live")
+	}
 	const path = "/api/v1/system/updates"
 	tag := func(name, hash string) string {
 		return fmt.Sprintf(`{"name":"%s","digest":"sha256:%s","images":[{"os":"linux","architecture":"amd64"},{"os":"linux","architecture":"arm64"}]}`, name, strings.Repeat(hash, 64))

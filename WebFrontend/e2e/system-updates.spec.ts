@@ -46,7 +46,7 @@ for (const method of ["web", "backend"] as const) {
     const base = "/api/v1/system/updates";
     const version = "v7.1.0";
     let ready = false;
-    const current = { available: true, connected: true, updateMode: "nas", suiteVersion: "v7.0.4" };
+    const current = { available: true, connected: true, updateMode: "nas", suiteVersion: "v7.0.4", nativeImageVersion: "v7.0.4" };
     await page.route("**/readyz", route => route.fulfill({ json: { ready: true, suiteVersion: ready ? version : current.suiteVersion } }));
     await page.route("**/api/v1/**", route => {
       const req = route.request();
@@ -79,6 +79,7 @@ for (const method of ["web", "backend"] as const) {
       ready = true;
     }
     await expect(page.getByText("已更新至 v7.1.0")).toBeVisible();
+    await expect(page.getByText(/基础镜像 v7.0.4/)).toBeVisible();
     await expect(page.getByRole("button", { name: "刷新页面" })).toBeVisible();
     expect(calls).toEqual([base + "/run"]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

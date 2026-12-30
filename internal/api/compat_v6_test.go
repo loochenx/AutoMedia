@@ -35,6 +35,9 @@ func TestReadinessReleasesBothPoolsAndFailsClosed(t *testing.T) {
 		t.Helper()
 		rr := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if rr.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("readiness must never be cached across a process switch")
+		}
 		if rr.Code != want || strings.Contains(rr.Body.String(), `"telegram"`) {
 			t.Fatalf("readyz %d: %s", rr.Code, rr.Body.String())
 		}
