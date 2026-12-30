@@ -70,7 +70,11 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
     queryFn: () => api<Batch>("/api/v1/transfers/" + encodeURIComponent(id)),
   });
   const info = batch.data;
+  // Older batch responses can omit lists with no linked records. Missing
+  // evidence must not crash this page or enable a remote recheck.
   const linked = info?.linked ?? [];
+  const members = info?.upgradeMembers ?? [];
+  const files = info?.items ?? [];
   const pending = linked.find(row => row.state === "waiting_user" && row.failure_code === "unknown_remote");
   const uncertain = info?.state === "unknown_remote" || ((info?.state === "failed" || info?.state === "cancelled") && info.failure_code === "unknown_remote");
   const terminal = info?.state === "failed" && !uncertain;
@@ -150,7 +154,7 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
                 </span>
               </div>
               <ul className="storage-list">
-                {info.upgradeMembers.map(member => (
+                {members.map(member => (
                   <li className="list-row storage-row" key={member.item_id}>
                     <span>
                       <strong>
@@ -178,11 +182,11 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
               </ul>
             </CardSection>
           )}
-          {info.items.length > 0 && (
+          {files.length > 0 && (
             <details className="secondary-details">
-              <summary>云端文件<span className="disclosure-meta">{info.items.length} 个</span></summary>
+              <summary>云端文件<span className="disclosure-meta">{files.length} 个</span></summary>
               <ul className="storage-list">
-                {info.items.map(file => (
+                {files.map(file => (
                   <li className="list-row storage-row" key={file.id}>
                     <span className="break-all">{title(file.path)}</span>
                     <span className="muted">{file.state === "candidate" ? sidecarLabel(file.path) || "待选文件" : storageStateLabel("files",file.state)}</span>

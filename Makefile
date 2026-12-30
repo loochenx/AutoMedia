@@ -17,6 +17,9 @@ help:
 		'make contracts      从 OpenAPI 快照重新生成并校验前端类型' \
 		'make browsers       安装 Playwright Chromium 和 WebKit' \
 		'make e2e            运行浏览器回归，可传 E2E_ARGS' \
+		'make ci             本地执行快速检查、构建和 PR 浏览器门禁（不发布）' \
+		'make browser-smoke  在已构建的 Go/UI 上运行 PR 浏览器冒烟' \
+		'make browser-full   在同一构建上运行全套 Playwright（可传分片）' \
 		'make vet            运行 go vet' \
 		'make test           运行 Go 竞态测试' \
 		'make build          构建本地 automedia 与 automedia-migrate' \
@@ -92,3 +95,14 @@ docker-build: require-root
 clean: require-root
 	rm -rf -- dist WebFrontend/dist WebFrontend/test-results WebFrontend/playwright-report
 	rm -f -- WebFrontend/*.tsbuildinfo
+
+# Reproduce the exact release/PR browser jobs after the current Go and frontend builds.
+.PHONY: ci browser-smoke browser-full
+ci: check build
+	$(MAKE) browser-smoke
+
+browser-smoke: require-node
+	cd WebFrontend && ./node_modules/.bin/playwright test --config=playwright.gate.config.ts --project=desktop --project=mobile --project=go-process --grep @pr-smoke $(E2E_ARGS)
+
+browser-full: require-node
+	cd WebFrontend && ./node_modules/.bin/playwright test --config=playwright.gate.config.ts $(E2E_ARGS)

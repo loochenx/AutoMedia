@@ -10,8 +10,8 @@ on:
     branches:
       - main
   pull_request:
-    branches:
-      - main
+  merge_group:
+    types: [checks_requested]
 
 permissions:
   contents: read
@@ -32,6 +32,17 @@ jobs:
       - run: make check-release
       - name: Run Go vet and race tests
         run: make check-backend
+      - name: Build the native Go browser fixture once
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          CGO_ENABLED=0 go build -trimpath -o dist/automedia ./cmd/automedia
+      - uses: actions/upload-artifact@v7
+        with:
+          name: browser-fixture-go-${{ github.sha }}
+          path: dist/automedia
+          if-no-files-found: error
+          retention-days: 2
+          overwrite: true
 
   frontend-build:
     runs-on: ubuntu-latest
@@ -45,7 +56,16 @@ jobs:
       - name: Install locked frontend dependencies
         run: make setup-frontend
       - name: Check contracts, lint, test and build WebFrontend
-        run: make check-frontend
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          make check-frontend
+      - uses: actions/upload-artifact@v7
+        with:
+          name: browser-fixture-web-${{ github.sha }}
+          path: WebFrontend/dist/
+          if-no-files-found: error
+          retention-days: 2
+          overwrite: true
 
   docker-build-check:
     # Release runs the same action on the publishing builder, with the real version.
@@ -54,3 +74,98 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/v7-image
+
+  browser:
+    name: Browser ${{ inputs.release && 'full' || 'smoke' }} (${{ matrix.shard }})
+    needs: [go-test-and-cross-build, frontend-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    container:
+      image: mcr.microsoft.com/playwright:v1.62.0-noble@sha256:baed2032d533817f3dbe6425de795788430ba345e819a1201337009ba17c9d07
+      options: --ipc=host
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.release && '[1,2,3,4]' || '[1]') }}
+    env:
+      MODE: ${{ inputs.release && 'full' || 'smoke' }}
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: WebFrontend/package-lock.json
+      - run: make setup-frontend
+      - uses: actions/download-artifact@v8
+        with:
+          name: browser-fixture-go-${{ github.sha }}
+          path: dist/
+      - uses: actions/download-artifact@v8
+        with:
+          name: browser-fixture-web-${{ github.sha }}
+          path: WebFrontend/dist/
+      - name: Run browser gate on the built app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          chmod +x dist/automedia
+          mkdir -p browser-evidence
+          args=()
+          if [[ "$SHARD" == 1 ]]; then
+            PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/browser-evidence/inventory.json" make "browser-$MODE" E2E_ARGS='--list --reporter=json'
+          fi
+          if [[ "$MODE" == full ]]; then args+=(--shard="$SHARD/4"); fi
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/browser-evidence/result-$SHARD.json" make "browser-$MODE" E2E_ARGS="--reporter=line,json ${args[*]}"
+      - name: Save browser results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-result-${{ github.sha }}-${{ matrix.shard }}
+          path: browser-evidence/*.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: Save failure traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-failures-${{ matrix.shard }}
+          path: |
+            WebFrontend/test-results/**/trace.zip
+            WebFrontend/test-results/**/error-context.md
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+  # Stable required-check name across PR, merge queue and release. A failed or
+  # skipped prerequisite must never be mistaken for a successful browser job.
+  browser-gate:
+    name: Browser gate
+    if: always()
+    needs: browser
+    runs-on: ubuntu-latest
+    env:
+      RESULT: ${{ needs.browser.result }}
+      MODE: ${{ inputs.release && 'full' || 'smoke' }}
+    steps:
+      - name: Require every scheduled browser job to succeed
+        run: test "$RESULT" = success
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: browser-result-${{ github.sha }}-*
+          merge-multiple: true
+          path: browser-results/
+      - name: Validate the census, all shards and mandatory smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tools/test-v7-browser-report.mjs
+          node tools/check-v7-browser-report.mjs "$MODE" browser-results/inventory.json browser-results/result-*.json | tee -a "$GITHUB_STEP_SUMMARY"

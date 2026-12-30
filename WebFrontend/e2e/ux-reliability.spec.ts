@@ -128,7 +128,7 @@ test("等待回执时返回上个筛选，不把接单结果贴到新页面", as
   const entry = "/subscriptions/gaps?subscriptionId=sub-1&season=1&episode=2";
   await page.goto(entry);
   await page.getByRole("button", { name: "待补搜 1" }).click();
-  await page.getByRole("button", { name: "补搜本页" }).click();
+  await page.getByRole("button", { name: "补搜本集", exact:true }).click();
   await page.getByRole("button", { name: "开始补搜" }).click();
   const received = page.waitForResponse(response => response.url().endsWith("/gaps/refresh"));
   try {

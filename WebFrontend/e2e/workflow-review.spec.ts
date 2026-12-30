@@ -21,7 +21,7 @@ test("任务主入口优先展示待处理，显式分组不被覆盖", async ({
   await expect(page).toHaveURL(/state=attention$/);
 });
 
-test("缺集行说明处理进度，任务返回保留原筛选和分页", async ({ page }) => {
+test("缺集行说明处理进度，任务返回保留原筛选和分页", {tag:"@pr-smoke"}, async ({ page }) => {
   await installMobileFixtures(page);
   await page.route("**/api/v1/subscriptions/gaps?*", route => route.fulfill({ json: {
     total: 31, searchable: 0, inventoryBlocked: 0,
@@ -53,11 +53,18 @@ test("局域网 HTTP 批量补搜只处理本页，取消不提交", async ({ pa
       group: "waiting", reason: "等待补搜", canSearch: true, searches: [] }],
     counts: { all: 31, unavailable: 0, waiting: 31, review: 0, processing: 0 },
   } }));
-  const requests: unknown[] = [];
+  const requests: {requestId: string}[] = [];
+  const receipt = () => ({requestId: requests[0]?.requestId, jobId: "refresh", jobIds: ["refresh"], acceptedCount: 1});
   await page.route("**/api/v1/subscriptions/gaps/refresh", route => {
     requests.push(route.request().postDataJSON());
-    return route.fulfill({ json: { jobId: "refresh", acceptedCount: 1 } });
+    return route.fulfill({status: 202, json: receipt()});
   });
+  await page.route("**/api/v1/subscriptions/gaps/refresh/*", route =>
+    route.fulfill(new URL(route.request().url()).pathname.endsWith("/"+requests[0]?.requestId)
+      ? {json: receipt()} : {status: 404, json: {detail: "尚无补搜回执"}}));
+  await page.route("**/api/v1/jobs/job%3Arefresh", route => route.fulfill(requests.length
+    ? {json: {id: "job:refresh", state: "succeeded", events: [], children: [], relatedTasks: []}}
+    : {status: 404, json: {detail: "作业记录不存在"}}));
   await gotoLan("/subscriptions/gaps?filter=waiting&offset=30");
   const open = () => page.getByRole("button", { name: "补搜本页" }).click();
   await open();
@@ -68,7 +75,11 @@ test("局域网 HTTP 批量补搜只处理本页，取消不提交", async ({ pa
   await open();
   await dialog.getByRole("button", { name: "开始补搜" }).click();
   await expect.poll(() => requests).toEqual([{ deep: false, taskIds: ["last"], requestId: expect.stringMatching(requestIdV4) }]);
-  await expect(page.getByRole("link", { name: "查看本轮补搜" })).toBeVisible();
+  const result = page.getByRole("link", {name:"查看本轮补搜"});
+  await expect(result).toHaveAttribute("href", /jobs\/job%3Arefresh\?gapOrigin=/);
+  await page.reload();
+  await expect(result).toBeVisible();
+  expect(requests).toHaveLength(1);
 });
 
 test("列表空态一键清筛选，不丢分类上下文或无关参数", async ({ page }) => {
