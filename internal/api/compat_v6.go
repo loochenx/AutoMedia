@@ -13,7 +13,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"automedia/internal/adapter/tmdb"
@@ -21,23 +20,13 @@ import (
 	"automedia/internal/storage/db"
 )
 
-const sessionCookieName = "automedia_session"
-
-type v6Session struct {
-	Token     string
-	CSRF      string
-	Username  string
-	ExpiresAt time.Time
-}
-
 type v6CompatState struct {
-	mu           sync.RWMutex
-	sessions     map[string]v6Session
-	adminUser    string
-	adminPass    string
-	authDisabled bool
-	startedAt    time.Time
-	store        *db.DualStore
+	credentialChecks chan struct{}
+	adminUser        string
+	adminPass        string
+	authDisabled     bool
+	startedAt        time.Time
+	store            *db.DualStore
 }
 
 func newV6CompatState(store *db.DualStore) *v6CompatState {
@@ -53,12 +42,12 @@ func newV6CompatState(store *db.DualStore) *v6CompatState {
 		os.Getenv("AUTOMEDIA_AUTH_DISABLED") == "1"
 
 	return &v6CompatState{
-		sessions:     make(map[string]v6Session),
-		adminUser:    user,
-		adminPass:    pass,
-		authDisabled: authDisabled,
-		startedAt:    time.Now(),
-		store:        store,
+		credentialChecks: make(chan struct{}, 2),
+		adminUser:        user,
+		adminPass:        pass,
+		authDisabled:     authDisabled,
+		startedAt:        time.Now(),
+		store:            store,
 	}
 }
 
@@ -71,47 +60,6 @@ func randomHex(nBytes int) string {
 func fileReviewScope(csrf string) string {
 	sum := sha256.Sum256(append([]byte("AutoMedia/file-review/scope/v1\x00"), []byte(csrf)...))
 	return hex.EncodeToString(sum[:])
-}
-
-func (c *v6CompatState) authenticate(r *http.Request) (v6Session, bool) {
-	if c.authDisabled {
-		csrf := "0000000000000000000000000000000000000000000000000000000000000001"
-		return v6Session{Token: "dev", CSRF: csrf, Username: c.adminUser, ExpiresAt: time.Now().Add(24 * time.Hour)}, true
-	}
-	cookie, err := r.Cookie(sessionCookieName)
-	if err != nil || cookie.Value == "" {
-		return v6Session{}, false
-	}
-	c.mu.RLock()
-	sess, ok := c.sessions[cookie.Value]
-	c.mu.RUnlock()
-	if !ok || time.Now().After(sess.ExpiresAt) {
-		return v6Session{}, false
-	}
-	return sess, true
-}
-
-func (c *v6CompatState) createSession(username string, remember bool) v6Session {
-	ttl := 24 * time.Hour
-	if remember {
-		ttl = 30 * 24 * time.Hour
-	}
-	sess := v6Session{
-		Token:     randomHex(32),
-		CSRF:      randomHex(32),
-		Username:  username,
-		ExpiresAt: time.Now().Add(ttl),
-	}
-	c.mu.Lock()
-	c.sessions[sess.Token] = sess
-	c.mu.Unlock()
-	return sess
-}
-
-func (c *v6CompatState) revokeSession(token string) {
-	c.mu.Lock()
-	delete(c.sessions, token)
-	c.mu.Unlock()
 }
 
 func (s *Server) registerV6CompatRoutes() {
@@ -227,7 +175,11 @@ func (s *Server) registerV6CompatRoutes() {
 
 func (s *Server) withV6Auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		sess, ok := s.v6.authenticate(r)
+		sess, ok, authErr := s.v6.authenticate(r)
+		if authErr != nil {
+			consoleUnavailable(w)
+			return
+		}
 		if !ok {
 			WriteJSON(w, http.StatusUnauthorized, map[string]string{"detail": "请先登录"})
 			return
@@ -239,7 +191,7 @@ func (s *Server) withV6Auth(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		next(w, r)
+		next(w, r.WithContext(context.WithValue(r.Context(), consoleContextKey{}, sess)))
 	}
 }
 
@@ -315,7 +267,11 @@ func (s *Server) handleV6Readyz(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleV6AuthSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	sess, ok := s.v6.authenticate(r)
+	sess, ok, authErr := s.v6.authenticate(r)
+	if authErr != nil {
+		consoleUnavailable(w)
+		return
+	}
 	if !ok {
 		WriteJSON(w, http.StatusOK, map[string]any{
 			"authenticated":   false,
@@ -333,6 +289,11 @@ func (s *Server) handleV6AuthSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleV6AuthLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if !s.v6.startCredentialCheck(w) {
+		return
+	}
+	defer func() { <-s.v6.credentialChecks }()
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -342,25 +303,27 @@ func (s *Server) handleV6AuthLogin(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusUnprocessableEntity, map[string]string{"detail": "登录信息格式不正确"})
 		return
 	}
-	userOK := subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.Username)), []byte(s.v6.adminUser)) == 1
-	passOK := subtle.ConstantTimeCompare([]byte(req.Password), []byte(s.v6.adminPass)) == 1
+	a, err := s.v6.account(r.Context())
+	if err != nil {
+		consoleUnavailable(w)
+		return
+	}
+	userOK := subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.Username)), []byte(a.username)) == 1
+	passOK := s.v6.matches(a, req.Password)
 	if !userOK || !passOK {
 		WriteJSON(w, http.StatusUnauthorized, map[string]string{"detail": "用户名或密码错误"})
 		return
 	}
-	sess := s.v6.createSession(s.v6.adminUser, req.Remember)
-	maxAge := 86400
+	sess, err := s.v6.createSession(r.Context(), a, req.Remember)
+	if err != nil {
+		consoleUnavailable(w)
+		return
+	}
+	maxAge := 0
 	if req.Remember {
 		maxAge = 30 * 86400
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    sess.Token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   maxAge,
-	})
+	http.SetCookie(w, consoleCookie(r, sess.Token, maxAge))
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"authenticated":   true,
 		"csrfToken":       sess.CSRF,
@@ -371,21 +334,17 @@ func (s *Server) handleV6AuthLogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleV6AuthLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if cookie, err := r.Cookie(sessionCookieName); err == nil {
-		s.v6.revokeSession(cookie.Value)
+		if err := s.v6.revokeSession(r.Context(), cookie.Value); err != nil {
+			consoleUnavailable(w)
+			return
+		}
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	})
+	http.SetCookie(w, consoleCookie(r, "", -1))
 	WriteJSON(w, http.StatusOK, map[string]any{"authenticated": false})
 }
 
-func (s *Server) handleV6AuthAccount(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, map[string]string{"username": s.v6.adminUser})
+func (s *Server) handleV6AuthAccount(w http.ResponseWriter, r *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]string{"username": consolePrincipal(r).Username})
 }
 
 func (s *Server) handleV6SystemStatus(w http.ResponseWriter, r *http.Request) {

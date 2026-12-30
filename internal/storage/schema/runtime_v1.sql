@@ -131,3 +131,11 @@ CREATE TABLE IF NOT EXISTS discovered_resource (
 );
 CREATE INDEX IF NOT EXISTS idx_resource_work ON discovered_resource(work_id, matched, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_resource_state ON discovered_resource(link_state, updated_at DESC);
+
+-- Browser credentials are not part of the restorable media/config backup.
+-- No raw bearer, CSRF token or reusable password is stored here.
+CREATE TABLE IF NOT EXISTS console_session (
+    lookup_key TEXT PRIMARY KEY NOT NULL,
+    expires_unix INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS console_session_expiry ON console_session(expires_unix);

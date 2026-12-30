@@ -1556,12 +1556,15 @@ func TestV6IntegrationsAndSystemEndpoints(t *testing.T) {
 	}
 
 	// 1. Account update (wrong currentPassword -> 401; valid -> 200)
-	if rec := doReq(http.MethodPost, "/api/v1/auth/account", map[string]any{"username": "automedia", "currentPassword": "wrong", "newPassword": "newpassword1"}); rec.Code != http.StatusUnauthorized {
+	if rec := doReq(http.MethodPost, "/api/v1/auth/account", map[string]any{"username": "automedia", "currentPassword": "wrong", "newPassword": "newpassword12"}); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on wrong password, got %d", rec.Code)
 	}
-	if rec := doReq(http.MethodPost, "/api/v1/auth/account", map[string]any{"username": "admin_v7", "currentPassword": "automedia", "newPassword": "newpassword1"}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"admin_v7"`) {
+	if rec := doReq(http.MethodPost, "/api/v1/auth/account", map[string]any{"username": "admin_v7", "currentPassword": "automedia", "newPassword": "newpassword12"}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"admin_v7"`) {
 		t.Fatalf("account update = %d, body = %s", rec.Code, rec.Body.String())
 	}
+
+	// All sessions are revoked by the account change; the rest of the test uses a new login.
+	cookie, loginResp.CSRFToken = authLoginFixture(t, srv, "admin_v7", "newpassword12", false)
 
 	// 2. 115 Drive shadow-guarded endpoints
 	for _, ep := range []struct {
