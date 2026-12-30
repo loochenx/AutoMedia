@@ -109,5 +109,6 @@ browser-full: require-node
 	cd WebFrontend && ./node_modules/.bin/playwright test --config=playwright.gate.config.ts $(E2E_ARGS)
 
 # Real Go handlers, disposable SQLite fixtures and the built frontend.
+# Race coverage runs in check-backend; this browser job has no C compiler dependency.
 browser-real-regressions: require-node
-	bash -o pipefail -c 'AUTOMEDIA_TEST_INBOX_BROWSER=1 go test -json -race -count=1 ./internal/api -run "^(TestV6ReviewsInboxFiltersArchivedAndSupersededFailedTransfers|TestCatalogProjectionDoesNotManufactureInboxDecisions)$$" -v | node tools/check-v7-real-browser.mjs'
+	bash -o pipefail -c 'AUTOMEDIA_TEST_INBOX_BROWSER=1 CGO_ENABLED=0 go test -json -count=1 ./internal/api -run "^(TestV6ReviewsInboxFiltersArchivedAndSupersededFailedTransfers|TestCatalogProjectionDoesNotManufactureInboxDecisions)$$" -v | node tools/check-v7-real-browser.mjs'
