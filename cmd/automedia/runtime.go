@@ -1,8 +1,6 @@
 package main
 
 import (
-	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -10,6 +8,7 @@ import (
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/adapter/tmdb"
+	"automedia/internal/netroute"
 	"automedia/internal/pipeline"
 	"automedia/internal/proxy"
 	"automedia/internal/runtime/jobcenter"
@@ -18,7 +17,6 @@ import (
 	"automedia/internal/settings"
 	"automedia/internal/storage/db"
 	"automedia/internal/storage/pathmap"
-	"golang.org/x/net/http/httpproxy"
 )
 
 // Immutable after construction; changing persisted settings does not redirect
@@ -34,21 +32,6 @@ type runtimeServices struct {
 	paths    *pathmap.Resolver
 	playback *proxy.PlaybackProxy
 	delivery orchestrator.DeliveryDeps
-}
-
-// Application clients never consult http.ProxyFromEnvironment. NO_PROXY remains
-// an independent deployment-level route exclusion, not the source of a proxy.
-func businessHTTP(proxyURL, bypass string, timeout time.Duration) *http.Client {
-	t := &http.Transport{}
-	if base, ok := http.DefaultTransport.(*http.Transport); ok {
-		t = base.Clone()
-	}
-	t.Proxy = nil
-	if proxyURL != "" {
-		route := (&httpproxy.Config{HTTPProxy: proxyURL, HTTPSProxy: proxyURL, NoProxy: bypass}).ProxyFunc()
-		t.Proxy = func(r *http.Request) (*url.URL, error) { return route(r.URL) }
-	}
-	return &http.Client{Transport: t, Timeout: timeout}
 }
 
 func buildRuntime(s settings.Snapshot, shadowFlag, bypass, signingKeyPath string, onBreaker func(string)) (*runtimeServices, error) {
@@ -72,7 +55,7 @@ func buildRuntime(s settings.Snapshot, shadowFlag, bypass, signingKeyPath string
 	}
 	netProxy := s.String("httpProxy")
 	r.pan = pan115.NewClient(pan115.ClientConfig{
-		Cookie: cookie, UserAgent: s.String("pan115UserAgent"), HTTPClient: businessHTTP(netProxy, bypass, 25*time.Second),
+		Cookie: cookie, UserAgent: s.String("pan115UserAgent"), HTTPClient: netroute.NewHTTP(netProxy, bypass, 25*time.Second),
 	}, r.coord)
 	r.playback = proxy.NewPlaybackProxy(r.pan, r.coord, 5*time.Minute)
 	r.playback.SetSigningKeyPath(signingKeyPath)
@@ -86,12 +69,12 @@ func buildRuntime(s settings.Snapshot, shadowFlag, bypass, signingKeyPath string
 			proxyURL = netProxy
 		}
 		r.tmdb = tmdb.NewClient(tmdb.Config{APIKey: key, BaseURL: s.String("tmdbAPIBaseURL"),
-			HTTPClient: businessHTTP(proxyURL, bypass, 15*time.Second)})
+			HTTPClient: netroute.NewHTTP(proxyURL, bypass, 15*time.Second)})
 	}
 	if addr, key := s.String("embyURL"), s.String("embyAPIKey"); addr != "" && key != "" {
 		// The NAS media server is a direct integration, like PanSou. Do not
 		// send an Emby API key to an application-configured outbound proxy.
-		r.emby = emby.NewClient(addr, key, businessHTTP("", "", 10*time.Second))
+		r.emby = emby.NewClient(addr, key, netroute.NewHTTP("", "", 10*time.Second))
 	}
 	return r, nil
 }

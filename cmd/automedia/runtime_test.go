@@ -1,6 +1,7 @@
 package main
 
 import (
+	"automedia/internal/netroute"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -111,11 +112,11 @@ func TestExplicitBusinessProxyDoesNotConsultEnvironment(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "http://untrusted.invalid:8081")
 	t.Setenv("HTTPS_PROXY", "http://untrusted.invalid:8082")
 	request := httptest.NewRequest("GET", "https://upstream.invalid/path", nil)
-	direct := businessHTTP("", "", time.Second).Transport.(*http.Transport)
+	direct := netroute.NewHTTP("", "", time.Second).Transport.(*http.Transport)
 	if direct.Proxy != nil {
 		t.Fatal("explicit direct must have no proxy callback")
 	}
-	via := businessHTTP("http://authorized.invalid:8083", "private.invalid", time.Second).Transport.(*http.Transport)
+	via := netroute.NewHTTP("http://authorized.invalid:8083", "private.invalid", time.Second).Transport.(*http.Transport)
 	got, err := via.Proxy(request)
 	if err != nil || got == nil || got.Host != "authorized.invalid:8083" {
 		t.Fatal("should use configured proxy only")

@@ -16,6 +16,7 @@ import (
 
 	"automedia/internal/api"
 	"automedia/internal/hotupdate"
+	"automedia/internal/netroute"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/runtime/lifecycle"
 	"automedia/internal/runtime/logbuf"
@@ -88,7 +89,7 @@ func main() {
 	if skipped := effective.BootstrapSkipped(); len(skipped) > 0 {
 		slog.Warn("legacy settings require review", "fields", skipped)
 	}
-	services, err := buildRuntime(effective, os.Getenv("AUTOMEDIA_SHADOW_MODE"), envOr("NO_PROXY", os.Getenv("no_proxy")), strmKeyPath, func(reason string) {
+	services, err := buildRuntime(effective, os.Getenv("AUTOMEDIA_SHADOW_MODE"), netroute.DeploymentBypass(), strmKeyPath, func(reason string) {
 		slog.Warn("pan115 global risk circuit breaker tripped", "reason", reason)
 		sse.Publish("pan115.circuit", map[string]any{"open": true, "reason": reason})
 	})
