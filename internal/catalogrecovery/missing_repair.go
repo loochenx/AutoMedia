@@ -26,6 +26,7 @@ type MissingManifestRow struct {
 	Season             int    `json:"season"`
 	Episode            int    `json:"episode"`
 	CurrentEpisodeID   string `json:"current_episode_id"`
+	CurrentAirDate     string `json:"current_air_date"`
 	SubscriptionSeason *int64 `json:"subscription_season"`
 	Start              int    `json:"subscription_start_episode"`
 	Air                string `json:"air_date"`
@@ -170,16 +171,25 @@ func repairMissing(ctx context.Context, tx *sql.Tx, eps []Episode, dry bool, cut
 		if !eligible {
 			continue
 		}
+		if scope.conflictingAsset {
+			return r, errors.New("有活跃资产关联此分集但作品不符；未执行")
+		}
 		if scope.present {
 			r.ActiveSkipped++
 			continue
+		}
+		// A known native date takes precedence in the UI. A differing
+		// (including future or malformed) date is not proof of an aired gap.
+		// The empty string is the explicit unknown native date.
+		if scope.episodeAir != "" && scope.episodeAir != e.Air {
+			return r, errors.New("当前分集播出日与历史证据不符；未执行")
 		}
 		key := target{e.Work, e.Season, e.Number}
 		if seen[key] {
 			return r, errors.New("清单含重复作品季集；未执行")
 		}
 		seen[key] = true
-		row := MissingManifestRow{Subscription: e.Sub, Created: scope.created, Work: e.Work, Season: e.Season, Episode: e.Number, CurrentEpisodeID: scope.episodeID, Start: scope.start, Air: e.Air, Title: e.Title}
+		row := MissingManifestRow{Subscription: e.Sub, Created: scope.created, Work: e.Work, Season: e.Season, Episode: e.Number, CurrentEpisodeID: scope.episodeID, CurrentAirDate: scope.episodeAir, Start: scope.start, Air: e.Air, Title: e.Title}
 		if scope.season.Valid {
 			s := scope.season.Int64
 			row.SubscriptionSeason = &s

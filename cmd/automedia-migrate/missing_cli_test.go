@@ -111,6 +111,27 @@ SELECT id,work_id,id,id,'fixture','x','x' FROM media_episode WHERE episode_numbe
 		t.Fatalf("unexpected preview %+v", initial)
 	}
 	check(0, 0)
+	large := []string{"--manifest", plan, "--manifest-sha256", initial.ManifestSHA256, "--dry-run=false"}
+	largeFirst := call(true, large...)
+	if largeFirst.Inserted != 32 || largeFirst.ActiveSkipped != 1772 || largeFirst.Eligible != 1804 {
+		t.Fatalf("full-size apply %+v", largeFirst)
+	}
+	check(32, 32)
+	largeAgain := call(true, large...)
+	if largeAgain.Inserted != 0 || largeAgain.AlreadyRestored != 32 || largeAgain.ManifestSHA256 != initial.ManifestSHA256 {
+		t.Fatalf("full-size replay %+v", largeAgain)
+	}
+	check(32, 32)
+	// Exercise the failure matrix with the same 32 missing coordinates
+	// and two representative active rows; do not repeat the 1,772
+	// identical active lookups on every fault (especially under -race).
+	edit(core, "DELETE FROM migration_episode_evidence")
+	edit(src, "DELETE FROM tmdb_episode_cache WHERE episode<1771")
+	plan = filepath.Join(dir, "approved-edge-fixture.json")
+	initial = call(true, "--write-manifest", plan)
+	if initial.Eligible != 34 || initial.ActiveSkipped != 2 || initial.WouldInsert != 32 {
+		t.Fatal(initial)
+	}
 	call(false, "--write-manifest", plan) // must not overwrite reviewed artifacts
 	call(false, "--missing-only=false", "--dry-run=false")
 	call(false, "--dry-run=false") // count alone is not an approval
@@ -137,6 +158,16 @@ SELECT id,work_id,id,id,'fixture','x','x' FROM media_episode WHERE episode_numbe
 	if err = os.WriteFile(plan, orig, 0600); err != nil {
 		t.Fatal(err)
 	}
+	for _, air := range []string{"2099-03-03", "not-a-date", "2014-01-02", "2014-01-01"} {
+		edit(core, "UPDATE media_episode SET air_date='"+air+"' WHERE id='e1773'")
+		call(false, applied...)
+		check(0, 0) // even unknown->same date changes the reviewed manifest
+	}
+	edit(core, "UPDATE media_episode SET air_date='' WHERE id='e1773';INSERT INTO media_work(id,media_type,primary_tmdb_id,title,updated_at) VALUES('tv:75','tv',75,'other','x');INSERT INTO media_asset(id,work_id,episode_id,remote_id,remote_path,created_at,updated_at) VALUES('conflict','tv:75','e1773','n','fixture','x','x')")
+	call(false, applied...)
+	call(false)
+	check(0, 0)
+	edit(core, "DELETE FROM media_asset WHERE id='conflict'")
 	edit(core, "UPDATE media_asset SET episode_id='e1773' WHERE id='e1772'") // same total, different gap
 	call(false, applied...)
 	check(0, 0)
@@ -158,7 +189,7 @@ SELECT id,work_id,id,id,'fixture','x','x' FROM media_episode WHERE episode_numbe
 	check(0, 0)
 	edit(core, "DROP TRIGGER unrelated_write")
 	first := call(true, applied...)
-	if first.Inserted != 32 || first.ActiveSkipped != 1772 {
+	if first.Inserted != 32 || first.ActiveSkipped != 2 {
 		t.Fatalf("first application %+v", first)
 	}
 	check(32, 32)

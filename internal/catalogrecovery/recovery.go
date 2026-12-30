@@ -174,22 +174,25 @@ func sameCreationInstant(src, dst string) bool {
 }
 
 type targetScope struct {
-	created   string
-	season    sql.NullInt64
-	start     int
-	episodeID string
-	present   bool
+	created          string
+	season           sql.NullInt64
+	start            int
+	episodeID        string
+	episodeAir       string
+	conflictingAsset bool
+	present          bool
 }
 
 func currentScope(ctx context.Context, tx *sql.Tx, e Episode) (targetScope, bool, error) {
 	var t targetScope
-	err := tx.QueryRowContext(ctx, `SELECT CAST(s.created_at AS TEXT),s.season_number,`+pipeline.ScopeStartSQL+`,coalesce((SELECT id FROM media_episode
- WHERE work_id=w.id AND season_number=? AND episode_number=?),''),EXISTS(SELECT 1 FROM media_episode m JOIN media_asset a
- ON a.episode_id=m.id AND a.work_id=m.work_id AND a.status='active'
- WHERE m.work_id=w.id AND m.season_number=? AND m.episode_number=?) FROM subscription s JOIN media_work w ON w.id=s.work_id
+	err := tx.QueryRowContext(ctx, `SELECT CAST(s.created_at AS TEXT),s.season_number,`+pipeline.ScopeStartSQL+`,coalesce(m.id,''),coalesce(m.air_date,''),
+ EXISTS(SELECT 1 FROM media_asset a WHERE a.episode_id=m.id AND a.work_id=w.id AND a.status='active'),
+ EXISTS(SELECT 1 FROM media_asset a WHERE a.episode_id=m.id AND a.work_id!=w.id AND a.status='active')
+ FROM subscription s JOIN media_work w ON w.id=s.work_id
+ LEFT JOIN media_episode m ON m.work_id=w.id AND m.season_number=? AND m.episode_number=?
  WHERE s.id=? AND w.id=? AND w.id='tv:'||w.primary_tmdb_id AND w.media_type='tv' AND s.status='active'
  AND json_valid(s.quality_policy_json) AND (s.season_number IS NULL OR s.season_number=?) AND ?>=`+pipeline.ScopeStartSQL+`
- AND NOT EXISTS(SELECT 1 FROM work_external_anchor a WHERE a.provider='tmdb_alias' AND a.external_id=cast(w.primary_tmdb_id AS text) AND a.primary_work_id!=w.id AND a.state='active')`, e.Season, e.Number, e.Season, e.Number, e.Sub, e.Work, e.Season, e.Number).Scan(&t.created, &t.season, &t.start, &t.episodeID, &t.present)
+ AND NOT EXISTS(SELECT 1 FROM work_external_anchor a WHERE a.provider='tmdb_alias' AND a.external_id=cast(w.primary_tmdb_id AS text) AND a.primary_work_id!=w.id AND a.state='active')`, e.Season, e.Number, e.Sub, e.Work, e.Season, e.Number).Scan(&t.created, &t.season, &t.start, &t.episodeID, &t.episodeAir, &t.present, &t.conflictingAsset)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, false, nil
 	}
