@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -21,6 +22,8 @@ import (
 )
 
 type persistedTelegramChannel struct {
+	owner           string
+	scoped          bool
 	ID              string `json:"id"`
 	ChannelID       string `json:"channelId"`
 	NumericID       int64  `json:"numericId,omitempty"`
@@ -316,27 +319,11 @@ func (s *Server) handleV6TelegramAuthLogout(w http.ResponseWriter, r *http.Reque
 // --- Telegram Channels CRUD ---
 
 func (s *Server) loadTelegramChannels(ctx context.Context) []persistedTelegramChannel {
-	out := make([]persistedTelegramChannel, 0)
-	if s.store == nil || s.store.Core == nil {
-		return out
+	channels, _ := s.telegramChannels(ctx)
+	if channels == nil {
+		return []persistedTelegramChannel{}
 	}
-	rows, err := s.store.Core.ReadDB().QueryContext(ctx,
-		`SELECT value_json FROM app_config WHERE section = 'telegram_channels' ORDER BY updated_at DESC, key ASC`,
-	)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var raw string
-		if rows.Scan(&raw) == nil {
-			var ch persistedTelegramChannel
-			if json.Unmarshal([]byte(raw), &ch) == nil && ch.ID != "" {
-				out = append(out, ch)
-			}
-		}
-	}
-	return out
+	return channels
 }
 
 func (s *Server) findTelegramChannel(ctx context.Context, idOrChannelID string) (persistedTelegramChannel, bool) {
@@ -396,7 +383,12 @@ func (s *Server) previewTelegramChannelLines(ctx context.Context, rawText string
 
 // GET /api/v1/telegram/channels
 func (s *Server) handleV6TelegramChannelsList(w http.ResponseWriter, r *http.Request) {
-	WriteJSON(w, http.StatusOK, s.loadTelegramChannels(r.Context()))
+	channels, err := s.telegramChannels(r.Context())
+	if err != nil {
+		writeTGError(w, "", errTGStore)
+		return
+	}
+	WriteJSON(w, http.StatusOK, channels)
 }
 
 // POST /api/v1/telegram/channels/preview
@@ -435,44 +427,61 @@ func (s *Server) handleV6TelegramChannelsCreate(w http.ResponseWriter, r *http.R
 	if trust > 100 {
 		trust = 100
 	}
+	ss, sessionErr := s.telegramUserClient().SyncSession()
 	previews := s.previewTelegramChannelLines(r.Context(), req.Raw)
 	now := time.Now().UTC().Format(time.RFC3339)
 	saved := make([]persistedTelegramChannel, 0)
-	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		for _, p := range previews {
-			if !p.CanSave {
-				continue
+	persist := func() error {
+		return s.store.Core.Write(context.WithoutCancel(r.Context()), func(ctx context.Context, tx *sql.Tx) error {
+			if err := r.Context().Err(); err != nil {
+				return err
 			}
-			title := p.Title
-			if title == "" {
-				title = p.ChannelID
-			}
-			ch := persistedTelegramChannel{
-				ID:          "tgch_" + randomHex(6),
-				ChannelID:   p.ChannelID,
-				NumericID:   p.NumericID,
-				AccessHash:  p.AccessHash,
-				Username:    p.Username,
-				Title:       title,
-				Category:    strings.TrimSpace(req.Category),
-				TrustScore:  trust,
-				Enabled:     true,
-				AccessState: "ok",
-				CreatedAt:   now,
-				UpdatedAt:   now,
-			}
-			raw, _ := json.Marshal(ch)
-			if _, err := tx.ExecContext(ctx, `
+			for _, p := range previews {
+				if !p.CanSave {
+					continue
+				}
+				title := p.Title
+				if title == "" {
+					title = p.ChannelID
+				}
+				ch := persistedTelegramChannel{
+					ID:          "tgch_" + randomHex(6),
+					ChannelID:   p.ChannelID,
+					NumericID:   p.NumericID,
+					AccessHash:  p.AccessHash,
+					Username:    p.Username,
+					Title:       title,
+					Category:    strings.TrimSpace(req.Category),
+					TrustScore:  trust,
+					Enabled:     true,
+					AccessState: "ok",
+					CreatedAt:   now,
+					UpdatedAt:   now,
+				}
+				raw, _ := json.Marshal(ch)
+				if _, err := tx.ExecContext(ctx, `
 				INSERT INTO app_config (section, key, value_json, updated_at)
 				VALUES ('telegram_channels', ?, ?, ?)
 				ON CONFLICT(section, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
 			`, ch.ID, string(raw), now); err != nil {
-				return err
+					return err
+				}
+				if sessionErr == nil {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO app_config(section,key,value_json,updated_at) VALUES('telegram_channel_owner',?,?,?)`, ch.ID, tgOwner(ss), now); err != nil {
+						return err
+					}
+				}
+				saved = append(saved, ch)
 			}
-			saved = append(saved, ch)
-		}
-		return nil
-	})
+			return nil
+		})
+	}
+	var err error
+	if sessionErr == nil {
+		err = ss.WithCurrent(persist)
+	} else {
+		err = persist()
+	}
 	if err != nil {
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 		return
@@ -487,6 +496,8 @@ func (s *Server) handleV6TelegramChannelsCreate(w http.ResponseWriter, r *http.R
 
 // PATCH /api/v1/telegram/channels/{channel_id}
 func (s *Server) handleV6TelegramChannelPatch(w http.ResponseWriter, r *http.Request) {
+	s.tgEditMu.Lock()
+	defer s.tgEditMu.Unlock()
 	chID := strings.TrimSpace(r.PathValue("channel_id"))
 	ch, ok := s.findTelegramChannel(r.Context(), chID)
 	if !ok {
@@ -528,6 +539,8 @@ func (s *Server) handleV6TelegramChannelPatch(w http.ResponseWriter, r *http.Req
 
 // DELETE /api/v1/telegram/channels/{channel_id}
 func (s *Server) handleV6TelegramChannelDelete(w http.ResponseWriter, r *http.Request) {
+	s.tgEditMu.Lock()
+	defer s.tgEditMu.Unlock()
 	chID := strings.TrimSpace(r.PathValue("channel_id"))
 	ch, ok := s.findTelegramChannel(r.Context(), chID)
 	if !ok {
@@ -535,7 +548,7 @@ func (s *Server) handleV6TelegramChannelDelete(w http.ResponseWriter, r *http.Re
 		return
 	}
 	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM app_config WHERE section = 'telegram_channels' AND key = ?`, ch.ID)
+		_, err := tx.ExecContext(ctx, `DELETE FROM app_config WHERE section IN ('telegram_channels','telegram_channel_owner') AND key = ?`, ch.ID)
 		return err
 	})
 	if err != nil {
@@ -564,80 +577,6 @@ func firstLineTitle(text string, fallback string) string {
 		}
 	}
 	return fallback
-}
-
-func (s *Server) syncSingleTelegramChannel(ctx context.Context, ch persistedTelegramChannel, mode string) (processed int, found int, uniqueAdded int, err error) {
-	limit := 100
-	minID := ch.LastMessageID
-	if mode == "backfill" || mode == "recent_full" {
-		minID = 0
-		limit = 200
-	}
-
-	msgs, fetchErr := s.telegramUserClient().FetchChannelMessages(ctx, ch.ChannelID, ch.Username, ch.AccessHash, minID, limit)
-	now := time.Now().UTC().Format(time.RFC3339)
-	if fetchErr != nil {
-		ch.AccessState = "retrying"
-		ch.LastFailureCode = "channel_inaccessible"
-		ch.NextRetryAt = time.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339)
-		ch.UpdatedAt = now
-		_ = s.saveTelegramChannel(ctx, ch)
-		return 0, 0, 0, fetchErr
-	}
-
-	maxMsgID := ch.LastMessageID
-	sourceName := "tg:" + ch.Title
-	if ch.Username != "" {
-		sourceName = "tg:@" + ch.Username
-	}
-
-	for _, m := range msgs {
-		processed++
-		if m.ID > maxMsgID {
-			maxMsgID = m.ID
-		}
-		if len(m.Links) == 0 {
-			continue
-		}
-		title := firstLineTitle(m.Text, ch.Title)
-		pubAt := m.Date.UTC().Format(time.RFC3339)
-		for _, lk := range m.Links {
-			found++
-			if s.store == nil || s.store.Runtime == nil {
-				continue
-			}
-			resID := tgResourceID(lk.Link)
-			var existed int
-			_ = s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM discovered_resource WHERE id = ?`, resID).Scan(&existed)
-			if existed == 0 {
-				uniqueAdded++
-			}
-			_ = s.store.Runtime.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
-				_, wErr := tx.ExecContext(wctx, `
-					INSERT INTO discovered_resource (
-						id, work_id, work_title, subscription_id, title, share_url, access_code,
-						link_type, provider, source_name, matched, blocked, resolve_reason,
-						coverage_label, link_state, published_at, checked_at, created_at, updated_at
-					) VALUES (?, '', '', '', ?, ?, ?, ?, 'telegram', ?, 0, 0, '', '', 'unchecked', ?, '', ?, ?)
-					ON CONFLICT(id) DO UPDATE SET
-						access_code = CASE WHEN excluded.access_code != '' THEN excluded.access_code ELSE discovered_resource.access_code END,
-						updated_at = excluded.updated_at
-				`, resID, title, lk.Link, lk.AccessCode, lk.LinkType, sourceName, pubAt, now, now)
-				return wErr
-			})
-		}
-	}
-
-	ch.LastMessageID = maxMsgID
-	ch.LastSyncedAt = now
-	ch.MessageCount += processed
-	ch.ResourceCount += uniqueAdded
-	ch.AccessState = "ok"
-	ch.LastFailureCode = ""
-	ch.NextRetryAt = ""
-	ch.UpdatedAt = now
-	_ = s.saveTelegramChannel(ctx, ch)
-	return processed, found, uniqueAdded, nil
 }
 
 func (s *Server) saveTelegramTaskStatus(ctx context.Context, key string, val any) {
@@ -693,108 +632,134 @@ func (s *Server) handleV6TelegramSync(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "同步模式无效"})
 		return
 	}
+	if !s.lockTG(w) {
+		return
+	}
+	defer s.tgSyncMu.Unlock()
+	ss, err := s.telegramUserClient().SyncSession()
+	if err != nil {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "请先登录 Telegram"})
+		return
+	}
 	ch, ok := s.findTelegramChannel(r.Context(), req.ChannelID)
 	if !ok {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "频道不存在"})
 		return
 	}
+	result, err := s.runTelegram(r.Context(), ss, ch, mode, "", tgManual)
+	if err != nil {
+		s.logEvent("WARNING", "telegram", "频道同步未完成")
+		writeTGError(w, result.JobID, err)
+		return
+	}
+	s.logEvent("info", "telegram", fmt.Sprintf("频道「%s」同步完成，新增 %d 条", ch.Title, result.Added))
+	WriteJSON(w, http.StatusAccepted, result)
+}
 
-	processed, found, uniqueAdded, syncErr := s.syncSingleTelegramChannel(r.Context(), ch, mode)
-	jobID := "tgsync_" + randomHex(8)
-	now := time.Now().UTC().Format(time.RFC3339)
-	status := "succeeded"
-	lastErr := ""
-	if syncErr != nil {
-		status = "failed"
-		lastErr = syncErr.Error()
+func writeTGError(w http.ResponseWriter, id string, err error) {
+	status := http.StatusInternalServerError
+	detail := errTGStore.Error()
+	switch {
+	case errors.Is(err, errTGWait), errors.Is(err, errTGChanged), errors.Is(err, telegram.ErrNotAuthorized):
+		status = http.StatusConflict
+		detail = err.Error()
+	case errors.Is(err, errTGFetch):
+		status = http.StatusBadGateway
+		detail = err.Error()
 	}
-	if s.store != nil && s.store.Runtime != nil {
-		payload, _ := json.Marshal(map[string]any{
-			"channelId":   ch.ID,
-			"title":       ch.Title,
-			"mode":        mode,
-			"processed":   processed,
-			"found":       found,
-			"uniqueAdded": uniqueAdded,
-			"summary":     fmt.Sprintf("频道「%s」同步完成（读取 %d 条，发现 %d 个链接，新增 %d 条）", ch.Title, processed, found, uniqueAdded),
-		})
-		_ = s.store.Runtime.Write(r.Context(), func(wctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(wctx, `
-				INSERT INTO job_run (id, lane, job_kind, payload_json, status, priority, last_error, created_at, updated_at)
-				VALUES (?, 'unattended', 'telegram_sync', ?, ?, 50, ?, ?, ?)
-			`, jobID, string(payload), status, lastErr, now, now)
-			return err
-		})
-	}
-	s.logEvent("info", "telegram", fmt.Sprintf("频道「%s」同步结束（status=%s，读取 %d 条，新增 %d 条）", ch.Title, status, processed, uniqueAdded))
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"jobId":       jobID,
-		"state":       status,
-		"processed":   processed,
-		"found":       found,
-		"uniqueAdded": uniqueAdded,
-	})
+	WriteJSON(w, status, map[string]string{"jobId": id, "state": "failed", "detail": detail})
 }
 
 // POST /api/v1/telegram/index/recent
 func (s *Server) handleV6TelegramIndexRecent(w http.ResponseWriter, r *http.Request) {
 	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式已保护：当前实例禁止执行 Telegram 近期索引",
-		})
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式已禁止执行 Telegram 近期索引"})
 		return
 	}
-	jobID := "tgidx_" + randomHex(8)
-	channels := s.loadTelegramChannels(r.Context())
-	rows := make([]telegramIndexChannelProgress, 0, len(channels))
-	totalProcessed := 0
-	totalFound := 0
-	totalUnique := 0
-
+	if !s.lockTG(w) {
+		return
+	}
+	defer s.tgSyncMu.Unlock()
+	ctx := r.Context()
+	ss, err := s.telegramUserClient().SyncSession()
+	if err != nil {
+		writeTGError(w, "", err)
+		return
+	}
+	channels, err := s.telegramChannels(ctx)
+	if err != nil {
+		writeTGError(w, "", errTGStore)
+		return
+	}
+	id := "tgidx_" + randomHex(8)
+	st := telegramRecentIndexStatus{Running: true, State: "running", JobID: &id, Channels: []telegramIndexChannelProgress{}, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	raw, _ := json.Marshal(st)
+	if err := s.store.Runtime.Write(context.WithoutCancel(ctx), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO job_run(id,lane,job_kind,payload_json,status,created_at,updated_at) VALUES(?,'unattended','telegram_index_recent',?,'running',?,?)`, id, string(raw), st.UpdatedAt, st.UpdatedAt)
+		return err
+	}); err != nil {
+		writeTGError(w, "", errTGStore)
+		return
+	}
+	jobState, reason := "succeeded", ""
+	st.Running = false
+	st.State = "completed"
 	for _, ch := range channels {
 		if !ch.Enabled {
 			continue
 		}
-		proc, found, uniq, err := s.syncSingleTelegramChannel(r.Context(), ch, "recent_full")
-		st := "completed"
+		result, err := s.runTelegram(ctx, ss, ch, "recent_full", id, tgManual)
+		row := telegramIndexChannelProgress{ID: ch.ID, Title: ch.Title, State: "completed", ProcessedCount: result.Processed, ResourceCount: result.Found}
 		if err != nil {
-			st = "failed"
+			row.State = "failed"
+			st.State = "failed"
+			jobState, reason = "failed", "部分频道未完成，请检查频道状态"
 		}
-		totalProcessed += proc
-		totalFound += found
-		totalUnique += uniq
-		rows = append(rows, telegramIndexChannelProgress{
-			ID:             ch.ID,
-			Title:          ch.Title,
-			State:          st,
-			ProcessedCount: proc,
-			ResourceCount:  found,
-		})
+		st.ProcessedCount += result.Processed
+		st.ResourceCount += result.Found
+		st.UniqueResourceCount += result.Added
+		st.Channels = append(st.Channels, row)
 	}
-
-	now := time.Now().UTC().Format(time.RFC3339)
-	status := telegramRecentIndexStatus{
-		Running:             false,
-		State:               "completed",
-		JobID:               &jobID,
-		IndexedCount:        totalProcessed,
-		ProcessedCount:      totalProcessed,
-		ResourceCount:       totalFound,
-		UniqueResourceCount: totalUnique,
-		Channels:            rows,
-		UpdatedAt:           now,
+	st.IndexedCount = st.ProcessedCount
+	st.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	raw, _ = json.Marshal(st)
+	if err := s.store.Runtime.Write(context.Background(), func(ctx context.Context, tx *sql.Tx) error {
+		return finishTGJob(ctx, tx, id, jobState, reason, string(raw))
+	}); err != nil {
+		writeTGError(w, id, errTGStore)
+		return
 	}
-	s.saveTelegramTaskStatus(r.Context(), "recent_index", status)
-	s.logEvent("info", "telegram", fmt.Sprintf("Telegram 近期索引完成（%d 个频道，读取 %d 条，新增 %d 条）", len(rows), totalProcessed, totalUnique))
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"jobId": jobID,
-		"state": "completed",
-	})
+	if jobState == "failed" {
+		s.logEvent("WARNING", "telegram", reason)
+		WriteJSON(w, http.StatusBadGateway, map[string]string{"jobId": id, "state": "failed", "detail": reason})
+		return
+	}
+	WriteJSON(w, http.StatusAccepted, map[string]string{"jobId": id, "state": st.State})
 }
 
 // GET /api/v1/telegram/index/status
 func (s *Server) handleV6TelegramIndexStatus(w http.ResponseWriter, r *http.Request) {
 	var st telegramRecentIndexStatus
+	if s.store != nil && s.store.Runtime != nil {
+		var payload, state string
+		err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `SELECT payload_json,status FROM job_run WHERE job_kind='telegram_index_recent' ORDER BY rowid DESC LIMIT 1`).Scan(&payload, &state)
+		if err == nil {
+			if json.Unmarshal([]byte(payload), &st) != nil {
+				writeTGError(w, "", errTGStore)
+				return
+			}
+			if state == "failed" || state == "cancelled" {
+				st.Running = false
+				st.State = state
+			}
+			WriteJSON(w, http.StatusOK, st)
+			return
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			writeTGError(w, "", errTGStore)
+			return
+		}
+	}
 	if s.loadTelegramTaskStatus(r.Context(), "recent_index", &st) {
 		if st.Channels == nil {
 			st.Channels = []telegramIndexChannelProgress{}
@@ -1018,58 +983,72 @@ func (s *Server) handleV6TelegramIndexClear(w http.ResponseWriter, r *http.Reque
 		})
 		return
 	}
+	if !s.lockTG(w) {
+		return
+	}
+	defer s.tgSyncMu.Unlock()
+	s.tgEditMu.Lock()
+	defer s.tgEditMu.Unlock()
 	var req struct {
 		ChannelID *string `json:"channelId"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-
-	var targetCh *persistedTelegramChannel
-	if req.ChannelID != nil && strings.TrimSpace(*req.ChannelID) != "" {
-		ch, ok := s.findTelegramChannel(r.Context(), *req.ChannelID)
-		if !ok {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "清理参数无效"})
+		return
+	}
+	channels, err := s.telegramChannels(r.Context())
+	if err != nil {
+		writeTGError(w, "", errTGStore)
+		return
+	}
+	var target *persistedTelegramChannel
+	if req.ChannelID != nil {
+		id := strings.TrimSpace(*req.ChannelID)
+		for _, ch := range channels {
+			if id != "" && (id == ch.ID || id == ch.ChannelID) {
+				target = &ch
+				break
+			}
+		}
+		if target == nil {
 			WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "频道不存在"})
 			return
 		}
-		targetCh = &ch
+		channels = []persistedTelegramChannel{*target}
 	}
-
 	var cleared int64
-	if s.store != nil && s.store.Runtime != nil {
-		_ = s.store.Runtime.Write(r.Context(), func(wctx context.Context, tx *sql.Tx) error {
-			var res sql.Result
-			var err error
-			if targetCh != nil {
-				srcTitle := "tg:" + targetCh.Title
-				srcUser := "tg:@" + targetCh.Username
-				res, err = tx.ExecContext(wctx,
-					`DELETE FROM discovered_resource WHERE provider = 'telegram' AND (source_name = ? OR source_name = ?)`,
-					srcTitle, srcUser,
-				)
-			} else {
-				res, err = tx.ExecContext(wctx, `DELETE FROM discovered_resource WHERE provider = 'telegram'`)
+	err = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		query := "DELETE FROM discovered_resource WHERE provider='telegram'"
+		var args []any
+		if target != nil {
+			query += " AND source_name=?"
+			name := "tg:" + target.Title
+			if target.Username != "" {
+				name = "tg:@" + target.Username
 			}
-			if err == nil && res != nil {
-				cleared, _ = res.RowsAffected()
-			}
-			return err
-		})
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339)
-	if targetCh != nil {
-		targetCh.LastMessageID = 0
-		targetCh.MessageCount = 0
-		targetCh.ResourceCount = 0
-		targetCh.UpdatedAt = now
-		_ = s.saveTelegramChannel(r.Context(), *targetCh)
-	} else {
-		for _, ch := range s.loadTelegramChannels(r.Context()) {
-			ch.LastMessageID = 0
-			ch.MessageCount = 0
-			ch.ResourceCount = 0
-			ch.UpdatedAt = now
-			_ = s.saveTelegramChannel(r.Context(), ch)
+			args = append(args, name)
 		}
+		res, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		cleared, err = res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		for _, ch := range channels {
+			ch.LastMessageID, ch.MessageCount, ch.ResourceCount = 0, 0, 0
+			ch.LastSyncedAt = ""
+			ch.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			if err := saveTGCheckpoint(ctx, tx, ch); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		writeTGError(w, "", errTGStore)
+		return
 	}
 
 	jobID := "tgclr_" + randomHex(8)

@@ -43,7 +43,8 @@ type SessionStore interface {
 }
 
 type sessionStorageAdapter struct {
-	store SessionStore
+	store  SessionStore
+	runCtx context.Context
 }
 
 func (a *sessionStorageAdapter) LoadSession(ctx context.Context) ([]byte, error) {
@@ -60,6 +61,9 @@ func (a *sessionStorageAdapter) LoadSession(ctx context.Context) ([]byte, error)
 func (a *sessionStorageAdapter) StoreSession(ctx context.Context, data []byte) error {
 	if a.store == nil {
 		return nil
+	}
+	if a.runCtx != nil && a.runCtx.Err() != nil {
+		return a.runCtx.Err()
 	}
 	return a.store.SaveSession(ctx, data)
 }
@@ -106,8 +110,9 @@ type ChannelMessage struct {
 
 // UserClient manages a real MTProto user session (QR login, 2FA, channel resolution & history sync).
 type UserClient struct {
-	mu    sync.RWMutex
-	store SessionStore
+	mu         sync.RWMutex
+	generation uint64
+	store      SessionStore
 
 	state       AccountState
 	qrURL       string
@@ -188,6 +193,7 @@ func (c *UserClient) SetAuthorizedForTest(u *AccountUser) {
 	c.qrURL = ""
 	c.qrPNG = nil
 	c.qrExpiresAt = time.Time{}
+	c.generation++
 	c.state = AccountState{
 		Status:   "authorized",
 		LoggedIn: true,
@@ -263,7 +269,7 @@ func (c *UserClient) RestoreIfSessionExists(ctx context.Context, apiID int, apiH
 
 func (c *UserClient) runExistingSession(runCtx context.Context, apiID int, apiHash string) {
 	client := gotd.NewClient(apiID, apiHash, gotd.Options{
-		SessionStorage: &sessionStorageAdapter{store: c.store},
+		SessionStorage: &sessionStorageAdapter{store: c.store, runCtx: runCtx},
 	})
 	err := client.Run(runCtx, func(ctx context.Context) error {
 		st, err := client.Auth().Status(ctx)
@@ -272,18 +278,26 @@ func (c *UserClient) runExistingSession(runCtx context.Context, apiID int, apiHa
 		}
 		if !st.Authorized {
 			c.mu.Lock()
+			if runCtx.Err() != nil {
+				c.mu.Unlock()
+				return runCtx.Err()
+			}
 			c.state = AccountState{Status: "logged_out", LoggedIn: false}
 			c.api = nil
 			c.mu.Unlock()
 			return nil
 		}
 		self, _ := client.Self(ctx)
-		c.markAuthorized(client.API(), self)
+		c.markAuthorized(runCtx, client.API(), self)
 		<-ctx.Done()
 		return ctx.Err()
 	})
 	if err != nil && !errors.Is(err, context.Canceled) {
 		c.mu.Lock()
+		if runCtx.Err() != nil {
+			c.mu.Unlock()
+			return
+		}
 		if c.state.Status == "connecting" {
 			c.state = AccountState{Status: "logged_out", LoggedIn: false, Error: err.Error()}
 		}
@@ -320,7 +334,7 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash string) (Ac
 		dispatcher := tg.NewUpdateDispatcher()
 		loggedIn := qrlogin.OnLoginToken(dispatcher)
 		client := gotd.NewClient(apiID, apiHash, gotd.Options{
-			SessionStorage: &sessionStorageAdapter{store: c.store},
+			SessionStorage: &sessionStorageAdapter{store: c.store, runCtx: runCtx},
 			UpdateHandler:  dispatcher,
 		})
 
@@ -339,7 +353,7 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash string) (Ac
 			}
 			if status.Authorized {
 				self, _ := client.Self(mctx)
-				c.markAuthorized(client.API(), self)
+				c.markAuthorized(runCtx, client.API(), self)
 				signalReady(nil)
 				<-mctx.Done()
 				return mctx.Err()
@@ -355,6 +369,10 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash string) (Ac
 				}
 				exp := token.Expires().UTC()
 				c.mu.Lock()
+				if runCtx.Err() != nil {
+					c.mu.Unlock()
+					return runCtx.Err()
+				}
 				c.qrURL = token.URL()
 				c.qrPNG = pngBytes
 				c.qrExpiresAt = exp
@@ -371,6 +389,10 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash string) (Ac
 			if authErr != nil {
 				if tgerr.Is(authErr, "SESSION_PASSWORD_NEEDED") {
 					c.mu.Lock()
+					if runCtx.Err() != nil {
+						c.mu.Unlock()
+						return runCtx.Err()
+					}
 					c.qrURL = ""
 					c.qrPNG = nil
 					c.state = AccountState{Status: "password_required", LoggedIn: false}
@@ -390,7 +412,7 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash string) (Ac
 								continue
 							}
 							self, _ := client.Self(mctx)
-							c.markAuthorized(client.API(), self)
+							c.markAuthorized(runCtx, client.API(), self)
 							select {
 							case twoFAResCh <- nil:
 							default:
@@ -405,7 +427,7 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash string) (Ac
 			}
 
 			self, _ := client.Self(mctx)
-			c.markAuthorized(client.API(), self)
+			c.markAuthorized(runCtx, client.API(), self)
 			signalReady(nil)
 			<-mctx.Done()
 			return mctx.Err()
@@ -413,6 +435,10 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash string) (Ac
 
 		if err != nil && !errors.Is(err, context.Canceled) {
 			c.mu.Lock()
+			if runCtx.Err() != nil {
+				c.mu.Unlock()
+				return
+			}
 			c.api = nil
 			c.qrURL = ""
 			c.qrPNG = nil
@@ -435,7 +461,7 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash string) (Ac
 	}
 }
 
-func (c *UserClient) markAuthorized(api *tg.Client, self *tg.User) {
+func (c *UserClient) markAuthorized(runCtx context.Context, api *tg.Client, self *tg.User) {
 	var u *AccountUser
 	if self != nil {
 		u = &AccountUser{
@@ -448,10 +474,14 @@ func (c *UserClient) markAuthorized(api *tg.Client, self *tg.User) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if runCtx.Err() != nil {
+		return
+	}
 	c.api = api
 	c.qrURL = ""
 	c.qrPNG = nil
 	c.qrExpiresAt = time.Time{}
+	c.generation++
 	c.state = AccountState{
 		Status:   "authorized",
 		LoggedIn: true,
@@ -496,9 +526,11 @@ func (c *UserClient) Submit2FA(ctx context.Context, password string) (AccountSta
 
 // Logout signs out of Telegram, stops the background client, and removes the saved session.
 func (c *UserClient) Logout(ctx context.Context) error {
-	c.mu.RLock()
+	c.mu.Lock()
 	api := c.api
-	c.mu.RUnlock()
+	c.generation++
+	c.state = AccountState{Status: "logged_out"}
+	c.mu.Unlock()
 
 	if api != nil {
 		loCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -520,15 +552,16 @@ func (c *UserClient) Logout(ctx context.Context) error {
 
 func (c *UserClient) stopLocked() {
 	c.mu.Lock()
+	c.generation++
 	cancel := c.cancel
 	c.cancel = nil
 	c.api = nil
 	c.twoFACh = nil
 	c.twoFAResCh = nil
-	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	c.mu.Unlock()
 }
 
 // ParseChannelInput normalizes @username, short links, invite links, and -100 IDs.
@@ -747,19 +780,42 @@ func (c *UserClient) ResolveChannel(ctx context.Context, rawEntry string) Resolv
 	return ResolvedChannel{Raw: rawEntry, Title: rawEntry, Display: rawEntry, Status: "invalid", CanSave: false}
 }
 
-// FetchChannelMessages reads recent messages from a channel via MTProto and extracts resource links.
-func (c *UserClient) FetchChannelMessages(ctx context.Context, channelID, username string, accessHash int64, minID, limit int) ([]ChannelMessage, error) {
-	if c.FetchHook != nil {
-		return c.FetchHook(ctx, channelID, username, accessHash, minID, limit)
-	}
-	c.mu.RLock()
-	api := c.api
-	loggedIn := c.state.LoggedIn
-	c.mu.RUnlock()
+// SyncSession binds a read and its commit to the same authenticated client.
+// No lock is held while waiting on Telegram.
+type SyncSession struct {
+	client     *UserClient
+	generation uint64
+	UserID     int64
+	api        *tg.Client
+}
 
-	if !loggedIn || api == nil {
-		return nil, ErrNotAuthorized
+func (c *UserClient) SyncSession() (SyncSession, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.state.LoggedIn || c.state.Status != "authorized" || c.state.User == nil || c.state.User.ID <= 0 || (c.api == nil && c.FetchHook == nil) {
+		return SyncSession{}, ErrNotAuthorized
 	}
+	return SyncSession{c, c.generation, c.state.User.ID, c.api}, nil
+}
+
+func (ss SyncSession) WithCurrent(fn func() error) error {
+	c := ss.client
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.generation != ss.generation || c.api != ss.api || !c.state.LoggedIn || c.state.User == nil || c.state.User.ID != ss.UserID {
+		return ErrNotAuthorized
+	}
+	return fn()
+}
+
+func (ss SyncSession) FetchChannelMessages(ctx context.Context, channelID, username string, accessHash int64, minID, limit int) ([]ChannelMessage, error) {
+	if err := ss.WithCurrent(func() error { return ctx.Err() }); err != nil {
+		return nil, err
+	}
+	if hook := ss.client.FetchHook; hook != nil {
+		return hook(ctx, channelID, username, accessHash, minID, limit)
+	}
+	api := ss.api
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
@@ -791,11 +847,12 @@ func (c *UserClient) FetchChannelMessages(ctx context.Context, channelID, userna
 		return nil, fmt.Errorf("无法定位频道 %s（缺少 accessHash 或 username）", channelID)
 	}
 
-	hist, err := api.MessagesGetHistory(callCtx, &tg.MessagesGetHistoryRequest{
-		Peer:  peer,
-		MinID: minID,
-		Limit: limit,
-	})
+	if err := ss.WithCurrent(func() error { return callCtx.Err() }); err != nil {
+		return nil, err
+	}
+	req := historyRequest(peer, minID, limit)
+	hist, err := api.MessagesGetHistory(callCtx, req)
+
 	if err != nil {
 		return nil, err
 	}
@@ -808,12 +865,20 @@ func (c *UserClient) FetchChannelMessages(ctx context.Context, channelID, userna
 		rawMsgs = h.Messages
 	case *tg.MessagesChannelMessages:
 		rawMsgs = h.Messages
+	default:
+		return nil, errors.New("Telegram 消息响应异常")
 	}
 
 	out := make([]ChannelMessage, 0, len(rawMsgs))
 	for _, rm := range rawMsgs {
 		m, ok := rm.(*tg.Message)
 		if !ok {
+			if id := rm.GetID(); id > minID {
+				out = append(out, ChannelMessage{ID: id})
+			}
+			continue
+		}
+		if m.ID <= minID {
 			continue
 		}
 		var sb strings.Builder
@@ -846,4 +911,19 @@ func (c *UserClient) FetchChannelMessages(ctx context.Context, channelID, userna
 		})
 	}
 	return out, nil
+}
+
+func historyRequest(peer tg.InputPeerClass, minID, limit int) *tg.MessagesGetHistoryRequest {
+	req := &tg.MessagesGetHistoryRequest{
+		Peer:  peer,
+		MinID: minID,
+		Limit: limit,
+	}
+	// Telegram defaults to newest first. Take the window immediately above
+	// the checkpoint so a backlog larger than one page cannot be skipped.
+	if minID > 0 {
+		req.OffsetID = minID + 1
+		req.AddOffset = -limit
+	}
+	return req
 }

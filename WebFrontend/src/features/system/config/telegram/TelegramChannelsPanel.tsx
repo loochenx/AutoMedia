@@ -196,8 +196,18 @@ export function TelegramChannels() {
                           disabled: action.busy || !isEnabled,
                           onSelect: () =>
                             void action.run(
-                              () => post("/api/v1/telegram/sync", { channelId: channel.id, mode: "incremental" }),
-                              "同步已开始",
+                              async () => {
+                                try {
+                                  const result = await post<{ state?: string; detail?: string }>("/api/v1/telegram/sync", {
+                                    channelId: channel.id, mode: "incremental",
+                                  });
+                                  if (result.state === "failed") throw new Error(result.detail || "频道同步失败");
+                                  return result;
+                                } finally {
+                                  await client.invalidateQueries({ queryKey: ["telegram-channels"] });
+                                }
+                              },
+                              "频道同步完成",
                             ),
                         },
                         {

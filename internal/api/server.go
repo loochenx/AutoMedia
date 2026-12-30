@@ -32,6 +32,8 @@ type Server struct {
 	tmdbClient   *tmdb.Client
 	psClient     *pansou.Client
 	tgUserClient *telegram.UserClient
+	tgSyncMu     sync.Mutex
+	tgEditMu     sync.Mutex
 	v6           *v6CompatState
 	webDistDir   string
 	version      string
@@ -85,6 +87,9 @@ func (s *Server) AttachStore(store *db.DualStore) {
 // AttachOrchestrator wires the live v7 background orchestrator into API handlers.
 func (s *Server) AttachOrchestrator(orch *orchestrator.Orchestrator) {
 	s.orch = orch
+	if orch != nil {
+		orch.SetTelegramPlanner(s.planTelegramSync)
+	}
 	s.maybeRestoreTelegramSession(context.Background())
 }
 

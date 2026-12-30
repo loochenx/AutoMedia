@@ -205,10 +205,15 @@ func (s *Server) handleV6OperationsList(w http.ResponseWriter, r *http.Request) 
 		pansouReason = ""
 	}
 
+	_, tgErr := s.telegramUserClient().SyncSession()
+	tgReason := "需先登录 Telegram"
+	if shadow {
+		tgReason = shadowReason
+	}
 	items := []map[string]any{
 		buildOp("subscription.reconcile", "media", true, true, false, "*/15 * * * *", true, "", "", []string{"subscription_reconcile"}),
 		buildOp("resource.refresh", "resources", pansouReady, true, false, "0 */6 * * *", false, "", pansouReason, []string{"subscription_reconcile"}),
-		buildOp("telegram.index.recent", "resources", false, false, false, "", false, "telegram", "需先登录 Telegram", nil),
+		buildOp("telegram.index.recent", "resources", !shadow && tgErr == nil, false, false, "", false, "telegram", tgReason, []string{"telegram_index_recent"}),
 		buildOp("telegram.accesscode.backfill", "resources", false, false, false, "", false, "telegram", "需先登录 Telegram", nil),
 		buildOp("telegram.accesscode.reconcile", "resources", false, false, false, "", false, "telegram", "需先登录 Telegram", nil),
 		buildOp("temp.organize.preview", "maintenance", true, false, false, "", false, "", "", []string{"temp_organize_preview"}),
@@ -257,7 +262,10 @@ func (s *Server) handleV6OperationRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jobID, err = s.orch.EnqueuePreviewOp(ctx, strings.ReplaceAll(opID, ".", "_"), opID, "manual")
-	case "telegram.index.recent", "telegram.accesscode.backfill", "telegram.accesscode.reconcile":
+	case "telegram.index.recent":
+		s.handleV6TelegramIndexRecent(w, r)
+		return
+	case "telegram.accesscode.backfill", "telegram.accesscode.reconcile":
 		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "需先登录 Telegram"})
 		return
 	default:
