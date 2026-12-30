@@ -7,3 +7,6 @@ var CoreV1 string
 
 //go:embed runtime_v1.sql
 var RuntimeV1 string
+
+//go:embed runtime_telegram.sql
+var RuntimeTelegram string

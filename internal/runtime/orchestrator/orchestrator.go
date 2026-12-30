@@ -57,10 +57,11 @@ type Orchestrator struct {
 	cfg      Config
 	delivery DeliveryDeps
 
-	mu      sync.Mutex
-	stopCh  chan struct{}
-	doneCh  chan struct{}
-	started bool
+	mu              sync.Mutex
+	stopCh          chan struct{}
+	doneCh          chan struct{}
+	started         bool
+	telegramPlanner func(context.Context) (*jobcenter.Job, error)
 }
 
 func New(
@@ -121,7 +122,7 @@ func (o *Orchestrator) RecoverInterrupted(ctx context.Context) error {
 			`UPDATE acquisition_order SET status='failed',active_lock_key=NULL,failure_code='interrupted',
             failure_reason='上次任务已中断，请核对后重试',updated_at=? WHERE trigger_type='subscription' AND status IN ('queued','running')`,
 			`UPDATE job_run SET status='failed',last_error='服务重启，原任务已中断',updated_at=?
-             WHERE job_kind='subscription_reconcile' AND status IN ('queued','running')`,
+             WHERE job_kind IN ('subscription_reconcile','telegram_sync','telegram_index_recent') AND status IN ('queued','running')`,
 		}
 		for _, q := range statements {
 			if _, err := tx.ExecContext(ctx, q, now); err != nil {
@@ -130,6 +131,27 @@ func (o *Orchestrator) RecoverInterrupted(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// SetTelegramPlanner shares the existing sweep clock and unattended lane.
+func (o *Orchestrator) SetTelegramPlanner(plan func(context.Context) (*jobcenter.Job, error)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.telegramPlanner = plan
+}
+
+func (o *Orchestrator) enqueueTelegram(ctx context.Context) error {
+	o.mu.Lock()
+	plan := o.telegramPlanner
+	o.mu.Unlock()
+	if o.cfg.ShadowMode || plan == nil || o.jc == nil {
+		return nil
+	}
+	job, err := plan(ctx)
+	if err != nil || job == nil {
+		return err
+	}
+	return o.jc.Submit(*job)
 }
 
 // Start launches the periodic unattended subscription sweep loop.
@@ -153,6 +175,9 @@ func (o *Orchestrator) Start() {
 				return
 			case <-ticker.C:
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				if err := o.enqueueTelegram(ctx); err != nil {
+					slog.Warn("telegram scheduling failed", "error", err)
+				}
 				if _, err := o.EnqueueSweepAll(ctx); err != nil {
 					slog.Warn("periodic subscription sweep failed", "error", err)
 				}

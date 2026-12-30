@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TelegramAccount } from "../features/system/config/TelegramPanel";
+import { TelegramAccount, TelegramChannels } from "../features/system/config/TelegramPanel";
 
 function jsonResponse(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -59,6 +59,30 @@ describe("Telegram 登录交互", () => {
       await screen.findByText("无法连接 Telegram，请检查系统设置中的代理地址"),
     ).toBeInTheDocument();
     await waitFor(() => expect(button).not.toBeDisabled());
+  });
+
+  it.each([
+    ["failed", "频道同步失败"],
+    ["succeeded", "频道同步完成"],
+  ])("按单频道同步回执显示结果 %s", async (state, expected) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      switch (String(input)) {
+        case "/api/v1/telegram/account": return jsonResponse({ status: "authorized" });
+        case "/api/v1/telegram/channels": return jsonResponse([{ id: "a", title: "追剧", enabled: true }]);
+        case "/api/v1/telegram/sync": return jsonResponse({ state }, 202);
+        default: return jsonResponse({ state: "idle" });
+      }
+    }));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter><TelegramChannels /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "更多操作：追剧" }));
+    fireEvent.click(await screen.findByText("同步此频道"));
+    expect(await screen.findByText(expected)).toBeVisible();
+    expect(screen.queryByText("同步已开始")).not.toBeInTheDocument();
   });
 
   it("兼容后端 completed 登录状态", async () => {

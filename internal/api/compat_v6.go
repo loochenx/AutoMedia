@@ -1603,6 +1603,24 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 				}
 			}
 		}
+	case "telegram_sync", "telegram_index_recent":
+		module = "resources"
+		if kind == "telegram_sync" {
+			title = "Telegram 频道同步"
+			if name, _ := payload["title"].(string); name != "" {
+				title += " · " + name
+			}
+			summary, _ = payload["summary"].(string)
+		} else {
+			title = "Telegram 近期索引"
+			if n, ok := payload["processedCount"].(float64); ok {
+				added, _ := payload["uniqueResourceCount"].(float64)
+				summary = fmt.Sprintf("已读 %d 条消息，新增 %d 条资源", int(n), int(added))
+			}
+		}
+		if status == "failed" && lastErr != "" {
+			summary = lastErr
+		}
 	case "library_scan":
 		module = "library"
 		function = "scan"
