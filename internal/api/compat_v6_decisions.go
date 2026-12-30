@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"automedia/internal/adapter/pan115"
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/runtime/jobcenter"
 )
@@ -314,6 +315,9 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	unavailable := func() {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "暂时无法读取待办，请刷新后重试"})
+	}
 	allItems := make([]map[string]any, 0)
 	counts := map[string]int{
 		"all":      0,
@@ -332,12 +336,17 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 			ORDER BY updated_at DESC, id ASC
 			LIMIT 200
 		`)
-		if err == nil {
+		if err != nil {
+			unavailable()
+			return
+		}
+		{
 			defer rows.Close()
 			for rows.Next() {
 				var id, workID, epID, trigType, trigRef, stage, status, failCode, failReason, updatedAt string
 				if rows.Scan(&id, &workID, &epID, &trigType, &trigRef, &stage, &status, &failCode, &failReason, &updatedAt) != nil {
-					continue
+					unavailable()
+					return
 				}
 				kind := "job"
 				if trigType == "auto_upgrade" || trigType == "manual_wash" {
@@ -387,7 +396,7 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 				if failCode == "unknown_remote" {
 					// The transfer row below owns this decision and its original manifest.
 					var linked int
-					if s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM order_transfer_link l JOIN transfer_execution t ON t.id=l.transfer_id WHERE l.order_id=? AND t.state IN ('unknown_remote','polling','submitting')`, id).Scan(&linked) == nil && linked > 0 {
+					if s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM order_transfer_link l JOIN transfer_execution t ON t.id=l.transfer_id WHERE l.order_id=? AND (t.state='unknown_remote' OR (t.state='failed' AND t.error_code='unknown_remote') OR (t.state='polling' AND ?='waiting_user'))`, id, status).Scan(&linked) == nil && linked > 0 {
 						continue
 					}
 				}
@@ -438,50 +447,45 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 				}
 				allItems = append(allItems, item)
 			}
+			if rows.Err() != nil {
+				unavailable()
+				return
+			}
 		}
 
-		// 2. Unresolved transfer executions needing review
+		// A batch is evidence, not the decision owner for a failed order.
+		// Terminal attempts remain in transfer history. A linked order can still
+		// own a genuine source-selection decision (emitted above). Polling alone
+		// is background progress; only a held order makes it a human review.
 		tRows, tErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
-			SELECT id, source_url, state, error_code, error_message, updated_at
+			SELECT id, updated_at
 			FROM transfer_execution
-			WHERE state IN ('unknown_remote','polling')
-			   OR (state = 'failed'
-			       AND idempotency_key NOT LIKE '%/history/%'
-			       AND (
-			           NOT EXISTS (SELECT 1 FROM order_transfer_link l WHERE l.transfer_id = transfer_execution.id)
-			           OR EXISTS (
-			               SELECT 1 FROM order_transfer_link l
-			               JOIN acquisition_order o ON o.id = l.order_id
-			               WHERE l.transfer_id = transfer_execution.id AND o.status IN ('failed','waiting_user')
-			           )
-			       ))
+			WHERE state = 'unknown_remote' OR (state='failed' AND error_code='unknown_remote')
+			   OR (state = 'polling' AND EXISTS (
+			       SELECT 1 FROM order_transfer_link l
+			       JOIN acquisition_order o ON o.id = l.order_id
+			       WHERE l.transfer_id = transfer_execution.id
+			         AND o.status = 'waiting_user' AND o.failure_code = 'unknown_remote'))
 			ORDER BY updated_at DESC, id ASC
 			LIMIT 50
 		`)
-		if tErr == nil {
+		if tErr != nil {
+			unavailable()
+			return
+		}
+		{
 			defer tRows.Close()
 			for tRows.Next() {
-				var id, srcURL, state, errCode, errMsg, updatedAt string
-				if tRows.Scan(&id, &srcURL, &state, &errCode, &errMsg, &updatedAt) != nil {
-					continue
+				var id, updatedAt string
+				if tRows.Scan(&id, &updatedAt) != nil {
+					unavailable()
+					return
 				}
 				counts["transfer"]++
 				counts["all"]++
 				itemID := "transfer:" + id
 				if decisionIDFilter != "" && decisionIDFilter != itemID && decisionIDFilter != id {
 					continue
-				}
-				reason := strings.TrimSpace(errMsg)
-				if reason == "" {
-					if state == "unknown_remote" {
-						reason = "远端转存状态未知，需要人工核验"
-					} else {
-						reason = "转存批次失败，请查看详情"
-					}
-				}
-				trReview := "record"
-				if state == "unknown_remote" {
-					trReview = "timeout"
 				}
 				allItems = append(allItems, map[string]any{
 					"id":             itemID,
@@ -490,11 +494,15 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 					"ownerId":        id,
 					"itemId":         nil,
 					"title":          "转存批次 " + id,
-					"reason":         reason,
+					"reason":         "original_request",
 					"updatedAt":      updatedAt,
 					"fileEvidence":   nil,
-					"transferReview": trReview,
+					"transferReview": "timeout",
 				})
+			}
+			if tRows.Err() != nil {
+				unavailable()
+				return
 			}
 		}
 	}
@@ -1384,6 +1392,21 @@ func emptyToNil(s string) any {
 	return s
 }
 
+// Only project a recognized error from the local adapter. Provider free text can
+// contain a private link, access code, or filename, and is not a UI label.
+func localTransferFailureCategory(message string) string {
+	for _, known := range []struct{ prefix, category string }{
+		{pan115.ErrShareExpired.Error(), "share_expired"},
+		{pan115.ErrAccessCodeInvalid.Error(), "invalid_access_code"},
+		{pan115.ErrOfflineRejected.Error(), "offline_rejected"},
+	} {
+		if message == known.prefix || strings.HasPrefix(message, known.prefix+":") {
+			return known.category
+		}
+	}
+	return ""
+}
+
 func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) {
 	transferID := strings.TrimSpace(r.PathValue("id"))
 	if transferID == "" || s.store == nil || s.store.Runtime == nil {
@@ -1391,12 +1414,12 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var id, state, errCode, rawFiles, version, cid string
+	var id, state, errCode, errMessage, rawFiles, version, cid, dir string
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `
-		SELECT id, state, error_code, received_files_json,updated_at,isolated_dir_cid
+		SELECT id, state, error_code, error_message, received_files_json,updated_at,isolated_dir_cid,isolated_dir_path
 		FROM transfer_execution
 		WHERE id = ?
-	`, transferID).Scan(&id, &state, &errCode, &rawFiles, &version, &cid)
+	`, transferID).Scan(&id, &state, &errCode, &errMessage, &rawFiles, &version, &cid, &dir)
 	if err != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "转存批次不存在"})
 		return
@@ -1429,6 +1452,8 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 	linked := make([]map[string]any, 0)
 	var workTitle any
 	var singleSeason, singleEpisode any
+	receiptCount := 0
+	hasHeldOrder := false
 	subReq, subDeliv, upgReq, upgDeliv, upgRev := 0, 0, 0, 0, 0
 
 	lRows, lErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
@@ -1438,14 +1463,26 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 		WHERE l.transfer_id = ?
 		ORDER BY o.created_at ASC
 	`, transferID)
-	if lErr == nil {
+	unavailable := func() {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "暂时无法读取关联任务"})
+	}
+	if lErr != nil {
+		unavailable()
+		return
+	}
+	{
 		defer lRows.Close()
 		for lRows.Next() {
 			var oid, wid, epID, trigType, oStatus, oFailCode, orderVersion string
 			if lRows.Scan(&oid, &wid, &epID, &trigType, &oStatus, &oFailCode, &orderVersion) != nil {
-				continue
+				unavailable()
+				return
 			}
+			hasHeldOrder = hasHeldOrder || (oStatus == "waiting_user" && oFailCode == "unknown_remote" && orderVersion != "")
 			receipt := s.deliveryReceipt(r.Context(), epID, oid, transferID)
+			if receipt != "" {
+				receiptCount++
+			}
 			var sn, en int
 			var wt string
 			if s.store.Core != nil {
@@ -1482,6 +1519,10 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 				"taskVersion":         orderVersion,
 			})
 		}
+		if lRows.Err() != nil {
+			unavailable()
+			return
+		}
 	}
 	if len(linked) == 1 {
 		singleSeason = linked[0]["season"]
@@ -1491,14 +1532,16 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"id":         id,
 		"work_title": workTitle,
-		"canRecheck": !s.isShadowMode() && cid != "" && state == "unknown_remote", "transferVersion": version,
-		"single_season":  singleSeason,
-		"single_episode": singleEpisode,
-		"state":          state,
-		"failure_code":   emptyToNil(errCode),
+		"canRecheck": state == "unknown_remote" && hasHeldOrder && s.orch != nil && s.orch.CanInspectOriginal(id, dir, cid), "transferVersion": version,
+		"failureCategory": emptyToNil(localTransferFailureCategory(errMessage)),
+		"single_season":   singleSeason,
+		"single_episode":  singleEpisode,
+		"state":           state,
+		"failure_code":    emptyToNil(errCode),
 		"summary": map[string]any{
 			"files":                 len(items),
 			"subscriptionRequests":  subReq,
+			"deliveryReceipts":      receiptCount,
 			"subscriptionDelivered": subDeliv,
 			"upgradeRequests":       upgReq,
 			"upgradeCandidates":     0,

@@ -150,9 +150,12 @@ func TestRecheckRequiresCurrentDirectoryBindingAndNeverResubmits(t *testing.T) {
 	if runReview(t, o, reviewShare) == nil {
 		t.Fatal("ambiguous result reported success")
 	}
-	var id, order, version string
-	if err := o.store.Runtime.ReadDB().QueryRow(`SELECT t.id,l.order_id,t.updated_at FROM transfer_execution t JOIN order_transfer_link l ON l.transfer_id=t.id`).Scan(&id, &order, &version); err != nil {
+	var id, order, version, dir, cid string
+	if err := o.store.Runtime.ReadDB().QueryRow(`SELECT t.id,l.order_id,t.updated_at,t.isolated_dir_path,t.isolated_dir_cid FROM transfer_execution t JOIN order_transfer_link l ON l.transfer_id=t.id`).Scan(&id, &order, &version, &dir, &cid); err != nil {
 		t.Fatal(err)
+	}
+	if !o.CanInspectOriginal(id, dir, cid) || o.CanInspectOriginal(id, dir, "0") || o.CanInspectOriginal(id, "/unbound", cid) {
+		t.Fatal("incorrect directory recheck capability")
 	}
 	if _, err := o.RecheckTransfer(context.Background(), order, id, "stale"); err == nil {
 		t.Fatal("stale recheck allowed")

@@ -155,6 +155,12 @@ func (s *SQLiteIntentStore) RecordDirectory(ctx context.Context, transferID, dir
 	})
 }
 
+// CanInspectOriginal projects the same local binding preconditions as the command;
+// it never queries the provider.
+func (o *Orchestrator) CanInspectOriginal(id, directory, cid string) bool {
+	return !o.cfg.ShadowMode && o.getDelivery().Executor.CanInspectOriginal(id, directory, cid)
+}
+
 func (o *Orchestrator) RecheckTransfer(ctx context.Context, orderID, transferID, version string) (int, error) {
 	exec := o.getDelivery().Executor
 	if o.cfg.ShadowMode || exec == nil {

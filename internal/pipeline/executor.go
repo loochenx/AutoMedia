@@ -501,10 +501,15 @@ func isVideoFileName(name string) bool {
 	}
 }
 
+// CanInspectOriginal is an offline capability check for the exact bound directory.
+func (e *Executor) CanInspectOriginal(transferID, directory, cid string) bool {
+	return e != nil && e.paths != nil && e.storage != nil && e.coord != nil && cid != "" && cid != "0" && directory == e.paths.IsolatedTempDir(transferID)
+}
+
 // InspectOriginal lists only a previously bound transfer directory. It cannot create a
 // directory, submit a transfer, move files or infer a failed transfer from an empty list.
 func (e *Executor) InspectOriginal(ctx context.Context, transferID, directory, cid string) ([]storage.RemoteFile, error) {
-	if cid == "" || cid == "0" || directory != e.paths.IsolatedTempDir(transferID) {
+	if !e.CanInspectOriginal(transferID, directory, cid) {
 		return nil, fmt.Errorf("原目录绑定不完整")
 	}
 	var files []storage.RemoteFile

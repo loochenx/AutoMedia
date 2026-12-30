@@ -16,10 +16,12 @@ type Batch = {
   canRecheck?: boolean;
   transferVersion?: string;
   failure_code?: string | null;
+  failureCategory?: string | null;
   summary: {
     files: number;
     subscriptionRequests: number;
     subscriptionDelivered: number;
+    deliveryReceipts?: number;
     upgradeRequests: number;
     upgradeCandidates: number;
     upgradeReview: number;
@@ -53,6 +55,12 @@ const subscriptionState = (item: Batch["linked"][number]) =>
     ? "已交付，有 STRM 回执"
     : "本批次未见入库回执";
 
+const failureReasons: Record<string, string> = {
+  share_expired: "原分享已失效或取消。",
+  invalid_access_code: "原分享的访问码无效。",
+  offline_rejected: "原离线链接已被拒绝。",
+};
+
 export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id: string; onRun?: (run: string) => void; initiallyOpen?: boolean }) {
   const [open, setOpen] = useState(initiallyOpen);
   const batch = useQuery({
@@ -61,7 +69,11 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
     queryFn: () => api<Batch>("/api/v1/transfers/" + encodeURIComponent(id)),
   });
   const info = batch.data;
-  const pending = info?.linked.find(row => row.state === "waiting_user" && row.failure_code === "unknown_remote");
+  const linked = info?.linked ?? [];
+  const pending = linked.find(row => row.state === "waiting_user" && row.failure_code === "unknown_remote");
+  const uncertain = info?.state === "unknown_remote" || (info?.state === "failed" && info.failure_code === "unknown_remote");
+  const terminal = info?.state === "failed" && !uncertain;
+  const failureReason = info?.failureCategory ? failureReasons[info.failureCategory] : "";
   const recheck = useMutation({
     retry: false,
     mutationFn: async () => {
@@ -81,9 +93,15 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
         <>
           <div className="batch-summary-bar">
             {info.state && <span>本地获取记录：{storageStateLabel("transfers", info.state)}</span>}
-            <p>云端文件 <strong>{info.summary.files}</strong> 个 · 入库回执 <strong>{info.summary.subscriptionDelivered}</strong> 项</p>
+            <p>{info.summary.files ? <>云端文件 <strong>{info.summary.files}</strong> 个</> : "未记录云端文件"} · 入库回执 <strong>{info.summary.deliveryReceipts ?? info.summary.subscriptionDelivered}</strong> 项</p>
           </div>
-          {info.state === "unknown_remote" && <CardSection aria-label="核对转存">
+          {terminal && <p role="status">{failureReason}{linked.length
+            ? "这次获取已结束。后续处理请查看关联任务。"
+            : Array.isArray(info.linked) ? "这次获取已结束，没有关联任务，无需处理。" : "这次获取已结束。"}</p>}
+          {info.state === "polling" && <p role="status">{pending
+            ? "115 仍在处理，请在 115 查看原下载记录。不要重复转存。"
+            : "115 仍在处理，无需重新提交。"}</p>}
+          {uncertain && <CardSection aria-label="核对转存">
             <p>115 尚未确认转存结果，已暂停重复下载。</p>
             {info.canRecheck && pending?.taskVersion && info.transferVersion
               ? <Button type="button" variant="outline" disabled={recheck.isPending || batch.isFetching} onClick={() => recheck.mutate()}>
@@ -91,7 +109,7 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
               </Button>
               : <p>请在 115 查看原下载记录。</p>}
             {recheck.error && <p role="alert">{recheck.error.message}</p>}
-            {recheck.isSuccess && <p role="status">已更新原目录清单，未重新下载。</p>}
+            {recheck.isSuccess && <p role="status">已读取原目录清单，未重新转存。</p>}
           </CardSection>}
           {info.summary.subscriptionRequests > 0 && (
             <CardSection aria-label="订阅交付">
@@ -100,19 +118,26 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
                 <span className="muted">订阅任务 {info.summary.subscriptionRequests} 项</span>
               </div>
               <ul className="storage-list">
-                {info.linked.map(item => (
+                {linked.map(item => (
                   <li className="list-row storage-row" key={item.id}>
                     <span>
                       <strong>{item.episode > 0 ? `第 ${item.season} 季第 ${item.episode} 集` : "电影"}</strong>
                       {" · "}
                       {subscriptionState(item)}
                     </span>
+                    {terminal && <Link to={"/jobs/" + encodeURIComponent("media:" + item.id)}>查看关联任务</Link>}
                     <EpisodeFactsDisclosure taskId={item.id} batchId={id}/>
                   </li>
                 ))}
               </ul>
             </CardSection>
           )}
+          {terminal && !info.summary.subscriptionRequests && linked.length > 0 &&
+            <ul className="storage-list">{linked.map(item => <li key={item.id}>
+              <Link to={"/jobs/" + encodeURIComponent("media:" + item.id)}>
+                {item.episode > 0 ? `第 ${item.episode} 集 · 查看关联任务` : "查看关联任务"}
+              </Link>
+            </li>)}</ul>}
           {info.summary.upgradeRequests > 0 && (
             <CardSection aria-label="洗版候选">
               <div className="panel-head">
