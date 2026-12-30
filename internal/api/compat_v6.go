@@ -296,6 +296,8 @@ func (s *Server) telegramComponentStatus(ctx context.Context) map[string]any {
 }
 
 func (s *Server) handleV6Readyz(w http.ResponseWriter, r *http.Request) {
+	// Update clients must observe the live worker, even behind a reverse proxy.
+	w.Header().Set("Cache-Control", "no-store")
 	comps, ready := s.v6Components(r.Context())
 	code := http.StatusOK
 	if !ready {
@@ -401,6 +403,7 @@ func (s *Server) handleV6SystemStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleV6SystemVersion(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	WriteJSON(w, http.StatusOK, map[string]string{
 		"version":      strings.TrimPrefix(s.installedVersion(), "v"),
 		"architecture": "Go + Dual SQLite WAL",

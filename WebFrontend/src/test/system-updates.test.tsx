@@ -24,6 +24,14 @@ beforeEach(() => { localStorage.clear(); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("系统更新", () => {
+  it.each([
+    ["v7.0.5", true], ["v7.0.6", false], ["7.0.6", false], [null, false], ["dev", false],
+  ] as const)("仅在热更新后提示基础镜像差异 %s", async (nativeImageVersion, show) => {
+    mount({ available: true, connected: true, updateMode: "nas", suiteVersion: "v7.0.6", nativeImageVersion });
+    expect(await screen.findByText("运行版本 v7.0.6")).toBeVisible();
+    expect(Boolean(screen.queryByText(/基础镜像/))).toBe(show);
+  });
+
   it("飞牛模式仅手动查正式版，失败后不把上次结果当成最新", async () => {
     const status = { available: true, connected: true, updateMode: "nas", suiteVersion: "v7.0.4" };
     let fail = false;

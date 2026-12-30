@@ -178,6 +178,7 @@ function NasUpdates({ value, offline, refreshing, refresh }: {
   const busy = install.isPending || !!waiting || done;
   const installLabel = method === "web" ? "安装网页更新" : "安装并重启应用";
   const version = done && install.data ? install.data.version : value.suiteVersion === "dev" ? "开发版" : updateVersionLabel(value.suiteVersion);
+  const image = updateVersionLabel(value.nativeImageVersion);
   const state = !busy && !install.isError && !offline && !check.isPending && !check.isError && value.checkedAt && value.targetVersion
     ? value.nasVersionState : undefined;
   const target = updateVersionLabel(value.targetVersion);
@@ -196,6 +197,8 @@ function NasUpdates({ value, offline, refreshing, refresh }: {
       <div className="section-heading"><h2>AutoMedia</h2>
         <span>{offline ? "上次读取" : "运行版本"} {version}</span>
       </div>
+      {image.startsWith("v7.") && version.startsWith("v7.") && image !== version &&
+        <p className="muted">基础镜像 {image}，重建容器前请先更新镜像。</p>}
       {done || rolledBack ? <div className="update-path">
         {rolledBack ? <p role="alert">新进程启动失败，已恢复原版本。</p>
           : <p role="status">已更新至 {install.data?.version}</p>}
