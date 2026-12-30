@@ -61,7 +61,7 @@ var fields = map[string]field{
 	"tmdbAPIKey":             f("text", "", "AUTOMEDIA_TMDB_API_KEY", private|onRestart),
 	"tmdbAPIBaseURL":         f("url", "https://api.themoviedb.org/3", "AUTOMEDIA_TMDB_BASE_URL", onRestart),
 	"tmdbUseProxy":           f("bool", false, "AUTOMEDIA_TMDB_USE_PROXY", onRestart),
-	"httpProxy":              f("proxy", "", "HTTP_PROXY HTTPS_PROXY", private|onRestart),
+	"httpProxy":              f("proxy", "", "HTTP_PROXY HTTPS_PROXY http_proxy https_proxy", private|onRestart),
 	"pansouAPIAddress":       f("url", "", "AUTOMEDIA_PANSOU_URL", onRestart),
 	"pansouToken":            f("text", "", "AUTOMEDIA_PANSOU_TOKEN", private|onRestart),
 	"embyURL":                f("url", "", "AUTOMEDIA_EMBY_URL", onRestart),

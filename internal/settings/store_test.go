@@ -399,3 +399,54 @@ func TestProxyIsValidForAllConsumersBeforeBootstrapAndSave(t *testing.T) {
 		}
 	}
 }
+
+func TestBootstrapLegacyProxyCaseAliasesPreserveSingleTruth(t *testing.T) {
+	ctx := context.Background()
+	const valid = "http://user:fixture-only@127.0.0.1:23456"
+	for _, envs := range []map[string]string{
+		{"http_proxy": valid},
+		{"https_proxy": valid},
+		{"HTTP_PROXY": " ", "https_proxy": valid},
+		{"HTTP_PROXY": valid, "HTTPS_PROXY": valid, "https_proxy": " " + valid + " ", "http_proxy": valid},
+	} {
+		s, _ := openStore(t, t.TempDir())
+		st := boot(t, s, env(envs))
+		if st.String("httpProxy") != valid || st.State("httpProxy") != "stored" || st.Source("httpProxy") != "legacy-env" || !st.Public()["httpProxy"].Configured || st.Public()["httpProxy"].Value != nil {
+			t.Fatal("case alias lost, changed or exposed")
+		}
+		changed, e := s.Apply(ctx, st.Revision, []Change{{Key: "httpProxy", Clear: true}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		again := boot(t, s, func(string) (string, bool) { t.Fatal("clear must never consult deployment aliases"); return "", false })
+		if again.String("httpProxy") != "" || again.State("httpProxy") != "cleared" || again.Revision != changed.Revision {
+			t.Fatal("clear was overridden after bootstrap")
+		}
+	}
+	for _, envs := range []map[string]string{
+		{"HTTP_PROXY": valid, "https_proxy": "http://user:conflict-only@127.0.0.1:12345"},
+		{"http_proxy": valid, "https_proxy": "http://user:conflict-only@127.0.0.1:12345"},
+	} {
+		s, ds := openStore(t, t.TempDir())
+		if _, e := s.Bootstrap(ctx, env(envs)); !errors.Is(e, ErrInvalid) || strings.Contains(e.Error(), "fixture-only") || strings.Contains(e.Error(), "conflict-only") {
+			t.Fatal("conflicting aliases must fail without leaking values")
+		}
+		if scalar(t, ds, "SELECT count(*) FROM app_config") != "0" {
+			t.Fatal("proxy conflict partially persisted")
+		}
+	}
+	for _, legacy := range []string{"", valid} {
+		s, ds := openStore(t, t.TempDir())
+		raw, _ := json.Marshal(map[string]string{"httpProxy": legacy})
+		sqlWrite(t, ds, "INSERT INTO app_config(section,key,value_json,updated_at) VALUES ('runtime_settings','v7',?,'old')", string(raw))
+		// Existing DB data, including a clear, wins even if old deployment
+		// values conflict. The persisted owner is the sole source of truth.
+		st := boot(t, s, env(map[string]string{"HTTP_PROXY": valid, "https_proxy": "http://127.0.0.1:9999"}))
+		if st.String("httpProxy") != legacy || st.Source("httpProxy") != "legacy-v7" {
+			t.Fatal("legacy setting overwritten by deployment aliases")
+		}
+		if legacy == "" && st.State("httpProxy") != "cleared" {
+			t.Fatal("legacy clear lost")
+		}
+	}
+}
