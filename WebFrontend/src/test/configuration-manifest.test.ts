@@ -25,3 +25,18 @@ it("只读部署凭据即便错误宣称可编辑也不能修改",()=>{
   expect(revisioned(snapshot)).toBe(true);
   expect(revisioned({...snapshot,fields:{tempDir:{...ordinary,editable:undefined}}})).toBe(false);
 });
+it("客户端按字段和值双重白名单检查，不把错误类型、未支持字段或未识别字段传给服务器",()=>{
+  const kinds=["httpProxy","privateFutureSetting","logBufferSize","tmdbUseProxy","targetDir","resourcePrewarmScope"];
+  const s={...snapshot,fields:{...snapshot.fields,...Object.fromEntries(kinds.map(k=>[k,ordinary]))},portableKeys:[...snapshot.portableKeys,...kinds]};
+  for(const settings of [{httpProxy:"secret"},{privateFutureSetting:"secret"},{logBufferSize:"secret"},{logBufferSize:1.23},{tmdbUseProxy:"true"},{targetDir:"https://example.invalid/token"},{targetDir:"/a/../b"},{resourcePrewarmScope:"disabled"}]){
+    expect(()=>parseManifest(file(settings),s)).toThrow();
+  }
+  expect(()=>parseManifest(file({logBufferSize:3000,tmdbUseProxy:false,targetDir:"/Media"}),s)).not.toThrow();
+  expect(()=>parseManifest(file({logBufferSize:3000}),{...s,fields:{...s.fields,logBufferSize:{...ordinary,supported:false}}})).toThrow();
+});
+it("脱敏说明不能重复或与可导入设置重叠",()=>{
+  const omission={key:"tempDir",configured:true,reason:"not_portable"};
+  for(const [settings,omissions] of [[{tempDir:"/media"},[omission]],[{},[omission,omission]]]){
+    expect(()=>checkManifest({format:manifestFormat,settings,omissions},snapshot)).toThrow();
+  }
+});
