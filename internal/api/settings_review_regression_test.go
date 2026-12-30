@@ -138,7 +138,14 @@ func TestConfigReviewOldTGProcessCannotReadOrClearNewSession(t *testing.T) {
 }
 func TestConfigReviewMalformedDiagnosticsNeverFallback(t *testing.T) {
 	var hits atomic.Int64
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); fmt.Fprint(w, `{"status":"ok"}`) }))
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/configuration" {
+			fmt.Fprint(w, `{"images":{"base_url":"https://images.fixture.invalid/","poster_sizes":["original"]}}`)
+			return
+		}
+		fmt.Fprint(w, `{"status":"ok"}`)
+	}))
 	defer fake.Close()
 	s, _, c, csrf := settingsHTTP(t)
 	s.AttachClients(tmdb.NewClient(tmdb.Config{APIKey: "fixture", BaseURL: fake.URL}), pansou.NewClient(pansou.Config{BaseURL: fake.URL}))
@@ -161,5 +168,63 @@ func TestConfigReviewMalformedDiagnosticsNeverFallback(t *testing.T) {
 	}
 	if hits.Load() != 2 {
 		t.Fatal("valid requests failed", hits.Load())
+	}
+}
+
+func TestConfigReviewProviderHealthUsesActualReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, body, message string
+		code                          int
+		ok                            bool
+	}{
+		{"tmdb landing", "tmdb", "<html>fixture-secret</html>", "有效的 TMDB 配置响应", 200, false},
+		{"tmdb arbitrary json", "tmdb", `{}`, "有效的 TMDB 配置响应", 200, false},
+		{"tmdb missing required data", "tmdb", `{"images":{"base_url":"https://images.fixture.invalid/"}}`, "有效的 TMDB 配置响应", 200, false},
+		{"tmdb auth http", "tmdb", `{"status_message":"fixture-secret"}`, "拒绝凭据", 401, false},
+		{"tmdb auth status", "tmdb", `{"success":false,"status_code":7,"status_message":"fixture-secret"}`, "拒绝凭据", 200, false},
+		{"tmdb rate", "tmdb", `{"status_message":"fixture-secret"}`, "请求受限", 429, false},
+		{"tmdb remote unavailable", "tmdb", "fixture-secret", "连接失败", 503, false},
+		{"tmdb valid", "tmdb", `{"images":{"secure_base_url":"https://images.fixture.invalid/","poster_sizes":["w185","original"]},"change_keys":["title"]}`, "连接正常", 200, true},
+		{"pansou landing", "pansou", "<html>fixture-secret</html>", "有效的盘搜健康响应", 200, false},
+		{"pansou arbitrary json", "pansou", `{}`, "有效的盘搜健康响应", 200, false},
+		{"pansou malformed count", "pansou", `{"status":"ok","plugin_count":"fixture-secret"}`, "有效的盘搜健康响应", 200, false},
+		{"pansou unhealthy", "pansou", `{"status":"unhealthy","message":"fixture-secret"}`, "未正常运行", 200, false},
+		{"pansou contradictory failure", "pansou", `{"status":"ok","success":false,"message":"fixture-secret"}`, "未正常运行", 200, false},
+		{"pansou auth http", "pansou", `{"message":"fixture-secret"}`, "拒绝访问", 403, false},
+		{"pansou rate", "pansou", "fixture-secret", "请求受限", 429, false},
+		{"pansou remote unavailable", "pansou", "fixture-secret", "连接失败", 503, false},
+		{"pansou valid public", "pansou", `{"status":"ok","auth_enabled":true,"plugin_count":2,"channels_count":1,"channels":["demo"]}`, "凭据未验证", 200, true},
+		{"pansou valid legacy counts", "pansou", `{"status":"ok","liveness":{"plugin_total":2,"channel_total":1}}`, "服务响应正常 · 2 个插件 · 1 个频道", 200, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				want := "/configuration"
+				if tc.provider == "pansou" {
+					want = "/api/health"
+				}
+				if r.Method != "GET" || r.URL.Path != want {
+					t.Errorf("unexpected diagnostic method or path")
+				}
+				w.WriteHeader(tc.code)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer fake.Close()
+			s, _, c, csrf := settingsHTTP(t)
+			s.AttachClients(tmdb.NewClient(tmdb.Config{APIKey: "fixture-secret-key", BaseURL: fake.URL}), pansou.NewClient(pansou.Config{Token: "fixture-secret-token", BaseURL: fake.URL}))
+			w := configReq(s, "POST", settingsPath+"/test/"+tc.provider, "{}", c, csrf)
+			var v struct {
+				Status, Message           string
+				PluginCount, ChannelCount int
+			}
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil || (v.Status == "ok") != tc.ok || !strings.Contains(v.Message, tc.message) ||
+				strings.Contains(w.Body.String(), "fixture-secret") || strings.Contains(w.Body.String(), fake.URL) || hits.Load() != 1 {
+				t.Fatalf("incorrect or unsafe probe result status=%d result=%s requests=%d", w.Code, v.Status, hits.Load())
+			}
+			if tc.name == "pansou valid legacy counts" && (v.PluginCount != 2 || v.ChannelCount != 1) {
+				t.Fatalf("lost compatible counts")
+			}
+		})
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+)
+
+// Stable probe errors never include the request URL (which contains the API key)
+// or an upstream body. Callers may present a safe, specific result.
+var (
+	ErrAuthRejected    = errors.New("tmdb authentication rejected")
+	ErrInvalidResponse = errors.New("tmdb invalid configuration response")
+	ErrUnavailable     = errors.New("tmdb service unavailable")
+	ErrRateLimited     = errors.New("tmdb rate limited")
 )
 
 // Config configures the TMDB v3 HTTP client.
@@ -145,7 +155,13 @@ func (c *Client) getJSON(ctx context.Context, path string, params url.Values) ([
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, ErrAuthRejected
+	case http.StatusTooManyRequests:
+		return nil, ErrRateLimited
+	default:
 		return nil, fmt.Errorf("tmdb %s returned http %d", path, resp.StatusCode)
 	}
 	return raw, nil
@@ -393,7 +409,58 @@ func (c *Client) TVSeasonEpisodes(ctx context.Context, tmdbID, seasonNumber int)
 	return payload.Episodes, nil
 }
 
+// Ping verifies the documented /configuration shape instead of accepting
+// HTML login pages, reverse-proxy landing pages or arbitrary HTTP 200 JSON.
+// https://developer.themoviedb.org/reference/configuration-details
 func (c *Client) Ping(ctx context.Context) error {
-	_, err := c.getJSON(ctx, "/configuration", nil)
-	return err
+	raw, err := c.getJSON(ctx, "/configuration", nil)
+	if err != nil {
+		if errors.Is(err, ErrAuthRejected) || errors.Is(err, ErrRateLimited) {
+			return err
+		}
+		return ErrUnavailable
+	}
+	var payload struct {
+		Success    *bool `json:"success"`
+		StatusCode *int  `json:"status_code"`
+		Images     *struct {
+			BaseURL       string   `json:"base_url"`
+			SecureBaseURL string   `json:"secure_base_url"`
+			PosterSizes   []string `json:"poster_sizes"`
+		} `json:"images"`
+	}
+	if json.Unmarshal(raw, &payload) != nil {
+		return ErrInvalidResponse
+	}
+	if payload.StatusCode != nil && *payload.StatusCode != 1 {
+		// TMDB documents authentication failure codes independently of HTTP.
+		switch *payload.StatusCode {
+		case 3, 7, 10, 14, 16, 17, 30, 31, 32, 33, 35, 36, 38, 39, 45:
+			return ErrAuthRejected
+		case 25:
+			return ErrRateLimited
+		default:
+			return ErrUnavailable
+		}
+	}
+	if payload.Success != nil && !*payload.Success {
+		return ErrUnavailable
+	}
+	if payload.Images == nil ||
+		(!imageBaseURL(payload.Images.BaseURL) && !imageBaseURL(payload.Images.SecureBaseURL)) ||
+		len(payload.Images.PosterSizes) == 0 {
+		return ErrInvalidResponse
+	}
+	for _, size := range payload.Images.PosterSizes {
+		if strings.TrimSpace(size) == "" {
+			return ErrInvalidResponse
+		}
+	}
+	return nil
+}
+
+func imageBaseURL(value string) bool {
+	u, err := url.Parse(value)
+	return err == nil && u.Hostname() != "" && u.User == nil &&
+		(u.Scheme == "http" || u.Scheme == "https")
 }

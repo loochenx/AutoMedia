@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -108,7 +109,7 @@ func (s *Server) handleV6TestPansou(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		WriteJSON(w, http.StatusOK, map[string]any{
 			"status":       "error",
-			"message":      "盘搜连接失败",
+			"message":      pansouProbeError(err),
 			"authEnabled":  false,
 			"pluginCount":  0,
 			"channelCount": 0,
@@ -125,9 +126,13 @@ func (s *Server) handleV6TestPansou(w http.ResponseWriter, r *http.Request) {
 	if channels == nil {
 		channels = []string{}
 	}
+	message := fmt.Sprintf("服务响应正常 · %d 个插件 · %d 个频道", info.PluginCount, info.ChannelCount)
+	if info.AuthEnabled {
+		message += " · 凭据未验证"
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"status":       "ok",
-		"message":      fmt.Sprintf("连接正常 · %d 个插件 · %d 个频道", info.PluginCount, info.ChannelCount),
+		"message":      message,
 		"authEnabled":  info.AuthEnabled,
 		"pluginCount":  info.PluginCount,
 		"channelCount": info.ChannelCount,
@@ -207,7 +212,7 @@ func (s *Server) handleV6TestTMDB(w http.ResponseWriter, r *http.Request) {
 	if err := client.Ping(ctx); err != nil {
 		WriteJSON(w, http.StatusOK, map[string]any{
 			"status":  "error",
-			"message": "TMDB 连接失败",
+			"message": tmdbProbeError(err),
 		})
 		return
 	}
@@ -219,4 +224,33 @@ func (s *Server) handleV6TestTMDB(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleV6TestTelegram(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusNotImplemented, map[string]string{"status": "unsupported", "message": "当前版本不支持验证机器人连接；未发送测试消息。"})
+}
+
+// Never forward an upstream error, body, URL or credential to the browser.
+func pansouProbeError(err error) string {
+	switch {
+	case errors.Is(err, pansou.ErrAuthRejected):
+		return "盘搜拒绝访问，请检查认证配置"
+	case errors.Is(err, pansou.ErrRateLimited):
+		return "盘搜请求受限，请稍后再试"
+	case errors.Is(err, pansou.ErrInvalidResponse):
+		return "未收到有效的盘搜健康响应"
+	case errors.Is(err, pansou.ErrUnhealthy):
+		return "盘搜服务未正常运行"
+	default:
+		return "盘搜连接失败"
+	}
+}
+
+func tmdbProbeError(err error) string {
+	switch {
+	case errors.Is(err, tmdb.ErrAuthRejected):
+		return "TMDB 拒绝凭据，请检查 API Key"
+	case errors.Is(err, tmdb.ErrRateLimited):
+		return "TMDB 请求受限，请稍后再试"
+	case errors.Is(err, tmdb.ErrInvalidResponse):
+		return "未收到有效的 TMDB 配置响应"
+	default:
+		return "TMDB 连接失败"
+	}
 }
