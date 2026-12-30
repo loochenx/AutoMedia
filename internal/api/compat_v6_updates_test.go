@@ -17,6 +17,33 @@ import (
 	"automedia/internal/storage/db"
 )
 
+func TestUpdateDrainKeepsReadsAvailableAndRejectsNewWrites(t *testing.T) {
+	t.Setenv("AUTOMEDIA_AUTH_DISABLED", "true")
+	lm := lifecycle.NewManager()
+	h := NewServer(lm, NewSSEHub(), nil, "", "7.0.1").Handler()
+	lm.Register("waiting for jobs", func(context.Context) error {
+		for _, test := range []struct {
+			method, path string
+			want         int
+		}{
+			{"GET", "/api/v1/system/updates", 200},
+			{"GET", "/api/v7/health", 200},
+			{"POST", "/api/v1/system/updates/run", 503},
+			{"DELETE", "/api/v1/unknown", 503},
+		} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(test.method, test.path, nil))
+			if rec.Code != test.want {
+				t.Errorf("%s %s: got %d, want %d", test.method, test.path, rec.Code, test.want)
+			}
+		}
+		return nil
+	})
+	if err := lm.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestV6JobPrefixLibraryOptionsAndSystemUpdates(t *testing.T) {
 	t.Setenv("AUTOMEDIA_AUTH_DISABLED", "true")
 	ctx := context.Background()

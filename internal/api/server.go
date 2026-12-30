@@ -124,7 +124,8 @@ func (s *Server) AttachUpdates(m *hotupdate.Manager) { s.hot = m }
 
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.hot != nil && s.hot.Switching() && r.Method != "GET" && r.Method != "HEAD" {
+		draining := s.lifecycle != nil && s.lifecycle.IsDraining() || s.hot != nil && s.hot.Switching()
+		if draining && r.Method != "GET" && r.Method != "HEAD" {
 			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "正在切换应用，请稍后重试。"})
 			return
 		}

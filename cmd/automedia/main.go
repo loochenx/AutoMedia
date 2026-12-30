@@ -105,7 +105,6 @@ func main() {
 
 	jc := jobcenter.New(jobcenter.DefaultConfig())
 	jc.Start(2, 2)
-	lm.Register("jobcenter", jc.Drain)
 
 	var psClient *pansou.Client
 	if psURL := os.Getenv("AUTOMEDIA_PANSOU_URL"); psURL != "" {
@@ -248,8 +247,11 @@ func main() {
 		}()
 	}
 
-	lm.Register("orchestrator", orch.Stop)
+	// Hooks run in reverse. Keep reads, progress events and playback available
+	// while the last accepted jobs finish, then close both HTTP listeners.
 	lm.Register("event streams", func(context.Context) error { sse.Stop(); return nil })
+	lm.Register("jobcenter", jc.Drain)
+	lm.Register("orchestrator", orch.Stop)
 	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("AutoMedia v7 Go runtime starting", "addr", addr, "version", version, "data_dir", dataDir, "web_dist", webDist)
