@@ -242,6 +242,24 @@ func pansouProbeError(err error) string {
 	}
 }
 
+// Ordinary candidate searches and link checks share the same safe
+// provider categories. Never expose config URLs, credentials or raw messages.
+func pansouOperationError(err error) string {
+	var status *pansou.HTTPStatusError
+	switch {
+	case errors.Is(err, pansou.ErrAuthRejected):
+		return "请检查盘搜认证配置"
+	case errors.Is(err, pansou.ErrRateLimited):
+		return "请求受限，请稍后再试"
+	case errors.Is(err, pansou.ErrInvalidResponse):
+		return "服务返回格式错误"
+	case errors.As(err, &status):
+		return fmt.Sprintf("服务返回 HTTP %d", status.Code)
+	default:
+		return "服务暂不可用"
+	}
+}
+
 func tmdbProbeError(err error) string {
 	switch {
 	case errors.Is(err, tmdb.ErrAuthRejected):

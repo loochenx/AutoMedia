@@ -2117,7 +2117,7 @@ func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	results, err := s.psClient.CheckLinks(ctx, checkReq)
 	if err != nil {
-		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("链接校验失败：%v", err)})
+		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "链接校验失败：" + pansouOperationError(err)})
 		return
 	}
 
