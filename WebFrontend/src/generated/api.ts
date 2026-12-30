@@ -8827,6 +8827,11 @@ export interface components {
              */
             intervalHours?: 24;
             nasMigration?: components["schemas"]["NasMigrationReport"] | null;
+            /**
+             * @description Comparison with the verified v7 image. Omitted until a successful check.
+             * @enum {string}
+             */
+            nasVersionState?: "available" | "current" | "ahead" | "unknown";
             /** Nativeimageversion */
             nativeImageVersion?: string | null;
             /** Plantoken */
@@ -8842,7 +8847,7 @@ export interface components {
             /** Targetversion */
             targetVersion?: string | null;
             /**
-             * @description Image updates are managed by the NAS. Omitted for legacy controllers.
+             * @description v7 standalone image with optional compatible web or application update. Omitted for legacy controllers.
              * @enum {string}
              */
             updateMode?: "nas";
@@ -15433,6 +15438,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description NAS stable image check */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemUpdateView"];
+                };
+            };
             /** @description Successful Response */
             202: {
                 headers: {
@@ -15442,7 +15456,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpdateAccepted"];
                 };
             };
-            /** @description Image managed by the NAS */
+            /** @description Another check is in progress */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -15460,6 +15474,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Unable to verify stable image */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
                 };
             };
         };
@@ -15642,16 +15667,29 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Web resources switched */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemUpdateView"];
+                };
+            };
             /** @description Successful Response */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UpdateAccepted"];
+                    "application/json": components["schemas"]["UpdateAccepted"] | {
+                        /** @enum {string} */
+                        status: "accepted";
+                        targetVersion: string;
+                    };
                 };
             };
-            /** @description Image managed by the NAS */
+            /** @description Plan changed, unavailable or installation already in progress */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -15669,6 +15707,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Download or verification failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
                 };
             };
         };

@@ -33,6 +33,7 @@ type Center struct {
 	expressCh    chan Job
 	unattendedCh chan Job
 
+	submitMu sync.RWMutex
 	draining atomic.Bool
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -114,6 +115,8 @@ func (c *Center) worker(ch <-chan Job) {
 
 // Submit enqueues a job into its target lane without blocking callers.
 func (c *Center) Submit(job Job) error {
+	c.submitMu.RLock()
+	defer c.submitMu.RUnlock()
 	if c.draining.Load() {
 		return ErrDraining
 	}
@@ -134,8 +137,10 @@ func (c *Center) Drain(ctx context.Context) error {
 	if c.draining.Swap(true) {
 		return nil
 	}
+	c.submitMu.Lock()
 	close(c.expressCh)
 	close(c.unattendedCh)
+	c.submitMu.Unlock()
 
 	done := make(chan struct{})
 	go func() {

@@ -45,7 +45,7 @@
 
 - 日常合并只运行 CI。正式发布须有本次授权，递增版本，提交或 PR 标题含 `[release]`，兼容 `Release v...`。实际触发方式见 [v7 Release](.github/workflows/v7-release.yml)，使用已验证提交上的 `v7.*` 标签或明确指定版本与对应引用的手动运行。
 - 发布前检查 CI、镜像和恢复门禁，核对版本、提交、两种架构、摘要及公开镜像 `docker.io/loochenx/automedia`。两个仓库都要验证通过。缺少 Docker Hub 凭据时停止发布。详见 [v7 发布与恢复](docs/v7-release.md)。
-- 生产操作需本次明确授权。镜像由飞牛升级，兼容应用代码默认由用户网页手动升级。保留 AutoMedia、Drivemby Agent、PanSou 三个常驻服务，沿用现有 bridge、端口、挂载和卷。禁止全局 prune、卷清理、`down -v` 及旧数据库回灌。
+- 生产操作需本次明确授权。兼容更新通过 AutoMedia 网页「检查更新」手动确认，网页热切换，Go 代码等待任务结束再切换进程。首次启用或运行环境不兼容时用飞牛 Web「检查更新」升级基础镜像。保留 AutoMedia、Drivemby Agent、PanSou 三个常驻服务，沿用现有 bridge、端口、挂载和卷。禁止全局 prune、卷清理、`down -v` 及旧数据库回灌。
 - 已运行 v7 的 NAS 先看[现有安装说明](docs/v7-cutover-runbook.md#已切换到-v7-的-nas)。不要重复首次切流。升级后运行 `make verify-nas EXPECTED_VERSION=v7.x.y` 核对版本和两个端口，另核对原目录。异常时停止后续写入并保留恢复证据。
 
 参考 [v7 架构](docs/v7-go-architecture.md) · [Telegram 同步](docs/telegram-sync-v7.md) · [CI](.github/workflows/v7-go-ci.yml) · [恢复说明](docs/nas-release-recovery.md)。

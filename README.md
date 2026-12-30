@@ -60,7 +60,7 @@ git switch -c codex/设备名-任务名
 
 [v7 发布、飞牛升级与恢复](docs/v7-release.md) 记录完整步骤。合入 `main` 只跑 CI。授权发布后，给通过验证的主线提交打 `v7.x.y` 标签。GitHub Actions 检查版本和双架构产物，在隔离容器中验证启动和重启，再发布到 Docker Hub、GHCR 和 GitHub Releases。
 
-已有 NAS 在飞牛原项目内仅更新 AutoMedia，沿用现有目录、网络和配套服务。更新页可查看运行版本和仓库标签。使用 `make verify-nas EXPECTED_VERSION=v7.x.y` 复核目标版本与两个端口。仅首次由 v6 迁移时阅读[切流手册](docs/v7-cutover-runbook.md)。
+首次在飞牛 Web「检查更新」启用带启动器的镜像。之后在 AutoMedia「系统 → 更新 → 检查更新」确认安装。网页更新不中断任务，兼容的 Go 更新只切换应用进程。基础环境变化时才在飞牛原项目内更新 AutoMedia，沿用现有目录、网络和配套服务。使用 `make verify-nas EXPECTED_VERSION=v7.x.y` 复核目标版本与两个端口。仅首次由 v6 迁移时阅读[切流手册](docs/v7-cutover-runbook.md)。
 
 [v7 架构](docs/v7-go-architecture.md) · [Telegram 同步](docs/telegram-sync-v7.md) · [历史运维说明](docs/operations.md) · [恢复](docs/nas-release-recovery.md) · [剧集身份与只读核对](docs/episode-identity-implementation.md)
 

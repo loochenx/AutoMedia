@@ -13,6 +13,7 @@ import (
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/adapter/telegram"
 	"automedia/internal/adapter/tmdb"
+	"automedia/internal/hotupdate"
 	"automedia/internal/identity"
 	"automedia/internal/runtime/lifecycle"
 	"automedia/internal/runtime/logbuf"
@@ -21,6 +22,8 @@ import (
 )
 
 type Server struct {
+	nas          nasChecks
+	hot          *hotupdate.Manager
 	mux          *http.ServeMux
 	lifecycle    *lifecycle.Manager
 	sse          *SSEHub
@@ -117,8 +120,16 @@ func (s *Server) routes() {
 	}
 }
 
+func (s *Server) AttachUpdates(m *hotupdate.Manager) { s.hot = m }
+
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.hot != nil && s.hot.Switching() && r.Method != "GET" && r.Method != "HEAD" {
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "正在切换应用，请稍后重试。"})
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+	})
 }
 
 // MountPlaybackProxy registers the P0 302 playback redirect handlers at /proxy/play/
@@ -195,12 +206,32 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cleanPath := filepath.Clean(strings.TrimPrefix(r.URL.Path, "/"))
-	candidate := filepath.Join(s.webDistDir, cleanPath)
-	if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-		http.ServeFile(w, r, candidate)
+	if !filepath.IsLocal(cleanPath) {
+		http.NotFound(w, r)
 		return
 	}
-	indexPath := filepath.Join(s.webDistDir, "index.html")
+	dirs := []string{s.webDistDir}
+	if s.hot != nil {
+		dirs = s.hot.WebDirs(s.webDistDir)
+	}
+	// Vite names chunks by content. Keep the previous assets accessible to
+	// open tabs, but never serve an old index or stale non-hashed document.
+	if !strings.HasPrefix(cleanPath, "assets/") {
+		dirs = dirs[:1]
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	for _, dir := range dirs {
+		candidate := filepath.Join(dir, cleanPath)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			http.ServeFile(w, r, candidate)
+			return
+		}
+	}
+	if strings.HasPrefix(cleanPath, "assets/") {
+		http.NotFound(w, r)
+		return
+	}
+	indexPath := filepath.Join(dirs[0], "index.html")
 	if _, err := os.Stat(indexPath); err != nil {
 		http.Error(w, "WebFrontend/dist not built", http.StatusServiceUnavailable)
 		return

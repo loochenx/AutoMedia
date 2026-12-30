@@ -4,9 +4,23 @@ inputs:
   version:
     description: Version without the leading v
     default: dev
+outputs:
+  runtime:
+    description: Image and schema compatibility fingerprint
+    value: ${{ steps.identity.outputs.runtime }}
+  backend:
+    description: Application code fingerprint
+    value: ${{ steps.identity.outputs.backend }}
 runs:
   using: composite
   steps:
+    - id: identity
+      shell: bash
+      run: |
+        # Changes to the launcher, storage layout or runtime require a base image.
+        fingerprint() { git ls-files -s -- "$@" | sha256sum | cut -d' ' -f1; }
+        echo "runtime=$(fingerprint Dockerfile.v7 go.mod go.sum cmd/automedia/main.go internal/hotupdate internal/storage)" >> "$GITHUB_OUTPUT"
+        echo "backend=$(fingerprint cmd/automedia internal go.mod go.sum ':!*_test.go')" >> "$GITHUB_OUTPUT"
     - uses: docker/setup-buildx-action@v4
     - shell: bash
       run: make check-compose
@@ -32,6 +46,8 @@ runs:
         build-args: |
           VERSION=${{ inputs.version }}
           REVISION=${{ github.sha }}
+          UPDATE_ABI=${{ steps.identity.outputs.runtime }}
+          BACKEND_ID=${{ steps.identity.outputs.backend }}
         cache-from: type=gha,scope=v7-docker
         cache-to: type=gha,scope=v7-docker,mode=max
     - name: Verify binaries, application, redirect and restart

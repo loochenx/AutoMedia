@@ -30,8 +30,13 @@ FROM alpine:3.21
 ARG VERSION=dev
 ARG REVISION=dev
 ARG CREATED=
+ARG UPDATE_ABI=
+ARG BACKEND_ID=
 
-LABEL org.opencontainers.image.title="AutoMedia" \
+LABEL io.automedia.layers="go-web-v1" \
+      io.automedia.runtime="${UPDATE_ABI}" \
+      io.automedia.backend="${BACKEND_ID}" \
+      org.opencontainers.image.title="AutoMedia" \
       org.opencontainers.image.description="AutoMedia v7 Go modular monolith runtime" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
@@ -39,10 +44,14 @@ LABEL org.opencontainers.image.title="AutoMedia" \
 
 RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
+# Keep the last two filesystem layers in this order for verified hot updates.
 COPY --from=binaries / /usr/local/bin/
 COPY --from=frontend /src/WebFrontend/dist /app/WebFrontend/dist
 
-ENV TZ=Asia/Shanghai \
+ENV AUTOMEDIA_IMAGE_VERSION=${VERSION} \
+    AUTOMEDIA_UPDATE_ABI=${UPDATE_ABI} \
+    AUTOMEDIA_BACKEND_ID=${BACKEND_ID} \
+    TZ=Asia/Shanghai \
     AUTOMEDIA_ADDR=:1158 \
     AUTOMEDIA_REDIRECT_ADDR=:11580 \
     AUTOMEDIA_DATA_DIR=/data \
@@ -60,4 +69,4 @@ STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD wget -qO- http://127.0.0.1:1158/readyz >/dev/null || exit 1
 
-ENTRYPOINT ["/usr/local/bin/automedia"]
+ENTRYPOINT ["/usr/local/bin/automedia", "--supervise"]

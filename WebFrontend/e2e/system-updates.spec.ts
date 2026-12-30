@@ -4,29 +4,86 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/v7/events", route => route.fulfill({ status: 204 }));
 });
 
-test("v7 镜像由飞牛管理，刷新只读运行版本", async ({ page }) => {
+test("v7 网页手动检查，飞牛升级后核对运行版本", async ({ page }) => {
   let version = "v7.0.4";
-  const writes: string[] = [];
+  const posts: string[] = [];
+  const base = "/api/v1/system/updates";
   await page.route("**/api/v1/**", route => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
-    if (path.includes("/system/updates") && req.method() !== "GET") writes.push(path);
+    if (path.startsWith(base) && req.method() !== "GET") posts.push(path);
+    const status = { available: true, connected: true, updateMode: "nas", suiteVersion: version };
     const json = path.endsWith("/auth/session") ? { authenticated: true, csrfToken: "test" }
-      : path.endsWith("/system/updates") ? { available: false, connected: true, updateMode: "nas", suiteVersion: version }
-      : { items: [] };
+      : path === base ? status : path === base + "/check" ? {
+        ...status, checkedAt: "2026-12-29T12:00:00Z", targetVersion: "v7.0.5",
+        nasVersionState: version === "v7.0.5" ? "current" : "available",
+      } : { items: [] };
     return route.fulfill({ json });
   });
   await page.goto("/system/updates");
   await expect(page.getByText("运行版本 v7.0.4")).toBeVisible();
-  await expect(page.getByRole("link", { name: "查看镜像版本" })).toHaveAttribute("href", "https://hub.docker.com/r/loochenx/automedia/tags");
+  await expect(page.getByText(/未发现更新|已是最新|更新设置/)).toHaveCount(0);
+  expect(posts).toEqual([]);
+  await page.getByRole("button", { name: "检查更新" }).click();
+  await expect(page.getByText("发现新版本 v7.0.5")).toBeVisible();
+  await expect(page.getByRole("region", { name: "升级步骤" })).toContainText("检查更新");
+  await expect(page.getByRole("button", { name: "复制镜像地址" })).toBeVisible();
   await expect(page.getByRole("link", { name: "查看在途任务" })).toHaveAttribute("href", "/jobs");
-  await expect(page.getByText(/未发现更新|已是最新|更新设置|检查更新/)).toHaveCount(0);
-  version = "v7.1.0-rc.1";
-  await page.getByRole("button", { name: "刷新运行版本" }).click();
-  await expect(page.getByText("运行版本 v7.1.0-rc.1")).toBeVisible();
-  expect(writes).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  version = "v7.0.5";
+  await page.getByRole("button", { name: "刷新运行版本" }).click();
+  await expect(page.getByText("运行版本 v7.0.5")).toBeVisible();
+  await expect(page.getByRole("region", { name: "升级步骤" })).toHaveCount(0);
+  await page.getByRole("button", { name: "检查更新" }).click();
+  await expect(page.getByText("未发现更新")).toBeVisible();
+  expect(posts).toEqual([base + "/check", base + "/check"]);
 });
+
+for (const method of ["web", "backend"] as const) {
+  test(`v7 ${method} 更新必须确认并核对目标版本`, async ({ page }) => {
+    const calls: string[] = [];
+    const planToken = "a".repeat(64);
+    const base = "/api/v1/system/updates";
+    const version = "v7.1.0";
+    let ready = false;
+    const current = { available: true, connected: true, updateMode: "nas", suiteVersion: "v7.0.4" };
+    await page.route("**/readyz", route => route.fulfill({ json: { ready: true, suiteVersion: ready ? version : current.suiteVersion } }));
+    await page.route("**/api/v1/**", route => {
+      const req = route.request();
+      const path = new URL(req.url()).pathname;
+      if (path.endsWith("/auth/session")) return route.fulfill({ json: { authenticated: true, csrfToken: "test" } });
+      if (path === base + "/check") return route.fulfill({ json: {
+        ...current, planToken, nasVersionState: "available", targetVersion: version, checkedAt: "2026-12-29T12:00:00Z",
+        components: [{ id: "automedia", name: "AutoMedia", method, canUpdate: true, currentVersion: current.suiteVersion }],
+      } });
+      if (path === base + "/run") {
+        expect(req.method()).toBe("POST");
+        expect(req.postDataJSON()).toEqual({ services: ["automedia"], planToken });
+        calls.push(path);
+        return method === "backend" ? route.fulfill({ status: 202, json: { status: "accepted", targetVersion: version } })
+          : route.fulfill({ json: { ...current, suiteVersion: version } });
+      }
+      return route.fulfill({ json: path === base ? current : { items: [] } });
+    });
+    await page.goto("/system/updates");
+    await page.getByRole("button", { name: "检查更新" }).click();
+    const install = page.getByRole("button", { name: method === "web" ? "安装网页更新" : "安装并重启应用" });
+    await install.click();
+    await page.getByRole("button", { name: "取消", exact: true }).click();
+    expect(calls).toEqual([]);
+    await install.click();
+    await page.getByRole("button", { name: "确认安装" }).click();
+    if (method === "backend") {
+      await expect(page.getByText(/正在等待在途任务/)).toBeVisible();
+      await expect(page.getByText(/已更新至/)).toHaveCount(0);
+      ready = true;
+    }
+    await expect(page.getByText("已更新至 v7.1.0")).toBeVisible();
+    await expect(page.getByRole("button", { name: "刷新页面" })).toBeVisible();
+    expect(calls).toEqual([base + "/run"]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}
 
 test("HTTP NAS 页面可检查更新、保存策略和安装组件更新", async ({ page, baseURL }) => {
   const origin = "http://automedia.test";

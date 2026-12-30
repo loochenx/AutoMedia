@@ -2,19 +2,18 @@ package api
 
 import (
 	"net/http"
-	"strings"
+	"time"
 )
 
-const nasUpdateReason = "请在飞牛 Docker 中更新 AutoMedia 镜像。"
+const nasUpdateReason = "请在飞牛 Web 的 Docker 中对 AutoMedia 使用「检查更新」。"
 
-// v7 ships the web app and Go runtime together. There is no in-process
-// update controller, policy scheduler or registry observation on this route.
+// Version lookup is read-only. Container changes belong to the NAS.
 func (s *Server) registerV6UpdateRoutes() {
 	s.mux.HandleFunc("GET /api/v1/system/updates", s.withV6Auth(s.handleV6SystemUpdatesGet))
+	s.mux.HandleFunc("POST /api/v1/system/updates/check", s.withV6Auth(s.handleNASCheck))
+	s.mux.HandleFunc("POST /api/v1/system/updates/run", s.withV6Auth(s.handleNASInstall))
 	for _, pattern := range []string{
-		"POST /api/v1/system/updates/check",
 		"PUT /api/v1/system/updates/policy",
-		"POST /api/v1/system/updates/run",
 		"POST /api/v1/system/updates/requests/{requestId}/cancel",
 		"GET /api/v1/system/updates/requests/{requestId}/diagnostics",
 	} {
@@ -29,23 +28,39 @@ func (s *Server) registerV6UpdateRoutes() {
 }
 
 func (s *Server) handleV6SystemUpdatesGet(w http.ResponseWriter, _ *http.Request) {
-	version := strings.TrimSpace(s.version)
-	if len(version) > 0 && version[0] >= '0' && version[0] <= '9' {
-		version = "v" + version
-	}
+	version := s.installedVersion()
 	w.Header().Set("Cache-Control", "no-store")
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"updateMode":     "nas",
-		"available":      false,
-		"connected":      true,
-		"reason":         nasUpdateReason,
-		"currentVersion": version,
-		"suiteVersion":   version,
-		"components": []map[string]any{{
-			"id": "automedia", "name": "AutoMedia", "currentVersion": version,
-			"method": "nas", "source": "docker.io/loochenx/automedia", "canUpdate": false,
-		}},
-	})
+	component := map[string]any{
+		"id": "automedia", "name": "AutoMedia", "currentVersion": version,
+		"method": "nas", "source": "docker.io/loochenx/automedia:v7", "canUpdate": false,
+	}
+	view := map[string]any{
+		"updateMode": "nas", "connected": true, "available": true,
+		"currentVersion": version, "suiteVersion": version, "components": []any{component},
+	}
+	if s.hot != nil {
+		view["nativeImageVersion"] = s.hot.BaseVersion
+		if s.hot.Failed() {
+			view["reason"] = "新进程未通过启动检查，已回到原版本。"
+		}
+		if s.hot.Switching() {
+			view["reason"] = "正在等待在途任务结束并切换进程。"
+		}
+	}
+	if checked := s.nas.last.Load(); checked != nil {
+		state := nasVersionState(version, checked.tag)
+		view["nasVersionState"] = state
+		view["checkedAt"] = checked.at.Format(time.RFC3339)
+		view["targetVersion"] = checked.tag
+		component["latestVersion"] = checked.tag
+		if state == "available" && checked.plan.Token != "" {
+			component["method"] = checked.plan.Method
+			component["canUpdate"] = true
+			view["planToken"] = checked.plan.Token
+		}
+		component["updateAvailable"] = state == "available"
+	}
+	WriteJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) handleV6LibraryOptions(w http.ResponseWriter, r *http.Request) {

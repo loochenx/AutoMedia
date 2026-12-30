@@ -302,10 +302,12 @@ func (s *Server) handleV6Readyz(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusServiceUnavailable
 	}
 	WriteJSON(w, code, map[string]any{
-		"ready":       ready,
-		"components":  comps,
-		"codeBackend": "go-v7",
-		"codeProcess": s.version,
+		"ready":            ready,
+		"components":       comps,
+		"codeBackend":      "go-v7",
+		"codeProcess":      s.version,
+		"suiteVersion":     s.installedVersion(),
+		"updateRolledBack": s.hot != nil && s.hot.Failed(),
 	})
 }
 
@@ -400,7 +402,7 @@ func (s *Server) handleV6SystemStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleV6SystemVersion(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]string{
-		"version":      s.version,
+		"version":      strings.TrimPrefix(s.installedVersion(), "v"),
 		"architecture": "Go + Dual SQLite WAL",
 	})
 }

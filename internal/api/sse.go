@@ -18,11 +18,14 @@ type Event struct {
 type SSEHub struct {
 	mu      sync.RWMutex
 	clients map[chan []byte]struct{}
+	done    chan struct{}
+	stop    sync.Once
 }
 
 func NewSSEHub() *SSEHub {
 	return &SSEHub{
 		clients: make(map[chan []byte]struct{}),
+		done:    make(chan struct{}),
 	}
 }
 
@@ -78,6 +81,8 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	for {
 		select {
+		case <-h.done:
+			return
 		case <-r.Context().Done():
 			return
 		case msg := <-ch:
@@ -89,3 +94,5 @@ func (h *SSEHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
+
+func (h *SSEHub) Stop() { h.stop.Do(func() { close(h.done) }) }

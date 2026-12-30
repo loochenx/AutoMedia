@@ -101,7 +101,7 @@ func TestV6JobPrefixLibraryOptionsAndSystemUpdates(t *testing.T) {
 	rec = doReq(http.MethodGet, base, nil)
 	var status map[string]any
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &status) != nil ||
-		status["updateMode"] != "nas" || status["suiteVersion"] != "v7.0.0-alpha.3" || status["available"] != false {
+		status["updateMode"] != "nas" || status["suiteVersion"] != "v7.0.0-alpha.3" || status["available"] != true {
 		t.Fatalf("unexpected update capabilities: %s", rec.Body.String())
 	}
 	for _, field := range []string{"checkedAt", "latestVersion", "targetVersion", "run", "automatic", "suiteAutomatic"} {
@@ -110,7 +110,7 @@ func TestV6JobPrefixLibraryOptionsAndSystemUpdates(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ method, path string }{
-		{"POST", "/check"}, {"PUT", "/policy"}, {"POST", "/run"}, {"POST", "/requests/old/cancel"}, {"GET", "/requests/old/diagnostics"},
+		{"PUT", "/policy"}, {"POST", "/run"}, {"POST", "/requests/old/cancel"}, {"GET", "/requests/old/diagnostics"},
 	} {
 		rec = doReq(tc.method, base+tc.path, nil)
 		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), nasUpdateReason) {

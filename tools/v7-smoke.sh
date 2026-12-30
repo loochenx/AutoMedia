@@ -3,6 +3,23 @@
 set -euo pipefail
 : "${EXPECTED_VERSION:?missing version}"
 image=automedia-v7-smoke:test
+# Hot updates read the last two OCI layers. Reject a packaging change that
+# would break application-layer downloads before publishing the version.
+docker image save "$image" -o .tmp/v7-image.tar
+python3 - <<'PY_IMAGE'
+import json, re, tarfile
+with tarfile.open(".tmp/v7-image.tar") as image:
+    manifest, = json.load(image.extractfile("manifest.json"))
+    cfg = json.load(image.extractfile(manifest["Config"]))["config"]
+    assert cfg["Entrypoint"] == ["/usr/local/bin/automedia", "--supervise"]
+    assert cfg["Labels"]["io.automedia.layers"] == "go-web-v1"
+    for key in ("runtime", "backend"):
+        assert re.fullmatch("[a-f0-9]{64}", cfg["Labels"]["io.automedia." + key])
+    for name, target in zip(manifest["Layers"][-2:], ("usr/local/bin/automedia", "app/WebFrontend/dist/index.html")):
+        with tarfile.open(fileobj=image.extractfile(name), mode="r|*") as layer:
+            files = [item.name for item in layer if item.isfile()]
+            assert target in files, (target, files[:4])
+PY_IMAGE
 assets=.tmp/release-assets
 mkdir -p "$assets"
 for arch in amd64 arm64; do

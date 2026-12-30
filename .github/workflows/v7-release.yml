@@ -59,6 +59,7 @@ jobs:
         with:
           platforms: arm64
       - uses: ./.github/actions/v7-image
+        id: image
         with:
           version: ${{ env.VERSION }}
       - name: Recheck release tag and prepare immutable references
@@ -102,6 +103,8 @@ jobs:
             VERSION=${{ env.VERSION }}
             REVISION=${{ github.sha }}
             CREATED=${{ steps.refs.outputs.created }}
+            UPDATE_ABI=${{ steps.image.outputs.runtime }}
+            BACKEND_ID=${{ steps.image.outputs.backend }}
       - name: Confirm both registries and publish release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
