@@ -21,7 +21,7 @@ test("任务主入口优先展示待处理，显式分组不被覆盖", async ({
   await expect(page).toHaveURL(/state=attention$/);
 });
 
-test("缺集行说明处理进度，任务返回保留原筛选和分页", async ({ page }) => {
+test("缺集行说明处理进度，任务返回保留原筛选和分页", {tag:"@pr-smoke"}, async ({ page }) => {
   await installMobileFixtures(page);
   await page.route("**/api/v1/subscriptions/gaps?*", route => route.fulfill({ json: {
     total: 31, searchable: 0, inventoryBlocked: 0,

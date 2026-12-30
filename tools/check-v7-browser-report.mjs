@@ -1,0 +1,62 @@
+// Fail closed if a matrix entry disappears, a smoke spec is silently skipped,
+// or the union of the release shards no longer matches unfiltered discovery.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { basename } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const smoke = [
+  ["go-process", "remember.spec.ts"],
+  ...["desktop","mobile"].flatMap(project => ["telegram-login-rotation.spec.ts","workflow-review.spec.ts","decision-inbox.spec.ts"].map(file=>[project,file])),
+];
+
+function rows(report) {
+  const out = new Map();
+  function collect(suite) {
+    for (const s of suite.specs ?? []) for (const t of s.tests) {
+      const key = JSON.stringify([t.projectName,s.file,s.line,s.title]);
+      assert(!out.has(key), "Duplicate test: "+key);
+      out.set(key,{ project:t.projectName,file:basename(s.file),tags:s.tags,run:t });
+    }
+    for (const sub of suite.suites ?? []) collect(sub);
+  }
+  assert.equal(report.errors?.length ?? 0,0,"Playwright runner errors");
+  collect(report);
+  assert(out.size,"Empty browser inventory");
+  return out;
+}
+export function verify(mode, inventory, reports) {
+  assert(["smoke","full"].includes(mode),"Unknown browser gate mode");
+  const n = mode === "smoke" ? 1 : 4;
+  assert.equal(reports.length,n,"Incomplete shard reports");
+  const expected = rows(inventory), observed = new Set(), passedSmoke = new Set();
+  const seenProjects = new Set();
+  let skipped = 0;
+  for (const report of reports) for (const [key,t] of rows(report)) {
+    assert(expected.has(key),"Unexpected test: "+key);
+    assert(!observed.has(key),"Overlapping shards: "+key);
+    observed.add(key);
+    const ok = t.run.status === "expected" && t.run.expectedStatus === "passed" && t.run.results.at(-1)?.status === "passed";
+    if (ok) {
+      seenProjects.add(t.project);
+      if (t.tags.includes("pr-smoke")) passedSmoke.add(t.project+"/"+t.file);
+    } else {
+      assert(mode === "full" && !t.tags.includes("pr-smoke") && t.run.status === "skipped" &&
+        t.run.expectedStatus === "skipped" && t.run.annotations.some(a=>a.type === "skip"),
+        "Browser case did not pass or explicitly skip: "+key);
+      skipped++;
+    }
+  }
+  assert.equal(observed.size,expected.size,"Missing browser cases compared to discovery");
+  for (const [project,file] of smoke) assert(passedSmoke.has(project+"/"+file),"Required smoke missing: "+project+"/"+file);
+  if (mode === "full") for (const p of ["desktop","tablet","mobile","webkit-mobile","layout-chromium","layout-webkit","go-process"]) {
+    assert(seenProjects.has(p),"Missing browser project: "+p);
+  }
+  return {cases:observed.size,passed:observed.size-skipped,skipped,shards:n};
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [mode,inventory,...results] = process.argv.slice(2);
+  const read = name => JSON.parse(readFileSync(name,"utf8"));
+  const v = verify(mode,read(inventory),results.map(read));
+  console.log("Browser gate ("+mode+"): "+v.passed+" passed; "+v.skipped+" explicitly skipped; "+v.cases+" discovered, "+v.shards+" shard(s).");
+}

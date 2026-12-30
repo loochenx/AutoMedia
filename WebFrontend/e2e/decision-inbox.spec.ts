@@ -1,7 +1,7 @@
 import {expect,test} from "@playwright/test";
 import {installMobileFixtures} from "./mobileFixtures";
 
-test("通知与任务共用待办计数；下一项可以到未加载页，且仅执行读取",async({page})=>{
+test("通知与任务共用待办计数；下一项可以到未加载页，且仅执行读取", {tag:"@pr-smoke"},async({page})=>{
   await installMobileFixtures(page);
   const pageCalls:string[]=[];
   const operations:string[]=[];

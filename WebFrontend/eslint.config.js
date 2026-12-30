@@ -26,7 +26,7 @@ export default tseslint.config(
   },
   {
     // e2e 脚本和根部配置文件跑在 Node 里，用 Node 全局变量。
-    files: ["e2e/**/*.ts", "*.config.ts", "*.config.js"],
+    files: ["e2e/**/*.ts", "ci-browser/**/*.ts", "*.config.ts", "*.config.js"],
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     languageOptions: {
       globals: globals.node,

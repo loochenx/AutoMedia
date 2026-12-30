@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { installMobileFixtures } from "./mobileFixtures";
 
 // Only the app's same-origin fixture routes are used; no Telegram client/account.
-test("账号凭据可修正，二维码轮换后自动换图，2FA 不改写密码", async ({ page }) => {
+test("账号凭据可修正，二维码轮换后自动换图，2FA 不改写密码", {tag:"@pr-smoke"}, async ({ page }) => {
   await installMobileFixtures(page);
   let status = "logged_out";
   let epoch = 0;
