@@ -106,7 +106,7 @@ func TestSelectedShareReceivePostsOnlySnapshotLeafIDs(t *testing.T) {
 		switch r.URL.Path {
 		case "/share/snap":
 			snapshots++
-			w.Write([]byte(`{"state":true,"data":{"list":[
+			w.Write([]byte(`{"state":true,"share_code":"fixture","cid":0,"data":{"shareCode":"fixture","offset":0,"list":[
      {"fid":9007199254740993,"n":"Exact.S01E01.mkv","cid":"0"},
      {"fid":"22","file_name":"Exact.S01E02.mkv","cid":"0","file_type":1},
      {"cid":"33","id":"33","file_type":0,"n":"Folder"}

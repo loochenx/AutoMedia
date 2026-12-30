@@ -117,8 +117,16 @@ func selectableShareRoots(snap map[string]any) ([]storage.RemoteFile, bool) {
 		leaf := fid != ""
 		id := fid
 		if leaf {
-			if id == "0" || cid != "" && cid != "0" || alternate != "" && alternate != id || generic != "" && generic != id {
+			if id == "0" || cid != "0" || alternate != "" && alternate != id || generic != "" && generic != id {
 				return nil, false
+			}
+			for _, key := range []string{"parent_id", "parentId", "parent_cid", "parentCid", "pid"} {
+				if v, exists := row[key]; exists {
+					parent, ok := shareID(v)
+					if !ok || parent != "0" {
+						return nil, false
+					}
+				}
 			}
 		} else {
 			// A file_id without fid is not a demonstrated leaf. A

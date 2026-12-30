@@ -54,7 +54,7 @@ func TestProtectedMixedShareCanReceiveExactSafeLeaf(t *testing.T) {
 		switch r.URL.Path {
 		case "/share/snap":
 			calls++
-			w.Write([]byte(`{"state":true,"data":{"list":[{"fid":"101","n":"测试剧.S01E01.mkv"},{"fid":"202","n":"测试剧.S01E02.mkv"},{"cid":"303","n":"whole season"}]}}`))
+			w.Write([]byte(`{"state":true,"data":{"list":[{"fid":"101","n":"测试剧.S01E01.mkv","cid":"0"},{"fid":"202","n":"测试剧.S01E02.mkv","cid":"0"},{"cid":"303","n":"whole season"}]}}`))
 		case "/share/receive":
 			if err := r.ParseForm(); err != nil {
 				t.Errorf("form %v", err)

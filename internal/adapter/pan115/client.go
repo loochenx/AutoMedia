@@ -418,6 +418,9 @@ func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest, s
 	} else {
 		// Use the same single snapshot already required by normal acquisition.
 		// Never query child directories or another account/share.
+		if !selectedSnapshotBound(snap, shareCode, receiveCode) || !selectedSnapshotRootBound(snap) {
+			return storage.AcquireResult{}, storage.ErrShareSelectionUnproven
+		}
 		files, ok := selectableShareRoots(snap)
 		if !ok {
 			return storage.AcquireResult{}, storage.ErrShareSelectionUnproven
