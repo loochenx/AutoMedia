@@ -750,7 +750,12 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 		if o.cfg.ShadowMode {
 			msg += "（影子只读）"
 		}
-		o.publish("express.ready", map[string]any{
+		eventType := "express.completed"
+		if deliveredCount > 0 {
+			eventType = "express.ready"
+		}
+		o.publish(eventType, map[string]any{
+			"source":          triggerSource,
 			"job_id":          jobID,
 			"lane":            string(lane),
 			"work_title":      title,

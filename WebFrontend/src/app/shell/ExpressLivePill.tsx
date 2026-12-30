@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { Dialog } from "../../shared/ui/Dialog";
 import { Input } from "@/components/ui/input";
-import { AlertTriangle, CheckCircle2, Loader2, Play, Search, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Loader2, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -49,19 +49,27 @@ export function ExpressLivePill() {
           }
         } catch { /* ignore malformed event */ }
       });
-      source.addEventListener("express.ready", (ev) => {
+      const onCompleted = (ev: Event) => {
         try {
           const parsed = JSON.parse((ev as MessageEvent).data);
           const p = parsed?.payload || {};
+          // Older per-transfer receipts used "count". Never confuse a job's
+          // aggregate count (which includes pre-existing files) with deliveries.
+          const count = p.delivered_count ?? (p.transfer_id && !p.job_id ? p.count : undefined);
+          const delivered = ev.type === "express.ready" && Number.isSafeInteger(count) && count > 0;
+          const hasJob = typeof p.job_id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(p.job_id);
+          if (!hasJob && !delivered) return;
           setActivity({
             kind: "ready",
-            title: "已可播放",
-            message: String(p.message || "STRM 已生成，可在 Emby 中播放"),
-            actionLabel: "查看媒体库",
-            actionPath: "/library",
+            title: delivered ? "已入库" : p.source === "prewarm" ? "补搜完成" : "作业已完成",
+            message: delivered ? `本次入库 ${count} 集` : count === 0 ? "本次没有新入库的文件" : "可在作业详情查看结果",
+            actionLabel: hasJob ? "查看作业" : delivered ? "查看媒体库" : undefined,
+            actionPath: hasJob ? `/jobs/job:${p.job_id}` : delivered ? "/library" : undefined,
           });
         } catch { /* ignore malformed event */ }
-      });
+      };
+      source.addEventListener("express.ready", onCompleted);
+      source.addEventListener("express.completed", onCompleted);
       source.addEventListener("pan115.circuit", (ev) => {
         try {
           const parsed = JSON.parse((ev as MessageEvent).data);
@@ -133,7 +141,6 @@ export function ExpressLivePill() {
             variant={activity.kind === "ready" ? "default" : "outline"}
             onClick={() => { navigate(activity.actionPath!); setActivity(null); }}
           >
-            {activity.kind === "ready" && <Play className="mr-1 h-3 w-3" />}
             {activity.actionLabel}
           </Button>
         )}

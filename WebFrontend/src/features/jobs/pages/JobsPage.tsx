@@ -193,8 +193,16 @@ function JobsQueuePage({ section, summary }: { section?: "inbox" | "queue"; summ
     if (key === "done" && history != null) return history;
     return countOf(name, group.counts);
   };
-  const bucketTotal = (key: typeof buckets[number]["key"]) =>
-    functions.reduce((total, [name]) => total + countBucket(name, key), 0);
+  const bucketTotal = (key: typeof buckets[number]["key"]) => {
+    const data = summary.data;
+    // Go can provide exact global counts without a breakdown by function.
+    // A missing breakdown does not mean there are no jobs in the database.
+    if ((!data?.functions || !Object.keys(data.functions).length) && data?.counts && key !== "watch") {
+      const keys = buckets.find(row => row.key === key)!.counts;
+      return keys.reduce<number>((n, state) => n + (data.counts?.[state] ?? 0), 0);
+    }
+    return functions.reduce((total, [name]) => total + countBucket(name, key), 0);
+  };
   const hasAttention = (canReadInbox ? inboxTotal || 0 : bucketTotal("attention")) > 0;
   const visibleBuckets = (isQueueSection ? buckets.slice(1) : buckets)
     .filter(item => item.key !== "watch" || bucketTotal("watch") > 0 || requestedBucket === "watch");

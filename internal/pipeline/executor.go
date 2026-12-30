@@ -434,11 +434,12 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 
 	if len(res.Delivered) > 0 {
 		e.publish("express.ready", map[string]any{
-			"transfer_id": req.TransferID,
-			"lane":        req.Lane,
-			"count":       len(res.Delivered),
-			"work_title":  req.WorkCtx.Title,
-			"message":     fmt.Sprintf("%s 已入库 %d 集，现可播放", req.WorkCtx.Title, len(res.Delivered)),
+			"transfer_id":     req.TransferID,
+			"lane":            req.Lane,
+			"count":           len(res.Delivered),
+			"delivered_count": len(res.Delivered),
+			"work_title":      req.WorkCtx.Title,
+			"message":         fmt.Sprintf("%s 已入库 %d 集", req.WorkCtx.Title, len(res.Delivered)),
 		})
 	}
 	return res, nil

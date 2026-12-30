@@ -7291,6 +7291,9 @@
             "title": "Clearablefailedcount",
             "type": "integer"
           },
+          "counts": {
+            "$ref": "#/components/schemas/JobCounts"
+          },
           "decisionDeepLinks": {
             "anyOf": [
               {

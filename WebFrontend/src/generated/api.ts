@@ -6125,6 +6125,7 @@ export interface components {
             clearableCount: number;
             /** Clearablefailedcount */
             clearableFailedCount: number;
+            counts?: components["schemas"]["JobCounts"];
             /** Decisiondeeplinks */
             decisionDeepLinks?: boolean | null;
             /** Decisioninbox */
