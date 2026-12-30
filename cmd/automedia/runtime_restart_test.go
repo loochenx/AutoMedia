@@ -226,3 +226,53 @@ func TestRealWorkerColdRestartsUseOneEffectiveRevision(t *testing.T) {
 		stop()
 	}
 }
+
+func TestRememberedLoginAndExistingSTRMRemainAcrossRecreate(t *testing.T) {
+	data := t.TempDir()
+	media := t.TempDir()
+	strm := filepath.Join(media, "episode.strm")
+	const contents = "http://fixture.invalid/fixture-existing-reference"
+	if err := os.WriteFile(strm, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	signKey := filepath.Join(data, "strm-sign.key")
+	const key = "fixture-only-signing-material-do-not-change"
+	if err := os.WriteFile(signKey, []byte(key), 0600); err != nil {
+		t.Fatal(err)
+	}
+	auth := []string{"AUTOMEDIA_AUTH_DISABLED=false", "AUTOMEDIA_ADMIN_USERNAME=fixture-admin", "AUTOMEDIA_ADMIN_PASSWORD=fixture-pass"}
+	base, stop := startSettingsWorker(t, data, append(append([]string{}, auth...), "AUTOMEDIA_LOCAL_STRM_ROOT="+media)...)
+	cl := http.Client{Timeout: 3 * time.Second}
+	login, err := cl.Post(base+"/api/v1/auth/login", "application/json", strings.NewReader(`{"username":"fixture-admin","password":"fixture-pass","remember":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookies := login.Cookies()
+	login.Body.Close()
+	if login.StatusCode != 200 || len(cookies) != 1 || cookies[0].MaxAge < 86400 {
+		t.Fatal("remembered session was not established")
+	}
+	stop()
+	base, stop = startSettingsWorker(t, data, auth...)
+	req, _ := http.NewRequest("GET", base+"/api/v1/settings", nil)
+	req.AddCookie(cookies[0])
+	reply, err := cl.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Local string `json:"localMediaRoot"`
+	}
+	err = json.NewDecoder(reply.Body).Decode(&out)
+	reply.Body.Close()
+	if err != nil || reply.StatusCode != 200 || out.Local != media {
+		t.Fatal("existing session or persistent media root was lost")
+	}
+	stop()
+	for path, want := range map[string]string{strm: contents, signKey: key} {
+		got, e := os.ReadFile(path)
+		if e != nil || string(got) != want {
+			t.Fatal("existing delivery or signing material changed")
+		}
+	}
+}
