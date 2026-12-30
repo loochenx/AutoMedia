@@ -61,6 +61,7 @@ func (s *Server) registerV6DecisionRoutes() {
 	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/replace-source", s.withV6Auth(s.handleV6TaskShadowWriteAction("replace_source", "替换来源重下")))
 	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/recheck-transfer-files", s.withV6Auth(s.handleV6RecheckOriginal))
 
+	s.mux.HandleFunc("GET /api/v1/jobs/{id}/diagnostics", s.withV6Auth(s.handleV7JobDiagnostics))
 	s.mux.HandleFunc("GET /api/v1/jobs/{id}/transfer-facts", s.withV6Auth(s.handleV6TransferFacts))
 	// Transfer Batch Details
 	s.mux.HandleFunc("GET /api/v1/transfers", s.withV6Auth(s.handleV6TransfersList))

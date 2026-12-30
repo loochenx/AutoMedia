@@ -119,7 +119,7 @@ export function Drives() {
                   <strong>{drive.name}</strong>
                   <details><summary aria-label={target && `连接详情：${target}`}>连接详情</summary>
                     <p>登录端 {drive.loginApp || "web"}</p>
-                    {drive.capabilities && <p>账号 {stateLabel(drive.capabilities.account)} · 文件 {stateLabel(drive.capabilities.files)} · 目录 {stateLabel(drive.capabilities.folders)} · 接收记录 {stateLabel(drive.capabilities.receiveHistory)} · 分享接收 {stateLabel(drive.capabilities.shareReceive)}</p>}
+                    {drive.capabilities && (capabilityStates.every(value => value === "unknown") ? <p>尚无网盘能力检查记录。</p> : <p>账号 {stateLabel(drive.capabilities.account)} · 文件 {stateLabel(drive.capabilities.files)} · 目录 {stateLabel(drive.capabilities.folders)} · 接收记录 {stateLabel(drive.capabilities.receiveHistory)} · 分享接收 {stateLabel(drive.capabilities.shareReceive)}</p>)}
                     {drive.capabilityCheckedAt && <p>检查于 {dateTimeLabel(drive.capabilityCheckedAt)}</p>}
                     {typeof state?.queueDepth === "number" && state.queueDepth > 0 && <p>排队 {state.queueDepth} 项</p>}
                   </details>

@@ -29,8 +29,9 @@ export function useJobReceipt(...scopeKeys: string[]) {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const jobId=receiptId(params.get("receipt"));
-  const record=(response: Partial<AsyncJobResponse>)=>{
+  const jobIds = [...new Set(params.getAll("receipt").slice(0,30).map(receiptId).filter(Boolean))];
+  const jobId=jobIds[0] ?? "";
+  const record=(response: Partial<AsyncJobResponse> & {jobIds?: string[] | null})=>{
     const id=receiptId(response?.jobId);
     // The in-flight action retained this render's scope. Update URL state
     // only while the user is still looking at that same operation scope.
@@ -38,11 +39,13 @@ export function useJobReceipt(...scopeKeys: string[]) {
     if (id && mounted.current && current.current.scope === scope) {
       const { params, setParams, state } = current.current;
       const next = new URLSearchParams(params);
-      next.set("receipt", id);
+      next.delete("receipt");
+      const ids = [id, ...(Array.isArray(response.jobIds) ? response.jobIds.filter((v): v is string => typeof v === "string").map(receiptId) : [])];
+      for (const value of [...new Set(ids.filter(Boolean))].slice(0,30)) next.append("receipt", value);
       setParams(next, { replace: true, state });
     }
   };
-  return { jobId, record };
+  return { jobId, jobIds, record };
 }
 
 export function JobReceipt({jobId, href = jobDetailUrl(jobId), label = "查看本次结果"}: {

@@ -152,7 +152,10 @@ export function SubscriptionGapsPage() {
         options={filters.map(key => [key, gapGroupLabels[key], data.inventoryBlocked && !data.counts[key] ? "—" : data.counts[key]])}
         onChange={value => setPage(value === "all" ? {} : { filter: value })} />
       <ActionNotice feedback={submittedScope === scopeKey ? action.feedback : null} />
-      <JobReceipt jobId={receipt.jobId} href={withGapOrigin(jobDetailUrl(receipt.jobId), params)} label="查看本轮补搜" />
+      {receipt.jobIds.length <= 1 ? <JobReceipt jobId={receipt.jobId} href={withGapOrigin(jobDetailUrl(receipt.jobId), params)} label="查看本轮补搜" />
+        : <details className="secondary-details"><summary>本轮补搜 · {receipt.jobIds.length} 个作业</summary>
+          <ol>{receipt.jobIds.map((id,index) => <li key={id}><Link to={withGapOrigin(jobDetailUrl(id), params)}>查看补搜作业 {index+1}</Link></li>)}</ol>
+        </details>}
       {!data.items.length ? <Empty action={!offset && filter !== "all" && <Button variant="outline" type="button" onClick={() => setPage({})}>清除筛选</Button>}>
         {data.inventoryBlocked ? "库存核对中，缺集统计尚不完整" : offset ? "本页已无缺集" : filter === "all" ? "暂无已确认的缺集" : "此状态下暂无缺集"}
       </Empty> :

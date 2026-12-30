@@ -18,8 +18,12 @@ function listSearch(search: URLSearchParams) {
 function gapFilters(search: URLSearchParams) {
   const filters = new URLSearchParams();
   for (const key of ["subscriptionId", "season", "episode", "filter", "offset", "receipt"]) {
-    const value = search.get(key);
-    if (value !== null) filters.set(key, value);
+    if (key === "receipt") {
+      for (const id of search.getAll(key).slice(0,30)) filters.append(key,id);
+    } else {
+      const value = search.get(key);
+      if (value !== null) filters.set(key, value);
+    }
   }
   return filters;
 }
