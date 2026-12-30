@@ -1,0 +1,99 @@
+import { expect, test, type Page } from "@playwright/test";
+import { installMobileFixtures } from "./mobileFixtures";
+import { type Snapshot } from "../src/features/system/config/persistent/model";
+
+async function setup(page:Page) {
+  await installMobileFixtures(page);
+  const field = (value:string|number, secret=false) => ({value,state:"stored" as const,source:"legacy-env",configured:true,sensitive:secret,supported:true,editable:!secret,restartRequired:true});
+  const snap:Snapshot={revision:7,effectiveRevision:7,restartRequiredKeys:[], portableKeys:["tempDir","targetDir","localMediaRoot","logBufferSize"],
+    fields:{pan115Cookie:field("must-not-render",true),pan115DriveId:field("must-not-render",true),pan115UserAgent:field("must-not-render",true),
+      localMediaRoot:field("/media"),tempDir:field("/Temp"),targetDir:field("/Media"),logBufferSize:field(2000),
+      resourcePrewarmScope:{...field("subscriptions"),supported:false}}};
+  const writes:unknown[]=[]; const selections:string[][]=[]; const applied:string[]=[];
+  let conflict=false;
+  await page.route("**/api/v1/settings",r=>{
+    if(r.request().method()!=="PATCH") return r.fulfill({json:snap});
+    const body=r.request().postDataJSON();writes.push(body);
+    if (conflict || body.expectedRevision!==snap.revision) {conflict=false;return r.fulfill({status:409,json:{detail:"配置已更新，请刷新后重试"}});}
+    for (const [key,v] of Object.entries(body.changes)) snap.fields[key]=v===null?{...snap.fields[key],state:"cleared",configured:false,value:undefined}:{...snap.fields[key],value:snap.fields[key].sensitive?undefined:v as string,source:"user"};
+    snap.revision++;snap.restartRequiredKeys=Object.keys(body.changes);
+    return r.fulfill({json:{status:"ok",revision:snap.revision,effectiveRevision:7,restartRequiredKeys:snap.restartRequiredKeys,updated:Object.keys(body.changes)}});
+  });
+  await page.route("**/api/v1/auth/account",r=>r.fulfill({json:{username:"fixture"}}));
+  await page.route("**/api/v1/external-sources",r=>r.fulfill({json:[]}));
+  await page.route("**/api/v1/player-subscriptions",r=>r.fulfill({json:{enabled:false,allowRemove:false,name:"Fixture",username:"fixture",tokenLifetimeDays:30}}));
+  await page.route("**/api/v1/drives",r=>r.fulfill({json:[{id:"fixture-drive",name:"我的115网盘",loginApp:"web",capabilities:{account:"unknown"}}]}));
+  await page.route("**/api/v1/drives/115/risk-status",r=>r.fulfill({json:[]}));
+  await page.route("**/api/v1/settings/export",r=>r.fulfill({json:{format:"automedia.settings.v1",settings:{tempDir:"/Temp"}}}));
+  await page.route("**/api/v1/settings/import/preview",r=>{
+    const b=r.request().postDataJSON();
+    const manifest=JSON.parse(b.manifestText);const keys:string[]=b.selectedKeys??Object.keys(manifest.settings);
+    selections.push(keys);
+    return r.fulfill({json:{previewId:"preview-"+selections.length,expectedRevision:snap.revision,expiresAt:new Date(Date.now()+600000).toISOString(),changedKeys:keys,
+      changes:keys.map(key=>({key,before:snap.fields[key].value,after:manifest.settings[key],supported:true,restartRequired:true}))}});
+  });
+  await page.route("**/api/v1/settings/import/apply",r=>{const b=r.request().postDataJSON();applied.push(b.previewId);snap.revision++;return r.fulfill({json:{status:"ok",revision:snap.revision,replayed:false}});});
+  return {writes,applied,selections,conflict(){snap.revision++;conflict=true;}};
+}
+
+test("115 显示已有凭据与检查证据，只读且不调用外部检查", {tag:"@pr-smoke"},async({page})=>{
+  const f=await setup(page);const externalChecks:string[]=[];
+  page.on("request",r=>{if(r.method()!=="GET" && /\/drives\//.test(r.url()))externalChecks.push(r.url());});
+  await page.goto("/system/config/115");
+  await expect(page.getByRole("heading",{name:"115 网盘",exact:true})).toHaveCount(1);
+  await expect(page.getByText("登录凭据：已配置")).toBeVisible();
+  await expect(page.getByText("连接状态：尚无检查记录")).toBeVisible();
+  await expect(page.getByText("我的115网盘")).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"检查能力"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:/管理凭据|更换|清除|保存设置/})).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("must-not-render");
+  await expect(page.getByText(/核对原部署的账号绑定/)).toBeVisible();
+  expect(f.writes).toEqual([]);expect(externalChecks).toEqual([]);
+});
+
+test("旧版本不覆盖新值，刷新不丢草稿，放弃后可继续", async({page})=>{
+  const f=await setup(page);
+  await page.goto("/system/config/paths");
+  const field=page.getByRole("textbox",{name:"NAS 本地根目录"});
+  await field.fill("/library"); f.conflict();
+  await page.getByRole("button",{name:"保存设置"}).click();
+  await expect(page.getByText("配置已更新，请刷新后重试")).toBeVisible();
+  await page.getByRole("button",{name:"重新读取配置"}).click();
+  await expect(field).toHaveValue("/library");
+  await expect(page.getByRole("button",{name:"保存设置"})).toBeDisabled();
+  await page.getByRole("button",{name:"放弃修改"}).click();
+  await expect(field).toHaveValue("/media");expect(f.writes).toHaveLength(1);
+  await expect(page.getByText("这里只修改应用路径。端口和 NAS 目录挂载仍在 Docker 中设置。")).toBeVisible();
+});
+
+test("文件只导入选中的脱敏项；拒绝凭据文件，不发送其内容",async({page})=>{
+  const f=await setup(page);await page.goto("/system/config/backup");
+  const file=page.getByLabel("导入配置文件",{exact:true});
+  const choose=(settings:Record<string,unknown>)=>file.setInputFiles({name:"settings.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify({format:"automedia.settings.v1",settings}))});
+  await choose({pan115Cookie:"test-private-do-not-transmit"});
+  await expect(page.getByText(/未提交。请使用脱敏导出文件/)).toBeVisible();
+  expect(f.selections).toEqual([]);
+  await choose({tempDir:"/NewTemp",logBufferSize:3000});
+  await expect(page.getByText("/Temp → /NewTemp")).toBeVisible();
+  await page.getByRole("checkbox",{name:"日志缓冲条数"}).uncheck();
+  await page.getByRole("button",{name:"预览所选 1 项"}).click();
+  await expect(page.getByRole("heading",{name:"确认导入"})).toBeVisible();
+  expect(f.applied).toEqual([]);
+  await page.getByRole("button",{name:"确认导入 1 项"}).click();
+  await expect(page.getByText("已导入，配置版本 v8")).toBeVisible();
+  expect(f.applied).toEqual(["preview-2"]);expect(f.selections).toEqual([["tempDir","logBufferSize"],["tempDir"]]);
+  const dl=page.waitForEvent("download");await page.getByRole("button",{name:"导出 JSON"}).click();
+  expect((await dl).suggestedFilename()).toBe("automedia-settings.json");
+});
+
+test("12 个原深链及导入页可达，没有页面级横向溢出",async({page})=>{
+  await setup(page);
+  for(const tab of ["115","telegram","bot","player","account","pansou","sources","channels","paths","network","resources","retention","backup"]){
+    await page.goto("/system/config/"+tab);
+    await expect(page.getByRole("heading",{name:"配置中心"})).toBeVisible();
+    if(tab==="player")await expect(page.getByText("服务器名称")).toBeVisible();
+    else await expect(page.locator(".config-panel h2").first()).toBeVisible();
+    expect(await page.locator("html").evaluate(el=>el.scrollWidth<=el.clientWidth+1),tab).toBe(true);
+    expect(new URL(page.url()).pathname).toBe("/system/config/"+tab);
+  }
+});

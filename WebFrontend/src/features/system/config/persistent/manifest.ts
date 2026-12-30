@@ -1,0 +1,40 @@
+import { concealed, type Schema, type Snapshot } from "./model";
+
+export const manifestFormat = "automedia.settings.v1";
+export type Manifest = Schema["PortableSettingsManifest"];
+export type Omission = NonNullable<Manifest["omissions"]>[number];
+const formatHint = "请选择 AutoMedia 导出的 JSON 配置文件。";
+
+export function portable(k: string, snapshot: Snapshot) {
+  return Object.hasOwn(snapshot.fields, k) && Array.isArray(snapshot.portableKeys) && snapshot.portableKeys.includes(k) && !concealed(k, snapshot.fields[k]);
+}
+function object(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+export function checkManifest(v: unknown, snapshot: Snapshot): asserts v is Manifest {
+  if (!object(v) || v.format !== manifestFormat || !object(v.settings) || Object.keys(v).some(k => !["format","settings","omissions"].includes(k))) throw new Error(formatHint);
+  if (v.omissions!==undefined && (!Array.isArray(v.omissions) || v.omissions.some(o => !object(o) || typeof o.key!=="string" || !Object.hasOwn(snapshot.fields,o.key) || typeof o.configured!=="boolean" || !["private","unsupported","not_portable","cleared"].includes(String(o.reason)) || Object.keys(o).some(k=>!["key","configured","reason"].includes(k))))) throw new Error(formatHint);
+  if (Object.entries(v.settings).some(([k, val]) => !portable(k, snapshot) || (k === "tmdbAPIBaseURL" && val !== "https://api.themoviedb.org/3" && val !== "https://api.tmdb.org/3") || (k === "playBaseURL" && val !== "/proxy/play") || !(typeof val === "string" || typeof val === "boolean" || (typeof val === "number" && Number.isFinite(val))))) {
+    throw new Error("文件含不可导入的设置或凭据，未提交。请使用脱敏导出文件。");
+  }
+}
+export function parseManifest(text: string, snapshot: Snapshot): Manifest {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { throw new Error(formatHint); }
+  // JSON.parse discards earlier duplicates. Don't upload their raw bytes even if the
+  // surviving setting is portable. Tokenize only after standard JSON syntax validation.
+  const objects: Set<string>[] = [];
+  const tokens = text.match(/"(?:\\.|[^"\\])*"|[{}[\]:]/g) ?? [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token === "{") objects.push(new Set());
+    else if (token === "}") objects.pop();
+    else if (token.startsWith('"') && tokens[index + 1] === ":") {
+      const key: string = JSON.parse(token), obj = objects.at(-1);
+      if (obj?.has(key)) throw new Error("配置文件含重复字段，未提交。");
+      obj?.add(key);
+    }
+  }
+  checkManifest(parsed, snapshot);
+  return parsed;
+}
