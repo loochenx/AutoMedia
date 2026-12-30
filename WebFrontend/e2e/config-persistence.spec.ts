@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import legacyReport from "../src/test/fixtures/v68-config-report.json";
 import { installMobileFixtures } from "./mobileFixtures";
 import { type Snapshot } from "../src/features/system/config/persistent/model";
 
@@ -99,4 +100,19 @@ test("12 个原深链及导入页可达，没有页面级横向溢出",async({pa
     expect(await page.locator("html").evaluate(el=>el.scrollWidth<=el.clientWidth+1),tab).toBe(true);
     expect(new URL(page.url()).pathname).toBe("/system/config/"+tab);
   }
+});
+
+test("旧版迁移报告只在本机读取，不上传、不写入",async({page})=>{
+  const report=legacyReport;
+  const f=await setup(page);await page.goto("/system/config/backup");
+  const calls:string[]=[];page.on("request",r=>{if(r.method()!=="GET")calls.push(r.method());});
+  await page.getByText("旧版配置迁移报告",{exact:true}).click();
+  const file=page.getByLabel("旧版迁移报告文件",{exact:true});
+  const choose=(obj:unknown)=>file.setInputFiles({name:"report.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(obj))});
+  await choose(report);await expect(page.getByText("可恢复为停用草稿：TG 频道 1、外部来源 1")).toBeVisible();
+  await expect(page.getByRole("region",{name:"旧版迁移报告摘要"})).not.toContainText(report.binding.planId);
+  await choose({...report,secret:"fake-private-token"});await expect(page.getByRole("alert")).toContainText("脱敏报告");
+  await expect(page.getByRole("region",{name:"旧版迁移报告摘要"})).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("fake-private-token");
+  expect(calls).toEqual([]);expect(f.selections).toEqual([]);expect(f.writes).toEqual([]);expect(f.applied).toEqual([]);
 });

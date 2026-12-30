@@ -1,3 +1,4 @@
+import { LegacyReport } from "./LegacyReport";
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, post } from "@/api";
@@ -95,5 +96,6 @@ export function ConfigTransfer({snapshot}:{snapshot:Snapshot}) {
       <Button variant="ghost" type="button" disabled={action.busy} onClick={()=>{reset();action.clearFeedback();}}>取消</Button></div>
     </section>}
     <ActionNotice feedback={action.feedback}/>
+    <LegacyReport/>
   </CardSection>;
 }

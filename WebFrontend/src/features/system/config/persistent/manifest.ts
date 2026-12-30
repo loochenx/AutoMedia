@@ -34,7 +34,7 @@ export function checkManifest(v: unknown, snapshot: Snapshot): asserts v is Mani
     throw new Error("文件含不可导入的设置或凭据，未提交。请使用脱敏导出文件。");
   }
 }
-export function parseManifest(text: string, snapshot: Snapshot): Manifest {
+export function parseUniqueJSON(text: string): unknown {
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { throw new Error(formatHint); }
   // JSON.parse discards earlier duplicates. Don't upload their raw bytes even if the
@@ -51,6 +51,10 @@ export function parseManifest(text: string, snapshot: Snapshot): Manifest {
       obj?.add(key);
     }
   }
+  return parsed;
+}
+export function parseManifest(text: string, snapshot: Snapshot): Manifest {
+  const parsed=parseUniqueJSON(text);
   checkManifest(parsed, snapshot);
   return parsed;
 }
