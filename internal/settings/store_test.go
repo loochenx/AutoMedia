@@ -289,3 +289,84 @@ func TestBootstrapWillNotCrossBindLegacyEndpointOrDrive(t *testing.T) {
 		t.Fatal("bootstrap cross-bound credentials")
 	}
 }
+
+func TestAllEffectiveRootValidationStopsBeforeActivation(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		raw string
+		env map[string]string
+	}{
+		{`{"targetDir":"/Archive"}`, map[string]string{"AUTOMEDIA_CLOUD_TEMP_ROOT": "/Archive/stage"}},
+		{`{"tempDir":"/"}`, nil},
+		{`{"targetDir":"/MediaTemp"}`, nil},
+		{`{"recycleDir":"/Archive"}`, map[string]string{"AUTOMEDIA_CLOUD_MEDIA_ROOT": "/Archive/lib"}},
+	} {
+		s, d := openStore(t, t.TempDir())
+		sqlWrite(t, d, "INSERT INTO app_config VALUES('runtime_settings','v7',?,'before')", tc.raw)
+		if _, e := s.Bootstrap(ctx, env(tc.env)); !errors.Is(e, ErrUnsafeCloudRoots) {
+			t.Fatal("unsafe bootstrap", e)
+		}
+		if scalar(t, d, "SELECT value_json FROM app_config WHERE key='v7'") != tc.raw || scalar(t, d, "SELECT count(*) FROM app_config") != "1" {
+			t.Fatal("unsafe bootstrap modified old data")
+		}
+		if _, e := s.Apply(ctx, 0, []Change{str("targetDir", "/new-media")}); e == nil {
+			t.Fatal("unsafe uninitialized data editable")
+		}
+	}
+	s, d := openStore(t, t.TempDir())
+	st := boot(t, s, nil)
+	// Simulate a matched, previously written but semantically unsafe pair.
+	st.values["tempDir"] = "/"
+	st.attrs["tempDir"] = attribute{"stored", SourceUser}
+	if e := d.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error { return persist(c, tx, st) }); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.Read(ctx); !errors.Is(e, ErrUnsafeCloudRoots) {
+		t.Fatal("unsafe stored config read", e)
+	}
+	if _, e := s.Apply(ctx, st.Revision, []Change{str("targetDir", "/new-media")}); !errors.Is(e, ErrUnsafeCloudRoots) {
+		t.Fatal("unsafe stored config modified", e)
+	}
+}
+func TestTGSessionFenceRechecksPairInsideWriter(t *testing.T) {
+	ctx := context.Background()
+	s, d := openStore(t, t.TempDir())
+	st := boot(t, s, nil)
+	st, e := s.Apply(ctx, st.Revision, []Change{str("telegramAPIId", "11"), str("telegramAPIHash", "FAKE-OLD")})
+	if e != nil {
+		t.Fatal(e)
+	}
+	before := st
+	sqlWrite(t, d, "INSERT INTO app_config VALUES('telegram_session','mtproto','FAKE-SESSION','keep')")
+	ch := []Change{str("telegramAPIId", "22"), str("telegramAPIHash", "FAKE-NEW")}
+	if _, e = s.Preview(ctx, st.Revision, ch, SourceUser); !errors.Is(e, ErrTelegramSessionActive) {
+		t.Fatal("preview didn't flag active identity", e)
+	}
+	if _, e = s.Apply(ctx, st.Revision, ch); !errors.Is(e, ErrTelegramSessionActive) {
+		t.Fatal("pair rotated with active session", e)
+	}
+	if scalar(t, d, "SELECT updated_at FROM app_config WHERE section='telegram_session'") != "keep" {
+		t.Fatal("session modified")
+	}
+	st, e = s.Apply(ctx, st.Revision, []Change{str("tempDir", "/different")})
+	if e != nil {
+		t.Fatal(e)
+	}
+	txCheck := func(snapshot Snapshot) error {
+		return d.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error { return CheckTelegramPairTx(c, tx, snapshot) })
+	}
+	if e = txCheck(before); e != nil {
+		t.Fatal("unrelated config prevented session", e)
+	}
+	sqlWrite(t, d, "DELETE FROM app_config WHERE section='telegram_session'")
+	st, e = s.Apply(ctx, st.Revision, ch)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = txCheck(before); !errors.Is(e, ErrConflict) {
+		t.Fatal("late old-pair session write allowed", e)
+	}
+	if e = txCheck(st); e != nil {
+		t.Fatal(e)
+	}
+}

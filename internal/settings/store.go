@@ -154,6 +154,9 @@ func load(ctx context.Context, q queryer) (Snapshot, bool, error) {
 	out.attrs = m.Attributes
 	out.Revision = m.Revision
 	out.skipped = m.Skipped
+	if err := validateCloudRoots(out); err != nil {
+		return Snapshot{}, false, err
+	}
 	return out, true, nil
 }
 func validSource(s string) bool      { return s == "legacy-v7" || s == "legacy-env" || validWriteSource(s) }
@@ -220,6 +223,9 @@ func (s *Store) Bootstrap(ctx context.Context, lookup func(string) (string, bool
 			if e = bootstrapEnv(&st, lookup); e != nil {
 				return e
 			}
+		}
+		if e = validateCloudRoots(st); e != nil {
+			return e
 		}
 		st.Revision = 1
 		if e = persist(c, tx, st); e != nil {
@@ -360,6 +366,9 @@ func ApplyTx(ctx context.Context, tx *sql.Tx, expected int64, changes []Change, 
 	if e != nil {
 		return Snapshot{}, safeErr(e)
 	}
+	if e = checkSession(ctx, tx, st, next); e != nil {
+		return Snapshot{}, safeErr(e)
+	}
 	if next.Revision != st.Revision {
 		if e = persist(ctx, tx, next); e != nil {
 			return Snapshot{}, safeErr(e)
@@ -437,15 +446,8 @@ func (s Snapshot) preview(changes []Change, source string) (Snapshot, error) {
 			return Snapshot{}, invalid("telegramAPIId")
 		}
 	}
-	if seen["tempDir"] || seen["targetDir"] || seen["recycleDir"] {
-		roots := []string{ns.String("tempDir"), ns.String("targetDir"), ns.String("recycleDir")}
-		for i, a := range roots {
-			for j, b := range roots {
-				if i != j && (a == b || strings.HasPrefix(a, b+"/")) {
-					return Snapshot{}, invalid("targetDir")
-				}
-			}
-		}
+	if e := validateCloudRoots(ns); e != nil {
+		return Snapshot{}, e
 	}
 	if changed {
 		if ns.Revision == math.MaxInt64 {
@@ -460,7 +462,7 @@ func (s Snapshot) preview(changes []Change, source string) (Snapshot, error) {
 var ErrUnavailable = errors.New("settings storage unavailable")
 
 func safeErr(err error) error {
-	for _, safe := range []error{ErrInvalid, ErrCorrupt, ErrConflict, ErrUninitialized, ErrUnavailable, db.ErrClosed, db.ErrWriteQueueFull, context.Canceled, context.DeadlineExceeded} {
+	for _, safe := range []error{ErrUnsafeCloudRoots, ErrTelegramSessionActive, ErrInvalid, ErrCorrupt, ErrConflict, ErrUninitialized, ErrUnavailable, db.ErrClosed, db.ErrWriteQueueFull, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, safe) {
 			return safe
 		}
@@ -478,7 +480,14 @@ func (s *Store) Preview(ctx context.Context, expected int64, changes []Change, s
 	if st.Revision != expected {
 		return Snapshot{}, ErrConflict
 	}
-	return st.preview(changes, source)
+	next, e := st.preview(changes, source)
+	if e != nil {
+		return Snapshot{}, e
+	}
+	if e := checkSession(ctx, s.core.ReadDB(), st, next); e != nil {
+		return Snapshot{}, safeErr(e)
+	}
+	return next, nil
 }
 func (s Snapshot) DiffKeys(other Snapshot) []string {
 	var keys []string
@@ -489,4 +498,59 @@ func (s Snapshot) DiffKeys(other Snapshot) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+func validateCloudRoots(s Snapshot) error {
+	roots := []string{s.String("tempDir"), s.String("targetDir"), s.String("recycleDir")}
+	for i, a := range roots {
+		if a == "/" || !validPath(a) {
+			return ErrUnsafeCloudRoots
+		}
+		for _, b := range roots[i+1:] {
+			if a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {
+				return ErrUnsafeCloudRoots
+			}
+		}
+	}
+	return nil
+}
+
+type rowQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func sameTelegramPair(a, b Snapshot) bool {
+	return a.String("telegramAPIId") == b.String("telegramAPIId") && a.String("telegramAPIHash") == b.String("telegramAPIHash")
+}
+func checkSession(ctx context.Context, q rowQueryer, before, after Snapshot) error {
+	if sameTelegramPair(before, after) {
+		return nil
+	}
+	var exists bool
+	if e := q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM app_config WHERE section='telegram_session' AND key='mtproto')").Scan(&exists); e != nil {
+		return safeErr(e)
+	}
+	if exists {
+		return ErrTelegramSessionActive
+	}
+	return nil
+}
+
+// CheckTelegramPairTx fences a delayed provider callback against the latest saved
+// identity in the *same* core transaction that will write or remove its session.
+func CheckTelegramPairTx(ctx context.Context, tx *sql.Tx, effective Snapshot) error {
+	if tx == nil || effective.Revision < 1 {
+		return ErrUninitialized
+	}
+	st, done, err := load(ctx, tx)
+	if err != nil {
+		return safeErr(err)
+	}
+	if !done {
+		return ErrUninitialized
+	}
+	if st.String("telegramAPIId") == "" || st.String("telegramAPIHash") == "" || !sameTelegramPair(effective, st) {
+		return ErrConflict
+	}
+	return nil
 }

@@ -23,10 +23,12 @@ const (
 )
 
 var (
-	ErrInvalid       = errors.New("invalid settings")
-	ErrCorrupt       = errors.New("persisted settings invalid; no changes made")
-	ErrConflict      = errors.New("settings revision changed")
-	ErrUninitialized = errors.New("settings bootstrap required")
+	ErrInvalid               = errors.New("invalid settings")
+	ErrCorrupt               = errors.New("persisted settings invalid; no changes made")
+	ErrConflict              = errors.New("settings revision changed")
+	ErrUninitialized         = errors.New("settings bootstrap required")
+	ErrUnsafeCloudRoots      = fmt.Errorf("%w: temporary, library and recycle roots must be distinct, non-nested directories other than /", ErrInvalid)
+	ErrTelegramSessionActive = fmt.Errorf("%w: sign out of Telegram before changing application credentials", ErrConflict)
 )
 
 type field struct {
