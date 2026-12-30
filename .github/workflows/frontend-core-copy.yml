@@ -1,6 +1,7 @@
 name: Core page copy inventory
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths: ['WebFrontend/**', '.github/workflows/frontend-core-copy.yml']
   workflow_dispatch:
 permissions:

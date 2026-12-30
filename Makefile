@@ -1,10 +1,20 @@
-.PHONY: help setup-frontend backend frontend vet test build docker-build clean require-root require-node
+.PHONY: help setup setup-backend setup-frontend backend frontend vet test build docker-build clean require-root require-node
+.PHONY: check check-backend check-frontend check-compose contracts browsers e2e
 
 help:
 	@printf '%s\n' \
+		'make setup          下载 Go 模块并按锁文件安装前端依赖' \
+		'make setup-backend  下载 Go 模块' \
 		'make setup-frontend 安装前端锁定依赖' \
-		'make backend        启动本地 Go v7 后端' \
+		'make backend        启动本地 Go v7 后端（默认影子模式）' \
 		'make frontend       启动前端开发服务器' \
+		'make check          执行后端和前端检查' \
+		'make check-backend  执行 go vet 和竞态测试' \
+		'make check-frontend 检查契约、ESLint、单测及生产构建' \
+		'make check-compose  校验 v7 Compose 模板（需要 Docker Compose）' \
+		'make contracts      从 OpenAPI 快照重新生成并校验前端类型' \
+		'make browsers       安装 Playwright Chromium 和 WebKit' \
+		'make e2e            运行浏览器回归，可传 E2E_ARGS' \
 		'make vet            运行 go vet' \
 		'make test           运行 Go 竞态测试' \
 		'make build          构建本地 automedia 与 automedia-migrate' \
@@ -17,14 +27,43 @@ require-root:
 require-node: require-root
 	@node -e 'if (process.versions.node.split(".")[0] !== "22") throw new Error("请按 .nvmrc 使用 Node.js 22")'
 
+setup: setup-backend setup-frontend
+
+setup-backend: require-root
+	go mod download
+
 setup-frontend: require-node
 	npm --prefix WebFrontend ci --no-audit --no-fund
 
 backend: require-root
-	AUTOMEDIA_DATA_DIR="$(CURDIR)/data/dev" go run ./cmd/automedia
+	AUTOMEDIA_ADDR="$${AUTOMEDIA_ADDR:-127.0.0.1:1158}" AUTOMEDIA_SHADOW_MODE="$${AUTOMEDIA_SHADOW_MODE:-true}" \
+		AUTOMEDIA_DATA_DIR="$(CURDIR)/data/dev" go run ./cmd/automedia
 
 frontend: require-node
 	npm --prefix WebFrontend run dev
+
+check: check-backend check-frontend
+
+check-backend: vet test
+
+check-frontend: require-node
+	npm --prefix WebFrontend run contracts:check
+	npm --prefix WebFrontend run lint
+	npm --prefix WebFrontend test
+	npm --prefix WebFrontend run build
+
+check-compose: require-root
+	docker compose --env-file /dev/null -f docker-compose.v7.yml config --no-env-resolution --quiet
+
+contracts: require-node
+	npm --prefix WebFrontend run contracts:generate
+	npm --prefix WebFrontend run contracts:check
+
+browsers: require-node
+	WebFrontend/node_modules/.bin/playwright install chromium webkit
+
+e2e: require-node
+	npm --prefix WebFrontend run test:e2e -- $(E2E_ARGS)
 
 vet: require-root
 	go vet ./cmd/... ./internal/...

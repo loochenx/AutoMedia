@@ -1,6 +1,6 @@
 # AutoMedia
 
-自托管媒体订阅与资产交付服务：FastAPI、SQLite WAL、React、Docker。
+自托管媒体订阅与资产交付服务：Go、SQLite WAL、React、Docker。
 
 TMDB 订阅 → 库存核对 → 资源匹配 → 115 转存 → 整理与 STRM 交付 → 播放器识别。
 
@@ -18,73 +18,51 @@ TMDB 订阅 → 库存核对 → 资源匹配 → 115 转存 → 整理与 STRM 
 
 ## 开发
 
-安装 Python 3.12、Node.js 22、Git 和 Make；Windows 使用 WSL。版本分别记录在 `.python-version`、`.nvmrc`。
+安装 Git、Make、Go（见 [go.mod](go.mod)）、Node.js 22（见 [.nvmrc](.nvmrc)）和支持 Go 竞态检测的 C 编译器。Windows 建议使用 WSL。
 
 ```sh
 git clone https://github.com/loochenx/AutoMedia.git
 cd AutoMedia
 make setup
+make help
 ```
 
-私有仓库需先配置 GitHub 登录。`make setup` 按锁文件重建本机依赖，并为当前仓库设置快进拉取。请勿复制其他设备的 `.venv` 或 `node_modules`。
+`make setup` 下载 Go 模块并执行 `npm ci`。单端开发可选 `make setup-backend` 或 `make setup-frontend`。在两个终端分别运行 `make backend` 和 `make frontend`。仅在本机设置开发账号 `AUTOMEDIA_ADMIN_USERNAME` 和 `AUTOMEDIA_ADMIN_PASSWORD`，不要使用生产凭据。
 
-分别在两个终端启动：
+本地后端默认使用 `data/dev` 和 `127.0.0.1:1158`。`make backend` 默认开启影子模式，后台调度仍会启动。前端开发服务器代理本机 API，访问地址以 Vite 的终端输出为准。
 
-```sh
-export AUTOMEDIA_ADMIN_USERNAME='automedia'
-export AUTOMEDIA_ADMIN_PASSWORD='替换为至少十二个字符的本机开发密码'
-make backend
-```
+| 命令 | 用途 |
+| --- | --- |
+| `make check` | 一次运行下面两组检查 |
+| `make check-backend` | Go vet 和竞态测试 |
+| `make check-frontend` | OpenAPI 类型一致性、ESLint、Vitest、生产构建 |
+| `make contracts` | 按更新后的 `contracts/api.openapi.json` 重新生成并校验前端类型。另需测试 Go 实际响应 |
+| `make browsers` | 首次安装 Playwright 的 Chromium 和 WebKit |
+| `make e2e` | 全量浏览器测试。单项示例为 `make e2e E2E_ARGS='--project=mobile file-review-receipt.spec.ts'` |
+| `make check-compose` / `make docker-build` | 分别检查 v7 Compose 模板和本地镜像构建，需 Docker 环境 |
 
-```sh
-make frontend
-```
+## 协作和合并
 
-本地后端使用 `data/dev`，默认关闭后台 worker；需要执行本机作业时显式设置 `AUTOMEDIA_DISABLE_WORKER=false`。
-
-```sh
-make check       # 后端、前端、契约和 Compose
-make browsers    # 首次运行浏览器测试时安装
-make e2e         # 浏览器回归
-make contracts   # 修改响应模型后更新类型
-make clean       # 清理缓存与构建产物，保留依赖和数据
-```
-
-## 多设备协作
-
-每台设备独立 clone，同一时间使用不同功能分支。开始工作先同步：
+按 [AGENTS.md](AGENTS.md) 检查并保全已有改动。工作区干净时从共享基线新建分支。
 
 ```sh
+git fetch origin
 git switch main
-git pull --ff-only
+git merge --ff-only origin/main
 git switch -c codex/设备名-任务名
 ```
 
-完成修改并验证后：
+验证并同步最新基线后，按文件提交，`git push -u origin HEAD`。用草稿 PR 交接改动范围、验证结果和未完成事项。另一台设备独立 clone 后接手。不要强推共享分支，也不要同步密钥、会话、数据库、依赖目录或缓存。
 
-```sh
-git add <本次修改的文件>
-git commit -m '描述变更'
-git push -u origin HEAD
-```
-
-通过 PR 合入 `main`。切换设备前先提交并推送，另一台设备 `git fetch` 后检出对应分支；不要通过网盘同步整个工作目录，也不要强推共享分支。
-
-GitHub 同步源码、文档、配置模板、依赖锁文件和开发规范。数据库、密钥、账号会话、依赖目录和缓存由各设备独立维护。
+[主线 CI](.github/workflows/v7-go-ci.yml) 在面向 `main` 的 PR 和 `main` 推送上运行，复用本地前后端检查，并验证 Linux amd64/arm64 交叉编译、Compose 和 Docker 构建。涉及前端时，可按需用 `ux-acceptance` 和 `ux-performance` 标签启动额外验收。合并后将本地 `main` 快进到远端提交。
 
 ## 发布与部署
 
-PR 和 main 推送按改动选择检查。后端改动检查 Python 与镜像，前端源码改动保留跨端契约检查。只修改浏览器用例时按文件运行所有适用浏览器，修改共享夹具时运行整套浏览器测试。 CI 使用本次构建的主镜像验证进程恢复和兼容暂停镜像。
+合并到 `main` 不会自动发版。正式发布递增版本并保留 `[release]` 标记。通过 CI 和恢复验收后，推送对应提交的 `v7.*` 标签，或在 [v7 Release](.github/workflows/v7-release.yml) 选择对应引用并指定版本。核对镜像冒烟测试、双架构摘要、GitHub Release 附件与校验和。发布到 Docker Hub 需要配置 `DOCKERHUB_TOKEN`，需单独确认 `docker.io/loochenx/automedia` 对应版本可用。
 
-同仓库 PR 合入 main 后，CI 核对成功运行的测试合并提交。基线、PR 提交和文件树均一致时复用通过记录，可在运行摘要查看原始结果。工作流变更和正式发布会重新验证。可在 Actions 的 CI 页面手动运行完整检查。
+已有 v7 NAS 由飞牛在原项目内升级，保留 AutoMedia、Drivemby Agent 和 PanSou 的原网络、端口和数据卷。更新前阅读 [v7 现有安装与首次切流说明](docs/v7-cutover-runbook.md)。单服务模板 `docker-compose.v7.yml` 不能直接覆盖现有三服务配置。
 
-正式发版先统一递增 `app/version.py`、`pyproject.toml`、前端包及锁文件中的版本，再更新契约；提交或 PR 标题包含 `[release]`，也兼容 `Release v...` 提交。完整 CI 与镜像恢复验收通过后才更新发布指针。
-
-正式镜像由 GitHub Actions 发布到 `docker.io/loochenx/automedia`。发布与切换步骤见[系统更新](docs/system-updates.md#正式版发布)。
-
-NAS 常驻 AutoMedia、Drivemby Agent 和 PanSou。沿用原 bridge、端口和数据卷。飞牛负责镜像更新；管理页可热更新网页，或等待作业完成后重启单个业务进程。旧安装按[三容器切换步骤](docs/system-updates.md#首次切换到三容器)迁移。
-
-[架构](docs/architecture.md) · [运维](docs/operations.md) · [更新](docs/system-updates.md) · [恢复](docs/nas-release-recovery.md) · [剧集身份与只读核对](docs/episode-identity-implementation.md)
+[v7 架构](docs/v7-go-architecture.md) · [Telegram 同步](docs/telegram-sync-v7.md) · [历史运维说明](docs/operations.md) · [恢复](docs/nas-release-recovery.md) · [剧集身份与只读核对](docs/episode-identity-implementation.md)
 
 ### FFmpeg 许可与对应源码
 
