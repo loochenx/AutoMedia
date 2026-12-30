@@ -693,7 +693,7 @@ func (s *Server) handleV6TaskCandidatesRefresh(w http.ResponseWriter, r *http.Re
 	defer cancel()
 	hits, err := psClient.Search(ctx, queryTitle, true)
 	if err != nil {
-		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("盘搜刷新候选失败：%v", err)})
+		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "盘搜刷新候选失败：" + pansouOperationError(err)})
 		return
 	}
 
@@ -811,7 +811,7 @@ func (s *Server) handleV6TaskCandidatesCheck(w http.ResponseWriter, r *http.Requ
 		results, err := psClient.CheckLinks(ctx, checkItems)
 		cancel()
 		if err != nil {
-			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("候选链接校验失败：%v", err)})
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "候选链接校验失败：" + pansouOperationError(err)})
 			return
 		}
 		checkedCount = len(results)

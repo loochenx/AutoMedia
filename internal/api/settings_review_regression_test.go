@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -301,6 +302,106 @@ func TestDiscoveryTMDBErrorsNeverExposeCredentials(t *testing.T) {
 			}
 			if hits.Load() != int32(len(paths)) {
 				t.Fatal("unexpected request count")
+			}
+		})
+	}
+}
+
+type candidatePanSouTransport func(*http.Request) (*http.Response, error)
+
+func (f candidatePanSouTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCandidateAndResourcePanSouErrorsNeverExposeCredentials(t *testing.T) {
+	const base = "https://fixture-private-endpoint.invalid?key=fixture-private-query"
+	const token = "fixture-private-token"
+	for _, tc := range []struct {
+		name         string
+		code         int
+		body, detail string
+	}{
+		{"transport", 0, "", "服务暂不可用"},
+		{"malformed", 200, "<fixture-private-body>", "服务返回格式错误"},
+		{"envelope rejected", 200, `{"success":false,"message":"fixture-private-body"}`, "服务暂不可用"},
+		{"envelope auth", 200, `{"code":403,"message":"fixture-private-body"}`, "请检查盘搜认证配置"},
+		{"envelope rate", 200, `{"code":"429","message":"fixture-private-body"}`, "请求受限"},
+		{"HTTP auth", 401, "fixture-private-body", "请检查盘搜认证配置"},
+		{"HTTP rate", 429, "fixture-private-body", "请求受限"},
+		{"HTTP generic", 503, "fixture-private-body", "HTTP 503"},
+		{"valid", 200, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				if r.Header.Get("Authorization") != "Bearer "+token {
+					t.Error("fixture auth missing")
+				}
+				w.WriteHeader(tc.code)
+				if tc.name != "valid" {
+					fmt.Fprint(w, tc.body)
+					return
+				}
+				switch r.URL.Path {
+				case "/api/search":
+					fmt.Fprint(w, `{"code":0,"data":{"total":0}}`)
+				case "/api/check/links":
+					fmt.Fprint(w, `{"results":[{"url":"code115://fixture-share","state":"ok","summary":"available"}]}`)
+				default:
+					t.Error("unexpected fixture URL path")
+				}
+			}))
+			defer mock.Close()
+			legacy, _ := json.Marshal(map[string]string{"pansouAPIAddress": base, "pansouToken": token})
+			s, d, cookie, csrf := settingsHTTPWithLegacy(t, string(legacy))
+			ctx := context.Background()
+			if e := d.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+				if _, e := tx.ExecContext(wctx, `INSERT INTO media_work(id,media_type,primary_tmdb_id,title,updated_at) VALUES('tv:91','tv',91,'Fixture work','now')`); e != nil {
+					return e
+				}
+				_, e := tx.ExecContext(wctx, `INSERT INTO media_episode(id,work_id,season_number,episode_number,title) VALUES('tv:91:S01E01','tv:91',1,1,'Fixture episode')`)
+				return e
+			}); e != nil {
+				t.Fatal(e)
+			}
+			if e := d.Runtime.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+				_, e := tx.ExecContext(wctx, `INSERT INTO discovered_resource(id,work_id,work_title,subscription_id,title,share_url,access_code,link_type,provider,source_name,matched,blocked,resolve_reason,coverage_label,link_state,published_at,checked_at,created_at,updated_at) VALUES('fixture-res','tv:91','Fixture work','','Fixture episode','code115://fixture-share','','pan115_share','pansou','fixture',1,0,'matched','S01E01','unchecked','now','','now','now')`)
+				return e
+			}); e != nil {
+				t.Fatal(e)
+			}
+			cfg := pansou.Config{BaseURL: mock.URL, Token: token}
+			if tc.code == 0 {
+				cfg.BaseURL = s.effectiveConfig.String("pansouAPIAddress")
+				cfg.Token = s.effectiveConfig.String("pansouToken")
+				cfg.HTTPClient = &http.Client{Transport: candidatePanSouTransport(func(r *http.Request) (*http.Response, error) {
+					hits.Add(1)
+					return nil, fmt.Errorf("fixture-private-transport %s %s", r.URL.String(), r.Header.Get("Authorization"))
+				})}
+			}
+			s.AttachClients(nil, pansou.NewClient(cfg))
+			for _, p := range []struct{ path, body, valid string }{
+				{"/api/v1/tasks/tv:91:S01E01/candidates/refresh", "{}", `"candidateCount":1`},
+				{"/api/v1/tasks/tv:91:S01E01/candidates/check", "{}", `"checked":1`},
+				{"/api/v1/resources/check", `{"resourceId":"fixture-res"}`, `"available":1`},
+			} {
+				w := configReq(s, "POST", p.path, p.body, cookie, csrf)
+				wantStatus, wantText := 502, tc.detail
+				if tc.name == "valid" {
+					wantStatus, wantText = 200, p.valid
+				}
+				if w.Code != wantStatus || !strings.Contains(w.Body.String(), wantText) || strings.Contains(w.Body.String(), "fixture-private-") || strings.Contains(w.Body.String(), mock.URL) {
+					t.Fatalf("wrong or unsafe PanSou response (%s, %d)", p.path, w.Code)
+				}
+			}
+			if hits.Load() != 3 {
+				t.Fatalf("unexpected request count %d", hits.Load())
+			}
+			var state string
+			if e := d.Runtime.ReadDB().QueryRowContext(ctx, "SELECT link_state FROM discovered_resource WHERE id='fixture-res'").Scan(&state); e != nil {
+				t.Fatal(e)
+			}
+			if tc.name == "valid" && state != "available" || tc.name != "valid" && state != "unchecked" {
+				t.Fatal("unexpected candidate state after response")
 			}
 		})
 	}
