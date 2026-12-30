@@ -66,6 +66,7 @@ docker compose -f docker-compose.v7.yml up -d --no-deps automedia
 
 - **PR（含仅文档改动）、合并队列与 main**：保留 Go vet/race、前端契约/lint/单测/生产构建和镜像检查；`Browser gate` 另跑 7 项 Chromium 冒烟。桌面与手机分别点击模拟 Telegram 登录/二维码轮换/2FA、缺集返回原筛选与分页、待办返回原游标与焦点；另用真实 Go 进程、临时 SQLite 与持久浏览器资料验证“记住登录”，结束旧进程、启动新进程并重开浏览器后不再次提交登录。Telegram/网盘均不用真实账号。
 - **v7 标签和手动发布**：同一个 verify 工作流在待发布的提交上执行不带 grep 的全套 Playwright，四分片并行、单片失败不取消其他片，包含上面的冒烟而不再另跑一遍。保留桌面、平板、手机 Chromium、手机 WebKit、两种布局和独立进程测试。浏览器只连本机合成数据；业务交互用 fixture，不能代替 NAS 或真实 TG 授权验收。
+- **Go + SQLite 浏览器回归**：PR 与正式发布均在第 1 个浏览器分片额外运行一次隔离实库测试，覆盖旧缺集只读、未知转存账号门禁、失败记录退场、通知与分页、历史链接（3 条链路，7 个视口）。使用同一 SHA 的构建前端；不加入 Playwright 的分片清单以免重复统计，失败同样阻断 Browser gate。日志随该分片一并保存。
 - **失败证据**：每片保存 JSON、失败 trace/页面快照 7 天；汇总检查实际执行清单是否完整且不重叠，逐一核对指定冒烟都通过。仅允许逐项登记的设备专属跳过（现有 18 个设备/用例组合），新跳过会阻断发布；冒烟不可跳过。任何构建、分片、报告或汇总失败均阻断 publish，不发镜像/Release/稳定别名。
-- 本地：Node 版本见 `.nvmrc`，先 `make setup && make build && make check-frontend && make browsers`。`make ci` 一次执行快速检查、构建及 PR 浏览器冒烟，不发布。仅重跑冒烟用 `make browser-smoke`，完整 `make browser-full`；复现分片 `make browser-full E2E_ARGS='--shard=2/4'`。设置 `AUTOMEDIA_E2E_PORT` 可换用空闲的本机端口。不要把正式数据、个人浏览器或真实凭据交给测试。
+- 本地：Node 版本见 `.nvmrc`，先 `make setup && make build && make check-frontend && make browsers`。`make ci` 一次执行快速检查、构建及 PR 浏览器冒烟，不发布。仅重跑冒烟用 `make browser-smoke`，真实 Go + SQLite 浏览器回归用 `make browser-real-regressions`，完整 `make browser-full`；复现分片 `make browser-full E2E_ARGS='--shard=2/4'`。设置 `AUTOMEDIA_E2E_PORT` 可换用空闲的本机端口。不要把正式数据、个人浏览器或真实凭据交给测试。
 - 若仓库启用分支保护或 ruleset，除原有检查外应将 **Browser gate** 选为必需检查。此改动提供稳定检查名并支持 merge queue，不修改仓库后台设置。

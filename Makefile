@@ -97,12 +97,17 @@ clean: require-root
 	rm -f -- WebFrontend/*.tsbuildinfo
 
 # Reproduce the exact release/PR browser jobs after the current Go and frontend builds.
-.PHONY: ci browser-smoke browser-full
+.PHONY: ci browser-smoke browser-full browser-real-regressions
 ci: check build
 	$(MAKE) browser-smoke
+	$(MAKE) browser-real-regressions
 
 browser-smoke: require-node
 	cd WebFrontend && ./node_modules/.bin/playwright test --config=playwright.gate.config.ts --project=desktop --project=mobile --project=go-process --grep @pr-smoke $(E2E_ARGS)
 
 browser-full: require-node
 	cd WebFrontend && ./node_modules/.bin/playwright test --config=playwright.gate.config.ts $(E2E_ARGS)
+
+# Real Go handlers, disposable SQLite fixtures and the built frontend.
+browser-real-regressions: require-node
+	AUTOMEDIA_TEST_INBOX_BROWSER=1 go test -race -count=1 ./internal/api -run '^(TestV6ReviewsInboxFiltersArchivedAndSupersededFailedTransfers|TestCatalogProjectionDoesNotManufactureInboxDecisions)$$' -v

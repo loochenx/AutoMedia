@@ -121,12 +121,29 @@ jobs:
           fi
           if [[ "$MODE" == full ]]; then args+=(--shard="$SHARD/4"); fi
           PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/browser-evidence/result-$SHARD.json" make "browser-$MODE" E2E_ARGS="--reporter=line,json ${args[*]}"
+      # Run the real handler/SQLite regressions exactly once, for both PR and
+      # release. They complement the Playwright census without adding duplicate
+      # Playwright specs. A failure fails this shard and therefore Browser gate.
+      - uses: actions/setup-go@v7
+        if: matrix.shard == 1
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Real Go and SQLite catalog/inbox browser regressions
+        if: matrix.shard == 1
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          make browser-real-regressions | tee browser-evidence/live-regressions.log
       - name: Save browser results
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: browser-result-${{ github.sha }}-${{ matrix.shard }}
-          path: browser-evidence/*.json
+          path: |
+            browser-evidence/*.json
+            browser-evidence/live-regressions.log
           if-no-files-found: error
           retention-days: 7
           overwrite: true
