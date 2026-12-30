@@ -13,6 +13,12 @@ with tarfile.open(".tmp/v7-image.tar") as image:
     cfg = json.load(image.extractfile(manifest["Config"]))["config"]
     assert cfg["Entrypoint"] == ["/usr/local/bin/automedia", "--supervise"]
     assert cfg["Labels"]["io.automedia.layers"] == "go-web-v1"
+    # Hardcoded image defaults otherwise masquerade as operator-supplied
+    # configuration during the one-time application settings bootstrap.
+    business_env = {"AUTOMEDIA_CLOUD_MEDIA_ROOT", "AUTOMEDIA_CLOUD_TEMP_ROOT",
+                    "AUTOMEDIA_CLOUD_RECYCLE_ROOT", "AUTOMEDIA_LOCAL_STRM_ROOT",
+                    "AUTOMEDIA_PAN115_UA", "AUTOMEDIA_PAN115_COOKIE"}
+    assert business_env.isdisjoint(e.partition("=")[0] for e in cfg.get("Env", []))
     for key in ("runtime", "backend"):
         assert re.fullmatch("[a-f0-9]{64}", cfg["Labels"]["io.automedia." + key])
     for name, target in zip(manifest["Layers"][-2:], ("usr/local/bin/automedia", "app/WebFrontend/dist/index.html")):
