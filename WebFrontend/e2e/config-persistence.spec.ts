@@ -116,3 +116,29 @@ test("旧版迁移报告只在本机读取，不上传、不写入",async({page}
   await expect(page.locator("body")).not.toContainText("fake-private-token");
   expect(calls).toEqual([]);expect(f.selections).toEqual([]);expect(f.writes).toEqual([]);expect(f.applied).toEqual([]);
 });
+
+test("检查连接只反映服务证据，不把 HTTP 200 或未验证凭据当作成功", async({page})=>{
+  const f=await setup(page);
+  const calls:string[]=[];
+  let status="error",message="未收到有效的盘搜健康响应";
+  for (const service of ["pansou","tmdb"]) {
+    await page.route("**/api/v1/settings/test/"+service,route=>{
+      expect(route.request().postDataJSON()).toEqual({});calls.push(service);
+      return route.fulfill({json:{status,message}});
+    });
+  }
+  await page.goto("/system/config/pansou");
+  expect(calls).toEqual([]);
+  const run=page.getByRole("button",{name:"检查当前连接"});
+  await run.click();
+  await expect(page.getByText(message,{exact:true})).toBeVisible();
+  await expect(page.getByText("连接正常",{exact:true})).toHaveCount(0);
+  status="ok";message="服务响应正常 · 2 个插件 · 1 个频道 · 凭据未验证";
+  await run.click();
+  await expect(page.getByText(message,{exact:true})).toBeVisible();
+  await page.goto("/system/config/network");
+  status="error";message="未配置 TMDB API Key";
+  await page.getByRole("button",{name:"检查 TMDB 连接"}).click();
+  await expect(page.getByText(message,{exact:true})).toBeVisible();
+  expect(calls).toEqual(["pansou","pansou","tmdb"]);expect(f.writes).toEqual([]);
+});

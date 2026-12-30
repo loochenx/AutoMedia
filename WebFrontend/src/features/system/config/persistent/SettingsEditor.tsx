@@ -104,6 +104,7 @@ export function SettingsEditor({section,snapshot,embedded=false,onSaved}:Props) 
       {!priv && values[key]===null && <small>保存后使用默认值</small>}
     </div>;
   };
+  const probe = section==="pansou" ? {path:"pansou", label:"检查当前连接", keys:["pansouToken","pansouAPIAddress"]} : section==="network" ? {path:"tmdb", label:"检查 TMDB 连接", keys:["httpProxy","tmdbAPIBaseURL","tmdbAPIKey","tmdbUseProxy"]} : null;
   const content = <><div className="panel-head"><h2>{titles[section]}</h2></div>
     {section==="115" && <><DriveFacts configured={Boolean(snapshot.fields.pan115Cookie?.configured)}/><p className="form-hint">此处只显示登录状态。已有凭据会保留；恢复旧账号需核对原部署的账号绑定后迁入。</p></>}
     {editing && <form className="persistent-config-form" onSubmit={save} ref={form}>
@@ -119,10 +120,11 @@ export function SettingsEditor({section,snapshot,embedded=false,onSaved}:Props) 
       </div>}
     </form>}
     <ActionNotice feedback={action.feedback}/>{confirm.element}
-    {section==="pansou" && <Button type="button" variant="outline" disabled={dirty || needsRead || action.busy || snapshot.restartRequiredKeys.some(k=>k==="pansouToken"||k==="pansouAPIAddress")} onClick={()=>void action.run(async()=>{
-      const result=await post<{status:string;message?:string}>(endpoint+"/test/pansou",{});
-      if(result.status!=="ok") throw new Error(result.message||"连接检查未通过");
-    },"连接正常")}>检查当前连接</Button>}
+    {probe && <Button type="button" variant="outline" disabled={dirty || needsRead || action.busy || snapshot.restartRequiredKeys.some(k=>probe.keys.includes(k))} onClick={()=>void action.run(async()=>{
+      const result=await post<{status:string;message?:string}>(endpoint+"/test/"+probe.path,{});
+      if(result?.status!=="ok") throw new Error(result?.message||"连接检查未通过");
+      return result.message||"服务可达";
+    },message=>message)}>{probe.label}</Button>}
     {section==="paths" && redirectChanged && <p>已写入的 STRM 不会自动更新。<Link to="/system/maintenance">查看维护操作</Link></p>}
     {section==="paths" && params.get("return")==="manual-import" && <Link to="/library/import">返回人工入库</Link>}
   </>;

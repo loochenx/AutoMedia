@@ -31,6 +31,8 @@ func TestEffectivePathsLogCapacityAndClients(t *testing.T) {
 				t.Error("unexpected TMDB credential")
 			}
 			tmdbCalls.Add(1)
+			_, _ = w.Write([]byte(`{"images":{"secure_base_url":"https://example.test/t/p/","poster_sizes":["w500","original"]}}`))
+			return
 		case "/Library/Media/Updated":
 			if r.Header.Get("X-Emby-Token") != "fixture-emby" {
 				t.Error("unexpected Emby credential")

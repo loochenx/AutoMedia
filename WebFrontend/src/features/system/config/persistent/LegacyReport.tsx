@@ -1,4 +1,5 @@
 import {useRef,useState} from "react";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { readLegacyReport,reportLimit,type Summary } from "./parseLegacyReport";
 
@@ -15,7 +16,7 @@ export function LegacyReport(){
   }
   return <details className="secondary-details"><summary>旧版配置迁移报告</summary>
     <p>只在本机查看离线报告，不会导入配置或启用来源。</p>
-    <input hidden ref={input} type="file" accept=".json,application/json" aria-label="旧版迁移报告文件" disabled={loading} onChange={e=>{const file=e.target.files?.[0];if(file)void open(file);}}/>
+    <Input hidden ref={input} type="file" accept=".json,application/json" aria-label="旧版迁移报告文件" disabled={loading} onChange={e=>{const file=e.target.files?.[0];if(file)void open(file);}}/>
     <Button variant="outline" type="button" disabled={loading} onClick={()=>input.current?.click()}>{loading?"读取中…":"打开脱敏报告"}</Button>
     {error&&<p role="alert">{error}</p>}
     {summary&&<section aria-label="旧版迁移报告摘要">
