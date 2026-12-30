@@ -141,7 +141,7 @@ func (s *Server) handleV6Drive115ShadowBlocked(actionName string) http.HandlerFu
 		if s.isShadowMode() {
 			s.logEvent("warning", "shadow", fmt.Sprintf("影子模式已拦截 %s", actionName))
 			WriteJSON(w, http.StatusConflict, map[string]string{
-				"detail": fmt.Sprintf("影子只读模式已保护：%s涉及 115/外部账号凭证或写操作，当前实例已禁用", actionName),
+				"detail": fmt.Sprintf("影子只读模式未启用%s", actionName),
 			})
 			return
 		}
@@ -149,51 +149,18 @@ func (s *Server) handleV6Drive115ShadowBlocked(actionName string) http.HandlerFu
 	}
 }
 
-func (s *Server) handleV6Drive115Folders(w http.ResponseWriter, _ *http.Request) {
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式未加载 115 Cookie，无法浏览实时网盘目录",
-		})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"cid":     "0",
-		"folders": []any{},
-	})
+// The current Go worker gets its 115 configuration at deployment time. Without
+// a per-account probe, empty listings and successful checks are not evidence.
+func (s *Server) handleV6Drive115Folders(w http.ResponseWriter, r *http.Request) {
+	s.handleV6Drive115ShadowBlocked("115 目录浏览")(w, r)
 }
 
-func (s *Server) handleV6DriveTest(w http.ResponseWriter, _ *http.Request) {
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式未加载 115 Cookie，已跳过实盘账号连通性测试",
-		})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"ok":              true,
-		"credentialValid": true,
-	})
+func (s *Server) handleV6DriveTest(w http.ResponseWriter, r *http.Request) {
+	s.handleV6Drive115ShadowBlocked("115 账号检查")(w, r)
 }
 
 func (s *Server) handleV6DriveCapabilitiesCheck(w http.ResponseWriter, r *http.Request) {
-	driveID := strings.TrimSpace(r.PathValue("drive_id"))
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式未加载 115 Cookie，已跳过实盘能力探测",
-		})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"driveId":             driveID,
-		"capabilityCheckedAt": time.Now().UTC().Format(time.RFC3339),
-		"capabilities": map[string]string{
-			"account":        "ok",
-			"files":          "ok",
-			"folders":        "ok",
-			"receiveHistory": "ok",
-			"shareReceive":   "ok",
-		},
-	})
+	s.handleV6Drive115ShadowBlocked("115 能力检查")(w, r)
 }
 
 // --- External Sources ---

@@ -1171,6 +1171,10 @@
       },
       "ConnectionStatus": {
         "properties": {
+          "driveManagementMode": {
+            "enum": ["deployment", "web"],
+            "type": "string"
+          },
           "pan115": {
             "items": {
               "$ref": "#/components/schemas/Pan115Connection"

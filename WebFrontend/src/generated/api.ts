@@ -4429,6 +4429,8 @@ export interface components {
         };
         /** ConnectionStatus */
         ConnectionStatus: {
+            /** @enum {string} */
+            driveManagementMode?: "deployment" | "web";
             /** Pan115 */
             pan115: components["schemas"]["Pan115Connection"][];
         };

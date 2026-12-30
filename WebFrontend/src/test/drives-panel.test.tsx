@@ -20,9 +20,10 @@ function response(payload: unknown) {
   });
 }
 
-function renderPanel(drives: unknown[]) {
+function renderPanel(drives: unknown[], mode?: string) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input);
+    if (path === "/api/v1/system/connections") return response({driveManagementMode:mode,pan115:[]});
     if (path === "/api/v1/drives") return response(drives);
     if (path === "/api/v1/drives/115/risk-status") return response([]);
     return response({});
@@ -39,6 +40,14 @@ function renderPanel(drives: unknown[]) {
 describe("115 网盘面板", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+  it("部署管理模式不展示无法完成的扫码、测试与删除，未实测不报正常", async () => {
+    renderPanel([{...drive, capabilities:{account:"unknown"}, credentialValid:null}], "deployment");
+    expect(await screen.findByText("未验证")).toBeVisible();
+    expect(screen.getByText(/在部署配置中管理/)).toBeVisible();
+    for (const name of ["添加网盘","检查能力","重新扫码","更多操作：我的115网盘"]) {
+      expect(screen.queryByRole("button",{name})).toBeNull();
+    }
+  });
   it("添加表单收在弹窗里，不常驻页面", async () => {
     renderPanel([drive]);
     expect(await screen.findByText("我的115网盘")).toBeInTheDocument();

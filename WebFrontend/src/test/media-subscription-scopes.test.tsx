@@ -90,3 +90,22 @@ it("旧接口仅有任务的 aired=true 和无日期缓存的 aired=false 都不
   expect(screen.getByText("标题 1-5").closest(".episode")).toHaveTextContent("已入库");
   expect(screen.queryByText(/已播范围已入库/)).toBeNull();
 });
+
+it("待播不计库中分母，整剧范围不自动纳入特别篇", async () => {
+  show({subscriptionScopes:[whole],gapScopes:[whole],episodes:[episode(1,1,"completed"),episode(1,2),episode(1,3,"not_aired"),episode(0,1)]});
+  expect(await screen.findByText("库中 1/3 集")).toBeVisible();
+  expect(screen.getByText("标题 0-1").closest(".episode")).toHaveTextContent("未入库");
+  expect(screen.getByText("标题 0-1").closest(".episode")?.querySelector("a")).toBeNull();
+});
+it("播期或应有数量未核实时不显示看似齐全的分母", async () => {
+  show({episodes:[episode(1,1,"completed"),{...episode(1,2),airDate:null,airState:"unknown"}]});
+  expect(await screen.findByText("库中 1 集")).toBeVisible();
+  expect(screen.queryByText("库中 1/1 集")).toBeNull();
+});
+
+it("暂停订阅保留详情入口但不会计为要处理的缺集", async () => {
+  show({subscriptionTracked:true,subscriptionScopes:[paused],gapScopes:[],episodes:[episode(3,1)]});
+  expect(await screen.findByRole("link",{name:"查看订阅"})).toHaveAttribute("href",expect.stringContaining("paused-S3"));
+  expect(screen.getByText("标题 3-1").closest(".episode")).toHaveTextContent("未入库");
+  expect(screen.queryByText("缺集")).toBeNull();
+});

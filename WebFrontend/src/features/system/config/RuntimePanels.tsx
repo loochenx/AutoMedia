@@ -1,3 +1,4 @@
+import { useConnectionStatus } from "../../../shared/queries/useConnectionStatus";
 import { Label } from "@/components/ui/label";
 import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -75,7 +76,9 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
   };
   useUnsavedChanges(Object.keys(payload).length > 0);
   const default115 = drives.data?.find((item) => item.kind === "pan115" && item.isDefault) || drives.data?.find((item) => item.kind === "pan115");
-  const canChoose115Folder = Boolean(default115?.cookieConfigured);
+  const connections = useConnectionStatus({enabled: tab === "paths"});
+  const deploymentManaged = connections.data?.driveManagementMode === "deployment";
+  const canChoose115Folder = connections.isSuccess && !deploymentManaged && Boolean(default115?.cookieConfigured);
   const [addressStale, setAddressStale] = useState(false);
   const rebuildStrm = async () => {
     const done = await action.run(
@@ -126,7 +129,7 @@ export function RuntimeSettings({ tab }: { tab: RuntimeTab }) {
     <>
       <CardSection><form className={`settings-form field-group${tab === "resources" ? " resource-policy" : ""}`} onSubmit={save}>
         {tab === "paths" && (
-          <PathsTab form={form} set={set} canChoose115Folder={canChoose115Folder} drivesLoading={drives.isLoading} onPick={setPicking} />
+          <PathsTab form={form} set={set} deploymentManaged={deploymentManaged} canChoose115Folder={canChoose115Folder} drivesLoading={drives.isLoading || connections.isLoading} onPick={setPicking} />
         )}
         {tab === "network" && <NetworkTab form={form} set={set} tmdbKey={tmdbKey} onTmdbKey={setTmdbKey} onClearTmdbKey={clearTmdbKey} />}
         {tab === "resources" && <ResourcesTab form={form} set={set} />}
@@ -166,7 +169,8 @@ function SettingsGroup({ title, children }: {title: string; children: ReactNode}
   return <section><h3>{title}</h3><div className="form-grid">{children}</div></section>;
 }
 
-function PathsTab({ form, set, canChoose115Folder, drivesLoading, onPick }: TabProps & {
+function PathsTab({ form, set, deploymentManaged, canChoose115Folder, drivesLoading, onPick }: TabProps & {
+  deploymentManaged: boolean;
   canChoose115Folder: boolean;
   drivesLoading: boolean;
   onPick: (field: "tempDir" | "targetDir") => void;
@@ -174,10 +178,10 @@ function PathsTab({ form, set, canChoose115Folder, drivesLoading, onPick }: TabP
   return (
     <>
       <SettingsGroup title="115 网盘目录">
-        <CloudPathField label="115 临时目录" value={form.tempDir} disabled={!canChoose115Folder} onChoose={() => onPick("tempDir")} onClear={() => set("tempDir", "")} />
-        <CloudPathField label="115 媒体目录" value={form.targetDir} disabled={!canChoose115Folder} onChoose={() => onPick("targetDir")} onClear={() => set("targetDir", "")} />
+        <CloudPathField label="115 临时目录" value={form.tempDir} readOnly={deploymentManaged} disabled={!canChoose115Folder} onChoose={() => onPick("tempDir")} onClear={() => set("tempDir", "")} />
+        <CloudPathField label="115 媒体目录" value={form.targetDir} readOnly={deploymentManaged} disabled={!canChoose115Folder} onChoose={() => onPick("targetDir")} onClear={() => set("targetDir", "")} />
         {!canChoose115Folder && !drivesLoading && (
-          <p className="form-hint">先在 <Link to="/config?tab=115">115 网盘</Link> 添加默认云盘。</p>
+          <p className="form-hint">{deploymentManaged ? "115 目录由部署配置管理。" : <>先在 <Link to="/config?tab=115">115 网盘</Link> 添加默认云盘。</>}</p>
         )}
       </SettingsGroup>
       <SettingsGroup title="本地与外部地址">
@@ -336,15 +340,15 @@ function TmdbHostField({ label, value, options, onChange }: { label: string; val
   return <Label>{label}<NativeSelect value={value || ""} onChange={(event) => onChange(event.target.value)}>{options.map((option) => <option key={option} value={option}>{tmdbHostLabel(option)}</option>)}</NativeSelect></Label>;
 }
 
-function CloudPathField({ label, value, disabled, onChoose, onClear }: { label: string; value?: string | null; disabled: boolean; onChoose: () => void; onClear: () => void }) {
+function CloudPathField({ label, value, disabled, readOnly, onChoose, onClear }: { label: string; value?: string | null; disabled: boolean; readOnly?: boolean; onChoose: () => void; onClear: () => void }) {
   return (
     <div className="cloud-path-field">
       <span>{label}</span>
       <strong className={value ? "" : "text-warning"}>{value || "未选择"}</strong>
-      <div>
+      {!readOnly && <div>
         <Button variant="outline" type="button" disabled={disabled} aria-label={`选择目录：${label}`} onClick={onChoose}><FolderOpen size={16} />选择目录</Button>
         {value && <Button variant="ghost" type="button" aria-label={`清除${label}`} onClick={onClear}>清除</Button>}
-      </div>
+      </div>}
     </div>
   );
 }

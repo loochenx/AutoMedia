@@ -398,10 +398,8 @@ func (s *Server) loadCloudDrives() []map[string]any {
 		if circuitOpen {
 			circuitState = "open"
 		}
-		capState := "unknown"
-		if cookieReady {
-			capState = "ok"
-		}
+		// A configured worker cookie is not an account-specific provider probe.
+		const capState = "unknown"
 		out = append(out, map[string]any{
 			"id":                   d.ID,
 			"name":                 d.Name,
@@ -411,7 +409,7 @@ func (s *Server) loadCloudDrives() []map[string]any {
 			"configured":           true,
 			"cookieConfigured":     cookieReady,
 			"credentialConfigured": cookieReady,
-			"credentialValid":      true,
+			"credentialValid":      nil,
 			"circuitState":         circuitState,
 			"capabilities": map[string]string{
 				"account":        capState,
@@ -673,6 +671,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 func (s *Server) handleV6SystemConnections(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"pan115": s.loadCloudDrives(),
+		"driveManagementMode": "deployment",
 	})
 }
 
