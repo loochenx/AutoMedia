@@ -19,50 +19,58 @@ type GapTarget struct {
 	EpisodeID      string
 }
 type GapReceipt struct {
-	JobID         string   `json:"jobId"`
-	JobIDs        []string `json:"jobIds"`
-	AcceptedCount int      `json:"acceptedCount"`
+	Found          bool     `json:"-"`
+	ArchivedJobIDs []string `json:"archivedJobIds,omitempty"`
+	JobID          string   `json:"jobId"`
+	JobIDs         []string `json:"jobIds"`
+	AcceptedCount  int      `json:"acceptedCount"`
 }
 type gapRow struct {
 	ID, SubID string
 	Episodes  []string
 }
-type gapMetadata struct {
-	Fingerprint string   `json:"gap_fingerprint"`
-	EpisodeIDs  []string `json:"gap_episode_ids"`
-}
 type gapReader interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// Metadata remains immutable across worker status/summary updates. Replaying a
-// request after completion or a lost HTTP response cannot schedule another job.
+// The request identity/accepted count are independent of removable history.
 func readGapReceipt(ctx context.Context, q gapReader, key, fingerprint string) (GapReceipt, error) {
 	var result GapReceipt
-	rows, err := q.QueryContext(ctx, `SELECT id,payload_json FROM job_run WHERE dedupe_key=? AND job_kind='subscription_reconcile' ORDER BY id`, "gap-refresh:"+key)
+	var fp, allJSON, liveJSON string
+	err := q.QueryRowContext(ctx, `
+ SELECT r.fingerprint,r.accepted_count,r.job_ids_json,
+  (SELECT json_group_array(j.id) FROM job_run j JOIN json_each(r.job_ids_json) e ON e.value=j.id)
+ FROM gap_refresh_receipt r WHERE request_key=?`, key).Scan(&fp, &result.AcceptedCount, &allJSON, &liveJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return result, nil
+	}
 	if err != nil {
 		return result, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, raw string
-		var data gapMetadata
-		if err := rows.Scan(&id, &raw); err != nil {
-			return GapReceipt{}, err
-		}
-		if err := json.Unmarshal([]byte(raw), &data); err != nil || data.Fingerprint == "" || len(data.EpisodeIDs) == 0 {
-			return GapReceipt{}, fmt.Errorf("补搜回执不完整")
-		}
-		if fingerprint != "" && data.Fingerprint != fingerprint {
-			return GapReceipt{}, ErrGapRequestConflict
-		}
-		if result.JobID == "" {
-			result.JobID = id
-		}
-		result.JobIDs = append(result.JobIDs, id)
-		result.AcceptedCount += len(data.EpisodeIDs)
+	if fingerprint != "" && fingerprint != fp {
+		return GapReceipt{}, ErrGapRequestConflict
 	}
-	return result, rows.Err()
+	var all, live []string
+	if fp == "" || result.AcceptedCount < 1 || json.Unmarshal([]byte(allJSON), &all) != nil || len(all) < 1 || json.Unmarshal([]byte(liveJSON), &live) != nil {
+		return GapReceipt{}, fmt.Errorf("补搜回执不完整")
+	}
+	present := make(map[string]bool, len(live))
+	for _, id := range live {
+		present[id] = true
+	}
+	result.Found = true
+	result.JobIDs = []string{}
+	for _, id := range all {
+		if present[id] {
+			result.JobIDs = append(result.JobIDs, id)
+		} else {
+			result.ArchivedJobIDs = append(result.ArchivedJobIDs, id)
+		}
+	}
+	if len(result.JobIDs) > 0 {
+		result.JobID = result.JobIDs[0]
+	}
+	return result, nil
 }
 
 func (o *Orchestrator) GapReceipt(ctx context.Context, key, fingerprint string) (GapReceipt, error) {
@@ -97,7 +105,7 @@ func (o *Orchestrator) EnqueueGapPrewarm(ctx context.Context, key, fingerprint s
 		if err != nil {
 			return err
 		}
-		if previous.JobID != "" {
+		if previous.Found {
 			result = previous
 			return nil
 		}
@@ -119,7 +127,13 @@ func (o *Orchestrator) EnqueueGapPrewarm(ctx context.Context, key, fingerprint s
 		}
 		sort.Strings(result.JobIDs)
 		result.JobID = result.JobIDs[0]
-		return nil
+		result.Found = true
+		allJSON, err := json.Marshal(result.JobIDs)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO gap_refresh_receipt(request_key,fingerprint,accepted_count,job_ids_json,created_at) VALUES(?,?,?,?,?)`, key, fingerprint, result.AcceptedCount, string(allJSON), now)
+		return err
 	}); err != nil {
 		return GapReceipt{}, err
 	}

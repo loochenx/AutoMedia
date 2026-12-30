@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,7 +33,7 @@ func (s *Server) handleV6GapRefreshReceipt(w http.ResponseWriter, r *http.Reques
 		WriteJSON(w, 500, map[string]string{"detail": "补搜回执读取失败"})
 		return
 	}
-	if receipt.JobID == "" {
+	if !receipt.Found {
 		WriteJSON(w, 404, map[string]string{"detail": "尚无补搜回执"})
 		return
 	}
@@ -59,7 +60,7 @@ func (s *Server) handleV6SubscriptionGapsRefresh(w http.ResponseWriter, r *http.
 	seen := map[string]bool{}
 	for _, id := range req.TaskIDs {
 		id = strings.TrimSpace(id)
-		if id == "" || len(id) > 256 {
+		if id == "" || len(id) > 768 {
 			WriteJSON(w, 400, map[string]string{"detail": "补搜分集编号无效"})
 			return
 		}
@@ -89,26 +90,24 @@ func (s *Server) handleV6SubscriptionGapsRefresh(w http.ResponseWriter, r *http.
 		WriteJSON(w, 500, map[string]string{"detail": "补搜回执读取失败"})
 		return
 	}
-	if receipt.JobID != "" {
+	if receipt.Found {
 		WriteJSON(w, 202, receipt)
 		return
 	}
 	targets := []orchestrator.GapTarget{}
-	episodes := map[string]string{}
+	targetSet := map[orchestrator.GapTarget]bool{}
 	for _, id := range ids {
 		target, err := s.resolveGapTarget(r.Context(), id)
 		if err != nil {
 			WriteJSON(w, 409, map[string]string{"detail": "选中的分集已变化或范围无法确认，请刷新后重试"})
 			return
 		}
-		if existing, ok := episodes[target.EpisodeID]; ok && existing != target.SubscriptionID {
-			WriteJSON(w, 409, map[string]string{"detail": "同一分集对应多个订阅，请选择单一范围后重试"})
-			return
-		} else if !ok {
+		if !targetSet[target] {
 			targets = append(targets, target)
-			episodes[target.EpisodeID] = target.SubscriptionID
+			targetSet[target] = true
 		}
 	}
+
 	receipt, err = s.orch.EnqueueGapPrewarm(r.Context(), key, fingerprint, targets)
 	if errors.Is(err, orchestrator.ErrGapRequestConflict) {
 		WriteJSON(w, 409, map[string]string{"detail": err.Error()})
@@ -121,20 +120,37 @@ func (s *Server) handleV6SubscriptionGapsRefresh(w http.ResponseWriter, r *http.
 	WriteJSON(w, 202, receipt)
 }
 
+const gapTargetPrefix = "gap:v1:"
+
+func gapTargetID(subID, epID string) string {
+	b, _ := json.Marshal([]string{subID, epID})
+	return gapTargetPrefix + base64.RawURLEncoding.EncodeToString(b)
+}
+
 // A real order is authoritative only for its own subscription and episode.
 // A synthetic episode ID needs exactly one eligible subscription. Never infer
 // ownership from the newest order, an adjacent episode or another subscription.
 func (s *Server) resolveGapTarget(ctx context.Context, id string) (orchestrator.GapTarget, error) {
 	var target orchestrator.GapTarget
 	var typ, status, work, failure string
-	err := s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT canonical_episode_id,trigger_ref_id,work_id,trigger_type,status,failure_code FROM acquisition_order WHERE id=?`, id).Scan(&target.EpisodeID, &target.SubscriptionID, &work, &typ, &status, &failure)
-	if errors.Is(err, sql.ErrNoRows) {
-		target.EpisodeID = id
-	} else if err != nil {
-		return target, err
-	} else if typ != "subscription" || target.SubscriptionID == "" || status != "waiting_resource" || failure == "unknown_remote" {
-		return target, fmt.Errorf("不可补搜的任务状态")
+	if strings.HasPrefix(id, gapTargetPrefix) {
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(id, gapTargetPrefix))
+		var ids []string
+		if err != nil || json.Unmarshal(raw, &ids) != nil || len(ids) != 2 || ids[0] == "" || ids[1] == "" {
+			return target, fmt.Errorf("补搜目标无效")
+		}
+		target.SubscriptionID, target.EpisodeID = ids[0], ids[1]
+	} else {
+		err := s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT canonical_episode_id,trigger_ref_id,work_id,trigger_type,status,failure_code FROM acquisition_order WHERE id=?`, id).Scan(&target.EpisodeID, &target.SubscriptionID, &work, &typ, &status, &failure)
+		if errors.Is(err, sql.ErrNoRows) {
+			target.EpisodeID = id
+		} else if err != nil {
+			return target, err
+		} else if typ != "subscription" || target.SubscriptionID == "" || status != "waiting_resource" || failure == "unknown_remote" {
+			return target, fmt.Errorf("不可补搜的任务状态")
+		}
 	}
+
 	rows, err := s.store.Core.ReadDB().QueryContext(ctx, `SELECT s.id FROM media_episode e JOIN subscription s ON s.work_id=e.work_id AND s.status='active'
  JOIN media_work w ON w.id=e.work_id
  WHERE e.id=? AND (?='' OR s.id=?) AND (?='' OR w.id=?)
@@ -160,6 +176,12 @@ func (s *Server) resolveGapTarget(ctx context.Context, id string) (orchestrator.
 		return target, fmt.Errorf("无法唯一绑定订阅")
 	}
 	target.SubscriptionID = subs[0]
+	var latestStatus, latestFailure string
+	err = s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT status,failure_code FROM acquisition_order WHERE canonical_episode_id=? AND trigger_ref_id=? AND trigger_type='subscription' AND status!='cancelled' ORDER BY updated_at DESC,id DESC LIMIT 1`, target.EpisodeID, target.SubscriptionID).Scan(&latestStatus, &latestFailure)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) || err == nil && (latestStatus != "waiting_resource" || latestFailure == "unknown_remote") {
+		return target, fmt.Errorf("补搜任务状态已变化")
+	}
+
 	// Unknown remote intents and current locks must never be treated as a gap
 	// which needs a fresh request. This stays fail-closed even in read-only prewarm.
 	var blocked bool

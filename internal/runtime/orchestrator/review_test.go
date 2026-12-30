@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -224,5 +226,86 @@ func TestStaleReconcilePlanCannotSubmitAfterScopeEdit(t *testing.T) {
 	n, err := o.executeAutoChase(ctx, identity.WorkContext{WorkID: "tv:1", PrimaryTMDBID: 1, Title: "测试剧", MediaType: "tv"}, "tv", "", 2022, "sub", []pipeline.PlannedOrder{{CanonicalEpisodeID: "tv:1:S01E01", Lane: pipeline.LaneExpress}}, []pansou.ResourceHit{{Link: reviewShare, LinkType: "pan115_share"}}, jobcenter.LaneExpress, "")
 	if err != nil || n != 0 || len(f.acquiredURLs) != 0 || len(f.ensuredDirs) != 0 {
 		t.Fatalf("stale plan submitted, delivered=%d err=%v provider=%+v", n, err, f)
+	}
+}
+
+type scopeChangingStorage struct {
+	*fakeStorageAcquirer
+	onDirectory int
+	calls       int
+	edit        func()
+	onMove      bool
+}
+
+func (f *scopeChangingStorage) EnsureDir(c context.Context, p string) (string, error) {
+	id, err := f.fakeStorageAcquirer.EnsureDir(c, p)
+	f.calls++
+	if f.calls == f.onDirectory {
+		f.edit()
+	}
+	return id, err
+}
+func (f *scopeChangingStorage) MoveAndRename(c context.Context, id, dir, name string) error {
+	err := f.fakeStorageAcquirer.MoveAndRename(c, id, dir, name)
+	if f.onMove {
+		f.edit()
+	}
+	return err
+}
+
+func TestScopeRecheckAtActualRemoteAndDeliveryBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		dir                      int
+		move                     bool
+		acquires, moves, deletes int
+		state                    string
+	}{
+		{"before_acquire", 1, false, 0, 0, 1, "cancelled"},
+		{"before_move", 2, false, 1, 0, 0, "unknown_remote"},
+		{"after_move_before_STRM", 0, true, 1, 1, 0, "unknown_remote"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, f := setupDelivery(t)
+			ctx := context.Background()
+			strmRoot := t.TempDir()
+			edit := func() {
+				if err := o.store.Core.Write(ctx, func(_ context.Context, tx *sql.Tx) error {
+					_, err := tx.Exec("UPDATE media_episode SET air_date='2099-01-01' WHERE id='tv:1:S01E01'")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := &scopeChangingStorage{fakeStorageAcquirer: f, onDirectory: tc.dir, onMove: tc.move, edit: edit}
+			p, err := pathmap.NewResolver(pathmap.Config{CloudLibraryRoot: "/Media", CloudTempRoot: "/Temp", CloudRecycleRoot: "/Recycle", LocalSTRMRoot: strmRoot})
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.SetDelivery(DeliveryDeps{Executor: pipeline.NewExecutor(h, h, pan115.NewCoordinator(0, nil), p, NewSQLiteIntentStore(o.store), nil, nil, nil), PlayBaseURL: "http://localhost/test"})
+			_ = runReview(t, o, reviewShare)
+			var n int
+			var state string
+			if err := o.store.Core.ReadDB().QueryRow("SELECT COUNT(*) FROM media_asset WHERE status='active'").Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if err := o.store.Runtime.ReadDB().QueryRow("SELECT state FROM transfer_execution").Scan(&state); err != nil {
+				t.Fatal(err)
+			}
+			if n != 0 || state != tc.state || len(f.acquiredURLs) != tc.acquires || len(f.movedFiles) != tc.moves || len(f.deletedDirs) != tc.deletes {
+				t.Fatalf("scope guard failed: state=%s active=%d acquired=%v moved=%v deleted=%v", state, n, f.acquiredURLs, f.movedFiles, f.deletedDirs)
+			}
+			if err := filepath.WalkDir(strmRoot, func(p string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if !d.IsDir() && strings.HasSuffix(p, ".strm") {
+					t.Fatalf("stale scope wrote STRM: %s", p)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

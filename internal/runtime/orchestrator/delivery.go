@@ -500,6 +500,18 @@ func (o *Orchestrator) executeAutoChase(
 			RecycleDirPath: recycleRoot,
 			PlayBaseURL:    deps.PlayBaseURL,
 			STRMURLBuilder: strmBuilder,
+			ValidateTarget: func(cbCtx context.Context, target pipeline.EpisodeOrderTarget) error {
+				if !o.eligibleMissingEpisode(cbCtx, subID, workCtx.WorkID, target.CanonicalEpisodeID) {
+					return fmt.Errorf("订阅范围、播期或库存已变化")
+				}
+				var locked bool
+				err := o.store.Runtime.ReadDB().QueryRowContext(cbCtx, `SELECT EXISTS(SELECT 1 FROM acquisition_order WHERE id=? AND work_id=? AND trigger_ref_id=? AND canonical_episode_id=? AND active_lock_key=canonical_episode_id AND status='running')`, target.OrderID, workCtx.WorkID, subID, target.CanonicalEpisodeID).Scan(&locked)
+				if err != nil || !locked {
+					return fmt.Errorf("获取任务状态已变化")
+				}
+				return nil
+			},
+
 			OnEpisodeDelivered: func(cbCtx context.Context, del pipeline.DeliveredEpisode) error {
 				if err := o.persistDeliveredAsset(context.WithoutCancel(cbCtx), workCtx.WorkID, transferID, del); err != nil {
 					slog.Warn("failed to persist delivered media_asset", "episode", del.CanonicalEpisodeID, "error", err)
@@ -533,6 +545,20 @@ func (o *Orchestrator) executeAutoChase(
 				}
 				break
 			}
+			if errors.Is(err, pipeline.ErrTargetScopeChanged) {
+				// No remote submission occurred. Stop the complete batch rather than
+				// resending a different target set under the old intent.
+				lastFailure = fmt.Errorf("订阅范围、播期或库存已变化，已停止本轮转存")
+				for epID, ordID := range orderIDs {
+					if !o.eligibleMissingEpisode(ctx, subID, workCtx.WorkID, epID) {
+						o.finishOrder(context.Background(), ordID, epID, "cancelled", "scope_changed", "订阅范围、播期或库存已变化，已停止转存")
+						delete(orderIDs, epID)
+						delete(targets, epID)
+					}
+				}
+				return totalDelivered, lastFailure
+			}
+
 			if errors.Is(err, pipeline.ErrTransferIdempotentConflict) {
 				// Already submitting/polling/completed for this share link; skip without double-submitting.
 				continue

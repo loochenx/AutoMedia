@@ -17,6 +17,7 @@ import (
 )
 
 var (
+	ErrTargetScopeChanged         = errors.New("subscription target changed before delivery")
 	ErrSpecNotMet                 = errors.New("wash file failed media spec verification")
 	ErrTransferIdempotentConflict = errors.New("transfer idempotency key already active or completed")
 	ErrUnknownRemotePending       = errors.New("transfer is in unknown_remote state and requires manual verification")
@@ -82,6 +83,8 @@ type BatchExecutionRequest struct {
 	STRMURLBuilder func(formalCloudPath string, file storage.RemoteFile) (string, error)
 	// OnEpisodeDelivered is invoked immediately after each episode's STRM is written so DB state stays consistent on partial failure.
 	OnEpisodeDelivered func(ctx context.Context, del DeliveredEpisode) error
+	// Optional subscription-only gate: local evidence, no provider calls.
+	ValidateTarget func(ctx context.Context, target EpisodeOrderTarget) error
 }
 
 type DeliveredEpisode struct {
@@ -229,9 +232,25 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		}
 	}
 
+	validate := func(ctx context.Context, target EpisodeOrderTarget) error {
+		if req.ValidateTarget != nil {
+			if err := req.ValidateTarget(ctx, target); err != nil {
+				return fmt.Errorf("%w: %v", ErrTargetScopeChanged, err)
+			}
+		}
+		return nil
+	}
 	// Step 3: Acquire content into isolated temp dir.
 	var acqRes storage.AcquireResult
 	err = e.coord.Do(ctx, pri, func(c context.Context) error {
+		// Check the complete, unchanged target set inside the paced remote
+		// operation, immediately before submission. Never shrink this set under
+		// an idempotency key computed for different targets.
+		for _, target := range req.Targets {
+			if err := validate(c, target); err != nil {
+				return err
+			}
+		}
 		var aErr error
 		acqRes, aErr = e.acquirer.Acquire(c, storage.AcquireRequest{
 			Mode:          req.Mode,
@@ -243,6 +262,13 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		return aErr
 	})
 	if err != nil {
+		if errors.Is(err, ErrTargetScopeChanged) {
+			// No Acquire was sent. The isolated directory belongs to this intent.
+			e.markState(ctx, req.TransferID, TransferCancelled, err.Error())
+			res.TransferState = TransferCancelled
+			cleanupTemp()
+			return res, err
+		}
 		if errors.Is(err, pan115.ErrReceiveUnknown) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			// Ambiguous timeout -> enter UNKNOWN_REMOTE manual reconciliation instead of blind retry.
 			e.markState(ctx, req.TransferID, TransferUnknownRemote, err.Error())
@@ -341,6 +367,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		}
 
 		// Ensure formal target directory and move+rename into formal library.
+		if err := validate(ctx, target); err != nil {
+			return res, err
+		}
 		var formalDirID string
 		err = e.coord.Do(ctx, pri, func(c context.Context) error {
 			var dErr error
@@ -360,6 +389,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			return res, err
 		}
 		err = e.coord.Do(ctx, pri, func(c context.Context) error {
+			if err := validate(c, target); err != nil {
+				return err
+			}
 			return e.storage.MoveAndRename(c, f.RemoteID, formalDirID, newName)
 		})
 		if err != nil {
@@ -375,6 +407,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			}
 		} else {
 			playURL = fmt.Sprintf("%s/%s", strings.TrimRight(req.PlayBaseURL, "/"), f.RemoteID)
+		}
+		if err := validate(ctx, target); err != nil {
+			return res, err
 		}
 		if err := strm.WriteAtomic(localSTRM, playURL); err != nil {
 			return res, err

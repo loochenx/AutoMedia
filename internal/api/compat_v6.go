@@ -467,6 +467,18 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	limit, offset := 30, 0
+	if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n > 0 && n <= 100 {
+		limit = n
+	}
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			WriteJSON(w, 400, map[string]string{"detail": "缺集分页参数无效"})
+			return
+		}
+		offset = n
+	}
 	filter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("filter")))
 	if filter == "" {
 		filter = "all"
@@ -478,15 +490,21 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 	hasSeasonFilter := false
 	hasEpisodeFilter := false
 	if seasonFilterStr != "" {
-		if v, err := strconv.Atoi(seasonFilterStr); err == nil {
+		if v, err := strconv.Atoi(seasonFilterStr); err == nil && v >= 0 {
 			seasonFilter = v
 			hasSeasonFilter = true
+		} else {
+			WriteJSON(w, 400, map[string]string{"detail": "季数无效"})
+			return
 		}
 	}
 	if episodeFilterStr != "" {
-		if v, err := strconv.Atoi(episodeFilterStr); err == nil {
+		if v, err := strconv.Atoi(episodeFilterStr); err == nil && v >= 0 {
 			episodeFilter = v
 			hasEpisodeFilter = true
+		} else {
+			WriteJSON(w, 400, map[string]string{"detail": "集数无效"})
+			return
 		}
 	}
 
@@ -499,9 +517,12 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		ID            string
 		Status        string
 		FailureReason string
+		FailureCode   string
 	}
 	workSearches := make(map[string]searchSummary)
 	epOrders := make(map[string]orderSummary)
+	blockedEpisodes := make(map[string]bool)
+	runtimeReady := false
 	if s.store.Runtime != nil {
 		sRows, sErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
 			SELECT work_id, COUNT(*), COALESCE(SUM(matched), 0), MAX(updated_at)
@@ -519,28 +540,41 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 			}
 		}
 		oRows, oErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
-			SELECT id, canonical_episode_id,trigger_ref_id,status,failure_reason
+			SELECT id, canonical_episode_id,trigger_ref_id,status,failure_reason,failure_code,trigger_type,active_lock_key IS NOT NULL
 			FROM acquisition_order
-			WHERE status != 'cancelled' AND trigger_type='subscription'
+			WHERE status != 'cancelled' OR active_lock_key IS NOT NULL
 			ORDER BY updated_at DESC,id DESC
 		`)
 		if oErr == nil {
 			defer oRows.Close()
 			for oRows.Next() {
-				var oid, epID, subID, st, fr string
-				if oRows.Scan(&oid, &epID, &subID, &st, &fr) == nil {
-					if _, exists := epOrders[subID+"\x00"+epID]; !exists {
-						epOrders[subID+"\x00"+epID] = orderSummary{ID: oid, Status: st, FailureReason: fr}
+				var oid, epID, subID, st, fr, fc, typ string
+				var lock bool
+				if oRows.Scan(&oid, &epID, &subID, &st, &fr, &fc, &typ, &lock) != nil {
+					libraryReadError(w)
+					return
+				}
+				if lock || (st == "waiting_user" && fc == "unknown_remote") {
+					blockedEpisodes[epID] = true
+				}
+				if typ == "subscription" && st != "cancelled" {
+					if _, seen := epOrders[subID+"\x00"+epID]; !seen {
+						epOrders[subID+"\x00"+epID] = orderSummary{ID: oid, Status: st, FailureReason: fr, FailureCode: fc}
 					}
 				}
 			}
+			if oRows.Err() != nil {
+				libraryReadError(w)
+				return
+			}
+			runtimeReady = true
 		}
 	}
 
-	// Apply the caller's exact scope and known air date before the safety limit.
+	// Apply the caller's exact scope and known air date before pagination. Scan to compute exact counts after runtime-state classification.
 	// Another series must not hide a real, directly linked gap.
 	gapQuery := `
-        SELECT s.id, s.work_id, w.title, e.id, e.season_number, e.episode_number, COALESCE(e.air_date,''), s.created_at
+        SELECT s.id, s.work_id, w.title, e.id, e.season_number, e.episode_number, COALESCE(e.air_date,''), s.created_at, EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified')
         FROM subscription s
         JOIN media_work w ON w.id=s.work_id
         JOIN media_episode e ON e.work_id=s.work_id
@@ -560,17 +594,18 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		gapQuery += " AND e.episode_number=?"
 		gapArgs = append(gapArgs, episodeFilter)
 	}
-	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), gapQuery+" ORDER BY w.title,e.season_number,e.episode_number,s.id LIMIT 500", gapArgs...)
+	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), gapQuery+" ORDER BY w.title,e.season_number,e.episode_number,s.id,e.id", gapArgs...)
 	if err != nil {
 		libraryReadError(w)
 		return
 	}
-	searchable := 0
+	searchable, total := 0, 0
 	defer rows.Close()
 	for rows.Next() {
 		var subID, workID, title, epID, airDate, createdAt string
 		var sn, en int
-		if rows.Scan(&subID, &workID, &title, &epID, &sn, &en, &airDate, &createdAt) != nil {
+		var unverified bool
+		if rows.Scan(&subID, &workID, &title, &epID, &sn, &en, &airDate, &createdAt, &unverified) != nil {
 			libraryReadError(w)
 			return
 		}
@@ -578,7 +613,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		reason := "待盘搜检索并补齐"
 		taskID := epID
 		requiresDecision := false
-		canSearch := true
+		canSearch := runtimeReady
 		searches := make([]map[string]any, 0)
 		if ss, ok := workSearches[workID]; ok && ss.Total > 0 {
 			statusLabel := "缓存有效"
@@ -600,7 +635,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		}
 		if ord, ok := epOrders[subID+"\x00"+epID]; ok {
 			taskID = ord.ID
-			canSearch = ord.Status == "waiting_resource"
+			canSearch = runtimeReady && ord.Status == "waiting_resource" && ord.FailureCode != "unknown_remote"
 			switch ord.Status {
 			case "waiting_user":
 				group = "review"
@@ -614,6 +649,31 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 				reason = ord.FailureReason
 			}
 		}
+		if blockedEpisodes[epID] {
+			canSearch = false
+			if !requiresDecision && group != "processing" {
+				group = "watched"
+				reason = "已有获取任务待核实，暂不补搜"
+			}
+		}
+		if unverified {
+			canSearch = false
+			if !requiresDecision {
+				group = "watched"
+				reason = "库存待核实，暂不补搜"
+			}
+		}
+		if !runtimeReady {
+			canSearch = false
+			reason = "任务状态暂无法核实"
+		}
+		var searchTarget any
+		if canSearch {
+			searchTarget = gapTargetID(subID, epID)
+		}
+		if !canSearch && taskID == epID {
+			taskID = ""
+		}
 		counts["all"]++
 		counts[group]++
 		if canSearch {
@@ -622,12 +682,17 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		if filter != "all" && filter != group {
 			continue
 		}
+		total++
+		if total <= offset || len(items) >= limit {
+			continue
+		}
 		items = append(items, map[string]any{
 			"subscriptionId":   subID,
 			"title":            title,
 			"season":           sn,
 			"episode":          en,
-			"taskId":           taskID,
+			"taskId":           emptyToNil(taskID),
+			"searchTargetId":   searchTarget,
 			"group":            group,
 			"reason":           reason,
 			"canSearch":        canSearch,
@@ -660,7 +725,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"items":            items,
-		"total":            len(items),
+		"total":            total,
 		"inventoryBlocked": 0,
 		"searchable":       searchable,
 		"scope":            scope,

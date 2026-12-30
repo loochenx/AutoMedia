@@ -5402,6 +5402,8 @@ export interface components {
             title: string;
             /** Watchreason */
             watchReason?: string | null;
+            /** Searchtargetid */
+            searchTargetId?: string | null;
         };
         /** GapJob */
         GapJob: {
@@ -5411,6 +5413,8 @@ export interface components {
             jobId: string;
             /** Jobids */
             jobIds?: string[];
+            /** Archivedjobids */
+            archivedJobIds?: string[];
         };
         /** GapPage */
         GapPage: {

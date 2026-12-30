@@ -4707,6 +4707,17 @@
               }
             ],
             "title": "Watchreason"
+          },
+          "searchTargetId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Searchtargetid"
           }
         },
         "required": [
@@ -4741,6 +4752,13 @@
             },
             "title": "Jobids",
             "type": "array"
+          },
+          "archivedJobIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Archivedjobids"
           }
         },
         "required": [
