@@ -10546,6 +10546,12 @@ export interface components {
             settings: {
                 [key: string]: string | number | boolean;
             };
+            omissions?: {
+                key: string;
+                configured: boolean;
+                /** @enum {string} */
+                reason: "private" | "unsupported" | "not_portable" | "cleared";
+            }[];
         };
         SettingField: {
             configured: boolean;
@@ -10556,6 +10562,7 @@ export interface components {
             state: "unset" | "stored" | "cleared";
             supported: boolean;
             value?: string | number | boolean;
+            editable: boolean;
         };
         SettingsApiError: {
             detail: string;

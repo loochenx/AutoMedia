@@ -17,11 +17,11 @@ import (
 	"automedia/internal/settings"
 )
 
-// Portable settings never include identity, credentials, sessions, provider URLs,
+// Portable settings never include identity, credentials, sessions, custom provider URLs,
 // integration activation or collection membership. Missing keys are not resets.
 const manifestFormat = "automedia.settings.v1"
 
-var portable = map[string]bool{"tempDir": true, "targetDir": true, "recycleDir": true, "localMediaRoot": true, "embyMediaRoot": true, "organizeDedupeRule": true, "resourcePrewarmScope": true, "jobRetentionDays": true, "taskEventRetentionDays": true, "logBufferSize": true}
+var portable = map[string]bool{"tempDir": true, "targetDir": true, "recycleDir": true, "localMediaRoot": true, "embyMediaRoot": true, "organizeDedupeRule": true, "resourcePrewarmScope": true, "jobRetentionDays": true, "taskEventRetentionDays": true, "logBufferSize": true, "tmdbUseProxy": true, "tmdbAPIBaseURL": true, "playBaseURL": true}
 
 func portableKeys(fields map[string]settings.PublicField) []string {
 	v := make([]string, 0, len(portable))
@@ -46,18 +46,83 @@ func (s *Server) exportSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	values := map[string]any{}
+	omitted := []portableOmission{}
 	for k, f := range snap.Public() {
-		if !portable[k] || f.State != "stored" || !f.Supported || f.Sensitive || f.Value == nil {
+		if f.State == "unset" {
 			continue
 		}
-		// Deprecated v6 values are not safe portable operations.
-		if k == "organizeDedupeRule" && f.Value == "replace_higher" || k == "resourcePrewarmScope" && f.Value == "enabled" {
+		var reason string
+		switch {
+		case f.Sensitive:
+			reason = "private"
+		case !f.Supported:
+			reason = "unsupported"
+		case f.State == "cleared":
+			reason = "cleared"
+		case !portable[k] || !portableValue(k, f.Value):
+			reason = "not_portable"
+		default:
+			values[k] = f.Value
 			continue
 		}
-		values[k] = f.Value
+		omitted = append(omitted, portableOmission{k, f.Configured, reason})
 	}
+	sort.Slice(omitted, func(i, j int) bool { return omitted[i].Key < omitted[j].Key })
 	w.Header().Set("Content-Disposition", `attachment; filename="automedia-settings.json"`)
-	WriteJSON(w, 200, map[string]any{"format": manifestFormat, "settings": values})
+	WriteJSON(w, 200, map[string]any{"format": manifestFormat, "settings": values, "omissions": omitted})
+}
+
+type portableOmission struct {
+	Key        string `json:"key"`
+	Configured bool   `json:"configured"`
+	Reason     string `json:"reason"`
+}
+
+func portableValue(k string, v any) bool {
+	switch k {
+	case "tmdbAPIBaseURL":
+		return v == defaultTMDBBaseURL || v == altTMDBBaseURL
+	case "playBaseURL":
+		return v == "/proxy/play"
+	default:
+		return true
+	}
+}
+
+// Informational metadata cannot affect a write. Reject arbitrary fields (including
+// secret values), unknown IDs, or a field represented as both changed and omitted.
+func validOmissions(raw json.RawMessage, present map[string]bool) bool {
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) != nil || list == nil {
+		return false
+	}
+	known := (settings.Snapshot{}).Public()
+	seen := map[string]bool{}
+	if len(list) > len(known) {
+		return false
+	}
+	for _, b := range list {
+		m, e := settings.ParseObject(b)
+		if e != nil || len(m) != 3 || !configKeys(m, "key", "reason", "configured") {
+			return false
+		}
+		var k, why string
+		if json.Unmarshal(m["key"], &k) != nil || json.Unmarshal(m["reason"], &why) != nil || known[k].Source == "" || seen[k] || present[k] {
+			return false
+		}
+		switch string(m["configured"]) {
+		case "true", "false":
+		default:
+			return false
+		}
+		switch why {
+		case "private", "unsupported", "not_portable", "cleared":
+		default:
+			return false
+		}
+		seen[k] = true
+	}
+	return true
 }
 
 type previewEntry struct {
@@ -129,7 +194,7 @@ func parseManifest(body map[string]json.RawMessage) ([]settings.Change, []settin
 		raw = []byte(t)
 	}
 	m, e := settings.ParseObject(raw)
-	if e != nil || len(m) != 2 || !configKeys(m, "format", "settings") {
+	if e != nil || !configKeys(m, "format", "settings", "omissions") {
 		return nil, nil, false
 	}
 	var format string
@@ -145,7 +210,16 @@ func parseManifest(body map[string]json.RawMessage) ([]settings.Change, []settin
 		if !portable[c.Key] || c.Clear {
 			return nil, nil, false
 		}
+		if c.Key == "tmdbAPIBaseURL" || c.Key == "playBaseURL" {
+			var v string
+			if json.Unmarshal(c.Value, &v) != nil || !portableValue(c.Key, v) {
+				return nil, nil, false
+			}
+		}
 		options[c.Key] = true
+	}
+	if o, ok := m["omissions"]; ok && !validOmissions(o, options) {
+		return nil, nil, false
 	}
 	v, has := body["selectedKeys"]
 	if !has {
@@ -224,7 +298,7 @@ func (s *Server) previewSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	until := now.Add(previewTTL)
-	bind, _ := json.Marshal([]any{manifestFormat, rev, all, changes, until.UnixNano()})
+	bind, _ := json.Marshal([]any{manifestFormat, rev, body, all, changes, until.UnixNano()})
 	p := previewEntry{changes: changes, rev: rev, owner: owner, digest: digestConfig(string(bind)), until: until}
 	id, ok := s.configPreviews.put(p, now)
 	if !ok {

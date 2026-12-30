@@ -259,7 +259,7 @@ func TestV6TelegramAuthChannelsSyncAndMaintenance(t *testing.T) {
 		t.Fatalf("channel delete = %d body=%s", rec.Code, rec.Body.String())
 	}
 	// Force a durable deletion failure, then retry. No MTProto account is used.
-	fixtureSessionStore := &coreTelegramSessionStore{store: ds}
+	fixtureSessionStore := &coreTelegramSessionStore{store: ds, effective: srv.effectiveConfig}
 	if err := fixtureSessionStore.SaveSession(ctx, []byte("synthetic-session")); err != nil {
 		t.Fatal(err)
 	}

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"automedia/internal/adapter/telegram"
+	"automedia/internal/settings"
 	"automedia/internal/storage/db"
 )
 
@@ -83,7 +84,8 @@ type telegramAccessCodeReconcileStatus struct {
 }
 
 type coreTelegramSessionStore struct {
-	store *db.DualStore
+	effective settings.Snapshot
+	store     *db.DualStore
 }
 
 func (st *coreTelegramSessionStore) LoadSession(ctx context.Context) ([]byte, error) {
@@ -110,6 +112,9 @@ func (st *coreTelegramSessionStore) SaveSession(ctx context.Context, data []byte
 	encoded := base64.StdEncoding.EncodeToString(data)
 	now := time.Now().UTC().Format(time.RFC3339)
 	return st.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if e := settings.CheckTelegramPairTx(wctx, tx, st.effective); e != nil {
+			return e
+		}
 		_, err := tx.ExecContext(wctx, `
 			INSERT INTO app_config (section, key, value_json, updated_at)
 			VALUES ('telegram_session', 'mtproto', ?, ?)
@@ -133,7 +138,7 @@ func (s *Server) telegramUserClient() *telegram.UserClient {
 	s.clientMu.Lock()
 	defer s.clientMu.Unlock()
 	if s.tgUserClient == nil {
-		s.tgUserClient = telegram.NewUserClient(&coreTelegramSessionStore{store: s.store})
+		s.tgUserClient = telegram.NewUserClient(&coreTelegramSessionStore{store: s.store, effective: s.effectiveConfig})
 	}
 	return s.tgUserClient
 }
@@ -149,6 +154,21 @@ func parseTelegramAPIID(raw string) (int, bool) {
 	return int(id), err == nil && id > 0
 }
 
+// Never start a new login on the old pair while newer application credentials are
+// waiting for restart. The session writer fences again in the same DB transaction.
+func (s *Server) checkTelegramPair(ctx context.Context) error {
+	if s.configStore == nil {
+		return settings.ErrUninitialized
+	}
+	desired, e := s.configStore.Read(ctx)
+	if e != nil {
+		return e
+	}
+	if desired.String("telegramAPIId") != s.effectiveConfig.String("telegramAPIId") || desired.String("telegramAPIHash") != s.effectiveConfig.String("telegramAPIHash") {
+		return settings.ErrConflict
+	}
+	return nil
+}
 func (s *Server) maybeRestoreTelegramSession(ctx context.Context) {
 	if s.isShadowMode() || s.store == nil || s.store.Core == nil {
 		return
@@ -157,6 +177,9 @@ func (s *Server) maybeRestoreTelegramSession(ctx context.Context) {
 	proxyURL := cfg.String("httpProxy")
 	apiID, valid := parseTelegramAPIID(cfg.String("telegramAPIId"))
 	if !valid || strings.TrimSpace(cfg.String("telegramAPIHash")) == "" {
+		return
+	}
+	if s.checkTelegramPair(ctx) != nil {
 		return
 	}
 	s.telegramUserClient().RestoreIfSessionExists(ctx, apiID, cfg.String("telegramAPIHash"), proxyURL)
@@ -248,6 +271,14 @@ func (s *Server) handleV6TelegramAuthQRStart(w http.ResponseWriter, r *http.Requ
 		WriteJSON(w, http.StatusConflict, map[string]string{
 			"detail": "影子只读模式已保护：Telegram 扫码登录涉及外部账号凭证，当前实例已禁用",
 		})
+		return
+	}
+	if err := s.checkTelegramPair(r.Context()); err != nil {
+		if errors.Is(err, settings.ErrConflict) {
+			configFailure(w, 409, "登录凭据已修改，请重启后再登录")
+		} else {
+			configError(w, err)
+		}
 		return
 	}
 	cfg := s.effectiveConfig

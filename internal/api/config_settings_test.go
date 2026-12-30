@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -250,7 +251,7 @@ func TestConfigUnavailableDuringCorruptionAndNoPrivateExport(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 	w = configReq(s, "GET", path+"/export", "", c, csrf)
-	for _, v := range []string{"never-echo-me", "secret-service", "path-private", "private-bot", "httpProxy", "tgBotToken", "embyURL"} {
+	for _, v := range []string{"never-echo-me", "secret-service", "path-private", "private-bot"} {
 		if strings.Contains(w.Body.String(), v) {
 			t.Fatalf("portable export leaked field %s", v)
 		}
@@ -266,5 +267,91 @@ func TestConfigUnavailableDuringCorruptionAndNoPrivateExport(t *testing.T) {
 		if w.Code != 503 || strings.Contains(w.Body.String(), "synthetic-corruption") {
 			t.Fatalf("corruption masquerades as defaults: %d", w.Code)
 		}
+	}
+}
+
+func TestPortableOrdinarySettingsCoverageAndRedactions(t *testing.T) {
+	s, _, c, csrf := settingsHTTP(t)
+	const p = "/api/v1/settings"
+	cfg := `{"expectedRevision":1,"changes":{"tmdbUseProxy":false,"tmdbAPIBaseURL":"https://api.tmdb.org/3","playBaseURL":"/proxy/play","embyURL":"https://hidden.invalid/private","jobRetentionDays":73,"tmdbAPIKey":"never-publish-key"}}`
+	if w := configReq(s, "PATCH", p, cfg, c, csrf); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	e := configReq(s, "GET", p+"/export", "", c, csrf)
+	raw := e.Body.String()
+	var export struct {
+		Settings  map[string]any
+		Omissions []portableOmission
+	}
+	if e.Code != 200 || json.Unmarshal(e.Body.Bytes(), &export) != nil || len(export.Settings) != 3 || export.Settings["tmdbUseProxy"] != false || export.Settings["playBaseURL"] != "/proxy/play" || len(export.Omissions) != 3 || strings.Contains(raw, "hidden.invalid") || strings.Contains(raw, "never-publish-key") {
+		t.Fatal("malformed portable redaction report")
+	}
+	rb, _ := json.Marshal(map[string]any{"expectedRevision": 2, "manifestText": raw})
+	w := configReq(s, "POST", p+"/import/preview", string(rb), c, csrf)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"changedKeys":[]`) {
+		t.Fatalf("export did not round trip: %d", w.Code)
+	}
+	for _, bad := range []string{
+		`{"format":"automedia.settings.v1","settings":{"playBaseURL":"/proxy/secret-token"}}`,
+		`{"format":"automedia.settings.v1","settings":{"tmdbAPIBaseURL":"https://hidden.invalid/secret-token"}}`,
+		`{"format":"automedia.settings.v1","settings":{},"omissions":[{"key":"tmdbAPIKey","configured":true,"reason":"private","value":"secret-token"}]}`,
+	} {
+		b, _ := json.Marshal(map[string]any{"expectedRevision": 2, "manifestText": bad})
+		w = configReq(s, "POST", p+"/import/preview", string(b), c, csrf)
+		if w.Code != 400 || strings.Contains(w.Body.String(), "secret-token") {
+			t.Fatal("unsafe import")
+		}
+	}
+}
+func TestTelegramLoginCredentialChangeFenced(t *testing.T) {
+	s, d, c, csrf := settingsHTTP(t)
+	const p = "/api/v1/settings"
+	if w := configReq(s, "PATCH", p, `{"expectedRevision":1,"changes":{"telegramAPIId":"99","telegramAPIHash":"fixture-A"}}`, c, csrf); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	attachTestConfig(t, s, d)
+	old := &coreTelegramSessionStore{store: d, effective: s.effectiveConfig}
+	if e := old.SaveSession(context.Background(), []byte("fixture-active")); e != nil {
+		t.Fatal(e)
+	}
+	change := `{"expectedRevision":2,"changes":{"telegramAPIId":"199","telegramAPIHash":"fixture-B"}}`
+	w := configReq(s, "PATCH", p, change, c, csrf)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "先退出") {
+		t.Fatalf("active login not protected: %d", w.Code)
+	}
+	if e := old.ClearSession(context.Background()); e != nil {
+		t.Fatal(e)
+	}
+	if w = configReq(s, "PATCH", p, change, c, csrf); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	if e := s.checkTelegramPair(context.Background()); e == nil {
+		t.Fatal("old login permitted")
+	}
+	if e := old.SaveSession(context.Background(), []byte("delayed")); !errors.Is(e, settings.ErrConflict) {
+		t.Fatal("late session callback accepted", e)
+	}
+	v, e := old.LoadSession(context.Background())
+	if e != nil || len(v) != 0 {
+		t.Fatal("session created by wrong credentials")
+	}
+}
+
+func TestGenericSettingsCannotRebindDeploymentDrive(t *testing.T) {
+	s, _, c, csrf := settingsHTTP(t)
+	const p = "/api/v1/settings"
+	for _, key := range []string{"pan115Cookie", "pan115DriveId", "pan115LoginApp", "pan115UserAgent"} {
+		w := configReq(s, "PATCH", p, `{"expectedRevision":1,"changes":{"tempDir":"/untouched","`+key+`":"never-echo-me"}}`, c, csrf)
+		if w.Code != 409 || strings.Contains(w.Body.String(), "never-echo-me") {
+			t.Fatalf("generic patch accepted %s", key)
+		}
+	}
+	w := configReq(s, "GET", p, "", c, csrf)
+	var doc struct {
+		Revision int64
+		Fields   map[string]struct{ Editable bool }
+	}
+	if json.Unmarshal(w.Body.Bytes(), &doc) != nil || doc.Revision != 1 || doc.Fields["pan115DriveId"].Editable || !doc.Fields["tempDir"].Editable {
+		t.Fatal("incorrect edit capability")
 	}
 }

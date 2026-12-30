@@ -23,8 +23,12 @@ func (s *Server) telegramConfigured() bool {
 
 func configError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, settings.ErrTelegramSessionActive):
+		configFailure(w, 409, "请先退出当前 Telegram 登录，再更换应用凭据")
 	case errors.Is(err, settings.ErrConflict):
 		configFailure(w, 409, "配置已更新，请刷新后重试")
+	case errors.Is(err, settings.ErrUnsafeCloudRoots):
+		configFailure(w, 400, "临时、正式与回收目录须相互独立，不能重叠或使用根目录")
 	case errors.Is(err, settings.ErrInvalid):
 		configFailure(w, 400, "配置字段或值不受支持")
 	default:
@@ -100,13 +104,34 @@ func (s *Server) pendingKeys(now settings.Snapshot) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+// Existing deployment-bound 115 credentials can be used by the worker. A
+// generic scalar edit is not proof of a new provider account, so it may not
+// change that binding (nor change the app/UA belonging to that credential).
+func deploymentOwnedSetting(k string) bool {
+	switch k {
+	case "pan115DriveId", "pan115Cookie", "pan115UserAgent", "pan115LoginApp":
+		return true
+	}
+	return false
+}
+
+type apiSettingField struct {
+	settings.PublicField
+	Editable bool `json:"editable"`
+}
+
 func (s *Server) handleV6SettingsGet(w http.ResponseWriter, r *http.Request) {
 	snap, ok := s.getDesired(w, r)
 	if !ok {
 		return
 	}
 	fields := snap.Public()
-	out := map[string]any{"fields": fields, "portableKeys": portableKeys(fields), "revision": snap.Revision, "effectiveRevision": s.effectiveConfig.Revision, "restartRequiredKeys": s.pendingKeys(snap), "tmdbAPIBaseURLChoices": []string{defaultTMDBBaseURL, altTMDBBaseURL}}
+	public := make(map[string]apiSettingField, len(fields))
+	for key, f := range fields {
+		public[key] = apiSettingField{f, !deploymentOwnedSetting(key)}
+	}
+	out := map[string]any{"fields": public, "portableKeys": portableKeys(fields), "revision": snap.Revision, "effectiveRevision": s.effectiveConfig.Revision, "restartRequiredKeys": s.pendingKeys(snap), "tmdbAPIBaseURLChoices": []string{defaultTMDBBaseURL, altTMDBBaseURL}}
 	// Safe scalar projections for previous clients. Unknown sections and masked inputs
 	// are deliberately absent, never fabricated as a true/empty successful setting.
 	for k, f := range fields {
@@ -159,6 +184,12 @@ func (s *Server) handleV6SettingsPatch(w http.ResponseWriter, r *http.Request) {
 	if e != nil || len(changes) == 0 {
 		configError(w, settings.ErrInvalid)
 		return
+	}
+	for _, c := range changes {
+		if deploymentOwnedSetting(c.Key) {
+			configFailure(w, 409, "115 账号由部署管理，未修改设置")
+			return
+		}
 	}
 	snap, e := s.configStore.Apply(r.Context(), rev, changes)
 	if e != nil {

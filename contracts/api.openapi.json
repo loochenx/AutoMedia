@@ -22271,6 +22271,35 @@
               ]
             },
             "type": "object"
+          },
+          "omissions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "key",
+                "configured",
+                "reason"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "configured": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "private",
+                    "unsupported",
+                    "not_portable",
+                    "cleared"
+                  ]
+                }
+              }
+            }
           }
         },
         "required": [
@@ -22317,6 +22346,9 @@
                 "type": "boolean"
               }
             ]
+          },
+          "editable": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -22325,7 +22357,8 @@
           "configured",
           "sensitive",
           "supported",
-          "restartRequired"
+          "restartRequired",
+          "editable"
         ],
         "type": "object"
       },
