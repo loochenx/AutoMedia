@@ -9,3 +9,8 @@ const MatchesScopeSQL = `((s.season_number IS NULL AND e.season_number>0) OR s.s
 const ValidAirDateSQL = `(e.air_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND date(e.air_date,'+0 days')=e.air_date AND substr(e.air_date,1,4)!='0000')`
 
 func SubscriptionToday() string { return time.Now().UTC().Add(8 * time.Hour).Format(time.DateOnly) }
+
+// Callers must alias the target episode as e. Never let a refreshed/native
+// episode ID, another subscription, or a new job sidestep unresolved external
+// history. The historical evidence is not itself permission for remote I/O.
+const HistoricalHoldSQL = `EXISTS(SELECT 1 FROM migration_episode_evidence h WHERE h.work_id=e.work_id AND h.season_number=e.season_number AND h.episode_number=e.episode_number AND h.hold=1)`

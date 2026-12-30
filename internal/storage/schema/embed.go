@@ -13,3 +13,6 @@ var RuntimeTelegram string
 
 //go:embed runtime_gap_receipts.sql
 var RuntimeGapReceipts string
+
+//go:embed history_catalog.sql
+var HistoryCatalog string

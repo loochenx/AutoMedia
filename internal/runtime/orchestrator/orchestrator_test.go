@@ -99,3 +99,30 @@ func TestOrchestratorExpressReconcileAndPersistence(t *testing.T) {
 		t.Fatal("missing job completion event")
 	}
 }
+
+func TestHistoricalAiredEvidenceFencesLateNativeSyncAtSubmission(t *testing.T) {
+	ctx := context.Background()
+	ds, err := db.OpenDualStore(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close(ctx)
+	o := Orchestrator{store: ds}
+	if err = ds.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO media_work(id,media_type,primary_tmdb_id,title,updated_at) VALUES('tv:3','tv',3,'fixture','x');
+  INSERT INTO subscription(id,work_id,status,created_at,updated_at) VALUES('s','tv:3','active','2025-01-01T00:00:00Z','x'),('second','tv:3','active','later','later');
+  INSERT INTO media_episode(id,work_id,season_number,episode_number,air_date) VALUES('fresh-native-id','tv:3',1,42,'2025-01-01'),('ordinary','tv:3',1,43,'2025-01-01');
+  INSERT INTO migration_episode_evidence(subscription_id,subscription_created,work_id,season_number,episode_number,air_date,hold) VALUES('s','2025-01-01T00:00:00Z','tv:3',1,42,'2025-01-01',1);`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"s", "second"} {
+		if o.eligibleMissingEpisode(ctx, sub, "tv:3", "fresh-native-id") {
+			t.Fatal("later native metadata authorized a second submission")
+		}
+		if !o.eligibleMissingEpisode(ctx, sub, "tv:3", "ordinary") {
+			t.Fatal("ordinary due native episode must remain eligible")
+		}
+	}
+}

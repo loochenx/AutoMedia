@@ -813,6 +813,18 @@ func (s *Server) handleV6TaskCandidatesCheck(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) upsertOrderFromTask(ctx context.Context, tx *sql.Tx, tc *v6TaskContext, stage, status, selectedResID, failCode, failReason string, incRetry bool, clearLock bool) error {
+	if status == "queued" {
+		if s.store == nil || s.store.Core == nil {
+			return fmt.Errorf("无法核对历史转存记录")
+		}
+		var held bool
+		err := s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM migration_episode_evidence h WHERE h.work_id=? AND h.hold=1 AND (
+      (h.season_number=? AND h.episode_number=?) OR EXISTS(SELECT 1 FROM media_episode e WHERE e.id=? AND e.work_id=h.work_id AND e.season_number=h.season_number AND e.episode_number=h.episode_number)))`,
+			tc.WorkID, tc.Season, tc.Episode, tc.CanonicalEpisodeID).Scan(&held)
+		if err != nil || held {
+			return fmt.Errorf("历史转存结果未核实，不能重新提交")
+		}
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if tc.HasOrderRow {
 		if tc.FailureCode == "unknown_remote" || tc.Status == "running" || (tc.Status == "queued" && status != "cancelled") || tc.Status == "succeeded" || tc.Status == "cancelled" {
@@ -1622,6 +1634,15 @@ func (s *Server) handleV6PackCommit(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.URL) == "" {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "整包提交参数无效"})
+		return
+	}
+	// The legacy pack ledger records a whole share; it cannot prove that a
+	// per-file subset is all the provider will receive. A queue entry must not
+	// be fabricated for a subscription scope containing held historical gaps.
+	var held bool
+	if err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM subscription s JOIN migration_episode_evidence e ON e.work_id=s.work_id
+ WHERE s.id=? AND e.hold=1 AND (`+matchesScopeSQL+`) AND NOT EXISTS(SELECT 1 FROM media_episode n JOIN media_asset a ON a.work_id=n.work_id AND a.episode_id=n.id AND a.status='active' WHERE n.work_id=e.work_id AND n.season_number=e.season_number AND n.episode_number=e.episode_number))`, subID).Scan(&held); err != nil || held {
+		WriteJSON(w, 422, map[string]string{"detail": "无法确认整包是否涉及未核实的历史转存，未提交"})
 		return
 	}
 	opID := strings.TrimSpace(req.OperationID)

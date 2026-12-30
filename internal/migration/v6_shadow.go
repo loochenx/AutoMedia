@@ -1,9 +1,11 @@
 package migration
 
 import (
+	"automedia/internal/catalogrecovery"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -25,6 +27,8 @@ type ShadowReport struct {
 	V6Path             string   `json:"v6_path"`
 	DryRun             bool     `json:"dry_run"`
 	V7DataDir          string   `json:"v7_data_dir,omitempty"`
+	CatalogOnlyAdded   int      `json:"historical_missing_added"`
+	DatedInventory     int      `json:"historical_inventory_dates_added"`
 	WorksMigrated      int      `json:"works_migrated"`
 	SubscriptionsFound int      `json:"subscriptions_found"`
 	SiblingsMigrated   int      `json:"siblings_migrated"`
@@ -44,6 +48,7 @@ type v6Sub struct {
 	Title         string
 	OriginalTitle string
 	TMDBID        int
+	StartEpisode  int
 	Season        sql.NullInt64
 	Kind          string
 	Enabled       bool
@@ -106,6 +111,13 @@ func RunV6ShadowMigration(ctx context.Context, v6DBPath, v7DataDir string, dryRu
 // Without the mount the original inventory remains readable but it cannot
 // authorize a cloud write using a local STRM as the remote video.
 func ImportV6(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, media *MediaPaths) (ShadowReport, error) {
+	return ImportV6At(ctx, v6DBPath, v7DataDir, dryRun, media, time.Time{})
+}
+
+// ImportV6At uses the supplied source capture cutoff, never the clock of a later repair.
+// Old call sites without a known snapshot timestamp can still migrate core assets but
+// must use an explicit offline catalog-only preview to recover historical schedules.
+func ImportV6At(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, media *MediaPaths, captured time.Time) (ShadowReport, error) {
 	report := ShadowReport{
 		V6Path:    v6DBPath,
 		DryRun:    dryRun,
@@ -209,6 +221,21 @@ func ImportV6(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, medi
 		}
 	}
 
+	var episodes []catalogrecovery.Episode
+	if !captured.IsZero() {
+		if captured.After(time.Now()) {
+			return report, fmt.Errorf("备份时间不能在未来")
+		}
+		var readErr error
+		episodes, readErr = catalogrecovery.Read(ctx, src, captured)
+		if errors.Is(readErr, catalogrecovery.ErrNoCatalog) {
+			report.Warnings = append(report.Warnings, readErr.Error())
+		} else if readErr != nil {
+			return report, readErr
+		}
+	} else {
+		report.Warnings = append(report.Warnings, "未提供快照时间：未导入历史播出目录，可独立运行 --catalog-only 核验")
+	}
 	if dryRun {
 		return report, nil
 	}
@@ -254,7 +281,7 @@ func ImportV6(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, medi
 			}
 			policyBytes, _ := json.Marshal(map[string]any{
 				"resolution": s.Resolution.String,
-				"category":   categories[s.ID],
+				"category":   categories[s.ID], "start_episode": max(1, s.StartEpisode),
 			})
 			var seasonVal any
 			if s.Season.Valid && s.Season.Int64 > 0 {
@@ -319,6 +346,12 @@ func ImportV6(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, medi
 			}
 		}
 
+		rec, err := catalogrecovery.Project(ctx, tx, episodes, false)
+		if err != nil {
+			return err
+		}
+		report.CatalogOnlyAdded = rec.CatalogOnly
+		report.DatedInventory = rec.DatedInventory
 		if len(drives) > 0 {
 			raw, _ := json.Marshal(drives)
 			if _, err := tx.ExecContext(ctx,
@@ -432,6 +465,32 @@ func readV6PresentAssets(ctx context.Context, src *sql.DB) []v6PresentAsset {
 }
 
 func readV6Subscriptions(ctx context.Context, src *sql.DB) ([]v6Sub, []string, error) {
+	starts := map[string]int{}
+	var hasStart int
+	if err := src.QueryRowContext(ctx, "SELECT count(*) FROM pragma_table_info('subscription') WHERE name='start_episode'").Scan(&hasStart); err != nil {
+		return nil, nil, err
+	}
+	if hasStart > 0 {
+		bounds, e := src.QueryContext(ctx, "SELECT id,max(1,coalesce(start_episode,1)) FROM subscription")
+		if e != nil {
+			return nil, nil, e
+		}
+		for bounds.Next() {
+			var id string
+			var start int
+			if e = bounds.Scan(&id, &start); e != nil {
+				bounds.Close()
+				return nil, nil, e
+			}
+			starts[id] = start
+		}
+		e = bounds.Err()
+		bounds.Close()
+		if e != nil {
+			return nil, nil, e
+		}
+	}
+
 	rows, err := src.QueryContext(ctx,
 		`SELECT id, title, COALESCE(original_title, ''), tmdb_id, season, kind, enabled,
 		        CASE WHEN archived_at IS NOT NULL AND archived_at != '' THEN 1 ELSE 0 END,
@@ -472,6 +531,7 @@ func readV6Subscriptions(ctx context.Context, src *sql.DB) ([]v6Sub, []string, e
 				continue
 			}
 		}
+		s.StartEpisode = starts[s.ID]
 		s.Enabled = enabledInt != 0
 		s.CreatedAt = created.String
 		subs = append(subs, s)

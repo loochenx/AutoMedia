@@ -1,0 +1,260 @@
+// Package catalogrecovery restores *visibility*, never authorization to transfer.
+// Source: explicit native, dated v6 subscription metadata. No file paths, URLs,
+// account information, provider requests or state transitions are involved.
+package catalogrecovery
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"automedia/internal/pipeline"
+	"automedia/internal/storage/schema"
+	_ "modernc.org/sqlite"
+)
+
+type Episode struct {
+	Sub, Work, Title, Air, Created string
+	Season, Number                 int
+}
+type Coordinate struct {
+	SubscriptionID, WorkID string
+	Season, Episode        int
+	AirDate                string
+}
+type Report struct {
+	Missing                                        []Coordinate `json:"missing,omitempty"`
+	Eligible, CatalogOnly, DatedInventory, Skipped int
+	DryRun                                         bool
+}
+
+var ErrNoCatalog = errors.New("v6 episode metadata schema unavailable; no recovery performed")
+
+func open(ctx context.Context, path, mode string) (*sql.DB, error) {
+	p, e := filepath.Abs(path)
+	if e != nil {
+		return nil, e
+	}
+	u := url.URL{Scheme: "file", Path: p}
+	q := u.Query()
+	q.Set("mode", mode)
+	// Only offline, consolidated snapshots qualify. immutable=1 avoids
+	// creating WAL/SHM sidecars, but would ignore uncheckpointed frames.
+	for _, suffix := range []string{"-wal", "-journal"} {
+		info, err := os.Stat(p + suffix)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if err == nil && info.Size() != 0 {
+			return nil, errors.New("检测到未合并的 WAL/事务日志；请使用 SQLite Backup 生成的离线一致副本")
+		}
+	}
+	if mode == "ro" {
+		q.Set("immutable", "1")
+	}
+	q.Add("_pragma", "busy_timeout(5000)")
+	u.RawQuery = q.Encode()
+	d, e := sql.Open("sqlite", u.String())
+	if e != nil {
+		return nil, e
+	}
+	if e = d.PingContext(ctx); e != nil {
+		d.Close()
+		return nil, e
+	}
+	return d, nil
+}
+
+// Read requires an exact native TMDB identity. Cross-series mappings and
+// conflicting or withdrawn evidence are deliberately not inferred.
+func Read(ctx context.Context, source *sql.DB, now time.Time) ([]Episode, error) {
+	var n int
+	if err := source.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
+ ('tmdb_episode_cache','tmdb_subscription_schedule','episode_external_series','episode_series','episode_external_alias','episode_identity','subscription')`).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n != 7 {
+		return nil, ErrNoCatalog
+	}
+	rows, err := source.QueryContext(ctx, `SELECT s.id, 'tv:'||s.tmdb_id, e.season,e.episode,e.air_date,min(coalesce(e.title,'')),CAST(s.created_at AS TEXT)
+ FROM subscription s JOIN tmdb_episode_cache e ON e.tmdb_id=s.tmdb_id
+ JOIN episode_external_series x ON x.tmdb_id=s.tmdb_id
+ JOIN episode_series es ON es.id=x.series_id AND es.primary_tmdb_id=s.tmdb_id
+ LEFT JOIN tmdb_subscription_schedule sc ON sc.tmdb_id=s.tmdb_id
+ WHERE s.kind='tv' AND s.enabled=1 AND coalesce(s.archived_at,'')='' AND s.reconcile_token IS NULL
+ AND e.season>0 AND e.episode>=max(1,coalesce(s.start_episode,1))
+ AND (e.season=s.season OR (s.season IS NULL AND (sc.tmdb_id IS NOT NULL AND EXISTS
+    (SELECT 1 FROM json_each(sc.season_counts_json) WHERE key=cast(e.season AS text)))))
+ AND NOT EXISTS (SELECT 1 FROM episode_external_series other WHERE other.tmdb_id=s.tmdb_id AND other.series_id!=es.id)
+ AND (SELECT count(DISTINCT a.episode_id) FROM episode_external_alias a WHERE a.tmdb_id=s.tmdb_id AND a.season=e.season AND a.episode=e.episode)<=1
+ AND e.air_date IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tmdb_episode_cache alt WHERE alt.tmdb_id=e.tmdb_id AND alt.season=e.season AND alt.episode=e.episode AND alt.air_date IS NOT e.air_date)
+ AND NOT EXISTS (
+   SELECT 1 FROM episode_external_alias a WHERE a.tmdb_id=s.tmdb_id AND a.season=e.season AND a.episode=e.episode
+   AND (a.state!='active' OR NOT EXISTS (SELECT 1 FROM episode_identity i
+     WHERE i.id=a.episode_id AND i.series_id=es.id AND i.kind='main') OR EXISTS(SELECT 1 FROM episode_external_alias b WHERE b.episode_id=a.episode_id
+    AND b.tmdb_id=s.tmdb_id AND b.state='active' AND (b.season!=e.season OR b.episode!=e.episode))))
+ GROUP BY s.id,s.tmdb_id,e.season,e.episode,e.air_date,s.created_at ORDER BY s.id,e.season,e.episode`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	today := now.In(time.FixedZone("UTC+8", 8*3600)).Format(time.DateOnly)
+	var result []Episode
+	for rows.Next() {
+		var e Episode
+		if err := rows.Scan(&e.Sub, &e.Work, &e.Season, &e.Number, &e.Air, &e.Title, &e.Created); err != nil {
+			return nil, err
+		}
+		if _, err := time.Parse(time.DateOnly, e.Air); err == nil && e.Air >= "0001-01-01" && e.Air <= today {
+			result = append(result, e)
+		}
+	}
+	return result, rows.Err()
+}
+
+// The v6 Python parse_iso helper explicitly interprets naive datetime values
+// as UTC. The Go migration may either copy them unchanged or serialize a
+// SQLite DATETIME as RFC3339Nano. Match instants, not string formatting.
+// Reject date-only values, timezone names, invalid offsets, truncated precision
+// and unknown-offset -00:00, rather than guessing creation identity.
+var creationTimeSyntax = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-](0[0-9]|1[0-4]):[0-5][0-9])?$`)
+
+func parseCreationTime(v string) (time.Time, bool) {
+	if !creationTimeSyntax.MatchString(v) || strings.HasSuffix(v, "-00:00") {
+		return time.Time{}, false
+	}
+	// ±14:00 is the largest real UTC offset. A naive historical timestamp
+	// is UTC per the old schema contract, not the host's local timezone.
+	if strings.Contains(v[19:], "+14:") || strings.Contains(v[19:], "-14:") {
+		if !strings.HasSuffix(v, "14:00") {
+			return time.Time{}, false
+		}
+	}
+	v = strings.Replace(v, " ", "T", 1)
+	suffix := v[19:]
+	if !strings.ContainsAny(suffix, "Z+-") {
+		v += "Z"
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	return t, err == nil && t.Year() > 0
+}
+
+func sameCreationInstant(src, dst string) bool {
+	a, ok := parseCreationTime(src)
+	b, bOK := parseCreationTime(dst)
+	return ok && bOK && a.Equal(b)
+}
+
+// Project checks current destination identity/scope before inserting only
+// missing catalog metadata. Never changes a canonical episode, asset or order.
+func Project(ctx context.Context, tx *sql.Tx, eps []Episode, dry bool) (Report, error) {
+	r := Report{Eligible: len(eps), DryRun: dry}
+	var table bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='migration_episode_evidence')").Scan(&table); err != nil {
+		return r, err
+	}
+	if !dry && !table {
+		return r, fmt.Errorf("target catalog schema unavailable")
+	}
+	for _, e := range eps {
+		var destinationCreated string
+		var present bool
+		err := tx.QueryRowContext(ctx, `SELECT CAST(s.created_at AS TEXT),EXISTS(SELECT 1 FROM media_episode m JOIN media_asset a
+ ON a.episode_id=m.id AND a.work_id=m.work_id AND a.status='active'
+ WHERE m.work_id=w.id AND m.season_number=? AND m.episode_number=?) FROM subscription s JOIN media_work w ON w.id=s.work_id
+ WHERE s.id=? AND w.id=? AND w.id='tv:'||w.primary_tmdb_id AND w.media_type='tv' AND s.status='active'
+ AND json_valid(s.quality_policy_json) AND (s.season_number IS NULL OR s.season_number=?) AND ?>=`+pipeline.ScopeStartSQL+`
+ AND NOT EXISTS(SELECT 1 FROM work_external_anchor a WHERE a.provider='tmdb_alias' AND a.external_id=cast(w.primary_tmdb_id AS text) AND a.primary_work_id!=w.id AND a.state='active')`, e.Season, e.Number, e.Sub, e.Work, e.Season, e.Number).Scan(&destinationCreated, &present)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return r, err
+		}
+		eligible := err == nil && sameCreationInstant(e.Created, destinationCreated)
+		if eligible && table {
+			var exists bool
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM migration_episode_evidence WHERE subscription_id=? AND subscription_created=? AND work_id=? AND season_number=? AND episode_number=?)`, e.Sub, destinationCreated, e.Work, e.Season, e.Number).Scan(&exists)
+			if err != nil {
+				return r, err
+			}
+			eligible = !exists
+		}
+		if !eligible {
+			r.Skipped++
+			continue
+		}
+		if !dry {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO migration_episode_evidence (subscription_id,subscription_created,work_id,season_number,episode_number,air_date,title,hold) VALUES(?,?,?,?,?,?,?,?)`, e.Sub, destinationCreated, e.Work, e.Season, e.Number, e.Air, e.Title, !present); err != nil {
+				return r, err
+			}
+		}
+		if present {
+			r.DatedInventory++
+		} else {
+			r.CatalogOnly++
+			r.Missing = append(r.Missing, Coordinate{e.Sub, e.Work, e.Season, e.Number, e.Air})
+		}
+	}
+	return r, nil
+}
+
+// Existing repairs only core.db; unlike full shadow migration this never
+// opens runtime.db or replays config, subscriptions, assets or task histories.
+func Existing(ctx context.Context, v6, dir string, dry bool, captured time.Time) (Report, error) {
+	if captured.IsZero() || captured.After(time.Now()) {
+		return Report{}, errors.New("需要已知且非未来的备份时间")
+	}
+	path := filepath.Join(dir, "core.db")
+	a, e := os.Stat(v6)
+	if e != nil {
+		return Report{}, e
+	}
+	b, e := os.Stat(path)
+	if e != nil {
+		return Report{}, e
+	}
+	if os.SameFile(a, b) {
+		return Report{}, errors.New("source and target must differ")
+	}
+	src, e := open(ctx, v6, "ro")
+	if e != nil {
+		return Report{}, e
+	}
+	defer src.Close()
+	episodes, e := Read(ctx, src, captured)
+	if e != nil {
+		return Report{}, e
+	}
+	mode := "ro"
+	if !dry {
+		mode = "rw"
+	}
+	dst, e := open(ctx, path, mode)
+	if e != nil {
+		return Report{}, e
+	}
+	defer dst.Close()
+	tx, e := dst.BeginTx(ctx, nil)
+	if e != nil {
+		return Report{}, e
+	}
+	defer tx.Rollback()
+	if !dry {
+		if _, e = tx.ExecContext(ctx, schema.HistoryCatalog); e != nil {
+			return Report{}, e
+		}
+	}
+	r, e := Project(ctx, tx, episodes, dry)
+	if e != nil {
+		return Report{}, e
+	}
+	if e = tx.Commit(); e != nil {
+		return Report{}, e
+	}
+	return r, nil
+}
