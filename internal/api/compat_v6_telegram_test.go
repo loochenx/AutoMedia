@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -252,8 +253,40 @@ func TestV6TelegramAuthChannelsSyncAndMaintenance(t *testing.T) {
 	if rec := doReq(http.MethodDelete, "/api/v1/telegram/channels/"+chID, nil); rec.Code != http.StatusOK {
 		t.Fatalf("channel delete = %d body=%s", rec.Code, rec.Body.String())
 	}
+	// Force a durable deletion failure, then retry. No MTProto account is used.
+	fixtureSessionStore := &coreTelegramSessionStore{store: ds}
+	if err := fixtureSessionStore.SaveSession(ctx, []byte("synthetic-session")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ds.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `CREATE TRIGGER fixture_clear_error BEFORE DELETE ON app_config WHEN OLD.section='telegram_session' BEGIN SELECT RAISE(ABORT, 'storage fixture'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/telegram/auth/logout", nil); rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "storage fixture") {
+		t.Fatalf("durable logout failure not reported safely: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/telegram/account", nil); !strings.Contains(rec.Body.String(), `"status":"logout_failed"`) || !strings.Contains(rec.Body.String(), `"loggedIn":false`) {
+		t.Fatal("failed logout not visible")
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/telegram/auth/qr", nil); rec.Code != http.StatusConflict {
+		t.Fatal("failed logout permitted login")
+	}
+	if data, err := fixtureSessionStore.LoadSession(ctx); err != nil || string(data) != "synthetic-session" {
+		t.Fatal("failed clear did not retain row")
+	}
+	if err := ds.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DROP TRIGGER fixture_clear_error`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if rec := doReq(http.MethodPost, "/api/v1/telegram/auth/logout", nil); rec.Code != http.StatusOK {
 		t.Fatalf("logout = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if data, err := fixtureSessionStore.LoadSession(ctx); err != nil || len(data) != 0 {
+		t.Fatal("successful logout left a persisted session")
 	}
 	rec = doReq(http.MethodGet, "/api/v1/telegram/account", nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"loggedIn":false`) {

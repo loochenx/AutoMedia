@@ -91,6 +91,30 @@ describe("Telegram 登录交互", () => {
     expect(calls.mock.calls.every(args => String(args[0]) === "/api/v1/telegram/account")).toBe(true);
   });
 
+  it("会话清除失败时保留注销重试入口，不显示已登录或生成二维码", async () => {
+    let state = "authorized";
+    let count = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/auth/logout")) {
+        count++;
+        state = count === 1 ? "logout_failed" : "logged_out";
+        return jsonResponse(count === 1 ? { detail: "本地会话未能清理，请重试注销" } : { status: "ok" }, count === 1 ? 503 : 200);
+      }
+      return jsonResponse({ configured: true, status: state });
+    }));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={queryClient}><MemoryRouter><TelegramAccount /></MemoryRouter></QueryClientProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "注销" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认注销" }));
+    await screen.findByText("注销未完成");
+    expect(screen.queryByRole("button", { name: "生成二维码" })).not.toBeInTheDocument();
+    expect(screen.queryByText("已登录")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试注销" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认注销" }));
+    expect(await screen.findByRole("button", { name: "生成二维码" })).toBeEnabled();
+    expect(count).toBe(2);
+  });
+
   it.each([
     ["failed", "频道同步失败"],
     ["succeeded", "频道同步完成"],

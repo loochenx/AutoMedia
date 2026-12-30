@@ -33,6 +33,11 @@ var (
 	ErrNotAwaiting2FA  = errors.New("当前不在两步验证阶段")
 	ErrNotAuthorized   = errors.New("Telegram 账号未登录")
 	ErrInvalidPassword = errors.New("两步验证密码无效")
+	ErrLogoutPending   = errors.New("上次注销尚未完成，请先重试注销")
+	ErrSessionRead     = errors.New("无法读取本地 Telegram 会话，请稍后重试")
+	ErrSessionSave     = errors.New("无法保存本地 Telegram 会话，请稍后重试")
+	ErrSessionClear    = errors.New("本地会话未能清理，请重试注销")
+	ErrQRReplaced      = errors.New("登录请求已替换，请查看最新二维码")
 )
 
 // SessionStore persists opaque MTProto session bytes (e.g. in core.db app_config).
@@ -45,14 +50,28 @@ type SessionStore interface {
 type sessionStorageAdapter struct {
 	store  SessionStore
 	runCtx context.Context
+	gate   *sync.Mutex
 }
 
 func (a *sessionStorageAdapter) LoadSession(ctx context.Context) ([]byte, error) {
 	if a.store == nil {
 		return nil, session.ErrNotFound
 	}
+	if a.gate != nil {
+		a.gate.Lock()
+		defer a.gate.Unlock()
+	}
+	if a.runCtx != nil && a.runCtx.Err() != nil {
+		return nil, a.runCtx.Err()
+	}
 	b, err := a.store.LoadSession(ctx)
-	if err != nil || len(b) == 0 {
+	if err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			return nil, session.ErrNotFound
+		}
+		return nil, ErrSessionRead
+	}
+	if len(b) == 0 {
 		return nil, session.ErrNotFound
 	}
 	return b, nil
@@ -62,10 +81,19 @@ func (a *sessionStorageAdapter) StoreSession(ctx context.Context, data []byte) e
 	if a.store == nil {
 		return nil
 	}
+	// A write already admitted before cancellation completes before logout clears
+	// the store; later writes check cancellation after acquiring the same gate.
+	if a.gate != nil {
+		a.gate.Lock()
+		defer a.gate.Unlock()
+	}
 	if a.runCtx != nil && a.runCtx.Err() != nil {
 		return a.runCtx.Err()
 	}
-	return a.store.SaveSession(ctx, data)
+	if err := a.store.SaveSession(ctx, data); err != nil {
+		return ErrSessionSave
+	}
+	return nil
 }
 
 // AccountUser holds safe display info for the logged-in Telegram user account.
@@ -110,7 +138,11 @@ type ChannelMessage struct {
 
 // UserClient manages a real MTProto user session (QR login, 2FA, channel resolution & history sync).
 type UserClient struct {
-	mu         sync.RWMutex
+	mu sync.RWMutex
+	// Serialize start/restore initialization against logout (not the long-lived QR wait).
+	opMu sync.Mutex
+	// Fence canceled session writes against durable logout.
+	sessionMu  sync.Mutex
 	generation uint64
 	store      SessionStore
 
@@ -250,17 +282,27 @@ func (c *UserClient) RestoreIfSessionExists(ctx context.Context, apiID int, apiH
 	if apiID <= 0 || strings.TrimSpace(apiHash) == "" || c.store == nil {
 		return
 	}
-	data, err := c.store.LoadSession(ctx)
-	if err != nil || len(data) == 0 {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+	c.mu.RLock()
+	blocked := c.cancel != nil || c.state.Status == "logout_failed"
+	c.mu.RUnlock()
+	if blocked {
+		return
+	}
+	data, err := (&sessionStorageAdapter{store: c.store, gate: &c.sessionMu}).LoadSession(ctx)
+	if errors.Is(err, session.ErrNotFound) || (err == nil && len(data) == 0) {
 		return
 	}
 	c.mu.Lock()
-	if c.cancel != nil {
+	if err != nil {
+		c.state = AccountState{Status: "failed", Error: ErrSessionRead.Error()}
 		c.mu.Unlock()
 		return
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	c.cancel = cancel
+	c.runDone = runCtx.Done()
 	c.state = AccountState{Status: "connecting", LoggedIn: false}
 	c.mu.Unlock()
 
@@ -271,7 +313,7 @@ func (c *UserClient) runExistingSession(runCtx context.Context, apiID int, apiHa
 	resolver, err := resolverForProxy(proxyURL)
 	if err != nil {
 		c.mu.Lock()
-		if runCtx.Err() == nil {
+		if runCtx.Err() == nil && c.state.Status != "logging_out" {
 			c.state = AccountState{Status: "failed", Error: err.Error()}
 		}
 		c.mu.Unlock()
@@ -279,7 +321,7 @@ func (c *UserClient) runExistingSession(runCtx context.Context, apiID int, apiHa
 	}
 	client := gotd.NewClient(apiID, apiHash, gotd.Options{
 		Resolver:       resolver,
-		SessionStorage: &sessionStorageAdapter{store: c.store, runCtx: runCtx},
+		SessionStorage: &sessionStorageAdapter{store: c.store, runCtx: runCtx, gate: &c.sessionMu},
 	})
 	err = client.Run(runCtx, func(ctx context.Context) error {
 		st, err := client.Auth().Status(ctx)
@@ -288,9 +330,9 @@ func (c *UserClient) runExistingSession(runCtx context.Context, apiID int, apiHa
 		}
 		if !st.Authorized {
 			c.mu.Lock()
-			if runCtx.Err() != nil {
+			if runCtx.Err() != nil || c.state.Status == "logging_out" {
 				c.mu.Unlock()
-				return runCtx.Err()
+				return context.Canceled
 			}
 			c.state = AccountState{Status: "logged_out", LoggedIn: false}
 			c.api = nil
@@ -304,12 +346,12 @@ func (c *UserClient) runExistingSession(runCtx context.Context, apiID int, apiHa
 	})
 	if err != nil && !errors.Is(err, context.Canceled) {
 		c.mu.Lock()
-		if runCtx.Err() != nil {
+		if runCtx.Err() != nil || c.state.Status == "logging_out" {
 			c.mu.Unlock()
 			return
 		}
 		if c.state.Status == "connecting" {
-			c.state = AccountState{Status: "logged_out", LoggedIn: false, Error: err.Error()}
+			c.state = AccountState{Status: "failed", LoggedIn: false, Error: err.Error()}
 		}
 		c.api = nil
 		c.mu.Unlock()
@@ -327,6 +369,15 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash, proxyURL s
 	if err != nil {
 		return c.State(), err
 	}
+	c.opMu.Lock()
+	if ctx.Err() != nil {
+		c.opMu.Unlock()
+		return c.State(), ctx.Err()
+	}
+	if c.State().Status == "logout_failed" {
+		c.opMu.Unlock()
+		return c.State(), ErrLogoutPending
+	}
 	c.stopLocked()
 
 	runCtx, cancel := context.WithCancel(context.Background())
@@ -342,13 +393,14 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash, proxyURL s
 	c.qrExpiresAt = time.Time{}
 	c.state = AccountState{Status: "connecting", LoggedIn: false}
 	c.mu.Unlock()
+	c.opMu.Unlock()
 
 	go func() {
 		dispatcher := tg.NewUpdateDispatcher()
 		loggedIn := qrlogin.OnLoginToken(dispatcher)
 		client := gotd.NewClient(apiID, apiHash, gotd.Options{
 			Resolver:       resolver,
-			SessionStorage: &sessionStorageAdapter{store: c.store, runCtx: runCtx},
+			SessionStorage: &sessionStorageAdapter{store: c.store, runCtx: runCtx, gate: &c.sessionMu},
 			UpdateHandler:  dispatcher,
 		})
 
@@ -383,9 +435,9 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash, proxyURL s
 				}
 				exp := token.Expires().UTC()
 				c.mu.Lock()
-				if runCtx.Err() != nil {
+				if runCtx.Err() != nil || c.state.Status == "logging_out" {
 					c.mu.Unlock()
-					return runCtx.Err()
+					return context.Canceled
 				}
 				c.qrURL = token.URL()
 				c.qrPNG = pngBytes
@@ -403,9 +455,9 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash, proxyURL s
 			if authErr != nil {
 				if tgerr.Is(authErr, "SESSION_PASSWORD_NEEDED") {
 					c.mu.Lock()
-					if runCtx.Err() != nil {
+					if runCtx.Err() != nil || c.state.Status == "logging_out" {
 						c.mu.Unlock()
-						return runCtx.Err()
+						return context.Canceled
 					}
 					c.qrURL = ""
 					c.qrPNG = nil
@@ -443,7 +495,7 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash, proxyURL s
 
 		if err != nil && !errors.Is(err, context.Canceled) {
 			c.mu.Lock()
-			if runCtx.Err() != nil {
+			if runCtx.Err() != nil || c.state.Status == "logging_out" {
 				c.mu.Unlock()
 				return
 			}
@@ -456,17 +508,48 @@ func (c *UserClient) StartQR(ctx context.Context, apiID int, apiHash, proxyURL s
 		}
 	}()
 
+	return c.waitFirstQR(ctx, runCtx, readyCh)
+}
+
+func (c *UserClient) waitFirstQR(ctx, runCtx context.Context, readyCh <-chan error) (AccountState, error) {
 	waitCtx, waitCancel := context.WithTimeout(ctx, 20*time.Second)
 	defer waitCancel()
 	select {
 	case err := <-readyCh:
 		if err != nil {
-			return c.State(), err
+			return c.finishUndeliveredQR(runCtx, err.Error()), err
 		}
-		return c.State(), nil
+		if waitCtx.Err() != nil {
+			return c.finishUndeliveredQR(runCtx, "连接已中断，请重新生成二维码"), waitCtx.Err()
+		}
+		c.mu.RLock()
+		st, current := c.state, c.runDone == runCtx.Done() && runCtx.Err() == nil && c.state.Status != "logging_out"
+		c.mu.RUnlock()
+		if !current {
+			return c.State(), ErrQRReplaced
+		}
+		if st.Status == "failed" {
+			return c.finishUndeliveredQR(runCtx, st.Error), errors.New(st.Error)
+		}
+		return st, nil
+	case <-runCtx.Done():
+		return c.State(), ErrQRReplaced
 	case <-waitCtx.Done():
-		return c.State(), fmt.Errorf("连接 Telegram 服务器超时，请检查网络或代理设置")
+		return c.finishUndeliveredQR(runCtx, "连接已中断，请重新生成二维码"), fmt.Errorf("连接 Telegram 服务器超时，请检查网络或代理设置")
 	}
+}
+
+// A canceled initial HTTP request is not a delivered QR. Cancel only this
+// attempt, and never tear down a replacement or an already-returned QR.
+func (c *UserClient) finishUndeliveredQR(runCtx context.Context, message string) AccountState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.runDone != runCtx.Done() || c.state.Status == "logging_out" || c.state.Status == "logout_failed" {
+		return c.state
+	}
+	c.stopRunLocked()
+	c.state = AccountState{Status: "failed", Error: message}
+	return c.state
 }
 
 func (c *UserClient) markAuthorized(runCtx context.Context, api *tg.Client, self *tg.User) {
@@ -482,7 +565,7 @@ func (c *UserClient) markAuthorized(runCtx context.Context, api *tg.Client, self
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if runCtx.Err() != nil {
+	if runCtx.Err() != nil || c.state.Status == "logging_out" {
 		return
 	}
 	c.api = api
@@ -544,10 +627,12 @@ func (c *UserClient) Submit2FA(ctx context.Context, password string) (AccountSta
 
 // Logout signs out of Telegram, stops the background client, and removes the saved session.
 func (c *UserClient) Logout(ctx context.Context) error {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
 	c.mu.Lock()
 	api := c.api
 	c.generation++
-	c.state = AccountState{Status: "logged_out"}
+	c.state = AccountState{Status: "logging_out"}
 	c.mu.Unlock()
 
 	if api != nil {
@@ -556,30 +641,45 @@ func (c *UserClient) Logout(ctx context.Context) error {
 		cancel()
 	}
 	c.stopLocked()
+	var clearErr error
 	if c.store != nil {
-		_ = c.store.ClearSession(ctx)
+		// Old StoreSession calls cannot re-create a cleared session.
+		c.sessionMu.Lock()
+		clearErr = c.store.ClearSession(ctx)
+		c.sessionMu.Unlock()
 	}
 	c.mu.Lock()
-	c.qrURL = ""
-	c.qrPNG = nil
-	c.qrExpiresAt = time.Time{}
+	defer c.mu.Unlock()
+	if clearErr != nil {
+		// Do not expose raw storage errors or permit QR/session restore until
+		// local revocation has actually succeeded.
+		c.state = AccountState{Status: "logout_failed", Error: ErrSessionClear.Error()}
+		return ErrSessionClear
+	}
 	c.state = AccountState{Status: "logged_out", LoggedIn: false}
-	c.mu.Unlock()
 	return nil
 }
 
 func (c *UserClient) stopLocked() {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopRunLocked()
+}
+
+// Caller holds mu. Keep the canceled runDone until the next attempt so observers
+// and pending HTTP waiters can detect that this generation ended.
+func (c *UserClient) stopRunLocked() {
 	c.generation++
 	cancel := c.cancel
 	c.cancel = nil
 	c.api = nil
 	c.twoFACh = nil
-	c.runDone = nil
+	c.qrURL = ""
+	c.qrPNG = nil
+	c.qrExpiresAt = time.Time{}
 	if cancel != nil {
 		cancel()
 	}
-	c.mu.Unlock()
 }
 
 // ParseChannelInput normalizes @username, short links, invite links, and -100 IDs.

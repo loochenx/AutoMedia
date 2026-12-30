@@ -94,6 +94,9 @@ func (st *coreTelegramSessionStore) LoadSession(ctx context.Context) ([]byte, er
 	err := st.store.Core.ReadDB().QueryRowContext(ctx,
 		`SELECT value_json FROM app_config WHERE section = 'telegram_session' AND key = 'mtproto'`,
 	).Scan(&b64)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil || strings.TrimSpace(b64) == "" {
 		return nil, err
 	}
@@ -258,6 +261,14 @@ func (s *Server) handleV6TelegramAuthQRStart(w http.ResponseWriter, r *http.Requ
 	}
 	_, err := s.telegramUserClient().StartQR(r.Context(), apiID, cfg.TelegramAPIHash, proxyURL)
 	if err != nil {
+		if errors.Is(err, telegram.ErrSessionRead) || errors.Is(err, telegram.ErrSessionSave) {
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": err.Error()})
+			return
+		}
+		if errors.Is(err, telegram.ErrLogoutPending) {
+			WriteJSON(w, http.StatusConflict, map[string]string{"detail": err.Error()})
+			return
+		}
 		if errors.Is(err, telegram.ErrNotConfigured) {
 			WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": err.Error()})
 			return
@@ -318,7 +329,11 @@ func (s *Server) handleV6TelegramAuthLogout(w http.ResponseWriter, r *http.Reque
 		})
 		return
 	}
-	_ = s.telegramUserClient().Logout(r.Context())
+	if err := s.telegramUserClient().Logout(r.Context()); err != nil {
+		s.logEvent("warn", "telegram", "Telegram 本地会话未能清理")
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": err.Error()})
+		return
+	}
 	s.logEvent("info", "telegram", "已注销 Telegram 资源账号")
 	WriteJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }

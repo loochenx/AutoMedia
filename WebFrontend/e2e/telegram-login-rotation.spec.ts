@@ -9,6 +9,7 @@ test("账号凭据可修正，二维码轮换后自动换图，2FA 不改写密�
   let gotPassword = false;
   let saves = 0;
   let starts = 0;
+  let logoutRequests = 0;
   const gen = () => ({ configured: true, status, qrExpiresAt: status === "pending" ? new Date(1900000000000 + epoch * 30000).toISOString() : null });
   await page.route("**/api/v1/telegram/account", r => r.fulfill({ json: gen() }));
   await page.route("**/api/v1/telegram/auth/qr", r => {
@@ -19,6 +20,11 @@ test("账号凭据可修正，二维码轮换后自动换图，2FA 不改写密�
     gotPassword = r.request().postDataJSON().password === " fixture ";
     status = gotPassword ? "authorized" : "password_required";
     return r.fulfill({ json: gen() });
+  });
+  await page.route("**/api/v1/telegram/auth/logout", r => {
+    logoutRequests++;
+    status = logoutRequests === 1 ? "logout_failed" : "logged_out";
+    return r.fulfill(logoutRequests === 1 ? { status:503, json:{ detail:"本地会话未能清理，请重试注销" } } : { json:{status:"ok"} });
   });
   await page.goto("/system/config/telegram");
   await page.getByRole("button", { name: "修改 API 凭据" }).click();
@@ -41,5 +47,12 @@ test("账号凭据可修正，二维码轮换后自动换图，2FA 不改写密�
   await page.getByLabel("Telegram 两步验证密码").fill(" fixture ");
   await page.getByRole("button", {name:"提交 2FA"}).click();
   await expect(page.getByRole("button", {name:"注销"})).toBeVisible();
-  expect({ saves, starts, gotPassword }).toEqual({ saves:1, starts:1, gotPassword:true });
+  await page.getByRole("button", { name:"注销" }).click();
+  await page.getByRole("button", { name:"确认注销" }).click();
+  await expect(page.getByText("注销未完成")).toBeVisible();
+  await expect(page.getByRole("button", { name:"生成二维码" })).toHaveCount(0);
+  await page.getByRole("button",{name:"重试注销"}).click();
+  await page.getByRole("button",{name:"确认注销"}).click();
+  await expect(page.getByRole("button", { name:"生成二维码" })).toBeEnabled();
+  expect({ saves, starts, gotPassword, logoutRequests }).toEqual({ saves:1, starts:1, gotPassword:true, logoutRequests:2 });
 });

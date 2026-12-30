@@ -84,6 +84,9 @@ export function TelegramAccount() {
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const { account, authorized } = useTelegramAccount();
+  const loggingOut = account.data?.status === "logging_out";
+  const logoutFailed = account.data?.status === "logout_failed";
+  const stateError = typeof account.data?.error === "string" ? account.data.error : "";
   const [qrNonce, setQrNonce] = useState(0);
   const [editCredentials, setEditCredentials] = useState(false);
   const [failedImage, setFailedImage] = useState("");
@@ -104,7 +107,7 @@ export function TelegramAccount() {
         <div className="panel-head">
           <h2>Telegram 资源账号</h2>
           <Status
-            value={authorized ? "ok" : account.data?.status === "failed" ? "failed" : "warning"}
+            value={authorized ? "ok" : logoutFailed || account.data?.status === "failed" ? "failed" : "warning"}
             label={TELEGRAM_STATUS_LABELS[account.data?.status || ""] || (authorized ? "已登录" : "未知状态")}
           />
         </div>
@@ -112,26 +115,28 @@ export function TelegramAccount() {
           <Loading />
         ) : account.error ? (
           <ErrorState error={account.error} />
-        ) : authorized ? (
+        ) : authorized || loggingOut || logoutFailed ? (
           <div className="detail-stack">
             {confirmation.element}
-            <p className="form-hint">只读频道链接，不发消息。</p>
+            {authorized && <p className="form-hint">只读频道链接，不发消息。</p>}
             <div className="button-row">
               <Button variant="destructive" type="button"
-                disabled={action.busy}
+                disabled={action.busy || loggingOut}
                 onClick={() => confirmation.ask({
                   title: "注销 Telegram 账号？",
                   message: "注销后将停止同步资源频道，重新登录后才能继续。",
                   confirmLabel: "确认注销",
                   danger: true,
                   onConfirm: () => void action.run(async () => {
-                    const result = await post("/api/v1/telegram/auth/logout");
-                    await Promise.all([account.refetch(), client.invalidateQueries({ queryKey: ["telegram-channels"] })]);
-                    return result;
+                    try {
+                      return await post("/api/v1/telegram/auth/logout");
+                    } finally {
+                      await Promise.all([account.refetch(), client.invalidateQueries({ queryKey: ["telegram-channels"] })]);
+                    }
                   }, "已注销"),
                 })}
               >
-                <LogOut size={16} />注销
+                <LogOut size={16} />{logoutFailed ? "重试注销" : "注销"}
               </Button>
             </div>
           </div>
@@ -172,6 +177,7 @@ export function TelegramAccount() {
             )}
           </div>
         )}
+        {!action.feedback && stateError && <ActionNotice feedback={{ tone: "error", message: stateError }} />}
         <ActionNotice feedback={action.feedback} />
       </CardSection>
     </div>
