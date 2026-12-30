@@ -14,6 +14,7 @@ type Batch = {
   single_episode?: number;
   state?: string;
   canRecheck?: boolean;
+  recheckBlockReason?: string | null;
   transferVersion?: string;
   failure_code?: string | null;
   failureCategory?: string | null;
@@ -71,7 +72,7 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
   const info = batch.data;
   const linked = info?.linked ?? [];
   const pending = linked.find(row => row.state === "waiting_user" && row.failure_code === "unknown_remote");
-  const uncertain = info?.state === "unknown_remote" || (info?.state === "failed" && info.failure_code === "unknown_remote");
+  const uncertain = info?.state === "unknown_remote" || ((info?.state === "failed" || info?.state === "cancelled") && info.failure_code === "unknown_remote");
   const terminal = info?.state === "failed" && !uncertain;
   const failureReason = info?.failureCategory ? failureReasons[info.failureCategory] : "";
   const recheck = useMutation({
@@ -99,15 +100,17 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
             ? "这次获取已结束。后续处理请查看关联任务。"
             : Array.isArray(info.linked) ? "这次获取已结束，没有关联任务，无需处理。" : "这次获取已结束。"}</p>}
           {info.state === "polling" && <p role="status">{pending
-            ? "115 仍在处理，请在 115 查看原下载记录。不要重复转存。"
-            : "115 仍在处理，无需重新提交。"}</p>}
+            ? "转存结果尚未确认。请在原 115 账号查看下载记录，不要重复转存。"
+            : "转存记录仍在处理中，无需重新提交。"}</p>}
           {uncertain && <CardSection aria-label="核对转存">
-            <p>115 尚未确认转存结果，已暂停重复下载。</p>
+            <p>转存结果尚未确认，请勿重复提交。</p>
             {info.canRecheck && pending?.taskVersion && info.transferVersion
               ? <Button type="button" variant="outline" disabled={recheck.isPending || batch.isFetching} onClick={() => recheck.mutate()}>
                 {recheck.isPending ? "读取中…" : "重新读取原目录"}
               </Button>
-              : <p>请在 115 查看原下载记录。</p>}
+              : <p>{info.recheckBlockReason === "original_account_unproven"
+                ? "原转存账号未核实，请在原 115 账号查看下载记录。"
+                : "请在原 115 账号查看下载记录。"}</p>}
             {recheck.error && <p role="alert">{recheck.error.message}</p>}
             {recheck.isSuccess && <p role="status">已读取原目录清单，未重新转存。</p>}
           </CardSection>}

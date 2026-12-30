@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1987,5 +1988,33 @@ func TestV6ReviewsInboxFiltersArchivedAndSupersededFailedTransfers(t *testing.T)
 	if conflict := read("/api/v1/reviews/inbox?decisionId=transfer:tr_orphan2"); !strings.Contains(conflict, `"reason":"original_request"`) {
 		t.Fatalf("explicit uncertainty must not be archived: %s", conflict)
 	}
-
+	if webDist != "" {
+		// Add an old order alias and enough newer rows to cross the prior
+		// LIMIT 50 and the real browser inbox's 40-row page boundary.
+		if err := ds.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO acquisition_order(id,work_id,canonical_episode_id,trigger_type,stage,status,failure_code,created_at,updated_at)
+				VALUES('ord_legacy','w','ep-legacy','manual_import','transfer','waiting_user','unknown_remote','0','0');
+				INSERT INTO order_transfer_link(order_id,transfer_id) VALUES('ord_legacy','tr_orphan2')`); err != nil {
+				return err
+			}
+			for i := 0; i < 50; i++ {
+				id := fmt.Sprintf("tr_new_%02d", i)
+				if _, err := tx.ExecContext(ctx, `INSERT INTO transfer_execution(id,transfer_mode,canonical_link_key,source_url,idempotency_key,isolated_dir_path,state,created_at,updated_at)
+					VALUES(?,'share_receive',?,'',?,'/Temp/test','unknown_remote','3','3')`, id, id, id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		app := httptest.NewServer(h)
+		defer app.Close()
+		cmd := exec.CommandContext(ctx, "node", "../../WebFrontend/e2e/support/inbox-transfer-pagination-real.mjs", app.URL)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("real paginated browser: %v\n%s", err, out)
+		} else {
+			t.Log(string(out))
+		}
+	}
 }

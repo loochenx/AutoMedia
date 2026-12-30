@@ -29,6 +29,7 @@ type fakeStorageAcquirer struct {
 	acquiredURLs []string
 	movedFiles   []string
 	deletedDirs  []string
+	listedDirs   []string
 	filesToList  []storage.RemoteFile
 	failURLs     map[string]error
 }
@@ -42,9 +43,10 @@ func (f *fakeStorageAcquirer) EnsureDir(_ context.Context, remotePath string) (s
 	return "cid_" + remotePath, nil
 }
 
-func (f *fakeStorageAcquirer) ListRecursive(_ context.Context, _ string) ([]storage.RemoteFile, error) {
+func (f *fakeStorageAcquirer) ListRecursive(_ context.Context, dir string) ([]storage.RemoteFile, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.listedDirs = append(f.listedDirs, dir)
 	return append([]storage.RemoteFile(nil), f.filesToList...), nil
 }
 

@@ -144,7 +144,7 @@ func TestSelectionUsesOnlyReservedOrderAndResource(t *testing.T) {
 	}
 }
 
-func TestRecheckRequiresCurrentDirectoryBindingAndNeverResubmits(t *testing.T) {
+func TestRecheckWithoutOriginalAccountProofNeverReadsOrResubmits(t *testing.T) {
 	o, f := setupDelivery(t)
 	f.failURLs[reviewShare] = pan115.ErrReceiveUnknown
 	if runReview(t, o, reviewShare) == nil {
@@ -154,17 +154,22 @@ func TestRecheckRequiresCurrentDirectoryBindingAndNeverResubmits(t *testing.T) {
 	if err := o.store.Runtime.ReadDB().QueryRow(`SELECT t.id,l.order_id,t.updated_at,t.isolated_dir_path,t.isolated_dir_cid FROM transfer_execution t JOIN order_transfer_link l ON l.transfer_id=t.id`).Scan(&id, &order, &version, &dir, &cid); err != nil {
 		t.Fatal(err)
 	}
-	if !o.CanInspectOriginal(id, dir, cid) || o.CanInspectOriginal(id, dir, "0") || o.CanInspectOriginal(id, "/unbound", cid) {
-		t.Fatal("incorrect directory recheck capability")
+	if dir == "" || cid == "" || cid == "0" {
+		t.Fatal("fixture must have a correctly bound directory")
 	}
+	beforeReads := len(f.listedDirs)
 	if _, err := o.RecheckTransfer(context.Background(), order, id, "stale"); err == nil {
 		t.Fatal("stale recheck allowed")
 	}
-	if n, err := o.RecheckTransfer(context.Background(), order, id, version); err != nil || n != 2 {
-		t.Fatalf("n=%d err=%v", n, err)
+	if n, err := o.RecheckTransfer(context.Background(), order, id, version); err == nil || n != 0 || !strings.Contains(err.Error(), "原转存账号未核实") {
+		t.Fatalf("missing account proof must block even the exact directory: n=%d err=%v", n, err)
 	}
-	if len(f.acquiredURLs) != 1 || len(f.deletedDirs) != 0 || len(f.movedFiles) != 0 {
-		t.Fatal("recheck changed remote state")
+	if len(f.listedDirs) != beforeReads || len(f.acquiredURLs) != 1 || len(f.deletedDirs) != 0 || len(f.movedFiles) != 0 {
+		t.Fatal("unproven recheck touched provider")
+	}
+	var state, manifest string
+	if err := o.store.Runtime.ReadDB().QueryRow("SELECT state,received_files_json FROM transfer_execution WHERE id=?", id).Scan(&state, &manifest); err != nil || state != "unknown_remote" || manifest != "[]" {
+		t.Fatalf("unproven account must retain ledger hold: %s %s %v", state, manifest, err)
 	}
 }
 

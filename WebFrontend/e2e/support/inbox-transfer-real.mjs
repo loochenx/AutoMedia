@@ -28,7 +28,7 @@ try {
     await page.getByRole("button",{name:"通知",exact:true}).click();
     await page.getByRole("button",{name:"待我处理 · 全部 2 项"}).click();
     await inbox.getByRole("link",{name:"核对原转存"}).click();
-    await expect(page.getByText("请在 115 查看原下载记录。")).toBeVisible();
+    await expect(page.getByText("原转存账号未核实，请在原 115 账号查看下载记录。")).toBeVisible();
     await expect(page.getByRole("button",{name:"重新读取原目录"})).toHaveCount(0);
     await page.getByRole("link",{name:"返回待办",exact:true}).click();
     await expect(inbox.getByRole("listitem")).toHaveCount(2);
