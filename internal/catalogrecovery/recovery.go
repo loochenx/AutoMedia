@@ -267,7 +267,7 @@ func Existing(ctx context.Context, v6, dir string, dry bool, captured time.Time)
 	}
 	defer tx.Rollback()
 	if !dry {
-		if _, e = tx.ExecContext(ctx, schema.HistoryCatalog); e != nil {
+		if _, e = tx.ExecContext(ctx, schema.HistoryCatalog+"\n"+schema.HistoryHold); e != nil {
 			return Report{}, e
 		}
 	}

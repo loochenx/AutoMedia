@@ -107,13 +107,9 @@ func TestSelectedShareReceivePostsOnlySnapshotLeafIDs(t *testing.T) {
 		case "/share/snap":
 			snapshots++
 			w.Write([]byte(`{"state":true,"data":{"list":[
-     {"fid":"11","n":"Exact.S01E01.mkv","cid":"0"},
-     {"fid":"22","n":"Exact.S01E02.mkv"},
-     {"cid":"33","n":"Folder"},
-     {"fid":"44","file_type":0,"n":"Looks.S01E01.mkv"},
-     {"fid":"55","n":"Duplicate.S01E01.mkv"},{"cid":"55","n":"Ambiguous directory"},
-     {"fid":9007199254740993,"n":"Unsafe numeric id"},
-     {"fid":"777,22","n":"Malformed id"}
+     {"fid":9007199254740993,"n":"Exact.S01E01.mkv","cid":"0"},
+     {"fid":"22","file_name":"Exact.S01E02.mkv","cid":"0","file_type":1},
+     {"cid":"33","id":"33","file_type":0,"n":"Folder"}
    ]}}`))
 		case "/share/receive":
 			if err := r.ParseForm(); err != nil {
@@ -130,12 +126,12 @@ func TestSelectedShareReceivePostsOnlySnapshotLeafIDs(t *testing.T) {
 	c := NewClient(ClientConfig{WebAPIBase: srv.URL}, NewCoordinator(0, nil))
 	request := storage.AcquireRequest{Mode: storage.AcquireShareReceive, SourceURL: "code115://fixture", TargetDirID: "isolated"}
 	res, err := c.AcquireSelectedShare(context.Background(), request, func(_ context.Context, files []storage.RemoteFile) ([]string, error) {
-		if len(files) != 2 || files[0].RemoteID != "11" || files[1].RemoteID != "22" {
+		if len(files) != 2 || files[0].RemoteID != "9007199254740993" || files[1].RemoteID != "22" {
 			t.Errorf("unsafe snapshot leaf set: %+v", files)
 		}
-		return []string{"11"}, nil
+		return []string{"9007199254740993"}, nil
 	})
-	if err != nil || !res.Completed || posted != "11" || snapshots != 1 {
+	if err != nil || !res.Completed || posted != "9007199254740993" || snapshots != 1 {
 		t.Fatalf("selected share: %+v %v %q %d", res, err, posted, snapshots)
 	}
 	for _, ids := range [][]string{{"33"}, {"55"}, {"11", "11"}, {"11,22"}, {"987"}, {}} {

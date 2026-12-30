@@ -505,7 +505,7 @@ func (o *Orchestrator) executeAutoChase(
 				// Whole shares can contain off-scope seasons of the same work.
 				// A new subscription ID, inventory change or renamed episode ID
 				// cannot erase the original unresolved external evidence.
-				err := o.store.Core.ReadDB().QueryRowContext(cbCtx, `SELECT EXISTS(SELECT 1 FROM migration_episode_evidence WHERE work_id=? AND hold=1)`, workCtx.WorkID).Scan(&held)
+				err := o.store.Core.ReadDB().QueryRowContext(cbCtx, `SELECT EXISTS(SELECT 1 FROM historical_episode_protection WHERE work_id=?)`, workCtx.WorkID).Scan(&held)
 				return held, err
 			},
 			ValidateTarget: func(cbCtx context.Context, target pipeline.EpisodeOrderTarget) error {

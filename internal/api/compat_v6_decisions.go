@@ -818,8 +818,7 @@ func (s *Server) upsertOrderFromTask(ctx context.Context, tx *sql.Tx, tc *v6Task
 			return fmt.Errorf("无法核对历史转存记录")
 		}
 		var held bool
-		err := s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM migration_episode_evidence h WHERE h.work_id=? AND h.hold=1 AND (
-      (h.season_number=? AND h.episode_number=?) OR EXISTS(SELECT 1 FROM media_episode e WHERE e.id=? AND e.work_id=h.work_id AND e.season_number=h.season_number AND e.episode_number=h.episode_number)))`,
+		err := s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM historical_episode_protection h WHERE (h.work_id=? AND (h.season_number=0 OR (h.season_number=? AND h.episode_number=?))) OR EXISTS(SELECT 1 FROM media_episode e WHERE e.id=? AND e.work_id=h.work_id AND (h.season_number=0 OR (e.season_number=h.season_number AND e.episode_number=h.episode_number))))`,
 			tc.WorkID, tc.Season, tc.Episode, tc.CanonicalEpisodeID).Scan(&held)
 		if err != nil || held {
 			return fmt.Errorf("历史转存结果未核实，不能重新提交")
@@ -1640,8 +1639,8 @@ func (s *Server) handleV6PackCommit(w http.ResponseWriter, r *http.Request) {
 	// per-file subset is all the provider will receive. A queue entry must not
 	// be fabricated for a subscription scope containing held historical gaps.
 	var held bool
-	if err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM subscription s JOIN migration_episode_evidence e ON e.work_id=s.work_id
- WHERE s.id=? AND e.hold=1)`, subID).Scan(&held); err != nil || held {
+	if err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM subscription s JOIN historical_episode_protection e ON e.work_id=s.work_id
+ WHERE s.id=?)`, subID).Scan(&held); err != nil || held {
 		WriteJSON(w, 422, map[string]string{"detail": "无法确认整包是否涉及未核实的历史转存，未提交"})
 		return
 	}

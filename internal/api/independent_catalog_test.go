@@ -72,3 +72,30 @@ func TestIndependentRoundtripEquivalentInstant(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestAliasedHistoricalHoldProtectsManualAndGapPaths(t *testing.T) {
+	s := readModelServer(t)
+	ctx := context.Background()
+	if err := s.store.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO media_work(id,media_type,primary_tmdb_id,title,updated_at) VALUES('tv:1','tv',1,'prior','x'),('tv:2','tv',2,'canonical','x');
+ INSERT INTO subscription(id,work_id,status,created_at,updated_at) VALUES('sub','tv:2','active','x','x');
+ INSERT INTO media_episode(id,work_id,season_number,episode_number,air_date) VALUES('redirected','tv:2',2,3,'2020-01-01'),('ordinary','tv:2',2,4,'2020-01-01');
+ INSERT INTO migration_episode_evidence(subscription_id,subscription_created,work_id,season_number,episode_number,air_date,hold) VALUES('old','2024-01-01T00:00:00Z','tv:1',1,1,'2020-01-01',1);
+ INSERT INTO work_external_anchor(id,primary_work_id,provider,external_id,state,title,created_at,updated_at) VALUES('alias','tv:2','tmdb_alias','1','active','fixture','x','x');
+ INSERT INTO episode_redirect(id,anchor_id,alias_provider,alias_external_id,alias_season,alias_episode,canonical_episode_id,state,updated_at) VALUES('pair','alias','tmdb_alias','1',1,1,'redirected','active','x');`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.resolveGapTarget(ctx, gapTargetID("sub", "redirected")); err == nil {
+		t.Fatal("redirected historical target exposed as selectable gap")
+	}
+	if _, err := s.resolveGapTarget(ctx, gapTargetID("sub", "ordinary")); err != nil {
+		t.Fatalf("healthy coordinate lost: %v", err)
+	}
+	if err := s.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return s.upsertOrderFromTask(ctx, tx, &v6TaskContext{WorkID: "tv:2", CanonicalEpisodeID: "redirected", Season: 2, Episode: 3, SubscriptionID: "sub"}, "search", "queued", "", "", "", false, false)
+	}); err == nil {
+		t.Fatal("redirected hold manually resubmitted")
+	}
+}

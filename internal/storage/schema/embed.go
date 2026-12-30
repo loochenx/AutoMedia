@@ -16,3 +16,6 @@ var RuntimeGapReceipts string
 
 //go:embed history_catalog.sql
 var HistoryCatalog string
+
+//go:embed history_hold.sql
+var HistoryHold string

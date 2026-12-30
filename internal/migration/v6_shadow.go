@@ -388,7 +388,7 @@ func ImportV6At(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, me
 			return report, err
 		}
 		defer preview.Close()
-		if _, err = preview.ExecContext(ctx, schema.CoreV1+"\n"+schema.HistoryCatalog); err != nil {
+		if _, err = preview.ExecContext(ctx, schema.CoreV1+"\n"+schema.HistoryCatalog+"\n"+schema.HistoryHold); err != nil {
 			return report, err
 		}
 		tx, err := preview.BeginTx(ctx, nil)

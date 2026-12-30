@@ -72,6 +72,9 @@ func NewClient(cfg ClientConfig, coord *Coordinator) *Client {
 func (c *Client) Name() string { return "pan115" }
 
 func (c *Client) doJSON(ctx context.Context, prio Priority, method, targetURL string, form url.Values, extraHeaders map[string]string) (map[string]any, error) {
+	return c.doJSONDecoded(ctx, prio, method, targetURL, form, extraHeaders, nil)
+}
+func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targetURL string, form url.Values, extraHeaders map[string]string, decode func([]byte) (map[string]any, error)) (map[string]any, error) {
 	var out map[string]any
 	err := c.coord.Do(ctx, prio, func(ctx context.Context) error {
 		var body io.Reader
@@ -110,7 +113,12 @@ func (c *Client) doJSON(ctx context.Context, prio Priority, method, targetURL st
 			return fmt.Errorf("pan115 http %d", resp.StatusCode)
 		}
 		var parsed map[string]any
-		if err := json.Unmarshal(raw, &parsed); err != nil {
+		if decode != nil {
+			parsed, err = decode(raw)
+			if err != nil {
+				return err
+			}
+		} else if err := json.Unmarshal(raw, &parsed); err != nil {
 			return fmt.Errorf("pan115 invalid json: %w", err)
 		}
 		if msg := extractMessage(parsed); isRiskMessage(msg) {
@@ -393,7 +401,11 @@ func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest, s
 		"offset":       {"0"},
 		"limit":        {"100"},
 	}
-	snap, err := c.doJSON(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/share/snap?"+snapQ.Encode(), nil, nil)
+	var snapshotDecoder func([]byte) (map[string]any, error)
+	if selectFiles != nil {
+		snapshotDecoder = decodeSelectedSnapshot
+	}
+	snap, err := c.doJSONDecoded(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/share/snap?"+snapQ.Encode(), nil, nil, snapshotDecoder)
 	if err != nil {
 		return storage.AcquireResult{}, err
 	}
@@ -584,6 +596,8 @@ func truthyState(v any) bool {
 	switch t := v.(type) {
 	case bool:
 		return t
+	case json.Number:
+		return t.String() == "1"
 	case float64:
 		return t == 1
 	case string:
@@ -608,6 +622,8 @@ func stringField(m map[string]any, keys ...string) string {
 			if strings.TrimSpace(t) != "" {
 				return strings.TrimSpace(t)
 			}
+		case json.Number:
+			return t.String()
 		case float64:
 			return strconv.FormatInt(int64(t), 10)
 		case int:
@@ -624,6 +640,10 @@ func int64Field(m map[string]any, keys ...string) int64 {
 			continue
 		}
 		switch t := v.(type) {
+		case json.Number:
+			if n, err := t.Int64(); err == nil {
+				return n
+			}
 		case float64:
 			return int64(t)
 		case int64:

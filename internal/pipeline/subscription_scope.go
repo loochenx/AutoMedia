@@ -13,4 +13,4 @@ func SubscriptionToday() string { return time.Now().UTC().Add(8 * time.Hour).For
 // Callers must alias the target episode as e. Never let a refreshed/native
 // episode ID, another subscription, or a new job sidestep unresolved external
 // history. The historical evidence is not itself permission for remote I/O.
-const HistoricalHoldSQL = `EXISTS(SELECT 1 FROM migration_episode_evidence h WHERE h.work_id=e.work_id AND h.season_number=e.season_number AND h.episode_number=e.episode_number AND h.hold=1)`
+const HistoricalHoldSQL = `EXISTS(SELECT 1 FROM historical_episode_protection h WHERE h.work_id=e.work_id AND (h.season_number=0 OR (h.season_number=e.season_number AND h.episode_number=e.episode_number)))`
