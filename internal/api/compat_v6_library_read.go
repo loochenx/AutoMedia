@@ -7,7 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
+
+	"automedia/internal/pipeline"
 )
 
 // Read the recorded v7 inventory. This view does not make provider calls, scan
@@ -16,14 +17,11 @@ const activeInventorySQL = `EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e
 
 // Both spellings are produced by supported writers. Invalid/missing preference
 // JSON must not bring down a whole library page.
-const scopeStartSQL = `CASE WHEN json_valid(s.quality_policy_json) THEN MAX(1,CAST(COALESCE(json_extract(s.quality_policy_json,'$.start_episode'),json_extract(s.quality_policy_json,'$.startEpisode'),1) AS INTEGER)) ELSE 1 END`
-const matchesScopeSQL = `((s.season_number IS NULL AND e.season_number>0) OR s.season_number=e.season_number) AND e.episode_number >= ` + scopeStartSQL
+const scopeStartSQL = pipeline.ScopeStartSQL
+const matchesScopeSQL = pipeline.MatchesScopeSQL
+const validAirDateSQL = pipeline.ValidAirDateSQL
 
-// SQLite's normalization step rejects impossible dates such as February 31.
-// The comparison is against the service's calendar date, not a guessed release.
-const validAirDateSQL = `(e.air_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND date(e.air_date,'+0 days')=e.air_date AND substr(e.air_date,1,4)!='0000')`
-
-func libraryToday() string { return time.Now().UTC().Add(8 * time.Hour).Format(time.DateOnly) }
+func libraryToday() string { return pipeline.SubscriptionToday() }
 
 func libraryReadCTE(selection string) string {
 	return `WITH selected AS (SELECT * FROM media_work w WHERE ` + selection + `),

@@ -4730,6 +4730,13 @@
           "jobId": {
             "title": "Jobid",
             "type": "string"
+          },
+          "jobIds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Jobids",
+            "type": "array"
           }
         },
         "required": [
@@ -28667,7 +28674,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {

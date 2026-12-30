@@ -94,6 +94,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("POST /api/v1/subscriptions/create-only", s.withV6Auth(s.handleV6SubscriptionCreate))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps", s.withV6Auth(s.handleV6SubscriptionGaps))
 	s.mux.HandleFunc("POST /api/v1/subscriptions/gaps/refresh", s.withV6Auth(s.handleV6SubscriptionGapsRefresh))
+	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps/refresh/{request_id}", s.withV6Auth(s.handleV6GapRefreshReceipt))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps/numbering-audit", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "total": 0})
 	}))
@@ -519,18 +520,18 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 			}
 		}
 		oRows, oErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
-			SELECT id, canonical_episode_id, status, failure_reason
+			SELECT id, canonical_episode_id,trigger_ref_id,status,failure_reason
 			FROM acquisition_order
-			WHERE status != 'cancelled'
-			ORDER BY updated_at DESC
+			WHERE status != 'cancelled' AND trigger_type='subscription'
+			ORDER BY updated_at DESC,id DESC
 		`)
 		if oErr == nil {
 			defer oRows.Close()
 			for oRows.Next() {
-				var oid, epID, st, fr string
-				if oRows.Scan(&oid, &epID, &st, &fr) == nil {
-					if _, exists := epOrders[epID]; !exists {
-						epOrders[epID] = orderSummary{ID: oid, Status: st, FailureReason: fr}
+				var oid, epID, subID, st, fr string
+				if oRows.Scan(&oid, &epID, &subID, &st, &fr) == nil {
+					if _, exists := epOrders[subID+"\x00"+epID]; !exists {
+						epOrders[subID+"\x00"+epID] = orderSummary{ID: oid, Status: st, FailureReason: fr}
 					}
 				}
 			}
@@ -578,15 +579,16 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		reason := "待盘搜检索并补齐"
 		taskID := epID
 		requiresDecision := false
+		canSearch := true
 		searches := make([]map[string]any, 0)
 		if ss, ok := workSearches[workID]; ok && ss.Total > 0 {
 			statusLabel := "缓存有效"
 			if ss.Matched == 0 {
 				group = "unavailable"
-				reason = "盘搜已检索，暂未识别到匹配本集的资源"
+				reason = "盘搜已检索，暂未识别到匹配作品的资源"
 				statusLabel = "无匹配"
 			} else {
-				reason = fmt.Sprintf("盘搜已命中 %d 条资源", ss.Matched)
+				reason = fmt.Sprintf("渠道返回 %d 条作品相关资源，尚未核对本集", ss.Matched)
 			}
 			searches = append(searches, map[string]any{
 				"source":    "PanSou",
@@ -597,8 +599,9 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 				"checkedAt": ss.CheckedAt,
 			})
 		}
-		if ord, ok := epOrders[epID]; ok {
+		if ord, ok := epOrders[subID+"\x00"+epID]; ok {
 			taskID = ord.ID
+			canSearch = ord.Status == "waiting_resource"
 			switch ord.Status {
 			case "waiting_user":
 				group = "review"
@@ -614,7 +617,9 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		}
 		counts["all"]++
 		counts[group]++
-		searchable++
+		if canSearch {
+			searchable++
+		}
 		if filter != "all" && filter != group {
 			continue
 		}
@@ -626,7 +631,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 			"taskId":           taskID,
 			"group":            group,
 			"reason":           reason,
-			"canSearch":        true,
+			"canSearch":        canSearch,
 			"requiresDecision": requiresDecision,
 			"firstSeenAt":      createdAt,
 			"nextSearchAt":     nil,
@@ -662,47 +667,6 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		"scope":            scope,
 		"counts":           counts,
 		"outcomes":         []any{},
-	})
-}
-
-func (s *Server) handleV6SubscriptionGapsRefresh(w http.ResponseWriter, r *http.Request) {
-	if s.orch == nil {
-		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "后台调度器未就绪"})
-		return
-	}
-	var req struct {
-		SubscriptionID string   `json:"subscriptionId"`
-		TaskIDs        []string `json:"taskIds"`
-		Deep           bool     `json:"deep"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-
-	subIDs := make([]string, 0)
-	if strings.TrimSpace(req.SubscriptionID) != "" {
-		subIDs = append(subIDs, strings.TrimSpace(req.SubscriptionID))
-	} else if s.store != nil && s.store.Core != nil {
-		rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `SELECT id FROM subscription WHERE status = 'active' LIMIT 10`)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var id string
-				if rows.Scan(&id) == nil && id != "" {
-					subIDs = append(subIDs, id)
-				}
-			}
-		}
-	}
-	var lastJobID string
-	accepted := 0
-	for _, sid := range subIDs {
-		if jid, err := s.orch.EnqueueReconcile(r.Context(), sid, jobcenter.LaneExpress, "prewarm"); err == nil {
-			lastJobID = jid
-			accepted++
-		}
-	}
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"jobId":         lastJobID,
-		"acceptedCount": accepted,
 	})
 }
 

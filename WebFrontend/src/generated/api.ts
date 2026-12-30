@@ -5407,6 +5407,8 @@ export interface components {
             acceptedCount: number;
             /** Jobid */
             jobId: string;
+            /** Jobids */
+            jobIds?: string[];
         };
         /** GapPage */
         GapPage: {
@@ -14495,7 +14497,7 @@ export interface operations {
         };
         responses: {
             /** @description Successful Response */
-            200: {
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
