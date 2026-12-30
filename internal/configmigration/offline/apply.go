@@ -3,6 +3,7 @@ package offline
 import (
 	"automedia/internal/configmigration"
 	"automedia/internal/settings"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -26,14 +27,15 @@ type Receipt struct {
 	Already        bool   `json:"alreadyApplied,omitempty"`
 }
 type staged struct {
-	Kind         string `json:"kind"`
-	SourceID     string `json:"sourceId"`
-	Peer         string `json:"peer,omitempty"`
-	SourceKind   string `json:"sourceKind,omitempty"`
-	Trust        int    `json:"trust,omitempty"`
-	EverySeconds int    `json:"everySeconds,omitempty"`
-	Cron         string `json:"cron,omitempty"`
-	Zone         string `json:"zone,omitempty"`
+	Kind                      string `json:"kind"`
+	SourceID                  string `json:"sourceId"`
+	Peer                      string `json:"peer,omitempty"`
+	SourceKind                string `json:"sourceKind,omitempty"`
+	Trust                     int    `json:"trust,omitempty"`
+	EverySeconds              int    `json:"everySeconds,omitempty"`
+	Cron                      string `json:"cron,omitempty"`
+	Zone                      string `json:"zone,omitempty"`
+	LegacyScheduleNeedsReview bool   `json:"legacyScheduleNeedsReview,omitempty"`
 	// The source pointer plus manifest can recover private labels later. Never
 	// store display names, full URLs, credentials or enabled/next-run state here.
 	ManifestSHA256 string `json:"manifestDigest"`
@@ -146,7 +148,12 @@ func (c *Copy) previewTx(ctx context.Context, tx *sql.Tx) (configmigration.Plan,
 	return p, snap, t, nil
 }
 func (c *Copy) Preview(ctx context.Context) (configmigration.Plan, error) {
-	if c == nil || c.sql == nil {
+	if c == nil {
+		return configmigration.Plan{}, ErrGuard
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sql == nil {
 		return configmigration.Plan{}, ErrGuard
 	}
 	tx, err := c.sql.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -187,7 +194,12 @@ func writeRow(ctx context.Context, tx *sql.Tx, section, key string, v any) error
 // pinned manifest, revision, target identity and explicit key selection are
 // all mandatory. Nothing here can enable jobs or alter the original file.
 func (c *Copy) Apply(ctx context.Context, approved string, revision int64, instance string, keys []string) (Receipt, error) {
-	if c == nil || c.sql == nil || !validDigest.MatchString(approved) || revision != c.manifest.V7Revision || instance != c.manifest.V7Instance {
+	if c == nil {
+		return Receipt{}, ErrGuard
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sql == nil || !validDigest.MatchString(approved) || revision != c.manifest.V7Revision || instance != c.manifest.V7Instance {
 		return Receipt{}, ErrApproval
 	}
 	sel, err := selection(keys)
@@ -199,17 +211,29 @@ func (c *Copy) Apply(ctx context.Context, approved string, revision int64, insta
 		return Receipt{}, ErrGuard
 	}
 	defer tx.Rollback()
-	var prev Receipt
 	var raw []byte
 	err = tx.QueryRowContext(ctx, "SELECT value_json FROM app_config WHERE section=? AND key=?", receiptSection, approved).Scan(&raw)
+	proof, witnessed := c.committed[approved]
 	if err == nil {
-		if strict(raw, &prev) != nil || prev.Already || prev.PlanID != approved || prev.Selection != sel || prev.Instance != instance || prev.ManifestSHA256 != c.pinned || prev.Before != revision {
+		// Exact stored bytes enforce every required field, including zero counts.
+		// A receipt inherited from an input DB is not a commit made by this copy.
+		expected, e := json.Marshal(proof.receipt)
+		prev := proof.receipt
+		if !witnessed || e != nil || !bytes.Equal(raw, expected) || prev.Selection != sel || prev.Instance != instance || prev.ManifestSHA256 != c.pinned || prev.Before != revision {
+			return Receipt{}, ErrApproval
+		}
+		snap, e := settings.ApplyTx(ctx, tx, prev.After, nil, settings.SourceV6)
+		if e != nil {
+			return Receipt{}, ErrApproval
+		}
+		digest, e := afterDigest(ctx, tx, snap, keys, prev)
+		if e != nil || digest != proof.post {
 			return Receipt{}, ErrApproval
 		}
 		prev.Already = true
-		return prev, nil // before/after describe the original receipt, not current values.
+		return prev, nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	if witnessed || !errors.Is(err, sql.ErrNoRows) {
 		return Receipt{}, ErrGuard
 	}
 	p, snap, t, err := c.previewTx(ctx, tx)
@@ -233,12 +257,16 @@ func (c *Copy) Apply(ctx context.Context, approved string, revision int64, insta
 	}
 	for _, d := range drafts {
 		k := d.Kind + ":" + sum([]byte(d.SourceID))
-		v := staged{Kind: d.Kind, SourceID: d.SourceID, Peer: d.Peer, SourceKind: d.SourceKind, Trust: d.Trust, EverySeconds: d.EverySeconds, Cron: d.Cron, Zone: d.Zone, ManifestSHA256: c.pinned}
+		v := staged{Kind: d.Kind, SourceID: d.SourceID, Peer: d.Peer, SourceKind: d.SourceKind, Trust: d.Trust, EverySeconds: d.EverySeconds, Cron: d.Cron, Zone: d.Zone, LegacyScheduleNeedsReview: d.LegacyScheduleNeedsReview, ManifestSHA256: c.pinned}
 		if err := writeRow(ctx, tx, draftSection, k, v); err != nil {
 			return Receipt{}, err
 		}
 	}
 	rec := Receipt{PlanID: approved, ManifestSHA256: c.pinned, Instance: instance, Selection: sel, Before: revision, After: next.Revision, Scalars: len(changes), Drafts: len(drafts)}
+	post, err := afterDigest(ctx, tx, next, keys, rec)
+	if err != nil {
+		return Receipt{}, err
+	}
 	if err := writeRow(ctx, tx, receiptSection, approved, rec); err != nil {
 		return Receipt{}, err
 	}
@@ -254,5 +282,9 @@ func (c *Copy) Apply(ctx context.Context, approved string, revision int64, insta
 	if err = tx.Commit(); err != nil {
 		return Receipt{}, ErrGuard
 	}
+	if c.committed == nil {
+		c.committed = make(map[string]committedProof)
+	}
+	c.committed[approved] = committedProof{rec, post}
 	return rec, nil
 }
