@@ -326,3 +326,15 @@
   .update-actions button { flex: 1 1 118px; min-height: 48px; }
 }
 
+
+/* Revision-aware settings: a single surface, compact fields, actions keep native focus. */
+.persistent-config-form, .persistent-config-form > fieldset { display:grid; gap:var(--s-4); min-width:0; }
+.persistent-config-form > fieldset { border:0; padding:0; margin:0; }
+.config-setting { display:grid; gap:var(--s-2); max-width:38rem; min-width:0; }
+.config-setting-caption,.config-secret,.config-import-row { display:flex; align-items:center; gap:var(--s-3); flex-wrap:wrap; }
+.config-setting-caption small,.config-revision,.config-import-row small { color:var(--muted); }
+.config-secret input { max-width:22rem; }
+.config-import-row { border-bottom:1px solid var(--line); padding-block:var(--s-3); overflow-wrap:anywhere; }
+.config-import-row label { display:inline-flex; align-items:center; gap:var(--s-2); }
+.config-facts { margin-bottom:var(--s-4); }.config-facts p {margin-block:var(--s-2);}
+.config-panel input[type=file][hidden] { display:none; }

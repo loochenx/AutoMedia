@@ -1,3 +1,5 @@
+import { SettingsEditor } from "../persistent/SettingsEditor";
+import type { Snapshot } from "../persistent/model";
 import { CardSection } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -79,7 +81,7 @@ function TwoFactor({ onDone }: { onDone: () => void | Promise<void> }) {
   );
 }
 
-export function TelegramAccount() {
+export function TelegramAccount({persistent}: {persistent?:Snapshot} = {}) {
   const client = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
@@ -87,6 +89,7 @@ export function TelegramAccount() {
   const loggingOut = account.data?.status === "logging_out";
   const logoutFailed = account.data?.status === "logout_failed";
   const stateError = typeof account.data?.error === "string" ? account.data.error : "";
+  const apiRestart = persistent?.restartRequiredKeys.some(key => key==="telegramAPIId" || key==="telegramAPIHash");
   const [qrNonce, setQrNonce] = useState(0);
   const [editCredentials, setEditCredentials] = useState(false);
   const [failedImage, setFailedImage] = useState("");
@@ -148,14 +151,15 @@ export function TelegramAccount() {
               </Button>
             )}
             {(!account.data?.configured || editCredentials) && (
-              <TelegramCredentials
+              persistent ? <SettingsEditor section="telegram" snapshot={persistent} embedded onSaved={()=>{setEditCredentials(false); void account.refetch();}}/> : <TelegramCredentials
                 onDone={async () => {
                   setEditCredentials(false);
                   await account.refetch();
                 }}
               />
             )}
-            <Button type="button" disabled={!account.data?.configured || action.busy || editCredentials} onClick={startQr}>
+            {apiRestart && <p role="status">API 凭据已保存，重启服务后才能用于新登录。</p>}
+            <Button type="button" disabled={!account.data?.configured || action.busy || editCredentials || apiRestart} onClick={startQr}>
               <QrCode size={16} />
               {action.busy ? "连接中…" : "生成二维码"}
             </Button>
