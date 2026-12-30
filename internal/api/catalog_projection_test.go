@@ -84,7 +84,7 @@ func TestHistoryCatalog34IsVisibleNotActionable(t *testing.T) {
 		t.Fatalf("gap counts %+v", page)
 	}
 	for _, row := range page.Items {
-		if row.CanSearch || row.RequiresDecision || row.SearchTargetID != nil || row.TaskID != nil || row.Group != "watched" {
+		if row.CanSearch || row.RequiresDecision || row.SearchTargetID != nil || row.TaskID != nil || row.Group != "protected" {
 			t.Fatalf("unsafe historical row %+v", row)
 		}
 	}
@@ -132,6 +132,83 @@ func TestHistoryCatalog34IsVisibleNotActionable(t *testing.T) {
 		var n int
 		if err := s.store.Runtime.ReadDB().QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("%s=%d err=%v", table, n, err)
+		}
+	}
+}
+
+// Missing-only restoration never authorizes a backfill of dates on stocked episodes.
+func TestSubscriptionMissingOnlyHistoricalScope(t *testing.T) {
+	s := readModelServer(t)
+	ctx := context.Background()
+	const created = "2024-01-01T12:00:00Z"
+	if err := s.store.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.Exec("INSERT INTO media_work(id,media_type,primary_tmdb_id,title,updated_at) VALUES('tv:1','tv',1,'fixture','x'); INSERT INTO subscription(id,work_id,season_number,status,created_at,updated_at) VALUES('s1','tv:1',1,'active',?,'x')", created); err != nil {
+			return err
+		}
+		for i := 1; i <= 56; i++ {
+			id := fmt.Sprintf("native-%d", i)
+			if _, err := tx.Exec("INSERT INTO media_episode(id,work_id,season_number,episode_number) VALUES(?,'tv:1',1,?)", id, i); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("INSERT INTO media_asset(id,work_id,episode_id,remote_id,remote_path,strm_path,status,created_at,updated_at) VALUES(?,'tv:1',?,?,'/fixture','/fixture.strm','active','x','x')", id, id, id); err != nil {
+				return err
+			}
+		}
+		var history []catalogrecovery.Episode
+		for i := 57; i <= 69; i++ {
+			history = append(history, catalogrecovery.Episode{Sub: "s1", Work: "tv:1", Season: 1, Number: i, Air: "2024-01-01", Created: created})
+		}
+		report, err := catalogrecovery.Project(ctx, tx, history, false)
+		if err != nil {
+			return err
+		}
+		if report.CatalogOnly != 13 || report.DatedInventory != 0 {
+			return fmt.Errorf("wrong synthetic projection: %+v", report)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var sub struct {
+		ExpectedCount, PresentCount, MissingCount int
+		Episodes                                  []struct {
+			Episode                                              int
+			WatchReason, FunctionLabel, InventoryState, AirState string
+			TaskID                                               *string
+			Aired                                                bool
+		}
+	}
+	projectRead(t, s.handleV6SubscriptionDetail, "/api/v1/subscriptions/s1", "s1", &sub)
+	if len(sub.Episodes) != 69 || sub.ExpectedCount != 13 || sub.PresentCount != 56 || sub.MissingCount != 13 {
+		t.Fatalf("scope total=%d due=%d present=%d missing=%d", len(sub.Episodes), sub.ExpectedCount, sub.PresentCount, sub.MissingCount)
+	}
+	for _, e := range sub.Episodes {
+		if e.Episode <= 56 {
+			if e.Aired || e.AirState != "unknown" || e.InventoryState != "present" || e.WatchReason != "" {
+				t.Fatalf("incorrect stocked row: %+v", e)
+			}
+		} else if !e.Aired || e.InventoryState != "missing" || e.WatchReason != "historical_transfer" || e.FunctionLabel != historicalGapReason || e.TaskID != nil {
+			t.Fatalf("incorrect historical row: %+v", e)
+		}
+	}
+	for _, filter := range []string{"all", "protected", "watched"} {
+		var gaps struct {
+			Total, Searchable int
+			Counts            map[string]int
+			Items             []struct {
+				Group, Reason               string
+				CanSearch, RequiresDecision bool
+				TaskID, SearchTargetID      *string
+			}
+		}
+		projectRead(t, s.handleV6SubscriptionGaps, "/api/v1/subscriptions/gaps?filter="+filter, "", &gaps)
+		if gaps.Total != 13 || gaps.Counts["protected"] != 13 || len(gaps.Items) != 13 || gaps.Searchable != 0 {
+			t.Fatalf("filter %s incomplete: %+v", filter, gaps)
+		}
+		for _, e := range gaps.Items {
+			if e.Group != "protected" || e.Reason != historicalGapReason || e.CanSearch || e.RequiresDecision || e.TaskID != nil || e.SearchTargetID != nil {
+				t.Fatalf("bad filtered row: %+v", e)
+			}
 		}
 	}
 }

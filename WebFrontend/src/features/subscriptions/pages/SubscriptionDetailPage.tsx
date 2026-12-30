@@ -216,12 +216,14 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const waitingResource = (detail.data.episodes || []).filter(
     (episode) => episode.status === "waiting_resource",
   ).length;
-  const airedEpisodes = (detail.data.episodes || []).filter(
+  const scopedEpisodes = (detail.data.episodes || []).filter(
     (episode) => (season == null || episode.season === season)
-      && episode.episode >= (startEpisode || 1)
-      && (episode.airState === "due" || (episode.airState == null && episode.aired)),
+      && episode.episode >= (startEpisode || 1),
   );
-  const importedEpisodes = detail.data.presentCount ?? airedEpisodes.filter((episode) => episode.inventoryState === "present").length;
+  const airedEpisodes = scopedEpisodes.filter(episode => episode.airState === "due" || (episode.airState == null && episode.aired));
+  // All v7 detail rows are scoped coordinates; inventory is not evidence of a broadcast date.
+  const unknownAirDates = scopedEpisodes.filter(episode => episode.airState === "unknown").length;
+  const importedEpisodes = detail.data.presentCount ?? scopedEpisodes.filter((episode) => episode.inventoryState === "present").length;
   const expectedEpisodes = detail.data.expectedCount ?? airedEpisodes.length;
   const missingEpisodes = detail.data.missingCount ?? airedEpisodes.filter((episode) => episode.inventoryState === "missing").length;
   const subscriptionRange = isSeries
@@ -422,9 +424,12 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
             <dl className="subscription-counts">
               {(inventoryAvailable || previousInventory) && <><div><dt>{previousInventory ? "上次已入库" : "已入库"}</dt><dd>{importedEpisodes} 集</dd></div>
               <div><dt>{previousInventory ? "上次缺少" : "缺少"}</dt><dd>{missingEpisodes} 集</dd></div></>}
-              <div><dt>已播范围</dt><dd>{expectedEpisodes} 集</dd></div>
+              {unknownAirDates > 0
+                ? <div><dt>已记录分集</dt><dd>{scopedEpisodes.length} 集</dd></div>
+                : <div><dt>已确认播出</dt><dd>{expectedEpisodes} 集</dd></div>}
             </dl>
           )}
+          {isSeries && unknownAirDates > 0 && <p className="muted">已确认播出 {expectedEpisodes} 集，{unknownAirDates} 集暂无播出日期。</p>}
         </MediaOverview>
         {compact && <PageActions actions={actions}/>}
         {typeof detail.data.overview === "string" && detail.data.overview && <details className="secondary-details">

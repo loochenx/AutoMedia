@@ -72,6 +72,8 @@ export const pipelineStageLabels: Record<string, string> = {
 };
 
 export const episodeStatusLabels: Record<string, string> = {
+  missing: "缺集",
+  unverified: "库存待核对",
   not_aired: "待播出",
   air_date_unknown: "排期待确认",
   not_in_library: "未入库",
@@ -107,7 +109,7 @@ export const externalSourceErrors: Record<string, string> = {
 export function transferWatchLabel(reason?: string | null): string | null {
   if (reason === "no_selectable_source") return "等待其他来源";
   if (reason === "incomplete_history") return "历史清单不完整";
-  if (reason === "record") return "转存记录";
+  if (reason === "record" || reason === "historical_transfer") return "转存记录";
   return null;
 }
 

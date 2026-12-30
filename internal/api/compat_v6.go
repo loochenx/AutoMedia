@@ -450,6 +450,8 @@ func (s *Server) handleV6DrivesRiskStatus(w http.ResponseWriter, _ *http.Request
 	WriteJSON(w, http.StatusOK, items)
 }
 
+const historicalGapReason = "旧版转存结果未核实，不会重复补集"
+
 func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request) {
 	counts := map[string]int{
 		"all":         0,
@@ -457,7 +459,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		"processing":  0,
 		"waiting":     0,
 		"unavailable": 0,
-		"watched":     0,
+		"protected":   0,
 	}
 	items := make([]map[string]any, 0)
 	if s.store == nil || s.store.Core == nil {
@@ -488,6 +490,9 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 	filter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("filter")))
 	if filter == "" {
 		filter = "all"
+	}
+	if filter == "watched" { // Previously emitted by the Go adapter; keep existing bookmarks working.
+		filter = "protected"
 	}
 	subFilter := strings.TrimSpace(r.URL.Query().Get("subscriptionId"))
 	seasonFilterStr := strings.TrimSpace(r.URL.Query().Get("season"))
@@ -658,19 +663,19 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		if blockedEpisodes[epID] {
 			canSearch = false
 			if !requiresDecision && group != "processing" {
-				group = "watched"
+				group = "protected"
 				reason = "已有获取任务待核实，暂不补搜"
 			}
 		}
 		if unverified {
 			canSearch = false
 			if !requiresDecision {
-				group = "watched"
+				group = "protected"
 				reason = "库存待核实，暂不补搜"
 			}
 		}
 		if held {
-			group, reason = "watched", "旧版转存结果未核实，不会重复补集"
+			group, reason = "protected", historicalGapReason
 			canSearch = false
 			requiresDecision = false
 			taskID = ""
@@ -983,7 +988,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	expectedCount := 0
 	epRows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `WITH `+catalogViews+` SELECT e.id,e.season_number,e.episode_number,e.title,e.air_date,
  CASE WHEN NOT coalesce(`+validAirDateSQL+`,0) THEN 'unknown' WHEN e.air_date<=? THEN 'due' ELSE 'scheduled' END,
- `+activeInventorySQL+`,EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified')
+ `+activeInventorySQL+`,EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified'), `+pipeline.HistoricalHoldSQL+`
  FROM subscription s JOIN subscription_display_episodes e ON e.work_id=s.work_id AND `+visibleToSub+`
  WHERE s.id=? AND (?='movie' OR (`+matchesScopeSQL+`)) ORDER BY e.season_number,e.episode_number`, libraryToday(), id, mediaType)
 	if qErr != nil {
@@ -994,8 +999,8 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	for epRows.Next() {
 		var epID, epTitle, airDate, airState string
 		var sn, en int
-		var present, unverified bool
-		if err := epRows.Scan(&epID, &sn, &en, &epTitle, &airDate, &airState, &present, &unverified); err != nil {
+		var present, unverified, held bool
+		if err := epRows.Scan(&epID, &sn, &en, &epTitle, &airDate, &airState, &present, &unverified, &held); err != nil {
 			libraryReadError(w)
 			return
 		}
@@ -1025,7 +1030,14 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 				}
 			}
 		}
-		episodes = append(episodes, map[string]any{"season": sn, "episode": en, "title": epTitle, "airDate": airDate, "aired": airState == "due", "airState": airState, "inventoryState": inv, "status": status, "taskId": taskIDVal})
+		row := map[string]any{"season": sn, "episode": en, "title": epTitle, "airDate": airDate, "aired": airState == "due", "airState": airState, "inventoryState": inv, "status": status, "taskId": taskIDVal}
+		// Carry the persisted hold, not a guess based on a synthetic ID or a missing date.
+		// Preserve real task links/status and any more specific inventory warning.
+		if held && !present && !unverified && airState == "due" && taskIDVal == nil {
+			row["watchReason"] = "historical_transfer"
+			row["functionLabel"] = historicalGapReason
+		}
+		episodes = append(episodes, row)
 	}
 	if epRows.Err() != nil {
 		libraryReadError(w)
