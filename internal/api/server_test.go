@@ -13,12 +13,13 @@ import (
 )
 
 func TestHealthAndDryRunAPI(t *testing.T) {
+	t.Setenv("AUTOMEDIA_AUTH_DISABLED", "true") // exercise payload semantics in a fixture; normal-mode route guards are tested separately
 	lm := lifecycle.NewManager()
 	sse := NewSSEHub()
 	coord := pan115.NewCoordinator(0, nil)
 	srv := NewServer(lm, sse, coord, "", "7.0.0-alpha.1")
 
-	// Health check returns non-nil lanes slice
+	// Public probe provides only status and version.
 	req := httptest.NewRequest(http.MethodGet, "/api/v7/health", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
@@ -26,7 +27,7 @@ func TestHealthAndDryRunAPI(t *testing.T) {
 		t.Fatalf("health status=%d", rec.Code)
 	}
 	var h HealthResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &h); err != nil || len(h.Lanes) != 2 {
+	if err := json.Unmarshal(rec.Body.Bytes(), &h); err != nil || h.Status != "ok" || h.Version != "7.0.0-alpha.1" {
 		t.Fatalf("unexpected health body: %s", rec.Body.String())
 	}
 

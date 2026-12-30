@@ -10,3 +10,6 @@ var RuntimeV1 string
 
 //go:embed runtime_telegram.sql
 var RuntimeTelegram string
+
+//go:embed runtime_gap_receipts.sql
+var RuntimeGapReceipts string

@@ -511,7 +511,16 @@ func (s *Server) handleV6SettingsPatch(w http.ResponseWriter, r *http.Request) {
 			updated = append(updated, "enableTgIntake")
 		}
 	}
-	if v, ok, err := readStr("telegramAPIId"); err == nil && ok {
+	if v, ok, err := readStr("telegramAPIId"); err != nil {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "Telegram API ID 必须为正整数"})
+		return
+	} else if ok {
+		if v != "" {
+			if _, valid := parseTelegramAPIID(v); !valid {
+				WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "Telegram API ID 必须为正整数"})
+				return
+			}
+		}
 		cfg.TelegramAPIID = v
 		updated = append(updated, "telegramAPIId")
 	}

@@ -132,7 +132,7 @@ func TestAutoChaseEndToEndDeliveryAndShadowGuard(t *testing.T) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO media_work (id, media_type, primary_tmdb_id, title, year, updated_at) VALUES ('tv:1001', 'tv', 1001, '凡人修仙传', 2020, ?)`, now); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO media_episode (id, work_id, season_number, episode_number) VALUES ('tv:1001:S01E01', 'tv:1001', 1, 1), ('tv:1001:S01E02', 'tv:1001', 1, 2)`); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO media_episode (id, work_id, season_number, episode_number, air_date) VALUES ('tv:1001:S01E01', 'tv:1001', 1, 1, '2020-01-01'), ('tv:1001:S01E02', 'tv:1001', 1, 2, '2020-01-01')`); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO media_asset (id, work_id, episode_id, provider, remote_id, remote_path, status, created_at, updated_at) VALUES ('ast_e1', 'tv:1001', 'tv:1001:S01E01', 'pan115', 'fid_e1', '/Media/剧集/凡人修仙传 (2020)/Season 1/凡人修仙传.2020.S01E01.第1集.mkv', 'active', ?, ?)`, now, now); err != nil {

@@ -3,13 +3,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../api";
 import type { components } from "../../generated/api";
-import { dateTimeLabel, transferDiagnosticStageLabels, transferStateLabel } from "../../uiLabels";
+import { dateTimeLabel, pipelineStageLabel, stateLabel, transferDiagnosticStageLabels, transferStateLabel } from "../../uiLabels";
 import { nonemptyText, panelRecords, recordObject } from "../lib/panelRecords";
 import { Empty, Loading } from "../ui";
 import { PanelReadError, ReadPanelBoundary } from "./ReadPanelBoundary";
 
 type Entry = components["schemas"]["DiagnosticEntry"];
 const sources = { job: "作业", task: "任务", transfer: "转存", delivery: "交付", update: "更新" };
+const orderStageLabels: Record<string, string> = {select: "选源", deliver: "交付"};
 const reservation: Record<string, string> = { accepted: "已记录受理", completed: "已完成", failed: "失败", uncertain: "结果未确认" };
 function validEntry(entry: unknown): entry is Entry {
   return recordObject(entry) && nonemptyText(entry.id) && nonemptyText(entry.source) && Object.hasOwn(sources, entry.source)
@@ -19,12 +20,12 @@ function validEntry(entry: unknown): entry is Entry {
 function EntryDetails({ entry }: { entry: Entry }) {
   const { source, stage, state, id, at, code } = entry;
   const stageText = source === "transfer" && stage && Object.hasOwn(transferDiagnosticStageLabels, stage)
-    ? transferDiagnosticStageLabels[stage] : stage;
+    ? transferDiagnosticStageLabels[stage] : source === "task" ? (orderStageLabels[stage ?? ""] || pipelineStageLabel(stage) || stage) : stage;
   const snapshot = transferStateLabel(state);
   const stateText = source === "transfer" && stage === "transfer_snapshot"
     ? (typeof snapshot === "string" ? snapshot : "待确认")
     : source === "transfer" && stage === "reservation_outcome" && state
-      ? (Object.hasOwn(reservation, state) ? reservation[state] : "待核对") : state;
+      ? (Object.hasOwn(reservation, state) ? reservation[state] : "待核对") : (source === "job" || source === "task") && state ? stateLabel(state) : state;
   return <li>
     <strong>{sources[source]}</strong> <code className="break-all">{id}</code>
     <p>{[stageText, stateText, code].filter(Boolean).join(" · ")}</p>

@@ -8,12 +8,12 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"automedia/internal/adapter/tmdb"
@@ -21,23 +21,13 @@ import (
 	"automedia/internal/storage/db"
 )
 
-const sessionCookieName = "automedia_session"
-
-type v6Session struct {
-	Token     string
-	CSRF      string
-	Username  string
-	ExpiresAt time.Time
-}
-
 type v6CompatState struct {
-	mu           sync.RWMutex
-	sessions     map[string]v6Session
-	adminUser    string
-	adminPass    string
-	authDisabled bool
-	startedAt    time.Time
-	store        *db.DualStore
+	credentialChecks chan struct{}
+	adminUser        string
+	adminPass        string
+	authDisabled     bool
+	startedAt        time.Time
+	store            *db.DualStore
 }
 
 func newV6CompatState(store *db.DualStore) *v6CompatState {
@@ -53,12 +43,12 @@ func newV6CompatState(store *db.DualStore) *v6CompatState {
 		os.Getenv("AUTOMEDIA_AUTH_DISABLED") == "1"
 
 	return &v6CompatState{
-		sessions:     make(map[string]v6Session),
-		adminUser:    user,
-		adminPass:    pass,
-		authDisabled: authDisabled,
-		startedAt:    time.Now(),
-		store:        store,
+		credentialChecks: make(chan struct{}, 2),
+		adminUser:        user,
+		adminPass:        pass,
+		authDisabled:     authDisabled,
+		startedAt:        time.Now(),
+		store:            store,
 	}
 }
 
@@ -71,47 +61,6 @@ func randomHex(nBytes int) string {
 func fileReviewScope(csrf string) string {
 	sum := sha256.Sum256(append([]byte("AutoMedia/file-review/scope/v1\x00"), []byte(csrf)...))
 	return hex.EncodeToString(sum[:])
-}
-
-func (c *v6CompatState) authenticate(r *http.Request) (v6Session, bool) {
-	if c.authDisabled {
-		csrf := "0000000000000000000000000000000000000000000000000000000000000001"
-		return v6Session{Token: "dev", CSRF: csrf, Username: c.adminUser, ExpiresAt: time.Now().Add(24 * time.Hour)}, true
-	}
-	cookie, err := r.Cookie(sessionCookieName)
-	if err != nil || cookie.Value == "" {
-		return v6Session{}, false
-	}
-	c.mu.RLock()
-	sess, ok := c.sessions[cookie.Value]
-	c.mu.RUnlock()
-	if !ok || time.Now().After(sess.ExpiresAt) {
-		return v6Session{}, false
-	}
-	return sess, true
-}
-
-func (c *v6CompatState) createSession(username string, remember bool) v6Session {
-	ttl := 24 * time.Hour
-	if remember {
-		ttl = 30 * 24 * time.Hour
-	}
-	sess := v6Session{
-		Token:     randomHex(32),
-		CSRF:      randomHex(32),
-		Username:  username,
-		ExpiresAt: time.Now().Add(ttl),
-	}
-	c.mu.Lock()
-	c.sessions[sess.Token] = sess
-	c.mu.Unlock()
-	return sess
-}
-
-func (c *v6CompatState) revokeSession(token string) {
-	c.mu.Lock()
-	delete(c.sessions, token)
-	c.mu.Unlock()
 }
 
 func (s *Server) registerV6CompatRoutes() {
@@ -146,6 +95,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("POST /api/v1/subscriptions/create-only", s.withV6Auth(s.handleV6SubscriptionCreate))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps", s.withV6Auth(s.handleV6SubscriptionGaps))
 	s.mux.HandleFunc("POST /api/v1/subscriptions/gaps/refresh", s.withV6Auth(s.handleV6SubscriptionGapsRefresh))
+	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps/refresh/{request_id}", s.withV6Auth(s.handleV6GapRefreshReceipt))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps/numbering-audit", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "total": 0})
 	}))
@@ -227,7 +177,11 @@ func (s *Server) registerV6CompatRoutes() {
 
 func (s *Server) withV6Auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		sess, ok := s.v6.authenticate(r)
+		sess, ok, authErr := s.v6.authenticate(r)
+		if authErr != nil {
+			consoleUnavailable(w)
+			return
+		}
 		if !ok {
 			WriteJSON(w, http.StatusUnauthorized, map[string]string{"detail": "请先登录"})
 			return
@@ -239,7 +193,7 @@ func (s *Server) withV6Auth(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		next(w, r)
+		next(w, r.WithContext(context.WithValue(r.Context(), consoleContextKey{}, sess)))
 	}
 }
 
@@ -315,7 +269,11 @@ func (s *Server) handleV6Readyz(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleV6AuthSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	sess, ok := s.v6.authenticate(r)
+	sess, ok, authErr := s.v6.authenticate(r)
+	if authErr != nil {
+		consoleUnavailable(w)
+		return
+	}
 	if !ok {
 		WriteJSON(w, http.StatusOK, map[string]any{
 			"authenticated":   false,
@@ -333,6 +291,11 @@ func (s *Server) handleV6AuthSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleV6AuthLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if !s.v6.startCredentialCheck(w) {
+		return
+	}
+	defer func() { <-s.v6.credentialChecks }()
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -342,25 +305,27 @@ func (s *Server) handleV6AuthLogin(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusUnprocessableEntity, map[string]string{"detail": "登录信息格式不正确"})
 		return
 	}
-	userOK := subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.Username)), []byte(s.v6.adminUser)) == 1
-	passOK := subtle.ConstantTimeCompare([]byte(req.Password), []byte(s.v6.adminPass)) == 1
+	a, err := s.v6.account(r.Context())
+	if err != nil {
+		consoleUnavailable(w)
+		return
+	}
+	userOK := subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.Username)), []byte(a.username)) == 1
+	passOK := s.v6.matches(a, req.Password)
 	if !userOK || !passOK {
 		WriteJSON(w, http.StatusUnauthorized, map[string]string{"detail": "用户名或密码错误"})
 		return
 	}
-	sess := s.v6.createSession(s.v6.adminUser, req.Remember)
-	maxAge := 86400
+	sess, err := s.v6.createSession(r.Context(), a, req.Remember)
+	if err != nil {
+		consoleUnavailable(w)
+		return
+	}
+	maxAge := 0
 	if req.Remember {
 		maxAge = 30 * 86400
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    sess.Token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   maxAge,
-	})
+	http.SetCookie(w, consoleCookie(r, sess.Token, maxAge))
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"authenticated":   true,
 		"csrfToken":       sess.CSRF,
@@ -371,21 +336,17 @@ func (s *Server) handleV6AuthLogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleV6AuthLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if cookie, err := r.Cookie(sessionCookieName); err == nil {
-		s.v6.revokeSession(cookie.Value)
+		if err := s.v6.revokeSession(r.Context(), cookie.Value); err != nil {
+			consoleUnavailable(w)
+			return
+		}
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	})
+	http.SetCookie(w, consoleCookie(r, "", -1))
 	WriteJSON(w, http.StatusOK, map[string]any{"authenticated": false})
 }
 
-func (s *Server) handleV6AuthAccount(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, map[string]string{"username": s.v6.adminUser})
+func (s *Server) handleV6AuthAccount(w http.ResponseWriter, r *http.Request) {
+	WriteJSON(w, http.StatusOK, map[string]string{"username": consolePrincipal(r).Username})
 }
 
 func (s *Server) handleV6SystemStatus(w http.ResponseWriter, r *http.Request) {
@@ -438,10 +399,8 @@ func (s *Server) loadCloudDrives() []map[string]any {
 		if circuitOpen {
 			circuitState = "open"
 		}
-		capState := "unknown"
-		if cookieReady {
-			capState = "ok"
-		}
+		// A configured worker cookie is not an account-specific provider probe.
+		const capState = "unknown"
 		out = append(out, map[string]any{
 			"id":                   d.ID,
 			"name":                 d.Name,
@@ -451,7 +410,7 @@ func (s *Server) loadCloudDrives() []map[string]any {
 			"configured":           true,
 			"cookieConfigured":     cookieReady,
 			"credentialConfigured": cookieReady,
-			"credentialValid":      true,
+			"credentialValid":      nil,
 			"circuitState":         circuitState,
 			"capabilities": map[string]string{
 				"account":        capState,
@@ -508,6 +467,18 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	limit, offset := 30, 0
+	if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n > 0 && n <= 100 {
+		limit = n
+	}
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			WriteJSON(w, 400, map[string]string{"detail": "缺集分页参数无效"})
+			return
+		}
+		offset = n
+	}
 	filter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("filter")))
 	if filter == "" {
 		filter = "all"
@@ -519,15 +490,21 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 	hasSeasonFilter := false
 	hasEpisodeFilter := false
 	if seasonFilterStr != "" {
-		if v, err := strconv.Atoi(seasonFilterStr); err == nil {
+		if v, err := strconv.Atoi(seasonFilterStr); err == nil && v >= 0 {
 			seasonFilter = v
 			hasSeasonFilter = true
+		} else {
+			WriteJSON(w, 400, map[string]string{"detail": "季数无效"})
+			return
 		}
 	}
 	if episodeFilterStr != "" {
-		if v, err := strconv.Atoi(episodeFilterStr); err == nil {
+		if v, err := strconv.Atoi(episodeFilterStr); err == nil && v >= 0 {
 			episodeFilter = v
 			hasEpisodeFilter = true
+		} else {
+			WriteJSON(w, 400, map[string]string{"detail": "集数无效"})
+			return
 		}
 	}
 
@@ -540,9 +517,12 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 		ID            string
 		Status        string
 		FailureReason string
+		FailureCode   string
 	}
 	workSearches := make(map[string]searchSummary)
 	epOrders := make(map[string]orderSummary)
+	blockedEpisodes := make(map[string]bool)
+	runtimeReady := false
 	if s.store.Runtime != nil {
 		sRows, sErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
 			SELECT work_id, COUNT(*), COALESCE(SUM(matched), 0), MAX(updated_at)
@@ -560,117 +540,172 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 			}
 		}
 		oRows, oErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
-			SELECT id, canonical_episode_id, status, failure_reason
+			SELECT id, canonical_episode_id,trigger_ref_id,status,failure_reason,failure_code,trigger_type,active_lock_key IS NOT NULL
 			FROM acquisition_order
-			WHERE status != 'cancelled'
-			ORDER BY updated_at DESC
+			WHERE status != 'cancelled' OR active_lock_key IS NOT NULL
+			ORDER BY updated_at DESC,id DESC
 		`)
 		if oErr == nil {
 			defer oRows.Close()
 			for oRows.Next() {
-				var oid, epID, st, fr string
-				if oRows.Scan(&oid, &epID, &st, &fr) == nil {
-					if _, exists := epOrders[epID]; !exists {
-						epOrders[epID] = orderSummary{ID: oid, Status: st, FailureReason: fr}
+				var oid, epID, subID, st, fr, fc, typ string
+				var lock bool
+				if oRows.Scan(&oid, &epID, &subID, &st, &fr, &fc, &typ, &lock) != nil {
+					libraryReadError(w)
+					return
+				}
+				if lock || (st == "waiting_user" && fc == "unknown_remote") {
+					blockedEpisodes[epID] = true
+				}
+				if typ == "subscription" && st != "cancelled" {
+					if _, seen := epOrders[subID+"\x00"+epID]; !seen {
+						epOrders[subID+"\x00"+epID] = orderSummary{ID: oid, Status: st, FailureReason: fr, FailureCode: fc}
 					}
 				}
 			}
+			if oRows.Err() != nil {
+				libraryReadError(w)
+				return
+			}
+			runtimeReady = true
 		}
 	}
 
-	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
-		SELECT s.id, s.work_id, w.title, e.id, e.season_number, e.episode_number, COALESCE(e.air_date, ''), s.created_at
-		FROM subscription s
-		JOIN media_work w ON w.id = s.work_id
-		JOIN media_episode e ON e.work_id = s.work_id
-		WHERE s.status = 'active'
-		  AND (s.season_number IS NULL OR s.season_number = e.season_number)
-          AND (w.media_type='movie' OR e.episode_number>=COALESCE(json_extract(s.quality_policy_json,'$.start_episode'),json_extract(s.quality_policy_json,'$.startEpisode'),1))
-		  AND NOT EXISTS (
-		      SELECT 1 FROM media_asset a
-		      WHERE a.episode_id = e.id AND a.status = 'active'
-		  )
-		ORDER BY w.title ASC, e.season_number ASC, e.episode_number ASC
-		LIMIT 500
-	`)
-	searchable := 0
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var subID, workID, title, epID, airDate, createdAt string
-			var sn, en int
-			if rows.Scan(&subID, &workID, &title, &epID, &sn, &en, &airDate, &createdAt) != nil {
-				continue
+	// Apply the caller's exact scope and known air date before pagination. Scan to compute exact counts after runtime-state classification.
+	// Another series must not hide a real, directly linked gap.
+	gapQuery := `
+        SELECT s.id, s.work_id, w.title, e.id, e.season_number, e.episode_number, COALESCE(e.air_date,''), s.created_at, EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified')
+        FROM subscription s
+        JOIN media_work w ON w.id=s.work_id
+        JOIN media_episode e ON e.work_id=s.work_id
+        WHERE s.status='active' AND (w.media_type='movie' OR (` + matchesScopeSQL + `))
+          AND ` + validAirDateSQL + ` AND e.air_date<=?
+          AND NOT ` + activeInventorySQL
+	gapArgs := []any{libraryToday()}
+	if subFilter != "" {
+		gapQuery += " AND s.id=?"
+		gapArgs = append(gapArgs, subFilter)
+	}
+	if hasSeasonFilter {
+		gapQuery += " AND e.season_number=?"
+		gapArgs = append(gapArgs, seasonFilter)
+	}
+	if hasEpisodeFilter {
+		gapQuery += " AND e.episode_number=?"
+		gapArgs = append(gapArgs, episodeFilter)
+	}
+	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), gapQuery+" ORDER BY w.title,e.season_number,e.episode_number,s.id,e.id", gapArgs...)
+	if err != nil {
+		libraryReadError(w)
+		return
+	}
+	searchable, total := 0, 0
+	defer rows.Close()
+	for rows.Next() {
+		var subID, workID, title, epID, airDate, createdAt string
+		var sn, en int
+		var unverified bool
+		if rows.Scan(&subID, &workID, &title, &epID, &sn, &en, &airDate, &createdAt, &unverified) != nil {
+			libraryReadError(w)
+			return
+		}
+		group := "waiting"
+		reason := "待盘搜检索并补齐"
+		taskID := epID
+		requiresDecision := false
+		canSearch := runtimeReady
+		searches := make([]map[string]any, 0)
+		if ss, ok := workSearches[workID]; ok && ss.Total > 0 {
+			statusLabel := "缓存有效"
+			if ss.Matched == 0 {
+				group = "unavailable"
+				reason = "盘搜已检索，暂未识别到匹配作品的资源"
+				statusLabel = "无匹配"
+			} else {
+				reason = fmt.Sprintf("渠道返回 %d 条作品相关资源，尚未核对本集", ss.Matched)
 			}
-			if subFilter != "" && subID != subFilter {
-				continue
-			}
-			if hasSeasonFilter && sn != seasonFilter {
-				continue
-			}
-			if hasEpisodeFilter && en != episodeFilter {
-				continue
-			}
-			group := "waiting"
-			reason := "待盘搜检索并补齐"
-			taskID := epID
-			requiresDecision := false
-			searches := make([]map[string]any, 0)
-			if ss, ok := workSearches[workID]; ok && ss.Total > 0 {
-				statusLabel := "缓存有效"
-				if ss.Matched == 0 {
-					group = "unavailable"
-					reason = "盘搜已检索，暂未识别到匹配本集的资源"
-					statusLabel = "无匹配"
-				} else {
-					reason = fmt.Sprintf("盘搜已命中 %d 条资源", ss.Matched)
-				}
-				searches = append(searches, map[string]any{
-					"source":    "PanSou",
-					"scope":     "盘搜预热",
-					"query":     title,
-					"status":    statusLabel,
-					"hits":      ss.Total,
-					"checkedAt": ss.CheckedAt,
-				})
-			}
-			if ord, ok := epOrders[epID]; ok {
-				taskID = ord.ID
-				switch ord.Status {
-				case "waiting_user":
-					group = "review"
-					requiresDecision = true
-				case "queued", "running":
-					group = "processing"
-				case "failed":
-					group = "unavailable"
-				}
-				if strings.TrimSpace(ord.FailureReason) != "" {
-					reason = ord.FailureReason
-				}
-			}
-			counts["all"]++
-			counts[group]++
-			searchable++
-			if filter != "all" && filter != group {
-				continue
-			}
-			items = append(items, map[string]any{
-				"subscriptionId":   subID,
-				"title":            title,
-				"season":           sn,
-				"episode":          en,
-				"taskId":           taskID,
-				"group":            group,
-				"reason":           reason,
-				"canSearch":        true,
-				"requiresDecision": requiresDecision,
-				"firstSeenAt":      createdAt,
-				"nextSearchAt":     nil,
-				"airDate":          airDate,
-				"searches":         searches,
+			searches = append(searches, map[string]any{
+				"source":    "PanSou",
+				"scope":     "盘搜预热",
+				"query":     title,
+				"status":    statusLabel,
+				"hits":      ss.Total,
+				"checkedAt": ss.CheckedAt,
 			})
 		}
+		if ord, ok := epOrders[subID+"\x00"+epID]; ok {
+			taskID = ord.ID
+			canSearch = runtimeReady && ord.Status == "waiting_resource" && ord.FailureCode != "unknown_remote"
+			switch ord.Status {
+			case "waiting_user":
+				group = "review"
+				requiresDecision = true
+			case "queued", "running":
+				group = "processing"
+			case "failed":
+				group = "unavailable"
+			}
+			if strings.TrimSpace(ord.FailureReason) != "" {
+				reason = ord.FailureReason
+			}
+		}
+		if blockedEpisodes[epID] {
+			canSearch = false
+			if !requiresDecision && group != "processing" {
+				group = "watched"
+				reason = "已有获取任务待核实，暂不补搜"
+			}
+		}
+		if unverified {
+			canSearch = false
+			if !requiresDecision {
+				group = "watched"
+				reason = "库存待核实，暂不补搜"
+			}
+		}
+		if !runtimeReady {
+			canSearch = false
+			reason = "任务状态暂无法核实"
+		}
+		var searchTarget any
+		if canSearch {
+			searchTarget = gapTargetID(subID, epID)
+		}
+		if !canSearch && taskID == epID {
+			taskID = ""
+		}
+		counts["all"]++
+		counts[group]++
+		if canSearch {
+			searchable++
+		}
+		if filter != "all" && filter != group {
+			continue
+		}
+		total++
+		if total <= offset || len(items) >= limit {
+			continue
+		}
+		items = append(items, map[string]any{
+			"subscriptionId":   subID,
+			"title":            title,
+			"season":           sn,
+			"episode":          en,
+			"taskId":           emptyToNil(taskID),
+			"searchTargetId":   searchTarget,
+			"group":            group,
+			"reason":           reason,
+			"canSearch":        canSearch,
+			"requiresDecision": requiresDecision,
+			"firstSeenAt":      createdAt,
+			"nextSearchAt":     nil,
+			"airDate":          airDate,
+			"searches":         searches,
+		})
+	}
+	if rows.Err() != nil {
+		libraryReadError(w)
+		return
 	}
 
 	var scope any
@@ -690,7 +725,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"items":            items,
-		"total":            len(items),
+		"total":            total,
 		"inventoryBlocked": 0,
 		"searchable":       searchable,
 		"scope":            scope,
@@ -699,50 +734,10 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func (s *Server) handleV6SubscriptionGapsRefresh(w http.ResponseWriter, r *http.Request) {
-	if s.orch == nil {
-		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "后台调度器未就绪"})
-		return
-	}
-	var req struct {
-		SubscriptionID string   `json:"subscriptionId"`
-		TaskIDs        []string `json:"taskIds"`
-		Deep           bool     `json:"deep"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-
-	subIDs := make([]string, 0)
-	if strings.TrimSpace(req.SubscriptionID) != "" {
-		subIDs = append(subIDs, strings.TrimSpace(req.SubscriptionID))
-	} else if s.store != nil && s.store.Core != nil {
-		rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `SELECT id FROM subscription WHERE status = 'active' LIMIT 10`)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var id string
-				if rows.Scan(&id) == nil && id != "" {
-					subIDs = append(subIDs, id)
-				}
-			}
-		}
-	}
-	var lastJobID string
-	accepted := 0
-	for _, sid := range subIDs {
-		if jid, err := s.orch.EnqueueReconcile(r.Context(), sid, jobcenter.LaneExpress, "prewarm"); err == nil {
-			lastJobID = jid
-			accepted++
-		}
-	}
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"jobId":         lastJobID,
-		"acceptedCount": accepted,
-	})
-}
-
 func (s *Server) handleV6SystemConnections(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"pan115": s.loadCloudDrives(),
+		"pan115":              s.loadCloudDrives(),
+		"driveManagementMode": "deployment",
 	})
 }
 
@@ -1397,166 +1392,6 @@ func (s *Server) handleV6SubscriptionSiblings(w http.ResponseWriter, r *http.Req
 	WriteJSON(w, http.StatusOK, map[string]any{"siblings": siblings})
 }
 
-func (s *Server) handleV6LibraryList(w http.ResponseWriter, r *http.Request) {
-	items := make([]map[string]any, 0)
-	if s.store == nil || s.store.Core == nil {
-		WriteJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": nil, "total": 0})
-		return
-	}
-	q := strings.TrimSpace(r.URL.Query().Get("query"))
-	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
-	libraryID := strings.TrimSpace(r.URL.Query().Get("libraryId"))
-	if kind == "" && (libraryID == "tv" || libraryID == "movie") {
-		kind = libraryID
-	}
-	limit := 50
-	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 100 {
-		limit = l
-	}
-
-	sqlQuery := `
-		SELECT w.id, w.media_type, w.primary_tmdb_id, w.title, w.original_title,
-		       w.year, w.poster_path, w.updated_at,
-		       (SELECT COUNT(DISTINCT a.episode_id) FROM media_asset a WHERE a.work_id = w.id AND a.status = 'active') AS present_count,
-		       EXISTS(SELECT 1 FROM subscription s WHERE s.work_id = w.id AND s.status = 'active') AS sub_tracked
-		FROM media_work w
-		WHERE 1=1`
-	args := make([]any, 0)
-	if q != "" {
-		sqlQuery += ` AND (w.title LIKE ? OR w.original_title LIKE ?)`
-		pat := "%" + q + "%"
-		args = append(args, pat, pat)
-	}
-	if kind == "tv" || kind == "movie" {
-		sqlQuery += ` AND w.media_type = ?`
-		args = append(args, kind)
-	}
-	sqlQuery += ` ORDER BY present_count DESC, w.updated_at DESC LIMIT ?`
-	args = append(args, limit)
-
-	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), sqlQuery, args...)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id, mediaType, title, origTitle, posterPath, updatedAt string
-			var tmdbID, presentCount, subTracked int
-			var year sql.NullInt64
-			if rows.Scan(&id, &mediaType, &tmdbID, &title, &origTitle, &year, &posterPath, &updatedAt, &presentCount, &subTracked) == nil {
-				var prodYear any
-				if year.Valid && year.Int64 > 0 {
-					prodYear = year.Int64
-				}
-				status := "in_library"
-				if mediaType == "movie" && presentCount > 0 {
-					status = "complete"
-				} else if mediaType == "tv" && subTracked == 1 && presentCount > 0 {
-					status = "current_complete"
-				}
-				items = append(items, map[string]any{
-					"id":                  id,
-					"kind":                mediaType,
-					"tmdbId":              tmdbID,
-					"title":               title,
-					"originalTitle":       origTitle,
-					"productionYear":      prodYear,
-					"posterURL":           formatPosterURL(posterPath),
-					"status":              status,
-					"presentEpisodeCount": presentCount,
-					"subscriptionTracked": subTracked == 1,
-					"missingEpisodeCount": 0,
-					"updatedAt":           updatedAt,
-				})
-			}
-		}
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"items":      items,
-		"nextCursor": nil,
-		"total":      len(items),
-	})
-}
-
-func (s *Server) handleV6LibraryDetail(w http.ResponseWriter, r *http.Request) {
-	itemID := r.PathValue("id")
-	if s.store == nil || s.store.Core == nil {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体项目不存在"})
-		return
-	}
-	var id, mediaType, title, origTitle, posterPath, updatedAt string
-	var tmdbID int
-	var year sql.NullInt64
-	err := s.store.Core.ReadDB().QueryRowContext(r.Context(),
-		`SELECT id, media_type, primary_tmdb_id, title, original_title, year, poster_path, updated_at FROM media_work WHERE id = ?`,
-		itemID,
-	).Scan(&id, &mediaType, &tmdbID, &title, &origTitle, &year, &posterPath, &updatedAt)
-	if err != nil {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体项目不存在"})
-		return
-	}
-	var prodYear any
-	if year.Valid && year.Int64 > 0 {
-		prodYear = year.Int64
-	}
-	episodes := make([]map[string]any, 0)
-	var latestSeason, latestEp any
-	epRows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
-		SELECT e.season_number, e.episode_number, e.title, e.air_date
-		FROM media_episode e
-		WHERE e.work_id = ?
-		  AND EXISTS(SELECT 1 FROM media_asset a WHERE a.episode_id = e.id AND a.status = 'active')
-		ORDER BY e.season_number ASC, e.episode_number ASC
-	`, id)
-	if err == nil {
-		defer epRows.Close()
-		for epRows.Next() {
-			var sn, en int
-			var epTitle, airDate string
-			if epRows.Scan(&sn, &en, &epTitle, &airDate) == nil {
-				if sn > 0 || en > 0 {
-					latestSeason = sn
-					latestEp = en
-				}
-				episodes = append(episodes, map[string]any{
-					"season":   sn,
-					"episode":  en,
-					"title":    epTitle,
-					"airDate":  airDate,
-					"aired":    true,
-					"airState": "due",
-					"status":   "completed",
-					"taskId":   nil,
-				})
-			}
-		}
-	}
-	var subTracked int
-	_ = s.store.Core.ReadDB().QueryRowContext(r.Context(),
-		`SELECT EXISTS(SELECT 1 FROM subscription WHERE work_id = ? AND status = 'active')`, id,
-	).Scan(&subTracked)
-
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"id":                        id,
-		"kind":                      mediaType,
-		"tmdbId":                    tmdbID,
-		"title":                     title,
-		"originalTitle":             origTitle,
-		"productionYear":            prodYear,
-		"posterURL":                 formatPosterURL(posterPath),
-		"status":                    "in_library",
-		"presentEpisodeCount":       len(episodes),
-		"expectedEpisodeCount":      len(episodes),
-		"expectedEpisodeCountKnown": len(episodes) > 0,
-		"missingEpisodeCount":       0,
-		"activeTaskCount":           0,
-		"subscriptionTracked":       subTracked == 1,
-		"latestEpisodeSeason":       latestSeason,
-		"latestEpisodeNumber":       latestEp,
-		"episodes":                  episodes,
-		"prewarm":                   map[string]any{"status": "untracked", "lastCompletedAt": nil, "resultCount": 0},
-		"updatedAt":                 updatedAt,
-	})
-}
-
 func (s *Server) handleV6JobsSummary(w http.ResponseWriter, _ *http.Request) {
 	counts := map[string]int{
 		"queued":          0,
@@ -1762,48 +1597,6 @@ func (s *Server) handleV6LibraryScan(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleV6JobsList(w http.ResponseWriter, r *http.Request) {
-	items := make([]map[string]any, 0)
-	if s.store == nil || s.store.Runtime == nil {
-		WriteJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": nil})
-		return
-	}
-	limit := 100
-	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 200 {
-		limit = l
-	}
-	statesParam := strings.TrimSpace(r.URL.Query().Get("states"))
-	var stateFilter map[string]bool
-	if statesParam != "" {
-		stateFilter = make(map[string]bool)
-		for _, part := range strings.Split(statesParam, ",") {
-			if st := strings.TrimSpace(part); st != "" {
-				stateFilter[st] = true
-			}
-		}
-	}
-	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(),
-		`SELECT id, lane, job_kind, status, COALESCE(payload_json, '{}'), COALESCE(last_error, ''), created_at, updated_at FROM job_run ORDER BY created_at DESC LIMIT ?`,
-		limit,
-	)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string
-			if rows.Scan(&id, &lane, &kind, &status, &payloadJSON, &lastErr, &createdAt, &updatedAt) == nil {
-				if len(stateFilter) > 0 && !stateFilter[status] {
-					continue
-				}
-				items = append(items, formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt))
-			}
-		}
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"items":      items,
-		"nextCursor": nil,
-	})
-}
-
 func (s *Server) handleV6JobDetail(w http.ResponseWriter, r *http.Request) {
 	jobID := strings.TrimSpace(r.PathValue("id"))
 	rawID := strings.TrimPrefix(jobID, "job:")
@@ -1812,10 +1605,17 @@ func (s *Server) handleV6JobDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string
-	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-		`SELECT id, lane, job_kind, status, COALESCE(payload_json, '{}'), COALESCE(last_error, ''), created_at, updated_at FROM job_run WHERE id = ? OR id = ? LIMIT 1`,
-		rawID, jobID,
-	).Scan(&id, &lane, &kind, &status, &payloadJSON, &lastErr, &createdAt, &updatedAt)
+	err := sql.ErrNoRows
+	if !strings.HasPrefix(jobID, "media:") {
+		err = s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
+			`SELECT id, lane, job_kind, status, COALESCE(payload_json, '{}'), COALESCE(last_error, ''), created_at, updated_at FROM job_run`+lookupJobSQL,
+			rawID, jobID, rawID,
+		).Scan(&id, &lane, &kind, &status, &payloadJSON, &lastErr, &createdAt, &updatedAt)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		WriteJSON(w, 503, map[string]string{"detail": "暂时无法读取作业"})
+		return
+	}
 	if err != nil {
 		if strings.HasPrefix(jobID, "media:") || strings.HasPrefix(jobID, "job:") {
 			if tc, ok := s.resolveTaskContext(r.Context(), jobID); ok && tc.HasOrderRow {

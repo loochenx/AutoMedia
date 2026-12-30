@@ -85,6 +85,8 @@ export function channelRetryLabel(channel: TelegramChannelItem) {
 
 export const TELEGRAM_STATUS_LABELS: Record<string, string> = {
   logged_out: "未登录",
+  logging_out: "正在注销",
+  logout_failed: "注销未完成",
   connecting: "正在连接",
   pending: "等待扫码",
   waiting_scan: "等待扫码",

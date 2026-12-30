@@ -1,9 +1,8 @@
 import { AlertBanner } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { timedApi } from "../../api";
+import { useConnectionStatus } from "../../shared/queries/useConnectionStatus";
 
 import type { components } from "../../generated/api";
 
@@ -21,13 +20,7 @@ function remainingMinutes(drive: DriveState): number | null {
 
 export function ConnectionAlert() {
   const navigate = useNavigate();
-  const status = useQuery({
-    queryKey: ["connection-status"],
-    queryFn: ({ signal }) => timedApi<components["schemas"]["ConnectionStatus"]>("/api/v1/system/connections", { signal }),
-    staleTime: 10_000,
-    refetchInterval: () => document.hidden ? false : 15_000,
-    refetchOnWindowFocus: true,
-  });
+  const status = useConnectionStatus({poll:true});
 
   if (status.isError) {
     return (
@@ -77,7 +70,7 @@ export function ConnectionAlert() {
         type="button"
         onClick={() => navigate("/config?tab=115")}
       >
-        更新 Cookie
+        {status.data?.driveManagementMode === "deployment" ? "查看配置" : "更新 Cookie"}
       </Button>
     </AlertBanner>
   );

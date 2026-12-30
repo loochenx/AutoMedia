@@ -81,7 +81,21 @@ func TestOrchestratorExpressReconcileAndPersistence(t *testing.T) {
 	if status != "succeeded" {
 		t.Fatalf("job status = %q, want succeeded", status)
 	}
-	if pub.count() < 2 {
-		t.Fatalf("expected >= 2 SSE events (order.stage + express.ready), got %d", pub.count())
+	if err := jc.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pub.mu.Lock()
+	defer pub.mu.Unlock()
+	completed := false
+	for _, event := range pub.events {
+		if event == "express.ready" {
+			t.Fatal("read-only job reported a new delivery")
+		}
+		if event == "express.completed" {
+			completed = true
+		}
+	}
+	if !completed {
+		t.Fatal("missing job completion event")
 	}
 }

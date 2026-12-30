@@ -87,15 +87,17 @@ export function MediaDetailPage() {
     return "/subscriptions/gaps?"+params.toString();
   };
   const gapScopes = media.gapScopes ?? [];
-  const subscriptionScopes = media.subscriptionScopes ?? gapScopes;
   // The stable manual executor remains the default; the staged workspace is explicitly opt-in.
   const currentSeason = validSeason(media.latestEpisodeSeason) && seasonNumbers.includes(media.latestEpisodeSeason)
     ? media.latestEpisodeSeason : seasonNumbers.length === 1 ? seasonNumbers[0] : null;
   const washLink = (season: number | null) => washWorkspaceHref(mediaId, season, params, params.get("washPreview") !== "1");
   const libraryEpisodes = media.episodes ?? [];
   const present = libraryEpisodes.filter(e => e.status === "completed").length;
-  const inSubscription = (season: number, episode: number) => subscriptionScopes.some(s =>
-    (s.season == null || season === s.season) && episode >= s.startEpisode);
+  const inventoryTotal = libraryEpisodes.filter(e => e.status === "completed" || airStateOf(e) === "due").length;
+  const inventoryKnown = media.expectedEpisodeCountKnown !== false && !libraryEpisodes.some(e => e.status !== "completed" && airStateOf(e) === "unknown");
+  const appliesToSeason = (scope: Scope, season: number) => scope.season === season || (scope.season == null && season > 0);
+  const inSubscription = (season: number, episode: number) => gapScopes.some(s =>
+    appliesToSeason(s, season) && episode >= s.startEpisode);
   const scopedEpisodes = libraryEpisodes.filter(e => airStateOf(e) === "due" && inSubscription(e.season,e.episode));
   const inScope = scopedEpisodes.filter(e => e.status === "completed").length;
   const origin = libraryOrigin(mediaId, params);
@@ -109,7 +111,7 @@ export function MediaDetailPage() {
         <MediaOverview label="媒体概况" title={media.title} poster={media.posterURL}>
           <div className="media-overview-meta">
             {media.kind === "tv"
-              ? <strong>{libraryEpisodes.length ? `库中 ${present}/${libraryEpisodes.length} 集` : `库中 ${media.presentEpisodeCount ?? 0} 集`}</strong>
+              ? <strong>{inventoryKnown && inventoryTotal ? `库中 ${present}/${inventoryTotal} 集` : `库中 ${libraryEpisodes.length ? present : media.presentEpisodeCount ?? 0} 集`}</strong>
               : <Status value={media.status || "in_library"} label={mediaStatus(media)} />}
             {media.productionYear && <span>{media.productionYear}</span>}
           </div>
@@ -122,13 +124,13 @@ export function MediaDetailPage() {
         {media.kind === "tv" && (
           <section className="media-episodes">
             <h2>每集状态</h2>
-            {subscriptionScopes.length > 0 && <p className="muted">订阅范围：{subscriptionScopes.map(s =>
+            {gapScopes.length > 0 && <p className="muted">订阅范围：{gapScopes.map(s =>
                 seasonName(s.season) + (s.startEpisode > 1 ? "第 " + s.startEpisode + " 集起" : "")).join("、")}
                 {scopedEpisodes.length > 0 && ` · 已播范围已入库 ${inScope}/${scopedEpisodes.length} 集`}</p>}
             {!seasonNumbers.length && <Empty>还没有分集记录</Empty>}
             {seasonNumbers.map((season) => {
               const rows = seasons.get(season)!;
-              const seasonScopes = gapScopes.filter(scope => scope.season == null || scope.season === season);
+              const seasonScopes = gapScopes.filter(scope => appliesToSeason(scope, season));
               const seasonLink = seasonNumbers.length > 1
                 ? <ScopeLink scopes={seasonScopes} label="查看本季缺集" url={scope => gapUrl(scope.subscriptionId, season)} /> : null;
               const episodes = <div className="episode-grid">{rows.map((episode) => {

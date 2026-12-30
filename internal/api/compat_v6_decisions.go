@@ -61,6 +61,7 @@ func (s *Server) registerV6DecisionRoutes() {
 	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/replace-source", s.withV6Auth(s.handleV6TaskShadowWriteAction("replace_source", "替换来源重下")))
 	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/recheck-transfer-files", s.withV6Auth(s.handleV6RecheckOriginal))
 
+	s.mux.HandleFunc("GET /api/v1/jobs/{id}/diagnostics", s.withV6Auth(s.handleV7JobDiagnostics))
 	s.mux.HandleFunc("GET /api/v1/jobs/{id}/transfer-facts", s.withV6Auth(s.handleV6TransferFacts))
 	// Transfer Batch Details
 	s.mux.HandleFunc("GET /api/v1/transfers", s.withV6Auth(s.handleV6TransfersList))
@@ -74,6 +75,11 @@ func (s *Server) registerV6DecisionRoutes() {
 	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}/pack/operations/{operationId}", s.withV6Auth(s.handleV6PackOperationStatus))
 }
 
+// Shared by task details and diagnostics: an exact ID wins; a legacy episode alias
+// resolves deterministically even when multiple updates have second precision.
+const lookupOrderSQL = ` WHERE id=? OR canonical_episode_id=? ORDER BY (id=?) DESC,updated_at DESC,id DESC LIMIT 1`
+const lookupJobSQL = ` WHERE id IN (?,?) ORDER BY (id=?) DESC LIMIT 1`
+
 func (s *Server) resolveTaskContext(ctx context.Context, taskID string) (v6TaskContext, bool) {
 	taskID = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(taskID), "job:"), "media:")
 	if taskID == "" || s.store == nil {
@@ -85,11 +91,7 @@ func (s *Server) resolveTaskContext(ctx context.Context, taskID string) (v6TaskC
 		err := s.store.Runtime.ReadDB().QueryRowContext(ctx, `
 			SELECT id, work_id, canonical_episode_id, trigger_type, trigger_ref_id, lane, stage, status,
 			       selected_resource_id, failure_code, failure_reason, retry_count, created_at, updated_at
-			FROM acquisition_order
-			WHERE id = ? OR canonical_episode_id = ?
-			ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, updated_at DESC
-			LIMIT 1
-		`, taskID, taskID, taskID).Scan(
+			FROM acquisition_order`+lookupOrderSQL, taskID, taskID, taskID).Scan(
 			&tc.ID, &tc.WorkID, &tc.CanonicalEpisodeID, &tc.TriggerType, &tc.TriggerRefID,
 			&tc.Lane, &tc.Stage, &tc.Status, &tc.SelectedResourceID, &tc.FailureCode,
 			&tc.FailureReason, &tc.RetryCount, &tc.CreatedAt, &tc.UpdatedAt,

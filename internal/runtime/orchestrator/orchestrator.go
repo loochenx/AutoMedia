@@ -223,6 +223,7 @@ func (o *Orchestrator) EnqueueReconcile(ctx context.Context, subID string, lane 
 type orderScope struct {
 	id, episode string
 	selected    *pansou.ResourceHit
+	episodes    map[string]bool // immutable selected gap-prewarm targets; nil means ordinary reconcile
 }
 
 // EnqueueOrder preserves the original reservation, target and selected source through execution.
@@ -505,18 +506,11 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	}
 
 	// Parse optional start_episode / startEpisode bound from subscription quality_policy_json.
-	startEpisode := 0
 	var category string
 	if strings.TrimSpace(qualityPolicyJSON) != "" {
 		var policy map[string]any
 		if json.Unmarshal([]byte(qualityPolicyJSON), &policy) == nil {
 			category, _ = policy["category"].(string)
-			for _, k := range []string{"start_episode", "startEpisode"} {
-				if v, ok := policy[k].(float64); ok && int(v) > 0 {
-					startEpisode = int(v)
-					break
-				}
-			}
 		}
 	}
 
@@ -534,41 +528,44 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	assetStates := make(map[string]pipeline.AssetStatus)
 	presentCount := 0
 	epRows, err := o.store.Core.ReadDB().QueryContext(ctx, `
-		SELECT e.id, e.season_number, e.episode_number, COALESCE(a.status, 'missing')
-		FROM media_episode e
-		LEFT JOIN media_asset a ON a.episode_id = e.id AND a.status IN ('active', 'unverified')
-		WHERE e.work_id = ?
-		ORDER BY e.season_number ASC, e.episode_number ASC
-	`, workID)
-	if err == nil {
-		defer epRows.Close()
-		for epRows.Next() {
-			var epID, st string
-			var sn, en int
-			if epRows.Scan(&epID, &sn, &en, &st) == nil {
-				if scope.id != "" && scope.episode != epID {
-					continue
-				}
-				if mediaType != "movie" {
-					if seasonNum.Valid && int(seasonNum.Int64) > 0 && sn != int(seasonNum.Int64) {
-						continue
-					}
-					if startEpisode > 0 && en < startEpisode {
-						continue
-					}
-				}
-				desired = append(desired, epID)
-				switch st {
-				case "active":
-					assetStates[epID] = pipeline.AssetActive
-					presentCount++
-				case "unverified":
-					assetStates[epID] = pipeline.AssetUnverified
-				default:
-					assetStates[epID] = pipeline.AssetMissing
-				}
-			}
+    SELECT e.id, CASE WHEN EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='active') THEN 'active'
+      WHEN EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified') THEN 'unverified' ELSE 'missing' END,
+      COALESCE(`+pipeline.ValidAirDateSQL+` AND e.air_date<=?,0)
+    FROM media_episode e JOIN subscription s ON s.work_id=e.work_id AND s.id=? AND s.status='active'
+    JOIN media_work w ON w.id=e.work_id
+    WHERE e.work_id=? AND (w.media_type='movie' OR (`+pipeline.MatchesScopeSQL+`))
+    ORDER BY e.season_number, e.episode_number
+  `, pipeline.SubscriptionToday(), subID, workID)
+	if err != nil {
+		_ = o.markJobStatus(ctx, jobID, "failed", "读取已播订阅范围失败", nil)
+		return err
+	}
+	for epRows.Next() {
+		var epID, st string
+		var due bool
+		if err := epRows.Scan(&epID, &st, &due); err != nil {
+			epRows.Close()
+			_ = o.markJobStatus(ctx, jobID, "failed", "读取集数失败", nil)
+			return err
 		}
+		if scope.episode != "" && scope.episode != epID || scope.episodes != nil && !scope.episodes[epID] {
+			continue
+		}
+		if st == "active" {
+			presentCount++
+			assetStates[epID] = pipeline.AssetActive
+		}
+		if st == "unverified" {
+			assetStates[epID] = pipeline.AssetUnverified
+		}
+		if due {
+			desired = append(desired, epID)
+		}
+	}
+	epRows.Close()
+	if err := epRows.Err(); err != nil {
+		_ = o.markJobStatus(ctx, jobID, "failed", "读取集数失败", nil)
+		return err
 	}
 
 	// 2. Load active locks from runtime.db acquisition_order.
@@ -612,6 +609,10 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	blockedHits := 0
 	deliveredCount := 0
 	var chaseErr error
+	if scope.episodes != nil && len(planned) > 0 && o.pansou == nil {
+		// Registration is not proof of a completed search.
+		chaseErr = fmt.Errorf("盘搜未配置，本次未执行补搜")
+	}
 	sampleHits := make([]string, 0, 3)
 	matchedResources := make([]pansou.ResourceHit, 0)
 	packResources := make([]pansou.ResourceHit, 0)
@@ -625,7 +626,7 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	}
 	if scope.selected != nil {
 		matchedResources = append(matchedResources, *scope.selected)
-	} else if o.pansou != nil && (len(planned) > 0 || triggerSource == "prewarm") {
+	} else if o.pansou != nil && (len(planned) > 0 || (triggerSource == "prewarm" && scope.episodes == nil)) {
 		o.publish("order.stage", map[string]any{
 			"job_id":     jobID,
 			"lane":       string(lane),
@@ -749,7 +750,12 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 		if o.cfg.ShadowMode {
 			msg += "（影子只读）"
 		}
-		o.publish("express.ready", map[string]any{
+		eventType := "express.completed"
+		if deliveredCount > 0 {
+			eventType = "express.ready"
+		}
+		o.publish(eventType, map[string]any{
+			"source":          triggerSource,
 			"job_id":          jobID,
 			"lane":            string(lane),
 			"work_title":      title,
@@ -859,8 +865,8 @@ func (o *Orchestrator) markJobStatus(ctx context.Context, jobID, status, lastErr
 		if summary != nil {
 			raw, _ := json.Marshal(summary)
 			_, err := tx.ExecContext(ctx,
-				`UPDATE job_run SET status = ?, last_error = ?, payload_json = ?, updated_at = ? WHERE id = ?`,
-				status, strings.TrimSpace(lastErr), string(raw), now, jobID,
+				`UPDATE job_run SET status = ?, last_error = ?, payload_json = CASE WHEN dedupe_key LIKE 'gap-refresh:%' THEN json_patch(payload_json,?) ELSE ? END, updated_at = ? WHERE id = ?`,
+				status, strings.TrimSpace(lastErr), string(raw), string(raw), now, jobID,
 			)
 			return err
 		}

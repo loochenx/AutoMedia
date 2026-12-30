@@ -393,10 +393,10 @@ func (o *Orchestrator) executeAutoChase(
 		if err != nil {
 			continue
 		}
-		// Revalidate after acquiring the lock. Another job may have delivered during search.
-		var owned int
-		if err := o.store.Core.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM media_asset WHERE episode_id=? AND status IN ('active','unverified'))`, ep.ID).Scan(&owned); err != nil || owned != 0 {
-			o.finishOrder(context.Background(), ordID, ep.ID, "cancelled", "inventory_changed", "库存已变化，已停止转存")
+		// Recheck inventory, airing and the exact live subscription after a search;
+		// a held order is not permission to submit against an edited scope.
+		if !o.eligibleMissingEpisode(ctx, subID, workCtx.WorkID, ep.ID) {
+			o.finishOrder(context.Background(), ordID, ep.ID, "cancelled", "scope_changed", "订阅范围、播期或库存已变化，已停止转存")
 			continue
 		}
 		orderIDs[ep.ID] = ordID
@@ -452,6 +452,18 @@ func (o *Orchestrator) executeAutoChase(
 			o.log("INFO", "pipeline", fmt.Sprintf("《%s》订阅已归档，中止后续转存尝试", workCtx.Title))
 			break
 		}
+		// Repeat the guard before every external attempt (including after a long
+		// failed candidate). A removed target must not ride along in a shared pack.
+		for id, target := range targets {
+			if !o.eligibleMissingEpisode(ctx, subID, workCtx.WorkID, id) {
+				o.finishOrder(context.Background(), target.OrderID, id, "cancelled", "scope_changed", "订阅范围、播期或库存已变化，已停止转存")
+				delete(targets, id)
+				delete(orderIDs, id)
+			}
+		}
+		if len(targets) == 0 {
+			break
+		}
 		hit := shareHits[attempt]
 		transferID := newJobID("tr")
 		episodes := make([]string, 0, len(targets))
@@ -488,6 +500,18 @@ func (o *Orchestrator) executeAutoChase(
 			RecycleDirPath: recycleRoot,
 			PlayBaseURL:    deps.PlayBaseURL,
 			STRMURLBuilder: strmBuilder,
+			ValidateTarget: func(cbCtx context.Context, target pipeline.EpisodeOrderTarget) error {
+				if !o.eligibleMissingEpisode(cbCtx, subID, workCtx.WorkID, target.CanonicalEpisodeID) {
+					return fmt.Errorf("订阅范围、播期或库存已变化")
+				}
+				var locked bool
+				err := o.store.Runtime.ReadDB().QueryRowContext(cbCtx, `SELECT EXISTS(SELECT 1 FROM acquisition_order WHERE id=? AND work_id=? AND trigger_ref_id=? AND canonical_episode_id=? AND active_lock_key=canonical_episode_id AND status='running')`, target.OrderID, workCtx.WorkID, subID, target.CanonicalEpisodeID).Scan(&locked)
+				if err != nil || !locked {
+					return fmt.Errorf("获取任务状态已变化")
+				}
+				return nil
+			},
+
 			OnEpisodeDelivered: func(cbCtx context.Context, del pipeline.DeliveredEpisode) error {
 				if err := o.persistDeliveredAsset(context.WithoutCancel(cbCtx), workCtx.WorkID, transferID, del); err != nil {
 					slog.Warn("failed to persist delivered media_asset", "episode", del.CanonicalEpisodeID, "error", err)
@@ -521,6 +545,20 @@ func (o *Orchestrator) executeAutoChase(
 				}
 				break
 			}
+			if errors.Is(err, pipeline.ErrTargetScopeChanged) {
+				// No remote submission occurred. Stop the complete batch rather than
+				// resending a different target set under the old intent.
+				lastFailure = fmt.Errorf("订阅范围、播期或库存已变化，已停止本轮转存")
+				for epID, ordID := range orderIDs {
+					if !o.eligibleMissingEpisode(ctx, subID, workCtx.WorkID, epID) {
+						o.finishOrder(context.Background(), ordID, epID, "cancelled", "scope_changed", "订阅范围、播期或库存已变化，已停止转存")
+						delete(orderIDs, epID)
+						delete(targets, epID)
+					}
+				}
+				return totalDelivered, lastFailure
+			}
+
 			if errors.Is(err, pipeline.ErrTransferIdempotentConflict) {
 				// Already submitting/polling/completed for this share link; skip without double-submitting.
 				continue
@@ -756,4 +794,18 @@ func (o *Orchestrator) recordDeadLink(ctx context.Context, link, reasonCode stri
 		`, link, reasonCode, now)
 		return err
 	})
+}
+
+// Re-read live local facts before an external submission; this is intentionally
+// fail-closed. Never inspect remote files in order to determine eligibility.
+func (o *Orchestrator) eligibleMissingEpisode(ctx context.Context, subID, workID, episodeID string) bool {
+	var ok bool
+	err := o.store.Core.ReadDB().QueryRowContext(ctx, `
+ SELECT EXISTS(SELECT 1 FROM media_episode e JOIN subscription s ON s.work_id=e.work_id AND s.status='active'
+ JOIN media_work w ON w.id=e.work_id
+ WHERE s.id=? AND e.id=? AND e.work_id=? AND (w.media_type='movie' OR (`+pipeline.MatchesScopeSQL+`))
+ AND `+pipeline.ValidAirDateSQL+` AND e.air_date<=?
+ AND NOT EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status IN ('active','unverified')))
+ `, subID, episodeID, workID, pipeline.SubscriptionToday()).Scan(&ok)
+	return err == nil && ok
 }

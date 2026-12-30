@@ -140,3 +140,12 @@ CREATE TABLE IF NOT EXISTS app_config (
     updated_at  TEXT NOT NULL,
     PRIMARY KEY (section, key)
 );
+
+-- Written only when the operator explicitly changes console account settings.
+CREATE TABLE IF NOT EXISTS console_account (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    username TEXT NOT NULL,
+    generation TEXT NOT NULL,
+    salt BLOB NOT NULL,
+    verifier BLOB NOT NULL
+);

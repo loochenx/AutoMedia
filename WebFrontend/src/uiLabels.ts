@@ -6,6 +6,7 @@ export const stateLabels: Record<string, string> = {
   invalid: "无效",
   ok: "正常",
   unverified: "未核验",
+  unknown: "未验证",
   unknown_signature: "签名未知",
   unsigned: "未签名",
   foreign: "外部来源",
@@ -162,6 +163,11 @@ export const transferReviewLabels = {
 } as const;
 
 const transferStateLabels: Record<string, string> = {
+  preparing: "准备中",
+  polling: "正在确认结果",
+  unknown_remote: "远端结果未确认",
+  ready: "待整理",
+  cleaned: "临时文件已清理",
   submitted: "115 已受理",
   prior_result_unverified: "已有下载记录，结果待核实",
   submission_unknown: "提交结果未确认",

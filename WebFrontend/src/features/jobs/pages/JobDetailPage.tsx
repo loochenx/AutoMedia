@@ -149,7 +149,10 @@ export function JobDetailPage() {
   const review = episodeReviewAction(job);
   const waitAction = resourceWaitAction(job);
   const originalTransferReview = tracksOriginalTransfer(job);
-  const diagnosticUrl = `/api/v1/jobs/${encodeURIComponent(job.id)}/diagnostics`;
+  // A new order may arrive after the detail loaded. Follow the specific receipt
+  // displayed on screen, not the episode alias a second time.
+  const diagnosticId = job.kind === "acquisition_order" && job.domainTaskId ? `order:${job.domainTaskId}` : job.id;
+  const diagnosticUrl = `/api/v1/jobs/${encodeURIComponent(diagnosticId)}/diagnostics`;
   const inSearch = searchIsCurrent(job);
   // A previous search stays useful as history, not as the live transfer status.
   const hiddenSearchWork = job.episodeWork?.kind === "search" && (!inSearch || channelSearchHistory(job.episodeWork));
@@ -260,11 +263,11 @@ export function JobDetailPage() {
           {inSearch && checkOnly ? <Button variant="outline" disabled={action.busy} onClick={() => void action.run(async () => {
             if (!job.domainTaskId) return null;
             const current = await checkEpisodeSearch([job.domainTaskId]);
-            if (current) setAccepted({ owner: jobId, id: current.jobId });
+            setAccepted(current?.jobId ? { owner: jobId, id: current.jobId } : null);
             setUncertainJob(null);
             void refreshEpisodeViews(queryClient);
             return current;
-          }, result => result ? "已确认补搜接单" : "尚未找到接单记录，可用同一请求再次确认提交")}>查看提交结果</Button>
+          }, result => result?.archivedJobIds?.length && !result.jobId ? "原补搜已登记，作业历史已清理" : result ? "已确认补搜接单" : "尚未找到接单记录，可用同一请求再次确认提交")}>查看提交结果</Button>
             : workPending || waitsAutomatically ? null
             : review && !review.record ? <Button variant="default" onClick={() => openEpisodeAction(review.href)}>{review.label}</Button>
             : review?.record ? readRecord
@@ -273,14 +276,15 @@ export function JobDetailPage() {
             : job.canSearchGap && job.domainTaskId ? <Button variant={job.resourceWait?.nextSearchAt ? "ghost" : "default"} disabled={action.busy} onClick={() => void action.run(async () => {
               try {
                 const accepted = await queueEpisodeSearch([job.domainTaskId!]);
-                setAccepted({ owner: jobId, id: accepted.jobId });
+                setAccepted(accepted.jobId ? { owner: jobId, id: accepted.jobId } : null);
+                return accepted;
               } catch (error) {
                 if (error instanceof Error && error.cause) setUncertainJob(jobId);
                 throw error;
               } finally {
                 void refreshEpisodeViews(queryClient);
               }
-            }, "补搜已登记")}>{action.busy ? "正在提交…" : "补搜本集"}</Button>
+            }, result => result.archivedJobIds?.length && !result.jobId ? "原补搜已登记，作业历史已清理" : "补搜已登记")}>{action.busy ? "正在提交…" : "补搜本集"}</Button>
             : job.canRetry && !review ? <Button variant="default" disabled={action.busy}
               onClick={() => requestJobRetry(job, confirmation.ask, () => void act(`/api/v1/jobs/${encodeURIComponent(job.id)}/retry`))}>
               {action.busy ? "正在提交…" : jobRetryLabel(job)}

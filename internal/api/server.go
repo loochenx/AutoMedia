@@ -42,12 +42,11 @@ type Server struct {
 	version      string
 }
 
+// Public health is intentionally limited to process state. Provider details
+// belong on the authenticated circuit endpoint.
 type HealthResponse struct {
-	Status   string              `json:"status"`
-	Version  string              `json:"version"`
-	Draining bool                `json:"draining"`
-	Lanes    []string            `json:"lanes"`
-	Pan115   pan115.CircuitState `json:"pan115"`
+	Status  string `json:"status"`
+	Version string `json:"version"`
 }
 
 type DryRunRequest struct {
@@ -109,11 +108,11 @@ func (s *Server) AttachLogBuffer(b *logbuf.Buffer) {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v7/health", s.handleHealth)
-	s.mux.Handle("GET /api/v7/events", s.sse)
-	s.mux.HandleFunc("POST /api/v7/diagnostics/dry-run", s.handleDryRun)
-	s.mux.HandleFunc("POST /api/v7/diagnostics/export", s.handleDiagnosticExport)
-	s.mux.HandleFunc("GET /api/v7/pan115/circuit", s.handleCircuitState)
-	s.mux.HandleFunc("POST /api/v7/pan115/circuit/reset", s.handleCircuitReset)
+	s.mux.HandleFunc("GET /api/v7/events", s.withV6Auth(s.handleConsoleEvents))
+	s.mux.HandleFunc("POST /api/v7/diagnostics/dry-run", s.withV6Auth(s.handleDryRun))
+	s.mux.HandleFunc("POST /api/v7/diagnostics/export", s.withV6Auth(s.handleDiagnosticExport))
+	s.mux.HandleFunc("GET /api/v7/pan115/circuit", s.withV6Auth(s.handleCircuitState))
+	s.mux.HandleFunc("POST /api/v7/pan115/circuit/reset", s.withV6Auth(s.handleCircuitReset))
 	s.registerV6CompatRoutes()
 	if s.webDistDir != "" {
 		s.mux.HandleFunc("/", s.handleSPA)
@@ -148,17 +147,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	if s.lifecycle.IsDraining() {
 		status = "draining"
 	}
-	var cs pan115.CircuitState
-	if s.panCoord != nil {
-		cs = s.panCoord.State()
-	}
-	WriteJSON(w, http.StatusOK, HealthResponse{
-		Status:   status,
-		Version:  s.version,
-		Draining: s.lifecycle.IsDraining(),
-		Lanes:    []string{"express", "unattended"},
-		Pan115:   cs,
-	})
+	WriteJSON(w, http.StatusOK, HealthResponse{Status: status, Version: s.version})
 }
 
 func (s *Server) handleDryRun(w http.ResponseWriter, r *http.Request) {

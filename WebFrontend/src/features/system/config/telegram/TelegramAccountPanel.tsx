@@ -84,13 +84,18 @@ export function TelegramAccount() {
   const action = useActionFeedback();
   const confirmation = useConfirm();
   const { account, authorized } = useTelegramAccount();
+  const loggingOut = account.data?.status === "logging_out";
+  const logoutFailed = account.data?.status === "logout_failed";
+  const stateError = typeof account.data?.error === "string" ? account.data.error : "";
   const [qrNonce, setQrNonce] = useState(0);
-  const [qrImageError, setQrImageError] = useState("");
+  const [editCredentials, setEditCredentials] = useState(false);
+  const [failedImage, setFailedImage] = useState("");
+  const qrImage = `/api/v1/telegram/auth/qr/image?t=${qrNonce}&expires=${encodeURIComponent(account.data?.qrExpiresAt ?? "")}`;
 
   const startQr = () =>
     void action.run(async () => {
       const result = await post("/api/v1/telegram/auth/qr");
-      setQrImageError("");
+      setFailedImage("");
       setQrNonce(Date.now());
       await account.refetch();
       return result;
@@ -102,7 +107,7 @@ export function TelegramAccount() {
         <div className="panel-head">
           <h2>Telegram 资源账号</h2>
           <Status
-            value={authorized ? "ok" : account.data?.status === "failed" ? "failed" : "warning"}
+            value={authorized ? "ok" : logoutFailed || account.data?.status === "failed" ? "failed" : "warning"}
             label={TELEGRAM_STATUS_LABELS[account.data?.status || ""] || (authorized ? "已登录" : "未知状态")}
           />
         </div>
@@ -110,49 +115,57 @@ export function TelegramAccount() {
           <Loading />
         ) : account.error ? (
           <ErrorState error={account.error} />
-        ) : authorized ? (
+        ) : authorized || loggingOut || logoutFailed ? (
           <div className="detail-stack">
             {confirmation.element}
-            <p className="form-hint">只读频道链接，不发消息。</p>
+            {authorized && <p className="form-hint">只读频道链接，不发消息。</p>}
             <div className="button-row">
               <Button variant="destructive" type="button"
-                disabled={action.busy}
+                disabled={action.busy || loggingOut}
                 onClick={() => confirmation.ask({
                   title: "注销 Telegram 账号？",
                   message: "注销后将停止同步资源频道，重新登录后才能继续。",
                   confirmLabel: "确认注销",
                   danger: true,
                   onConfirm: () => void action.run(async () => {
-                    const result = await post("/api/v1/telegram/auth/logout");
-                    await Promise.all([account.refetch(), client.invalidateQueries({ queryKey: ["telegram-channels"] })]);
-                    return result;
+                    try {
+                      return await post("/api/v1/telegram/auth/logout");
+                    } finally {
+                      await Promise.all([account.refetch(), client.invalidateQueries({ queryKey: ["telegram-channels"] })]);
+                    }
                   }, "已注销"),
                 })}
               >
-                <LogOut size={16} />注销
+                <LogOut size={16} />{logoutFailed ? "重试注销" : "注销"}
               </Button>
             </div>
           </div>
         ) : (
           <div className="qr-login">
-            {!account.data?.configured && (
+            {account.data?.configured && !["pending", "connecting", "password_required", "waiting_scan", "waiting_confirm", "needs_2fa"].includes(account.data?.status ?? "") && (
+              <Button type="button" variant="ghost" aria-expanded={editCredentials} onClick={() => setEditCredentials(value => !value)}>
+                {editCredentials ? "收起 API 凭据" : "修改 API 凭据"}
+              </Button>
+            )}
+            {(!account.data?.configured || editCredentials) && (
               <TelegramCredentials
-                onDone={() => {
-                  void account.refetch();
+                onDone={async () => {
+                  setEditCredentials(false);
+                  await account.refetch();
                 }}
               />
             )}
-            <Button type="button" disabled={!account.data?.configured || action.busy} onClick={startQr}>
+            <Button type="button" disabled={!account.data?.configured || action.busy || editCredentials} onClick={startQr}>
               <QrCode size={16} />
               {action.busy ? "连接中…" : "生成二维码"}
             </Button>
-            {qrImageError && <ActionNotice feedback={{ tone: "error", message: qrImageError }} />}
+            {failedImage === qrImage && <ActionNotice feedback={{ tone: "error", message: "二维码加载失败，请重新生成" }} />}
             {["pending", "waiting_scan", "waiting_confirm"].includes(account.data?.status || "") && (
               <img
-                key={qrNonce}
-                src={`/api/v1/telegram/auth/qr/image?t=${qrNonce}`}
+                key={qrImage}
+                src={qrImage}
                 alt="Telegram 登录二维码"
-                onError={() => setQrImageError("二维码加载失败，请重新生成")}
+                onError={() => setFailedImage(qrImage)}
               />
             )}
             {["password_required", "needs_2fa"].includes(account.data?.status || "") && (
@@ -164,6 +177,7 @@ export function TelegramAccount() {
             )}
           </div>
         )}
+        {!action.feedback && stateError && <ActionNotice feedback={{ tone: "error", message: stateError }} />}
         <ActionNotice feedback={action.feedback} />
       </CardSection>
     </div>

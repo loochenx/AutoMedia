@@ -1171,6 +1171,10 @@
       },
       "ConnectionStatus": {
         "properties": {
+          "driveManagementMode": {
+            "enum": ["deployment", "web"],
+            "type": "string"
+          },
           "pan115": {
             "items": {
               "$ref": "#/components/schemas/Pan115Connection"
@@ -4703,6 +4707,17 @@
               }
             ],
             "title": "Watchreason"
+          },
+          "searchTargetId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Searchtargetid"
           }
         },
         "required": [
@@ -4723,6 +4738,10 @@
       },
       "GapJob": {
         "properties": {
+          "requestId": {
+            "type": "string",
+            "description": "Stable key to read this receipt after removable job history is cleaned."
+          },
           "acceptedCount": {
             "title": "Acceptedcount",
             "type": "integer"
@@ -4730,6 +4749,20 @@
           "jobId": {
             "title": "Jobid",
             "type": "string"
+          },
+          "jobIds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Jobids",
+            "type": "array"
+          },
+          "archivedJobIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Archivedjobids"
           }
         },
         "required": [
@@ -7279,6 +7312,9 @@
           "clearableFailedCount": {
             "title": "Clearablefailedcount",
             "type": "integer"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/JobCounts"
           },
           "decisionDeepLinks": {
             "anyOf": [
@@ -28667,7 +28703,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {

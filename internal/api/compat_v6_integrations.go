@@ -2,15 +2,16 @@ package api
 
 import (
 	"context"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type persistedExternalSource struct {
@@ -41,7 +42,6 @@ type persistedPlayerSubSettings struct {
 	SessionsRevokedAt string `json:"sessionsRevokedAt,omitempty"`
 	UpdatedAt         string `json:"updatedAt,omitempty"`
 }
-
 
 var validEnclosurePathRe = regexp.MustCompile(`^/[A-Za-z0-9_~.-]+(?:/[A-Za-z0-9_~.-]+)*$`)
 
@@ -83,6 +83,11 @@ func (s *Server) registerV6IntegrationRoutes() {
 // --- Account Update ---
 
 func (s *Server) handleV6AuthAccountUpdate(w http.ResponseWriter, r *http.Request) {
+	if !s.v6.startCredentialCheck(w) {
+		return
+	}
+	defer func() { <-s.v6.credentialChecks }()
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	var req struct {
 		Username        string `json:"username"`
 		CurrentPassword string `json:"currentPassword"`
@@ -92,24 +97,37 @@ func (s *Server) handleV6AuthAccountUpdate(w http.ResponseWriter, r *http.Reques
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "账号参数格式不正确"})
 		return
 	}
+	a, err := s.v6.account(r.Context())
+	if err != nil {
+		consoleUnavailable(w)
+		return
+	}
 	newUser := strings.TrimSpace(req.Username)
 	if newUser == "" {
-		newUser = s.v6.adminUser
+		newUser = a.username
 	}
-	if subtle.ConstantTimeCompare([]byte(req.CurrentPassword), []byte(s.v6.adminPass)) != 1 {
-		WriteJSON(w, http.StatusUnauthorized, map[string]string{"detail": "当前密码不正确"})
+	if !s.v6.matches(a, req.CurrentPassword) {
+		// The session was authenticated by withV6Auth; a wrong current
+		// password is a validation error, not a global sign-out signal.
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "当前密码不正确"})
 		return
 	}
-	if strings.TrimSpace(req.NewPassword) != "" && len(req.NewPassword) < 6 {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "新密码长度至少 6 位"})
+	password := req.NewPassword
+	if password == "" {
+		password = req.CurrentPassword
+	} else if n := utf8.RuneCountInString(password); n < 12 || n > 256 {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "新密码应为 12 至 256 个字符"})
 		return
 	}
-	s.v6.mu.Lock()
-	s.v6.adminUser = newUser
-	if strings.TrimSpace(req.NewPassword) != "" {
-		s.v6.adminPass = req.NewPassword
+	if err := s.v6.changeAccount(r.Context(), a, newUser, password); err != nil {
+		if errors.Is(err, errAccountChanged) {
+			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "账号已更改，请重新登录"})
+			return
+		}
+		consoleUnavailable(w)
+		return
 	}
-	s.v6.mu.Unlock()
+	http.SetCookie(w, consoleCookie(r, "", -1))
 
 	s.logEvent("info", "auth", fmt.Sprintf("管理员账号已更新（%s）", newUser))
 	WriteJSON(w, http.StatusOK, map[string]any{
@@ -125,7 +143,7 @@ func (s *Server) handleV6Drive115ShadowBlocked(actionName string) http.HandlerFu
 		if s.isShadowMode() {
 			s.logEvent("warning", "shadow", fmt.Sprintf("影子模式已拦截 %s", actionName))
 			WriteJSON(w, http.StatusConflict, map[string]string{
-				"detail": fmt.Sprintf("影子只读模式已保护：%s涉及 115/外部账号凭证或写操作，当前实例已禁用", actionName),
+				"detail": fmt.Sprintf("影子只读模式未启用%s", actionName),
 			})
 			return
 		}
@@ -133,51 +151,18 @@ func (s *Server) handleV6Drive115ShadowBlocked(actionName string) http.HandlerFu
 	}
 }
 
-func (s *Server) handleV6Drive115Folders(w http.ResponseWriter, _ *http.Request) {
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式未加载 115 Cookie，无法浏览实时网盘目录",
-		})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"cid":     "0",
-		"folders": []any{},
-	})
+// The current Go worker gets its 115 configuration at deployment time. Without
+// a per-account probe, empty listings and successful checks are not evidence.
+func (s *Server) handleV6Drive115Folders(w http.ResponseWriter, r *http.Request) {
+	s.handleV6Drive115ShadowBlocked("115 目录浏览")(w, r)
 }
 
-func (s *Server) handleV6DriveTest(w http.ResponseWriter, _ *http.Request) {
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式未加载 115 Cookie，已跳过实盘账号连通性测试",
-		})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"ok":              true,
-		"credentialValid": true,
-	})
+func (s *Server) handleV6DriveTest(w http.ResponseWriter, r *http.Request) {
+	s.handleV6Drive115ShadowBlocked("115 账号检查")(w, r)
 }
 
 func (s *Server) handleV6DriveCapabilitiesCheck(w http.ResponseWriter, r *http.Request) {
-	driveID := strings.TrimSpace(r.PathValue("drive_id"))
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式未加载 115 Cookie，已跳过实盘能力探测",
-		})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"driveId":             driveID,
-		"capabilityCheckedAt": time.Now().UTC().Format(time.RFC3339),
-		"capabilities": map[string]string{
-			"account":        "ok",
-			"files":          "ok",
-			"folders":        "ok",
-			"receiveHistory": "ok",
-			"shareReceive":   "ok",
-		},
-	})
+	s.handleV6Drive115ShadowBlocked("115 能力检查")(w, r)
 }
 
 // --- External Sources ---
@@ -570,7 +555,7 @@ func (s *Server) handleV6PlayerSubscriptionsGet(w http.ResponseWriter, r *http.R
 		"enabled":           cfg.Enabled,
 		"allowRemove":       cfg.AllowRemove,
 		"name":              cfg.Name,
-		"username":          s.v6.adminUser,
+		"username":          consolePrincipal(r).Username,
 		"tokenLifetimeDays": cfg.TokenLifetimeDays,
 	})
 }
@@ -610,7 +595,7 @@ func (s *Server) handleV6PlayerSubscriptionsPut(w http.ResponseWriter, r *http.R
 		"enabled":           cfg.Enabled,
 		"allowRemove":       cfg.AllowRemove,
 		"name":              cfg.Name,
-		"username":          s.v6.adminUser,
+		"username":          consolePrincipal(r).Username,
 		"tokenLifetimeDays": cfg.TokenLifetimeDays,
 	})
 }

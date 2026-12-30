@@ -4429,6 +4429,8 @@ export interface components {
         };
         /** ConnectionStatus */
         ConnectionStatus: {
+            /** @enum {string} */
+            driveManagementMode?: "deployment" | "web";
             /** Pan115 */
             pan115: components["schemas"]["Pan115Connection"][];
         };
@@ -5400,13 +5402,21 @@ export interface components {
             title: string;
             /** Watchreason */
             watchReason?: string | null;
+            /** Searchtargetid */
+            searchTargetId?: string | null;
         };
         /** GapJob */
         GapJob: {
+            /** @description Stable key to read this receipt after removable job history is cleaned. */
+            requestId?: string;
             /** Acceptedcount */
             acceptedCount: number;
             /** Jobid */
             jobId: string;
+            /** Jobids */
+            jobIds?: string[];
+            /** Archivedjobids */
+            archivedJobIds?: string[];
         };
         /** GapPage */
         GapPage: {
@@ -6121,6 +6131,7 @@ export interface components {
             clearableCount: number;
             /** Clearablefailedcount */
             clearableFailedCount: number;
+            counts?: components["schemas"]["JobCounts"];
             /** Decisiondeeplinks */
             decisionDeepLinks?: boolean | null;
             /** Decisioninbox */
@@ -14495,7 +14506,7 @@ export interface operations {
         };
         responses: {
             /** @description Successful Response */
-            200: {
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };

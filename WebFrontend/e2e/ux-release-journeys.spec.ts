@@ -237,3 +237,59 @@ test("原转存核对默认仅呈现用户原因，原始追踪条目不抢占�
   await page.waitForLoadState("networkidle");
   await expect(page.getByText(marker, { exact: true })).toBeHidden();
 });
+
+test("两个订阅的本页补搜分别给出结果入口，刷新及从第二个作业返回均不丢回执", async ({ page, safeApi }) => {
+  const postPath = "/api/v1/subscriptions/gaps/refresh";
+  const ids=["job:sub-a-run", "job:sub-b-run"];
+  safeApi.onRead(p=>{
+    if(p==="/api/v1/subscriptions/gaps") return {...list,total:2,counts:{...list.counts,waiting:2,review:0},items:
+      ["a","b"].map(k=>({...fixtureGap,title:"示例 "+k,subscriptionId:"sub-"+k,taskId:"ep-"+k,group:"waiting",requiresDecision:false,canSearch:true}))};
+    if(p==="/api/v1/jobs/"+ids[1]) return {id:ids[1],kind:"job",state:"succeeded",title:"第二个补搜结果",events:[]};
+  });
+  safeApi.onWrite(postPath,req=>{
+    expect(req.postDataJSON().taskIds).toEqual(["ep-a","ep-b"]);
+    return {acceptedCount:2,jobId:ids[0],jobIds:ids};
+  });
+  await page.goto("/subscriptions/gaps?filter=waiting");
+  await page.getByRole("button",{name:"补搜本页"}).click();
+  await page.getByRole("button",{name:"开始补搜"}).click();
+  await expect(page.getByText("本轮补搜 · 2 个作业")).toBeVisible();
+  await page.reload();
+  await page.getByText("本轮补搜 · 2 个作业").click();
+  await expect(page.getByRole("link",{name:"查看补搜作业 1"})).toBeVisible();
+  await page.getByRole("link",{name:"查看补搜作业 2"}).click();
+  await expect(page.getByRole("heading",{name:"第二个补搜结果"})).toBeVisible();
+  await page.getByRole("link",{name:/返回.*缺集/}).click();
+  await expect(page.getByText("本轮补搜 · 2 个作业")).toBeVisible();
+  expect(safeApi.writes).toEqual(["POST "+postPath]);
+});
+
+test("重叠订阅只补选中范围；单集和本页都保留持久回执，已清历史不显示假链接",async({page,safeApi})=>{
+  const a="gap:v1:WyJhIiwiZXAiXQ", b="gap:v1:WyJiIiwiZXAiXQ", prefix="/api/v1/subscriptions/gaps/refresh";
+  const requested:string[][]=[]; let n=0;
+  safeApi.onRead((p,url)=>{
+    if(p==="/api/v1/subscriptions/gaps") return {...list,total:2,scope:url.searchParams.has("subscriptionId")?{subscriptionId:"b",season:2,episode:3}:null,counts:{...list.counts,waiting:2},items:
+      [a,b].map((target,i)=>({...fixtureGap,title:i?"订阅乙":"订阅甲",subscriptionId:i?"b":"a",taskId:"ep",searchTargetId:target,group:"waiting",requiresDecision:false,canSearch:true}))};
+    if(p===prefix+"/batch-2") return n===1
+      ? {requestId:"batch-2",acceptedCount:2,jobId:"live-job",jobIds:["live-job"],archivedJobIds:["old-job"]}
+      : {requestId:"batch-2",acceptedCount:2,jobId:"",jobIds:[],archivedJobIds:["old-job","live-job"]};
+    if(p==="/api/v1/jobs/job:live-job") return {id:"job:live-job",kind:"job",state:"succeeded",title:"尚存的补搜作业",events:[]};
+  });
+  safeApi.onWrite(prefix,req=>{
+    requested.push(req.postDataJSON().taskIds);
+    return requested.length===1 ? {acceptedCount:1,jobId:"",jobIds:[],archivedJobIds:["old-single"]} :
+      {requestId:"batch-2",acceptedCount:2,jobId:"live-job",jobIds:["live-job"],archivedJobIds:["old-job"]};
+  });
+  await page.goto("/subscriptions/gaps?filter=waiting&receipt=job:stale&subscriptionId=b&season=2&episode=3");
+  await page.getByRole("button",{name:"补搜本集"}).click();await page.getByRole("button",{name:"开始补搜"}).click();
+  await expect(page.getByText("1 个补搜作业的历史记录已清理，不会重复提交。")).toBeVisible();
+  expect(requested).toEqual([[b]]);expect(new URL(page.url()).searchParams.has("receipt")).toBe(false);
+  await page.reload();await expect(page.getByText(/1 个补搜作业的历史记录已清理/)).toBeVisible();
+  await page.goto("/subscriptions/gaps?filter=waiting");n=1;
+  await page.getByRole("button",{name:"补搜本页"}).click();await page.getByRole("button",{name:"开始补搜"}).click();
+  await expect(page.getByRole("link",{name:"查看本轮补搜"})).toHaveAttribute("href",/live-job/);
+  await expect(page.getByText(/1 个补搜作业的历史记录已清理/)).toBeVisible();expect(requested).toEqual([[b],[a,b]]);
+  n=2;await page.reload();await expect(page.getByText(/2 个补搜作业的历史记录已清理/)).toBeVisible();
+  await expect(page.getByRole("link",{name:"查看本轮补搜"})).toHaveCount(0);
+  expect(safeApi.writes).toEqual(["POST "+prefix,"POST "+prefix]);
+});

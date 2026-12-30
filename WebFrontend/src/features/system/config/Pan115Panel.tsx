@@ -10,6 +10,7 @@ import { dateTimeLabel, stateLabel } from "../../../uiLabels";
 import { api, post } from "../../../api";
 import { ActionNotice, Dialog, Empty, ErrorState, Loading, MoreMenu, Status, useConfirm } from "../../../shared/ui";
 import { markFormSaved, useActionFeedback, useVisiblePollInterval } from "../../../hooks";
+import { useConnectionStatus } from "../../../shared/queries/useConnectionStatus";
 import type { Drive, DriveTestResult, DriveTransferTestResult, Pan115RiskItem } from "../../../types";
 import { Pan115QrBox, qrApps, usePan115QrLogin } from "./usePan115QrLogin";
 
@@ -57,6 +58,9 @@ export function Drives() {
     queryKey: ["drives"],
     queryFn: ({ signal }) => api<Drive[]>("/api/v1/drives", { signal }),
   });
+  const management = useConnectionStatus();
+  const deploymentManaged = management.data?.driveManagementMode === "deployment";
+  const webActions = management.isSuccess && !deploymentManaged;
   const risk = useQuery({
     queryKey: ["115-risk"],
     queryFn: ({ signal }) => api<Pan115RiskItem[]>("/api/v1/drives/115/risk-status", { signal }),
@@ -75,8 +79,10 @@ export function Drives() {
     <CardSection>
       <div className="panel-head">
         <h2>115 网盘</h2>
-        <Button type="button" onClick={() => setAdding(true)}><Plus size={16} />添加网盘</Button>
+        {webActions && <Button type="button" onClick={() => setAdding(true)}><Plus size={16} />添加网盘</Button>}
       </div>
+      {deploymentManaged && <p className="form-hint">在部署配置中管理 115 凭证；网页不能扫码或测试账号。</p>}
+      {management.isError && <ErrorState error={management.error} />}
       {confirmation.element}
       <ActionNotice feedback={action.feedback} />
       {!transferFor && <TransferReceiptNotice receipt={transferReceipt} />}
@@ -105,7 +111,7 @@ export function Drives() {
                   : endpointIssue
                     ? { value: "warning", label: "部分不可用" }
                     : capabilityUnknown
-                      ? { value: "warning", label: "部分能力待检查" }
+                      ? { value: "warning", label: deploymentManaged ? "未验证" : "部分能力待检查" }
                       : { value: "ok", label: "正常" };
             return (
               <article className="list-row drive-row" key={drive.id}>
@@ -113,13 +119,13 @@ export function Drives() {
                   <strong>{drive.name}</strong>
                   <details><summary aria-label={target && `连接详情：${target}`}>连接详情</summary>
                     <p>登录端 {drive.loginApp || "web"}</p>
-                    {drive.capabilities && <p>账号 {stateLabel(drive.capabilities.account)} · 文件 {stateLabel(drive.capabilities.files)} · 目录 {stateLabel(drive.capabilities.folders)} · 接收记录 {stateLabel(drive.capabilities.receiveHistory)} · 分享接收 {stateLabel(drive.capabilities.shareReceive)}</p>}
+                    {drive.capabilities && (capabilityStates.every(value => value === "unknown") ? <p>尚无网盘能力检查记录。</p> : <p>账号 {stateLabel(drive.capabilities.account)} · 文件 {stateLabel(drive.capabilities.files)} · 目录 {stateLabel(drive.capabilities.folders)} · 接收记录 {stateLabel(drive.capabilities.receiveHistory)} · 分享接收 {stateLabel(drive.capabilities.shareReceive)}</p>)}
                     {drive.capabilityCheckedAt && <p>检查于 {dateTimeLabel(drive.capabilityCheckedAt)}</p>}
                     {typeof state?.queueDepth === "number" && state.queueDepth > 0 && <p>排队 {state.queueDepth} 项</p>}
                   </details>
                 </div>
                 <Status value={status.value} label={status.label} />
-                <div className="drive-actions">
+                {webActions && <div className="drive-actions">
                   {credentialInvalid || !credentialConfigured
                     ? <DriveCredentialForm drive={drive} target={target} onDone={() => void refresh()} />
                     : <details>
@@ -158,7 +164,7 @@ export function Drives() {
                       }),
                     },
                   ]} />
-                </div>
+                </div>}
               </article>
             );
           })}

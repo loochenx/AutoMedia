@@ -5,10 +5,10 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { JobReceipt, useJobReceipt } from "../features/jobs/components/JobReceipt";
 
-type FixtureOptions = { response?: Promise<{jobId: string}>; next?: string; scopeKeys?: string[] };
+type FixtureOptions = { response?: Promise<{jobId: string; jobIds?: string[]}>; next?: string; scopeKeys?: string[] };
 
 function Fixture({ response, next, scopeKeys = [] }: FixtureOptions) {
-  const {jobId, record}=useJobReceipt(...scopeKeys);
+  const {jobId, jobIds, record}=useJobReceipt(...scopeKeys);
   const location=useLocation();
   const navigate=useNavigate();
   return <>
@@ -17,6 +17,7 @@ function Fixture({ response, next, scopeKeys = [] }: FixtureOptions) {
       else record({jobId:"job:accepted-1"});
     }}>模拟回执</button>
     {next && <button onClick={() => navigate(next)}>换页</button>}
+    <span data-testid="all-receipts">{jobIds.join(",")}</span>
     <span data-testid="address">{location.search}</span>
     <span data-testid="path">{location.pathname}</span>
     <JobReceipt jobId={jobId} />
@@ -94,4 +95,14 @@ it("同一范围的延迟回执保留最新的无关参数", async () => {
   await act(async () => { resolve({ jobId: "accepted-in-scope" }); });
   expect(await screen.findByRole("link", { name: "查看本次结果" })).toHaveAttribute("href", "/jobs/job%3Aaccepted-in-scope");
   expect(screen.getByTestId("address")).toHaveTextContent("?subscriptionId=sub&filter=waiting&display=new&receipt=job%3Aaccepted-in-scope");
+});
+
+it("同一次跨订阅补搜留下所有作业链接，去重且过滤无效值，刷新后仍能查看", async () => {
+  vi.stubGlobal("fetch",vi.fn(async()=>Response.json({state:"succeeded"})));
+  const page = open("/subscriptions/gaps?filter=waiting", {response:Promise.resolve({jobId:"job:a",jobIds:["a","b","https://example.test","b"]})});
+  fireEvent.click(screen.getByRole("button",{name:"模拟回执"}));
+  await screen.findByText("job:a,job:b");
+  const search=screen.getByTestId("address").textContent??"";page.unmount();
+  open("/subscriptions/gaps"+search);
+  expect(screen.getByTestId("all-receipts")).toHaveTextContent("job:a,job:b");
 });

@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
+import { Dialog } from "../../shared/ui/Dialog";
 import { Input } from "@/components/ui/input";
-import { AlertTriangle, CheckCircle2, Command, Loader2, Play, Search, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Loader2, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -48,19 +49,27 @@ export function ExpressLivePill() {
           }
         } catch { /* ignore malformed event */ }
       });
-      source.addEventListener("express.ready", (ev) => {
+      const onCompleted = (ev: Event) => {
         try {
           const parsed = JSON.parse((ev as MessageEvent).data);
           const p = parsed?.payload || {};
+          // Older per-transfer receipts used "count". Never confuse a job's
+          // aggregate count (which includes pre-existing files) with deliveries.
+          const count = p.delivered_count ?? (p.transfer_id && !p.job_id ? p.count : undefined);
+          const delivered = ev.type === "express.ready" && Number.isSafeInteger(count) && count > 0;
+          const hasJob = typeof p.job_id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(p.job_id);
+          if (!hasJob && !delivered) return;
           setActivity({
             kind: "ready",
-            title: "已可播放",
-            message: String(p.message || "STRM 已生成，可在 Emby 中播放"),
-            actionLabel: "查看媒体库",
-            actionPath: "/library",
+            title: delivered ? "已入库" : p.source === "prewarm" ? "补搜完成" : "作业已完成",
+            message: delivered ? `本次入库 ${count} 集` : count === 0 ? "本次没有新入库的文件" : "可在作业详情查看结果",
+            actionLabel: hasJob ? "查看作业" : delivered ? "查看媒体库" : undefined,
+            actionPath: hasJob ? `/jobs/job:${p.job_id}` : delivered ? "/library" : undefined,
           });
         } catch { /* ignore malformed event */ }
-      });
+      };
+      source.addEventListener("express.ready", onCompleted);
+      source.addEventListener("express.completed", onCompleted);
       source.addEventListener("pan115.circuit", (ev) => {
         try {
           const parsed = JSON.parse((ev as MessageEvent).data);
@@ -78,10 +87,8 @@ export function ExpressLivePill() {
           }
         } catch { /* ignore malformed event */ }
       });
-      source.onerror = () => {
-        // Avoid noisy reconnect loops when v7 SSE endpoint is absent.
-        source?.close();
-      };
+      // Native EventSource reconnects transient failures. The browser stops
+      // on permanent responses such as 404; closing on any error drops live updates.
     } catch { /* optional SSE */ }
     return () => { source?.close(); };
   }, []);
@@ -89,16 +96,21 @@ export function ExpressLivePill() {
   // Global Cmd+K / Ctrl+K quick command palette
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      // close() dispatches a deferred close event; settle this keyboard
+      // shortcut immediately so Escape followed by Cmd+K can reopen the palette.
+      if (cmdOpen && e.key === "Escape" && e.target instanceof Element && e.target.closest('dialog[aria-label="快捷命令"]')) {
+        e.preventDefault(); setCmdOpen(false); return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (!cmdOpen && document.querySelector("dialog[open]")) return;
         e.preventDefault();
         setCmdOpen(open => !open);
         setQuery("");
-      } else if (e.key === "Escape" && cmdOpen) {
-        setCmdOpen(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [cmdOpen]);
 
   const filtered = useMemo(() => {
@@ -129,7 +141,6 @@ export function ExpressLivePill() {
             variant={activity.kind === "ready" ? "default" : "outline"}
             onClick={() => { navigate(activity.actionPath!); setActivity(null); }}
           >
-            {activity.kind === "ready" && <Play className="mr-1 h-3 w-3" />}
             {activity.actionLabel}
           </Button>
         )}
@@ -140,29 +151,16 @@ export function ExpressLivePill() {
     )}
 
     {cmdOpen && (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="快捷命令面板"
-        className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-24 backdrop-blur-xs"
-        onClick={() => setCmdOpen(false)}
-      >
-        <div
-          className="w-full max-w-md overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
-          onClick={e => e.stopPropagation()}
-        >
-          <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
-            <Search className="h-4 w-4 text-muted-foreground" />
-            <Input
-              autoFocus
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-              placeholder="输入命令或页面名称…"
-              className="h-auto border-0 bg-transparent px-0 py-0 shadow-none focus-visible:ring-0"
-            />
-            <span className="inline-flex items-center gap-0.5 rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
-              <Command className="h-2.5 w-2.5" />K
-            </span>
+      <Dialog title="快捷命令" initialFocus="input" presentation="sheet" onClose={() => setCmdOpen(false)}>
+          <div className="filter-search">
+            <Search size={16} aria-hidden="true" />
+            <Input value={query} onChange={e => setQuery(e.target.value)}
+              aria-label="搜索快捷入口" placeholder="搜索快捷入口"
+              onKeyDown={e => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && filtered.length === 1) {
+                  e.preventDefault(); setCmdOpen(false); navigate(filtered[0].path);
+                }
+              }} />
           </div>
           <div className="max-h-72 overflow-y-auto p-1.5">
             {filtered.length === 0 ? (
@@ -179,8 +177,7 @@ export function ExpressLivePill() {
               </Button>
             ))}
           </div>
-        </div>
-      </div>
+      </Dialog>
     )}
   </>;
 }
