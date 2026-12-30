@@ -10,6 +10,7 @@ import (
 
 	"automedia/internal/catalogrecovery"
 	"automedia/internal/migration"
+	"automedia/internal/storage/schema"
 )
 
 func main() {
@@ -22,7 +23,23 @@ func main() {
 	signingKey := flag.String("signing-key", "", "existing v6 strm-sign.key")
 	catalogOnly := flag.Bool("catalog-only", false, "compare offline v6 backup against an existing v7 core snapshot; never enqueue work")
 	cutoff := flag.String("catalog-as-of", "", "archive capture time in RFC3339 with timezone (required for --catalog-only)")
+	missingOnly := flag.Bool("missing-only", false, "existing-catalog repair: include only exact missing episodes, never inventory")
+	expected := flag.Int("expected-count", 0, "independently approved number of missing records")
+	planOut := flag.String("write-manifest", "", "preview only: create review manifest (new file; no overwrite)")
+	planIn := flag.String("manifest", "", "exact reviewed missing-only manifest")
+	planSum := flag.String("manifest-sha256", "", "digest independently recorded when approving the manifest")
 	flag.Parse()
+	fail := func(msg string) { fmt.Fprintln(os.Stderr, msg); os.Exit(2) }
+	if *catalogOnly {
+		if !*missingOnly || *expected <= 0 {
+			fail("--catalog-only requires --missing-only and --expected-count > 0")
+		}
+		if (*planIn == "") != (*planSum == "") || (*planOut != "" && (*planIn != "" || !*dryRun)) || (!*dryRun && *planIn == "") {
+			fail("use --write-manifest with dry-run; supply --manifest and --manifest-sha256 to compare or apply")
+		}
+	} else if *missingOnly || *expected != 0 || *planIn != "" || *planOut != "" || *planSum != "" {
+		fail("missing-only repair flags require --catalog-only")
+	}
 
 	if *v6DB == "" {
 		fmt.Fprintln(os.Stderr, "usage: automedia-migrate --v6-db <path> [--v7-dir <dir>] [--dry-run=true|false]")
@@ -36,18 +53,46 @@ func main() {
 	if *cutoff != "" {
 		var err error
 		captured, err = time.Parse(time.RFC3339, *cutoff)
-		if err != nil || captured.After(time.Now()) {
+		if err != nil || schema.CanonicalCreationTime(*cutoff) == "" || captured.After(time.Now()) {
 			fmt.Fprintln(os.Stderr, "invalid source snapshot time")
 			os.Exit(2)
 		}
 	}
 	if *catalogOnly {
-		r, err := catalogrecovery.Existing(ctx, *v6DB, *v7Dir, *dryRun, captured)
+		opts := catalogrecovery.MissingOptions{Expected: *expected, ApprovedSHA256: *planSum}
+		if *planIn != "" {
+			b, err := os.ReadFile(*planIn)
+			if err != nil {
+				fail(err.Error())
+			}
+			opts.Approved = b
+		}
+		r, err := catalogrecovery.ExistingMissing(ctx, *v6DB, *v7Dir, *dryRun, captured, opts)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		json.NewEncoder(os.Stdout).Encode(r)
+		if *planOut != "" {
+			raw, err := r.Manifest.Bytes()
+			if err != nil {
+				fail(err.Error())
+			}
+			f, err := os.OpenFile(*planOut, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			if err != nil {
+				fail(err.Error())
+			}
+			_, w := f.Write(raw)
+			cl := f.Close()
+			if w != nil {
+				fail(w.Error())
+			}
+			if cl != nil {
+				fail(cl.Error())
+			}
+		}
+		if err = json.NewEncoder(os.Stdout).Encode(r); err != nil {
+			fail(err.Error())
+		}
 		return
 	}
 	var media *migration.MediaPaths

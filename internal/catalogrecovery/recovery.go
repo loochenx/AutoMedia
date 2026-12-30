@@ -173,7 +173,34 @@ func sameCreationInstant(src, dst string) bool {
 	return a != "" && a == b
 }
 
-// Project checks current destination identity/scope before inserting only
+type targetScope struct {
+	created   string
+	season    sql.NullInt64
+	start     int
+	episodeID string
+	present   bool
+}
+
+func currentScope(ctx context.Context, tx *sql.Tx, e Episode) (targetScope, bool, error) {
+	var t targetScope
+	err := tx.QueryRowContext(ctx, `SELECT CAST(s.created_at AS TEXT),s.season_number,`+pipeline.ScopeStartSQL+`,coalesce((SELECT id FROM media_episode
+ WHERE work_id=w.id AND season_number=? AND episode_number=?),''),EXISTS(SELECT 1 FROM media_episode m JOIN media_asset a
+ ON a.episode_id=m.id AND a.work_id=m.work_id AND a.status='active'
+ WHERE m.work_id=w.id AND m.season_number=? AND m.episode_number=?) FROM subscription s JOIN media_work w ON w.id=s.work_id
+ WHERE s.id=? AND w.id=? AND w.id='tv:'||w.primary_tmdb_id AND w.media_type='tv' AND s.status='active'
+ AND json_valid(s.quality_policy_json) AND (s.season_number IS NULL OR s.season_number=?) AND ?>=`+pipeline.ScopeStartSQL+`
+ AND NOT EXISTS(SELECT 1 FROM work_external_anchor a WHERE a.provider='tmdb_alias' AND a.external_id=cast(w.primary_tmdb_id AS text) AND a.primary_work_id!=w.id AND a.state='active')`, e.Season, e.Number, e.Season, e.Number, e.Sub, e.Work, e.Season, e.Number).Scan(&t.created, &t.season, &t.start, &t.episodeID, &t.present)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, false, nil
+	}
+	if err != nil {
+		return t, false, err
+	}
+	t.created = schema.CanonicalCreationTime(t.created)
+	return t, sameCreationInstant(e.Created, t.created), nil
+}
+
+// Project is for fresh shadow migration only. It checks current destination identity/scope before inserting only
 // missing catalog metadata. Never changes a canonical episode, asset or order.
 func Project(ctx context.Context, tx *sql.Tx, eps []Episode, dry bool) (Report, error) {
 	r := Report{Eligible: len(eps), DryRun: dry}
@@ -185,19 +212,11 @@ func Project(ctx context.Context, tx *sql.Tx, eps []Episode, dry bool) (Report, 
 		return r, fmt.Errorf("target catalog schema unavailable")
 	}
 	for _, e := range eps {
-		var destinationCreated string
-		var present bool
-		err := tx.QueryRowContext(ctx, `SELECT CAST(s.created_at AS TEXT),EXISTS(SELECT 1 FROM media_episode m JOIN media_asset a
- ON a.episode_id=m.id AND a.work_id=m.work_id AND a.status='active'
- WHERE m.work_id=w.id AND m.season_number=? AND m.episode_number=?) FROM subscription s JOIN media_work w ON w.id=s.work_id
- WHERE s.id=? AND w.id=? AND w.id='tv:'||w.primary_tmdb_id AND w.media_type='tv' AND s.status='active'
- AND json_valid(s.quality_policy_json) AND (s.season_number IS NULL OR s.season_number=?) AND ?>=`+pipeline.ScopeStartSQL+`
- AND NOT EXISTS(SELECT 1 FROM work_external_anchor a WHERE a.provider='tmdb_alias' AND a.external_id=cast(w.primary_tmdb_id AS text) AND a.primary_work_id!=w.id AND a.state='active')`, e.Season, e.Number, e.Sub, e.Work, e.Season, e.Number).Scan(&destinationCreated, &present)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		t, eligible, err := currentScope(ctx, tx, e)
+		if err != nil {
 			return r, err
 		}
-		eligible := err == nil && sameCreationInstant(e.Created, destinationCreated)
-		destinationCreated = schema.CanonicalCreationTime(destinationCreated)
+		destinationCreated, present := t.created, t.present
 		if eligible && table {
 			var exists bool
 			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM migration_episode_evidence WHERE subscription_id=? AND am_creation_utc(subscription_created)=? AND work_id=? AND season_number=? AND episode_number=?)`, e.Sub, destinationCreated, e.Work, e.Season, e.Number).Scan(&exists)
@@ -221,62 +240,6 @@ func Project(ctx context.Context, tx *sql.Tx, eps []Episode, dry bool) (Report, 
 			r.CatalogOnly++
 			r.Missing = append(r.Missing, Coordinate{e.Sub, e.Work, e.Season, e.Number, e.Air})
 		}
-	}
-	return r, nil
-}
-
-// Existing repairs only core.db; unlike full shadow migration this never
-// opens runtime.db or replays config, subscriptions, assets or task histories.
-func Existing(ctx context.Context, v6, dir string, dry bool, captured time.Time) (Report, error) {
-	if captured.IsZero() || captured.After(time.Now()) {
-		return Report{}, errors.New("需要已知且非未来的备份时间")
-	}
-	path := filepath.Join(dir, "core.db")
-	a, e := os.Stat(v6)
-	if e != nil {
-		return Report{}, e
-	}
-	b, e := os.Stat(path)
-	if e != nil {
-		return Report{}, e
-	}
-	if os.SameFile(a, b) {
-		return Report{}, errors.New("source and target must differ")
-	}
-	src, e := OpenSnapshot(ctx, v6, "ro")
-	if e != nil {
-		return Report{}, e
-	}
-	defer src.Close()
-	episodes, e := Read(ctx, src, captured)
-	if e != nil {
-		return Report{}, e
-	}
-	mode := "ro"
-	if !dry {
-		mode = "rw"
-	}
-	dst, e := OpenSnapshot(ctx, path, mode)
-	if e != nil {
-		return Report{}, e
-	}
-	defer dst.Close()
-	tx, e := dst.BeginTx(ctx, nil)
-	if e != nil {
-		return Report{}, e
-	}
-	defer tx.Rollback()
-	if !dry {
-		if _, e = tx.ExecContext(ctx, schema.HistoryCatalog+"\n"+schema.HistoryHold); e != nil {
-			return Report{}, e
-		}
-	}
-	r, e := Project(ctx, tx, episodes, dry)
-	if e != nil {
-		return Report{}, e
-	}
-	if e = tx.Commit(); e != nil {
-		return Report{}, e
 	}
 	return r, nil
 }

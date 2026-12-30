@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -126,6 +127,17 @@ func ImportV6At(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, me
 		Warnings:  make([]string, 0),
 	}
 
+	// A dated full import may project both inventory and missing history.
+	// Never use it as a substitute for a scoped repair on an existing store.
+	if !dryRun && !captured.IsZero() {
+		for _, name := range []string{"core.db", "runtime.db"} {
+			if _, e := os.Lstat(filepath.Join(v7DataDir, name)); e == nil {
+				return report, fmt.Errorf("目标已存在 %s；已有实例只能用 --catalog-only --missing-only 恢复历史目录", name)
+			} else if !errors.Is(e, os.ErrNotExist) {
+				return report, e
+			}
+		}
+	}
 	roDSN := "file:" + filepath.ToSlash(v6DBPath) + "?mode=ro&_pragma=busy_timeout(5000)"
 	var src *sql.DB
 	var err error

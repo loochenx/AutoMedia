@@ -63,7 +63,7 @@ func TestIndependentSnapshotCutoffAndFreshPreview(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e := catalogrecovery.Existing(c, p, dir, true, cut); e == nil {
+	if _, e := catalogrecovery.ExistingMissing(c, p, dir, true, cut, catalogrecovery.MissingOptions{Expected: 1}); e == nil {
 		t.Error("existing accepted WAL")
 	}
 	if _, e := migration.ImportV6At(c, p, t.TempDir(), true, nil, cut); e == nil {

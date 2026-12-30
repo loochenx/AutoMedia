@@ -4,6 +4,7 @@ import (
 	"automedia/internal/catalogrecovery"
 	"automedia/internal/migration"
 	"automedia/internal/storage/db"
+	"automedia/internal/storage/schema"
 	"context"
 	"database/sql"
 	_ "modernc.org/sqlite"
@@ -56,6 +57,9 @@ func TestCatalogModesPreserveMissingAndNeverSeedOrders(t *testing.T) {
 	if err != nil || r.CatalogOnlyAdded != 1 || r.DatedInventory != 1 {
 		t.Fatalf("fresh migration: %+v %v", r, err)
 	}
+	if _, unsafe := migration.ImportV6At(ctx, src, dir, false, nil, captured); unsafe == nil {
+		t.Fatal("dated full import accepted existing catalog instead of manifest-gated repair")
+	}
 	ds, err := db.OpenDualStore(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +97,7 @@ func TestCatalogModesPreserveMissingAndNeverSeedOrders(t *testing.T) {
 	if err = os.WriteFile(core+"-wal", []byte("unmerged fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = catalogrecovery.Existing(ctx, src, dir, true, captured); err == nil {
+	if _, err = catalogrecovery.ExistingMissing(ctx, src, dir, true, captured, catalogrecovery.MissingOptions{Expected: 1}); err == nil {
 		t.Fatal("ignored nonempty WAL")
 	}
 	if err = os.Remove(core + "-wal"); err != nil {
@@ -103,20 +107,45 @@ func TestCatalogModesPreserveMissingAndNeverSeedOrders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = catalogrecovery.Existing(ctx, src, dir, true, captured); err != nil {
+	if _, err = catalogrecovery.ExistingMissing(ctx, src, dir, true, captured, catalogrecovery.MissingOptions{Expected: 1}); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.ReadDir(dir)
 	if err != nil || len(before) != len(after) {
 		t.Fatalf("preview created sidecars: %v -> %v, %v", before, after, err)
 	}
+	opts := catalogrecovery.MissingOptions{Expected: 1}
+	plan, e := catalogrecovery.ExistingMissing(ctx, src, dir, true, captured, opts)
+	if e != nil {
+		t.Fatal(e)
+	}
+	opts.Approved, e = plan.Manifest.Bytes()
+	if e != nil {
+		t.Fatal(e)
+	}
+	opts.ApprovedSHA256 = plan.ManifestSHA256
+	// The repair does not create or change a production schema. A normal
+	// upgrade installs the missing catalog table before approved writes.
+	if _, e = catalogrecovery.ExistingMissing(ctx, src, dir, false, captured, opts); e == nil {
+		t.Fatal("missing schema repaired implicitly")
+	}
+	conn, e := sql.Open("sqlite", core)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = conn.Exec(schema.HistoryCatalog); e != nil {
+		t.Fatal(e)
+	}
+	if e = conn.Close(); e != nil {
+		t.Fatal(e)
+	}
 	for _, a := range []struct {
-		dry   bool
-		count int
-	}{{true, 1}, {true, 1}, {false, 1}, {false, 0}} {
-		out, e := catalogrecovery.Existing(ctx, src, dir, a.dry, captured)
-		if e != nil || out.CatalogOnly != a.count {
-			t.Fatalf("existing: %+v %v", out, e)
+		dry                        bool
+		pending, inserted, already int
+	}{{true, 1, 0, 0}, {false, 1, 1, 0}, {true, 0, 0, 1}, {false, 0, 0, 1}} {
+		out, e := catalogrecovery.ExistingMissing(ctx, src, dir, a.dry, captured, opts)
+		if e != nil || out.WouldInsert != a.pending || out.Inserted != a.inserted || out.AlreadyRestored != a.already || out.ActiveSkipped != 1 || out.ManifestSHA256 != opts.ApprovedSHA256 {
+			t.Fatalf("scoped repair: %+v %v", out, e)
 		}
 	}
 	v, e := os.ReadFile(src)
