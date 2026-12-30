@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 var ErrGuard = errors.New("离线恢复证据或隔离条件不满足，未改动原库")
@@ -51,55 +52,93 @@ type Copy struct {
 	source    configmigration.Source
 	manifest  Manifest
 	pinned    string
+	mu        sync.Mutex
+	committed map[string]committedProof
 }
 
-func readLimited(name string, max int64) ([]byte, error) {
-	f, e := regularRead(name)
+// Open a directory handle as well as the input file: sidecar checks must
+// address the same directory even if the textual path is renamed.
+type pinnedInput struct {
+	root       *os.Root
+	file       *os.File
+	path, name string
+	info       os.FileInfo
+	stamp      fileStamp
+	database   bool
+}
+
+func openPinned(path string, database bool) (*pinnedInput, error) {
+	r, e := os.OpenRoot(filepath.Dir(path))
 	if e != nil {
 		return nil, ErrGuard
 	}
-	defer f.Close()
-	b, e := io.ReadAll(io.LimitReader(f, max+1))
-	if e != nil || int64(len(b)) > max {
+	name := filepath.Base(path)
+	st, e := r.Lstat(name)
+	if e != nil || !st.Mode().IsRegular() {
+		r.Close()
+		return nil, ErrGuard
+	}
+	f, e := r.OpenFile(name, guardedReadFlags, 0)
+	if e != nil {
+		r.Close()
+		return nil, ErrGuard
+	}
+	stamp, e := stableStamp(f)
+	p := &pinnedInput{r, f, path, name, st, stamp, database}
+	if e != nil || !p.stable() {
+		p.close()
+		return nil, ErrGuard
+	}
+	return p, nil
+}
+func (p *pinnedInput) close() { p.file.Close(); p.root.Close() }
+func (p *pinnedInput) stable() bool {
+	opened, e := p.file.Stat()
+	if e != nil || !opened.Mode().IsRegular() || !os.SameFile(p.info, opened) || opened.Size() != p.info.Size() || !opened.ModTime().Equal(p.info.ModTime()) {
+		return false
+	}
+	same := func(st os.FileInfo, err error) bool {
+		return err == nil && st.Mode().IsRegular() && os.SameFile(st, opened)
+	}
+	if !same(p.root.Lstat(p.name)) || !same(os.Lstat(p.path)) {
+		return false
+	}
+	if p.database {
+		for _, sf := range []string{"-wal", "-shm", "-journal"} {
+			if _, e := p.root.Lstat(p.name + sf); !errors.Is(e, os.ErrNotExist) {
+				return false
+			}
+		}
+	}
+	stamp, e := stableStamp(p.file)
+	return e == nil && stamp == p.stamp
+}
+func readLimited(name string, max int64) ([]byte, error) {
+	p, e := openPinned(name, false)
+	if e != nil {
+		return nil, ErrGuard
+	}
+	defer p.close()
+	if p.info.Size() > max {
+		return nil, ErrGuard
+	}
+	b, e := io.ReadAll(io.LimitReader(p.file, max+1))
+	if e != nil || int64(len(b)) != p.info.Size() || !p.stable() {
 		return nil, ErrGuard
 	}
 	return b, nil
 }
-func regularRead(name string) (*os.File, error) {
-	st, e := os.Lstat(name)
-	if e != nil || !st.Mode().IsRegular() {
-		return nil, ErrGuard
-	}
-	f, e := os.Open(name)
-	if e != nil {
-		return nil, ErrGuard
-	}
-	af, e := f.Stat()
-	if e != nil || !os.SameFile(st, af) {
-		f.Close()
-		return nil, ErrGuard
-	}
-	return f, nil
-}
-func noSidecars(name string) bool {
-	for _, sf := range []string{"-wal", "-shm", "-journal"} {
-		if _, e := os.Lstat(name + sf); !errors.Is(e, os.ErrNotExist) {
-			return false
-		}
-	}
-	return true
-}
 func freeze(name, dest, dig string) error {
-	if !strings.HasSuffix(filepath.Base(name), ".frozen.db") || !validDigest.MatchString(dig) || !noSidecars(name) {
+	if !strings.HasSuffix(filepath.Base(name), ".frozen.db") || !validDigest.MatchString(dig) {
 		return ErrGuard
 	}
-	in, e := regularRead(name)
+	p, e := openPinned(name, true)
 	if e != nil {
 		return ErrGuard
 	}
-	defer in.Close()
-	st, e := in.Stat()
-	if e != nil || st.Size() < 100 || st.Size() > 8<<30 {
+	defer p.close()
+	size := p.info.Size()
+	if size < 100 || size > 8<<30 {
 		return ErrGuard
 	}
 	out, e := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -107,10 +146,10 @@ func freeze(name, dest, dig string) error {
 		return ErrGuard
 	}
 	h := sha256.New()
-	_, e = io.Copy(io.MultiWriter(out, h), in)
+	n, copyErr := io.Copy(io.MultiWriter(out, h), io.LimitReader(p.file, size+1))
 	syncErr := out.Sync()
 	closeErr := out.Close()
-	if e != nil || syncErr != nil || closeErr != nil || hex.EncodeToString(h.Sum(nil)) != dig || !noSidecars(name) {
+	if copyErr != nil || n != size || syncErr != nil || closeErr != nil || hex.EncodeToString(h.Sum(nil)) != dig || !p.stable() {
 		return ErrGuard
 	}
 	return nil
@@ -254,7 +293,12 @@ func knownKind(k string) bool {
 // Close(false) discards only this new rehearsal's private temp directory.
 // Close(true) returns the newly created offline COPY; never installs it.
 func (c *Copy) Close(keep bool) (string, error) {
-	if c == nil || c.sql == nil {
+	if c == nil {
+		return "", ErrGuard
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sql == nil {
 		return "", ErrGuard
 	}
 	e := c.sql.Close()

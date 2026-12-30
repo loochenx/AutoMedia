@@ -144,6 +144,7 @@ type Draft struct {
 	// or executable payload exists in this type. These are inert metadata only.
 	Peer, Label, Username, Category, SourceKind, Cron, Zone string
 	Trust, EverySeconds                                     int
+	LegacyScheduleNeedsReview                               bool // evidence only; not an executable v7 rule
 }
 
 func (Draft) MarshalJSON() ([]byte, error) { return nil, ErrSelection }

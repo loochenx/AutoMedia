@@ -213,3 +213,30 @@ func TestEvidenceCASSelectionAndCoverage(t *testing.T) {
 		t.Fatal("missing evidence")
 	}
 }
+
+func TestUnrecognizedScheduleCannotBecomeDraft(t *testing.T) {
+	for _, tc := range []struct {
+		id, cron, zone string
+		decision       Decision
+	}{
+		{"temp.organize", "0 2 * * *", "Asia/Shanghai", Unsupported},
+		{"unknown.operation", "40 4 * * *", "Asia/Shanghai", Unsupported},
+		{"resource.refresh", "15 */12 * * *", "Local", Review},
+		{"subscription.reconcile", "*/30 * * * *", "", Review},
+	} {
+		s, target := baseline()
+		s.ScheduleZone = tc.zone
+		s.Schedules = []Schedule{{tc.id, tc.cron, true}}
+		p, e := Preview(s, target)
+		if e != nil {
+			t.Fatal(e)
+		}
+		key := "operation_schedule:" + hash([]byte(tc.id))
+		if lookup(t, p, key).Decision != tc.decision {
+			t.Fatal("not blocked", tc)
+		}
+		if _, e = Resolve(s, target, p.Binding, []string{key}); !errors.Is(e, ErrSelection) {
+			t.Fatal("unknown schedule became selectable", tc)
+		}
+	}
+}

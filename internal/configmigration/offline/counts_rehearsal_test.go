@@ -92,3 +92,66 @@ func TestRehearse28InertDraftsOnPinnedCopy(t *testing.T) {
 		t.Fatal("source snapshot changed")
 	}
 }
+
+// Defaults from v6.8.0 app/db.py and migrations v19/v54, not a NAS dump.
+// The v7 schedule (including its zone) must NOT replace historical evidence.
+func TestActualV68DefaultCronRetainedOnlyAsInertEvidence(t *testing.T) {
+	ctx := context.Background()
+	in, m := fixture(t)
+	want := map[string]string{"subscription.reconcile": "*/30 * * * *", "resource.refresh": "15 */12 * * *", "temp.organize": "40 4 * * *"}
+	old, e := sql.Open("sqlite", in.V6DB)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for id, cron := range want {
+		if _, e := old.Exec("INSERT INTO automation_schedule VALUES(?,?,1)", id, cron); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e := old.Close(); e != nil {
+		t.Fatal(e)
+	}
+	m.V6.DatabaseSHA256 = sum(bytesFile(t, in.V6DB))
+	m.V6Zone = "Asia/Shanghai"
+	m.V7Zone = "UTC"
+	m.VerifiedCollections["operation_schedule"] = true
+	in.ManifestSHA256 = jsonFile(t, in.Manifest, m)
+	c, e := New(ctx, in)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close(false)
+	p, e := c.Preview(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var keys []string
+	for _, row := range p.Entries {
+		if strings.HasPrefix(row.Key, "operation_schedule:") {
+			if row.Decision != configmigration.DisabledDraft || row.Reason != "preserve_legacy_schedule_for_manual_review" {
+				t.Fatal("not explicit inert review", row)
+			}
+			keys = append(keys, row.Key)
+		}
+	}
+	if len(keys) != 3 {
+		t.Fatal("missing verified defaults", len(keys))
+	}
+	r, e := c.Apply(ctx, p.Binding.PlanID, m.V7Revision, in.V7Instance, keys)
+	if e != nil || r.Drafts != 3 {
+		t.Fatal(r, e)
+	}
+	for id, cron := range want {
+		var raw []byte
+		if e = c.sql.QueryRow("SELECT value_json FROM app_config WHERE section=? AND key=?", draftSection, "operation_schedule:"+sum([]byte(id))).Scan(&raw); e != nil {
+			t.Fatal(e)
+		}
+		var d staged
+		if strict(raw, &d) != nil || d.Cron != cron || d.Zone != m.V6Zone || !d.LegacyScheduleNeedsReview || strings.Contains(string(raw), "enabled") {
+			t.Fatal("not exact inert cron")
+		}
+	}
+	if query(t, c.sql, "SELECT count(*) FROM app_config WHERE section='operation_schedule'") != 0 {
+		t.Fatal("schedule became live")
+	}
+}

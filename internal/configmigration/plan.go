@@ -172,17 +172,27 @@ func collections(s Source, t Target, p *Plan) error {
 			return err
 		}
 	}
+	// The two defaults are NOT equivalent. Preserve known historical cron and
+	// its source zone as inert evidence without translating into the v7 schedule.
+	defaults := map[string][2]string{
+		"subscription.reconcile": {"*/30 * * * *", "*/15 * * * *"},
+		"resource.refresh":       {"15 */12 * * *", "0 */6 * * *"},
+		"temp.organize":          {"40 4 * * *", "0 4 * * *"},
+	}
 	for _, v := range s.Schedules {
 		d, r := DisabledDraft, "check_schedule_before_separate_activation"
-		canonical := map[string]string{"subscription.reconcile": "*/15 * * * *", "resource.refresh": "0 */6 * * *", "temp.organize": "0 4 * * *"}
-		// v6 cron was local time, v7 previews use UTC and do not implement all
-		// cron expressions. Only exact equivalents are eligible even as drafts.
-		if want, ok := canonical[v.ID]; !ok || v.Cron != want {
+		pair, ok := defaults[v.ID]
+		switch {
+		case !ok || (v.Cron != pair[0] && v.Cron != pair[1]):
 			d, r = Unsupported, "schedule_semantics_not_proven"
-		} else if s.ScheduleZone == "" || s.ScheduleZone != t.ScheduleZone || !safeZone(s.ScheduleZone) {
+		case s.ScheduleZone == "" || !safeZone(s.ScheduleZone):
+			d, r = Review, "schedule_timezone_not_proven"
+		case v.Cron == pair[0]:
+			r = "preserve_legacy_schedule_for_manual_review"
+		case s.ScheduleZone != t.ScheduleZone:
 			d, r = Review, "schedule_timezone_not_proven"
 		}
-		if err := add("operation_schedule", v.ID, v.Enabled, d, r, Draft{Cron: v.Cron, Zone: s.ScheduleZone}); err != nil {
+		if err := add("operation_schedule", v.ID, v.Enabled, d, r, Draft{Cron: v.Cron, Zone: s.ScheduleZone, LegacyScheduleNeedsReview: v.Cron == pair[0]}); err != nil {
 			return err
 		}
 	}
