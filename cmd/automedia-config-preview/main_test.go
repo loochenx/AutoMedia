@@ -24,7 +24,7 @@ func TestOfflineCLI(t *testing.T) {
 	if e = json.Unmarshal(out.Bytes(), &p); e != nil {
 		t.Fatal(e)
 	}
-	if p.Counts["disabled_draft"] != 2 || p.Counts["can_restore"] != 2 || p.Counts["keep_explicit_clear"] != 1 || p.Counts["already_matches"] != 1 || len(p.Entries) == 0 {
+	if p.Counts["disabled_draft"] != 3 || p.Counts["can_restore"] != 2 || p.Counts["keep_explicit_clear"] != 1 || p.Counts["already_matches"] != 1 || len(p.Entries) == 0 {
 		t.Fatal(p.Counts)
 	}
 	if strings.Contains(out.String(), "fictional-") || strings.Contains(out.String(), "/MediaTemp") {

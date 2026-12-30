@@ -38,7 +38,7 @@
         "Enabled": true
       }
     ],
-    "Schedules": [],
+    "Schedules": [{"ID":"subscription.reconcile","Cron":"*/30 * * * *","Enabled":true}],
     "Inventories": [],
     "ScheduleZone": "UTC"
   },

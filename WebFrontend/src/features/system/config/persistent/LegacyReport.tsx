@@ -22,6 +22,7 @@ export function LegacyReport(){
     {summary&&<section aria-label="旧版迁移报告摘要">
       <p>可补回的设置：{summary.restore.length?summary.restore.join("、"):"无"}</p>
       <p>可恢复为停用草稿：{summary.drafts.length?summary.drafts.map(x=>x.label+" "+x.count).join("、"):"无"}</p>
+      {summary.schedulesNeedingReview>0&&<p>{summary.schedulesNeedingReview} 条计划保留了旧版时间，启用前需核对。</p>}
       <details><summary>其他设置与待核实项</summary><ul>{summary.outcomes.map(x=><li key={x.label}>{x.label}：{x.count}</li>)}{summary.unmapped>0&&<li>未识别的配置项：{summary.unmapped}</li>}</ul></details>
     </section>}
   </details>;

@@ -109,7 +109,8 @@ test("旧版迁移报告只在本机读取，不上传、不写入",async({page}
   await page.getByText("旧版配置迁移报告",{exact:true}).click();
   const file=page.getByLabel("旧版迁移报告文件",{exact:true});
   const choose=(obj:unknown)=>file.setInputFiles({name:"report.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(obj))});
-  await choose(report);await expect(page.getByText("可恢复为停用草稿：TG 频道 1、外部来源 1")).toBeVisible();
+  await choose(report);await expect(page.getByText("可恢复为停用草稿：TG 频道 1、外部来源 1、运维计划 1")).toBeVisible();
+  await expect(page.getByText("1 条计划保留了旧版时间，启用前需核对。")).toBeVisible();
   await expect(page.getByRole("region",{name:"旧版迁移报告摘要"})).not.toContainText(report.binding.planId);
   await choose({...report,secret:"fake-private-token"});await expect(page.getByRole("alert")).toContainText("脱敏报告");
   await expect(page.getByRole("region",{name:"旧版迁移报告摘要"})).toHaveCount(0);

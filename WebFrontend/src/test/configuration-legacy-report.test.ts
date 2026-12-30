@@ -4,7 +4,8 @@ import {readLegacyReport} from "@/features/system/config/persistent/parseLegacyR
 
 it("从真实 CLI 合成夹具读取只读报告，不输出外部标识、原名或摘要",()=>{
   const result=readLegacyReport(JSON.stringify(plan));
-  expect(result.drafts).toEqual([{label:"TG 频道",count:1},{label:"外部来源",count:1}]);
+  expect(result.drafts).toEqual([{label:"TG 频道",count:1},{label:"外部来源",count:1},{label:"运维计划",count:1}]);
+  expect(result.schedulesNeedingReview).toBe(1);
   expect(result.restore).toHaveLength(2);expect(result.outcomes).toContainEqual({label:"需重新提供凭据",count:1});
   expect(JSON.stringify(result)).not.toContain(plan.binding.planId);
 });
