@@ -9,13 +9,13 @@ import { CardSection } from "@/components/ui/card";
 import { useUnsavedChanges } from "@/app/navigation/DraftContext";
 import { ActionNotice } from "@/shared/ui";
 import { useActionFeedback } from "@/hooks";
-import { checkManifest, parseManifest, portable, type Omission } from "./manifest";
+import { checkManifest, parseManifest, portable, portableValue, type Omission } from "./manifest";
 import { endpoint, labels, queryKey, readable, type Schema, type Snapshot } from "./model";
 
 type Preview = Schema["SettingsPreviewResult"];
-function checkedPreview(p:Preview, s:Snapshot, keys:string[]) {
+function checkedPreview(p:Preview, s:Snapshot, keys:string[], expected:Record<string,string|number|boolean>) {
   if (!p || !p.previewId || p.expectedRevision!==s.revision || !Number.isFinite(Date.parse(p.expiresAt)) || !Array.isArray(p.changes) || !Array.isArray(p.changedKeys) || p.changedKeys.length!==p.changes.length ||
-    p.changes.some(row => !portable(row.key,s) || !keys.includes(row.key) || !p.changedKeys.includes(row.key)) || new Set(p.changes.map(r=>r.key)).size!==p.changedKeys.length)
+    p.changes.some(row => !portable(row.key,s) || !keys.includes(row.key) || !p.changedKeys.includes(row.key) || !Object.hasOwn(expected,row.key) || row.after!==expected[row.key] || !portableValue(row.key,row.after)) || new Set(p.changes.map(r=>r.key)).size!==p.changedKeys.length)
     throw new Error("预览与选中的配置不一致，请重新预览。");
   return p;
 }
@@ -45,7 +45,7 @@ export function ConfigTransfer({snapshot}:{snapshot:Snapshot}) {
     let p:Preview;
     try{p=await post<Preview>(endpoint+"/import/preview",{manifestText:text,expectedRevision:snapshot.revision,...(keys?{selectedKeys:keys}:{})});}
     catch(err){if(err instanceof ApiError && err.status===409){setConfirmed(null);await invalidate();} throw err;}
-    return checkedPreview(p,snapshot,keys??Object.keys(manifest.settings));
+    return checkedPreview(p,snapshot,keys??Object.keys(manifest.settings),manifest.settings);
   }
   async function load(file:File) {
     reset();
@@ -84,7 +84,7 @@ export function ConfigTransfer({snapshot}:{snapshot:Snapshot}) {
       {!initial.changes.length && <p>与当前配置相同，无需导入。</p>}
       {(confirmed??initial).changes.map(row=><div key={row.key} className="config-import-row">
         <Label>{!confirmed && <NativeCheckbox aria-label={labels[row.key]??row.key} disabled={!row.supported || action.busy || stale} checked={selected.includes(row.key)} onChange={()=>toggle(row.key)} />}{labels[row.key]??row.key}</Label>
-        <span>{readable(row.key,row.before)} → {readable(row.key,row.after)}</span>
+        <span>{(("beforeRedacted" in row && row.beforeRedacted===true) || (row.before!==null && !portableValue(row.key,row.before)))?"原值已隐藏":readable(row.key,row.before)} → {readable(row.key,row.after)}</span>
         {(!row.supported || row.restartRequired) && <small>{!row.supported?"本版不支持，不导入":"重启后生效"}</small>}
       </div>)}
       {stale && <p role="alert">当前配置已变更，请重新选择文件并核对差异。</p>}

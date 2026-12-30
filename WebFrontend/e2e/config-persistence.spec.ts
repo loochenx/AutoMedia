@@ -5,9 +5,9 @@ import { type Snapshot } from "../src/features/system/config/persistent/model";
 async function setup(page:Page) {
   await installMobileFixtures(page);
   const field = (value:string|number, secret=false) => ({value,state:"stored" as const,source:"legacy-env",configured:true,sensitive:secret,supported:true,editable:!secret,restartRequired:true});
-  const snap:Snapshot={revision:7,effectiveRevision:7,restartRequiredKeys:[], portableKeys:["tempDir","targetDir","localMediaRoot","logBufferSize"],
+  const snap:Snapshot={revision:7,effectiveRevision:7,restartRequiredKeys:[], portableKeys:["tempDir","targetDir","localMediaRoot","logBufferSize","playBaseURL"],
     fields:{pan115Cookie:field("must-not-render",true),pan115DriveId:field("must-not-render",true),pan115UserAgent:field("must-not-render",true),
-      localMediaRoot:field("/media"),tempDir:field("/Temp"),targetDir:field("/Media"),logBufferSize:field(2000),
+      localMediaRoot:field("/media"),tempDir:field("/Temp"),targetDir:field("/Media"),logBufferSize:field(2000),playBaseURL:field("/proxy/private-fixture-only"),
       resourcePrewarmScope:{...field("subscriptions"),supported:false}}};
   const writes:unknown[]=[]; const selections:string[][]=[]; const applied:string[]=[];
   let conflict=false;
@@ -30,7 +30,7 @@ async function setup(page:Page) {
     const manifest=JSON.parse(b.manifestText);const keys:string[]=b.selectedKeys??Object.keys(manifest.settings);
     selections.push(keys);
     return r.fulfill({json:{previewId:"preview-"+selections.length,expectedRevision:snap.revision,expiresAt:new Date(Date.now()+600000).toISOString(),changedKeys:keys,
-      changes:keys.map(key=>({key,before:snap.fields[key].value,after:manifest.settings[key],supported:true,restartRequired:true}))}});
+      changes:keys.map(key=>({key,before:key==="playBaseURL"?null:snap.fields[key].value,...(key==="playBaseURL"?{beforeRedacted:true}:{}),after:manifest.settings[key],supported:true,restartRequired:true}))}});
   });
   await page.route("**/api/v1/settings/import/apply",r=>{const b=r.request().postDataJSON();applied.push(b.previewId);snap.revision++;return r.fulfill({json:{status:"ok",revision:snap.revision,replayed:false}});});
   return {writes,applied,selections,conflict(){snap.revision++;conflict=true;}};
@@ -73,6 +73,9 @@ test("文件只导入选中的脱敏项；拒绝凭据文件，不发送其内�
   await choose({pan115Cookie:"test-private-do-not-transmit"});
   await expect(page.getByText(/未提交。请使用脱敏导出文件/)).toBeVisible();
   expect(f.selections).toEqual([]);
+  await choose({playBaseURL:"/proxy/play"});
+  await expect(page.getByText("原值已隐藏 → /proxy/play")).toBeVisible();
+  await expect(page.locator("body")).not.toContainText("private-fixture-only");
   await choose({tempDir:"/NewTemp",logBufferSize:3000});
   await expect(page.getByText("/Temp → /NewTemp")).toBeVisible();
   await page.getByRole("checkbox",{name:"日志缓冲条数"}).uncheck();
@@ -81,7 +84,7 @@ test("文件只导入选中的脱敏项；拒绝凭据文件，不发送其内�
   expect(f.applied).toEqual([]);
   await page.getByRole("button",{name:"确认导入 1 项"}).click();
   await expect(page.getByText("已导入，配置版本 v8")).toBeVisible();
-  expect(f.applied).toEqual(["preview-2"]);expect(f.selections).toEqual([["tempDir","logBufferSize"],["tempDir"]]);
+  expect(f.applied).toEqual(["preview-3"]);expect(f.selections).toEqual([["playBaseURL"],["tempDir","logBufferSize"],["tempDir"]]);
   const dl=page.waitForEvent("download");await page.getByRole("button",{name:"导出 JSON"}).click();
   expect((await dl).suggestedFilename()).toBe("automedia-settings.json");
 });
