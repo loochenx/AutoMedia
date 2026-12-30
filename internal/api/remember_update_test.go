@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -185,5 +186,31 @@ func TestConsoleBootstrapCredentialChangeInvalidatesSession(t *testing.T) {
 	t.Setenv("AUTOMEDIA_ADMIN_PASSWORD", "changed-fixture-secret")
 	s, ds = newAuthFixture(t, dir)
 	defer ds.Close(ctx)
+	verifyAuthSession(t, s, c, csrf, false)
+}
+
+func TestConsoleWrongCurrentPasswordIsValidationError(t *testing.T) {
+	t.Setenv("AUTOMEDIA_ADMIN_USERNAME", "fixture")
+	t.Setenv("AUTOMEDIA_ADMIN_PASSWORD", "fixture-only-secret")
+	t.Setenv("AUTOMEDIA_AUTH_DISABLED", "false")
+	s, ds := newAuthFixture(t, t.TempDir())
+	defer ds.Close(context.Background())
+	c, csrf := authLoginFixture(t, s, "fixture", "fixture-only-secret", true)
+	payload := map[string]string{"username": "new-user", "currentPassword": "incorrect", "newPassword": "fixture-revised-secret"}
+	if w := authRequest(t, s, "POST", "account", payload, nil, ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated account write = %d", w.Code)
+	}
+	if w := authRequest(t, s, "POST", "account", payload, c, ""); w.Code != http.StatusForbidden {
+		t.Fatalf("without CSRF account write = %d", w.Code)
+	}
+	w := authRequest(t, s, "POST", "account", payload, c, csrf)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "当前密码不正确") || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("wrong password must be a validation error without cookie changes: %d", w.Code)
+	}
+	verifyAuthSession(t, s, c, csrf, true)
+	payload["currentPassword"] = "fixture-only-secret"
+	if w := authRequest(t, s, "POST", "account", payload, c, csrf); w.Code != http.StatusOK {
+		t.Fatalf("correcting password on same session must work: %d", w.Code)
+	}
 	verifyAuthSession(t, s, c, csrf, false)
 }

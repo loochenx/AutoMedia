@@ -1555,9 +1555,9 @@ func TestV6IntegrationsAndSystemEndpoints(t *testing.T) {
 		return rec
 	}
 
-	// 1. Account update (wrong currentPassword -> 401; valid -> 200)
-	if rec := doReq(http.MethodPost, "/api/v1/auth/account", map[string]any{"username": "automedia", "currentPassword": "wrong", "newPassword": "newpassword12"}); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 on wrong password, got %d", rec.Code)
+	// 1. Account update (wrong currentPassword -> 400; valid -> 200)
+	if rec := doReq(http.MethodPost, "/api/v1/auth/account", map[string]any{"username": "automedia", "currentPassword": "wrong", "newPassword": "newpassword12"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on wrong password, got %d", rec.Code)
 	}
 	if rec := doReq(http.MethodPost, "/api/v1/auth/account", map[string]any{"username": "admin_v7", "currentPassword": "automedia", "newPassword": "newpassword12"}); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"admin_v7"`) {
 		t.Fatalf("account update = %d, body = %s", rec.Code, rec.Body.String())

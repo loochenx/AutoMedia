@@ -107,7 +107,9 @@ func (s *Server) handleV6AuthAccountUpdate(w http.ResponseWriter, r *http.Reques
 		newUser = a.username
 	}
 	if !s.v6.matches(a, req.CurrentPassword) {
-		WriteJSON(w, http.StatusUnauthorized, map[string]string{"detail": "当前密码不正确"})
+		// The session was authenticated by withV6Auth; a wrong current
+		// password is a validation error, not a global sign-out signal.
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "当前密码不正确"})
 		return
 	}
 	password := req.NewPassword
