@@ -15,4 +15,4 @@
 
 ## 存储与恢复
 
-白名单保存在 core.db。runtime.db 启动时新增 telegram_checkpoint 和 telegram_throttle 两张表，无需修改历史迁移。每页资源、频道进度及任务回执在同一事务中提交。失败时保留上次成功位置。重启将未完成任务标记为中断，下一次到期后按已提交位置继续。清理任务历史不会清除限频。删除或重建 runtime.db 会丢失新进度和限频，维护时需一并保留该库。
+白名单保存在 core.db。runtime.db 启动时新增 telegram_checkpoint、telegram_throttle 和 telegram_recent_status 三张表，无需修改历史迁移。每页资源、频道进度及任务回执在同一事务中提交。失败时保留上次成功位置。重启将未完成任务标记为中断，下一次到期后按已提交位置继续。清理任务历史不会清除限频或频道页的最近一次索引结果。删除或重建 runtime.db 会丢失新进度和限频，维护时需一并保留该库。

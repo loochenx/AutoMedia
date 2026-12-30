@@ -742,7 +742,7 @@ func (s *Server) handleV6TelegramIndexStatus(w http.ResponseWriter, r *http.Requ
 	var st telegramRecentIndexStatus
 	if s.store != nil && s.store.Runtime != nil {
 		var payload, state string
-		err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `SELECT payload_json,status FROM job_run WHERE job_kind='telegram_index_recent' ORDER BY rowid DESC LIMIT 1`).Scan(&payload, &state)
+		err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `SELECT payload_json,state FROM telegram_recent_status WHERE singleton=1`).Scan(&payload, &state)
 		if err == nil {
 			if json.Unmarshal([]byte(payload), &st) != nil {
 				writeTGError(w, "", errTGStore)

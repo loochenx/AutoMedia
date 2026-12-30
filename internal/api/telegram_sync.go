@@ -195,6 +195,7 @@ func (s *Server) planTelegramSync(ctx context.Context) (*jobcenter.Job, error) {
 }
 
 type tgResult struct {
+	source    string
 	JobID     string `json:"jobId"`
 	State     string `json:"state"`
 	Processed int    `json:"processed"`
@@ -203,7 +204,7 @@ type tgResult struct {
 }
 
 func tgPayload(ch persistedTelegramChannel, mode, parent string, r tgResult, summary string) string {
-	payload, _ := json.Marshal(map[string]any{"channelId": ch.ID, "title": ch.Title, "mode": mode, "parentJobId": parent, "processed": r.Processed, "found": r.Found, "uniqueAdded": r.Added, "summary": summary})
+	payload, _ := json.Marshal(map[string]any{"source": r.source, "channelId": ch.ID, "title": ch.Title, "mode": mode, "parentJobId": parent, "processed": r.Processed, "found": r.Found, "uniqueAdded": r.Added, "summary": summary})
 	return string(payload)
 }
 
@@ -266,7 +267,10 @@ func finishTGJob(ctx context.Context, tx *sql.Tx, id, state, reason, payload str
 // covers the commit, never the RPC. A removed channel cannot be resurrected.
 func (s *Server) runTelegram(ctx context.Context, ss telegram.SyncSession, ch persistedTelegramChannel, mode, parent string, trigger tgTrigger) (tgResult, error) {
 	recovery := trigger == tgRecovery
-	result := tgResult{JobID: "tgsync_" + randomHex(8), State: "failed"}
+	result := tgResult{JobID: "tgsync_" + randomHex(8), State: "failed", source: "manual"}
+	if trigger != tgManual {
+		result.source = "scheduled"
+	}
 	owner := tgOwner(ss)
 	if s.isShadowMode() || !ch.Enabled || (ch.owner != "" && ch.owner != owner) {
 		return tgResult{}, errTGChanged
@@ -364,7 +368,7 @@ func (s *Server) runTelegram(ctx context.Context, ss telegram.SyncSession, ch pe
 	})
 	if err != nil {
 		// The transaction rolled back. No speculative counts belong in the receipt.
-		failed := tgResult{JobID: result.JobID, State: "failed"}
+		failed := tgResult{JobID: result.JobID, State: "failed", source: result.source}
 		reason := errTGStore
 		if errors.Is(err, telegram.ErrNotAuthorized) || errors.Is(err, errTGChanged) {
 			reason = errTGChanged

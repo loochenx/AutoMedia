@@ -173,6 +173,13 @@ func TestTGPartialIndex(t *testing.T) {
 	}
 	tgCount(t, s, "job_run WHERE job_kind='telegram_index_recent' AND status='failed'", 1)
 	tgCount(t, s, "job_run WHERE json_extract(payload_json,'$.parentJobId')=(SELECT id FROM job_run WHERE job_kind='telegram_index_recent')", 2)
+	tgExec(t, s, "DELETE FROM job_run WHERE status='failed'")
+	rr = httptest.NewRecorder()
+	s.handleV6TelegramIndexStatus(rr, req)
+	var saved telegramRecentIndexStatus
+	if err := json.Unmarshal(rr.Body.Bytes(), &saved); err != nil || saved.JobID == nil || *saved.JobID != *st.JobID || saved.State != "failed" {
+		t.Fatal("lost index status", rr.Body)
+	}
 	if rec := tgSync(s, "b"); rec.Code != 409 {
 		t.Fatal("no backoff", rec.Body)
 	}
@@ -312,6 +319,14 @@ func TestTGNormalSweepAndAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	tgCount(t, s, "job_run WHERE status='succeeded'", 2)
+	var payload string
+	if err := s.store.Runtime.ReadDB().QueryRow("SELECT payload_json FROM job_run ORDER BY rowid DESC LIMIT 1").Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	row := formatV6JobRow("a", "unattended", "telegram_sync", "succeeded", payload, "", "", "")
+	if row["source"] != "scheduled" || row["title"] != "Telegram 频道同步 · a" || row["summary"] == "" {
+		t.Fatal(row)
+	}
 	tgCount(t, s, "telegram_checkpoint WHERE last_id=12", 1)
 }
 
