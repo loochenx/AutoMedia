@@ -247,3 +247,18 @@ func TestWashSpecSuccessReplacesAtomicallyAndRecyclesOld(t *testing.T) {
 		t.Fatalf("old asset should be moved to /MediaRecycle, got %q", dst)
 	}
 }
+
+func TestMalformedDestinationStopsBeforeAcquisition(t *testing.T) {
+	resolver, err := pathmap.NewResolver(pathmap.Config{CloudLibraryRoot: "/Media", CloudTempRoot: "/Temp", LocalSTRMRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No adapters are attached. Reaching an external operation would panic.
+	exec := NewExecutor(nil, nil, nil, resolver, nil, nil, nil, nil)
+	for _, dir := range []string{"动漫/示例", "/Media/../Other", "/Other/剧集"} {
+		_, err = exec.ExecuteBatch(t.Context(), BatchExecutionRequest{Targets: map[string]EpisodeOrderTarget{"ep": {FormalDirPath: dir, FormalFilenameBase: "示例.S01E01"}}})
+		if err != pathmap.ErrOutsideRoot {
+			t.Fatal(dir, err)
+		}
+	}
+}

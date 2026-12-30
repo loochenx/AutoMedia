@@ -68,6 +68,8 @@ esac
 echo "NAS 架构: $NAS_ARCH_RAW -> linux/$GOARCH"
 
 remote "set -eu
+test ! -e '$LIVE_ROOT/data/core.db' || { echo '当前目录已运行 v7，请在原项目更新镜像' >&2; exit 1; }
+test ! -e '$PROD_ROOT/data/core.db' && test ! -e '$PROD_ROOT/data/runtime.db' || { echo '迁移目标已有数据库，请核对目录' >&2; exit 1; }
 test -f '$LIVE_ROOT/data/automedia.sqlite' || { echo '缺少 v6.8 数据库: $LIVE_ROOT/data/automedia.sqlite' >&2; exit 1; }
 test -f '$LIVE_ROOT/data/strm-sign.key' || { echo '缺少 STRM 签名密钥: $LIVE_ROOT/data/strm-sign.key' >&2; exit 1; }
 test -d '$MEDIA_ROOT' || { echo '缺少媒体目录: $MEDIA_ROOT' >&2; exit 1; }
@@ -186,6 +188,28 @@ cd '$PROD_ROOT'
 docker compose build
 "
 
+# Verify the live mount before downtime, then repeat against the stopped snapshot.
+import_inventory() {
+  remote "set -eu
+test ! -e '$PROD_ROOT/data/core.db' && test ! -e '$PROD_ROOT/data/runtime.db' || exit 1
+python3 - <<'PY'
+import json, subprocess
+from pathlib import Path
+data = Path('$LIVE_ROOT/data')
+cfg = json.loads((data / 'config.json').read_text()) if (data / 'config.json').exists() else {}
+if (cfg.get('localMediaRoot') or '/media') != '/media':
+    raise SystemExit('请先核对原媒体挂载，自定义容器路径不能自动切换')
+subprocess.run([
+    '$PROD_ROOT/bin/automedia-migrate', '--v6-db', str(data / 'automedia.sqlite'),
+    '--v7-dir', '$PROD_ROOT/data', '--dry-run=$1', '--media-root', '$MEDIA_ROOT',
+    '--signing-key', str(data / 'strm-sign.key'), '--local-root', '/media',
+    '--cloud-root', cfg.get('targetDir') or '/Media',
+], check=True)
+PY
+"
+}
+import_inventory true
+
 echo "==> 5/8 停止 v6.8 容器 ($V6_CONTAINER) 并创建时间戳备份"
 TS="$(date +%Y%m%d_%H%M%S)"
 remote "set -eu
@@ -195,9 +219,11 @@ echo '备份完成: $LIVE_ROOT/data.bak_${TS}'
 "
 
 echo "==> 6/8 迁移静态 v6.8 SQLite 至 v7 双库并复制 strm-sign.key"
+if ! import_inventory false; then
+  remote "docker start '$V6_CONTAINER'"
+  exit 1
+fi
 remote "set -eu
-rm -rf '$PROD_ROOT/data/core.db'* '$PROD_ROOT/data/runtime.db'*
-'$PROD_ROOT/bin/automedia-migrate' --v6-db '$LIVE_ROOT/data/automedia.sqlite' --v7-dir '$PROD_ROOT/data' --dry-run=false
 cp -p '$LIVE_ROOT/data/strm-sign.key' '$PROD_ROOT/data/strm-sign.key'
 chmod 600 '$PROD_ROOT/data/strm-sign.key'
 ls -lh '$PROD_ROOT/data/'

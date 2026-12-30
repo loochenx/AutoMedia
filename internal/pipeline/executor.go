@@ -60,6 +60,7 @@ type EpisodeOrderTarget struct {
 	OrderID            string
 	CanonicalEpisodeID string
 	FormalDirPath      string
+	LocalFolderTMDB    int    // non-zero only for verified v6 NAS / v7 cloud directory pairs
 	FormalFilenameBase string // without extension
 	ReplaceRemoteID    string // non-empty for wash/upgrade replacement
 	TargetSpec         *MediaSpec
@@ -142,6 +143,10 @@ func NewExecutor(
 	}
 }
 
+func (e *Executor) LocalBinding(remote, local string, tmdb int) (int, error) {
+	return e.paths.LocalBinding(remote, local, tmdb)
+}
+
 func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) (res BatchExecutionResult, resultErr error) {
 	res = BatchExecutionResult{
 		TransferState: TransferPreparing,
@@ -150,6 +155,16 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		FailedSpecs:   make([]string, 0),
 	}
 
+	// Validate the entire plan before recording intent or contacting 115.
+	for _, target := range req.Targets {
+		name := target.FormalFilenameBase
+		if name == "" || path.Base(name) != name || name == "." || name == ".." || path.Clean(target.FormalDirPath) != target.FormalDirPath {
+			return res, pathmap.ErrOutsideRoot
+		}
+		if _, err := e.paths.DeliverySTRM(path.Join(target.FormalDirPath, name+".mkv"), target.LocalFolderTMDB); err != nil {
+			return res, err
+		}
+	}
 	pri := pan115.PriorityP1Background
 	if req.Lane == LaneExpress {
 		pri = pan115.PriorityP05Express
@@ -340,6 +355,10 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		newName := target.FormalFilenameBase + ext
 		formalCloudPath := path.Join(target.FormalDirPath, newName)
 
+		localSTRM, err := e.paths.DeliverySTRM(formalCloudPath, target.LocalFolderTMDB)
+		if err != nil {
+			return res, err
+		}
 		err = e.coord.Do(ctx, pri, func(c context.Context) error {
 			return e.storage.MoveAndRename(c, f.RemoteID, formalDirID, newName)
 		})
@@ -348,10 +367,6 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		}
 
 		// Step 6: Deliver — atomic .strm write + targeted Emby refresh.
-		localSTRM, err := e.paths.CloudToLocalSTRM(formalCloudPath)
-		if err != nil {
-			return res, err
-		}
 		var playURL string
 		if req.STRMURLBuilder != nil {
 			playURL, err = req.STRMURLBuilder(formalCloudPath, f)

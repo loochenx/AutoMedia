@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -61,6 +62,50 @@ func (r *Resolver) CloudToLocalSTRM(cloudPath string) (string, error) {
 	ext := path.Ext(rel)
 	base := strings.TrimSuffix(rel, ext)
 	return path.Join(r.cfg.LocalSTRMRoot, base+".strm"), nil
+}
+
+// DeliverySTRM keeps the remote path used in the signed URL intact. Only
+// an existing asset pair can opt a work into the v6 local spelling.
+func (r *Resolver) DeliverySTRM(cloudPath string, localTMDB int) (string, error) {
+	if path.Clean(cloudPath) != cloudPath || !path.IsAbs(cloudPath) || strings.Contains(cloudPath, "\\") {
+		return "", ErrOutsideRoot
+	}
+	if localTMDB != 0 {
+		rel, err := relativeUnder(r.cfg.CloudLibraryRoot, cloudPath)
+		if err != nil {
+			return "", err
+		}
+		parts := strings.Split(rel, "/")
+		tag := strconv.Itoa(localTMDB)
+		suffix := " [tmdbid=" + tag + "]"
+		if len(parts) < 3 || !strings.HasSuffix(parts[1], suffix) {
+			return "", ErrOutsideRoot
+		}
+		parts[1] = strings.TrimSuffix(parts[1], suffix) + " {tmdb-" + tag + "}"
+		cloudPath = path.Join(r.cfg.CloudLibraryRoot, strings.Join(parts, "/"))
+	}
+	return r.CloudToLocalSTRM(cloudPath)
+}
+
+// LocalBinding accepts only an exact root-relative match or the same
+// work with the original NAS folder marker. Arbitrary aliases are invalid.
+func (r *Resolver) LocalBinding(remote, local string, tmdb int) (int, error) {
+	if strings.EqualFold(path.Ext(remote), ".strm") || path.Ext(remote) == "" {
+		return 0, ErrOutsideRoot
+	}
+	expected, err := r.DeliverySTRM(remote, 0)
+	if err != nil {
+		return 0, err
+	}
+	if local == "" || expected == local {
+		return 0, nil
+	}
+	if tmdb > 0 {
+		if alt, err := r.DeliverySTRM(remote, tmdb); err == nil && alt == local {
+			return tmdb, nil
+		}
+	}
+	return 0, ErrOutsideRoot
 }
 
 // LocalSTRMToEmby maps a container STRM path to the Emby-visible path for targeted refresh.

@@ -702,6 +702,7 @@ func TestV6SubscriptionEditAndEpisodeIdentity(t *testing.T) {
 	// 1. PUT /api/v1/subscriptions/{id} updates range, prefs, and pause/resume
 	rec := doReq(http.MethodPut, "/api/v1/subscriptions/sub_1001", map[string]any{
 		"wholeSeries":     true,
+		"category":        "动漫",
 		"startEpisode":    2,
 		"preferredSource": "pansou",
 		"resolution":      "4K",
@@ -727,7 +728,7 @@ func TestV6SubscriptionEditAndEpisodeIdentity(t *testing.T) {
 		t.Fatalf("PUT sub resume = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &subDetail)
-	if subDetail["preferredSource"] != nil || subDetail["season"] != float64(1) || subDetail["enabled"] != true {
+	if subDetail["category"] != "动漫" || subDetail["preferredSource"] != nil || subDetail["season"] != float64(1) || subDetail["enabled"] != true {
 		t.Fatalf("unexpected resumed sub detail: %+v", subDetail)
 	}
 

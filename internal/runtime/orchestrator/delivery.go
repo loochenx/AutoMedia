@@ -10,6 +10,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -283,7 +284,7 @@ func (o *Orchestrator) isSubscriptionActive(ctx context.Context, subID string) b
 func (o *Orchestrator) executeAutoChase(
 	ctx context.Context,
 	workCtx identity.WorkContext,
-	mediaType string,
+	mediaType, category string,
 	year int,
 	subID string,
 	planned []pipeline.PlannedOrder,
@@ -357,7 +358,11 @@ func (o *Orchestrator) executeAutoChase(
 	}
 
 	// Infer existing show directory from core.db media_asset so new episodes land in the exact same folder.
-	showBaseDir := o.inferWorkCloudDir(ctx, workCtx, mediaType, year, cloudLibRoot)
+	layout, err := o.workLayout(ctx, workCtx, mediaType, category, year, cloudLibRoot, deps.Executor)
+	if err != nil {
+		o.releaseQueuedOrder(manualID, "failed", err.Error())
+		return 0, err
+	}
 
 	// Build target map & acquire per-episode acquisition_order locks in runtime.db.
 	targets := make(map[string]pipeline.EpisodeOrderTarget, len(coords))
@@ -395,15 +400,20 @@ func (o *Orchestrator) executeAutoChase(
 			continue
 		}
 		orderIDs[ep.ID] = ordID
-		formalDir := showBaseDir
+		formalDir := layout.dir
 		baseName := buildFormalBaseName(workCtx.Title, year, mediaType, ep.Season, ep.Episode)
 		if mediaType != "movie" {
-			formalDir = path.Join(showBaseDir, fmt.Sprintf("Season %d", ep.Season))
+			season := layout.seasons[ep.Season]
+			if season == "" {
+				season = fmt.Sprintf("Season %d", ep.Season)
+			}
+			formalDir = path.Join(layout.dir, season)
 		}
 		targets[ep.ID] = pipeline.EpisodeOrderTarget{
 			OrderID:            ordID,
 			CanonicalEpisodeID: ep.ID,
 			FormalDirPath:      formalDir,
+			LocalFolderTMDB:    layout.localTMDB,
 			FormalFilenameBase: baseName,
 		}
 	}
@@ -569,34 +579,79 @@ func (o *Orchestrator) loadEpisodeCoords(ctx context.Context, workID string, epI
 	return out
 }
 
-func (o *Orchestrator) inferWorkCloudDir(ctx context.Context, workCtx identity.WorkContext, mediaType string, year int, cloudLibRoot string) string {
-	if o.store != nil && o.store.Core != nil {
-		var existingPath string
-		err := o.store.Core.ReadDB().QueryRowContext(ctx,
-			`SELECT remote_path FROM media_asset WHERE work_id = ? AND status = 'active' AND remote_path != '' ORDER BY updated_at DESC LIMIT 1`,
-			workCtx.WorkID,
-		).Scan(&existingPath)
-		if err == nil && strings.TrimSpace(existingPath) != "" {
-			dir := path.Dir(existingPath)
-			base := path.Base(dir)
-			if strings.HasPrefix(strings.ToLower(base), "season ") {
-				return path.Dir(dir)
+type workLayout struct {
+	dir       string
+	localTMDB int
+	seasons   map[int]string
+}
+
+var seasonFolder = regexp.MustCompile(`(?i)^season ([0-9]+)$`)
+var folderMarker = regexp.MustCompile(`(?:\{tmdb-([0-9]+)\}|\[tmdbid=([0-9]+)\])$`)
+
+// Every active asset must agree on the destination. Never choose a random
+// latest row, or allow an imported relative STRM to become a 115 directory.
+func (o *Orchestrator) workLayout(ctx context.Context, w identity.WorkContext, mediaType, category string, year int, root string, exec *pipeline.Executor) (workLayout, error) {
+	out := workLayout{seasons: make(map[int]string)}
+	conflict := errors.New("媒体路径不一致，请核对原目录后重试")
+	rows, err := o.store.Core.ReadDB().QueryContext(ctx, `SELECT remote_path,strm_path FROM media_asset WHERE work_id=? AND status='active'`, w.WorkID)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var remote, local string
+		if err := rows.Scan(&remote, &local); err != nil {
+			return out, err
+		}
+		binding, err := exec.LocalBinding(remote, local, w.PrimaryTMDBID)
+		if err != nil {
+			return out, conflict
+		}
+		dir := path.Dir(remote)
+		if mediaType != "movie" {
+			if m := seasonFolder.FindStringSubmatch(path.Base(dir)); m != nil {
+				sn, err := strconv.Atoi(m[1])
+				if err != nil || (out.seasons[sn] != "" && out.seasons[sn] != m[0]) {
+					return out, conflict
+				}
+				out.seasons[sn] = m[0]
+				dir = path.Dir(dir)
 			}
-			return dir
+		}
+		if dir == path.Clean(root) || !strings.HasPrefix(dir, strings.TrimSuffix(path.Clean(root), "/")+"/") {
+			return out, conflict
+		}
+		if m := folderMarker.FindStringSubmatch(path.Base(dir)); m != nil && m[1]+m[2] != strconv.Itoa(w.PrimaryTMDBID) {
+			return out, conflict
+		}
+		if out.dir != "" && (out.dir != dir || out.localTMDB != binding) {
+			return out, conflict
+		}
+		out.dir, out.localTMDB = dir, binding
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	if out.dir != "" {
+		return out, nil
+	}
+	switch category {
+	case "电影", "动漫", "综艺", "剧集":
+	default:
+		category = "剧集"
+		if mediaType == "movie" {
+			category = "电影"
 		}
 	}
-	category := "剧集"
-	if mediaType == "movie" {
-		category = "电影"
-	}
-	folder := sanitizePathPart(workCtx.Title)
+	folder := sanitizePathPart(w.Title)
 	if year > 0 {
 		folder = fmt.Sprintf("%s (%d)", folder, year)
 	}
-	if workCtx.PrimaryTMDBID > 0 {
-		folder = fmt.Sprintf("%s [tmdbid=%d]", folder, workCtx.PrimaryTMDBID)
+	if w.PrimaryTMDBID > 0 {
+		folder = fmt.Sprintf("%s {tmdb-%d}", folder, w.PrimaryTMDBID)
 	}
-	return path.Join(cloudLibRoot, category, folder)
+	out.dir = path.Join(root, category, folder)
+	return out, nil
 }
 
 func buildFormalBaseName(title string, year int, mediaType string, season, episode int) string {
