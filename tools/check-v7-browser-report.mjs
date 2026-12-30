@@ -25,10 +25,14 @@ function rows(report) {
   assert(out.size,"Empty browser inventory");
   return out;
 }
-export function verify(mode, inventory, reports) {
+export function verify(mode, inventory, reports, revision) {
   assert(["smoke","full"].includes(mode),"Unknown browser gate mode");
   const n = mode === "smoke" ? 1 : 4;
   assert.equal(reports.length,n,"Incomplete shard reports");
+  if (revision) {
+    assert(/^[a-f0-9]{40}$/.test(revision),"Invalid candidate commit");
+    for (const report of [inventory,...reports]) assert.equal(report.config?.metadata?.testedRevision,revision,"Wrong or unrecorded candidate commit");
+  }
   const expected = rows(inventory), observed = new Set(), passedSmoke = new Set();
   const seenProjects = new Set();
   let skipped = 0;
@@ -57,6 +61,6 @@ export function verify(mode, inventory, reports) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [mode,inventory,...results] = process.argv.slice(2);
   const read = name => JSON.parse(readFileSync(name,"utf8"));
-  const v = verify(mode,read(inventory),results.map(read));
+  const v = verify(mode,read(inventory),results.map(read),process.env.GITHUB_SHA);
   console.log("Browser gate ("+mode+"): "+v.passed+" passed; "+v.skipped+" explicitly skipped; "+v.cases+" discovered, "+v.shards+" shard(s).");
 }

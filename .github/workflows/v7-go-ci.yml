@@ -33,10 +33,12 @@ jobs:
       - name: Run Go vet and race tests
         run: make check-backend
       - name: Build the native Go browser fixture once
-        run: CGO_ENABLED=0 go build -trimpath -o dist/automedia ./cmd/automedia
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          CGO_ENABLED=0 go build -trimpath -o dist/automedia ./cmd/automedia
       - uses: actions/upload-artifact@v7
         with:
-          name: browser-fixture-go
+          name: browser-fixture-go-${{ github.sha }}
           path: dist/automedia
           if-no-files-found: error
           retention-days: 2
@@ -54,10 +56,12 @@ jobs:
       - name: Install locked frontend dependencies
         run: make setup-frontend
       - name: Check contracts, lint, test and build WebFrontend
-        run: make check-frontend
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          make check-frontend
       - uses: actions/upload-artifact@v7
         with:
-          name: browser-fixture-web
+          name: browser-fixture-web-${{ github.sha }}
           path: WebFrontend/dist/
           if-no-files-found: error
           retention-days: 2
@@ -98,16 +102,17 @@ jobs:
       - run: make setup-frontend
       - uses: actions/download-artifact@v8
         with:
-          name: browser-fixture-go
+          name: browser-fixture-go-${{ github.sha }}
           path: dist/
       - uses: actions/download-artifact@v8
         with:
-          name: browser-fixture-web
+          name: browser-fixture-web-${{ github.sha }}
           path: WebFrontend/dist/
       - name: Run browser gate on the built app
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           chmod +x dist/automedia
           mkdir -p browser-evidence
           args=()
@@ -120,7 +125,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: browser-result-${{ matrix.shard }}
+          name: browser-result-${{ github.sha }}-${{ matrix.shard }}
           path: browser-evidence/*.json
           if-no-files-found: error
           retention-days: 7
@@ -155,7 +160,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          pattern: browser-result-*
+          pattern: browser-result-${{ github.sha }}-*
           merge-multiple: true
           path: browser-results/
       - name: Validate the census, all shards and mandatory smoke

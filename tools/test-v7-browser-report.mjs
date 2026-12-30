@@ -16,6 +16,10 @@ const report = specs => ({suites:[{specs}],errors:[]});
 test("mandatory cases must run and pass on the required PR projects",()=>{
   const all=minimum.map(spec), list=report(all);
   assert.equal(verify("smoke",list,[list]).passed,7);
+  const sha = "a".repeat(40);
+  assert.throws(()=>verify("smoke",list,[list],sha),/Wrong or unrecorded/);
+  const current = {...list,config:{metadata:{testedRevision:sha}}};
+  assert.equal(verify("smoke",current,[current],sha).passed,7);
   assert.throws(()=>verify("smoke",list,[report(all.slice(1))]),/Missing browser/);
   assert.throws(()=>verify("smoke",report(all.slice(1)),[report(all.slice(1))]),/Required smoke/);
   all[0].tests[0]={...all[0].tests[0],status:"skipped",expectedStatus:"skipped",results:[],annotations:[{type:"skip"}]};

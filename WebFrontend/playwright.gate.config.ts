@@ -9,6 +9,7 @@ const origin = "http://127.0.0.1:" + port;
 export default defineConfig({
   ...standard,
   forbidOnly: true,
+  metadata: {testedRevision: process.env.GITHUB_SHA ?? "local"},
   use: { ...standard.use, baseURL:origin, serviceWorkers:"block",
     proxy:{server:"http://127.0.0.1:9",bypass:"127.0.0.1,localhost"},
   },
