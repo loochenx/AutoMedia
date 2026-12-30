@@ -5,8 +5,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -1867,7 +1870,11 @@ func TestV6ReviewsInboxFiltersArchivedAndSupersededFailedTransfers(t *testing.T)
 	jc.Start(1, 1)
 	defer jc.Drain(ctx)
 	orch := orchestrator.New(ds, jc, nil, sse, orchestrator.Config{ShadowMode: true})
-	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	webDist := ""
+	if os.Getenv("AUTOMEDIA_TEST_INBOX_BROWSER") == "1" {
+		webDist = "../../WebFrontend/dist"
+	}
+	srv := NewServer(lm, sse, coord, webDist, "7.0.0-test")
 	srv.AttachStore(ds)
 	srv.AttachOrchestrator(orch)
 	h := srv.Handler()
@@ -1881,7 +1888,10 @@ func TestV6ReviewsInboxFiltersArchivedAndSupersededFailedTransfers(t *testing.T)
 			 VALUES ('tr_hist', 'pan115', 'share_receive', 'sub:1:a', 'code115://a', 'sub:1:a/episodes/e1/history/tr_hist', '/Temp/h', 'failed', 'old failure', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
 			        ('tr_fallback_ok', 'pan115', 'share_receive', 'sub:1:b', 'code115://b', 'sub:1:b/episodes/e1', '/Temp/b', 'failed', 'share b failed before share c succeeded', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
 			        ('tr_still_fail', 'pan115', 'share_receive', 'sub:1:c', 'code115://c', 'sub:1:c/episodes/e2', '/Temp/c', 'failed', 'still failing', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
-			        ('tr_unknown', 'pan115', 'share_receive', 'sub:1:d', 'code115://d', 'sub:1:d/episodes/e3', '/Temp/d', 'unknown_remote', 'needs inspection', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+			        ('tr_orphan1', 'pan115', 'share_receive', 'orphan1', '', 'orphan1', '/Temp/X', 'failed', '115 share expired or cancelled: sensitive-placeholder', '1', '1'),
+                    ('tr_orphan2', 'pan115', 'share_receive', 'orphan2', '', 'orphan2', '/Temp/Y', 'failed', 'failure', '1', '1'),
+                    ('tr_poll', 'pan115', 'share_receive', 'poll', '', 'poll', '/Temp/Z', 'polling', '', '1', '1'),
+                    ('tr_unknown', 'pan115', 'share_receive', 'sub:1:d', 'code115://d', 'sub:1:d/episodes/e3', '/Temp/d', 'unknown_remote', 'needs inspection', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
 			`INSERT INTO order_transfer_link (order_id, transfer_id)
 			 VALUES ('ord_ok', 'tr_fallback_ok'), ('ord_fail', 'tr_still_fail')`,
 		}
@@ -1915,7 +1925,96 @@ func TestV6ReviewsInboxFiltersArchivedAndSupersededFailedTransfers(t *testing.T)
 	if strings.Contains(body, "tr_fallback_ok") {
 		t.Fatalf("failed transfer superseded by succeeded order should be hidden: %s", body)
 	}
-	if !strings.Contains(body, "tr_still_fail") || !strings.Contains(body, "tr_unknown") {
-		t.Fatalf("active failed and unknown_remote transfers should remain visible: %s", body)
+	if strings.Contains(body, "tr_orphan") || strings.Contains(body, "tr_still_fail") || strings.Contains(body, "tr_poll") {
+		t.Fatalf("terminal batches and background polling are not decisions: %s", body)
+	}
+	if !strings.Contains(body, "media:ord_fail") || !strings.Contains(body, "transfer:tr_unknown") || !strings.Contains(body, `"total":2`) || !strings.Contains(body, `"all":2`) {
+		t.Fatalf("order decision and unresolved remote must remain counted: %s", body)
+	}
+	read := func(path string) string {
+		t.Helper()
+		r := httptest.NewRequest("GET", path, nil)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d", path, w.Code)
+		}
+		return w.Body.String()
+	}
+	for _, id := range []string{"tr_orphan1", "tr_orphan2", "tr_still_fail", "tr_poll"} {
+		if body := read("/api/v1/reviews/inbox?decisionId=transfer:" + id); !strings.Contains(body, `"items":[]`) {
+			t.Fatalf("obsolete decision %s: %s", id, body)
+		}
+		if body := read("/api/v1/transfers/" + id); !strings.Contains(body, `"id":"`+id+`"`) || !strings.Contains(body, `"canRecheck":false`) {
+			t.Fatalf("missing read-only record: %s", body)
+		}
+	}
+	if list := read("/api/v1/storage/resources?view=transfers&state=failed"); !strings.Contains(list, "tr_orphan1") || !strings.Contains(list, "tr_orphan2") {
+		t.Fatal("history lost", list)
+	}
+	if detail := read("/api/v1/transfers/tr_orphan1"); !strings.Contains(detail, `"failureCategory":"share_expired"`) || strings.Contains(detail, "sensitive-placeholder") {
+		t.Fatal("missing safe local failure category", detail)
+	}
+	if webDist != "" {
+		app := httptest.NewServer(h)
+		defer app.Close()
+		cmd := exec.CommandContext(ctx, "node", "../../WebFrontend/e2e/support/inbox-transfer-real.mjs", app.URL)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("real browser: %v\n%s", err, out)
+		} else {
+			t.Log(string(out))
+		}
+	}
+	// A provider that accepted asynchronously may keep polling while a linked
+	// order explicitly needs human verification. Keep one decision, not two.
+	if err := ds.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO acquisition_order(id,work_id,canonical_episode_id,trigger_type,stage,status,failure_code,created_at,updated_at)
+           VALUES('ord_hold','w','ep-held','manual_import','transfer','waiting_user','unknown_remote','1','1');
+           INSERT INTO order_transfer_link(order_id,transfer_id) VALUES('ord_hold','tr_poll')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if held := read("/api/v1/reviews/inbox"); !strings.Contains(held, "transfer:tr_poll") || strings.Contains(held, "job:ord_hold") || !strings.Contains(held, `"total":3`) {
+		t.Fatal("held polling request needs exactly one decision", held)
+	}
+	if err := ds.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE transfer_execution SET error_code='unknown_remote' WHERE id='tr_orphan2'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if conflict := read("/api/v1/reviews/inbox?decisionId=transfer:tr_orphan2"); !strings.Contains(conflict, `"reason":"original_request"`) {
+		t.Fatalf("explicit uncertainty must not be archived: %s", conflict)
+	}
+	if webDist != "" {
+		// Add an old order alias and enough newer rows to cross the prior
+		// LIMIT 50 and the real browser inbox's 40-row page boundary.
+		if err := ds.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO acquisition_order(id,work_id,canonical_episode_id,trigger_type,stage,status,failure_code,created_at,updated_at)
+				VALUES('ord_legacy','w','ep-legacy','manual_import','transfer','waiting_user','unknown_remote','0','0');
+				INSERT INTO order_transfer_link(order_id,transfer_id) VALUES('ord_legacy','tr_orphan2')`); err != nil {
+				return err
+			}
+			for i := 0; i < 50; i++ {
+				id := fmt.Sprintf("tr_new_%02d", i)
+				if _, err := tx.ExecContext(ctx, `INSERT INTO transfer_execution(id,transfer_mode,canonical_link_key,source_url,idempotency_key,isolated_dir_path,state,created_at,updated_at)
+					VALUES(?,'share_receive',?,'',?,'/Temp/test','unknown_remote','3','3')`, id, id, id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		app := httptest.NewServer(h)
+		defer app.Close()
+		cmd := exec.CommandContext(ctx, "node", "../../WebFrontend/e2e/support/inbox-transfer-pagination-real.mjs", app.URL)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("real paginated browser: %v\n%s", err, out)
+		} else {
+			t.Log(string(out))
+		}
 	}
 }

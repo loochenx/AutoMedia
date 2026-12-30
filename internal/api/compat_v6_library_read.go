@@ -13,7 +13,7 @@ import (
 
 // Read the recorded v7 inventory. This view does not make provider calls, scan
 // the NAS or turn a partial result into a new acquisition/transfer.
-const activeInventorySQL = `EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='active')`
+const activeInventorySQL = `(e.native_row=1 AND EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='active'))`
 
 // Both spellings are produced by supported writers. Invalid/missing preference
 // JSON must not bring down a whole library page.
@@ -24,13 +24,13 @@ const validAirDateSQL = pipeline.ValidAirDateSQL
 func libraryToday() string { return pipeline.SubscriptionToday() }
 
 func libraryReadCTE(selection string) string {
-	return `WITH selected AS (SELECT * FROM media_work w WHERE ` + selection + `),
+	return `WITH ` + catalogViews + `, selected AS (SELECT * FROM media_work w WHERE ` + selection + `),
  episode_facts AS MATERIALIZED (
   SELECT e.id,e.work_id,e.season_number,e.episode_number,e.title,e.air_date,
     CASE WHEN NOT COALESCE(` + validAirDateSQL + `,0) THEN 'unknown' WHEN e.air_date<=? THEN 'due' ELSE 'scheduled' END AS air_state,
     ` + activeInventorySQL + ` AS present,
     (w.media_type='tv' AND EXISTS(SELECT 1 FROM subscription s WHERE s.work_id=e.work_id AND s.status='active' AND ` + matchesScopeSQL + `)) AS in_scope
-  FROM selected w JOIN media_episode e ON e.work_id=w.id
+  FROM selected w JOIN display_episodes e ON e.work_id=w.id
  ), counts AS (
   SELECT work_id, SUM(present) present, SUM(in_scope AND air_state='due') expected,
     SUM(in_scope AND air_state='due' AND NOT present) missing, SUM(in_scope AND air_state='unknown') unknown_dates

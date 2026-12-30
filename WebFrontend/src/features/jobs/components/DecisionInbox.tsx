@@ -104,10 +104,11 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
             const item = members[0];
             const last = members[members.length - 1];
             const target = decisionTarget(item, scope);
+            const kindLabel = item.id.startsWith("transfer:") ? "转存核对" : kinds[item.kind];
             const issue = item.reason === "original_file" ? fileDecisionLabel(item).reason
               : item.reason === "original_transfer" && item.transferReview
               ? transferReviewLabels[item.transferReview]?.reason ?? issues.original_transfer
-              : issues[item.reason || ""] || kinds[item.kind];
+              : issues[item.reason || ""] || kindLabel;
             const eps = members.map(r => r.episode!);
             const title = proposal
               ? item.title.replace(/ · S[0-9]+E[0-9]+$/, "") + ` · 第 ${item.season} 季第 ${Math.min(...eps)}–${Math.max(...eps)} 集`
@@ -128,9 +129,9 @@ export function DecisionInbox({ inbox, scope, search, canonical = false }: { inb
                 <div className="decision-item-main">
                   <div className="decision-item-head">
                     <strong>{title}</strong>
-                    <Status value="warning" label={kinds[item.kind]} />
+                    <Status value="warning" label={kindLabel} />
                   </div>
-                  {subtitle && subtitle !== kinds[item.kind] && <p className="decision-item-meta">{subtitle}</p>}
+                  {subtitle && subtitle !== kindLabel && <p className="decision-item-meta">{subtitle}</p>}
                 </div>
                 <Button asChild variant="default"><Link
                   to={item.kind==="wash"?decisionHref(item.id,item.updatedAt,undefined,location.pathname+location.search,item.ownerId):canonical ? decisionHref(item.id, item.updatedAt, proposal?.token) : target.href}

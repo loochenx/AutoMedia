@@ -23,7 +23,7 @@ func OpenDualStore(ctx context.Context, dataDir string) (*DualStore, error) {
 	corePath := filepath.Join(dataDir, "core.db")
 	runtimePath := filepath.Join(dataDir, "runtime.db")
 
-	corePool, err := openSinglePool(ctx, "core", corePath, schema.CoreV1, 256)
+	corePool, err := openSinglePool(ctx, "core", corePath, schema.CoreV1+"\n"+schema.HistoryCatalog+"\n"+schema.HistoryHold, 256)
 	if err != nil {
 		return nil, fmt.Errorf("open core.db: %w", err)
 	}

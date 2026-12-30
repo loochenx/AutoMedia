@@ -157,7 +157,7 @@ func (s *Server) resolveGapTarget(ctx context.Context, id string) (orchestrator.
 	rows, err := s.store.Core.ReadDB().QueryContext(ctx, `SELECT s.id FROM media_episode e JOIN subscription s ON s.work_id=e.work_id AND s.status='active'
  JOIN media_work w ON w.id=e.work_id
  WHERE e.id=? AND (?='' OR s.id=?) AND (?='' OR w.id=?)
- AND (w.media_type='movie' OR (`+pipeline.MatchesScopeSQL+`)) AND `+pipeline.ValidAirDateSQL+` AND e.air_date<=?
+ AND (w.media_type='movie' OR (`+pipeline.MatchesScopeSQL+`)) AND `+pipeline.ValidAirDateSQL+` AND e.air_date<=? AND NOT `+pipeline.HistoricalHoldSQL+`
  AND NOT EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status IN ('active','unverified'))
  ORDER BY s.id LIMIT 2`, target.EpisodeID, target.SubscriptionID, target.SubscriptionID, work, work, pipeline.SubscriptionToday())
 	if err != nil {

@@ -52,3 +52,16 @@ type Acquirer interface {
 	Acquire(ctx context.Context, req AcquireRequest) (AcquireResult, error)
 	PollOffline(ctx context.Context, providerTaskID string) (progress float64, done bool, err error)
 }
+
+// SelectShareFiles authorizes a subset of exact provider file IDs from the
+// snapshot of this very share and account, immediately before submission.
+// Never pass directory IDs, search-result descriptions or inferred filenames
+// to a selector as though they were concrete provider files.
+type SelectShareFiles func(context.Context, []RemoteFile) ([]string, error)
+
+// SelectedShareAcquirer must send ONLY the selected, observed leaf-file IDs,
+// without expanding directories, falling back to whole-share receipt or
+// re-reading a different account/share. A failed selection sends no receive.
+type SelectedShareAcquirer interface {
+	AcquireSelectedShare(context.Context, AcquireRequest, SelectShareFiles) (AcquireResult, error)
+}

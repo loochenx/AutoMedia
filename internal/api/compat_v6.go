@@ -1,6 +1,7 @@
 package api
 
 import (
+	"automedia/internal/pipeline"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -573,11 +574,11 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 
 	// Apply the caller's exact scope and known air date before pagination. Scan to compute exact counts after runtime-state classification.
 	// Another series must not hide a real, directly linked gap.
-	gapQuery := `
-        SELECT s.id, s.work_id, w.title, e.id, e.season_number, e.episode_number, COALESCE(e.air_date,''), s.created_at, EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified')
+	gapQuery := `WITH ` + catalogViews + `
+        SELECT s.id, s.work_id, w.title, e.id, e.season_number, e.episode_number, COALESCE(e.air_date,''), s.created_at, ` + pipeline.HistoricalHoldSQL + `, EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified')
         FROM subscription s
         JOIN media_work w ON w.id=s.work_id
-        JOIN media_episode e ON e.work_id=s.work_id
+        JOIN subscription_display_episodes e ON e.work_id=s.work_id AND ` + visibleToSub + `
         WHERE s.status='active' AND (w.media_type='movie' OR (` + matchesScopeSQL + `))
           AND ` + validAirDateSQL + ` AND e.air_date<=?
           AND NOT ` + activeInventorySQL
@@ -604,8 +605,8 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 	for rows.Next() {
 		var subID, workID, title, epID, airDate, createdAt string
 		var sn, en int
-		var unverified bool
-		if rows.Scan(&subID, &workID, &title, &epID, &sn, &en, &airDate, &createdAt, &unverified) != nil {
+		var unverified, held bool
+		if rows.Scan(&subID, &workID, &title, &epID, &sn, &en, &airDate, &createdAt, &held, &unverified) != nil {
 			libraryReadError(w)
 			return
 		}
@@ -662,6 +663,12 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 				group = "watched"
 				reason = "库存待核实，暂不补搜"
 			}
+		}
+		if held {
+			group, reason = "watched", "旧版转存结果未核实，不会重复补集"
+			canSearch = false
+			requiresDecision = false
+			taskID = ""
 		}
 		if !runtimeReady {
 			canSearch = false
@@ -836,17 +843,19 @@ func (s *Server) handleV6SubscriptionsList(w http.ResponseWriter, r *http.Reques
 		where = ""
 	}
 
-	query := fmt.Sprintf(`
+	query := "WITH " + catalogViews + fmt.Sprintf(`
 		SELECT s.id, w.title, w.original_title, w.primary_tmdb_id, s.season_number,
 		       w.media_type, s.status, w.poster_path, COALESCE(s.quality_policy_json, '{}'),
-		       COALESCE(s.source_pref_json, '{}'), s.created_at, s.updated_at
+		       COALESCE(s.source_pref_json, '{}'), s.created_at, s.updated_at,
+  (SELECT count(*) FROM subscription_display_episodes e WHERE e.work_id=s.work_id AND `+visibleToSub+` AND
+   (w.media_type='movie' OR (`+matchesScopeSQL+`)) AND `+validAirDateSQL+` AND e.air_date<=? AND NOT `+activeInventorySQL+`)
 		FROM subscription s
 		JOIN media_work w ON w.id = s.work_id
 		%s
 		ORDER BY s.created_at DESC
 	`, where)
 
-	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), query)
+	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), query, libraryToday())
 	if err != nil {
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 		return
@@ -855,10 +864,11 @@ func (s *Server) handleV6SubscriptionsList(w http.ResponseWriter, r *http.Reques
 
 	for rows.Next() {
 		var id, title, origTitle, mediaType, status, posterPath, qualityJSON, sourceJSON, createdAt, updatedAt string
-		var tmdbID int
+		var tmdbID, missingCount int
 		var season sql.NullInt64
-		if err := rows.Scan(&id, &title, &origTitle, &tmdbID, &season, &mediaType, &status, &posterPath, &qualityJSON, &sourceJSON, &createdAt, &updatedAt); err != nil {
-			continue
+		if err := rows.Scan(&id, &title, &origTitle, &tmdbID, &season, &mediaType, &status, &posterPath, &qualityJSON, &sourceJSON, &createdAt, &updatedAt, &missingCount); err != nil {
+			libraryReadError(w)
+			return
 		}
 		var seasonVal any
 		if season.Valid {
@@ -883,10 +893,14 @@ func (s *Server) handleV6SubscriptionsList(w http.ResponseWriter, r *http.Reques
 			"posterURL":       formatPosterURL(posterPath),
 			"taskCount":       0,
 			"activeTaskCount": 0,
-			"missingCount":    0,
+			"missingCount":    missingCount,
 			"createdAt":       createdAt,
 			"updatedAt":       updatedAt,
 		})
+	}
+	if rows.Err() != nil {
+		libraryReadError(w)
+		return
 	}
 	WriteJSON(w, http.StatusOK, items)
 }
@@ -963,61 +977,56 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	presentCount := 0
 	missingCount := 0
 	expectedCount := 0
-	epRows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `
-		SELECT e.id, e.season_number, e.episode_number, COALESCE(e.title, ''), COALESCE(e.air_date, ''),
-		       EXISTS(SELECT 1 FROM media_asset a WHERE a.episode_id = e.id AND a.status = 'active') AS present
-		FROM media_episode e
-		WHERE e.work_id = ?
-		ORDER BY e.season_number ASC, e.episode_number ASC
-	`, workID)
-	if qErr == nil {
-		defer epRows.Close()
-		for epRows.Next() {
-			var epID, epTitle, airDate string
-			var sn, en, present int
-			if epRows.Scan(&epID, &sn, &en, &epTitle, &airDate, &present) != nil {
-				continue
-			}
-			if season.Valid && int64(sn) != season.Int64 {
-				continue
-			}
-			epStatus := "missing"
-			invState := "missing"
-			var taskIDVal any
-			if present == 1 {
-				epStatus = "completed"
-				invState = "present"
-				if mediaType == "movie" || en >= startEp {
-					presentCount++
-				}
-			} else if mediaType == "movie" || en >= startEp {
+	epRows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `WITH `+catalogViews+` SELECT e.id,e.season_number,e.episode_number,e.title,e.air_date,
+ CASE WHEN NOT coalesce(`+validAirDateSQL+`,0) THEN 'unknown' WHEN e.air_date<=? THEN 'due' ELSE 'scheduled' END,
+ `+activeInventorySQL+`,EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified')
+ FROM subscription s JOIN subscription_display_episodes e ON e.work_id=s.work_id AND `+visibleToSub+`
+ WHERE s.id=? AND (?='movie' OR (`+matchesScopeSQL+`)) ORDER BY e.season_number,e.episode_number`, libraryToday(), id, mediaType)
+	if qErr != nil {
+		libraryReadError(w)
+		return
+	}
+	defer epRows.Close()
+	for epRows.Next() {
+		var epID, epTitle, airDate, airState string
+		var sn, en int
+		var present, unverified bool
+		if err := epRows.Scan(&epID, &sn, &en, &epTitle, &airDate, &airState, &present, &unverified); err != nil {
+			libraryReadError(w)
+			return
+		}
+		status, inv := "missing", "missing"
+		if present {
+			presentCount++
+			status, inv = "completed", "present"
+		} else if unverified {
+			status, inv = "unverified", "unverified"
+		} else if airState == "scheduled" {
+			status = "not_aired"
+		} else if airState == "unknown" {
+			status = "air_date_unknown"
+		}
+		if airState == "due" {
+			expectedCount++
+			if !present {
 				missingCount++
 			}
-			if ord, ok := episodeOrderMap[epID]; ok {
-				taskIDVal = ord["id"]
-				if present == 0 {
-					if st, _ := ord["status"].(string); st != "" {
-						epStatus = st
-					}
+		}
+		var taskIDVal any
+		if ord, ok := episodeOrderMap[epID]; ok {
+			taskIDVal = ord["id"]
+			if !present {
+				if st, _ := ord["status"].(string); st != "" {
+					status = st
 				}
 			}
-			if mediaType == "movie" || en >= startEp {
-				expectedCount++
-			}
-			episodes = append(episodes, map[string]any{
-				"season":         sn,
-				"episode":        en,
-				"title":          epTitle,
-				"airDate":        airDate,
-				"aired":          true,
-				"airState":       "due",
-				"inventoryState": invState,
-				"status":         epStatus,
-				"taskId":         taskIDVal,
-			})
 		}
+		episodes = append(episodes, map[string]any{"season": sn, "episode": en, "title": epTitle, "airDate": airDate, "aired": airState == "due", "airState": airState, "inventoryState": inv, "status": status, "taskId": taskIDVal})
 	}
-
+	if epRows.Err() != nil {
+		libraryReadError(w)
+		return
+	}
 	prewarmStatus := "untracked"
 	var prewarmLastAt any
 	var refreshResult any

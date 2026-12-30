@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"automedia/internal/adapter/pan115"
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/runtime/jobcenter"
 )
@@ -296,76 +297,151 @@ func (s *Server) loadTaskCandidates(ctx context.Context, tc v6TaskContext) []map
 	return out
 }
 
+// This predicate is shared by the two projections below: an order can only
+// cede its inbox decision to a transfer that actually appears in the inbox.
+const unresolvedTransferDecision = `(t.state='unknown_remote' OR
+    (t.state IN ('failed','cancelled') AND t.error_code='unknown_remote') OR
+    (t.state='polling' AND EXISTS (
+        SELECT 1 FROM order_transfer_link held_link
+        JOIN acquisition_order held_order ON held_order.id=held_link.order_id
+        WHERE held_link.transfer_id=t.id
+          AND held_order.status='waiting_user' AND held_order.failure_code='unknown_remote')))`
+
 func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	now := time.Now().UTC().Format(time.RFC3339)
-	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
-	if scope == "" {
-		scope = "all"
-	}
 	decisionIDFilter := strings.TrimSpace(r.URL.Query().Get("decisionId"))
 	limit := 40
 	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 100 {
 		limit = l
 	}
 	offset := 0
-	if cur := strings.TrimSpace(r.URL.Query().Get("cursor")); cur != "" {
+	if cur := strings.TrimSpace(r.URL.Query().Get("cursor")); cur != "" && decisionIDFilter == "" {
 		if o, err := strconv.Atoi(cur); err == nil && o >= 0 {
 			offset = o
 		}
 	}
 
-	allItems := make([]map[string]any, 0)
-	counts := map[string]int{
-		"all":      0,
-		"episode":  0,
-		"transfer": 0,
-		"conflict": 0,
+	unavailable := func() {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "暂时无法读取待办，请刷新后重试"})
 	}
-
+	pageItems := make([]map[string]any, 0, limit)
+	counts := map[string]int{"all": 0, "episode": 0, "transfer": 0, "conflict": 0}
+	total := 0
+	// Count the entire eligible projection, not just a capped SQL prefix. Keep
+	// numeric cursor semantics (one-based position after each item) shared by
+	// list, next and return; only expand metadata for rows on the requested page.
+	accept := func(bucket string, matches bool) bool {
+		counts[bucket]++
+		counts["all"]++
+		if !matches {
+			return false
+		}
+		total++
+		return total > offset && total-offset <= limit
+	}
+	var aliasTransferID string
 	if s.store != nil && s.store.Runtime != nil {
+		archived := make(map[string]bool)
+		if s.store.Core != nil {
+			subRows, err := s.store.Core.ReadDB().QueryContext(ctx, `SELECT id FROM subscription WHERE status='archived'`)
+			if err != nil {
+				unavailable()
+				return
+			}
+			for subRows.Next() {
+				var id string
+				if err := subRows.Scan(&id); err != nil {
+					subRows.Close()
+					unavailable()
+					return
+				}
+				archived[id] = true
+			}
+			err = subRows.Err()
+			subRows.Close()
+			if err != nil {
+				unavailable()
+				return
+			}
+		}
+
+		// Read both halves from one SQLite snapshot. Without this, an order
+		// changing while the two queries run can lose its decision entirely.
+		tx, err := s.store.Runtime.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			unavailable()
+			return
+		}
+		defer tx.Rollback()
 		// 1. Pending / failed acquisition orders
-		rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
-			SELECT id, work_id, canonical_episode_id, trigger_type, trigger_ref_id, stage, status,
-			       failure_code, failure_reason, updated_at
-			FROM acquisition_order
-			WHERE status IN ('waiting_user', 'failed')
-			ORDER BY updated_at DESC, id ASC
-			LIMIT 200
+		rows, err := tx.QueryContext(ctx, `
+			SELECT o.id, o.work_id, o.canonical_episode_id, o.trigger_type, o.trigger_ref_id, o.stage, o.status,
+			       o.failure_code, o.failure_reason, o.updated_at,
+			       COALESCE((SELECT t.id
+			          FROM order_transfer_link l JOIN transfer_execution t ON t.id=l.transfer_id
+			          WHERE l.order_id=o.id AND o.failure_code='unknown_remote' AND `+unresolvedTransferDecision+`
+			          ORDER BY t.updated_at DESC,t.id ASC LIMIT 1), '')
+			FROM acquisition_order o
+			WHERE o.status IN ('waiting_user', 'failed')
+			ORDER BY o.updated_at DESC, o.id ASC
 		`)
-		if err == nil {
+		if err != nil {
+			unavailable()
+			return
+		}
+		{
 			defer rows.Close()
 			for rows.Next() {
-				var id, workID, epID, trigType, trigRef, stage, status, failCode, failReason, updatedAt string
-				if rows.Scan(&id, &workID, &epID, &trigType, &trigRef, &stage, &status, &failCode, &failReason, &updatedAt) != nil {
+				var id, workID, epID, trigType, trigRef, stage, status, failCode, failReason, updatedAt, ownedTransfer string
+				if rows.Scan(&id, &workID, &epID, &trigType, &trigRef, &stage, &status, &failCode, &failReason, &updatedAt, &ownedTransfer) != nil {
+					unavailable()
+					return
+				}
+				if ownedTransfer != "" {
+					// Old job/media decision bookmarks still lead to the same held
+					// evidence; the list and its totals contain only the transfer.
+					if decisionIDFilter == "job:"+id || decisionIDFilter == "media:"+id || decisionIDFilter == id {
+						aliasTransferID = ownedTransfer
+					}
+					continue
+				}
+				if archived[trigRef] {
 					continue
 				}
 				kind := "job"
+				itemID := "job:" + id
 				if trigType == "auto_upgrade" || trigType == "manual_wash" {
 					kind = "upgrade"
 				}
-				if scope == "resources" && kind != "job" && kind != "upgrade" {
+				if trigType == "subscription" && failCode != "unknown_remote" {
+					kind = "media"
+					itemID = "media:" + id
+				}
+				if decisionIDFilter == "job:"+id {
+					itemID = decisionIDFilter
+				}
+				var transferReview any
+				bucket := "episode"
+				if stage == "transfer" || strings.Contains(failCode, "transfer") {
+					bucket = "transfer"
+					transferReview = "files"
+				}
+				if !accept(bucket, decisionIDFilter == "" || decisionIDFilter == itemID || decisionIDFilter == id) {
 					continue
 				}
 				workTitle := workID
 				var tmdbID, sn, en int
 				subID := trigRef
 				if s.store.Core != nil {
-					if subID != "" {
-						var subStatus string
-						if s.store.Core.ReadDB().QueryRowContext(r.Context(),
-							`SELECT status FROM subscription WHERE id = ?`, subID,
-						).Scan(&subStatus) == nil && subStatus == "archived" {
-							continue
-						}
-					}
-					_ = s.store.Core.ReadDB().QueryRowContext(r.Context(),
+					_ = s.store.Core.ReadDB().QueryRowContext(ctx,
 						`SELECT title, primary_tmdb_id FROM media_work WHERE id = ?`, workID,
 					).Scan(&workTitle, &tmdbID)
-					_ = s.store.Core.ReadDB().QueryRowContext(r.Context(),
+					_ = s.store.Core.ReadDB().QueryRowContext(ctx,
 						`SELECT season_number, episode_number FROM media_episode WHERE id = ?`, epID,
 					).Scan(&sn, &en)
 					if subID == "" {
-						_ = s.store.Core.ReadDB().QueryRowContext(r.Context(),
+						_ = s.store.Core.ReadDB().QueryRowContext(ctx,
 							`SELECT id FROM subscription WHERE work_id = ? AND status != 'archived' ORDER BY created_at DESC LIMIT 1`,
 							workID,
 						).Scan(&subID)
@@ -383,37 +459,12 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 						reason = "获取失败，需要人工处理或重试"
 					}
 				}
-				var transferReview any
-				if failCode == "unknown_remote" {
-					// The transfer row below owns this decision and its original manifest.
-					var linked int
-					if s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM order_transfer_link l JOIN transfer_execution t ON t.id=l.transfer_id WHERE l.order_id=? AND t.state IN ('unknown_remote','polling','submitting')`, id).Scan(&linked) == nil && linked > 0 {
-						continue
-					}
-				}
-				if stage == "transfer" || strings.Contains(failCode, "transfer") {
-					transferReview = "files"
-					counts["transfer"]++
-				} else {
-					counts["episode"]++
-				}
-				counts["all"]++
-
-				itemID := "job:" + id
-				if trigType == "subscription" && failCode != "unknown_remote" {
-					kind = "media"
-					itemID = "media:" + id
+				if kind == "media" {
 					reason = "source_choice"
-				}
-				if decisionIDFilter == "job:"+id {
-					itemID = decisionIDFilter
-				}
-				if decisionIDFilter != "" && decisionIDFilter != itemID && decisionIDFilter != id {
-					continue
 				}
 				item := map[string]any{
 					"id":                 itemID,
-					"cursor":             fmt.Sprintf("%d", len(allItems)+1),
+					"cursor":             strconv.Itoa(counts["all"]),
 					"kind":               kind,
 					"ownerId":            id,
 					"itemId":             nil,
@@ -436,81 +487,71 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 				if tmdbID > 0 {
 					item["numberingTmdbId"] = tmdbID
 				}
-				allItems = append(allItems, item)
+				pageItems = append(pageItems, item)
 			}
+			if rows.Err() != nil {
+				unavailable()
+				return
+			}
+			rows.Close()
 		}
 
-		// 2. Unresolved transfer executions needing review
-		tRows, tErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
-			SELECT id, source_url, state, error_code, error_message, updated_at
-			FROM transfer_execution
-			WHERE state IN ('unknown_remote','polling')
-			   OR (state = 'failed'
-			       AND idempotency_key NOT LIKE '%/history/%'
-			       AND (
-			           NOT EXISTS (SELECT 1 FROM order_transfer_link l WHERE l.transfer_id = transfer_execution.id)
-			           OR EXISTS (
-			               SELECT 1 FROM order_transfer_link l
-			               JOIN acquisition_order o ON o.id = l.order_id
-			               WHERE l.transfer_id = transfer_execution.id AND o.status IN ('failed','waiting_user')
-			           )
-			       ))
-			ORDER BY updated_at DESC, id ASC
-			LIMIT 50
+		// Terminal attempts remain in transfer history. Polling alone is
+		// background progress; only a held order makes it a human review.
+		tRows, tErr := tx.QueryContext(ctx, `
+			SELECT t.id, t.updated_at
+			FROM transfer_execution t
+			WHERE `+unresolvedTransferDecision+`
+			ORDER BY t.updated_at DESC, t.id ASC
 		`)
-		if tErr == nil {
+		if tErr != nil {
+			unavailable()
+			return
+		}
+		{
 			defer tRows.Close()
 			for tRows.Next() {
-				var id, srcURL, state, errCode, errMsg, updatedAt string
-				if tRows.Scan(&id, &srcURL, &state, &errCode, &errMsg, &updatedAt) != nil {
-					continue
+				var id, updatedAt string
+				if tRows.Scan(&id, &updatedAt) != nil {
+					unavailable()
+					return
 				}
-				counts["transfer"]++
-				counts["all"]++
 				itemID := "transfer:" + id
-				if decisionIDFilter != "" && decisionIDFilter != itemID && decisionIDFilter != id {
+				matches := decisionIDFilter == "" || decisionIDFilter == itemID || decisionIDFilter == id || aliasTransferID == id
+				if !accept("transfer", matches) {
 					continue
 				}
-				reason := strings.TrimSpace(errMsg)
-				if reason == "" {
-					if state == "unknown_remote" {
-						reason = "远端转存状态未知，需要人工核验"
-					} else {
-						reason = "转存批次失败，请查看详情"
-					}
+				if aliasTransferID == id {
+					itemID = decisionIDFilter
 				}
-				trReview := "record"
-				if state == "unknown_remote" {
-					trReview = "timeout"
-				}
-				allItems = append(allItems, map[string]any{
+				pageItems = append(pageItems, map[string]any{
 					"id":             itemID,
-					"cursor":         fmt.Sprintf("%d", len(allItems)+1),
+					"cursor":         strconv.Itoa(counts["all"]),
 					"kind":           "import",
 					"ownerId":        id,
 					"itemId":         nil,
 					"title":          "转存批次 " + id,
-					"reason":         reason,
+					"reason":         "original_request",
 					"updatedAt":      updatedAt,
 					"fileEvidence":   nil,
-					"transferReview": trReview,
+					"transferReview": "timeout",
 				})
 			}
+			if tRows.Err() != nil {
+				unavailable()
+				return
+			}
+			tRows.Close()
+		}
+		if err := tx.Commit(); err != nil {
+			unavailable()
+			return
 		}
 	}
 
-	total := len(allItems)
-	if offset > total {
-		offset = total
-	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
-	pageItems := allItems[offset:end]
 	var nextCursor any
-	if end < total {
-		nextCursor = strconv.Itoa(end)
+	if offset < total && limit < total-offset {
+		nextCursor = strconv.Itoa(offset + limit)
 	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{
@@ -813,6 +854,17 @@ func (s *Server) handleV6TaskCandidatesCheck(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) upsertOrderFromTask(ctx context.Context, tx *sql.Tx, tc *v6TaskContext, stage, status, selectedResID, failCode, failReason string, incRetry bool, clearLock bool) error {
+	if status == "queued" {
+		if s.store == nil || s.store.Core == nil {
+			return fmt.Errorf("无法核对历史转存记录")
+		}
+		var held bool
+		err := s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM historical_episode_protection h WHERE (h.work_id=? AND (h.season_number=0 OR (h.season_number=? AND h.episode_number=?))) OR EXISTS(SELECT 1 FROM media_episode e WHERE e.id=? AND e.work_id=h.work_id AND (h.season_number=0 OR (e.season_number=h.season_number AND e.episode_number=h.episode_number))))`,
+			tc.WorkID, tc.Season, tc.Episode, tc.CanonicalEpisodeID).Scan(&held)
+		if err != nil || held {
+			return fmt.Errorf("历史转存结果未核实，不能重新提交")
+		}
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if tc.HasOrderRow {
 		if tc.FailureCode == "unknown_remote" || tc.Status == "running" || (tc.Status == "queued" && status != "cancelled") || tc.Status == "succeeded" || tc.Status == "cancelled" {
@@ -1384,6 +1436,21 @@ func emptyToNil(s string) any {
 	return s
 }
 
+// Only project a recognized error from the local adapter. Provider free text can
+// contain a private link, access code, or filename, and is not a UI label.
+func localTransferFailureCategory(message string) string {
+	for _, known := range []struct{ prefix, category string }{
+		{pan115.ErrShareExpired.Error(), "share_expired"},
+		{pan115.ErrAccessCodeInvalid.Error(), "invalid_access_code"},
+		{pan115.ErrOfflineRejected.Error(), "offline_rejected"},
+	} {
+		if message == known.prefix || strings.HasPrefix(message, known.prefix+":") {
+			return known.category
+		}
+	}
+	return ""
+}
+
 func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) {
 	transferID := strings.TrimSpace(r.PathValue("id"))
 	if transferID == "" || s.store == nil || s.store.Runtime == nil {
@@ -1391,12 +1458,12 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var id, state, errCode, rawFiles, version, cid string
+	var id, state, errCode, errMessage, rawFiles, version string
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `
-		SELECT id, state, error_code, received_files_json,updated_at,isolated_dir_cid
+		SELECT id, state, error_code, error_message, received_files_json,updated_at
 		FROM transfer_execution
 		WHERE id = ?
-	`, transferID).Scan(&id, &state, &errCode, &rawFiles, &version, &cid)
+	`, transferID).Scan(&id, &state, &errCode, &errMessage, &rawFiles, &version)
 	if err != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "转存批次不存在"})
 		return
@@ -1429,6 +1496,8 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 	linked := make([]map[string]any, 0)
 	var workTitle any
 	var singleSeason, singleEpisode any
+	receiptCount := 0
+	hasHeldOrder := false
 	subReq, subDeliv, upgReq, upgDeliv, upgRev := 0, 0, 0, 0, 0
 
 	lRows, lErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
@@ -1438,14 +1507,26 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 		WHERE l.transfer_id = ?
 		ORDER BY o.created_at ASC
 	`, transferID)
-	if lErr == nil {
+	unavailable := func() {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "暂时无法读取关联任务"})
+	}
+	if lErr != nil {
+		unavailable()
+		return
+	}
+	{
 		defer lRows.Close()
 		for lRows.Next() {
 			var oid, wid, epID, trigType, oStatus, oFailCode, orderVersion string
 			if lRows.Scan(&oid, &wid, &epID, &trigType, &oStatus, &oFailCode, &orderVersion) != nil {
-				continue
+				unavailable()
+				return
 			}
+			hasHeldOrder = hasHeldOrder || (oStatus == "waiting_user" && oFailCode == "unknown_remote" && orderVersion != "")
 			receipt := s.deliveryReceipt(r.Context(), epID, oid, transferID)
+			if receipt != "" {
+				receiptCount++
+			}
 			var sn, en int
 			var wt string
 			if s.store.Core != nil {
@@ -1482,23 +1563,37 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 				"taskVersion":         orderVersion,
 			})
 		}
+		if lRows.Err() != nil {
+			unavailable()
+			return
+		}
 	}
 	if len(linked) == 1 {
 		singleSeason = linked[0]["season"]
 		singleEpisode = linked[0]["episode"]
 	}
 
+	// No credential binding is persisted in runtime v1. Do not enable a
+	// provider-read command merely because the old record has a CID.
+	var recheckBlockReason any
+	if state == "unknown_remote" || ((state == "failed" || state == "cancelled") && errCode == "unknown_remote") || (state == "polling" && hasHeldOrder) {
+		recheckBlockReason = "original_account_unproven"
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"id":         id,
-		"work_title": workTitle,
-		"canRecheck": !s.isShadowMode() && cid != "" && state == "unknown_remote", "transferVersion": version,
-		"single_season":  singleSeason,
-		"single_episode": singleEpisode,
-		"state":          state,
-		"failure_code":   emptyToNil(errCode),
+		"id":                 id,
+		"work_title":         workTitle,
+		"canRecheck":         false,
+		"recheckBlockReason": recheckBlockReason,
+		"transferVersion":    version,
+		"failureCategory":    emptyToNil(localTransferFailureCategory(errMessage)),
+		"single_season":      singleSeason,
+		"single_episode":     singleEpisode,
+		"state":              state,
+		"failure_code":       emptyToNil(errCode),
 		"summary": map[string]any{
 			"files":                 len(items),
 			"subscriptionRequests":  subReq,
+			"deliveryReceipts":      receiptCount,
 			"subscriptionDelivered": subDeliv,
 			"upgradeRequests":       upgReq,
 			"upgradeCandidates":     0,
@@ -1622,6 +1717,15 @@ func (s *Server) handleV6PackCommit(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.URL) == "" {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "整包提交参数无效"})
+		return
+	}
+	// The legacy pack ledger records a whole share; it cannot prove that a
+	// per-file subset is all the provider will receive. A queue entry must not
+	// be fabricated for a subscription scope containing held historical gaps.
+	var held bool
+	if err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM subscription s JOIN historical_episode_protection e ON e.work_id=s.work_id
+ WHERE s.id=?)`, subID).Scan(&held); err != nil || held {
+		WriteJSON(w, 422, map[string]string{"detail": "无法确认整包是否涉及未核实的历史转存，未提交"})
 		return
 	}
 	opID := strings.TrimSpace(req.OperationID)

@@ -72,6 +72,9 @@ func NewClient(cfg ClientConfig, coord *Coordinator) *Client {
 func (c *Client) Name() string { return "pan115" }
 
 func (c *Client) doJSON(ctx context.Context, prio Priority, method, targetURL string, form url.Values, extraHeaders map[string]string) (map[string]any, error) {
+	return c.doJSONDecoded(ctx, prio, method, targetURL, form, extraHeaders, nil)
+}
+func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targetURL string, form url.Values, extraHeaders map[string]string, decode func([]byte) (map[string]any, error)) (map[string]any, error) {
 	var out map[string]any
 	err := c.coord.Do(ctx, prio, func(ctx context.Context) error {
 		var body io.Reader
@@ -110,7 +113,12 @@ func (c *Client) doJSON(ctx context.Context, prio Priority, method, targetURL st
 			return fmt.Errorf("pan115 http %d", resp.StatusCode)
 		}
 		var parsed map[string]any
-		if err := json.Unmarshal(raw, &parsed); err != nil {
+		if decode != nil {
+			parsed, err = decode(raw)
+			if err != nil {
+				return err
+			}
+		} else if err := json.Unmarshal(raw, &parsed); err != nil {
 			return fmt.Errorf("pan115 invalid json: %w", err)
 		}
 		if msg := extractMessage(parsed); isRiskMessage(msg) {
@@ -367,7 +375,7 @@ func (c *Client) DirectLinkWithUA(ctx context.Context, pickcode, userAgent strin
 func (c *Client) Acquire(ctx context.Context, req storage.AcquireRequest) (storage.AcquireResult, error) {
 	switch req.Mode {
 	case storage.AcquireShareReceive:
-		return c.acquireShare(ctx, req)
+		return c.acquireShare(ctx, req, nil)
 	case storage.AcquireOfflineDownload:
 		return c.acquireOffline(ctx, req)
 	default:
@@ -375,7 +383,13 @@ func (c *Client) Acquire(ctx context.Context, req storage.AcquireRequest) (stora
 	}
 }
 
-func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest) (storage.AcquireResult, error) {
+func (c *Client) AcquireSelectedShare(ctx context.Context, req storage.AcquireRequest, selectFiles storage.SelectShareFiles) (storage.AcquireResult, error) {
+	if req.Mode != storage.AcquireShareReceive || selectFiles == nil {
+		return storage.AcquireResult{}, storage.ErrShareSelectionUnproven
+	}
+	return c.acquireShare(ctx, req, selectFiles)
+}
+func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest, selectFiles storage.SelectShareFiles) (storage.AcquireResult, error) {
 	shareCode, receiveCode := parseShareCredentials(req.SourceURL, req.AccessCode)
 	if shareCode == "" {
 		return storage.AcquireResult{}, errors.New("cannot parse 115 share code")
@@ -387,14 +401,38 @@ func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest) (
 		"offset":       {"0"},
 		"limit":        {"100"},
 	}
-	snap, err := c.doJSON(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/share/snap?"+snapQ.Encode(), nil, nil)
+	var snapshotDecoder func([]byte) (map[string]any, error)
+	if selectFiles != nil {
+		snapshotDecoder = decodeSelectedSnapshot
+	}
+	snap, err := c.doJSONDecoded(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/share/snap?"+snapQ.Encode(), nil, nil, snapshotDecoder)
 	if err != nil {
 		return storage.AcquireResult{}, err
 	}
 	if !truthyState(snap["state"]) {
 		return storage.AcquireResult{}, classifyShareErr(snap)
 	}
-	fileIDs := extractShareRootIDs(snap)
+	var fileIDs []string
+	if selectFiles == nil {
+		fileIDs = extractShareRootIDs(snap)
+	} else {
+		// Use the same single snapshot already required by normal acquisition.
+		// Never query child directories or another account/share.
+		if !selectedSnapshotBound(snap, shareCode, receiveCode) || !selectedSnapshotRootBound(snap) {
+			return storage.AcquireResult{}, storage.ErrShareSelectionUnproven
+		}
+		files, ok := selectableShareRoots(snap)
+		if !ok {
+			return storage.AcquireResult{}, storage.ErrShareSelectionUnproven
+		}
+		fileIDs, err = selectFiles(ctx, files)
+		if err != nil {
+			return storage.AcquireResult{}, err
+		}
+		if !validShareSubset(files, fileIDs) {
+			return storage.AcquireResult{}, storage.ErrShareSelectionUnproven
+		}
+	}
 	if len(fileIDs) == 0 {
 		return storage.AcquireResult{}, errors.New("115 share snapshot returned zero files")
 	}
@@ -410,6 +448,9 @@ func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest) (
 	}
 	if !truthyState(recv["state"]) {
 		if stringField(recv, "errno", "errcode", "code") == "4100024" {
+			if selectFiles != nil {
+				return storage.AcquireResult{}, fmt.Errorf("%w: selected file receipt cannot be confirmed", ErrReceiveUnknown)
+			}
 			return storage.AcquireResult{ProviderTaskID: shareCode, Completed: true}, nil
 		}
 		err := classifyShareErr(recv)
@@ -558,6 +599,8 @@ func truthyState(v any) bool {
 	switch t := v.(type) {
 	case bool:
 		return t
+	case json.Number:
+		return t.String() == "1"
 	case float64:
 		return t == 1
 	case string:
@@ -582,6 +625,8 @@ func stringField(m map[string]any, keys ...string) string {
 			if strings.TrimSpace(t) != "" {
 				return strings.TrimSpace(t)
 			}
+		case json.Number:
+			return t.String()
 		case float64:
 			return strconv.FormatInt(int64(t), 10)
 		case int:
@@ -598,6 +643,10 @@ func int64Field(m map[string]any, keys ...string) int64 {
 			continue
 		}
 		switch t := v.(type) {
+		case json.Number:
+			if n, err := t.Int64(); err == nil {
+				return n
+			}
 		case float64:
 			return int64(t)
 		case int64:
