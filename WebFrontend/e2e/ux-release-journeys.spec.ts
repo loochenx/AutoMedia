@@ -267,8 +267,8 @@ test("两个订阅的本页补搜分别给出结果入口，刷新及从第二�
 test("重叠订阅只补选中范围；单集和本页都保留持久回执，已清历史不显示假链接",async({page,safeApi})=>{
   const a="gap:v1:WyJhIiwiZXAiXQ", b="gap:v1:WyJiIiwiZXAiXQ", prefix="/api/v1/subscriptions/gaps/refresh";
   const requested:string[][]=[]; let n=0;
-  safeApi.onRead(p=>{
-    if(p==="/api/v1/subscriptions/gaps") return {...list,total:2,counts:{...list.counts,waiting:2},items:
+  safeApi.onRead((p,url)=>{
+    if(p==="/api/v1/subscriptions/gaps") return {...list,total:2,scope:url.searchParams.has("subscriptionId")?{subscriptionId:"b",season:2,episode:3}:null,counts:{...list.counts,waiting:2},items:
       [a,b].map((target,i)=>({...fixtureGap,title:i?"订阅乙":"订阅甲",subscriptionId:i?"b":"a",taskId:"ep",searchTargetId:target,group:"waiting",requiresDecision:false,canSearch:true}))};
     if(p===prefix+"/batch-2") return n===1
       ? {requestId:"batch-2",acceptedCount:2,jobId:"live-job",jobIds:["live-job"],archivedJobIds:["old-job"]}
@@ -280,12 +280,12 @@ test("重叠订阅只补选中范围；单集和本页都保留持久回执，�
     return requested.length===1 ? {acceptedCount:1,jobId:"",jobIds:[],archivedJobIds:["old-single"]} :
       {requestId:"batch-2",acceptedCount:2,jobId:"live-job",jobIds:["live-job"],archivedJobIds:["old-job"]};
   });
-  await page.goto("/subscriptions/gaps?filter=waiting&receipt=job:stale");
-  await page.getByRole("article",{name:/订阅乙/}).getByRole("button",{name:"补搜本集"}).click();
+  await page.goto("/subscriptions/gaps?filter=waiting&receipt=job:stale&subscriptionId=b&season=2&episode=3");
+  await page.getByRole("button",{name:"补搜本集"}).click();await page.getByRole("button",{name:"开始补搜"}).click();
   await expect(page.getByText("1 个补搜作业的历史记录已清理，不会重复提交。")).toBeVisible();
   expect(requested).toEqual([[b]]);expect(new URL(page.url()).searchParams.has("receipt")).toBe(false);
   await page.reload();await expect(page.getByText(/1 个补搜作业的历史记录已清理/)).toBeVisible();
-  n=1;
+  await page.goto("/subscriptions/gaps?filter=waiting");n=1;
   await page.getByRole("button",{name:"补搜本页"}).click();await page.getByRole("button",{name:"开始补搜"}).click();
   await expect(page.getByRole("link",{name:"查看本轮补搜"})).toHaveAttribute("href",/live-job/);
   await expect(page.getByText(/1 个补搜作业的历史记录已清理/)).toBeVisible();expect(requested).toEqual([[b],[a,b]]);

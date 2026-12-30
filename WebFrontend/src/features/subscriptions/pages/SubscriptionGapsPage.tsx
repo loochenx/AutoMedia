@@ -119,8 +119,10 @@ export function SubscriptionGapsPage() {
   const archived=receipt.gapRequestId ? ids(durableResult?.archivedJobIds) : [];
   const archivedCount=receipt.gapRequestId ? archived.length : receipt.archived;
   const live=receipt.gapRequestId ? ids(durableResult?.jobIds ?? (durableResult?.jobId ? [durableResult.jobId] : [])).filter(v=>!archived.includes(v)) : receipt.jobIds;
+  const oneEpisode=!!subscriptionId && season!==null && episode!==null;
+  const actionTitle=oneEpisode ? "补搜本集" : "补搜本页";
   const batchIds = filter === "waiting" ? (data?.items ?? []).flatMap(
-    item => { const target = gapSearchId(item); return target && item.canSearch && !episodeWorkActive(item.episodeWork) ? [target] : []; },
+    item => { const target = gapSearchId(item); const inScope=(!subscriptionId || item.subscriptionId===subscriptionId) && (season===null || item.season===Number(season)) && (episode===null || item.episode===Number(episode)); return inScope && target && item.canSearch && !episodeWorkActive(item.episodeWork) ? [target] : []; },
   ) : [];
   function refresh(ids: string[]) {
     if (!ids.length || action.busy) return;
@@ -141,10 +143,10 @@ export function SubscriptionGapsPage() {
     <PageHeader title="缺集管理" extra={
       <Button type="button" variant="outline" ref={intakeTrigger} onClick={openIntake}>从消息批量补集</Button>
     } actions={filter === "waiting" ? [{
-      key: "refresh", label: "补搜本页", primary: true,
+      key: "refresh", label: actionTitle, primary: true,
       disabled: action.busy || !!list.error || !batchIds.length,
       onSelect: () => confirmation.ask({
-        title: "补搜本页", message: `只处理本页可补搜的 ${batchIds.length} 集，不提交新转存。`,
+        title: actionTitle, message: `只处理本页可补搜的 ${batchIds.length} 集，不提交新转存。`,
         confirmLabel: "开始补搜", danger: false, onConfirm: () => refresh(batchIds),
       }),
     }] : []} />
@@ -207,8 +209,6 @@ export function SubscriptionGapsPage() {
                   ).join("、")}</p>}
                   {!workActive && gap.nextSearchAt && <p>下次补搜计划 {dateTimeLabel(gap.nextSearchAt)}</p>}
                 </div>
-                {target && gap.canSearch && !gap.requiresDecision && !workActive && <Button variant="outline" disabled={action.busy || !!list.error}
-                  onClick={()=>refresh([target])}>补搜本集</Button>}
                 {gap.taskId && gap.requiresDecision && !workActive && !submitting && <Button asChild variant="outline"><Link
                   to={openDecision ? decisionHref(`media:${gap.taskId}`, undefined, undefined, "/subscriptions/gaps?" + params.toString())
                     : withGapOrigin(jobDetailUrl(`media:${gap.taskId}`), params)}
