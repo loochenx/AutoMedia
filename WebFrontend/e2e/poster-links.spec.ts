@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { nativeTabTitle, startNativeTabFixture, type NativeTabFixture } from "./nativeTabFixture";
 import { installMobileFixtures } from "./mobileFixtures";
 
 const cases = [
@@ -9,9 +10,9 @@ const cases = [
   { list: "/subscriptions/add?q=已订阅&kind=movie", id: "movie-30", path: "/subscriptions/sub-movie", back: "返回搜索结果", filter: "kind", value: "movie" },
 ];
 
-test.beforeEach(async ({ page, context, baseURL }) => {
+async function installPosterFixtures(page: Page, context: BrowserContext, baseURL: string) {
   // Block external networks for all tabs, including new-tab navigation. Never use production.
-  const origin = new URL(baseURL!).origin;
+  const origin = new URL(baseURL).origin;
   await context.route("**/*", route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
@@ -32,9 +33,10 @@ test.beforeEach(async ({ page, context, baseURL }) => {
   for (const [id, value] of [["archive", archived], ["sub-movie", { id: "sub-movie", kind: "movie", title: "已订阅电影" }]] as const) {
     await page.route("**/api/v1/subscriptions/" + id, route => route.fulfill({ json: { ...value, episodes: [], tasks: [] } }));
   }
-});
+}
 
-for (const sample of cases) test("海报原生链接及返回定位 " + sample.id, async ({ page, hasTouch }) => {
+for (const sample of cases) test("海报原生链接及返回定位 " + sample.id, async ({ page, context, baseURL, hasTouch }) => {
+  await installPosterFixtures(page, context, baseURL!);
   const writes: string[] = [];
   page.on("request", req => {
     if (!["GET", "HEAD"].includes(req.method()) && req.url().includes("/api/")) writes.push(req.method() + " " + new URL(req.url()).pathname);
@@ -70,26 +72,92 @@ for (const sample of cases) test("海报原生链接及返回定位 " + sample.i
   expect(writes).toEqual([]);
 });
 
-for (const gesture of ["中键", "快捷键"] as const) test(gesture + "打开新标签不改变原海报墙", async ({ page, context, browserName, hasTouch }) => {
-  // The desktop WK runner honors modifier-click, but emits no new-page event for a middle click.
-  test.skip(hasTouch || (browserName === "webkit" && gesture === "中键"), "仅测桌面浏览器外壳支持的新标签手势");
-  await page.goto("/library?kind=tv");
-  const link = page.locator('a[data-poster-id="media-1"]');
-  const url = page.url();
-  await expect(link).toBeVisible();
-  const expected = new URL(await link.getAttribute("href") ?? "", url).href;
-  await page.bringToFront();
-  const [child] = await Promise.all([
-    context.waitForEvent("page"),
-    link.click(gesture === "中键" ? { button: "middle" } : { modifiers: ["ControlOrMeta"] }),
-  ]);
-  await expect(child).toHaveURL(expected);
-  await expect(page).toHaveURL(url);
-  await child.close();
+// Only the native-tab tests use this separate, deterministic HTTP fixture.
+// The proxy is the fixture's deny-only loopback listener, not an external proxy.
+const nativeTest = test.extend<{ nativeSite: NativeTabFixture }>({
+  nativeSite: async ({ baseURL }, use) => {
+    expect(new URL(baseURL!).hostname).toBe("127.0.0.1");
+    const site = await startNativeTabFixture();
+    try { await use(site); } finally { await site.close(); }
+  },
+  proxy: async ({ nativeSite }, use) => {
+    await use({ server: nativeSite.origin, bypass: "127.0.0.1" });
+  },
 });
 
-test("浏览器原生右键命中可复制的链接，不截获菜单", async ({ page, hasTouch }) => {
+for (const gesture of ["中键", "快捷键"] as const) nativeTest(gesture + "打开新标签不改变原海报墙", async ({ page, context, browser, browserName, hasTouch, nativeSite }) => {
+  // Preserve the existing device compatibility rules and use one real native gesture.
+  nativeTest.skip(hasTouch || (browserName === "webkit" && gesture === "中键"), "仅测桌面浏览器外壳支持的新标签手势");
+  await page.goto(nativeSite.origin + "/library?kind=tv");
+  const link = page.locator('a[data-poster-id="media-1"]');
+  const url = page.url();
+  const ids = () => page.locator(".poster-grid .poster-card").evaluateAll(nodes => nodes.map(n => n.getAttribute("data-poster-id")));
+  await expect(link).toBeVisible();
+  const order = await ids();
+  expect([...order].sort()).toEqual(["media-1", "media-2"]);
+  const expected = nativeSite.origin + "/library/media-1?kind=tv";
+  expect(new URL(await link.getAttribute("href") ?? "", url).href).toBe(expected);
+
+  const originalPages = new Set(context.pages());
+  const observed = new Set<Page>();
+  const record = (child: Page) => observed.add(child);
+  // Keep the browser's page notification as evidence, not the sole source of truth.
+  context.on("page", record);
+  const children = () => [...new Set([...context.pages(), ...observed])].filter(p => !originalPages.has(p) && !p.isClosed());
+  let browserCDP: Awaited<ReturnType<typeof browser.newBrowserCDPSession>> | undefined;
+  let originalTarget = "";
+  let newTarget = "";
+  try {
+    if (browserName === "chromium") {
+      const source = await context.newCDPSession(page);
+      const { targetInfo } = await source.send("Target.getTargetInfo");
+      await source.detach();
+      originalTarget = targetInfo.targetId;
+      expect(targetInfo.browserContextId).toBeTruthy();
+      browserCDP = await browser.newBrowserCDPSession();
+      const targets = async () => (await browserCDP!.send("Target.getTargets")).targetInfos.filter(t => t.type === "page" && t.browserContextId === targetInfo.browserContextId);
+      const initial = new Set((await targets()).map(t => t.targetId));
+      expect(initial.has(originalTarget)).toBeTruthy();
+      await page.bringToFront();
+      await link.click(gesture === "中键" ? { button: "middle" } : { modifiers: ["ControlOrMeta"] });
+      // Native browser target census catches delayed/lost Playwright page events.
+      await expect.poll(async () => {
+        const next = (await targets()).filter(t => !initial.has(t.targetId));
+        if (next.length === 1) newTarget = next[0].targetId;
+        return next.length;
+      }).toBe(1);
+      expect(newTarget).not.toBe(originalTarget);
+      // Inspect the actual native background tab without initiating another navigation.
+      await browserCDP.send("Target.activateTarget", { targetId: newTarget });
+      await expect.poll(async () => (await browserCDP!.send("Target.getTargetInfo", { targetId: newTarget })).targetInfo.url).toBe(expected);
+      expect((await browserCDP.send("Target.getTargetInfo", { targetId: originalTarget })).targetInfo.url).toBe(url);
+    } else {
+      await page.bringToFront();
+      await link.click(gesture === "中键" ? { button: "middle" } : { modifiers: ["ControlOrMeta"] });
+    }
+    // An HTTP document or native target alone is insufficient: an actual
+    // usable browser tab must display the loaded built app and route content.
+    await expect.poll(() => children().length).toBe(1);
+    const child = children()[0];
+    await expect(child).toHaveURL(expected);
+    await expect(child.getByRole("heading", { name: nativeTabTitle, exact: true })).toBeVisible();
+    await expect(child.getByRole("heading", { name: "每集状态", exact: true })).toBeVisible();
+    expect(nativeSite.documentReads.filter(x => x === "/library/media-1?kind=tv")).toHaveLength(1);
+    await expect(page).toHaveURL(url);
+    expect(await ids()).toEqual(order);
+    expect(nativeSite.rejectedApi).toEqual([]);
+  } finally {
+    context.off("page", record);
+    // Clean our native tab even when it never registered with Playwright.
+    if (browserCDP && newTarget && newTarget !== originalTarget) await browserCDP.send("Target.closeTarget", { targetId: newTarget }).catch(() => {});
+    if (browserCDP) await browserCDP.detach();
+    for (const child of children()) if (!child.isClosed()) await child.close();
+  }
+});
+
+test("浏览器原生右键命中可复制的链接，不截获菜单", async ({ page, context, baseURL, hasTouch }) => {
   test.skip(hasTouch, "触屏不使用鼠标右键");
+  await installPosterFixtures(page, context, baseURL!);
   await page.goto("/library?kind=tv");
   const link = page.locator('a[data-poster-id="media-1"]');
   await expect(link).toBeVisible();
