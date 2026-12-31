@@ -84,7 +84,7 @@ func TestAgentFileEndToEnd(t *testing.T) {
 	if got := call("HEAD", path+"?a=1", authority, "Rex/fixture"); got != 302 {
 		t.Fatalf("HEAD = %d", got)
 	}
-	if calls != 4 || len(p.agents) != 2 || p.agents[0] != "Rex/fixture" || p.agents[1] != "LocalPlayer/fixture" || last != "agent_verified_redirect_http_302" {
+	if calls != 4 || len(p.agents) != 2 || p.agents[0] != "Rex/fixture" || p.agents[1] != "LocalPlayer/fixture" || last != "agent_ingress route=file ua=present stage=verified_redirect_http_302" {
 		t.Fatalf("did not revalidate each token / isolate direct links by UA")
 	}
 	status = 403

@@ -76,7 +76,7 @@ func (c *Client) doJSON(ctx context.Context, prio Priority, method, targetURL st
 }
 func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targetURL string, form url.Values, extraHeaders map[string]string, decode func([]byte) (map[string]any, error)) (map[string]any, error) {
 	var out map[string]any
-	err := c.coord.Do(ctx, prio, func(ctx context.Context) error {
+	err := c.coord.DoNetwork(ctx, func(ctx context.Context) error {
 		var body io.Reader
 		if form != nil {
 			body = strings.NewReader(form.Encode())
@@ -96,18 +96,32 @@ func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targe
 			req.Header.Set(k, v)
 		}
 
-		resp, err := c.http.Do(req)
+		hc := c.http
+		if prio == PriorityP0Playback {
+			// Direct-link API is an authenticated JSON service, not a browser.
+			// A redirect may be a login/challenge; never follow it automatically.
+			copy := *hc
+			copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			hc = &copy
+		}
+		resp, err := hc.Do(req)
 		if err != nil {
 			return err
 		}
 		defer resp.Body.Close()
 
-		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusTooManyRequests {
+		if resp.StatusCode == http.StatusUnauthorized || (prio == PriorityP0Playback && resp.StatusCode >= 300 && resp.StatusCode < 400) {
+			return ErrAuthExpired
+		}
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusTooManyRequests || strings.EqualFold(resp.Header.Get("CF-Mitigated"), "challenge") {
 			return fmt.Errorf("%w: status=%d on %s", ErrRiskControl, resp.StatusCode, req.URL.Path)
 		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		if err != nil {
 			return err
+		}
+		if isHTMLChallenge(resp.Header.Get("Content-Type"), raw) {
+			return ErrRiskControl
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return fmt.Errorf("pan115 http %d", resp.StatusCode)
@@ -592,7 +606,14 @@ func classifyShareErr(payload map[string]any) error {
 }
 
 func isRiskMessage(msg string) bool {
-	return strings.Contains(msg, "验证") || strings.Contains(msg, "异常操作") || strings.Contains(msg, "风控")
+	return strings.Contains(msg, "验证") || strings.Contains(msg, "异常操作") || strings.Contains(msg, "风控") || strings.Contains(strings.ToLower(msg), "captcha")
+}
+
+func isHTMLChallenge(contentType string, raw []byte) bool {
+	if !strings.Contains(strings.ToLower(contentType), "text/html") {
+		return false
+	}
+	return isRiskMessage(string(raw))
 }
 
 func truthyState(v any) bool {

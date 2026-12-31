@@ -133,8 +133,18 @@ func main() {
 	}
 	var agentListener net.Listener
 	var agentSrv *http.Server
-	if os.Getenv("AUTOMEDIA_REX_LAN_PLAYBACK_ENABLED") == "true" {
-		h, e := proxy.NewAgentFiles(os.Getenv("AUTOMEDIA_AGENT_UPSTREAM_URL"), os.Getenv("AUTOMEDIA_AGENT_LAN_AUTHORITY"), os.Getenv("AUTOMEDIA_AGENT_MANAGED_REDIRECT_ORIGINS"), effective.String("pan115DriveId"), playbackProxy, func(reason string) { logs.Info("playback", reason) })
+	if mode := os.Getenv("AUTOMEDIA_REX_LAN_PLAYBACK_MODE"); mode != "" {
+		var h http.Handler
+		var e error
+		record := func(reason string) { logs.Info("playback", reason) }
+		switch mode {
+		case "observe":
+			h, e = proxy.NewAgentIngressObserver(os.Getenv("AUTOMEDIA_AGENT_LAN_AUTHORITY"), record)
+		case "managed":
+			h, e = proxy.NewAgentFiles(os.Getenv("AUTOMEDIA_AGENT_UPSTREAM_URL"), os.Getenv("AUTOMEDIA_AGENT_LAN_AUTHORITY"), os.Getenv("AUTOMEDIA_AGENT_MANAGED_REDIRECT_ORIGINS"), effective.String("pan115DriveId"), playbackProxy, record)
+		default:
+			e = errors.New("invalid Agent playback mode")
+		}
 		if e != nil {
 			slog.Error("invalid Agent playback deployment settings")
 			os.Exit(1)

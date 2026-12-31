@@ -38,6 +38,7 @@ func TestPlaybackProxyCachesDirectLinksWith302(t *testing.T) {
 
 	for i := 0; i < 3; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/proxy/play/file-123", nil)
+		req.Header.Set("User-Agent", "fixture")
 		rec := httptest.NewRecorder()
 		px.ServeHTTP(rec, req)
 		if rec.Code != http.StatusFound {
@@ -132,7 +133,9 @@ func TestV6SignedRedirectCompatibility(t *testing.T) {
 	// 4. Valid GET & HEAD -> 302 Found + cached single DirectLink call
 	for _, method := range []string{http.MethodHead, http.MethodGet} {
 		rec = httptest.NewRecorder()
-		px.ServeHTTP(rec, httptest.NewRequest(method, reqURL, nil))
+		req := httptest.NewRequest(method, reqURL, nil)
+		req.Header.Set("User-Agent", "fixture")
+		px.ServeHTTP(rec, req)
 		if rec.Code != http.StatusFound {
 			t.Fatalf("%s /redirect status = %d, want 302 (body=%s)", method, rec.Code, rec.Body.String())
 		}

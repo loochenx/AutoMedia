@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,6 +19,97 @@ type redirectStatus struct {
 }
 
 func (r *redirectStatus) WriteHeader(code int) { r.code = code; r.ResponseWriter.WriteHeader(code) }
+
+func isAgentSTRMRoute(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, "/f/") && strings.HasSuffix(strings.ToLower(r.URL.Path), ".strm")
+}
+
+func validAgentFileRequestPath(r *http.Request) bool {
+	path := strings.ToLower(r.URL.EscapedPath())
+	if !strings.HasPrefix(path, "/f/") || len(r.URL.RequestURI()) > 8192 || strings.ContainsAny(r.URL.Path, "\\?#") || strings.Contains(path, "%2f") || strings.Contains(path, "%5c") || ambiguousEscape.MatchString(path) || strings.Contains(path, "%2e") || strings.Contains(r.URL.Path, "//") {
+		return false
+	}
+	for _, c := range r.URL.Path {
+		if c < 32 || c == 127 {
+			return false
+		}
+	}
+	for _, part := range strings.Split(r.URL.Path, "/") {
+		if part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// Every logged field comes from a small closed set. In particular, don't
+// include URL, query, IP, file name, token, actual UA or provider response.
+func ingressEvents(event func(string)) func(*http.Request, string) {
+	var mu sync.Mutex
+	last := make(map[string]time.Time)
+	return func(r *http.Request, stage string) {
+		if event == nil {
+			return
+		}
+		route := "other"
+		switch {
+		case isAgentSTRMRoute(r):
+			route = "file"
+		case r.URL.Path == "/emby" || strings.HasPrefix(r.URL.Path, "/emby/"):
+			route = "emby"
+		}
+		ua := "absent"
+		if strings.TrimSpace(r.UserAgent()) != "" {
+			ua = "present"
+		}
+		msg := "agent_ingress route=" + route + " ua=" + ua + " stage=" + stage
+		mu.Lock()
+		now := time.Now()
+		if ts, ok := last[msg]; ok && now.Sub(ts) < time.Minute {
+			mu.Unlock()
+			return
+		}
+		last[msg] = now
+		mu.Unlock()
+		event(msg)
+	}
+}
+
+// NewAgentIngressObserver can identify the first real player request without
+// calling Agent, playback or any external service. It is deliberately not a
+// functional proxy, and never returns a successful playback response.
+func NewAgentIngressObserver(authority string, event func(string)) (http.Handler, error) {
+	if strings.TrimSpace(authority) == "" {
+		return nil, errors.New("Agent playback authority required")
+	}
+	record := ingressEvents(event)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !strings.EqualFold(r.Host, authority) {
+			record(r, "blocked_host")
+			w.WriteHeader(421)
+			return
+		}
+		if r.Method != "GET" && r.Method != "HEAD" {
+			record(r, "blocked_method")
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(405)
+			return
+		}
+		stage := "observe_eligible"
+		switch {
+		case !isAgentSTRMRoute(r) || r.ContentLength != 0 || len(r.TransferEncoding) > 0:
+			stage = "observe_blocked_route"
+		case !usablePlaybackUA(r.Header.Values("User-Agent")):
+			stage = "observe_blocked_ua"
+		case !validAgentFileRequestPath(r):
+			stage = "observe_blocked_path"
+		}
+		record(r, stage)
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(503)
+	}), nil
+}
 
 // NewAgentFiles serves only managed STRM file requests. The private Agent
 // remains the authority for its expiring file token. Never follow Location
@@ -37,49 +129,39 @@ func NewAgentFiles(upstream, authority, origins, driveID string, playback http.H
 	}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, MaxConnsPerHost: 8, MaxIdleConnsPerHost: 4, IdleConnTimeout: time.Minute, MaxResponseHeaderBytes: 32768}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	sem := make(chan struct{}, 8)
+	record := ingressEvents(event)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		reject := func(code int, reason string) {
-			if event != nil {
-				event(reason)
-			}
+			record(r, reason)
 			http.Error(w, http.StatusText(code), code)
 		}
 		if !strings.EqualFold(r.Host, authority) {
-			http.Error(w, "unsupported playback host", 421)
+			reject(421, "blocked_host")
 			return
 		}
 		if r.Method != "GET" && r.Method != "HEAD" {
 			w.Header().Set("Allow", "GET, HEAD")
-			w.WriteHeader(405)
+			reject(405, "blocked_method")
 			return
 		}
-		if !strings.HasPrefix(r.URL.Path, "/f/") || !strings.HasSuffix(strings.ToLower(r.URL.Path), ".strm") || r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
-			http.NotFound(w, r)
+		if !isAgentSTRMRoute(r) || r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
+			reject(404, "blocked_route")
 			return
 		}
-		path := strings.ToLower(r.URL.EscapedPath())
-		if !strings.HasPrefix(path, "/f/") || len(r.URL.RequestURI()) > 8192 || strings.ContainsAny(r.URL.Path, "\\?#") || strings.Contains(path, "%2f") || strings.Contains(path, "%5c") || ambiguousEscape.MatchString(path) || strings.Contains(path, "%2e") || strings.Contains(r.URL.Path, "//") {
-			w.WriteHeader(400)
+		if !usablePlaybackUA(r.Header.Values("User-Agent")) {
+			reject(400, "blocked_ua")
 			return
 		}
-		for _, c := range r.URL.Path {
-			if c < 32 || c == 127 {
-				w.WriteHeader(400)
-				return
-			}
-		}
-		for _, part := range strings.Split(r.URL.Path, "/") {
-			if part == "." || part == ".." {
-				w.WriteHeader(400)
-				return
-			}
+		if !validAgentFileRequestPath(r) {
+			reject(400, "blocked_path")
+			return
 		}
 		select {
 		case sem <- struct{}{}:
 			defer func() { <-sem }()
 		default:
-			w.WriteHeader(503)
+			reject(503, "ingress_busy")
 			return
 		}
 		target := *endpoint
@@ -88,7 +170,7 @@ func NewAgentFiles(upstream, authority, origins, driveID string, playback http.H
 		target.RawQuery = r.URL.RawQuery
 		req, e := http.NewRequestWithContext(r.Context(), r.Method, target.String(), nil)
 		if e != nil {
-			w.WriteHeader(400)
+			reject(400, "blocked_path")
 			return
 		}
 		req.Host = authority
@@ -134,8 +216,6 @@ func NewAgentFiles(upstream, authority, origins, driveID string, playback http.H
 		follow.RequestURI = follow.URL.RequestURI()
 		out := &redirectStatus{ResponseWriter: w, code: http.StatusOK}
 		playback.ServeHTTP(out, follow)
-		if event != nil {
-			event("agent_verified_redirect_http_" + strconv.Itoa(out.code))
-		}
+		record(r, "verified_redirect_http_"+strconv.Itoa(out.code))
 	}), nil
 }
