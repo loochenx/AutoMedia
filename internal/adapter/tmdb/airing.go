@@ -69,19 +69,29 @@ func (c *Client) SeasonAiring(ctx context.Context, show, season, seasonID int) (
 		return nil, err
 	}
 	var data struct {
-		ID       int             `json:"id"`
-		Season   *int            `json:"season_number"`
-		Episodes []AiringEpisode `json:"episodes"`
+		ID       int  `json:"id"`
+		Season   *int `json:"season_number"`
+		Episodes []struct {
+			AiringEpisode
+			ExplicitSeason *int `json:"season_number"`
+		} `json:"episodes"`
 	}
 	if json.Unmarshal(raw, &data) != nil || seasonID < 1 || data.ID != seasonID || data.Season == nil || *data.Season != season || data.Episodes == nil || len(data.Episodes) > 4096 {
 		return nil, ErrInvalidResponse
 	}
 	ids, nums := map[int]bool{}, map[int]bool{}
-	for _, v := range data.Episodes {
+	out := make([]AiringEpisode, 0, len(data.Episodes))
+	for _, wire := range data.Episodes {
+		if wire.ExplicitSeason == nil {
+			return nil, ErrInvalidResponse
+		}
+		v := wire.AiringEpisode
+		v.Season = *wire.ExplicitSeason
 		if v.ID < 1 || v.Show != show || v.Season != season || v.Number < 1 || ids[v.ID] || nums[v.Number] {
 			return nil, ErrInvalidResponse
 		}
 		ids[v.ID], nums[v.Number] = true, true
+		out = append(out, v)
 	}
-	return data.Episodes, nil
+	return out, nil
 }

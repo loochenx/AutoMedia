@@ -164,3 +164,22 @@ func TestAiringManifestNotSharedWithDetailCacheAndRequiresExplicitCoordinates(t 
 		}
 	}
 }
+
+func TestAiringSpecialRequiresEpisodeSeasonField(t *testing.T) {
+	for _, tc := range []struct {
+		episode string
+		ok      bool
+	}{
+		{`{"id":42,"show_id":74,"episode_number":1}`, false}, {`{"id":42,"show_id":74,"season_number":0,"episode_number":1}`, true},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(`{"id":12,"season_number":0,"episodes":[` + tc.episode + `]}`))
+		}))
+		client := NewClient(Config{BaseURL: s.URL, APIKey: "test"})
+		out, err := client.SeasonAiring(context.Background(), 74, 0, 12)
+		s.Close()
+		if tc.ok != (err == nil) || tc.ok && (len(out) != 1 || out[0].ID != 42 || out[0].Show != 74 || out[0].Season != 0) {
+			t.Fatalf("result %+v: %v", out, err)
+		}
+	}
+}
