@@ -66,7 +66,7 @@ func NewClient(cfg ClientConfig, coord *Coordinator) *Client {
 	if coord == nil {
 		coord = NewCoordinator(350*time.Millisecond, nil)
 	}
-	return &Client{cfg: cfg, coord: coord, http: hc}
+	return &Client{cfg: cfg, coord: coord, http: firstResponseClient(hc)}
 }
 
 func (c *Client) Name() string { return "pan115" }
@@ -76,7 +76,7 @@ func (c *Client) doJSON(ctx context.Context, prio Priority, method, targetURL st
 }
 func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targetURL string, form url.Values, extraHeaders map[string]string, decode func([]byte) (map[string]any, error)) (map[string]any, error) {
 	var out map[string]any
-	err := c.coord.Do(ctx, prio, func(ctx context.Context) error {
+	err := c.coord.DoNetwork(ctx, func(ctx context.Context) error {
 		var body io.Reader
 		if form != nil {
 			body = strings.NewReader(form.Encode())
@@ -98,16 +98,32 @@ func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targe
 
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return err
+			// Do not expose request/redirect URLs from net/http errors. Keep
+			// context cancellation and timeout classification for the ledger.
+			if errors.Is(err, context.Canceled) {
+				return context.Canceled
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return context.DeadlineExceeded
+			}
+			return errors.New("115 HTTP transport unavailable")
 		}
 		defer resp.Body.Close()
 
-		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusTooManyRequests {
-			return fmt.Errorf("%w: status=%d on %s", ErrRiskControl, resp.StatusCode, req.URL.Path)
+		// A challenge takes precedence over status (including 3xx/401).
+		if hasChallengeHeader(resp.Header) ||
+			resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusTooManyRequests {
+			return ErrRiskControl
+		}
+		if resp.StatusCode == http.StatusUnauthorized || (resp.StatusCode >= 300 && resp.StatusCode < 400) {
+			return ErrAuthExpired
 		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		if err != nil {
 			return err
+		}
+		if isHTMLChallenge(resp.Header.Get("Content-Type"), raw) {
+			return ErrRiskControl
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return fmt.Errorf("pan115 http %d", resp.StatusCode)
@@ -121,13 +137,17 @@ func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targe
 		} else if err := json.Unmarshal(raw, &parsed); err != nil {
 			return fmt.Errorf("pan115 invalid json: %w", err)
 		}
-		if msg := extractMessage(parsed); isRiskMessage(msg) {
-			return fmt.Errorf("%w: %s", ErrRiskControl, msg)
+		if hasRiskMessage(parsed) {
+			return ErrRiskControl
 		}
 		out = parsed
 		return nil
 	})
 	return out, err
+}
+
+func accountBlocked(err error) bool {
+	return errors.Is(err, ErrRiskControl) || errors.Is(err, ErrCircuitOpen) || errors.Is(err, ErrAuthExpired)
 }
 
 func (c *Client) EnsureDir(ctx context.Context, remotePath string) (string, error) {
@@ -137,7 +157,7 @@ func (c *Client) EnsureDir(ctx context.Context, remotePath string) (string, erro
 	}
 	if id, err := c.getDirID(ctx, clean); err == nil {
 		return id, nil
-	} else if errors.Is(err, ErrRiskControl) || errors.Is(err, ErrCircuitOpen) {
+	} else if accountBlocked(err) {
 		return "", err
 	}
 	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
@@ -151,11 +171,14 @@ func (c *Client) EnsureDir(ctx context.Context, remotePath string) (string, erro
 		if id, err := c.getDirID(ctx, curPath); err == nil {
 			curID = id
 			continue
-		} else if errors.Is(err, ErrRiskControl) || errors.Is(err, ErrCircuitOpen) {
+		} else if accountBlocked(err) {
 			return "", err
 		}
 		createdID, err := c.mkdir(ctx, curID, part)
 		if err != nil {
+			if accountBlocked(err) {
+				return "", err
+			}
 			// Handle concurrent mkdir race by re-checking getDirID once.
 			if id, retryErr := c.getDirID(ctx, curPath); retryErr == nil {
 				curID = id
@@ -591,8 +614,36 @@ func classifyShareErr(payload map[string]any) error {
 	}
 }
 
+func hasChallengeHeader(h http.Header) bool {
+	for _, value := range h.Values("CF-Mitigated") {
+		for _, token := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "challenge") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasRiskMessage(payload map[string]any) bool {
+	// A generic error/code field must not shadow an explicit CAPTCHA message.
+	for _, key := range []string{"error", "message", "msg", "error_msg"} {
+		if s, ok := payload[key].(string); ok && isRiskMessage(s) {
+			return true
+		}
+	}
+	return false
+}
+
 func isRiskMessage(msg string) bool {
-	return strings.Contains(msg, "验证") || strings.Contains(msg, "异常操作") || strings.Contains(msg, "风控")
+	return strings.Contains(msg, "验证") || strings.Contains(msg, "异常操作") || strings.Contains(msg, "风控") || strings.Contains(strings.ToLower(msg), "captcha")
+}
+
+func isHTMLChallenge(contentType string, raw []byte) bool {
+	if !strings.Contains(strings.ToLower(contentType), "text/html") && !strings.HasPrefix(strings.TrimSpace(string(raw)), "<") {
+		return false
+	}
+	return isRiskMessage(string(raw))
 }
 
 func truthyState(v any) bool {
