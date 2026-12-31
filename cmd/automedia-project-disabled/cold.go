@@ -108,6 +108,35 @@ func fileStat(info os.FileInfo) (fileProof, error) {
 	}
 	return fileProof{Dev: uint64(st.Dev), Ino: uint64(st.Ino), UID: st.Uid, GID: st.Gid, Size: info.Size(), Mtime: info.ModTime().UnixNano()}, nil
 }
+
+// normalizeNewStage is for a just-created O_EXCL descriptor in the private
+// candidate directory only. fnOS can add owner-execute to a requested 0600.
+// Reject other modes, populated files and aliases before any data is copied.
+func normalizeNewStage(f *os.File) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || info.Size() != 0 || st.Nlink != 1 ||
+		int(st.Uid) != os.Geteuid() || info.Mode() != 0600 && info.Mode() != 0700 {
+		return denied
+	}
+	if info.Mode() == 0700 {
+		if err = f.Chmod(0600); err != nil {
+			return err
+		}
+	}
+	info, err = f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Mode() != 0600 || info.Size() != 0 {
+		return denied
+	}
+	_, err = fileStat(info)
+	return err
+}
 func coldSidecars(path string) error {
 	for _, s := range []string{"-wal", "-shm", "-journal"} {
 		if _, e := os.Lstat(path + s); !os.IsNotExist(e) {
@@ -193,8 +222,15 @@ func coldBuild(ctx context.Context, path, container string, p projection, build 
 		}
 	}()
 	dest := filepath.Join(dir, "core.db.candidate")
-	f, e := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if st, err := os.Lstat(dir); err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
+		return denied
+	}
+	f, e := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 	if e != nil {
+		return e
+	}
+	if e = normalizeNewStage(f); e != nil {
+		f.Close()
 		return e
 	}
 	src, e := fileProofFor(path, f)
