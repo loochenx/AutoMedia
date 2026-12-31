@@ -322,3 +322,57 @@ func TestColdReplayPreservesRenamedItem(t *testing.T) {
 		t.Fatal("rename lost")
 	}
 }
+
+// Exercise fnOS's observed create behavior without depending on the CI FS.
+func TestNewStagePermissions(t *testing.T) {
+	for _, v := range []struct {
+		name                 string
+		mode                 os.FileMode
+		content, link, allow bool
+	}{
+		{"ordinary", 0600, false, false, true}, {"owner-execute", 0700, false, false, true},
+		{"group-readable", 0640, false, false, false}, {"no-restoring-write", 0400, false, false, false},
+		{"existing-bytes", 0700, true, false, false}, {"hardlink", 0700, false, true, false},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "stage")
+			f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if err = f.Chmod(v.mode); err != nil {
+				t.Fatal(err)
+			}
+			if v.content {
+				if _, err = f.WriteString("private"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if v.link {
+				if err = os.Link(p, p+".link"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old, err := f.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = normalizeNewStage(f)
+			if (err == nil) != v.allow {
+				t.Fatalf("allowed=%v err=%v", v.allow, err)
+			}
+			next, err := f.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := v.mode
+			if v.allow {
+				want = 0600
+			}
+			if next.Mode() != want || !os.SameFile(old, next) || old.Size() != next.Size() {
+				t.Fatal("mode, identity, or size")
+			}
+		})
+	}
+}
