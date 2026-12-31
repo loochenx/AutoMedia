@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -247,5 +248,37 @@ func TestActualWaitingFollowerCanCancelIndependently(t *testing.T) {
 	close(p.release)
 	if err := <-result; err != nil || p.calls.Load() != 1 {
 		t.Fatal("follower cancellation interrupted leader or duplicated call")
+	}
+}
+
+func TestRedirectRateHostTableIsBoundedWithoutEvictingActiveBudget(t *testing.T) {
+	px := NewPlaybackProxy(&stubProvider{}, pan115.NewCoordinator(0, nil), time.Minute)
+	address := func(i int) string { return fmt.Sprintf("192.0.%d.%d:40000", i/256, i%256) }
+	for i := 0; i < redirectRateLimitMax; i++ {
+		if !px.allowRedirectRate(address(0)) {
+			t.Fatal("initial host unexpectedly constrained")
+		}
+	}
+	if px.allowRedirectRate(address(0)) {
+		t.Fatal("host rate not enforced")
+	}
+	for i := 1; i < redirectRateHosts; i++ {
+		if !px.allowRedirectRate(address(i)) {
+			t.Fatal("host map prematurely full")
+		}
+	}
+	for i := redirectRateHosts; i < redirectRateHosts+20; i++ {
+		if px.allowRedirectRate(address(i)) {
+			t.Fatal("new host bypassed bounded table")
+		}
+	}
+	if len(px.rateHits) != redirectRateHosts || px.allowRedirectRate(address(0)) {
+		t.Fatal("active budget evicted")
+	}
+	px.rateMu.Lock()
+	px.rateHits["192.0.0.1"] = []time.Time{time.Now().Add(-2 * redirectRateLimitWindow)}
+	px.rateMu.Unlock()
+	if !px.allowRedirectRate(address(redirectRateHosts)) || len(px.rateHits) != redirectRateHosts {
+		t.Fatal("expired host was not reclaimed")
 	}
 }

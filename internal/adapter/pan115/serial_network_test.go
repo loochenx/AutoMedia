@@ -23,6 +23,8 @@ func TestRealHTTPAccountGateStopsQueuedCallsOnRisk(t *testing.T) {
 		{"captcha-json", 200, "application/json", "", `{"state":false,"message":"CAPTCHA required"}`, ErrRiskControl},
 		{"captcha-html", 200, "text/html", "", "<html>captcha required</html>", ErrRiskControl},
 		{"challenge-header", 200, "text/html", "challenge", "<html>browser challenge</html>", ErrRiskControl},
+		{"challenge-redirect", 302, "text/html", "challenge", "", ErrRiskControl},
+		{"challenge-unauthorized", 401, "text/html", "challenge", "", ErrRiskControl},
 		{"login-redirect", 302, "text/html", "", "", ErrAuthExpired},
 	}
 	for _, tt := range tests {
@@ -131,6 +133,72 @@ func TestAccountNetworkSerialPacingAndCancellation(t *testing.T) {
 	for i := 1; i < len(times); i++ {
 		if times[i].Sub(times[i-1]) < spacing-time.Millisecond {
 			t.Fatalf("pacing broken")
+		}
+	}
+}
+
+func TestEveryAuthenticatedJSONRedirectStopsBeforeFollowingLocation(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    int
+		challenge bool
+		want      error
+	}{
+		{"301", 301, false, ErrAuthExpired},
+		{"302", 302, false, ErrAuthExpired},
+		{"307", 307, false, ErrAuthExpired},
+		{"308", 308, false, ErrAuthExpired},
+		{"302-challenge", 302, true, ErrRiskControl},
+		{"401-challenge", 401, true, ErrRiskControl},
+		{"429-challenge", 429, true, ErrRiskControl},
+	}
+	for _, tt := range tests {
+		for _, background := range []bool{false, true} {
+			mode := "playback"
+			if background {
+				mode = "directory"
+			}
+			t.Run(tt.name+"/"+mode, func(t *testing.T) {
+				var calls atomic.Int32
+				var followed atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if calls.Add(1) > 1 || r.URL.Path == "/unexpected-location" {
+						followed.Add(1)
+						// The old client silently interpreted this as a successful response.
+						_, _ = w.Write([]byte(`{"state":true,"id":"unexpected"}`))
+						return
+					}
+					if tt.challenge {
+						w.Header().Set("CF-Mitigated", "challenge")
+					}
+					w.Header().Set("Location", "/unexpected-location")
+					w.WriteHeader(tt.status)
+				}))
+				defer server.Close()
+				coord := NewCoordinator(time.Millisecond, nil)
+				client := NewClient(ClientConfig{WebAPIBase: server.URL, ProAPIBase: server.URL}, coord)
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				var err error
+				if background {
+					_, err = client.EnsureDir(ctx, "/fixture")
+				} else {
+					_, err = client.DirectLinkWithUA(ctx, "fixture", "Fixture/1")
+				}
+				if !errors.Is(err, tt.want) || !coord.State().Open {
+					t.Fatalf("unclassified response %v", err)
+				}
+				// A later request of either priority remains locally blocked.
+				if _, err = client.EnsureDir(ctx, "/other"); !errors.Is(err, ErrCircuitOpen) {
+					t.Fatal("directory not blocked", err)
+				}
+				if _, err = client.DirectLinkWithUA(ctx, "other", "Fixture/1"); !errors.Is(err, ErrCircuitOpen) {
+					t.Fatal("playback not blocked", err)
+				}
+				if calls.Load() != 1 || followed.Load() != 0 {
+					t.Fatalf("redirect followed: calls=%d followed=%d", calls.Load(), followed.Load())
+				}
+			})
 		}
 	}
 }

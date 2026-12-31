@@ -96,25 +96,24 @@ func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targe
 			req.Header.Set(k, v)
 		}
 
-		hc := c.http
-		if prio == PriorityP0Playback {
-			// Direct-link API is an authenticated JSON service, not a browser.
-			// A redirect may be a login/challenge; never follow it automatically.
-			copy := *hc
-			copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-			hc = &copy
-		}
+		// All 115 JSON API operations are direct calls, not a browser session.
+		// Never follow a redirect: it could carry credentials to an unintended
+		// destination, bypass the dispatch gate, or hide a challenge response.
+		hc := *c.http
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		resp, err := hc.Do(req)
 		if err != nil {
 			return err
 		}
 		defer resp.Body.Close()
 
-		if resp.StatusCode == http.StatusUnauthorized || (prio == PriorityP0Playback && resp.StatusCode >= 300 && resp.StatusCode < 400) {
-			return ErrAuthExpired
+		// A challenge takes precedence over status (including 3xx/401).
+		if strings.EqualFold(strings.TrimSpace(resp.Header.Get("CF-Mitigated")), "challenge") ||
+			resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusTooManyRequests {
+			return ErrRiskControl
 		}
-		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusTooManyRequests || strings.EqualFold(resp.Header.Get("CF-Mitigated"), "challenge") {
-			return fmt.Errorf("%w: status=%d on %s", ErrRiskControl, resp.StatusCode, req.URL.Path)
+		if resp.StatusCode == http.StatusUnauthorized || (resp.StatusCode >= 300 && resp.StatusCode < 400) {
+			return ErrAuthExpired
 		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		if err != nil {
@@ -136,12 +135,16 @@ func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targe
 			return fmt.Errorf("pan115 invalid json: %w", err)
 		}
 		if msg := extractMessage(parsed); isRiskMessage(msg) {
-			return fmt.Errorf("%w: %s", ErrRiskControl, msg)
+			return ErrRiskControl
 		}
 		out = parsed
 		return nil
 	})
 	return out, err
+}
+
+func accountBlocked(err error) bool {
+	return errors.Is(err, ErrRiskControl) || errors.Is(err, ErrCircuitOpen) || errors.Is(err, ErrAuthExpired)
 }
 
 func (c *Client) EnsureDir(ctx context.Context, remotePath string) (string, error) {
@@ -151,7 +154,7 @@ func (c *Client) EnsureDir(ctx context.Context, remotePath string) (string, erro
 	}
 	if id, err := c.getDirID(ctx, clean); err == nil {
 		return id, nil
-	} else if errors.Is(err, ErrRiskControl) || errors.Is(err, ErrCircuitOpen) {
+	} else if accountBlocked(err) {
 		return "", err
 	}
 	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
@@ -165,11 +168,14 @@ func (c *Client) EnsureDir(ctx context.Context, remotePath string) (string, erro
 		if id, err := c.getDirID(ctx, curPath); err == nil {
 			curID = id
 			continue
-		} else if errors.Is(err, ErrRiskControl) || errors.Is(err, ErrCircuitOpen) {
+		} else if accountBlocked(err) {
 			return "", err
 		}
 		createdID, err := c.mkdir(ctx, curID, part)
 		if err != nil {
+			if accountBlocked(err) {
+				return "", err
+			}
 			// Handle concurrent mkdir race by re-checking getDirID once.
 			if id, retryErr := c.getDirID(ctx, curPath); retryErr == nil {
 				curID = id

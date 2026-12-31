@@ -37,6 +37,7 @@ type cachedLink struct {
 const (
 	redirectRateLimitWindow = time.Minute
 	redirectRateLimitMax    = 120
+	redirectRateHosts       = 512
 	playbackFailureCooldown = 30 * time.Second
 )
 
@@ -103,6 +104,19 @@ func (p *PlaybackProxy) allowRedirectRate(remoteAddr string) bool {
 	p.rateMu.Lock()
 	defer p.rateMu.Unlock()
 
+	// Preserve rate limits for every currently tracked host. At capacity,
+	// retire only expired entries; reject unknown hosts rather than evict
+	// a live budget. This also bounds memory under arbitrary source churn.
+	if _, known := p.rateHits[host]; !known && len(p.rateHits) >= redirectRateHosts {
+		for h, hits := range p.rateHits {
+			if len(hits) == 0 || !hits[len(hits)-1].After(cutoff) {
+				delete(p.rateHits, h)
+			}
+		}
+		if len(p.rateHits) >= redirectRateHosts {
+			return false
+		}
+	}
 	hits := p.rateHits[host]
 	kept := hits[:0]
 	for _, ts := range hits {
