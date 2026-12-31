@@ -243,6 +243,6 @@ test("订阅预览不写入，确认后跟踪首次核对", async ({ page }) => 
   expect(state.subscriptionBodies).toMatchObject([{ season: 2, startEpisode: 3 }]);
   receipt = "succeeded";
   await page.reload();
-  await expect(page.locator(".subscription-counts")).toContainText("已播范围0 集");
+  await expect(page.locator(".subscription-counts")).toContainText("已确认播出0 集");
   await expect(page.getByText("首次核对已排队。")).toHaveCount(0);
 });

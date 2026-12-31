@@ -2,7 +2,7 @@ import { Table } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { EpisodeFactsDisclosure } from "../../jobs/components/TransferFacts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api";
 import { JobReceipt, useJobReceipt } from "../../jobs/components/JobReceipt";
@@ -14,7 +14,7 @@ import type { components } from "../../../generated/api";
 import { useActionFeedback } from "../../../hooks";
 import { dateTimeLabel, episodeCoordinateLabel, gapGroupLabels, linkKindLabel, sourceLabel } from "../../../uiLabels";
 import { usePosterListReturn } from "../../../shared/components/posterReturn";
-import { gapListUrl, withGapOrigin } from "../../../shared/lib/detailNav";
+import { gapListUrl, normalizeGapFilter, withGapOrigin } from "../../../shared/lib/detailNav";
 
 import { MessageIntakeModal, withoutIntakeParams } from "../../resources/components/messageIntake";
 
@@ -72,7 +72,18 @@ export function SubscriptionGapsPage() {
     }
     requestAnimationFrame(() => intakeTrigger.current?.focus({ preventScroll: true }));
   };
-  const filter = filters.find(key => key === params.get("filter")) ?? "all";
+  const rawFilter = params.get("filter");
+  const canonicalFilter = normalizeGapFilter(rawFilter);
+  // Normalize on the very first render so even the first request stays in
+  // the bookmarked protected scope. Replace the URL without losing its context.
+  const filter = filters.find(key => key === canonicalFilter) ?? "all";
+  useEffect(() => {
+    if (rawFilter === canonicalFilter || canonicalFilter === null) return;
+    const next = new URLSearchParams(params);
+    next.set("filter", canonicalFilter);
+    void navigate({ pathname: location.pathname, search: next.toString(), hash: location.hash },
+      { replace: true, preventScrollReset: true, state: location.state });
+  }, [rawFilter, canonicalFilter, params, location, navigate]);
   const subscriptionId = params.get("subscriptionId");
   const season = params.get("season");
   const episode = params.get("episode");
@@ -214,7 +225,7 @@ export function SubscriptionGapsPage() {
                     : withGapOrigin(jobDetailUrl(`media:${gap.taskId}`), params)}
                   state={openDecision ? { backgroundLocation: location, decisionReturn: "/subscriptions/gaps?" + params.toString(), decisionReturnState: returnState } : returnState}>
                   {gap.decisionLabel || "处理缺集"}</Link></Button>}
-                {gap.taskId && gap.watchReason && !gap.canSearch && !gap.requiresDecision && !workActive &&
+                {gap.taskId && gap.watchReason && gap.watchReason !== "historical_transfer" && !gap.canSearch && !gap.requiresDecision && !workActive &&
                   <Button asChild variant="ghost"><Link to={withGapOrigin(jobDetailUrl(`media:${gap.taskId}`), params)}
                     data-poster-id={`record:${gapId(gap)}:${gap.taskId}`}
                     onClick={event => {

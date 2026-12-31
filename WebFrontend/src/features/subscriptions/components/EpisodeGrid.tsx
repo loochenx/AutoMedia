@@ -30,6 +30,7 @@ const IDLE_STATES = new Set(["not_aired", "air_date_unknown", "not_in_library", 
 export function episodeBucket(episode: SubscriptionEpisode): string {
   if (episodeWorkActive(episode.episodeWork)) return "running";
   if (episode.inventoryState === "present") return "pending";
+  if (episode.watchReason === "historical_transfer") return "pending";
   if (episode.watchReason) return "waiting";
   if (episode.deliveryHeld || ATTENTION_STATES.has(episode.status)
     || episode.canRetry || episode.canSelectCandidate || episode.resourceWait?.reason === "source_numbering") return "attention";
@@ -207,13 +208,13 @@ export function EpisodeCard({
         {resourceWait.retryAt && ` · 重试时间 ${dateTimeLabel(resourceWait.retryAt)}`}</p>}
       {!movie && episode.episodeWork && !previousEmptySearch && !channelSearchHistory(episode.episodeWork) && <p role="status">{episodeWorkLabel(episode.episodeWork)}</p>}
       {taskId && episode.watchReason !== "inactive" && episode.inventoryState !== "present" && <EpisodeFactsDisclosure taskId={taskId}/>}
-      {(!movie || priorFile) && taskId && episode.inventoryState !== "present" &&
+      {(!movie || priorFile) && taskId && episode.inventoryState !== "present" && episode.watchReason !== "historical_transfer" &&
         <Button asChild variant="outline"><Link data-poster-id={originId}
           onClick={event => {
             if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) rememberTask?.(originId);
           }}
           to={jobDetailUrl(`media:${taskId}`)} state={{ subscriptionBack: pathname + search, subscriptionParentState: state, taskOriginKey: key, showPriorFile: priorFile ? taskId : undefined }}>{priorFile ? "查看旧文件记录" : episode.watchReason && !["inactive", "no_selectable_source"].includes(episode.watchReason) ? "查看转存记录" : "查看任务"}</Link></Button>}
-      {movie && !priorFile && taskId && canAct && (
+      {movie && !priorFile && taskId && canAct && episode.watchReason !== "historical_transfer" && (
         <div className="episode-actions">
           {episode.deliveryHeld && episode.canConfirmFile &&
             <Button type="button" onClick={() => onConfirmFile(episode)}>核对原转存</Button>}
