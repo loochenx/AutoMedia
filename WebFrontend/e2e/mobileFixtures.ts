@@ -279,6 +279,14 @@ export async function installMobileFixtures(page: Page): Promise<MobileFixtureSt
     if (path === "/api/v1/servers") return json(route, []);
     if (path === "/api/v1/telegram/account") return json(route, { status: "authorized" });
     if (path === "/api/v1/telegram/channels") return json(route, []);
+    // This fixture represents a clean install, without restored historical
+    // records. A failed read is not an empty list; keep all other URLs 404.
+    if (method === "GET" && [
+      "/api/v1/config/disabled-recovery/telegram_channels",
+      "/api/v1/config/disabled-recovery/external_sources",
+      "/api/v1/config/disabled-recovery/operation_schedule",
+      "/api/v1/config/disabled-recovery/inventory_schedule",
+    ].includes(path)) return json(route, []);
 
     return json(route, { detail: `E2E fixture 未覆盖 ${method} ${path}` }, 404);
   });
