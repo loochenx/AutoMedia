@@ -1,3 +1,4 @@
+import { DisabledRecovery, useDisabledRecovery } from "../DisabledRecovery";
 import { CardSection } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -92,6 +93,7 @@ function ChannelForm({ onDone }: { onDone: () => void }) {
 }
 
 export function TelegramChannels() {
+  const recovery = useDisabledRecovery("telegram_channels");
   const client = useQueryClient();
   const action = useActionFeedback();
   const confirmation = useConfirm();
@@ -151,7 +153,7 @@ export function TelegramChannels() {
         {!authorized ? (
           <Empty hint={<>先在 <Link to="/config?tab=telegram">Telegram 账号</Link> 扫码登录。</>}>请先登录</Empty>
         ) : !channels.data?.length ? (
-          <Empty>暂无资源频道</Empty>
+          recovery.isSuccess && !recovery.data?.length ? <Empty>暂无资源频道</Empty> : null
         ) : (
           <div className="system-status-list">
             {channels.data.map(channel => {
@@ -287,6 +289,7 @@ export function TelegramChannels() {
             </div>
           </div>
         ) : null}
+        <DisabledRecovery group="telegram_channels" list={recovery} />
       </CardSection>
     </div>
   );
