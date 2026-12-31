@@ -447,6 +447,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/config/disabled-recovery/{group}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listDisabledRecovery"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/config/disabled-recovery/{group}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["renameDisabledRecovery"];
+        trace?: never;
+    };
     "/api/v1/dashboard": {
         parameters: {
             query?: never;
@@ -4719,6 +4751,20 @@ export interface components {
             id: string;
             /** Taskid */
             taskId?: string | null;
+        };
+        DisabledRecoveryItem: {
+            cron?: string;
+            editVersion: number;
+            /** @enum {string} */
+            group: "telegram_channels" | "external_sources" | "operation_schedule" | "inventory_schedule";
+            id: string;
+            intervalSeconds?: number;
+            title: string;
+            zone?: string;
+        };
+        DisabledRecoveryRename: {
+            editVersion: number;
+            title: string;
         };
         /** DiscoveryDetailResponse */
         DiscoveryDetailResponse: {
@@ -11459,6 +11505,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listDisabledRecovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group: "telegram_channels" | "external_sources" | "operation_schedule" | "inventory_schedule";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisabledRecoveryItem"][];
+                };
+            };
+        };
+    };
+    renameDisabledRecovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group: "telegram_channels" | "external_sources" | "operation_schedule" | "inventory_schedule";
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DisabledRecoveryRename"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisabledRecoveryItem"];
                 };
             };
         };

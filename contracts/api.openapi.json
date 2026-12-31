@@ -2161,6 +2161,66 @@
         "title": "DiagnosticReport",
         "type": "object"
       },
+      "DisabledRecoveryItem": {
+        "properties": {
+          "cron": {
+            "type": "string"
+          },
+          "editVersion": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "group": {
+            "enum": [
+              "telegram_channels",
+              "external_sources",
+              "operation_schedule",
+              "inventory_schedule"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "intervalSeconds": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "zone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "group",
+          "title",
+          "editVersion"
+        ],
+        "type": "object"
+      },
+      "DisabledRecoveryRename": {
+        "additionalProperties": false,
+        "properties": {
+          "editVersion": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "editVersion"
+        ],
+        "type": "object"
+      },
       "DiscoveryDetailResponse": {
         "additionalProperties": true,
         "properties": {
@@ -23986,6 +24046,94 @@
           }
         },
         "summary": "Verify"
+      }
+    },
+    "/api/v1/config/disabled-recovery/{group}": {
+      "get": {
+        "operationId": "listDisabledRecovery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "enum": [
+                "telegram_channels",
+                "external_sources",
+                "operation_schedule",
+                "inventory_schedule"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DisabledRecoveryItem"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/config/disabled-recovery/{group}/{id}": {
+      "patch": {
+        "operationId": "renameDisabledRecovery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "enum": [
+                "telegram_channels",
+                "external_sources",
+                "operation_schedule",
+                "inventory_schedule"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DisabledRecoveryRename"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DisabledRecoveryItem"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/v1/dashboard": {

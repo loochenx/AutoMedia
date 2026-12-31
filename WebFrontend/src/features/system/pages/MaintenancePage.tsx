@@ -1,3 +1,4 @@
+import { DisabledRecovery, useDisabledRecovery } from "../config/DisabledRecovery";
 import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -75,6 +76,8 @@ function InventoryScanSchedule({ rootId }: { rootId?: string }) {
 }
 
 export function MaintenancePage() {
+  const recoveryPlans = useDisabledRecovery("operation_schedule");
+  const recoveryScan = useDisabledRecovery("inventory_schedule");
   const client = useQueryClient();
   const action = useActionFeedback();
   const receipt = useJobReceipt("operation");
@@ -154,6 +157,10 @@ export function MaintenancePage() {
       <JobReceipt jobId={receipt.jobId} />
       {orphansOpen && <StrmOrphanDialog onClose={() => setOrphansOpen(false)} />}
       <div className="detail-stack">
+        {scope === null && <>
+          <DisabledRecovery group="operation_schedule" list={recoveryPlans} card />
+          <DisabledRecovery group="inventory_schedule" list={recoveryScan} card />
+        </>}
         {scope === null && <InventoryScanSchedule />}
         {scope !== null && operations.isSuccess && !items.length && <p role="status">原维护事项已不可用。</p>}
         {operations.isLoading ? <Loading /> : operations.error ? <ErrorState error={operations.error} /> :

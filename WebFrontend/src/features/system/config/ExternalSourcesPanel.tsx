@@ -1,3 +1,4 @@
+import { DisabledRecovery, useDisabledRecovery } from "./DisabledRecovery";
 import { Label } from "@/components/ui/label";
 import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,7 @@ const base = "/api/v1/external-sources";
 const endpoint = (source: Source) => `${base}/${encodeURIComponent(source.id)}`;
 
 export function ExternalSources() {
+  const recovery = useDisabledRecovery("external_sources");
   const list = useQuery({
     queryKey: ["external-sources"],
     queryFn: ({ signal }) => api<Source[]>(base, { signal }),
@@ -52,7 +54,7 @@ export function ExternalSources() {
       <ActionNotice feedback={action.feedback} />
       {list.error && <ErrorState error={list.error} />}
       {list.isLoading && <Loading />}
-      {list.data?.length === 0 && <Empty>尚未添加外部来源</Empty>}
+      {list.data?.length === 0 && recovery.isSuccess && !recovery.data?.length && <Empty>尚未添加外部来源</Empty>}
       {!!list.data?.length && <div className="system-status-list">
         {list.data.map(source => (
           <article className="list-row" aria-label={source.name} key={source.id}>
@@ -93,6 +95,7 @@ export function ExternalSources() {
           void list.refetch();
         }} />}
       {confirmation.element}
+      <DisabledRecovery group="external_sources" list={recovery} />
     </CardSection>
   );
 }
