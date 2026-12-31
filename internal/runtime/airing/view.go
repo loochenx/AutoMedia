@@ -35,12 +35,12 @@ func Read(ctx context.Context, d *sql.DB, subID string, now time.Time) (View, er
 		return out, err
 	}
 	defer tx.Rollback()
-	var manifest, state string
+	var work, manifest, state string
 	var scope sql.NullInt64
 	var at int64
-	err = tx.QueryRowContext(ctx, `WITH owners AS (`+active+`) SELECT s.season_number,coalesce(d.payload,'[]'),coalesce(d.outcome,'unknown'),coalesce(d.observed,0)
+	err = tx.QueryRowContext(ctx, `WITH owners AS (`+active+`) SELECT s.work_id,s.season_number,coalesce(d.payload,'[]'),coalesce(d.outcome,'unknown'),coalesce(d.observed,0)
  FROM subscription s JOIN owners a ON a.work=s.work_id AND a.scope IS s.season_number
- LEFT JOIN airing_observation d ON d.work_id=a.work AND d.tmdb_id=a.tid AND d.season=-1 WHERE s.id=? AND s.status='active' AND json_valid(s.quality_policy_json)`, subID).Scan(&scope, &manifest, &state, &at)
+ LEFT JOIN airing_observation d ON d.work_id=a.work AND d.tmdb_id=a.tid AND d.season=-1 WHERE s.id=? AND s.status='active' AND json_valid(s.quality_policy_json)`, subID).Scan(&work, &scope, &manifest, &state, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, nil
 	}
@@ -129,8 +129,13 @@ func Read(ctx context.Context, d *sql.DB, subID string, now time.Time) (View, er
 		out.State = "complete"
 	}
 	out.AsOf = time.Unix(oldest, 0).UTC().Format(time.RFC3339)
+	identity, err := readIdentityIndex(ctx, tx, work, -2)
+	if err != nil {
+		return out, err
+	}
+	disputedIDs := identity.disputes()
 	rows, err = tx.QueryContext(ctx, `WITH observations AS (
- SELECT s.work_id,o.season season_number,ep.value->>'episode_number' episode_number,ep.value->>'air_date' air_date,coalesce(ep.value->>'disputed',0) disputed
+ SELECT s.work_id,o.season season_number,ep.value->>'episode_number' episode_number,ep.value->>'air_date' air_date,(coalesce(ep.value->>'disputed',0) OR coalesce(ep.value->>'untrusted',0)) disputed
  FROM subscription s JOIN airing_observation m ON m.work_id=s.work_id AND m.season=-1 JOIN json_each(m.payload) j
  JOIN airing_observation o ON o.work_id=m.work_id AND o.tmdb_id=m.tmdb_id AND o.season=j.value->>'n' AND o.observed>=? AND o.outcome IN('complete','partial') AND json_array_length(o.payload)=j.value->>'count'
  JOIN json_each(o.payload) ep WHERE s.id=?)
@@ -162,7 +167,7 @@ func Read(ctx context.Context, d *sql.DB, subID string, now time.Time) (View, er
 		if local == "" {
 			local = historical
 		}
-		if disputed || !validDate(date) || (local != "" && local != date && !(validDate(local) && local > today && date > today)) {
+		if disputed || disputedIDs[g] || !validDate(date) || (local != "" && local != date && !(validDate(local) && local > today && date > today)) {
 			unresolved[g] = true
 			continue
 		}

@@ -123,7 +123,11 @@ func (o *Observer) run(ctx context.Context, t *target) error {
 		var eps []tmdb.AiringEpisode
 		eps, e = o.provider.SeasonAiring(c, t.id, t.season, t.seasonID)
 		if e == nil {
-			payload, state, e = observations(eps, t, o.now())
+			var foreign identityIndex
+			foreign, e = readIdentityIndex(c, o.store.ReadDB(), t.work, t.season)
+			if e == nil {
+				payload, state, e = observations(eps, t, o.now(), foreign)
+			}
 		}
 	}
 	now := o.now()
@@ -210,7 +214,7 @@ func manifest(d tmdb.TVDetails, id int, old string) ([]byte, error) {
 	}
 	for _, p := range previous {
 		n, ok := nums[p.Number]
-		if !ok || p.ID != n.ID || p.Count > n.Count {
+		if !ok || p.ID != n.ID {
 			return nil, tmdb.ErrInvalidResponse
 		}
 	}
@@ -227,65 +231,3 @@ func maxTime(a, b time.Time) time.Time {
 	return a
 }
 func airingDay(now time.Time) string { return now.UTC().Add(8 * time.Hour).Format(time.DateOnly) }
-
-// The stored evidence retains the last non-contradictory identity/date and a
-// dispute bit. A disputed row never supplies an aired coordinate. When the
-// provider later agrees with the preserved evidence, that bit may clear.
-type observedEpisode struct {
-	tmdb.AiringEpisode
-	Disputed bool `json:"disputed,omitempty"`
-}
-
-func observations(eps []tmdb.AiringEpisode, t *target, now time.Time) ([]byte, string, error) {
-	if len(eps) != t.count || len(eps) == 0 {
-		return nil, "", tmdb.ErrInvalidResponse
-	}
-	byNum := map[int]tmdb.AiringEpisode{}
-	byID := map[int]bool{}
-	for _, ep := range eps {
-		if ep.ID < 1 || ep.Show != t.id || ep.Season != t.season || ep.Number < 1 || byNum[ep.Number].ID != 0 || byID[ep.ID] {
-			return nil, "", tmdb.ErrInvalidResponse
-		}
-		byNum[ep.Number], byID[ep.ID] = ep, true
-	}
-	var prev []observedEpisode
-	if err := json.Unmarshal([]byte(t.old), &prev); err != nil {
-		return nil, "", err
-	}
-	previous := map[int]observedEpisode{}
-	previousIDs := map[int]int{}
-	for _, v := range prev {
-		if _, ok := byNum[v.Number]; !ok {
-			return nil, "", tmdb.ErrInvalidResponse
-		}
-		previous[v.Number] = v
-		previousIDs[v.ID] = v.Number
-	}
-	today := airingDay(now)
-	state := "complete"
-	out := make([]observedEpisode, 0, len(eps))
-	for _, ep := range eps {
-		old, ok := previous[ep.Number]
-		v := observedEpisode{AiringEpisode: ep}
-		malformed := ep.Date != "" && !validDate(ep.Date)
-		moved := previousIDs[ep.ID] != 0 && previousIDs[ep.ID] != ep.Number
-		// Only a date still in the future can be safely rescheduled. Contradicting
-		// past/today, removing a verified date, or changing IDs remains disputed.
-		dateConflict := ok && old.Date != "" && old.Date != ep.Date &&
-			!(validDate(old.Date) && old.Date > today && validDate(ep.Date) && ep.Date > today)
-		if malformed || moved || ok && (old.ID != ep.ID || dateConflict) {
-			if ok {
-				v = old
-			} else {
-				v.Date = ""
-			}
-			v.Disputed = true
-		}
-		if v.Disputed || v.Date == "" {
-			state = "partial"
-		}
-		out = append(out, v)
-	}
-	b, err := json.Marshal(out)
-	return b, state, err
-}
