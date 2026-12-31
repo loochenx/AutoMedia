@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { nativeTabTitle, startNativeTabFixture, type NativeTabFixture } from "./nativeTabFixture";
+import { expectLoadedNativeTarget } from "./nativeTabTarget";
 import { installMobileFixtures } from "./mobileFixtures";
 
 const cases = [
@@ -105,18 +106,20 @@ for (const gesture of ["中键", "快捷键"] as const) nativeTest(gesture + "�
   context.on("page", record);
   const children = () => [...new Set([...context.pages(), ...observed])].filter(p => !originalPages.has(p) && !p.isClosed());
   let browserCDP: Awaited<ReturnType<typeof browser.newBrowserCDPSession>> | undefined;
-  let originalTarget = "";
   let newTarget = "";
+  let browserContextId = "";
+  let initialTargetIds: Set<string> | undefined;
   try {
     if (browserName === "chromium") {
       const source = await context.newCDPSession(page);
-      const { targetInfo } = await source.send("Target.getTargetInfo");
-      await source.detach();
-      originalTarget = targetInfo.targetId;
+      const { targetInfo } = await source.send("Target.getTargetInfo").finally(() => source.detach());
+      const originalTarget = targetInfo.targetId;
       expect(targetInfo.browserContextId).toBeTruthy();
+      browserContextId = targetInfo.browserContextId!;
       browserCDP = await browser.newBrowserCDPSession();
       const targets = async () => (await browserCDP!.send("Target.getTargets")).targetInfos.filter(t => t.type === "page" && t.browserContextId === targetInfo.browserContextId);
       const initial = new Set((await targets()).map(t => t.targetId));
+      initialTargetIds = initial;
       expect(initial.has(originalTarget)).toBeTruthy();
       await page.bringToFront();
       await link.click(gesture === "中键" ? { button: "middle" } : { modifiers: ["ControlOrMeta"] });
@@ -130,18 +133,27 @@ for (const gesture of ["中键", "快捷键"] as const) nativeTest(gesture + "�
       // Inspect the actual native background tab without initiating another navigation.
       await browserCDP.send("Target.activateTarget", { targetId: newTarget });
       await expect.poll(async () => (await browserCDP!.send("Target.getTargetInfo", { targetId: newTarget })).targetInfo.url).toBe(expected);
+      await expectLoadedNativeTarget(browserCDP, newTarget, expected);
+      // The browser census is authoritative even when Playwright has not
+      // registered a Page wrapper. A registered wrapper must not represent
+      // an additional tab; all actual targets are still checked independently.
+      const finalTargets = (await targets()).filter(t => !initial.has(t.targetId));
+      expect(finalTargets.map(t => ({ id: t.targetId, url: t.url }))).toEqual([{ id: newTarget, url: expected }]);
+      expect(children().length).toBeLessThanOrEqual(1);
+      const registered = children()[0];
+      if (registered) expect(["", "about:blank", expected]).toContain(registered.url());
       expect((await browserCDP.send("Target.getTargetInfo", { targetId: originalTarget })).targetInfo.url).toBe(url);
     } else {
       await page.bringToFront();
       await link.click(gesture === "中键" ? { button: "middle" } : { modifiers: ["ControlOrMeta"] });
+      await expect.poll(() => children().length).toBe(1);
+      const child = children()[0];
+      await expect(child).toHaveURL(expected);
+      await expect(child.getByRole("heading", { name: nativeTabTitle, exact: true })).toBeVisible();
+      await expect(child.getByRole("heading", { name: "每集状态", exact: true })).toBeVisible();
+      await expect(child.getByText("样本第一集", { exact: true })).toBeVisible();
+      await expect(child.getByRole("link", { name: "返回媒体库", exact: true })).toBeVisible();
     }
-    // An HTTP document or native target alone is insufficient: an actual
-    // usable browser tab must display the loaded built app and route content.
-    await expect.poll(() => children().length).toBe(1);
-    const child = children()[0];
-    await expect(child).toHaveURL(expected);
-    await expect(child.getByRole("heading", { name: nativeTabTitle, exact: true })).toBeVisible();
-    await expect(child.getByRole("heading", { name: "每集状态", exact: true })).toBeVisible();
     expect(nativeSite.documentReads.filter(x => x === "/library/media-1?kind=tv")).toHaveLength(1);
     await expect(page).toHaveURL(url);
     expect(await ids()).toEqual(order);
@@ -149,9 +161,22 @@ for (const gesture of ["中键", "快捷键"] as const) nativeTest(gesture + "�
   } finally {
     context.off("page", record);
     // Clean our native tab even when it never registered with Playwright.
-    if (browserCDP && newTarget && newTarget !== originalTarget) await browserCDP.send("Target.closeTarget", { targetId: newTarget }).catch(() => {});
-    if (browserCDP) await browserCDP.detach();
-    for (const child of children()) if (!child.isClosed()) await child.close();
+    try {
+      if (browserCDP && browserContextId && initialTargetIds) {
+        // Close all newly created targets in this test's own context by ID,
+        // including a target that never registered a Page wrapper on failure.
+        const openedByGesture = async () => (await browserCDP!.send("Target.getTargets")).targetInfos
+          .filter(t => t.type === "page" && t.browserContextId === browserContextId && !initialTargetIds!.has(t.targetId));
+        for (const target of await openedByGesture()) {
+          expect((await browserCDP.send("Target.closeTarget", { targetId: target.targetId })).success).toBe(true);
+        }
+        await expect.poll(async () => (await openedByGesture()).length).toBe(0);
+      } else {
+        for (const child of children()) if (!child.isClosed()) await child.close();
+      }
+    } finally {
+      if (browserCDP) await browserCDP.detach();
+    }
   }
 });
 
