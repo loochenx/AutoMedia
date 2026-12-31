@@ -66,7 +66,7 @@ func NewClient(cfg ClientConfig, coord *Coordinator) *Client {
 	if coord == nil {
 		coord = NewCoordinator(350*time.Millisecond, nil)
 	}
-	return &Client{cfg: cfg, coord: coord, http: hc}
+	return &Client{cfg: cfg, coord: coord, http: firstResponseClient(hc)}
 }
 
 func (c *Client) Name() string { return "pan115" }
@@ -96,19 +96,22 @@ func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targe
 			req.Header.Set(k, v)
 		}
 
-		// All 115 JSON API operations are direct calls, not a browser session.
-		// Never follow a redirect: it could carry credentials to an unintended
-		// destination, bypass the dispatch gate, or hide a challenge response.
-		hc := *c.http
-		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		resp, err := hc.Do(req)
+		resp, err := c.http.Do(req)
 		if err != nil {
-			return err
+			// Do not expose request/redirect URLs from net/http errors. Keep
+			// context cancellation and timeout classification for the ledger.
+			if errors.Is(err, context.Canceled) {
+				return context.Canceled
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return context.DeadlineExceeded
+			}
+			return errors.New("115 HTTP transport unavailable")
 		}
 		defer resp.Body.Close()
 
 		// A challenge takes precedence over status (including 3xx/401).
-		if strings.EqualFold(strings.TrimSpace(resp.Header.Get("CF-Mitigated")), "challenge") ||
+		if hasChallengeHeader(resp.Header) ||
 			resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusTooManyRequests {
 			return ErrRiskControl
 		}
@@ -134,7 +137,7 @@ func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targe
 		} else if err := json.Unmarshal(raw, &parsed); err != nil {
 			return fmt.Errorf("pan115 invalid json: %w", err)
 		}
-		if msg := extractMessage(parsed); isRiskMessage(msg) {
+		if hasRiskMessage(parsed) {
 			return ErrRiskControl
 		}
 		out = parsed
@@ -611,12 +614,33 @@ func classifyShareErr(payload map[string]any) error {
 	}
 }
 
+func hasChallengeHeader(h http.Header) bool {
+	for _, value := range h.Values("CF-Mitigated") {
+		for _, token := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "challenge") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasRiskMessage(payload map[string]any) bool {
+	// A generic error/code field must not shadow an explicit CAPTCHA message.
+	for _, key := range []string{"error", "message", "msg", "error_msg"} {
+		if s, ok := payload[key].(string); ok && isRiskMessage(s) {
+			return true
+		}
+	}
+	return false
+}
+
 func isRiskMessage(msg string) bool {
 	return strings.Contains(msg, "验证") || strings.Contains(msg, "异常操作") || strings.Contains(msg, "风控") || strings.Contains(strings.ToLower(msg), "captcha")
 }
 
 func isHTMLChallenge(contentType string, raw []byte) bool {
-	if !strings.Contains(strings.ToLower(contentType), "text/html") {
+	if !strings.Contains(strings.ToLower(contentType), "text/html") && !strings.HasPrefix(strings.TrimSpace(string(raw)), "<") {
 		return false
 	}
 	return isRiskMessage(string(raw))

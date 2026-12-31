@@ -21,8 +21,11 @@ func TestRealHTTPAccountGateStopsQueuedCallsOnRisk(t *testing.T) {
 		{"405", 405, "application/json", "", "", ErrRiskControl},
 		{"429", 429, "application/json", "", "", ErrRiskControl},
 		{"captcha-json", 200, "application/json", "", `{"state":false,"message":"CAPTCHA required"}`, ErrRiskControl},
+		{"captcha-json-secondary", 200, "application/json", "", `{"state":false,"error":0,"message":"CAPTCHA required"}`, ErrRiskControl},
 		{"captcha-html", 200, "text/html", "", "<html>captcha required</html>", ErrRiskControl},
+		{"captcha-mislabeled-html", 200, "application/json", "", "<html>captcha required</html>", ErrRiskControl},
 		{"challenge-header", 200, "text/html", "challenge", "<html>browser challenge</html>", ErrRiskControl},
+		{"challenge-header-list", 200, "text/html", "none, challenge", "<html>browser challenge</html>", ErrRiskControl},
 		{"challenge-redirect", 302, "text/html", "challenge", "", ErrRiskControl},
 		{"challenge-unauthorized", 401, "text/html", "challenge", "", ErrRiskControl},
 		{"login-redirect", 302, "text/html", "", "", ErrAuthExpired},
@@ -142,15 +145,20 @@ func TestEveryAuthenticatedJSONRedirectStopsBeforeFollowingLocation(t *testing.T
 		name      string
 		status    int
 		challenge bool
+		location  string
 		want      error
 	}{
-		{"301", 301, false, ErrAuthExpired},
-		{"302", 302, false, ErrAuthExpired},
-		{"307", 307, false, ErrAuthExpired},
-		{"308", 308, false, ErrAuthExpired},
-		{"302-challenge", 302, true, ErrRiskControl},
-		{"401-challenge", 401, true, ErrRiskControl},
-		{"429-challenge", 429, true, ErrRiskControl},
+		{"301", 301, false, "/unexpected-location", ErrAuthExpired},
+		{"302", 302, false, "/unexpected-location", ErrAuthExpired},
+		{"307", 307, false, "/unexpected-location", ErrAuthExpired},
+		{"308", 308, false, "/unexpected-location", ErrAuthExpired},
+		{"302-challenge", 302, true, "/unexpected-location", ErrRiskControl},
+		{"302-malformed", 302, false, "http://%broken.example/path", ErrAuthExpired},
+		{"302-malformed-challenge", 302, true, "http://%broken.example/path", ErrRiskControl},
+		{"302-missing-location", 302, false, "", ErrAuthExpired},
+		{"302-missing-location-challenge", 302, true, "", ErrRiskControl},
+		{"401-challenge", 401, true, "/unexpected-location", ErrRiskControl},
+		{"429-challenge", 429, true, "/unexpected-location", ErrRiskControl},
 	}
 	for _, tt := range tests {
 		for _, background := range []bool{false, true} {
@@ -171,7 +179,9 @@ func TestEveryAuthenticatedJSONRedirectStopsBeforeFollowingLocation(t *testing.T
 					if tt.challenge {
 						w.Header().Set("CF-Mitigated", "challenge")
 					}
-					w.Header().Set("Location", "/unexpected-location")
+					if tt.location != "" {
+						w.Header().Set("Location", tt.location)
+					}
 					w.WriteHeader(tt.status)
 				}))
 				defer server.Close()
