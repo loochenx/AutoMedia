@@ -248,3 +248,160 @@ func TestTrustedCoordinateCannotBeDroppedToClearCollision(t *testing.T) {
 	}
 	checkEvidence(t, d, 2, 4, observedEpisode{AiringEpisode: tmdb.AiringEpisode{ID: 104}})
 }
+
+func savedIdentity(t *testing.T, d *db.DualStore, season, number int) observedEpisode {
+	t.Helper()
+	var raw string
+	if e := d.Core.ReadDB().QueryRow("select payload from airing_observation where work_id='tv:74' and season=?", season).Scan(&raw); e != nil {
+		t.Fatal(e)
+	}
+	var eps []observedEpisode
+	if e := json.Unmarshal([]byte(raw), &eps); e != nil {
+		t.Fatal(e)
+	}
+	for _, v := range eps {
+		if v.Number == number {
+			return v
+		}
+	}
+	t.Fatalf("missing stored coordinate %d/%d", season, number)
+	return observedEpisode{}
+}
+func refreshIdentity(t *testing.T, o *Observer, now *time.Time) {
+	t.Helper()
+	*now = now.Add(25 * time.Hour)
+	tick(t, o, true)
+	*now = now.Add(15 * time.Minute)
+	tick(t, o, true)
+}
+func TestEarlierRejectedClaimsRemainBlockedInSameAndInactiveSeason(t *testing.T) {
+	o, d, p, now := identityFixture(t)
+	initSeason(t, o, now)
+	for _, id := range []int{9991, 9992, 9993} {
+		p.second[3].ID = id
+		refreshIdentity(t, o, now)
+	}
+	d = reopenIdentity(t, o, d)
+	v := savedIdentity(t, d, 2, 4)
+	if v.ID != 104 || !v.Disputed || len(v.RejectedIDs) != 3 || v.RejectedIDs[0] != 9991 || v.RejectedIDs[2] != 9993 || v.ClaimsOverflow {
+		t.Fatal(v)
+	}
+	p.second = append(p.second, tmdb.AiringEpisode{ID: 9991, Show: 74, Season: 2, Number: 37, Date: "2026-12-31"})
+	refreshIdentity(t, o, now)
+	b := result(t, o, "sub")
+	if b.State != "partial" || b.UnverifiedAiring != 2 {
+		t.Fatal(b)
+	}
+	assertNotCandidates(t, b, Gap{2, 37}, Gap{2, 4})
+	// The earlier rejected ID also cannot enter a different, currently active
+	// season when only the failed/stale historical season remembers its source.
+	write(t, d, "UPDATE subscription SET status='archived' WHERE id='dup';UPDATE subscription SET season_number=1 WHERE id='sub';UPDATE airing_observation SET outcome='failed' WHERE season=2")
+	p.first[0].ID = 9992
+	*now = now.Add(50 * time.Hour)
+	tick(t, o, true)
+	*now = now.Add(15 * time.Minute)
+	tick(t, o, true)
+	b = result(t, o, "sub")
+	if b.State != "partial" || b.UnverifiedAiring != 1 || len(b.Unregistered) != 0 {
+		t.Fatal(b)
+	}
+	d = reopenIdentity(t, o, d)
+	// Coherent authoritative original mapping restored: all earlier rejected
+	// claims may now be re-evaluated, not promoted merely by repetition.
+	p.second[3].ID = 104
+	write(t, d, "UPDATE subscription SET season_number=NULL WHERE id='sub'")
+	for range 3 {
+		*now = now.Add(25 * time.Hour)
+		for range 3 {
+			tick(t, o, true)
+			*now = now.Add(15 * time.Minute)
+		}
+	}
+	b = result(t, o, "sub")
+	if b.State != "complete" || b.UnverifiedAiring != 0 || b.Aired != 38 || len(b.Unregistered) != 37 {
+		t.Fatal(b)
+	}
+	v = savedIdentity(t, d, 2, 4)
+	if v.ID != 104 || v.Disputed || v.ReportedID != 0 || len(v.RejectedIDs) != 0 || v.ClaimsOverflow {
+		t.Fatal(v)
+	}
+}
+func TestClaimSetOverflowFreezesWholeWorkAndRecoversOnlyAfterOriginalResolution(t *testing.T) {
+	o, d, p, now := identityFixture(t)
+	initSeason(t, o, now)
+	for i := 1; i <= maxRejectedIDs+3; i++ {
+		p.second[3].ID = 10000 + i
+		refreshIdentity(t, o, now)
+	}
+	v := savedIdentity(t, d, 2, 4)
+	if v.ID != 104 || !v.Disputed || !v.ClaimsOverflow || len(v.RejectedIDs) != maxRejectedIDs {
+		t.Fatal(v)
+	}
+	for i, id := range v.RejectedIDs {
+		if id != 10001+i {
+			t.Fatal("evicted older unresolved evidence", v)
+		}
+	}
+	b := result(t, o, "sub")
+	if b.State != "partial" || b.UnverifiedAiring != 36 || b.Aired != 0 || len(b.Unregistered) != 0 {
+		t.Fatal(b)
+	}
+	d = reopenIdentity(t, o, d)
+	// This ID was reported after the cap, no longer the latest claim, and was
+	// never admitted to the bounded set. The work barrier still prohibits it.
+	p.second = append(p.second, tmdb.AiringEpisode{ID: 10000 + maxRejectedIDs + 2, Show: 74, Season: 2, Number: 37, Date: "2026-12-31"})
+	refreshIdentity(t, o, now)
+	b = result(t, o, "sub")
+	if b.State != "partial" || b.UnverifiedAiring != 37 || len(b.Unregistered) != 0 {
+		t.Fatal(b)
+	}
+	if v = savedIdentity(t, d, 2, 37); !v.Untrusted || !v.Disputed {
+		t.Fatal(v)
+	}
+	// Overflow in an inactive cached season must suppress even an otherwise
+	// unrelated new slot in another season.
+	write(t, d, "UPDATE subscription SET status='archived' WHERE id='dup';UPDATE subscription SET season_number=1 WHERE id='sub';UPDATE airing_observation SET outcome='failed' WHERE season=2")
+	p.first[0].ID = 104
+	*now = now.Add(50 * time.Hour)
+	tick(t, o, true)
+	*now = now.Add(15 * time.Minute)
+	tick(t, o, true)
+	b = result(t, o, "sub")
+	if b.State != "partial" || b.UnverifiedAiring != 1 || len(b.Unregistered) != 0 {
+		t.Fatal(b)
+	}
+	d = reopenIdentity(t, o, d)
+	// Merely seeing the original ID in S2 is not enough while S1 still claims
+	// that ID. Overflow and the first sixteen claims must remain unchanged.
+	p.second[3].ID = 104
+	write(t, d, "UPDATE subscription SET season_number=NULL WHERE id='sub'")
+	*now = now.Add(25 * time.Hour)
+	for range 3 {
+		tick(t, o, true)
+		*now = now.Add(15 * time.Minute)
+	}
+	if v = savedIdentity(t, d, 2, 4); !v.ClaimsOverflow || len(v.RejectedIDs) != maxRejectedIDs {
+		t.Fatal(v)
+	}
+	if b = result(t, o, "sub"); b.State != "partial" || len(b.Unregistered) != 0 {
+		t.Fatal(b)
+	}
+	// A complete authoritative coherent response retracts the untrusted
+	// duplicate S1 claim; then the original can be restored. New valid slots
+	// are still not promoted before the overflow barrier actually clears.
+	p.first[0].ID = 80
+	for range 3 {
+		*now = now.Add(25 * time.Hour)
+		for range 3 {
+			tick(t, o, true)
+			*now = now.Add(15 * time.Minute)
+		}
+	}
+	if v = savedIdentity(t, d, 2, 4); v.ID != 104 || v.ClaimsOverflow || v.Disputed || len(v.RejectedIDs) != 0 {
+		t.Fatal(v)
+	}
+	b = result(t, o, "sub")
+	if b.State != "complete" || b.UnverifiedAiring != 0 || b.Aired != 38 || len(b.Unregistered) != 37 {
+		t.Fatal(b)
+	}
+}

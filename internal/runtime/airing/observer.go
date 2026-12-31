@@ -123,7 +123,7 @@ func (o *Observer) run(ctx context.Context, t *target) error {
 		var eps []tmdb.AiringEpisode
 		eps, e = o.provider.SeasonAiring(c, t.id, t.season, t.seasonID)
 		if e == nil {
-			var foreign identityIndex
+			var foreign *identityIndex
 			foreign, e = readIdentityIndex(c, o.store.ReadDB(), t.work, t.season)
 			if e == nil {
 				payload, state, e = observations(eps, t, o.now(), foreign)

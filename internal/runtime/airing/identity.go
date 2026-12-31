@@ -9,40 +9,76 @@ import (
 	"automedia/internal/adapter/tmdb"
 )
 
-// Trusted episode identity is independent of the last (possibly conflicting)
-// upstream declaration. An untrusted coordinate has never established an
-// identity: persistence of its reported ID is NOT evidence that ID belongs to
-// it. A trusted coordinate keeps its original ID even if the provider later
-// reports a different one, and that conflicting report is stored separately.
+// Trusted episode identity is independent of disputed upstream declarations.
+// Never promote a rejected ID by repeating it, rotating other rejected IDs,
+// or allowing a different season to claim it while its conflict is unresolved.
+const maxRejectedIDs = 16
+
 type observedEpisode struct {
 	tmdb.AiringEpisode
-	Untrusted  bool `json:"untrusted,omitempty"`
-	Disputed   bool `json:"disputed,omitempty"`
-	ReportedID int  `json:"reported_id,omitempty"`
+	Untrusted      bool  `json:"untrusted,omitempty"`
+	Disputed       bool  `json:"disputed,omitempty"`
+	ReportedID     int   `json:"reported_id,omitempty"`
+	RejectedIDs    []int `json:"rejected_ids,omitempty"`
+	ClaimsOverflow bool  `json:"claims_overflow,omitempty"`
 }
 
-type identityIndex map[int]map[Gap]bool
-
-func (i identityIndex) add(id int, g Gap) {
+func (v observedEpisode) unresolved() bool {
+	return v.Untrusted || v.ReportedID > 0 || len(v.RejectedIDs) > 0 || v.ClaimsOverflow
+}
+func (v *observedEpisode) reject(id int) {
 	if id <= 0 {
 		return
 	}
-	if i[id] == nil {
-		i[id] = map[Gap]bool{}
+	for _, old := range v.RejectedIDs {
+		if old == id {
+			return
+		}
 	}
-	i[id][g] = true
+	if len(v.RejectedIDs) >= maxRejectedIDs {
+		// No eviction. Overflow is a durable WORK-level halt; unknown identities
+		// outside the bounded evidence cannot be advertised as new candidates.
+		v.ClaimsOverflow = true
+		return
+	}
+	v.RejectedIDs = append(v.RejectedIDs, id)
 }
-func (i identityIndex) collides(id int, g Gap) bool {
-	for other := range i[id] {
+
+type identityIndex struct {
+	claims   map[int]map[Gap]bool
+	overflow bool
+}
+
+func (i *identityIndex) add(id int, g Gap) {
+	if id <= 0 {
+		return
+	}
+	if i.claims[id] == nil {
+		i.claims[id] = map[Gap]bool{}
+	}
+	i.claims[id][g] = true
+}
+func (i *identityIndex) addEvidence(v observedEpisode, g Gap) {
+	i.add(v.ID, g)
+	i.add(v.ReportedID, g)
+	if v.ClaimsOverflow || len(v.RejectedIDs) > maxRejectedIDs {
+		i.overflow = true
+	}
+	for _, id := range v.RejectedIDs[:min(len(v.RejectedIDs), maxRejectedIDs)] {
+		i.add(id, g)
+	}
+}
+func (i *identityIndex) collides(id int, g Gap) bool {
+	for other := range i.claims[id] {
 		if other != g {
 			return true
 		}
 	}
 	return false
 }
-func (i identityIndex) disputes() map[Gap]bool {
+func (i *identityIndex) disputes() map[Gap]bool {
 	result := map[Gap]bool{}
-	for _, group := range i {
+	for _, group := range i.claims {
 		if len(group) > 1 {
 			for g := range group {
 				result[g] = true
@@ -52,37 +88,39 @@ func (i identityIndex) disputes() map[Gap]bool {
 	return result
 }
 
-// Include trusted coordinates AND the most recent conflicting/untrusted
-// declaration for every stored season of this canonical work. A subscription
-// changing scope or a stale/failed season does not erase earlier evidence.
-// -2 excludes no season; the fetched season is excluded when preparing its
-// replacement (we use its trusted preimage + new payload instead).
+// Include all stored seasons of this canonical work. A subscription changing
+// scope, stale dates, or a failed fetch does not erase prior identity evidence.
+// -2 excludes none; preparing a replacement excludes that season's payload,
+// which is instead reconciled from its trusted preimage and complete response.
 func readIdentityIndex(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, work string, exclude int) (identityIndex, error) {
-	index := identityIndex{}
-	rows, err := q.QueryContext(ctx, `SELECT a.season,j.value->>'episode_number',j.value->>'id',coalesce(j.value->>'reported_id',0)
- FROM airing_observation a JOIN json_each(a.payload) j WHERE a.work_id=? AND a.season>=0 AND a.season<>?`, work, exclude)
+}, work string, exclude int) (*identityIndex, error) {
+	index := &identityIndex{claims: map[int]map[Gap]bool{}}
+	rows, err := q.QueryContext(ctx, `SELECT a.season,j.value FROM airing_observation a JOIN json_each(a.payload) j WHERE a.work_id=? AND a.season>=0 AND a.season<>?`, work, exclude)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var g Gap
-		var id, reported int
-		if err = rows.Scan(&g.Season, &g.Episode, &id, &reported); err != nil {
+		var raw string
+		var v observedEpisode
+		if err = rows.Scan(&g.Season, &raw); err != nil {
 			return nil, err
 		}
-		if g.Episode <= 0 || id <= 0 {
+		if err = json.Unmarshal([]byte(raw), &v); err != nil || v.Number <= 0 || v.ID <= 0 || v.Season != g.Season {
 			return nil, tmdb.ErrInvalidResponse
 		}
-		index.add(id, g)
-		index.add(reported, g)
+		g.Episode = v.Number
+		index.addEvidence(v, g)
 	}
 	return index, rows.Err()
 }
-
-func observations(eps []tmdb.AiringEpisode, t *target, now time.Time, index identityIndex) ([]byte, string, error) {
+func dateContradiction(old observedEpisode, ep tmdb.AiringEpisode, today string) bool {
+	return ep.Date != "" && !validDate(ep.Date) || (!old.Untrusted && old.Date != "" && old.Date != ep.Date &&
+		!(validDate(old.Date) && old.Date > today && validDate(ep.Date) && ep.Date > today))
+}
+func observations(eps []tmdb.AiringEpisode, t *target, now time.Time, index *identityIndex) ([]byte, string, error) {
 	if len(eps) != t.count || len(eps) == 0 {
 		return nil, "", tmdb.ErrInvalidResponse
 	}
@@ -93,6 +131,7 @@ func observations(eps []tmdb.AiringEpisode, t *target, now time.Time, index iden
 			return nil, "", tmdb.ErrInvalidResponse
 		}
 		byNum[ep.Number], byID[ep.ID] = ep, true
+		index.add(ep.ID, Gap{t.season, ep.Number})
 	}
 	var prev []observedEpisode
 	if err := json.Unmarshal([]byte(t.old), &prev); err != nil {
@@ -100,57 +139,100 @@ func observations(eps []tmdb.AiringEpisode, t *target, now time.Time, index iden
 	}
 	previous := map[int]observedEpisode{}
 	for _, v := range prev {
-		if v.Untrusted {
-			// No trusted coordinate to preserve here. A complete, coherent new season
-			// may retract the newly disputed item or give it a distinct identity.
-			continue
-		}
-		if _, ok := byNum[v.Number]; !ok {
-			return nil, "", tmdb.ErrInvalidResponse
+		if !v.Untrusted {
+			if _, ok := byNum[v.Number]; !ok {
+				return nil, "", tmdb.ErrInvalidResponse
+			}
+			index.add(v.ID, Gap{t.season, v.Number})
 		}
 		previous[v.Number] = v
-		index.add(v.ID, Gap{t.season, v.Number})
 	}
 	today := airingDay(now)
-	state := "complete"
+	// An unresolved coordinate's old rejected claims remain part of the index.
+	// Monotone closure: retaining one claim may prevent another coordinate from
+	// recovering in this response. Fully coherent restorations need not wait a
+	// second round; a contrary or incomplete response cannot clear evidence.
+	retained := map[int]bool{}
+	for {
+		changed := false
+		for _, ep := range eps {
+			old, ok := previous[ep.Number]
+			if !ok || !old.unresolved() || retained[ep.Number] {
+				continue
+			}
+			g := Gap{t.season, ep.Number}
+			if (!old.Untrusted && old.ID != ep.ID) || !validDate(ep.Date) || dateContradiction(old, ep, today) || index.collides(ep.ID, g) {
+				retained[ep.Number] = true
+				index.addEvidence(old, g)
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
 	out := make([]observedEpisode, 0, len(eps))
+	// First compute each coordinate's local evidence, then apply the global
+	// overflow barrier to new identities independently of response ordering.
 	for _, ep := range eps {
-		old, hasTrusted := previous[ep.Number]
-		v := observedEpisode{AiringEpisode: ep}
+		old, hasOld := previous[ep.Number]
+		trusted := hasOld && !old.Untrusted
 		g := Gap{t.season, ep.Number}
-		malformed := ep.Date != "" && !validDate(ep.Date)
+		v := observedEpisode{AiringEpisode: ep}
 		collision := index.collides(ep.ID, g)
-		// Only a date still in the future can be safely rescheduled. A trusted
-		// aired date is never overwritten by a disagreement.
-		dateConflict := hasTrusted && old.Date != "" && old.Date != ep.Date &&
-			!(validDate(old.Date) && old.Date > today && validDate(ep.Date) && ep.Date > today)
 		switch {
-		case hasTrusted && (old.ID != ep.ID || malformed || dateConflict):
+		case trusted && (old.ID != ep.ID || dateContradiction(old, ep, today) || retained[ep.Number]):
 			v = old
 			v.Disputed = true
-			v.ReportedID = 0
+			// Recoverable legacy payloads may contain a latest rejected ID but no set.
+			v.reject(old.ReportedID)
 			if old.ID != ep.ID {
 				v.ReportedID = ep.ID
+				v.reject(ep.ID)
 			}
-		case !hasTrusted && collision:
-			// The ID at this new coordinate is only a claim. Repetition must never
-			// poison the trusted index or turn it into an accepted coordinate.
-			v.Untrusted = true
-			v.Disputed = true
-			v.Date = ""
-		case malformed:
-			// Identity may be valid despite missing or invalid date.
+		case !trusted && (collision || retained[ep.Number]):
+			v = untrustedClaim(ep, old, hasOld, collision)
+		case ep.Date != "" && !validDate(ep.Date):
 			v.Date = ""
 			v.Disputed = true
 		}
-		// If an existing trusted coordinate is claimed by another season, the
-		// read-side all-season index suppresses both. Do not invent an identity
-		// change or erase the prior trusted mapping just to resolve the conflict.
-		if v.Disputed || v.Date == "" {
-			state = "partial"
+		if v.ClaimsOverflow {
+			index.overflow = true
 		}
 		out = append(out, v)
 	}
+	state := "complete"
+	for n, v := range out {
+		old, hasOld := previous[v.Number]
+		trusted := hasOld && !old.Untrusted
+		if index.overflow && !trusted && !v.Untrusted {
+			// Do not establish fresh canonical identities when any season has
+			// exceeded its bounded claim set. A later coherent response can recover.
+			// This slot's own prior ambiguity was resolved (otherwise it
+			// would already be untrusted above). Retract that former claim,
+			// but keep the new ID untrusted under another slot's overflow.
+			// Retaining the obsolete claim here would deadlock genuine recovery.
+			v = untrustedClaim(eps[n], observedEpisode{}, false, false)
+			out[n] = v
+		}
+		if index.overflow || v.Disputed || v.Date == "" {
+			state = "partial"
+		}
+	}
 	b, err := json.Marshal(out)
 	return b, state, err
+}
+func untrustedClaim(ep tmdb.AiringEpisode, old observedEpisode, hasOld, collision bool) observedEpisode {
+	v := observedEpisode{AiringEpisode: ep, Untrusted: true, Disputed: true}
+	v.Date = ""
+	if hasOld {
+		v.RejectedIDs = append([]int(nil), old.RejectedIDs...)
+		v.ClaimsOverflow = old.ClaimsOverflow
+		v.reject(old.ReportedID)
+		v.reject(old.ID)
+	}
+	if collision {
+		v.reject(ep.ID)
+	}
+	return v
 }

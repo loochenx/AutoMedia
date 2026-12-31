@@ -167,7 +167,7 @@ func Read(ctx context.Context, d *sql.DB, subID string, now time.Time) (View, er
 		if local == "" {
 			local = historical
 		}
-		if disputed || disputedIDs[g] || !validDate(date) || (local != "" && local != date && !(validDate(local) && local > today && date > today)) {
+		if identity.overflow || disputed || disputedIDs[g] || !validDate(date) || (local != "" && local != date && !(validDate(local) && local > today && date > today)) {
 			unresolved[g] = true
 			continue
 		}
@@ -206,7 +206,7 @@ func Read(ctx context.Context, d *sql.DB, subID string, now time.Time) (View, er
 		}
 	}
 	out.UnverifiedAiring = len(unresolved)
-	if out.UnverifiedAiring > 0 || out.UnmatchedHeld > 0 || whole {
+	if identity.overflow || out.UnverifiedAiring > 0 || out.UnmatchedHeld > 0 || whole {
 		out.State = "partial"
 	}
 	return out, nil
