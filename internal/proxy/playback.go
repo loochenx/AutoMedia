@@ -13,6 +13,8 @@ import (
 	"automedia/internal/adapter/storage"
 )
 
+type playbackKey struct{ fileID, userAgent string }
+
 type cachedLink struct {
 	url       string
 	expiresAt time.Time
@@ -32,7 +34,7 @@ type PlaybackProxy struct {
 	ttl      time.Duration
 
 	mu             sync.RWMutex
-	cache          map[string]cachedLink
+	cache          map[playbackKey]cachedLink
 	signingKeyPath string
 	shadowMode     bool
 
@@ -48,7 +50,7 @@ func NewPlaybackProxy(sp storage.StorageProvider, coord *pan115.Coordinator, ttl
 		provider: sp,
 		coord:    coord,
 		ttl:      ttl,
-		cache:    make(map[string]cachedLink),
+		cache:    make(map[playbackKey]cachedLink),
 		rateHits: make(map[string][]time.Time),
 	}
 }
@@ -93,10 +95,11 @@ func (p *PlaybackProxy) allowRedirectRate(remoteAddr string) bool {
 	return true
 }
 
-func (p *PlaybackProxy) ResolveDirectLink(ctx context.Context, fileID string) (string, error) {
+func (p *PlaybackProxy) resolveDirectLink(ctx context.Context, fileID, userAgent string) (string, error) {
+	key := playbackKey{fileID, userAgent}
 	now := time.Now()
 	p.mu.RLock()
-	if item, ok := p.cache[fileID]; ok && now.Before(item.expiresAt) {
+	if item, ok := p.cache[key]; ok && now.Before(item.expiresAt) {
 		p.mu.RUnlock()
 		return item.url, nil
 	}
@@ -105,7 +108,13 @@ func (p *PlaybackProxy) ResolveDirectLink(ctx context.Context, fileID string) (s
 	var directURL string
 	err := p.coord.Do(ctx, pan115.PriorityP0Playback, func(c context.Context) error {
 		var lErr error
-		directURL, lErr = p.provider.DirectLink(c, fileID)
+		if client, ok := p.provider.(interface {
+			DirectLinkWithUA(context.Context, string, string) (string, error)
+		}); ok {
+			directURL, lErr = client.DirectLinkWithUA(c, fileID, userAgent)
+		} else {
+			directURL, lErr = p.provider.DirectLink(c, fileID)
+		}
 		return lErr
 	})
 	if err != nil {
@@ -113,7 +122,20 @@ func (p *PlaybackProxy) ResolveDirectLink(ctx context.Context, fileID string) (s
 	}
 
 	p.mu.Lock()
-	p.cache[fileID] = cachedLink{url: directURL, expiresAt: time.Now().Add(p.ttl)}
+	if len(p.cache) >= 512 {
+		for k, v := range p.cache {
+			if time.Now().After(v.expiresAt) {
+				delete(p.cache, k)
+			}
+		}
+		if len(p.cache) >= 512 {
+			for k := range p.cache {
+				delete(p.cache, k)
+				break
+			}
+		}
+	}
+	p.cache[key] = cachedLink{url: directURL, expiresAt: time.Now().Add(p.ttl)}
 	p.mu.Unlock()
 	return directURL, nil
 }
@@ -171,7 +193,7 @@ func (p *PlaybackProxy) HandleRedirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target, err := p.ResolveDirectLink(r.Context(), pickcode)
+	target, err := p.resolveDirectLink(r.Context(), pickcode, r.UserAgent())
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, "播放直链暂时取不到，请稍后重试")
 		return
@@ -190,7 +212,7 @@ func (p *PlaybackProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid file id", http.StatusBadRequest)
 		return
 	}
-	target, err := p.ResolveDirectLink(r.Context(), fileID)
+	target, err := p.resolveDirectLink(r.Context(), fileID, r.UserAgent())
 	if err != nil {
 		http.Error(w, "failed to resolve direct link", http.StatusBadGateway)
 		return

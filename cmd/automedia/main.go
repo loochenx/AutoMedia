@@ -17,6 +17,7 @@ import (
 	"automedia/internal/api"
 	"automedia/internal/hotupdate"
 	"automedia/internal/netroute"
+	"automedia/internal/proxy"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/runtime/lifecycle"
 	"automedia/internal/runtime/logbuf"
@@ -130,8 +131,25 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	var agentListener net.Listener
+	var agentSrv *http.Server
+	if os.Getenv("AUTOMEDIA_REX_LAN_PLAYBACK_ENABLED") == "true" {
+		h, e := proxy.NewAgentFiles(os.Getenv("AUTOMEDIA_AGENT_UPSTREAM_URL"), os.Getenv("AUTOMEDIA_AGENT_LAN_AUTHORITY"), os.Getenv("AUTOMEDIA_AGENT_MANAGED_REDIRECT_ORIGINS"), effective.String("pan115DriveId"), playbackProxy, func(reason string) { logs.Info("playback", reason) })
+		if e != nil {
+			slog.Error("invalid Agent playback deployment settings")
+			os.Exit(1)
+		}
+		agentListener, e = net.Listen("tcp", ":8098")
+		if e != nil {
+			slog.Error("Agent playback port unavailable")
+			os.Exit(1)
+		}
+		agentSrv = &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+		lm.Register("agent_files_http", agentSrv.Shutdown)
+	}
+
 	if mode == "--candidate" {
-		// Both ports are reserved, but no user traffic or scheduled work has
+		// All configured ports are reserved, but no user traffic or scheduled work has
 		// started. Exercise the real handlers against the newly opened stores.
 		for _, path := range []string{"/readyz", "/"} {
 			rr := httptest.NewRecorder()
@@ -157,6 +175,15 @@ func main() {
 	}
 	lm.Register("http", httpSrv.Shutdown)
 
+	if agentSrv != nil {
+		go func() {
+			if e := agentSrv.Serve(agentListener); e != nil && !errors.Is(e, http.ErrServerClosed) {
+				slog.Error("Agent playback listener stopped")
+				os.Exit(1)
+			}
+		}()
+	}
+
 	if redirectAddr != "" {
 		redirectMux := http.NewServeMux()
 		redirectMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -181,7 +208,7 @@ func main() {
 	}
 
 	// Hooks run in reverse. Keep reads, progress events and playback available
-	// while the last accepted jobs finish, then close both HTTP listeners.
+	// while the last accepted jobs finish, then close HTTP listeners.
 	lm.Register("event streams", func(context.Context) error { sse.Stop(); return nil })
 	lm.Register("jobcenter", jc.Drain)
 	lm.Register("orchestrator", orch.Stop)
