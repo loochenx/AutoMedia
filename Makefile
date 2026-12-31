@@ -67,6 +67,7 @@ verify-nas: require-root
 
 check-compose: require-root
 	AUTOMEDIA_ADMIN_PASSWORD=ci-template-only docker compose --env-file /dev/null -f docker-compose.v7.yml config --no-env-resolution --quiet
+	bash tools/check-v71-compose.sh
 
 contracts: require-node
 	npm --prefix WebFrontend run contracts:generate

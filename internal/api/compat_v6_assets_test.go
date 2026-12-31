@@ -96,6 +96,7 @@ func TestV6AssetRootsRegisterScanLibraryAndPoster(t *testing.T) {
 
 	orch := orchestrator.New(ds, jc, nil, sse, orchestrator.Config{ShadowMode: false})
 	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	attachTestConfig(t, srv, ds)
 	srv.AttachStore(ds)
 	srv.AttachOrchestrator(orch)
 	srv.AttachLogBuffer(logs)

@@ -168,6 +168,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/notifications", s.withV6Auth(s.handleV6Notifications))
 	s.mux.HandleFunc("POST /api/v1/notifications/read", s.withV6Auth(s.handleV6NotificationsAck))
 	s.mux.HandleFunc("POST /api/v1/notifications/clear", s.withV6Auth(s.handleV6NotificationsAck))
+	s.registerConfigTransferRoutes()
 	s.mux.HandleFunc("GET /api/v1/settings", s.withV6Auth(s.handleV6SettingsGet))
 	s.mux.HandleFunc("PATCH /api/v1/settings", s.withV6Auth(s.handleV6SettingsPatch))
 	s.mux.HandleFunc("PUT /api/v1/settings", s.withV6Auth(s.handleV6SettingsPatch))
@@ -233,8 +234,7 @@ func (s *Server) v6Components(ctx context.Context) (map[string]any, bool) {
 }
 
 func (s *Server) telegramComponentStatus(ctx context.Context) map[string]any {
-	cfg := s.loadPersistedSettings(ctx)
-	configured := strings.TrimSpace(cfg.TelegramAPIID) != "" && strings.TrimSpace(cfg.TelegramAPIHash) != ""
+	configured := s.telegramConfigured()
 	st := s.telegramUserClient().State()
 	ready := !configured || st.LoggedIn
 	var lastErr any
@@ -394,8 +394,13 @@ func (s *Server) loadCloudDrives() []map[string]any {
 		return out
 	}
 	circuitOpen := s.panCoord != nil && s.panCoord.State().Open
-	cookieReady := !s.isShadowMode()
+	boundDrive := s.effectiveConfig.String("pan115DriveId")
 	for _, d := range drives {
+		cookieReady := d.ID != "" && d.ID == boundDrive && s.effectiveConfig.String("pan115Cookie") != ""
+		var loginApp any
+		if d.ID == boundDrive && s.effectiveConfig.State("pan115LoginApp") == "stored" {
+			loginApp = s.effectiveConfig.String("pan115LoginApp")
+		}
 		circuitState := "closed"
 		if circuitOpen {
 			circuitState = "open"
@@ -406,7 +411,7 @@ func (s *Server) loadCloudDrives() []map[string]any {
 			"id":                   d.ID,
 			"name":                 d.Name,
 			"kind":                 d.Kind,
-			"loginApp":             "web",
+			"loginApp":             loginApp,
 			"isDefault":            d.IsDefault,
 			"configured":           true,
 			"cookieConfigured":     cookieReady,
@@ -786,9 +791,8 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 			pansouConn["errorCode"] = "unreachable"
 		}
 	}
-	tmdbConfigured := s.tmdbClient != nil || os.Getenv("AUTOMEDIA_TMDB_API_KEY") != ""
-	tgCfg := s.loadPersistedSettings(r.Context())
-	tgConfigured := strings.TrimSpace(tgCfg.TelegramAPIID) != "" && strings.TrimSpace(tgCfg.TelegramAPIHash) != ""
+	tmdbConfigured := s.getTMDBClient() != nil
+	tgConfigured := s.telegramConfigured()
 	tgReady := s.telegramUserClient().State().LoggedIn
 
 	drives := s.loadCloudDrives()
@@ -2113,7 +2117,7 @@ func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	results, err := s.psClient.CheckLinks(ctx, checkReq)
 	if err != nil {
-		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("链接校验失败：%v", err)})
+		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "链接校验失败：" + pansouOperationError(err)})
 		return
 	}
 
@@ -2241,6 +2245,24 @@ func (s *Server) formatDiscoverySearchItem(ctx context.Context, mediaType string
 	}
 }
 
+// The API exposes only known diagnostic categories, never upstream errors or
+// request addresses. Preserve the HTTP status for a generic provider rejection.
+func tmdbDiscoveryError(err error) string {
+	var status *tmdb.HTTPStatusError
+	switch {
+	case errors.Is(err, tmdb.ErrAuthRejected):
+		return "请检查 API Key"
+	case errors.Is(err, tmdb.ErrRateLimited):
+		return "请求受限，请稍后再试"
+	case errors.Is(err, tmdb.ErrInvalidResponse):
+		return "服务返回格式错误"
+	case errors.As(err, &status):
+		return fmt.Sprintf("服务返回 HTTP %d", status.Code)
+	default:
+		return "服务暂不可用"
+	}
+}
+
 func (s *Server) handleV6DiscoverySearch(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("query"))
 	if query == "" {
@@ -2273,7 +2295,7 @@ func (s *Server) handleV6DiscoverySearch(w http.ResponseWriter, r *http.Request)
 				}
 			}
 		} else if kind == "tv" {
-			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("TMDB 搜索失败：%v", err)})
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "TMDB 搜索失败：" + tmdbDiscoveryError(err)})
 			return
 		}
 	}
@@ -2286,7 +2308,7 @@ func (s *Server) handleV6DiscoverySearch(w http.ResponseWriter, r *http.Request)
 				}
 			}
 		} else if kind == "movie" {
-			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("TMDB 搜索失败：%v", err)})
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "TMDB 搜索失败：" + tmdbDiscoveryError(err)})
 			return
 		}
 	}
@@ -2345,7 +2367,7 @@ func (s *Server) handleV6DiscoveryDetail(w http.ResponseWriter, r *http.Request)
 	if mediaType == "movie" {
 		details, err := s.tmdbClient.MovieDetails(ctx, tmdbID, false)
 		if err != nil {
-			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("获取电影详情失败：%v", err)})
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "获取电影详情失败：" + tmdbDiscoveryError(err)})
 			return
 		}
 		genres := details.Genres
@@ -2380,7 +2402,7 @@ func (s *Server) handleV6DiscoveryDetail(w http.ResponseWriter, r *http.Request)
 
 	details, err := s.tmdbClient.TVDetails(ctx, tmdbID, false)
 	if err != nil {
-		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("获取剧集详情失败：%v", err)})
+		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "获取剧集详情失败：" + tmdbDiscoveryError(err)})
 		return
 	}
 	genres := details.Genres

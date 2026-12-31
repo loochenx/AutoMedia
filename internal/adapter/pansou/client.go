@@ -10,14 +10,33 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
 var (
-	ErrUnavailable = errors.New("pansou service unavailable")
-	ErrRateLimited = errors.New("pansou rate limited")
+	ErrUnavailable     = errors.New("pansou service unavailable")
+	ErrRateLimited     = errors.New("pansou rate limited")
+	ErrAuthRejected    = errors.New("pansou authentication rejected")
+	ErrInvalidResponse = errors.New("pansou invalid response")
+	ErrUnhealthy       = errors.New("pansou unhealthy service")
 )
+
+// HTTPStatusError retains the status only, never a private endpoint or body.
+type HTTPStatusError struct{ Code int }
+
+func (e *HTTPStatusError) Error() string { return fmt.Sprintf("pansou returned HTTP %d", e.Code) }
+func (e *HTTPStatusError) Unwrap() error { return ErrUnavailable }
+
+// Request and transport errors may contain private URL query parameters,
+// proxy credentials, Authorization or other upstream content. Don't wrap them.
+func requestFailure(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return ErrUnavailable
+}
 
 var (
 	keywordSepRe = regexp.MustCompile(`[^\p{L}\p{N}_]+`)
@@ -100,13 +119,13 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 	if reqBody != nil {
 		raw, err := json.Marshal(reqBody)
 		if err != nil {
-			return nil, err
+			return nil, ErrInvalidResponse
 		}
 		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+endpoint, reader)
 	if err != nil {
-		return nil, err
+		return nil, requestFailure(ctx)
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -116,19 +135,22 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, requestFailure(ctx)
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return nil, err
-	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return nil, fmt.Errorf("%w: http 429", ErrRateLimited)
 	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, ErrAuthRejected)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%w: http %d", ErrUnavailable, resp.StatusCode)
+		return nil, &HTTPStatusError{Code: resp.StatusCode}
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, requestFailure(ctx)
 	}
 	return raw, nil
 }
@@ -170,16 +192,24 @@ func (c *Client) HasToken() bool {
 }
 
 func (c *Client) Health(ctx context.Context) error {
-	_, err := c.doJSON(ctx, http.MethodGet, "/api/health", nil)
+	_, err := c.HealthDetails(ctx)
 	return err
 }
 
 func (c *Client) HealthDetails(ctx context.Context) (HealthInfo, error) {
 	raw, err := c.doJSON(ctx, http.MethodGet, "/api/health", nil)
 	if err != nil {
-		return HealthInfo{}, err
+		if errors.Is(err, ErrAuthRejected) || errors.Is(err, ErrRateLimited) {
+			return HealthInfo{}, err
+		}
+		return HealthInfo{}, ErrUnavailable
 	}
+	// The upstream health endpoint is public even when authentication is
+	// enabled. It proves a PanSou service response, not Token validity.
+	// https://github.com/fish2018/pansou#健康检查
 	var payload struct {
+		Success       *bool    `json:"success"`
+		Code          *int     `json:"code"`
 		Status        string   `json:"status"`
 		AuthEnabled   bool     `json:"auth_enabled"`
 		PluginCount   int      `json:"plugin_count"`
@@ -193,9 +223,17 @@ func (c *Client) HealthDetails(ctx context.Context) (HealthInfo, error) {
 			ChannelTotal int `json:"channel_total"`
 		} `json:"liveness"`
 	}
-	_ = json.Unmarshal(raw, &payload)
-	if payload.Status == "" {
-		payload.Status = "ok"
+	if json.Unmarshal(raw, &payload) != nil || strings.TrimSpace(payload.Status) == "" {
+		return HealthInfo{}, ErrInvalidResponse
+	}
+	if payload.Status != "ok" || (payload.Success != nil && !*payload.Success) ||
+		(payload.Code != nil && *payload.Code != 0 && *payload.Code != 200) {
+		return HealthInfo{}, ErrUnhealthy
+	}
+	for _, count := range []int{payload.PluginCount, payload.PluginsCount, payload.ChannelCount, payload.ChannelsCount, payload.Liveness.PluginTotal, payload.Liveness.ChannelTotal} {
+		if count < 0 {
+			return HealthInfo{}, ErrInvalidResponse
+		}
 	}
 	pluginCount := payload.PluginCount
 	if pluginCount == 0 {
@@ -235,12 +273,15 @@ func (c *Client) CheckLinks(ctx context.Context, items []map[string]string) ([]L
 	if err != nil {
 		return nil, err
 	}
+	if _, err := resultEnvelope(raw); err != nil {
+		return nil, err
+	}
 	var envelope struct {
 		Results []LinkCheck `json:"results"`
 		Data    []LinkCheck `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return nil, err
+		return nil, ErrInvalidResponse
 	}
 	rows := envelope.Results
 	if len(rows) == 0 {
@@ -252,15 +293,72 @@ func (c *Client) CheckLinks(ctx context.Context, items []map[string]string) ([]L
 	return rows, nil
 }
 
-func parseSearchResponse(raw []byte) ([]ResourceHit, error) {
+// Reject explicit provider failure envelopes without using an upstream
+// message as an error. Older self-hosted versions also use numeric strings for
+// their application code; retain that compatible form of the success receipt.
+func resultEnvelope(raw []byte) (map[string]any, error) {
 	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("invalid pansou json: %w", err)
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return nil, ErrInvalidResponse
 	}
-	if okVal, exists := doc["success"]; exists {
-		if b, isBool := okVal.(bool); isBool && !b {
-			return nil, fmt.Errorf("%w: success=false", ErrUnavailable)
+	if value, exists := doc["code"]; exists {
+		var code int
+		switch v := value.(type) {
+		case string:
+			n, e := strconv.Atoi(v)
+			if e != nil {
+				return nil, ErrInvalidResponse
+			}
+			code = n
+		case float64:
+			if v < -2147483648 || v > 2147483647 || v != float64(int(v)) {
+				return nil, ErrInvalidResponse
+			}
+			code = int(v)
+		default:
+			return nil, ErrInvalidResponse
 		}
+		switch code {
+		case 0, 200:
+		case 401, 403:
+			return nil, fmt.Errorf("%w: %w", ErrUnavailable, ErrAuthRejected)
+		case 429:
+			return nil, ErrRateLimited
+		default:
+			return nil, ErrUnavailable
+		}
+	}
+	if value, exists := doc["success"]; exists {
+		b, ok := value.(bool)
+		if !ok {
+			return nil, ErrInvalidResponse
+		}
+		if !b {
+			return nil, ErrUnavailable
+		}
+	}
+	if value, exists := doc["error"]; exists {
+		switch v := value.(type) {
+		case nil:
+		case string:
+			if v != "" {
+				return nil, ErrUnavailable
+			}
+		case bool:
+			if v {
+				return nil, ErrUnavailable
+			}
+		default:
+			return nil, ErrUnavailable
+		}
+	}
+	return doc, nil
+}
+
+func parseSearchResponse(raw []byte) ([]ResourceHit, error) {
+	doc, err := resultEnvelope(raw)
+	if err != nil {
+		return nil, err
 	}
 	data, _ := doc["data"].(map[string]any)
 	if data == nil {

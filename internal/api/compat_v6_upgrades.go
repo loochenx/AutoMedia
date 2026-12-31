@@ -1262,13 +1262,7 @@ func (s *Server) handleV6TempImportLatest(w http.ResponseWriter, _ *http.Request
 }
 
 func (s *Server) handleV6TempImportSources(w http.ResponseWriter, r *http.Request) {
-	root := "/MediaTemp"
-	if s.store != nil && s.store.Core != nil {
-		cfg := s.loadPersistedSettings(r.Context())
-		if strings.TrimSpace(cfg.TempDir) != "" {
-			root = cfg.TempDir
-		}
-	}
+	root := s.effectiveConfig.String("tempDir")
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"root":          root,
 		"sampleFolders": 0,

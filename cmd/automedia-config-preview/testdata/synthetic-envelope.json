@@ -1,0 +1,161 @@
+{
+  "Source": {
+    "Evidence": {
+      "SourceInstance": "f0bd9f20f03b1bc8ab2312d09026ca217477ab2a37e38f5ec26ef600649df207",
+      "Cutoff": "2026-12-28T15:10:54Z",
+      "ConfigSHA256": "d7b24f532fdf11db7c18d6b8183c1b6ff3a55b101583c5861a9604b46290417a",
+      "DatabaseSHA256": "daf8e7ccf6e3c8124e6456a4521620631fd17c9025d342e3203adacfe8e3e792",
+      "CredentialIndexSHA256": "2fa92603cbf262b8711ca0c23a4af85faccb185873aea7e41dc2e50bc0a7406f"
+    },
+    "Config": {
+      "tempDir": "/MediaTemp",
+      "targetDir": "/Media",
+      "tmdbUseProxy": false,
+      "enableTgNotify": true,
+      "jobRetentionDays": 90,
+      "logBufferSize": 5000
+    },
+    "CredentialPresence": {
+      "pansou.api_token": true
+    },
+    "Channels": [
+      {
+        "ID": "fictional-ch-1",
+        "Peer": "12345",
+        "Kind": "private",
+        "Title": "example",
+        "Enabled": true,
+        "Trust": 50
+      }
+    ],
+    "Feeds": [
+      {
+        "ID": "fictional-rss-1",
+        "Kind": "rss",
+        "Name": "example",
+        "HasPrivateReference": true,
+        "TokenConfigured": false,
+        "Enabled": true
+      }
+    ],
+    "Schedules": [{"ID":"subscription.reconcile","Cron":"*/30 * * * *","Enabled":true}],
+    "Inventories": [],
+    "ScheduleZone": "UTC"
+  },
+  "Target": {
+    "Instance": "d5cf743affee4dfedd9921e66764700ff0093bd3a56342f4e9a938221356cf45",
+    "Revision": 3,
+    "Complete": true,
+    "Fields": {
+      "tempDir": {
+        "Origin": "deployment",
+        "Supported": true,
+        "Value": "/MediaTemp"
+      },
+      "targetDir": {
+        "Origin": "cleared",
+        "Supported": true
+      },
+      "localMediaRoot": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "redirectBaseURL": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "tmdbAPIBaseURL": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "tmdbUseProxy": {
+        "Origin": "unset",
+        "Supported": true
+      },
+      "pansouAPIAddress": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "httpProxy": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "tmdbAPIKey": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "pansouToken": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "tgBotToken": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "tgChatId": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "telegramAPIId": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "telegramAPIHash": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "enableTgNotify": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "enableTgIntake": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "resourcePrewarmScope": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "organizeDedupeRule": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "jobRetentionDays": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "taskEventRetentionDays": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "logBufferSize": {
+        "Origin": "unset",
+        "Supported": true
+      },
+      "pan115Cookie": {
+        "Origin": "stored",
+        "Supported": true
+      },
+      "pan115DriveId": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "pan115UserAgent": {
+        "Origin": "unset",
+        "Supported": false
+      },
+      "pan115LoginApp": {
+        "Origin": "unset",
+        "Supported": false
+      }
+    },
+    "Collections": {
+      "telegram_channels": {},
+      "external_sources": {},
+      "operation_schedule": {},
+      "inventory_schedule": {}
+    },
+    "PeerIDs": {},
+    "ScheduleZone": "UTC"
+  }
+}

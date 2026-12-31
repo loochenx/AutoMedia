@@ -30,15 +30,15 @@ type persistedAssetRoot struct {
 }
 
 type persistedAssetScan struct {
-	ID            string `json:"id"`
-	RootID        string `json:"rootId"`
-	Status        string `json:"status"`
-	StartedAt     string `json:"startedAt"`
-	CompletedAt   string `json:"completedAt"`
-	FilesScanned  int    `json:"filesScanned"`
-	PresentCount  int    `json:"presentCount"`
-	IssueCount    int    `json:"issueCount"`
-	Reason        string `json:"reason,omitempty"`
+	ID           string `json:"id"`
+	RootID       string `json:"rootId"`
+	Status       string `json:"status"`
+	StartedAt    string `json:"startedAt"`
+	CompletedAt  string `json:"completedAt"`
+	FilesScanned int    `json:"filesScanned"`
+	PresentCount int    `json:"presentCount"`
+	IssueCount   int    `json:"issueCount"`
+	Reason       string `json:"reason,omitempty"`
 }
 
 type persistedAssetIssue struct {
@@ -96,16 +96,7 @@ func (s *Server) handleV6AssetTwoSegmentDispatch(w http.ResponseWriter, r *http.
 }
 
 func (s *Server) configuredLocalMediaRoot(ctx context.Context) string {
-	if s.store != nil && s.store.Core != nil {
-		cfg := s.loadPersistedSettings(ctx)
-		if p := strings.TrimSpace(cfg.LocalMediaRoot); p != "" {
-			return filepath.Clean(p)
-		}
-	}
-	if env := strings.TrimSpace(os.Getenv("AUTOMEDIA_LOCAL_MEDIA_ROOT")); env != "" {
-		return filepath.Clean(env)
-	}
-	return "/Media"
+	return filepath.Clean(s.effectiveConfig.String("localMediaRoot"))
 }
 
 func (s *Server) loadAssetRoots(ctx context.Context) []persistedAssetRoot {

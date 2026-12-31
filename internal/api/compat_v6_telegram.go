@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"automedia/internal/adapter/telegram"
+	"automedia/internal/settings"
 	"automedia/internal/storage/db"
 )
 
@@ -83,21 +84,32 @@ type telegramAccessCodeReconcileStatus struct {
 }
 
 type coreTelegramSessionStore struct {
-	store *db.DualStore
+	effective settings.Snapshot
+	store     *db.DualStore
 }
 
 func (st *coreTelegramSessionStore) LoadSession(ctx context.Context) ([]byte, error) {
 	if st.store == nil || st.store.Core == nil {
 		return nil, nil
 	}
+	// Read the session and verify its current application-credential binding
+	// from the same database snapshot; a stale process must not load a newer pair.
+	tx, err := st.store.Core.ReadDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
 	var b64 string
-	err := st.store.Core.ReadDB().QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		`SELECT value_json FROM app_config WHERE section = 'telegram_session' AND key = 'mtproto'`,
 	).Scan(&b64)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil || strings.TrimSpace(b64) == "" {
+		return nil, err
+	}
+	if err := settings.CheckTelegramPairTx(ctx, tx, st.effective); err != nil {
 		return nil, err
 	}
 	return base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
@@ -110,6 +122,9 @@ func (st *coreTelegramSessionStore) SaveSession(ctx context.Context, data []byte
 	encoded := base64.StdEncoding.EncodeToString(data)
 	now := time.Now().UTC().Format(time.RFC3339)
 	return st.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if e := settings.CheckTelegramPairTx(wctx, tx, st.effective); e != nil {
+			return e
+		}
 		_, err := tx.ExecContext(wctx, `
 			INSERT INTO app_config (section, key, value_json, updated_at)
 			VALUES ('telegram_session', 'mtproto', ?, ?)
@@ -124,6 +139,16 @@ func (st *coreTelegramSessionStore) ClearSession(ctx context.Context) error {
 		return nil
 	}
 	return st.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		var exists bool
+		if err := tx.QueryRowContext(wctx, `SELECT EXISTS (SELECT 1 FROM app_config WHERE section = 'telegram_session' AND key = 'mtproto')`).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return nil
+		}
+		if err := settings.CheckTelegramClearPairTx(wctx, tx, st.effective); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(wctx, `DELETE FROM app_config WHERE section = 'telegram_session' AND key = 'mtproto'`)
 		return err
 	})
@@ -133,7 +158,7 @@ func (s *Server) telegramUserClient() *telegram.UserClient {
 	s.clientMu.Lock()
 	defer s.clientMu.Unlock()
 	if s.tgUserClient == nil {
-		s.tgUserClient = telegram.NewUserClient(&coreTelegramSessionStore{store: s.store})
+		s.tgUserClient = telegram.NewUserClient(&coreTelegramSessionStore{store: s.store, effective: s.effectiveConfig})
 	}
 	return s.tgUserClient
 }
@@ -149,16 +174,35 @@ func parseTelegramAPIID(raw string) (int, bool) {
 	return int(id), err == nil && id > 0
 }
 
+// Never start a new login on the old pair while newer application credentials are
+// waiting for restart. The session writer fences again in the same DB transaction.
+func (s *Server) checkTelegramPair(ctx context.Context) error {
+	if s.configStore == nil {
+		return settings.ErrUninitialized
+	}
+	desired, e := s.configStore.Read(ctx)
+	if e != nil {
+		return e
+	}
+	if desired.String("telegramAPIId") != s.effectiveConfig.String("telegramAPIId") || desired.String("telegramAPIHash") != s.effectiveConfig.String("telegramAPIHash") {
+		return settings.ErrConflict
+	}
+	return nil
+}
 func (s *Server) maybeRestoreTelegramSession(ctx context.Context) {
 	if s.isShadowMode() || s.store == nil || s.store.Core == nil {
 		return
 	}
-	cfg, _, _, _, proxyURL, _, _, _ := s.effectiveSettings(ctx)
-	apiID, valid := parseTelegramAPIID(cfg.TelegramAPIID)
-	if !valid || strings.TrimSpace(cfg.TelegramAPIHash) == "" {
+	cfg := s.effectiveConfig
+	proxyURL := cfg.String("httpProxy")
+	apiID, valid := parseTelegramAPIID(cfg.String("telegramAPIId"))
+	if !valid || strings.TrimSpace(cfg.String("telegramAPIHash")) == "" {
 		return
 	}
-	s.telegramUserClient().RestoreIfSessionExists(ctx, apiID, cfg.TelegramAPIHash, proxyURL)
+	if s.checkTelegramPair(ctx) != nil {
+		return
+	}
+	s.telegramUserClient().RestoreIfSessionExists(ctx, apiID, cfg.String("telegramAPIHash"), proxyURL)
 }
 
 func (s *Server) registerV6TelegramRoutes() {
@@ -187,9 +231,7 @@ func (s *Server) registerV6TelegramRoutes() {
 }
 
 func (s *Server) buildTelegramAccountState(ctx context.Context) map[string]any {
-	cfg := s.loadPersistedSettings(ctx)
-	_, validID := parseTelegramAPIID(cfg.TelegramAPIID)
-	userAPIConfigured := validID && strings.TrimSpace(cfg.TelegramAPIHash) != ""
+	userAPIConfigured := s.telegramConfigured()
 	st := s.telegramUserClient().State()
 
 	channels := s.loadTelegramChannels(ctx)
@@ -251,15 +293,24 @@ func (s *Server) handleV6TelegramAuthQRStart(w http.ResponseWriter, r *http.Requ
 		})
 		return
 	}
-	cfg, _, _, _, proxyURL, _, _, _ := s.effectiveSettings(r.Context())
-	apiID, valid := parseTelegramAPIID(cfg.TelegramAPIID)
-	if !valid || strings.TrimSpace(cfg.TelegramAPIHash) == "" {
+	if err := s.checkTelegramPair(r.Context()); err != nil {
+		if errors.Is(err, settings.ErrConflict) {
+			configFailure(w, 409, "登录凭据已修改，请重启后再登录")
+		} else {
+			configError(w, err)
+		}
+		return
+	}
+	cfg := s.effectiveConfig
+	proxyURL := cfg.String("httpProxy")
+	apiID, valid := parseTelegramAPIID(cfg.String("telegramAPIId"))
+	if !valid || strings.TrimSpace(cfg.String("telegramAPIHash")) == "" {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{
 			"detail": "请先保存有效的 Telegram API ID 和 API Hash",
 		})
 		return
 	}
-	_, err := s.telegramUserClient().StartQR(r.Context(), apiID, cfg.TelegramAPIHash, proxyURL)
+	_, err := s.telegramUserClient().StartQR(r.Context(), apiID, cfg.String("telegramAPIHash"), proxyURL)
 	if err != nil {
 		if errors.Is(err, telegram.ErrSessionRead) || errors.Is(err, telegram.ErrSessionSave) {
 			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": err.Error()})

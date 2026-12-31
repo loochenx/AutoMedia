@@ -15,6 +15,7 @@ import (
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/runtime/jobcenter"
+	"automedia/internal/storage/pathmap"
 )
 
 type v6TaskContext struct {
@@ -693,7 +694,7 @@ func (s *Server) handleV6TaskCandidatesRefresh(w http.ResponseWriter, r *http.Re
 	defer cancel()
 	hits, err := psClient.Search(ctx, queryTitle, true)
 	if err != nil {
-		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("盘搜刷新候选失败：%v", err)})
+		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "盘搜刷新候选失败：" + pansouOperationError(err)})
 		return
 	}
 
@@ -811,7 +812,7 @@ func (s *Server) handleV6TaskCandidatesCheck(w http.ResponseWriter, r *http.Requ
 		results, err := psClient.CheckLinks(ctx, checkItems)
 		cancel()
 		if err != nil {
-			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": fmt.Sprintf("候选链接校验失败：%v", err)})
+			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "候选链接校验失败：" + pansouOperationError(err)})
 			return
 		}
 		checkedCount = len(results)
@@ -1732,23 +1733,40 @@ func (s *Server) handleV6PackCommit(w http.ResponseWriter, r *http.Request) {
 	if opID == "" {
 		opID = "op_" + randomHex(8)
 	}
+	if s.store.Runtime == nil || s.effectiveConfig.Revision < 1 {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "配置或运行记录不可用，未提交"})
+		return
+	}
 	transferID := "tr_" + randomHex(8)
+	target := pathmap.IsolatedTempDir(s.effectiveConfig.String("tempDir"), transferID)
 	now := time.Now().UTC().Format(time.RFC3339)
-	if s.store != nil && s.store.Runtime != nil {
-		_ = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `
-				INSERT INTO transfer_execution (
-					id, provider, transfer_mode, canonical_link_key, source_url, idempotency_key,
-					isolated_dir_path, state, created_at, updated_at
-				) VALUES (?, 'pan115', 'share_receive', ?, ?, ?, ?, 'preparing', ?, ?)
-			`, transferID, strings.TrimSpace(req.URL), strings.TrimSpace(req.URL), "pack:"+opID, "/MediaTemp/_am_job_"+transferID, now, now)
+	var inserted int64
+	err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			INSERT INTO transfer_execution (
+				id, provider, transfer_mode, canonical_link_key, source_url, idempotency_key,
+				isolated_dir_path, state, created_at, updated_at
+			) VALUES (?, 'pan115', 'share_receive', ?, ?, ?, ?, 'preparing', ?, ?)
+			ON CONFLICT(idempotency_key) DO NOTHING
+		`, transferID, strings.TrimSpace(req.URL), strings.TrimSpace(req.URL), "pack:"+opID, target, now, now)
+		if err != nil {
 			return err
-		})
+		}
+		inserted, err = res.RowsAffected()
+		return err
+	})
+	if err != nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "无法确认提交结果，请查看原操作记录"})
+		return
+	}
+	if inserted != 1 {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "这次操作已有记录，未重复提交"})
+		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"episodeCount": len(req.Selections),
 		"fileCount":    len(req.Selections),
-		"targetDir":    "/MediaTemp/_am_job_" + transferID,
+		"targetDir":    target,
 		"transferId":   transferID,
 	})
 }

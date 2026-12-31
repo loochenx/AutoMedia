@@ -53,6 +53,8 @@ make verify-nas EXPECTED_VERSION=v7.x.y \
 
 ## 新装与本地构建
 
+配置只保存在原数据卷。第一次从旧版本升级，请先看[配置来源、首次引导与保留原部署](settings-deployment-v71.md)；不要用新装模板覆盖飞牛三服务部署。
+
 [单服务 Compose](../docker-compose.v7.yml) 只拉取镜像。新装先创建媒体目录，在私有 `.env` 中设置 `AUTOMEDIA_ADMIN_PASSWORD` 和 `AUTOMEDIA_MEDIA_ROOT`。建议用 `AUTOMEDIA_IMAGE` 指定已验证的版本或摘要，默认跟随 `v7`。缺少管理员密码时模板校验会失败。
 
 ```sh

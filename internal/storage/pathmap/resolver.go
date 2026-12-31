@@ -49,8 +49,14 @@ func NewResolver(cfg Config) (*Resolver, error) {
 
 // IsolatedTempDir returns the per-transfer isolated directory under CloudTempRoot.
 func (r *Resolver) IsolatedTempDir(transferID string) string {
+	return IsolatedTempDir(r.cfg.CloudTempRoot, transferID)
+}
+
+// IsolatedTempDir names a transfer staging directory under a validated,
+// effective cloud root. Reuse the same spelling in submission and delivery.
+func IsolatedTempDir(cloudTempRoot, transferID string) string {
 	safeID := strings.ReplaceAll(strings.TrimSpace(transferID), "/", "_")
-	return path.Join(r.cfg.CloudTempRoot, "_am_job_"+safeID)
+	return path.Join(cloudTempRoot, "_am_job_"+safeID)
 }
 
 // CloudToLocalSTRM maps a formal cloud video path to its local .strm file path.

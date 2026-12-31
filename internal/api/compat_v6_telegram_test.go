@@ -38,6 +38,7 @@ func TestV6TelegramAuthChannelsSyncAndMaintenance(t *testing.T) {
 
 	orch := orchestrator.New(ds, jc, nil, sse, orchestrator.Config{ShadowMode: false})
 	srv := NewServer(lm, sse, coord, "", "7.0.0-test")
+	attachTestConfig(t, srv, ds)
 	srv.AttachStore(ds)
 	srv.AttachOrchestrator(orch)
 	srv.AttachLogBuffer(logs)
@@ -54,6 +55,9 @@ func TestV6TelegramAuthChannelsSyncAndMaintenance(t *testing.T) {
 	cookie := rr.Result().Cookies()[0]
 
 	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		if path == "/api/v1/settings" && method == http.MethodPatch {
+			body = map[string]any{"expectedRevision": srv.effectiveConfig.Revision, "changes": body}
+		}
 		var rdr *bytes.Reader
 		if body != nil {
 			b, _ := json.Marshal(body)
@@ -94,6 +98,14 @@ func TestV6TelegramAuthChannelsSyncAndMaintenance(t *testing.T) {
 	}); rec.Code != http.StatusOK {
 		t.Fatalf("patch telegram settings = %d body=%s", rec.Code, rec.Body.String())
 	}
+	// Restart the server (not just its settings pointer): a Telegram client is
+	// bound to the immutable startup credentials, including for durable logout.
+	srv = NewServer(lm, sse, coord, "", "7.0.0-test")
+	attachTestConfig(t, srv, ds)
+	srv.AttachStore(ds)
+	srv.AttachOrchestrator(orch)
+	srv.AttachLogBuffer(logs)
+	h = srv.Handler()
 	rec = doReq(http.MethodGet, "/api/v1/telegram/account", nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"configured":true`) {
 		t.Fatalf("account configured = %d body=%s", rec.Code, rec.Body.String())
@@ -254,7 +266,7 @@ func TestV6TelegramAuthChannelsSyncAndMaintenance(t *testing.T) {
 		t.Fatalf("channel delete = %d body=%s", rec.Code, rec.Body.String())
 	}
 	// Force a durable deletion failure, then retry. No MTProto account is used.
-	fixtureSessionStore := &coreTelegramSessionStore{store: ds}
+	fixtureSessionStore := &coreTelegramSessionStore{store: ds, effective: srv.effectiveConfig}
 	if err := fixtureSessionStore.SaveSession(ctx, []byte("synthetic-session")); err != nil {
 		t.Fatal(err)
 	}
