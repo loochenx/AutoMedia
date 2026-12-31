@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/adapter/storage"
@@ -81,6 +82,9 @@ type BatchExecutionRequest struct {
 	PlayBaseURL    string // fallback proxy play endpoint base when STRMURLBuilder is nil
 	// STRMURLBuilder optionally builds a signed v6.8-compatible /redirect URL for each delivered file.
 	STRMURLBuilder func(formalCloudPath string, file storage.RemoteFile) (string, error)
+	BeforeReceive  func(context.Context) error
+	BeforeMove     func(context.Context) error
+	SelectedFiles  map[string]storage.RemoteFile
 	// OnEpisodeDelivered is invoked immediately after each episode's STRM is written so DB state stays consistent on partial failure.
 	OnEpisodeDelivered func(ctx context.Context, del DeliveredEpisode) error
 	// Optional subscription-only gate: local evidence, no provider calls.
@@ -196,6 +200,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 	}
 
 	isolatedDirPath := e.paths.IsolatedTempDir(req.TransferID)
+	if req.Mode == storage.AcquireLocalAdopt {
+		isolatedDirPath = e.InboxPath()
+	}
 	e.publish("order.stage", map[string]any{
 		"transfer_id": req.TransferID,
 		"lane":        req.Lane,
@@ -225,6 +232,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		}
 	}
 
+	if req.Mode == storage.AcquireLocalAdopt {
+		return e.adoptInbox(ctx, req, res)
+	}
 	// Step 2: Create isolated temp dir under /MediaTemp/_am_job_<id>/
 	var isolatedDirID string
 	err := e.coord.Do(ctx, pri, func(c context.Context) error {
@@ -239,8 +249,10 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 	}
 
 	// Always clean up isolated temp directory once transfer is settled.
-	cleanupTemp := func() {
-		_ = e.coord.Do(context.Background(), pan115.PriorityP2Maintenance, func(c context.Context) error {
+	cleanupTemp := func() error {
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		return e.coord.Do(cleanup, pan115.PriorityP2Maintenance, func(c context.Context) error {
 			return e.storage.DeleteDir(c, isolatedDirID)
 		})
 	}
@@ -264,6 +276,7 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 	}
 	// Step 3: Acquire content into isolated temp dir.
 	var acqRes storage.AcquireResult
+	enteredAcquire := false
 	err = e.coord.Do(ctx, pri, func(c context.Context) error {
 		// Check the complete, unchanged target set inside the paced remote
 		// operation, immediately before submission. Never shrink this set under
@@ -275,14 +288,18 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		}
 		var aErr error
 		acquireReq := storage.AcquireRequest{
-			Mode: req.Mode, SourceURL: req.SourceURL, AccessCode: req.AccessCode, TargetDirID: isolatedDirID, IdempotencyID: req.IdempotencyKey,
+			BeforeReceive: req.BeforeReceive, Mode: req.Mode, SourceURL: req.SourceURL, AccessCode: req.AccessCode, TargetDirID: isolatedDirID, IdempotencyID: req.IdempotencyKey,
 		}
 		exact, err := needsSelection(c)
 		if err != nil {
 			return err
 		}
-		if exact {
-			selected := e.acquirer.(storage.SelectedShareAcquirer)
+		if exact || len(req.SelectedFiles) > 0 {
+			selected, ok := e.acquirer.(storage.SelectedShareAcquirer)
+			if !ok {
+				return storage.ErrShareSelectionUnproven
+			}
+			enteredAcquire = true
 			acqRes, aErr = selected.AcquireSelectedShare(c, acquireReq, func(snapshotCtx context.Context, files []storage.RemoteFile) ([]string, error) {
 				// The provider account/share snapshot is in hand. Recheck the exact
 				// target set against the current subscription, task ownership and hold.
@@ -294,12 +311,16 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 				return selectProtectedFiles(snapshotCtx, req, files, validate)
 			})
 		} else {
+			enteredAcquire = true
 			acqRes, aErr = e.acquirer.Acquire(c, acquireReq)
 		}
 		return aErr
 	})
 	if err != nil {
-		if errors.Is(err, ErrTargetScopeChanged) || errors.Is(err, storage.ErrShareSelectionUnproven) {
+		if !enteredAcquire && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			err = fmt.Errorf("%w: %w", pan115.ErrSharePreflight, err)
+		}
+		if errors.Is(err, pan115.ErrSharePreflight) || errors.Is(err, ErrTargetScopeChanged) || errors.Is(err, storage.ErrShareSelectionUnproven) {
 			// No receive was sent. The isolated directory belongs to this intent.
 			e.markState(ctx, req.TransferID, TransferCancelled, err.Error())
 			res.TransferState = TransferCancelled
@@ -332,13 +353,28 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 	}()
 	// Step 4: List files in isolated temp dir (100% owned by this transfer).
 	var files []storage.RemoteFile
-	err = e.coord.Do(ctx, pri, func(c context.Context) error {
-		var listErr error
-		files, listErr = e.storage.ListRecursive(c, isolatedDirID)
-		return listErr
-	})
-	if err != nil {
-		return res, err
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return res, ctx.Err()
+			case <-time.After(time.Duration(attempt) * 350 * time.Millisecond):
+			}
+		}
+		err = e.coord.Do(ctx, pri, func(c context.Context) error {
+			var listErr error
+			files, listErr = e.storage.ListRecursive(c, isolatedDirID)
+			return listErr
+		})
+		if err != nil {
+			return res, err
+		}
+		if len(files) > 0 {
+			break
+		}
+	}
+	if len(files) == 0 {
+		return res, fmt.Errorf("%w: 原目录暂未出现文件，已保留", ErrUnknownRemotePending)
 	}
 	if ledger, ok := e.intents.(TransferLedgerStore); ok && len(files) > 0 {
 		if err := ledger.RecordReceivedFiles(ctx, req.TransferID, files); err != nil {
@@ -353,6 +389,17 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		"message":     "正在二次校验集数并移动入正式目录",
 	})
 
+	res, err = e.deliverFiles(ctx, req, res, files, pri, validate)
+	if err != nil {
+		return res, err
+	}
+	if len(req.SelectedFiles) > len(res.Delivered) {
+		return res, fmt.Errorf("%w: 所选文件尚未全部出现", ErrUnknownRemotePending)
+	}
+	return e.completeBatch(ctx, req, res, cleanupTemp)
+}
+
+func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, res BatchExecutionResult, files []storage.RemoteFile, pri pan115.Priority, validate func(context.Context, EpisodeOrderTarget) error) (BatchExecutionResult, error) {
 	// Prefer largest video file when a single pack contains multiple versions of the same episode.
 	sortedFiles := make([]storage.RemoteFile, len(files))
 	copy(sortedFiles, files)
@@ -388,6 +435,12 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			res.SkippedFiles = append(res.SkippedFiles, f.Name)
 			continue
 		}
+		if len(req.SelectedFiles) > 0 {
+			expected, ok := req.SelectedFiles[resolved.CanonicalEpisodeID]
+			if !ok || expected.Name != f.Name || expected.SizeBytes != f.SizeBytes {
+				continue
+			}
+		}
 		if handledEpisodes[resolved.CanonicalEpisodeID] {
 			// Deduplicate multiple versions of the same episode inside a single batch.
 			res.SkippedFiles = append(res.SkippedFiles, f.Name)
@@ -407,6 +460,29 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		if err := validate(ctx, target); err != nil {
 			return res, err
 		}
+		ext := filepath.Ext(f.Name)
+		newName := target.FormalFilenameBase + ext
+		formalCloudPath := path.Join(target.FormalDirPath, newName)
+		localSTRM, err := e.paths.DeliverySTRM(formalCloudPath, target.LocalFolderTMDB)
+		if err != nil {
+			return res, err
+		}
+		var playURL string
+		if req.STRMURLBuilder != nil {
+			playURL, err = req.STRMURLBuilder(formalCloudPath, f)
+			if err != nil {
+				return res, err
+			}
+		} else {
+			id := strings.TrimSpace(f.ProviderMeta["pickcode"])
+			if id == "" && f.Provider != "pan115" {
+				id = f.RemoteID
+			}
+			if id == "" || req.PlayBaseURL == "" {
+				return res, fmt.Errorf("缺少播放地址或文件提取码，未移动文件")
+			}
+			playURL = strings.TrimRight(req.PlayBaseURL, "/") + "/" + id
+		}
 		var formalDirID string
 		err = e.coord.Do(ctx, pri, func(c context.Context) error {
 			var dErr error
@@ -417,17 +493,14 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			return res, err
 		}
 
-		ext := filepath.Ext(f.Name)
-		newName := target.FormalFilenameBase + ext
-		formalCloudPath := path.Join(target.FormalDirPath, newName)
-
-		localSTRM, err := e.paths.DeliverySTRM(formalCloudPath, target.LocalFolderTMDB)
-		if err != nil {
-			return res, err
-		}
 		err = e.coord.Do(ctx, pri, func(c context.Context) error {
 			if err := validate(c, target); err != nil {
 				return err
+			}
+			if req.BeforeMove != nil {
+				if err := req.BeforeMove(c); err != nil {
+					return err
+				}
 			}
 			return e.storage.MoveAndRename(c, f.RemoteID, formalDirID, newName)
 		})
@@ -436,15 +509,6 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		}
 
 		// Step 6: Deliver — atomic .strm write + targeted Emby refresh.
-		var playURL string
-		if req.STRMURLBuilder != nil {
-			playURL, err = req.STRMURLBuilder(formalCloudPath, f)
-			if err != nil {
-				return res, err
-			}
-		} else {
-			playURL = fmt.Sprintf("%s/%s", strings.TrimRight(req.PlayBaseURL, "/"), f.RemoteID)
-		}
 		if err := validate(ctx, target); err != nil {
 			return res, err
 		}
@@ -499,9 +563,37 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		res.Delivered = append(res.Delivered, del)
 	}
 
+	return res, nil
+}
+
+// DeliverVerified uses an already received file. It cannot submit a share or
+// clean a directory, including on failure.
+func (e *Executor) DeliverVerified(c context.Context, req BatchExecutionRequest, f storage.RemoteFile) error {
+	if req.ValidateTarget == nil || len(req.Targets) != 1 || f.RemoteID == "" || f.ProviderMeta["pickcode"] == "" {
+		return ErrTargetScopeChanged
+	}
+	result, err := e.deliverFiles(c, req, BatchExecutionResult{}, []storage.RemoteFile{f}, pan115.PriorityP05Express, req.ValidateTarget)
+	if err != nil {
+		return err
+	}
+	if len(result.Delivered) != 1 {
+		return ErrTargetScopeChanged
+	}
+	return nil
+}
+
+func (e *Executor) completeBatch(ctx context.Context, req BatchExecutionRequest, res BatchExecutionResult, cleanupTemp func() error) (BatchExecutionResult, error) {
 	// Step 8: Clean isolated temp directory (also removes unwanted extra files from multi-ep pack).
-	cleanupTemp()
-	e.markState(ctx, req.TransferID, TransferCleaned, "")
+	if err := cleanupTemp(); err != nil {
+		e.markState(ctx, req.TransferID, TransferReady, "文件核对完成，临时目录清理失败")
+		res.TransferState = TransferReady
+		return res, nil
+	}
+	reason := ""
+	if len(res.Delivered) == 0 {
+		reason = "转存文件未匹配目标分集"
+	}
+	e.markState(ctx, req.TransferID, TransferCleaned, reason)
 	res.TransferState = TransferCleaned
 
 	if len(res.Delivered) > 0 {
@@ -540,6 +632,66 @@ func isVideoFileName(name string) bool {
 
 // InspectOriginal lists only a previously bound transfer directory. It cannot create a
 // directory, submit a transfer, move files or infer a failed transfer from an empty list.
+func (e *Executor) InboxPath() string {
+	return path.Join(path.Dir(e.paths.IsolatedTempDir("scope")), "人工入库")
+}
+func (e *Executor) InspectInbox(ctx context.Context) ([]storage.RemoteFile, error) {
+	reader, ok := e.storage.(interface {
+		InspectInbox(context.Context, string) ([]storage.RemoteFile, error)
+	})
+	if !ok {
+		return nil, errors.New("无法读取人工入库目录")
+	}
+	var files []storage.RemoteFile
+	err := e.coord.Do(ctx, pan115.PriorityP05Express, func(c context.Context) error {
+		var err error
+		files, err = reader.InspectInbox(c, e.InboxPath())
+		return err
+	})
+	return files, err
+}
+
+// The shared inbox is never a disposable staging directory. Re-read and
+// compare the confirmed leaf immediately before the first remote move.
+func (e *Executor) adoptInbox(ctx context.Context, req BatchExecutionRequest, res BatchExecutionResult) (BatchExecutionResult, error) {
+	fail := func(err error) (BatchExecutionResult, error) {
+		res.TransferState = TransferFailed
+		e.markState(ctx, req.TransferID, TransferFailed, err.Error())
+		return res, err
+	}
+	if len(req.SelectedFiles) != 1 || len(req.Targets) != 1 || req.ValidateTarget == nil {
+		return fail(ErrTargetScopeChanged)
+	}
+	files, err := e.InspectInbox(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	for _, f := range files {
+		ep, ok := ManualCoordinate(req.WorkCtx, f)
+		expected, selected := req.SelectedFiles[ep]
+		if !ok || !selected || expected.RemoteID != f.RemoteID || expected.ParentID != f.ParentID || expected.Name != f.Name || expected.SizeBytes != f.SizeBytes || f.ProviderMeta["pickcode"] == "" || expected.ProviderMeta["pickcode"] != f.ProviderMeta["pickcode"] {
+			continue
+		}
+		ledger, ok := e.intents.(TransferLedgerStore)
+		if !ok || ledger.RecordDirectory(ctx, req.TransferID, f.ParentID) != nil || ledger.RecordReceivedFiles(ctx, req.TransferID, []storage.RemoteFile{f}) != nil {
+			return fail(errors.New("人工入库记录写入失败"))
+		}
+		res, err = e.deliverFiles(ctx, req, res, []storage.RemoteFile{f}, pan115.PriorityP05Express, req.ValidateTarget)
+		if err != nil {
+			res.TransferState = TransferUnknownRemote
+			e.markState(ctx, req.TransferID, TransferUnknownRemote, err.Error())
+			return res, err
+		}
+		if len(res.Delivered) != 1 {
+			return fail(ErrTargetScopeChanged)
+		}
+		e.markState(ctx, req.TransferID, TransferReady, "")
+		res.TransferState = TransferReady
+		return res, nil
+	}
+	return fail(ErrTargetScopeChanged)
+}
+
 func (e *Executor) InspectOriginal(ctx context.Context, transferID, directory, cid string) ([]storage.RemoteFile, error) {
 	if cid == "" || cid == "0" || directory != e.paths.IsolatedTempDir(transferID) {
 		return nil, fmt.Errorf("原目录绑定不完整")

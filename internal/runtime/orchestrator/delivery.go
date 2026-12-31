@@ -28,6 +28,7 @@ import (
 type DeliveryDeps struct {
 	Executor         *pipeline.Executor
 	DriveID          string
+	AccountBinding   string
 	CloudLibraryRoot string
 	CloudRecycleRoot string
 	RedirectBaseURL  string
@@ -64,6 +65,10 @@ func (s *SQLiteIntentStore) RecordSubmitting(ctx context.Context, transferID, id
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	return s.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		mode := "share_receive"
+		if strings.HasPrefix(idempotencyKey, "inbox:") {
+			mode = "local_adopt"
+		}
 		// Keep unresolved legacy intents effective even when the target set changes.
 		shareKey, _, _ := strings.Cut(idempotencyKey, "/episodes/")
 		if strings.TrimSpace(shareKey) == "" {
@@ -108,8 +113,8 @@ func (s *SQLiteIntentStore) RecordSubmitting(ctx context.Context, transferID, id
 			INSERT INTO transfer_execution (
 				id, provider, transfer_mode, canonical_link_key, source_url, access_code,
 				idempotency_key, isolated_dir_path, state, created_at, updated_at
-			) VALUES (?, 'pan115', 'share_receive', ?, '', '', ?, ?, 'submitting', ?, ?)
-		`, transferID, shareKey, idempotencyKey, isolatedDir, now, now)
+			) VALUES (?, 'pan115', ?, ?, '', '', ?, ?, 'submitting', ?, ?)
+		`, transferID, mode, shareKey, idempotencyKey, isolatedDir, now, now)
 		return err
 	})
 }
@@ -172,24 +177,44 @@ func (s *SQLiteIntentStore) RecordDirectory(ctx context.Context, transferID, dir
 	})
 }
 
-// RecheckTransfer never uses the currently configured credential for an
-// original request without persisted original-account evidence. Runtime v1
-// does not record such evidence; even a matching path + CID is not proof of
-// account ownership. Future submissions need a versioned credential binding
-// before this command can safely perform a provider read.
+// RecheckTransfer is a read-only provider operation bound to the original account and directory.
 func (o *Orchestrator) RecheckTransfer(ctx context.Context, orderID, transferID, version string) (int, error) {
 	if o.cfg.ShadowMode {
 		return 0, fmt.Errorf("当前未启用 115 文件核对")
 	}
-	var exists int
-	err := o.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT 1 FROM transfer_execution t
-       JOIN order_transfer_link l ON l.transfer_id=t.id JOIN acquisition_order a ON a.id=l.order_id
-       WHERE t.id=? AND t.updated_at=? AND l.order_id=? AND t.state='unknown_remote'
-          AND a.status='waiting_user' AND a.failure_code='unknown_remote'`, transferID, version, orderID).Scan(&exists)
-	if err != nil {
-		return 0, fmt.Errorf("原转存记录已变化，请刷新")
+	deps := o.getDelivery()
+	if !o.CanRecheck(ctx, transferID, version) {
+		return 0, fmt.Errorf("原转存账号未核实，未读取 115")
 	}
-	return 0, fmt.Errorf("原转存账号未核实，未读取 115")
+	var dir, cid string
+	err := o.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT t.isolated_dir_path,t.isolated_dir_cid FROM transfer_execution t JOIN order_transfer_link l ON l.transfer_id=t.id JOIN acquisition_order a ON a.id=l.order_id WHERE t.id=? AND t.updated_at=? AND l.order_id=? AND a.status='waiting_user' AND a.failure_code='unknown_remote'`, transferID, version, orderID).Scan(&dir, &cid)
+	if err != nil {
+		return 0, errors.New("原记录已变化，请刷新")
+	}
+	files, err := deps.Executor.InspectOriginal(ctx, transferID, dir, cid)
+	if err != nil || len(files) == 0 {
+		return 0, errors.New("未能确认原目录文件，未重新转存")
+	}
+	return len(files), NewSQLiteIntentStore(o.store).recordFiles(ctx, transferID, files, version)
+}
+
+func (o *Orchestrator) recordReceiveBoundary(ctx context.Context, id, binding string, targets map[string]pipeline.EpisodeOrderTarget, selected map[string]storage.RemoteFile) error {
+	raw, err := json.Marshal(receivePermit{Account: binding, Phase: "receive", Targets: targets, Selected: selected})
+	if err != nil {
+		return err
+	}
+	return o.store.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		return requireSingleRow(tx.ExecContext(c, `UPDATE transfer_execution SET permit_json=? WHERE id=? AND state='submitting' AND isolated_dir_cid<>''`, string(raw), id))
+	})
+}
+
+func (o *Orchestrator) CanRecheck(ctx context.Context, id, version string) bool {
+	d := o.getDelivery()
+	if o.cfg.ShadowMode || d.AccountBinding == "" || d.Executor == nil {
+		return false
+	}
+	var ok bool
+	return o.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM transfer_execution WHERE id=? AND updated_at=? AND state='unknown_remote' AND isolated_dir_cid NOT IN ('','0') AND json_extract(permit_json,'$.account')=? AND json_extract(permit_json,'$.phase')='receive')`, id, version, d.AccountBinding).Scan(&ok) == nil && ok
 }
 
 func (s *SQLiteIntentStore) RecordReceivedFiles(ctx context.Context, transferID string, files []storage.RemoteFile) error {
@@ -240,9 +265,9 @@ func (s *SQLiteIntentStore) recordFiles(ctx context.Context, transferID string, 
 	return s.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `
 			UPDATE transfer_execution
-			SET received_files_json = ?, updated_at = ?
+			SET received_files_json = ?, updated_at = ?,permit_json=CASE WHEN ?!='' THEN json_set(permit_json,'$.verified',1) ELSE permit_json END
 			WHERE id = ? AND (?='' OR (state='unknown_remote' AND updated_at=?))
-		`, string(raw), now, transferID, version, version)
+		`, string(raw), now, version, transferID, version, version)
 		return requireSingleRow(res, err)
 	})
 }
@@ -303,7 +328,7 @@ func (o *Orchestrator) executeAutoChase(
 	planned []pipeline.PlannedOrder,
 	candidates []pansou.ResourceHit,
 	lane jobcenter.Lane,
-	manualID string,
+	manualID string, selection ...ManualSelection,
 ) (int, error) {
 	if o.cfg.ShadowMode {
 		return 0, nil
@@ -356,9 +381,11 @@ func (o *Orchestrator) executeAutoChase(
 	// Never read a just-saved setting or choose the most recent cloud account mid-job.
 	redirectBase := strings.TrimRight(deps.RedirectBaseURL, "/")
 	var signingKey []byte
-	if deps.STRMKeyPath != "" {
-		if k, err := proxy.LoadSigningKey(deps.STRMKeyPath); err == nil {
-			signingKey = k
+	if redirectBase != "" {
+		var err error
+		signingKey, err = proxy.LoadSigningKey(deps.STRMKeyPath)
+		if err != nil || proxy.IsLoopbackBaseURL(redirectBase) || deps.DriveID == "" {
+			return 0, errors.New("签名密钥、播放地址或账号不可用，未提交转存")
 		}
 	}
 	driveID := deps.DriveID
@@ -480,6 +507,14 @@ func (o *Orchestrator) executeAutoChase(
 		}
 		hit := shareHits[attempt]
 		transferID := newJobID("tr")
+		var manual ManualSelection
+		if len(selection) > 0 {
+			manual = selection[0]
+			if len(targets) != len(manual.Files) {
+				return 0, errors.New("部分目标已变化，未提交转存")
+			}
+			transferID = manual.TransferID
+		}
 		episodes := make([]string, 0, len(targets))
 		for id := range targets {
 			episodes = append(episodes, id)
@@ -495,13 +530,29 @@ func (o *Orchestrator) executeAutoChase(
 					pc = strings.TrimSpace(file.ProviderMeta["pickcode"])
 				}
 				if pc == "" {
-					pc = file.RemoteID
+					return "", errors.New("未取得文件提取码，已暂停移动")
 				}
 				return proxy.BuildSTRMURL(redirectBase, formalCloudPath, pc, driveID, signingKey)
 			}
 		}
 
-		batchReq := pipeline.BatchExecutionRequest{
+		batchReq := pipeline.BatchExecutionRequest{SelectedFiles: manual.Files,
+			BeforeMove: func(c context.Context) error {
+				if deps.AccountBinding == "" || manual.Inbox {
+					return nil
+				}
+				return o.store.Runtime.Write(c, func(ctx context.Context, tx *sql.Tx) error {
+					return requireSingleRow(tx.ExecContext(ctx, `UPDATE transfer_execution SET permit_json=json_set(permit_json,'$.phase','organize') WHERE id=? AND state='submitting'`, transferID))
+				})
+			},
+			BeforeReceive: func(c context.Context) error {
+				for _, t := range targets {
+					if !o.eligibleMissingEpisode(c, subID, workCtx.WorkID, t.CanonicalEpisodeID) {
+						return pipeline.ErrTargetScopeChanged
+					}
+				}
+				return o.recordReceiveBoundary(c, transferID, deps.AccountBinding, targets, manual.Files)
+			},
 			TransferID:     transferID,
 			IdempotencyKey: idemKey,
 			Lane:           pipeLane,
@@ -548,7 +599,15 @@ func (o *Orchestrator) executeAutoChase(
 		}
 
 		o.log("INFO", "transfer", fmt.Sprintf("《%s》开始自动转存（候选 %d/%d，待补 %d 集）", workCtx.Title, attempt+1, maxAttempts, len(targets)))
+		if manual.Inbox {
+			batchReq.Mode = storage.AcquireLocalAdopt
+			batchReq.IdempotencyKey = "inbox:" + resourceIDFor(manual.Binding, manual.Link)
+			batchReq.SourceURL = ""
+		}
 		batchRes, err := deps.Executor.ExecuteBatch(ctx, batchReq)
+		if err == nil && batchRes.TransferState == pipeline.TransferCleaned && len(batchRes.Delivered) == 0 {
+			lastFailure = fmt.Errorf("转存文件未匹配目标分集")
+		}
 		if batchRes.TransferState == pipeline.TransferPolling {
 			err = pipeline.ErrUnknownRemotePending
 		}
@@ -564,6 +623,16 @@ func (o *Orchestrator) executeAutoChase(
 					lastFailure = fmt.Errorf("转存结果未确认，已暂停重复下载")
 					reviewSet[epID] = true
 					o.finishOrder(context.Background(), ordID, epID, "waiting_user", "unknown_remote", "远端转存状态未知，已阻止重复提交，请人工核验")
+				}
+				break
+			}
+			if errors.Is(err, pan115.ErrSharePreflight) {
+				lastFailure = pan115.ErrSharePreflight
+				for ep, ord := range orderIDs {
+					if !deliveredSet[ep] {
+						o.finishOrder(context.Background(), ord, ep, "waiting_resource", "share_preflight", "分享预检未完成，未提交转存，可稍后重试")
+						reviewSet[ep] = true
+					}
 				}
 				break
 			}

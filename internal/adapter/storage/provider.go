@@ -40,6 +40,7 @@ type AcquireRequest struct {
 	AccessCode    string
 	TargetDirID   string
 	IdempotencyID string
+	BeforeReceive func(context.Context) error
 }
 
 type AcquireResult struct {

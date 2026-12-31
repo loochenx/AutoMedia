@@ -100,6 +100,10 @@ export function MessageIntakeDialog({
     });
 
   const applyPreview = (data: Preview) => {
+    data = { ...data, rows: data.rows.map(row => ({
+      ...row, transferType: row.transferType === "115" ? "share" : row.transferType,
+      matches: (row.scanRequired && row.issue ? [] : row.matches || []).map(match => ({ ...match, fills: match.fills || [] })),
+    })) };
     setPreview(data);
     setTargetChoices({});
     setChecked(

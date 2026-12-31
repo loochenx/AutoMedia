@@ -1,3 +1,4 @@
+import { NativeCheckbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -209,7 +210,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const canEdit = !archived;
   const previousInventory = detail.data.inventoryState === "previous";
   const inventoryAvailable = detail.data.inventoryState !== "unavailable" && !previousInventory;
-  const updateSubscription = async (changes: { enabled?: boolean; season?: number; wholeSeries?: boolean; startEpisode?: number } | PreferenceChanges) => {
+  const updateSubscription = async (changes: { syncEpisodes?: boolean; enabled?: boolean; season?: number; wholeSeries?: boolean; startEpisode?: number } | PreferenceChanges) => {
     await api(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, { method: "PUT", body: JSON.stringify(changes) });
     await refresh();
   };
@@ -217,7 +218,8 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
   const { season, startEpisode, initialReconcileState: initial } = detail.data;
   const isSeries = (detail.data.kind || "tv") === "tv";
   const waitingResource = (detail.data.episodes || []).filter(
-    (episode) => episode.status === "waiting_resource",
+    (episode) => episode.watchReason !== "historical_transfer" && (episode.status === "waiting_resource"
+      || (episode.status === "missing" && (episode.airState === "due" || episode.aired))),
   ).length;
   const scopedEpisodes = (detail.data.episodes || []).filter(
     (episode) => (season == null || episode.season === season)
@@ -305,7 +307,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
       disabled: action.busy,
       onSelect: () => confirmation.ask({
         title: "重跑整条订阅",
-        message: "清理本订阅历史并重新执行，保留媒体、资源和交付凭据。",
+        message: "重新核对缺集并尝试获取，保留历史记录和已入库文件。",
         confirmLabel: "重跑",
         onConfirm: () => void action.run(async () => {
           const result = await post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/restart`);
@@ -487,10 +489,12 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
             void action.run(() => updateSubscription({
               ...(selected === "" ? { wholeSeries: true } : { season: Number(selected) }),
               startEpisode: Number(values.get("startEpisode")),
+              ...(values.has("syncEpisodes") !== Boolean(detail.data?.syncEpisodes) ? { syncEpisodes: values.has("syncEpisodes") } : {}),
             }), "已保存订阅范围", { commitDraft: true, target: event.currentTarget });
           }}>
             <Label>订阅季<Input type="number" min="0" name="season" placeholder="整剧" defaultValue={season ?? ""} /></Label>
             <Label>起始集<Input type="number" min="1" name="startEpisode" required defaultValue={startEpisode || 1} /></Label>
+            <Label><NativeCheckbox name="syncEpisodes" defaultChecked={detail.data.syncEpisodes} />定期核对 TMDB 并追更新增分集</Label>
             <Button variant="outline" type="submit" disabled={action.busy}>保存范围</Button>
           </form>}
           {canEdit ? <SubscriptionPreferences subscription={detail.data} onSave={updateSubscription} />
@@ -523,9 +527,11 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
         >
           <PackFillDialog
             subscriptionId={subscriptionId}
-            onClose={transferId => {
+            onClose={(transferId, state) => {
               finishPack(transferId);
-              action.report({ tone: "success", message: "已排队转存" });
+              action.report(state === "failed"
+                ? { tone: "error", message: "转存未完成，请查看获取批次。" }
+                : { tone: "success", message: state === "succeeded" ? "已入库" : "已收到转存回执" });
             }}
             onDone={refresh}
           />

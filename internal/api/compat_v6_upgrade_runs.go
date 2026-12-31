@@ -16,20 +16,20 @@ import (
 )
 
 type persistedUpgradeAcqTicket struct {
-	PreviewID   string                     `json:"previewId"`
-	RunID       string                     `json:"runId"`
-	Kind        string                     `json:"kind"` // "single" | "group"
-	ItemID      string                     `json:"itemId,omitempty"`
-	GroupID     string                     `json:"groupId,omitempty"`
-	ResourceID  string                     `json:"resourceId"`
-	ShareURL    string                     `json:"shareUrl"`
-	AccessCode  string                     `json:"accessCode"`
-	Name        string                     `json:"name"`
-	Size        int64                      `json:"size"`
-	Items       []upgradeAcqGroupTicketRow `json:"items,omitempty"`
-	ExpiresAt   string                     `json:"expiresAt"`
-	Consumed    bool                       `json:"consumed"`
-	CreatedAt   string                     `json:"createdAt"`
+	PreviewID  string                     `json:"previewId"`
+	RunID      string                     `json:"runId"`
+	Kind       string                     `json:"kind"` // "single" | "group"
+	ItemID     string                     `json:"itemId,omitempty"`
+	GroupID    string                     `json:"groupId,omitempty"`
+	ResourceID string                     `json:"resourceId"`
+	ShareURL   string                     `json:"shareUrl"`
+	AccessCode string                     `json:"accessCode"`
+	Name       string                     `json:"name"`
+	Size       int64                      `json:"size"`
+	Items      []upgradeAcqGroupTicketRow `json:"items,omitempty"`
+	ExpiresAt  string                     `json:"expiresAt"`
+	Consumed   bool                       `json:"consumed"`
+	CreatedAt  string                     `json:"createdAt"`
 }
 
 type upgradeAcqGroupTicketRow struct {
@@ -355,7 +355,7 @@ func (s *Server) handleV6UpgradeItemCatalogCandidates(w http.ResponseWriter, r *
 		if src == "" {
 			src = "资源库"
 		}
-		canCheck := strings.TrimSpace(c.ShareURL) != "" && c.LinkState != "invalid"
+		canCheck := s.washAvailable() && c.LinkState != "permanent_invalid" && strings.TrimSpace(c.ShareURL) != "" && c.LinkState != "invalid"
 		out = append(out, map[string]any{
 			"title":        c.Title,
 			"source":       src,
@@ -468,93 +468,7 @@ func (s *Server) handleV6UpgradeItemAcquisitionConfirm(w http.ResponseWriter, r 
 		return
 	}
 
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式已保护：获取候选文件涉及 115 网盘写入，当前实例已禁用",
-		})
-		return
-	}
-
-	run, ok := s.loadUpgradeRunByID(r.Context(), runID)
-	if !ok {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "洗版计划不存在"})
-		return
-	}
-	if run.State != "preview" || (req.Version > 0 && req.Version != run.Version) {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "计划或版本已变化，请重新预览"})
-		return
-	}
-	itemIdx, item, found := findUpgradeRunItem(&run, itemID)
-	if !found {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "洗版处理项不存在"})
-		return
-	}
-	if isUpgradeItemStale(item) {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "文件版本已变化，请重新预览"})
-		return
-	}
-
-	ticket, ok := s.loadUpgradeAcqTicket(r.Context(), runID, req.PreviewID)
-	if !ok || ticket.Kind != "single" || ticket.ItemID != itemID || ticket.Consumed {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "获取预览已失效或已被使用"})
-		return
-	}
-	if exp, err := time.Parse(time.RFC3339, ticket.ExpiresAt); err == nil && time.Now().UTC().After(exp) {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "获取预览已过期，请重新核对文件"})
-		return
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339)
-	acqID := "acq_" + randomHex(8)
-	assetID, _ := item["asset_id"].(string)
-	workID := upgradeRunWorkID(run)
-
-	// Persist acquisition_order in runtime.db
-	if err := s.store.Runtime.Write(r.Context(), func(wctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(wctx, `
-			INSERT INTO acquisition_order (
-				id, work_id, canonical_episode_id, trigger_type, trigger_ref_id,
-				lane, stage, status, replace_asset_id, selected_resource_id, created_at, updated_at
-			) VALUES (?, ?, ?, 'auto_upgrade', ?, 'express', 'transfer', 'queued', ?, ?, ?, ?)
-		`, acqID, workID, itemID, run.ID, assetID, ticket.ResourceID, now, now)
-		return err
-	}); err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-
-	// Update run item acquisitions + version
-	acqList := []any{map[string]any{"id": acqID, "state": "authorized"}}
-	item["acquisitions"] = acqList
-	run.Items[itemIdx] = item
-	run.Version++
-	run.UpdatedAt = now
-	if err := s.saveUpgradeRun(r.Context(), run, "succeeded"); err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-
-	ticket.Consumed = true
-	_ = s.saveUpgradeAcqTicket(r.Context(), ticket)
-	_ = s.saveUpgradeAcqReceipt(r.Context(), persistedUpgradeAcqReceipt{
-		OperationID:   req.OperationID,
-		RunID:         run.ID,
-		ItemID:        itemID,
-		PreviewID:     req.PreviewID,
-		Version:       req.Version,
-		AcquisitionID: acqID,
-		State:         "authorized",
-		CreatedAt:     now,
-	})
-
-	s.logEvent("info", "upgrade", fmt.Sprintf("洗版计划 %s 项 %s 授权获取 %s（订单 %s）", run.ID, itemID, ticket.Name, acqID))
-	if s.sse != nil {
-		s.sse.Publish("upgrade.acquisition.authorized", map[string]any{"runId": run.ID, "itemId": itemID, "id": acqID})
-	}
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"id":    acqID,
-		"state": "authorized",
-	})
+	problem(w, 409, "当前仅支持查看候选，未开放洗版获取")
 }
 
 // 4. GET /api/v1/upgrade-runs/{key}/acquisition-operations/{operation_id}
@@ -744,213 +658,12 @@ func (s *Server) handleV6UpgradeAcquisitionGroupConfirm(w http.ResponseWriter, r
 		return
 	}
 
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式已保护：整批获取候选文件涉及 115 网盘写入，当前实例已禁用",
-		})
-		return
-	}
-
-	run, ok := s.loadUpgradeRunByID(r.Context(), runID)
-	if !ok {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "洗版计划不存在"})
-		return
-	}
-	if run.State != "preview" || (req.Version > 0 && req.Version != run.Version) {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "计划或版本已变化，请重新预览"})
-		return
-	}
-
-	ticket, ok := s.loadUpgradeAcqTicket(r.Context(), runID, req.PreviewID)
-	if !ok || ticket.Kind != "group" || ticket.Consumed || len(ticket.Items) == 0 {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "整批获取预览已失效或已被使用"})
-		return
-	}
-	if exp, err := time.Parse(time.RFC3339, ticket.ExpiresAt); err == nil && time.Now().UTC().After(exp) {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "整批获取预览已过期，请重新核对"})
-		return
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339)
-	groupAcqID := "gacq_" + randomHex(8)
-	workID := upgradeRunWorkID(run)
-
-	itemIDSet := make(map[string]bool, len(ticket.Items))
-	for _, row := range ticket.Items {
-		itemIDSet[row.ItemID] = true
-	}
-
-	if err := s.store.Runtime.Write(r.Context(), func(wctx context.Context, tx *sql.Tx) error {
-		for idx, it := range run.Items {
-			iid, _ := it["id"].(string)
-			if !itemIDSet[iid] {
-				continue
-			}
-			aid, _ := it["asset_id"].(string)
-			orderID := fmt.Sprintf("%s_%d", groupAcqID, idx)
-			if _, err := tx.ExecContext(wctx, `
-				INSERT INTO acquisition_order (
-					id, work_id, canonical_episode_id, trigger_type, trigger_ref_id,
-					lane, stage, status, replace_asset_id, selected_resource_id, created_at, updated_at
-				) VALUES (?, ?, ?, 'auto_upgrade', ?, 'express', 'transfer', 'queued', ?, ?, ?, ?)
-			`, orderID, workID, iid, run.ID, aid, ticket.ResourceID, now, now); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-
-	for idx, it := range run.Items {
-		iid, _ := it["id"].(string)
-		if !itemIDSet[iid] {
-			continue
-		}
-		it["acquisitions"] = []any{map[string]any{"id": groupAcqID, "state": "authorized"}}
-		run.Items[idx] = it
-	}
-	run.Version++
-	run.UpdatedAt = now
-	if err := s.saveUpgradeRun(r.Context(), run, "succeeded"); err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-
-	ticket.Consumed = true
-	_ = s.saveUpgradeAcqTicket(r.Context(), ticket)
-	_ = s.saveUpgradeAcqReceipt(r.Context(), persistedUpgradeAcqReceipt{
-		OperationID:   req.OperationID,
-		RunID:         run.ID,
-		PreviewID:     req.PreviewID,
-		Version:       req.Version,
-		AcquisitionID: groupAcqID,
-		State:         "authorized",
-		CreatedAt:     now,
-	})
-
-	s.logEvent("info", "upgrade", fmt.Sprintf("洗版计划 %s 整批授权获取 %d 个文件（批次 %s）", run.ID, len(ticket.Items), groupAcqID))
-	if s.sse != nil {
-		s.sse.Publish("upgrade.acquisition.authorized", map[string]any{"runId": run.ID, "id": groupAcqID, "count": len(ticket.Items)})
-	}
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"id":    groupAcqID,
-		"state": "authorized",
-	})
+	problem(w, 409, "当前仅支持查看候选，未开放整批获取")
 }
 
 // 8. POST /api/v1/upgrade-runs/{key}/items/{item_id}/inspect-tracks
 func (s *Server) handleV6UpgradeItemInspectTracks(w http.ResponseWriter, r *http.Request) {
-	runID := strings.TrimSpace(r.PathValue("key"))
-	itemID := strings.TrimSpace(r.PathValue("item_id"))
-	var req struct {
-		OperationID     string  `json:"operationId"`
-		Version         int     `json:"version"`
-		CandidateFileID *string `json:"candidateFileId"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "轨道核验参数无效"})
-		return
-	}
-
-	run, ok := s.loadUpgradeRunByID(r.Context(), runID)
-	if !ok {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "洗版计划不存在"})
-		return
-	}
-	if run.State != "preview" || (req.Version > 0 && req.Version != run.Version) {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "计划或版本已变化，请重新预览"})
-		return
-	}
-	itemIdx, item, found := findUpgradeRunItem(&run, itemID)
-	if !found {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "洗版处理项不存在"})
-		return
-	}
-	if isUpgradeItemStale(item) {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "文件版本已变化，请重新预览"})
-		return
-	}
-
-	candID := ""
-	if req.CandidateFileID != nil {
-		candID = strings.TrimSpace(*req.CandidateFileID)
-	}
-	dedupeKey := fmt.Sprintf("track_inspect:%s:%s:%s", run.ID, itemID, candID)
-
-	var existingJobID string
-	if err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-		`SELECT id FROM job_run WHERE job_kind = 'track_inspect' AND dedupe_key = ? LIMIT 1`,
-		dedupeKey,
-	).Scan(&existingJobID); err == nil && existingJobID != "" {
-		WriteJSON(w, http.StatusAccepted, map[string]any{
-			"jobId":        existingJobID,
-			"deduplicated": true,
-		})
-		return
-	}
-
-	// Mark evidence inspected on the current/candidate specs using stored metadata + filename hints
-	if cur, ok := item["current"].(map[string]any); ok {
-		cur["evidence"] = "inspected_tracks"
-		if p, _ := cur["path"].(string); p != "" {
-			hints := parseSpecHints(p)
-			specs, _ := cur["specs"].(map[string]any)
-			if specs == nil {
-				specs = make(map[string]any)
-			}
-			for k, v := range hints {
-				if specs[k] == nil && v != nil {
-					specs[k] = v
-				}
-			}
-			cur["specs"] = specs
-		}
-		item["current"] = cur
-	}
-	if candID != "" {
-		if opts, ok := item["options"].([]any); ok {
-			for i, rawOpt := range opts {
-				if opt, ok := rawOpt.(map[string]any); ok {
-					if fid, _ := opt["fileId"].(string); fid == candID {
-						opt["evidence"] = "inspected_tracks"
-						opts[i] = opt
-					}
-				}
-			}
-			item["options"] = opts
-		}
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	run.Items[itemIdx] = item
-	run.UpdatedAt = now
-	_ = s.saveUpgradeRun(r.Context(), run, "succeeded")
-
-	jobID := "tinsp_" + randomHex(8)
-	payload, _ := json.Marshal(map[string]any{
-		"runId":           run.ID,
-		"itemId":          itemID,
-		"candidateFileId": emptyToNil(candID),
-		"operationId":     req.OperationID,
-		"summary":         "轨道规格核验完成（原版未修改）",
-	})
-	if err := s.store.Runtime.Write(r.Context(), func(wctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(wctx, `
-			INSERT INTO job_run (id, lane, job_kind, dedupe_key, payload_json, status, priority, created_at, updated_at)
-			VALUES (?, 'express', 'track_inspect', ?, ?, 'succeeded', 40, ?, ?)
-		`, jobID, dedupeKey, string(payload), now, now)
-		return err
-	}); err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-
-	s.logEvent("info", "upgrade", fmt.Sprintf("洗版计划 %s 项 %s 完成轨道核验（任务 %s）", run.ID, itemID, jobID))
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"jobId":        jobID,
-		"deduplicated": false,
-	})
+	problem(w, 409, "当前仅支持查看标题中的规格，未开放文件轨道核验")
 }
 
 // 9. POST /api/v1/upgrade-runs/{key}/cancel
@@ -1037,166 +750,5 @@ func (s *Server) handleV6UpgradeRunConfirm(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式已保护：确认洗版替换涉及媒体库与 115 写入，当前实例已禁用",
-		})
-		return
-	}
-
-	run, ok := s.loadUpgradeRunByID(r.Context(), runID)
-	if !ok {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "洗版计划不存在"})
-		return
-	}
-	if run.State != "preview" || (req.Version > 0 && req.Version != run.Version) {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "计划或授权版本已变化，请重新预览"})
-		return
-	}
-
-	type validatedSelection struct {
-		idx       int
-		assetID   string
-		newFileID string
-		ownership string
-	}
-	validated := make([]validatedSelection, 0, len(req.Items))
-	for _, sel := range req.Items {
-		if strings.TrimSpace(sel.ID) == "" || strings.TrimSpace(sel.FileID) == "" {
-			WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "选择项参数不完整"})
-			return
-		}
-		idx, item, found := findUpgradeRunItem(&run, sel.ID)
-		if !found || isUpgradeItemStale(item) {
-			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "部分处理项已过期或不存在，请重新预览"})
-			return
-		}
-		if curVerID, _ := item["version_id"].(string); sel.VersionID != "" && curVerID != "" && sel.VersionID != curVerID {
-			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "资产版本已变化，请重新预览"})
-			return
-		}
-
-		// Verify chosen fileId is among selectable options
-		matchedOpt := false
-		if opts, ok := item["options"].([]any); ok {
-			for _, rawOpt := range opts {
-				if opt, ok := rawOpt.(map[string]any); ok {
-					fid, _ := opt["fileId"].(string)
-					selectable, _ := opt["selectable"].(bool)
-					if fid == sel.FileID && selectable {
-						matchedOpt = true
-						break
-					}
-				}
-			}
-		}
-		if !matchedOpt {
-			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "所选候选文件不可替换，请重新预览"})
-			return
-		}
-
-		ownership := "system"
-		if cur, ok := item["current"].(map[string]any); ok {
-			if ow, ok := cur["ownership"].(string); ok && ow != "" {
-				ownership = ow
-			}
-		}
-		if ownership == "user" && !sel.ConfirmOwned {
-			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "个人旧文件替换需显式勾选确认保留旧文件"})
-			return
-		}
-		aid, _ := item["asset_id"].(string)
-		validated = append(validated, validatedSelection{
-			idx:       idx,
-			assetID:   aid,
-			newFileID: sel.FileID,
-			ownership: ownership,
-		})
-	}
-
-	nowTime := time.Now().UTC()
-	now := nowTime.Format(time.RFC3339)
-	protectedUntil := nowTime.Add(7 * 24 * time.Hour).Format(time.RFC3339)
-
-	// Transition old assets -> replaced (enters 7-day protected Recycle Bin) and promote new candidate -> active
-	if s.store != nil && s.store.Core != nil {
-		if err := s.store.Core.Write(r.Context(), func(wctx context.Context, tx *sql.Tx) error {
-			for _, v := range validated {
-				if v.ownership != "user" && v.assetID != "" {
-					if _, err := tx.ExecContext(wctx,
-						`UPDATE media_asset SET status = 'replaced', updated_at = ? WHERE id = ?`,
-						now, v.assetID,
-					); err != nil {
-						return err
-					}
-				}
-				if v.newFileID != "" {
-					_, _ = tx.ExecContext(wctx,
-						`UPDATE media_asset SET status = 'active', updated_at = ? WHERE id = ? AND status = 'unverified'`,
-						now, v.newFileID,
-					)
-				}
-			}
-			return nil
-		}); err != nil {
-			WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-			return
-		}
-	}
-
-	for _, v := range validated {
-		it := run.Items[v.idx]
-		oldFileState := "protected"
-		var protVal any = protectedUntil
-		if v.ownership == "user" {
-			oldFileState = "kept"
-			protVal = nil
-		}
-		it["state"] = "delivered"
-		it["reason"] = "delivered"
-		it["deliveries"] = []any{
-			map[string]any{
-				"committedAt":    now,
-				"newVersion":     v.newFileID,
-				"isCurrent":      1,
-				"oldFileState":   oldFileState,
-				"oldOwnership":   v.ownership,
-				"protectedUntil": protVal,
-			},
-		}
-		run.Items[v.idx] = it
-	}
-
-	run.Delivered += len(validated)
-	if run.Review >= len(validated) {
-		run.Review -= len(validated)
-	} else {
-		run.Review = 0
-	}
-	run.State = "delivered"
-	run.Version++
-	run.UpdatedAt = now
-
-	if err := s.saveUpgradeRun(r.Context(), run, "succeeded"); err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-	if req.OperationID != "" {
-		_ = s.saveUpgradeRunOp(r.Context(), persistedUpgradeRunOp{
-			OperationID: req.OperationID,
-			RunID:       run.ID,
-			Verb:        "confirm",
-			Version:     run.Version,
-			CreatedAt:   now,
-		})
-	}
-
-	s.logEvent("info", "upgrade", fmt.Sprintf("洗版计划 %s 确认替换 %d 项（v%d）", run.ID, len(validated), run.Version))
-	if s.sse != nil {
-		s.sse.Publish("upgrade.confirmed", map[string]any{"runId": run.ID, "delivered": len(validated), "version": run.Version})
-	}
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"id":      run.ID,
-		"version": run.Version,
-	})
+	problem(w, 409, "缺少实际媒体交付凭据，未开放洗版替换")
 }

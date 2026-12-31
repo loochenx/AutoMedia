@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 )
 
 type subQualityPolicy struct {
+	SyncEpisodes bool   `json:"syncEpisodes,omitempty"`
 	Category     string `json:"category,omitempty"`
 	Resolution   string `json:"resolution,omitempty"`
 	Quality      string `json:"quality,omitempty"`
@@ -24,6 +26,21 @@ type subSourcePref struct {
 	PreferredSource string `json:"preferredSource,omitempty"`
 }
 
+func (q *subQualityPolicy) UnmarshalJSON(b []byte) error {
+	type flat subQualityPolicy
+	var wire struct {
+		flat
+		Legacy *int `json:"start_episode"`
+	}
+	if err := json.Unmarshal(b, &wire); err != nil {
+		return err
+	}
+	*q = subQualityPolicy(wire.flat)
+	if wire.Legacy != nil {
+		q.StartEpisode = *wire.Legacy
+	}
+	return nil
+}
 func parseSubPrefs(qualityJSON, sourceJSON string) (startEpisode int, preferredSource, resolution, quality any) {
 	startEpisode = 1
 	var qp subQualityPolicy
@@ -63,6 +80,17 @@ func isValidPreferredSource(src string) bool {
 	default:
 		return false
 	}
+}
+
+func checkSubscriptionScope(c context.Context, tx *sql.Tx, id string, season any) error {
+	var conflicts bool
+	if err := tx.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM subscription s JOIN subscription n ON n.work_id=s.work_id AND n.id!=s.id AND n.status!='archived' WHERE s.id=? AND (n.season_number IS NULL OR ? IS NULL OR n.season_number=?))`, id, season, season).Scan(&conflicts); err != nil {
+		return err
+	}
+	if conflicts {
+		return errSubscriptionExists
+	}
+	return nil
 }
 
 func (s *Server) handleV6SubscriptionUpdate(w http.ResponseWriter, r *http.Request) {
@@ -115,6 +143,12 @@ func (s *Server) handleV6SubscriptionUpdate(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	if raw, ok := rawBody["syncEpisodes"]; ok {
+		if string(raw) == "null" || json.Unmarshal(raw, &qp.SyncEpisodes) != nil {
+			WriteJSON(w, 400, map[string]string{"detail": "追更设置无效"})
+			return
+		}
+	}
 	if raw, ok := rawBody["wholeSeries"]; ok {
 		var whole bool
 		if err := json.Unmarshal(raw, &whole); err == nil && whole {
@@ -205,13 +239,22 @@ func (s *Server) handleV6SubscriptionUpdate(w http.ResponseWriter, r *http.Reque
 		if newSeason.Valid {
 			seasonArg = newSeason.Int64
 		}
+		if newStatus != "archived" && (newSeason != currentSeason || currentStatus != newStatus) {
+			if err := checkSubscriptionScope(ctx, tx, subID, seasonArg); err != nil {
+				return err
+			}
+		}
 		_, err := tx.ExecContext(ctx, `
-			UPDATE subscription
-			SET status = ?, season_number = ?, quality_policy_json = ?, source_pref_json = ?, updated_at = ?
+ UPDATE subscription
+ SET status = ?, season_number = ?, quality_policy_json = ?, source_pref_json = ?, updated_at = ?
 			WHERE id = ?
 		`, newStatus, seasonArg, string(qpBytes), string(spBytes), now, subID)
 		return err
 	})
+	if errors.Is(err, errSubscriptionExists) {
+		problem(w, 409, "该范围已有订阅，请查看原订阅")
+		return
+	}
 	if err != nil {
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 		return
@@ -230,6 +273,13 @@ func (s *Server) handleV6SubscriptionRestore(w http.ResponseWriter, r *http.Requ
 	now := time.Now().UTC().Format(time.RFC3339)
 	var affected int64
 	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		var sn sql.NullInt64
+		if err := tx.QueryRowContext(ctx, "SELECT season_number FROM subscription WHERE id=?", subID).Scan(&sn); err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if err := checkSubscriptionScope(ctx, tx, subID, sn); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE subscription SET status = 'active', updated_at = ? WHERE id = ?`, now, subID)
 		if err != nil {
 			return err
@@ -237,6 +287,10 @@ func (s *Server) handleV6SubscriptionRestore(w http.ResponseWriter, r *http.Requ
 		affected, _ = res.RowsAffected()
 		return nil
 	})
+	if errors.Is(err, errSubscriptionExists) {
+		problem(w, 409, "该范围已有订阅，请查看原订阅")
+		return
+	}
 	if err != nil {
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 		return

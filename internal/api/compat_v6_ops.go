@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"automedia/internal/runtime/logbuf"
+	"automedia/internal/runtime/orchestrator"
 )
 
 func (s *Server) logEvent(level, category, message string) {
@@ -44,10 +45,7 @@ func (s *Server) handleV6Logs(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, page)
 }
 
-type opScheduleConfig struct {
-	Enabled bool   `json:"enabled"`
-	Cron    string `json:"cron"`
-}
+type opScheduleConfig = orchestrator.Schedule
 
 func (s *Server) loadOperationSchedules(ctx context.Context) map[string]opScheduleConfig {
 	out := make(map[string]opScheduleConfig)
@@ -130,15 +128,11 @@ func nextRunPreview(cron string, enabled bool) any {
 	if !enabled {
 		return nil
 	}
-	now := time.Now().UTC()
-	switch strings.TrimSpace(cron) {
-	case "*/15 * * * *":
-		return now.Add(15 * time.Minute).Truncate(time.Minute).Format(time.RFC3339)
-	case "0 */6 * * *":
-		return now.Add(6 * time.Hour).Truncate(time.Hour).Format(time.RFC3339)
-	default:
-		return now.Add(24 * time.Hour).Truncate(time.Hour).Format(time.RFC3339)
+	next, err := orchestrator.NextRun(cron, time.Now())
+	if err != nil {
+		return nil
 	}
+	return next.Format(time.RFC3339)
 }
 
 func (s *Server) isShadowMode() bool {
@@ -217,10 +211,10 @@ func (s *Server) handleV6OperationsList(w http.ResponseWriter, r *http.Request) 
 		buildOp("telegram.accesscode.backfill", "resources", false, false, false, "", false, "telegram", "需先登录 Telegram", nil),
 		buildOp("telegram.accesscode.reconcile", "resources", false, false, false, "", false, "telegram", "需先登录 Telegram", nil),
 		buildOp("temp.organize.preview", "maintenance", true, false, false, "", false, "", "", []string{"temp_organize_preview"}),
-		buildOp("temp.organize", "maintenance", !shadow, true, true, "0 4 * * *", false, "", shadowReason, nil),
+		buildOp("temp.organize", "maintenance", false, false, true, "", false, "", "请在人工入库中逐组核对，暂不支持批量移动", nil),
 		buildOp("strm.generate.preview", "maintenance", true, false, false, "", false, "", "", []string{"strm_generate_preview"}),
-		buildOp("strm.generate.apply", "maintenance", !shadow, false, true, "", false, "", shadowReason, nil),
-		buildOp("metadata.rebuild", "maintenance", !shadow, false, false, "", false, "", shadowReason, nil),
+		buildOp("strm.generate.apply", "maintenance", false, false, true, "", false, "", "当前仅支持预演，未开放批量写入 STRM", nil),
+		buildOp("metadata.rebuild", "maintenance", false, false, false, "", false, "", "尚未开放批量重建元数据", nil),
 	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -240,7 +234,7 @@ func (s *Server) handleV6OperationRun(w http.ResponseWriter, r *http.Request) {
 	case "subscription.reconcile":
 		jobID, _, err = s.orch.EnqueueSweepAllWithSource(ctx, "manual")
 		if err == nil && jobID == "" {
-			jobID, err = s.orch.EnqueueLibraryScan(ctx, "manual")
+			err = fmt.Errorf("没有可安排的活跃订阅")
 		}
 	case "resource.refresh":
 		if s.psClient == nil {
@@ -249,7 +243,7 @@ func (s *Server) handleV6OperationRun(w http.ResponseWriter, r *http.Request) {
 		}
 		jobID, _, err = s.orch.EnqueuePrewarmBatch(ctx, 5, "manual")
 		if err == nil && jobID == "" {
-			jobID, err = s.orch.EnqueueLibraryScan(ctx, "manual")
+			err = fmt.Errorf("没有可安排的活跃订阅")
 		}
 	case "temp.organize.preview":
 		jobID, err = s.orch.EnqueuePreviewOp(ctx, "temp_organize_preview", "整理 115 临时目录预演完成", "manual")
@@ -261,7 +255,8 @@ func (s *Server) handleV6OperationRun(w http.ResponseWriter, r *http.Request) {
 			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "影子只读模式已保护，禁止写入文件或改动 115"})
 			return
 		}
-		jobID, err = s.orch.EnqueuePreviewOp(ctx, strings.ReplaceAll(opID, ".", "_"), opID, "manual")
+		WriteJSON(w, 409, map[string]string{"detail": "尚未开放批量写入，请使用只读预演检查范围"})
+		return
 	case "telegram.index.recent":
 		s.handleV6TelegramIndexRecent(w, r)
 		return
@@ -299,6 +294,14 @@ func (s *Server) handleV6OperationSchedule(w http.ResponseWriter, r *http.Reques
 	}
 	if strings.TrimSpace(req.Cron) == "" {
 		req.Cron = "*/15 * * * *"
+	}
+	if opID != "subscription.reconcile" && opID != "resource.refresh" {
+		WriteJSON(w, 409, map[string]string{"detail": "该操作不支持定时执行"})
+		return
+	}
+	if _, err := orchestrator.NextRun(req.Cron, time.Now()); err != nil {
+		WriteJSON(w, 400, map[string]string{"detail": "执行时间无效"})
+		return
 	}
 	raw, _ := json.Marshal(req)
 	now := time.Now().UTC().Format(time.RFC3339)

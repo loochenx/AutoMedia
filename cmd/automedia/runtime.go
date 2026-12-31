@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"time"
 
@@ -52,6 +54,9 @@ func buildRuntime(s settings.Snapshot, shadowFlag, bypass, signingKeyPath string
 		delivery: orchestrator.DeliveryDeps{DriveID: drive, CloudLibraryRoot: s.String("targetDir"),
 			CloudRecycleRoot: s.String("recycleDir"), RedirectBaseURL: s.String("redirectBaseURL"),
 			PlayBaseURL: s.String("playBaseURL"), STRMKeyPath: signingKeyPath},
+	}
+	if !shadow {
+		r.delivery.AccountBinding = fmt.Sprintf("%x", sha256.Sum256([]byte(drive+"\x00"+cookie)))
 	}
 	netProxy := s.String("httpProxy")
 	r.pan = pan115.NewClient(pan115.ClientConfig{

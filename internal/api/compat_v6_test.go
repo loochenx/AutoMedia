@@ -406,7 +406,7 @@ func TestV6CompatDiscoveryAndPansouPrewarm(t *testing.T) {
 	req.AddCookie(cookie)
 	rr = httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"airedCount":124`) {
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"followFromEpisode":null`) || !strings.Contains(rr.Body.String(), `"scheduleState":"unavailable"`) {
 		t.Fatalf("subscription preview = %d, body = %s", rr.Code, rr.Body.String())
 	}
 

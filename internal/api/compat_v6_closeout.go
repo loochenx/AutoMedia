@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -34,7 +33,7 @@ func (s *Server) registerV6CloseoutRoutes() {
 
 	// Message intake preview / commit / operation receipt
 	s.mux.HandleFunc("POST /api/v1/message/preview", s.withV6Auth(s.handleV6MessagePreview))
-	s.mux.HandleFunc("POST /api/v1/message/commit", s.withV6Auth(s.handleV6Drive115ShadowBlocked("消息入库转存")))
+	s.mux.HandleFunc("POST /api/v1/message/commit", s.withV6Auth(s.handleMessageCommit))
 	s.mux.HandleFunc("GET /api/v1/message/operations/{id}", s.withV6Auth(s.handleV6MessageOperationDetail))
 }
 
@@ -243,19 +242,19 @@ func classifyIntakeLink(raw string) (transferType string, issue string, issueTex
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	switch {
 	case strings.HasPrefix(lower, "magnet:?"):
-		return "magnet", "", ""
+		return "magnet", "unsupported_provider", "当前仅支持 115 分享扫描"
 	case strings.HasPrefix(lower, "ed2k://"):
-		return "ed2k", "", ""
+		return "ed2k", "unsupported_provider", "当前仅支持 115 分享扫描"
 	case strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"):
 		u, err := url.Parse(raw)
 		if err != nil || u.Host == "" {
 			return "unknown", "invalid_url", "链接格式无法解析"
 		}
 		host := strings.ToLower(u.Hostname())
-		if strings.Contains(host, "115") || strings.Contains(host, "anxia") {
-			return "115", "", ""
+		if (host == "115.com" || host == "115cdn.com" || host == "anxia.com" || strings.HasSuffix(host, ".115.com") || strings.HasSuffix(host, ".115cdn.com")) && u.User == nil && strings.HasPrefix(u.Path, "/s/") && len(u.Path) > 3 {
+			return "share", "", ""
 		}
-		return "http", "unsupported_provider", "暂仅支持 115 分享、磁力或电驴链接"
+		return "http", "unsupported_provider", "请使用 115 分享链接"
 	default:
 		return "unknown", "invalid_url", "链接格式无法解析"
 	}
@@ -325,6 +324,7 @@ func (s *Server) handleV6MessagePreview(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	gapCache := map[string][]gapTarget{}
 	for _, rawLink := range rawMatches {
 		link := strings.TrimRight(rawLink, ".,);]\"'")
 		if link == "" || seen[link] {
@@ -336,7 +336,23 @@ func (s *Server) handleV6MessagePreview(w http.ResponseWriter, r *http.Request) 
 		matchedSubs := make([]map[string]any, 0)
 		for _, sub := range subs {
 			if sub.Title != "" && strings.Contains(lowerText, strings.ToLower(sub.Title)) {
-				matchedSubs = append(matchedSubs, map[string]any{
+				fills, ok := gapCache[sub.ID]
+				if !ok {
+					var err error
+					fills, err = s.manualGaps(r.Context(), sub.ID)
+					if err != nil {
+						problem(w, 503, "读取当前缺集失败")
+						return
+					}
+					gapCache[sub.ID] = fills
+				}
+				if detectedSeason != nil && sub.Season != nil && *detectedSeason != *sub.Season {
+					continue
+				}
+				if len(fills) == 0 && issue == "" {
+					continue
+				}
+				matchedSubs = append(matchedSubs, map[string]any{"fills": fills, "titleAgrees": issue == "",
 					"subscriptionId": sub.ID,
 					"title":          sub.Title,
 					"season":         sub.Season,
@@ -345,33 +361,19 @@ func (s *Server) handleV6MessagePreview(w http.ResponseWriter, r *http.Request) 
 				})
 			}
 		}
-		var torrentScope any
-		if transferType == "magnet" || transferType == "ed2k" {
-			torrentScope = map[string]any{
-				"season": detectedSeason,
-				"mode":   "auto",
-			}
-		}
 		rowsOut = append(rowsOut, map[string]any{
 			"url":          link,
 			"transferType": transferType,
 			"matches":      matchedSubs,
-			"torrentScope": torrentScope,
-			"issue":        emptyToNil(issue),
-			"issueText":    emptyToNil(issueText),
+			"state":        "preview", "titleAgrees": len(matchedSubs) > 0, "transferLabel": transferLabelForType(transferType), "hasAccessCode": strings.Contains(link, "?"), "scanRequired": true,
+			"issue":     emptyToNil(issue),
+			"issueText": emptyToNil(issueText),
 		})
 	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"linkCount":  len(rowsOut),
+		"subscriptionCount": len(subs), "linkCount": len(rowsOut),
 		"rows":       rowsOut,
 		"shadowMode": s.isShadowMode(),
-	})
-}
-
-func (s *Server) handleV6MessageOperationDetail(w http.ResponseWriter, r *http.Request) {
-	opID := strings.TrimSpace(r.PathValue("id"))
-	WriteJSON(w, http.StatusNotFound, map[string]string{
-		"detail": fmt.Sprintf("未找到入库操作回执 %s", opID),
 	})
 }

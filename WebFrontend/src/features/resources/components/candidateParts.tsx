@@ -28,6 +28,8 @@ function coverageNote(item: TaskCandidate) {
 export function candidateBlockReason(item: TaskCandidate): string | null {
   // Explicit null is authoritative: an expired link verdict no longer blocks manual choice.
   if (item.selectionBlockReason !== undefined) return item.selectionBlockReason;
+  if (item.linkState === "permanent_invalid" || item.selectionBlockCode === "dead_link") return "分享链接已失效";
+  if (item.selectionBlockCode === "blocked_sibling") return "与订阅作品不符";
   return item.priorDownloadWarning || (item.transferType === "share" && item.linkState === "bad" ? "分享链接已失效" : null);
 }
 

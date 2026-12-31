@@ -129,7 +129,7 @@ export function TmdbDetailPage() {
             kind,
             ...(kind === "movie"
               ? { season: null }
-              : { season: selectedSeason ?? defaultSeason, startEpisode: normalizedStartEpisode ?? 1 }),
+              : { season: selectedSeason ?? defaultSeason, startEpisode: normalizedStartEpisode ?? 1, syncEpisodes: true, ...(range === "future" ? { futureOnly: true } : {}) }),
             posterPath: media.posterPath,
             releaseDate: media.releaseDate,
             firstAirDate: media.firstAirDate,
@@ -146,7 +146,7 @@ export function TmdbDetailPage() {
           }
           return result;
         } catch (error) {
-          if (error instanceof ApiError && error.status === 409) await detail.refetch();
+          if (error instanceof ApiError && error.status === 409) await Promise.all([detail.refetch(), preview.refetch()]);
           if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
             throw new Error("当前服务不支持仅创建新订阅，请更新服务后再试。", {cause:error});
           }
@@ -217,6 +217,7 @@ export function TmdbDetailPage() {
                 {!validStartEpisode && <span id="subscription-start-error" className="form-error" role="alert">请输入大于或等于 1 的整数</span>}
               </Label>}
             </div>
+            {!activeOrArchived && currentSeason && <p className="muted">订阅后将定期核对 TMDB，自动追更范围内的已播分集。可在订阅设置中关闭。</p>}
             {!activeOrArchived && currentSeason && <p className="muted subscription-range-summary" aria-live="polite">
               {range === "future" ? (followFrom !== null ? `从第 ${followFrom} 集开始，不补更早的集数。`
                 : preview.isFetching ? "正在核对本季排期…" : "暂不能确认后续起始集，请改用自定义范围。")

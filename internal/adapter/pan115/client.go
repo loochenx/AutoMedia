@@ -74,7 +74,7 @@ func (c *Client) Name() string { return "pan115" }
 func (c *Client) doJSON(ctx context.Context, prio Priority, method, targetURL string, form url.Values, extraHeaders map[string]string) (map[string]any, error) {
 	return c.doJSONDecoded(ctx, prio, method, targetURL, form, extraHeaders, nil)
 }
-func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targetURL string, form url.Values, extraHeaders map[string]string, decode func([]byte) (map[string]any, error)) (map[string]any, error) {
+func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targetURL string, form url.Values, extraHeaders map[string]string, decode func([]byte) (map[string]any, error), before ...func(context.Context) error) (map[string]any, error) {
 	var out map[string]any
 	err := c.coord.DoNetwork(ctx, func(ctx context.Context) error {
 		var body io.Reader
@@ -96,6 +96,11 @@ func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targe
 			req.Header.Set(k, v)
 		}
 
+		if len(before) > 0 {
+			if err := before[0](ctx); err != nil {
+				return err
+			}
+		}
 		resp, err := c.http.Do(req)
 		if err != nil {
 			// Do not expose request/redirect URLs from net/http errors. Keep
@@ -223,7 +228,20 @@ func (c *Client) mkdir(ctx context.Context, parentID, name string) (string, erro
 	return id, nil
 }
 
+func (c *Client) InspectInbox(ctx context.Context, root string) ([]storage.RemoteFile, error) {
+	if path.Base(root) != "人工入库" || path.Clean(root) != root || !path.IsAbs(root) {
+		return nil, errors.New("人工入库目录无效")
+	}
+	cid, err := c.getDirID(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	return c.listFiles(ctx, cid, true)
+}
 func (c *Client) ListRecursive(ctx context.Context, dirID string) ([]storage.RemoteFile, error) {
+	return c.listFiles(ctx, dirID, false)
+}
+func (c *Client) listFiles(ctx context.Context, dirID string, shallow bool) ([]storage.RemoteFile, error) {
 	type frame struct {
 		cid    string
 		prefix string
@@ -252,21 +270,34 @@ func (c *Client) ListRecursive(ctx context.Context, dirID string) ([]storage.Rem
 			if !truthyState(payload["state"]) {
 				return nil, fmt.Errorf("list dir %s failed: %s", cur.cid, extractMessage(payload))
 			}
-			rows, _ := payload["data"].([]any)
+			rows, valid := payload["data"].([]any)
+			if !valid {
+				return nil, errors.New("115 目录清单不完整")
+			}
+			if offset > 100000 || len(visited) > 2048 {
+				return nil, errors.New("115 目录超出单次核对范围")
+			}
 			for _, raw := range rows {
 				row, ok := raw.(map[string]any)
 				if !ok {
-					continue
+					return nil, errors.New("115 目录条目无效")
 				}
 				fid := stringField(row, "fid", "file_id")
 				cid := stringField(row, "cid")
 				isDir := fid == "" || stringField(row, "file_type") == "0"
 				name := stringField(row, "n", "name")
-				if name == "" {
-					continue
+				if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+					return nil, errors.New("115 目录名称无效")
 				}
 				rel := path.Join(cur.prefix, name)
+				if shallow && !isDir && cid != cur.cid {
+					return nil, errors.New("文件目录不符")
+				}
 				if isDir {
+					if shallow {
+						out = append(out, storage.RemoteFile{Name: name, IsDir: true, RemoteID: cid, ParentID: cur.cid})
+						continue
+					}
 					if cid != "" && !visited[cid] {
 						visited[cid] = true
 						stack = append(stack, frame{cid: cid, prefix: rel})
@@ -288,7 +319,13 @@ func (c *Client) ListRecursive(ctx context.Context, dirID string) ([]storage.Rem
 			}
 			offset += len(rows)
 			total := int(int64Field(payload, "count"))
-			if len(rows) < 1000 || (total > 0 && offset >= total) || len(rows) == 0 {
+			if shallow && (total > 1000 || offset > 1000 || total == 0 && offset >= 1000) {
+				return nil, errors.New("人工入库目录超过 1000 项，请分批放入")
+			}
+			if total > offset && len(rows) == 0 {
+				return nil, errors.New("115 目录分页不完整")
+			}
+			if (total == 0 && len(rows) < 1000) || (total > 0 && offset >= total) {
 				break
 			}
 		}
@@ -412,10 +449,13 @@ func (c *Client) AcquireSelectedShare(ctx context.Context, req storage.AcquireRe
 	}
 	return c.acquireShare(ctx, req, selectFiles)
 }
-func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest, selectFiles storage.SelectShareFiles) (storage.AcquireResult, error) {
+
+var ErrSharePreflight = errors.New("115 分享预检未完成，未提交转存")
+
+func (c *Client) readShare(ctx context.Context, req storage.AcquireRequest, strict bool) (map[string]any, error) {
 	shareCode, receiveCode := parseShareCredentials(req.SourceURL, req.AccessCode)
 	if shareCode == "" {
-		return storage.AcquireResult{}, errors.New("cannot parse 115 share code")
+		return nil, errors.New("cannot parse 115 share code")
 	}
 	snapQ := url.Values{
 		"share_code":   {shareCode},
@@ -425,25 +465,46 @@ func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest, s
 		"limit":        {"100"},
 	}
 	var snapshotDecoder func([]byte) (map[string]any, error)
-	if selectFiles != nil {
+	if strict {
 		snapshotDecoder = decodeSelectedSnapshot
 	}
 	snap, err := c.doJSONDecoded(ctx, PriorityP05Express, http.MethodGet, c.cfg.WebAPIBase+"/share/snap?"+snapQ.Encode(), nil, nil, snapshotDecoder)
 	if err != nil {
-		return storage.AcquireResult{}, err
+		return nil, fmt.Errorf("%w: %w", ErrSharePreflight, err)
 	}
 	if !truthyState(snap["state"]) {
-		return storage.AcquireResult{}, classifyShareErr(snap)
+		return nil, classifyShareErr(snap)
 	}
+	if strict && (!selectedSnapshotBound(snap, shareCode, receiveCode) || !selectedSnapshotRootBound(snap)) {
+		return nil, storage.ErrShareSelectionUnproven
+	}
+	return snap, nil
+}
+
+func (c *Client) InspectShare(ctx context.Context, link string) ([]storage.RemoteFile, error) {
+	snap, err := c.readShare(ctx, storage.AcquireRequest{SourceURL: link}, true)
+	if err != nil {
+		return nil, err
+	}
+	files, ok := selectableShareRoots(snap)
+	if !ok || len(files) == 0 {
+		return nil, storage.ErrShareSelectionUnproven
+	}
+	return files, nil
+}
+
+func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest, selectFiles storage.SelectShareFiles) (storage.AcquireResult, error) {
+	snap, err := c.readShare(ctx, req, selectFiles != nil)
+	if err != nil {
+		return storage.AcquireResult{}, err
+	}
+	shareCode, receiveCode := parseShareCredentials(req.SourceURL, req.AccessCode)
 	var fileIDs []string
 	if selectFiles == nil {
 		fileIDs = extractShareRootIDs(snap)
 	} else {
 		// Use the same single snapshot already required by normal acquisition.
 		// Never query child directories or another account/share.
-		if !selectedSnapshotBound(snap, shareCode, receiveCode) || !selectedSnapshotRootBound(snap) {
-			return storage.AcquireResult{}, storage.ErrShareSelectionUnproven
-		}
 		files, ok := selectableShareRoots(snap)
 		if !ok {
 			return storage.AcquireResult{}, storage.ErrShareSelectionUnproven
@@ -465,8 +526,20 @@ func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest, s
 		"cid":          {req.TargetDirID},
 		"file_id":      {strings.Join(fileIDs, ",")},
 	}
-	recv, err := c.doJSON(ctx, PriorityP05Express, http.MethodPost, c.cfg.WebAPIBase+"/share/receive", form, nil)
+	sent := false
+	recv, err := c.doJSONDecoded(ctx, PriorityP05Express, http.MethodPost, c.cfg.WebAPIBase+"/share/receive", form, nil, nil, func(c context.Context) error {
+		if req.BeforeReceive != nil {
+			if err := req.BeforeReceive(c); err != nil {
+				return err
+			}
+		}
+		sent = true
+		return nil
+	})
 	if err != nil {
+		if !sent {
+			return storage.AcquireResult{}, fmt.Errorf("%w: %w", ErrSharePreflight, err)
+		}
 		return storage.AcquireResult{}, fmt.Errorf("%w: %w", ErrReceiveUnknown, err)
 	}
 	if !truthyState(recv["state"]) {

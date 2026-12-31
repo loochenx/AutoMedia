@@ -21,6 +21,8 @@ import { packOperation, setPackOperation } from "../model/packReceipts";
 
 export type { Resumable };
 
+type PackReceipt = { transferId: string; episodeCount: number; state?: string; error?: string | null };
+
 type Choice = { fileId: string; checked: boolean };
 
 /**
@@ -61,7 +63,7 @@ export function PackFillDialog({
 }: {
   subscriptionId: string;
   scanId?: string;
-  onClose: (transferId?: string) => void;
+  onClose: (transferId?: string, state?: string) => void;
   onDone: () => Promise<void>;
   onRestart?: { label: string; run: () => void };
 }) {
@@ -79,7 +81,7 @@ export function PackFillDialog({
   const verify=!!operationId && (operationId!==ownOp.current || operationId===unknown);
   const receipt=useQuery({
     queryKey:["pack-receipt",subscriptionId,operationId],enabled:verify,retry:false,
-    queryFn:({signal})=>api<{transferId:string;episodeCount:number}>(
+    queryFn:({signal})=>api<PackReceipt>(
       `/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/operations/${encodeURIComponent(operationId)}`, {signal}),
   });
 
@@ -145,11 +147,18 @@ export function PackFillDialog({
 
   if (verify) return <section className="pack-panel">
     {receipt.isFetching ? <Loading>正在核对原授权…</Loading> : receipt.data?.transferId ? <>
-      <p role="status">{receipt.data.episodeCount} 集已排队转存，尚未确认入库。</p>
+      <p role="status">{receipt.data.state === "failed"
+        ? receipt.data.error || "转存未完成，请查看获取批次。"
+        : receipt.data.state === "succeeded"
+          ? `${receipt.data.episodeCount} 集已入库。`
+          : `${receipt.data.episodeCount} 集已排队转存，尚未确认入库。`}</p>
       <div className="button-row">
         <Link to={"/resources/transfers/"+encodeURIComponent(receipt.data.transferId)}>查看获取批次</Link>
-        <Button type="button" variant="outline" onClick={() => onClose(receipt.data.transferId)}>{onRestart ? "完成这条" : "完成"}</Button>
+        <Button type="button" variant="outline" onClick={() => onClose(receipt.data.transferId, receipt.data.state)}>{onRestart ? "完成这条" : "完成"}</Button>
       </div>
+    </> : receipt.error instanceof ApiError && receipt.error.status === 422 ? <>
+      <p role="alert">{receipt.error.message}</p>
+      <Button type="button" onClick={restart}>{backLabel}</Button>
     </> : <>
       <p role="status">暂未查到原授权，不代表提交失败。请勿再次转存。</p>
       <Button type="button" onClick={()=>void receipt.refetch()}>核对原授权</Button>
@@ -354,10 +363,10 @@ export function PackFillDialog({
                 setPackOperation(next, scope, id);
                 return next;
               },{replace:true});
-              let result:{episodeCount:number;transferId:string};
+              let result: PackReceipt;
               try {
                 result=await post(`/api/v1/subscriptions/${encodeURIComponent(subscriptionId)}/pack/commit`,{
-                  url:preview.url, operationId:id,
+                  url:preview.url, scanId:jobId, operationId:id,
                   selections:selected.map(row=>({
                     taskId:row.taskId,fileId:choices[row.taskId].fileId,
                     fileName:row.options.find(option=>option.fileId===choices[row.taskId].fileId)?.name || row.fileName,
@@ -373,6 +382,13 @@ export function PackFillDialog({
                   },{replace:true});
                 }
                 throw error;
+              }
+              if (result.state === "failed" || result.state === "succeeded") {
+                if (button.isConnected) markFormSaved(button);
+                client.setQueryData(["pack-receipt",subscriptionId,id],result);
+                setUnknown(id);
+                await onDone();
+                return result;
               }
               setPosted(id);
               if (button.isConnected) markFormSaved(button);
@@ -395,7 +411,7 @@ export function PackFillDialog({
                 }
               }
               return result;
-            }, scanId ? "已排队转存" : undefined);
+            }, scanId ? "已收到转存回执" : undefined);
           }}
         >
           转存选中的 {selected.length} 集
