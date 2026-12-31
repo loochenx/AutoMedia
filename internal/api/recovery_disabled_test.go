@@ -9,6 +9,20 @@ import (
 	"testing"
 )
 
+func TestDisabledRecoveryCleanInstallReturnsEmptyLists(t *testing.T) {
+	s, _, cookie, _ := settingsHTTP(t)
+	const base = "/api/v1/config/disabled-recovery/"
+	for _, group := range []string{"telegram_channels", "external_sources", "operation_schedule", "inventory_schedule"} {
+		rec := configReq(s, "GET", base+group, "", cookie, "")
+		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "[]" {
+			t.Fatalf("%s: response = %d %q; want 200 []", group, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := configReq(s, "GET", base+"unknown", "", cookie, ""); rec.Code != 404 {
+		t.Errorf("unknown group: response = %d; want 404", rec.Code)
+	}
+}
+
 func TestDisabledRecoveryIsExplicitlyInert(t *testing.T) {
 	s, d, c, csrf := settingsHTTP(t)
 	s.AttachOrchestrator(orchestrator.New(d, nil, nil, nil, orchestrator.Config{}))
