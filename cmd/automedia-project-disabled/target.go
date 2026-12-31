@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,9 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	tdcrypto "github.com/gotd/td/crypto"
+	"github.com/gotd/td/session"
 )
 
 const itemSec = "v6_manual_disabled_items_v1"
@@ -37,8 +41,8 @@ type projection struct {
 	Approval string          `json:"approval"`
 }
 type binding struct {
-	Format, SourceDb, SourceConfig, SourceInstance, Records, TargetInstance, Witness, Zone string
-	Keys                                                                                   []string
+	Format, SourceDb, FrozenDb, Derivation, SourceConfig, SourceInstance, Records, TargetInstance, Witness, Zone string
+	Keys                                                                                                         []string
 }
 
 type projectedRecord struct {
@@ -56,10 +60,10 @@ func checkRows(p projection) (map[string]string, binding, error) {
 	var b binding
 	var rows map[string]json.RawMessage
 	scope, err := settings.ParseObject(p.Scope)
-	if err != nil || len(scope) != 9 || json.Unmarshal(p.Scope, &b) != nil || b.Format != "recreate-disabled/1" || b.Zone != "Asia/Shanghai" || b.Records != hash(p.Records) {
+	if err != nil || len(scope) != 11 || json.Unmarshal(p.Scope, &b) != nil || b.Format != "recreate-disabled/2" || b.Zone != "Asia/Shanghai" || b.Records != hash(p.Records) {
 		return nil, b, denied
 	}
-	for _, d := range []string{b.SourceDb, b.SourceConfig, b.SourceInstance, b.TargetInstance, b.Witness} {
+	for _, d := range []string{b.SourceDb, b.FrozenDb, b.Derivation, b.SourceConfig, b.SourceInstance, b.TargetInstance, b.Witness} {
 		if !hexDigest.MatchString(d) {
 			return nil, b, denied
 		}
@@ -135,7 +139,33 @@ func checkRows(p projection) (map[string]string, binding, error) {
 	}
 	return out, b, nil
 }
-func targetTicket(ctx context.Context, tx *sql.Tx, scope []byte) (string, int64, error) {
+
+// Uses the same base64 decoding and gotd session loader as the product, without
+// connecting to Telegram. The local key being structurally valid says nothing
+// about remote account membership or current provider authorization.
+func validStoredSession(ctx context.Context, v string) bool {
+	if strings.TrimSpace(v) == "" || len(v) > 2<<20 {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(v))
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	var store session.StorageMemory
+	if err = store.StoreSession(ctx, raw); err != nil {
+		return false
+	}
+	d, err := (&session.Loader{Storage: &store}).Load(ctx)
+	if err != nil || d == nil || d.DC < 1 || d.Bot || len(d.AuthKey) != 256 || len(d.AuthKeyID) != 8 {
+		return false
+	}
+	var key tdcrypto.Key
+	copy(key[:], d.AuthKey)
+	id := key.ID()
+	return !key.Zero() && bytes.Equal(id[:], d.AuthKeyID)
+}
+
+func targetTicket(ctx context.Context, tx *sql.Tx, scope, extra []byte) (string, int64, error) {
 	var n int
 	// A candidate collection is only accepted on the verified empty native
 	// namespace. Refuse unexpected triggers (including unrelated side effects).
@@ -150,7 +180,7 @@ func targetTicket(ctx context.Context, tx *sql.Tx, scope []byte) (string, int64,
 		return "", 0, denied
 	}
 	snap, e := settings.ApplyTx(ctx, tx, rev, nil, settings.SourceV6)
-	if e != nil || snap.State("telegramAPIId") != "stored" || snap.State("telegramAPIHash") != "stored" {
+	if e != nil || snap.State("telegramAPIId") != "stored" || snap.State("telegramAPIHash") != "stored" || settings.CheckTelegramPairTx(ctx, tx, snap) != nil {
 		return "", 0, denied
 	}
 	r, e := tx.QueryContext(ctx, `SELECT section,key,value_json FROM app_config WHERE section IN ('runtime_settings','telegram_session','cloud_drive','player_subscriptions') ORDER BY section,key`)
@@ -160,14 +190,16 @@ func targetTicket(ctx context.Context, tx *sql.Tx, scope []byte) (string, int64,
 	defer r.Close()
 	h := sha256.New()
 	h.Write(scope)
+	h.Write([]byte{0})
+	h.Write(extra)
 	var session bool
 	for r.Next() {
 		var a, k, v string
 		if r.Scan(&a, &k, &v) != nil {
 			return "", 0, denied
 		}
-		if a == "telegram_session" && k == "mtproto" && v != "" {
-			session = true
+		if a == "telegram_session" && k == "mtproto" {
+			session = validStoredSession(ctx, v)
 		}
 		t, _ := json.Marshal([]string{a, k, v})
 		h.Write(t)
@@ -177,79 +209,159 @@ func targetTicket(ctx context.Context, tx *sql.Tx, scope []byte) (string, int64,
 	}
 	return hex.EncodeToString(h.Sum(nil)), rev, nil
 }
-func compareExisting(ctx context.Context, tx *sql.Tx, entries map[string]string, receiptKey, receipt string) (bool, error) {
+
+type recoveryReceipt struct {
+	Format      string `json:"format"`
+	Scope       string `json:"scope"`
+	Records     string `json:"records"`
+	Ticket      string `json:"ticket"`
+	TargetProof string `json:"targetProof"`
+	Revision    int64  `json:"revision"`
+	Count       int    `json:"count"`
+}
+
+func compareRow(want, got string) bool {
+	a, e := settings.ParseObject([]byte(want))
+	b, err := settings.ParseObject([]byte(got))
+	if e != nil || err != nil || len(a) != len(b) {
+		return false
+	}
+	var title string
+	var v int
+	if json.Unmarshal(b["title"], &title) != nil || !validLabel(title, 240, false) || json.Unmarshal(b["editVersion"], &v) != nil || v < 1 {
+		return false
+	}
+	if v == 1 && string(a["title"]) != string(b["title"]) {
+		return false
+	}
+	// A user rename is allowed; all source identity/protection fields and
+	// original name must be immutable, and the row must still be disabled.
+	delete(a, "title")
+	delete(b, "title")
+	delete(a, "editVersion")
+	delete(b, "editVersion")
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return bytes.Equal(x, y)
+}
+
+func compareExisting(ctx context.Context, tx *sql.Tx, entries map[string]string, scopeID, records string) (*recoveryReceipt, error) {
 	r, e := tx.QueryContext(ctx, "SELECT section,key,value_json FROM app_config WHERE section IN (?,?)", itemSec, rcptSec)
 	if e != nil {
-		return false, e
+		return nil, e
 	}
 	defer r.Close()
 	n := 0
+	var receipt *recoveryReceipt
 	for r.Next() {
 		var s, k, v string
 		if r.Scan(&s, &k, &v) != nil {
-			return false, denied
+			return nil, denied
 		}
 		if s == itemSec {
-			if want, ok := entries[k]; !ok || want != v {
-				return false, denied
+			if want, ok := entries[k]; !ok || !compareRow(want, v) {
+				return nil, denied
 			}
-		} else if k != receiptKey || v != receipt {
-			return false, denied
+			n++
+		} else {
+			if receipt != nil || k != scopeID {
+				return nil, denied
+			}
+			var a recoveryReceipt
+			obj, e := settings.ParseObject([]byte(v))
+			if e != nil || len(obj) != 7 || json.Unmarshal([]byte(v), &a) != nil || a.Format != "manual-disabled/2" || a.Scope != scopeID || a.Records != records || !hexDigest.MatchString(a.Ticket) || !hexDigest.MatchString(a.TargetProof) || a.Revision < 1 || a.Count != len(entries) {
+				return nil, denied
+			}
+			receipt = &a
 		}
-		n++
 	}
-	if r.Err() != nil || n != 0 && n != len(entries)+1 {
-		return false, denied
+	if r.Err() != nil || (n != 0 || receipt != nil) && (n != len(entries) || receipt == nil) {
+		return nil, denied
 	}
-	return n > 0, nil
+	return receipt, nil
 }
-func apply(ctx context.Context, d *sql.DB, p projection) (ticket string, revision int64, wrote bool, err error) {
+
+type applied struct {
+	ticket         string
+	revision       int64
+	wrote, already bool
+}
+
+func applyBound(ctx context.Context, d *sql.DB, p projection, proof []byte) (applied, error) {
 	entries, b, e := checkRows(p)
 	if e != nil {
-		return "", 0, false, e
+		return applied{}, e
 	}
 	tx, e := d.BeginTx(ctx, nil)
 	if e != nil {
-		return "", 0, false, e
+		return applied{}, e
 	}
 	defer tx.Rollback()
-	ticket, revision, e = targetTicket(ctx, tx, p.Scope)
+	ticket, revision, e := targetTicket(ctx, tx, p.Scope, proof)
 	if e != nil {
-		return "", 0, false, e
+		return applied{}, e
 	}
-	rc, _ := json.Marshal([]any{"manual-disabled", ticket, revision, b.Records, len(entries)})
-	exists, e := compareExisting(ctx, tx, entries, ticket, string(rc))
+	scopeID := hash(p.Scope)
+	exists, e := compareExisting(ctx, tx, entries, scopeID, b.Records)
 	if e != nil {
-		return "", 0, false, e
+		return applied{}, e
+	}
+	if exists != nil {
+		// Exact installed scope, including a renamed row: never recreate or
+		// overwrite it. An old authorized ticket is a no-op, not a new approval.
+		if p.Approval != "" && p.Approval != exists.Ticket {
+			return applied{}, denied
+		}
+		return applied{ticket: exists.Ticket, revision: revision, already: true}, nil
 	}
 	if p.Approval == "" {
-		if exists {
-			return "", 0, false, denied
-		}
-		return ticket, revision, false, nil
+		return applied{ticket: ticket, revision: revision}, nil
 	}
 	if p.Approval != ticket {
-		return "", 0, false, denied
-	}
-	if exists {
-		return ticket, revision, false, nil
+		return applied{}, denied
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	rc, _ := json.Marshal(recoveryReceipt{Format: "manual-disabled/2", Scope: scopeID, Records: b.Records, Ticket: ticket, TargetProof: hash(proof), Revision: revision, Count: len(entries)})
 	insert := "INSERT INTO app_config(section,key,value_json,updated_at) VALUES(?,?,?,?)"
 	for k, v := range entries {
 		if _, e = tx.ExecContext(ctx, insert, itemSec, k, v, now); e != nil {
-			return "", 0, false, e
+			return applied{}, e
 		}
 	}
-	if _, e = tx.ExecContext(ctx, insert, rcptSec, ticket, string(rc), now); e != nil {
-		return "", 0, false, e
+	if _, e = tx.ExecContext(ctx, insert, rcptSec, scopeID, string(rc), now); e != nil {
+		return applied{}, e
 	}
 	if e = tx.Commit(); e != nil {
-		return "", 0, false, e
+		return applied{}, e
 	}
-	return ticket, revision, true, nil
+	return applied{ticket: ticket, revision: revision, wrote: true}, nil
 }
 func conserved(d *sql.DB) (string, error) {
+	h := sha256.New()
+	schema, e := d.Query("SELECT type,name,tbl_name,COALESCE(sql,'') FROM sqlite_master ORDER BY type,name")
+	if e != nil {
+		return "", e
+	}
+	for schema.Next() {
+		var t, n, tbl, stmt string
+		if e := schema.Scan(&t, &n, &tbl, &stmt); e != nil {
+			schema.Close()
+			return "", e
+		}
+		b, _ := json.Marshal([]string{t, n, tbl, stmt})
+		h.Write(b)
+	}
+	if schema.Err() != nil || schema.Close() != nil {
+		return "", denied
+	}
+	for _, name := range []string{"application_id", "user_version"} {
+		var v int
+		if e := d.QueryRow("PRAGMA " + name).Scan(&v); e != nil {
+			return "", e
+		}
+		b, _ := json.Marshal([]any{name, v})
+		h.Write(b)
+	}
 	rows, e := d.Query("select name from sqlite_master where type='table' order by name")
 	if e != nil {
 		return "", e
@@ -266,7 +378,6 @@ func conserved(d *sql.DB) (string, error) {
 	if rows.Err() != nil || rows.Close() != nil {
 		return "", denied
 	}
-	h := sha256.New()
 	for _, n := range tables {
 		q := "SELECT * FROM \"" + strings.ReplaceAll(n, "\"", "\"\"") + "\""
 		args := []any{}
@@ -309,19 +420,51 @@ func conserved(d *sql.DB) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
-func target(ctx context.Context, path string, in io.Reader, out io.Writer) error {
+
+func integrity(d *sql.DB) error {
+	var quality string
+	if d.QueryRow("PRAGMA integrity_check").Scan(&quality) != nil || quality != "ok" {
+		return denied
+	}
+	fk, e := d.Query("PRAGMA foreign_key_check")
+	if e != nil {
+		return e
+	}
+	dirty := fk.Next() || fk.Err() != nil
+	if fk.Close() != nil || dirty {
+		return denied
+	}
+	return nil
+}
+
+func readProjection(in io.Reader) (projection, error) {
 	var p projection
 	b, e := io.ReadAll(io.LimitReader(in, (256<<10)+1))
 	if e != nil || len(b) > 256<<10 {
-		return denied
+		return p, denied
+	}
+	if _, e = settings.ParseObject(b); e != nil {
+		return p, denied
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&p) != nil || dec.Decode(new(any)) != io.EOF {
-		return denied
+		return p, denied
 	}
-	a, e := filepath.EvalSymlinks(path)
-	if e != nil || a != path || !filepath.IsAbs(path) {
+	return p, nil
+}
+
+func target(ctx context.Context, path string, in io.Reader, out io.Writer) error {
+	p, e := readProjection(in)
+	if e != nil {
+		return e
+	}
+	return targetProjection(ctx, path, p, out)
+}
+
+func targetProjection(ctx context.Context, path string, p projection, out io.Writer) error {
+	pathCanon, e := filepath.EvalSymlinks(path)
+	if e != nil || pathCanon != path || !filepath.IsAbs(path) {
 		return denied
 	}
 	dir, e := os.MkdirTemp("", "automedia-disabled-rehearsal-")
@@ -378,37 +521,33 @@ func target(ctx context.Context, path string, in io.Reader, out io.Writer) error
 	if e != nil {
 		return e
 	}
-	k, r, w, e := apply(ctx, d, p)
+	if e = integrity(d); e != nil {
+		return e
+	}
+	a, e := applyBound(ctx, d, p, []byte("online-disposable"))
 	if e != nil {
 		return e
 	}
-	result := map[string]any{"ticket": k, "targetRevision": r, "productionWrite": false}
+	result := map[string]any{"ticket": a.ticket, "targetRevision": a.revision, "productionWrite": false}
 	if p.Approval != "" {
-		if !w {
+		if !a.wrote && !a.already {
 			return denied
 		}
-		_, _, w, e = apply(ctx, d, p)
-		if e != nil || w {
+		replay, e := applyBound(ctx, d, p, []byte("online-disposable"))
+		if e != nil || replay.wrote || !replay.already {
 			return denied
 		}
 		after, e := conserved(d)
 		if e != nil || before != after {
 			return denied
 		}
-		var quality string
-		if d.QueryRow("PRAGMA integrity_check").Scan(&quality) != nil || quality != "ok" {
-			return denied
-		}
-		fk, e := d.Query("PRAGMA foreign_key_check")
-		if e != nil {
+		if e = integrity(d); e != nil {
 			return e
 		}
-		dirty := fk.Next() || fk.Err() != nil
-		fk.Close()
-		if dirty {
-			return denied
+		result["recreatedDisabled"] = 0
+		if a.wrote {
+			result["recreatedDisabled"] = 28
 		}
-		result["recreatedDisabled"] = 28
 		result["newActiveConfigurations"] = 0
 		result["unchangedOtherContents"] = true
 		result["replayWrites"] = 0

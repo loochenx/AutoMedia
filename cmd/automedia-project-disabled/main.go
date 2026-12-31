@@ -105,9 +105,11 @@ func project(path string, out io.Writer) error {
 	return json.NewEncoder(out).Encode(all)
 }
 func main() {
-	if len(os.Args) == 3 && os.Args[1] == "target" {
-		if e := target(context.Background(), os.Args[2], os.Stdin, os.Stdout); e != nil {
-			os.Stderr.WriteString("snapshot scope or evidence mismatch\n")
+	if len(os.Args) == 4 && (os.Args[1] == "target-actual" || os.Args[1] == "cold-preview" || os.Args[1] == "cold-build") {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		if e := actualTarget(ctx, os.Args[1], os.Args[2], os.Args[3], os.Stdin, os.Stdout); e != nil {
+			os.Stderr.WriteString("actual mount, frozen snapshot or approval invalid\n")
 			os.Exit(2)
 		}
 		return

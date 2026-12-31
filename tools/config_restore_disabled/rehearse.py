@@ -1,7 +1,8 @@
-"""Offline v6 named-source recreation. NO production writer, no provider client.
+"""Offline v6 named-source recreation. No live DB writer or provider client.
 
-The only writable DB created by this program is a new, empty SQLite database in
-its own 0700 scratch directory. Production is opened read-only through backup().
+Online rehearsal uses a disposable read-only SQLite backup. Cold preview/build
+requires a stopped actual AutoMedia bind mount. Cold build outputs a new
+private sibling copy only. It never replaces the source database or starts it.
 Never print URLs, secrets, peer ids, filenames or exception details.
 """
 import argparse
@@ -44,14 +45,20 @@ def parse(raw):
 
 def stamp(p):
     s = p.lstat()
-    need(stat.S_ISREG(s.st_mode) and p.resolve()==p, "file-not-regular")
+    need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and p.resolve()==p, "file-not-regular")
     return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
 
 def file_digest(p):
     h = hashlib.sha256()
-    with p.open("rb") as f:
+    before=stamp(p)
+    fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as f:
+        s=os.fstat(f.fileno())
+        need((s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)==before and s.st_nlink==1,"file-changed")
         while (b := f.read(1 << 20)):
             h.update(b)
+        s=os.fstat(f.fileno())
+        need((s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)==before and stamp(p)==before,"file-changed")
     return h.hexdigest()
 
 def check_cold(p):
@@ -62,20 +69,37 @@ def check_cold(p):
 def short(v, n):
     return isinstance(v,str) and len(v)<=n and not any(ord(x)<32 or ord(x)==127 for x in v)
 
-def make_items(cold, previous, projector):
+def project_rows(projector, database):
+    proc=subprocess.run([str(projector),str(database)],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=330,check=False)
+    need(proc.returncode==0 and len(proc.stdout)<256*1024, "cold-source-safe-projection")
+    groups=parse(proc.stdout)
+    need(isinstance(groups,list) and len(groups)==4 and all(isinstance(g,list) for g in groups),"invalid-projection")
+    return [sorted(g,key=pack) for g in groups]
+
+def source_inputs(cold, previous, frozen):
+    return [cold/"automedia.sqlite",cold/"secrets.json",cold/"config.json",
+            cold.parent/"private-files"/"docker-compose.yml",cold.parent/"old-db.sha256",
+            previous,frozen]
+
+def make_items(cold, previous, projector, *, frozen, witness_sha, original_sha):
     p = cold/"automedia.sqlite"
     secret = cold/"secrets.json"
     config = cold/"config.json"
     cronenv = cold.parent/"private-files"/"docker-compose.yml"
     old = cold.parent/"old-db.sha256"
-    inputs = [p,secret,config,cronenv,old,previous]
+    inputs = source_inputs(cold,previous,frozen)
     marks = [stamp(x) for x in inputs]
     check_cold(p)
+    check_cold(frozen)
+    need(p!=frozen and re.fullmatch(r"[0-9a-f]{64}",witness_sha) and re.fullmatch(r"[0-9a-f]{64}",original_sha),"approved-source-required")
     need(secret.stat().st_mode & 0o077 == 0 and secret.stat().st_size <= 8<<20, "source-private-storage")
     prior = parse(previous.read_bytes())
+    need(file_digest(previous)==witness_sha,"witness-digest-mismatch")
     need(prior["Format"]=="automedia-v68-recovery-copy/1" and not any(prior["Tombstones"].values()), "known-deletion-or-unknown-witness")
     expected = re.fullmatch(r"([0-9a-f]{64})\s+\*?data/automedia\.sqlite",old.read_text().strip())
-    need(expected is not None and expected[1] == file_digest(p), "cold-source-digest")
+    need(expected is not None and expected[1] == original_sha == file_digest(p), "cold-source-digest")
+    frozen_sha=prior["V6"]["DatabaseSHA256"]
+    need(re.fullmatch(r"[0-9a-f]{64}",frozen_sha) and frozen_sha==file_digest(frozen),"frozen-source-digest-mismatch")
     need(file_digest(config)==prior["V6"]["ConfigSHA256"], "source-config-mismatch")
     # v6 next_local_cron() uses the container's local timezone. No default fallback.
     zones = re.findall(r'(?m)^\s*TZ:\s*["\']?([A-Za-z_]+/[A-Za-z_/]+)["\']?\s*$',cronenv.read_text())
@@ -90,10 +114,12 @@ def make_items(cold, previous, projector):
         items[k]={"group":group, "sourceId":uid, "title":title,"historicallyEnabled":bool(enabled),"enabled":False,"editVersion":1,**extra}
     # NAS system SQLite rejects innocuous indexed JSON expressions under the
     # secure schema setting. Use the project's pinned SQLite in a static helper.
-    proc=subprocess.run([str(projector),str(p)],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=330,check=False)
-    need(proc.returncode==0 and len(proc.stdout)<256*1024, "cold-source-safe-projection")
-    groups=parse(proc.stdout)
-    need(len(groups)==4,"invalid-projection")
+    groups=project_rows(projector,p)
+    # A SQLite backup can have a different physical digest. Prove equality of
+    # the complete four authorized table projections, not byte equality of
+    # repacked DB files or equivalence of unrelated legacy rows.
+    need(groups==project_rows(projector,frozen),"frozen-projection-mismatch")
+    derivation=sha(pack(groups).encode())
     peers=set(); aliases=set()
     for uid, peer, label, alias, kind, category, trust, en in groups[0]:
         peer=str(peer); a=alias.lower().lstrip("@")
@@ -117,32 +143,52 @@ def make_items(cold, previous, projector):
         add(GROUPS[3],uid,"媒体目录扫描",en,intervalSeconds=sec)
     del vault
     check_cold(p)
+    check_cold(frozen)
     need(marks==[stamp(x) for x in inputs], "source-changed")
     need(tuple(sum(v["group"]==g for v in items.values()) for g in GROUPS)==COUNTS and sum(v["historicallyEnabled"] for v in items.values() if v["group"]==GROUPS[0])==17, "scope-mismatch")
-    scope={"format":"recreate-disabled/1","sourceDb":expected[1],"sourceConfig":file_digest(config),"sourceInstance":prior["V6"]["SourceInstance"],"targetInstance":prior["V7Instance"],"witness":file_digest(previous),"zone":zone,"records":sha(pack(items).encode()),"keys":sorted(items)}
+    scope={"format":"recreate-disabled/2","sourceDb":original_sha,"frozenDb":frozen_sha,"derivation":derivation,"sourceConfig":file_digest(config),"sourceInstance":prior["V6"]["SourceInstance"],"targetInstance":prior["V7Instance"],"witness":witness_sha,"zone":zone,"records":sha(pack(items).encode()),"keys":sorted(items)}
     need(marks==[stamp(x) for x in inputs], "source-changed")
     return items,scope
 
 def run(args):
     cold,target=Path(args.cold),Path(args.target)
-    records,scope=make_items(cold,Path(args.witness),Path(args.projector))
+    inputs=source_inputs(cold,Path(args.witness),Path(args.frozen))
+    initial=[stamp(x) for x in inputs]
+    records,scope=make_items(cold,Path(args.witness),Path(args.projector),frozen=Path(args.frozen),witness_sha=args.witness_sha,original_sha=args.original_sha)
     host=Path("/etc/machine-id").read_bytes()
     def anchor(tag,path):
         return sha(b"AutoMedia-independent-inventory-v1\0"+host+tag.encode()+str(path).encode())
-    need(anchor("v6:cold-"+scope["sourceDb"][:8]+":",cold)==scope["sourceInstance"]
-         and scope["targetInstance"] in {anchor("v7:attached-canonical-volume:",p) for p in (target,target.parent)}, "instance-mismatch")
+    need(anchor("v6:cold-"+scope["sourceDb"][:8]+":",cold)==scope["sourceInstance"], "source-instance-mismatch")
+    need(target.name=="core.db" and target.resolve()==target and scope["targetInstance"]==anchor("v7:attached-canonical-volume:",target.parent), "target-instance-mismatch")
     # Canonical byte spelling matches scope.records. Driver writes solely into
     # its own mkdtemp, populated with SQLite's read-only online backup API.
     req=pack({"records":records,"scope":scope,"approval":args.approval or ""}).encode()
-    proc=subprocess.run([args.projector,"target",str(target)],input=req,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=120)
+    mode={"online-rehearsal":"target-actual","cold-preview":"cold-preview","cold-build":"cold-build"}[args.mode]
+    need((args.mode!="cold-preview" or not args.approval) and (args.mode!="cold-build" or bool(args.approval)),"cold-mode-approval-invalid")
+    proc=subprocess.run([args.projector,mode,str(target),args.container],input=req,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=300)
     need(proc.returncode==0,"target-scope-changed-or-snapshot-invalid")
     out=parse(proc.stdout)
-    return dict(out,scope=dict(zip(GROUPS,COUNTS)),sourceDb=scope["sourceDb"],selectionDigest=sha(pack(scope["keys"]).encode()),zone=scope["zone"],historicalTGEnabled=17)
+    try:
+        check_cold(inputs[0])
+        check_cold(inputs[-1])
+        need(initial==[stamp(x) for x in inputs],"source-changed-during-build")
+    except (Guard,OSError):
+        # Only the new stage created by the trusted local helper may be removed;
+        # never follow redirected or unexpected paths. A failed cleanup is
+        # itself a guard failure; do not emit an installable candidate report.
+        if out.get("outputRetained"):
+            stage=Path(out["candidatePath"])
+            need(stage.name=="core.db.candidate" and stage.parent.parent==target.parent and stage.parent.name.startswith(".am-disabled-install-") and stage.resolve()==stage and stage.parent.stat().st_mode&0o777==0o700 and stage.stat().st_nlink==1,"unverified-stage-not-for-install")
+            stage.unlink()
+            stage.parent.rmdir()
+        raise
+    return dict(out,scope=dict(zip(GROUPS,COUNTS)),sourceDb=scope["sourceDb"],frozenDb=scope["frozenDb"],witness=scope["witness"],derivation=scope["derivation"],recordsDigest=scope["records"],selectionDigest=sha(pack(scope["keys"]).encode()),zone=scope["zone"],historicalTGEnabled=17)
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
-    for arg in ("cold","target","witness","projector"): p.add_argument("--"+arg,required=True)
-    p.add_argument("--approval",help="Exact preview digest, isolated verification only")
+    for arg in ("cold","target","witness","frozen","projector","container","witness-sha","original-sha"): p.add_argument("--"+arg,required=True)
+    p.add_argument("--mode", choices=["online-rehearsal","cold-preview","cold-build"],default="online-rehearsal")
+    p.add_argument("--approval",help="Exact preview digest; only an approved cold build retains a private candidate")
     try: print(pack(run(p.parse_args())))
     except (Guard,ValueError,TypeError,KeyError,OSError,subprocess.SubprocessError) as e:
         print(str(e) if isinstance(e,Guard) else "restore-guard-failed ("+type(e).__name__+")",file=sys.stderr); sys.exit(2)

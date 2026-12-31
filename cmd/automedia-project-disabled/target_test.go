@@ -5,6 +5,7 @@ import (
 	"automedia/internal/storage/db"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,7 +13,22 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	tdcrypto "github.com/gotd/td/crypto"
+	"github.com/gotd/td/session"
 )
+
+func fakeSession() string {
+	var key tdcrypto.Key
+	for i := range key {
+		key[i] = byte(i)
+	}
+	id := key.ID()
+	var m session.StorageMemory
+	_ = (&session.Loader{Storage: &m}).Save(context.Background(), &session.Data{DC: 2, AuthKey: key[:], AuthKeyID: id[:], UserID: 1})
+	raw, _ := m.Bytes(nil)
+	return base64.StdEncoding.EncodeToString(raw)
+}
 
 func exampleProj() projection {
 	rows := map[string]map[string]any{}
@@ -43,7 +59,7 @@ func exampleProj() projection {
 	}
 	sort.Strings(keys)
 	raw, _ := json.Marshal(rows)
-	b, _ := json.Marshal(map[string]any{"format": "recreate-disabled/1", "sourceDb": strings.Repeat("1", 64), "records": hash(raw), "keys": keys, "targetInstance": strings.Repeat("2", 64), "sourceConfig": strings.Repeat("3", 64), "sourceInstance": strings.Repeat("4", 64), "witness": strings.Repeat("5", 64), "zone": "Asia/Shanghai"})
+	b, _ := json.Marshal(map[string]any{"format": "recreate-disabled/2", "sourceDb": strings.Repeat("1", 64), "frozenDb": strings.Repeat("6", 64), "derivation": strings.Repeat("7", 64), "records": hash(raw), "keys": keys, "targetInstance": strings.Repeat("2", 64), "sourceConfig": strings.Repeat("3", 64), "sourceInstance": strings.Repeat("4", 64), "witness": strings.Repeat("5", 64), "zone": "Asia/Shanghai"})
 	return projection{Scope: b, Records: raw}
 }
 func TestCopyOnlyRehearsalAndScope(t *testing.T) {
@@ -68,7 +84,7 @@ func TestCopyOnlyRehearsalAndScope(t *testing.T) {
 	if _, e := settings.New(ds.Core).Bootstrap(ctx, nil); e != nil {
 		t.Fatal(e)
 	}
-	write("telegram_session", "mtproto", "FAKE-SESSION")
+	write("telegram_session", "mtproto", fakeSession())
 	p := exampleProj()
 	path, e := filepath.EvalSymlinks(filepath.Join(dir, "core.db"))
 	if e != nil {
