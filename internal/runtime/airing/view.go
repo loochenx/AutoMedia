@@ -16,12 +16,16 @@ type Gap struct {
 	Episode int `json:"episode"`
 }
 type View struct {
-	State        string `json:"state"`
-	AsOf         string `json:"asOf,omitempty"`
-	Aired        int    `json:"aired"`
-	Held         int    `json:"held"`
-	Unverified   int    `json:"unverified"`
-	Unregistered []Gap  `json:"unregistered"`
+	State            string `json:"state"`
+	AsOf             string `json:"asOf,omitempty"`
+	Aired            int    `json:"aired"`
+	Held             int    `json:"held"`
+	UnmatchedHeld    int    `json:"unmatchedHeld"`
+	WholeWorkHeld    bool   `json:"wholeWorkHeld"`
+	ReviewRequired   bool   `json:"reviewRequired"`
+	UnverifiedAiring int    `json:"unverifiedAiring"`
+	Unverified       int    `json:"unverified"`
+	Unregistered     []Gap  `json:"unregistered"`
 }
 
 func Read(ctx context.Context, d *sql.DB, subID string, now time.Time) (View, error) {
@@ -31,16 +35,25 @@ func Read(ctx context.Context, d *sql.DB, subID string, now time.Time) (View, er
 		return out, err
 	}
 	defer tx.Rollback()
-	var work, manifest, state string
+	var manifest, state string
 	var scope sql.NullInt64
 	var at int64
-	err = tx.QueryRowContext(ctx, `WITH owners AS (`+active+`) SELECT s.work_id,s.season_number,d.payload,d.outcome,d.observed
+	err = tx.QueryRowContext(ctx, `WITH owners AS (`+active+`) SELECT s.season_number,coalesce(d.payload,'[]'),coalesce(d.outcome,'unknown'),coalesce(d.observed,0)
  FROM subscription s JOIN owners a ON a.work=s.work_id AND a.scope IS s.season_number
- JOIN airing_observation d ON d.work_id=a.work AND d.tmdb_id=a.tid AND d.season=-1 WHERE s.id=? AND s.status='active' AND json_valid(s.quality_policy_json)`, subID).Scan(&work, &scope, &manifest, &state, &at)
+ LEFT JOIN airing_observation d ON d.work_id=a.work AND d.tmdb_id=a.tid AND d.season=-1 WHERE s.id=? AND s.status='active' AND json_valid(s.quality_policy_json)`, subID).Scan(&scope, &manifest, &state, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, nil
 	}
 	if err != nil {
+		return out, err
+	}
+	known, holds, whole, err := readKnownScope(ctx, tx, subID)
+	if err != nil {
+		return out, err
+	}
+	out.UnmatchedHeld = len(holds)
+	out.WholeWorkHeld = whole
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM app_config WHERE section='airing_pacing' AND key='challenge_stop') OR EXISTS(SELECT 1 FROM airing_observation WHERE outcome='challenge')`).Scan(&out.ReviewRequired); err != nil {
 		return out, err
 	}
 	fresh := now.Add(-freshness).Unix()
@@ -117,43 +130,54 @@ func Read(ctx context.Context, d *sql.DB, subID string, now time.Time) (View, er
 	}
 	out.AsOf = time.Unix(oldest, 0).UTC().Format(time.RFC3339)
 	rows, err = tx.QueryContext(ctx, `WITH observations AS (
- SELECT s.work_id,o.season season_number,ep.value->>'episode_number' episode_number,ep.value->>'air_date' air_date
+ SELECT s.work_id,o.season season_number,ep.value->>'episode_number' episode_number,ep.value->>'air_date' air_date,coalesce(ep.value->>'disputed',0) disputed
  FROM subscription s JOIN airing_observation m ON m.work_id=s.work_id AND m.season=-1 JOIN json_each(m.payload) j
  JOIN airing_observation o ON o.work_id=m.work_id AND o.tmdb_id=m.tmdb_id AND o.season=j.value->>'n' AND o.observed>=? AND o.outcome IN('complete','partial') AND json_array_length(o.payload)=j.value->>'count'
  JOIN json_each(o.payload) ep WHERE s.id=?)
- SELECT e.season_number,e.episode_number,e.air_date,coalesce(n.air_date,''),
+ SELECT e.season_number,e.episode_number,e.air_date,e.disputed,coalesce(n.air_date,''),
+ coalesce((SELECT CASE WHEN count(DISTINCT h.air_date)>1 THEN 'conflict' ELSE min(h.air_date) END FROM migration_episode_evidence h
+ WHERE h.subscription_id=s.id AND am_creation_utc(h.subscription_created)=am_creation_utc(s.created_at)
+ AND h.work_id=e.work_id AND h.season_number=e.season_number AND h.episode_number=e.episode_number),''),
+
  EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=n.id AND a.status='active' AND trim(a.strm_path)<>''),
- EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=n.id AND a.status IN('unverified','active')),
- `+pipeline.HistoricalHoldSQL+`
+ EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=n.id AND a.status IN('unverified','active'))
  FROM observations e JOIN subscription s ON s.id=? LEFT JOIN media_episode n ON n.work_id=e.work_id AND n.season_number=e.season_number AND n.episode_number=e.episode_number
  WHERE `+pipeline.MatchesScopeSQL+` ORDER BY e.season_number,e.episode_number`, fresh, subID, subID)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
-	today := now.UTC().Add(8 * time.Hour).Format(time.DateOnly)
+	today := airingDay(now)
+	unresolved := map[Gap]bool{}
+	seen := map[Gap]bool{}
 	for rows.Next() {
 		var g Gap
-		var date, local string
-		var present, uncertain, held bool
-		if err = rows.Scan(&g.Season, &g.Episode, &date, &local, &present, &uncertain, &held); err != nil {
+		var date, local, historical string
+		var present, uncertain, disputed bool
+		if err = rows.Scan(&g.Season, &g.Episode, &date, &disputed, &local, &historical, &present, &uncertain); err != nil {
 			return out, err
 		}
-		if local != "" && date != "" && local != date {
-			out.State = "partial"
+		seen[g] = true
+		held := whole || holds[g]
+		if local == "" {
+			local = historical
+		}
+		if disputed || !validDate(date) || (local != "" && local != date && !(validDate(local) && local > today && date > today)) {
+			unresolved[g] = true
 			continue
 		}
-		if !validDate(date) || date > today {
+		if date > today {
 			continue
 		}
 		out.Aired++
-		switch {
-		case present:
-		case held:
+		if held {
 			out.Held++
-		case uncertain:
+			if holds[g] {
+				out.UnmatchedHeld--
+			}
+		} else if !present && uncertain {
 			out.Unverified++
-		default:
+		} else if !present {
 			out.Unregistered = append(out.Unregistered, g)
 		}
 	}
@@ -162,25 +186,76 @@ func Read(ctx context.Context, d *sql.DB, subID string, now time.Time) (View, er
 	if err != nil {
 		return out, err
 	}
-	// If the current manifest omits a native coordinate, the visible subset is
-	// still useful, but must not claim complete coverage of the subscription.
-	if out.State == "complete" {
-		var omitted bool
-		err = tx.QueryRowContext(ctx, `WITH covered AS MATERIALIZED (
- SELECT a.season sn,j.value->>'episode_number' en FROM airing_observation a JOIN json_each(a.payload) j
- JOIN airing_observation d ON d.work_id=a.work_id AND d.season=-1 AND d.tmdb_id=a.tmdb_id
- JOIN json_each(d.payload) m ON m.value->>'n'=a.season
- WHERE a.work_id=? AND a.season>=0
- )
- SELECT EXISTS(SELECT 1 FROM subscription s JOIN media_episode e ON e.work_id=s.work_id
- LEFT JOIN covered v ON v.sn=e.season_number AND v.en=e.episode_number
- WHERE s.id=? AND `+pipeline.MatchesScopeSQL+` AND v.sn IS NULL)`, work, subID).Scan(&omitted)
-		if err != nil {
-			return out, err
-		}
-		if omitted {
-			out.State = "partial"
+	// Every current native/history coordinate must be accounted for. Known
+	// but omitted coordinates are not proof of missing files; count only their
+	// unverified airing evidence. Historical holds remain effective regardless
+	// of the originating subscription instance or TMDB response.
+	for g := range known {
+		if !seen[g] {
+			unresolved[g] = true
 		}
 	}
+	for g := range holds {
+		if !seen[g] {
+			unresolved[g] = true
+		}
+	}
+	out.UnverifiedAiring = len(unresolved)
+	if out.UnverifiedAiring > 0 || out.UnmatchedHeld > 0 || whole {
+		out.State = "partial"
+	}
 	return out, nil
+}
+func readKnownScope(ctx context.Context, tx *sql.Tx, subID string) (map[Gap]bool, map[Gap]bool, bool, error) {
+	known, holds := map[Gap]bool{}, map[Gap]bool{}
+	whole := false
+	// Mirror native and original active-instance historical projection. Keep
+	// hold=0 historical coordinates in completeness even though they do not
+	// participate in anti-duplicate protection.
+	rows, err := tx.QueryContext(ctx, `WITH known AS (
+ SELECT work_id,season_number,episode_number FROM media_episode
+ UNION SELECT h.work_id,h.season_number,h.episode_number
+ FROM migration_episode_evidence h JOIN subscription s ON s.id=h.subscription_id AND s.work_id=h.work_id
+ AND am_creation_utc(h.subscription_created)=am_creation_utc(s.created_at) WHERE s.id=? AND s.status='active'
+ )
+ SELECT e.season_number,e.episode_number FROM subscription s JOIN known e ON s.work_id=e.work_id
+ WHERE s.id=? AND `+pipeline.MatchesScopeSQL, subID, subID)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	for rows.Next() {
+		var g Gap
+		if err = rows.Scan(&g.Season, &g.Episode); err != nil {
+			rows.Close()
+			return nil, nil, false, err
+		}
+		known[g] = true
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, nil, false, err
+	}
+	// Use the same closure as the acquisition guard, including snapshots and
+	// mapped holds from old deleted/archived subscriptions. (0,0) protects an
+	// entire work with unknown coordinates; do not count it as a single episode.
+	rows, err = tx.QueryContext(ctx, `SELECT e.season_number,e.episode_number FROM subscription s
+ JOIN historical_episode_protection e ON e.work_id=s.work_id
+ WHERE s.id=? AND (e.season_number=0 OR (`+pipeline.MatchesScopeSQL+`))`, subID)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var g Gap
+		if err = rows.Scan(&g.Season, &g.Episode); err != nil {
+			return nil, nil, false, err
+		}
+		if g.Season == 0 {
+			whole = true
+		} else {
+			holds[g] = true
+		}
+	}
+	return known, holds, whole, rows.Err()
 }

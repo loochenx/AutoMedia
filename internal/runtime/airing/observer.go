@@ -66,8 +66,8 @@ func (o *Observer) claim(ctx context.Context) (*target, error) {
 		e := tx.QueryRowContext(c, targets+`SELECT t.work,t.tid,t.sn,t.sid,t.cnt,coalesce(o.failures,0),coalesce(o.payload,'[]')
  FROM targets t LEFT JOIN airing_observation o ON o.work_id=t.work AND o.season=t.sn
  WHERE coalesce(o.due,0)<=? AND coalesce(o.leased_until,0)<=?
- AND NOT EXISTS(SELECT 1 FROM app_config WHERE section='airing_pacing' AND key='paused_until' AND CAST(value_json AS INTEGER)>?)
- AND NOT EXISTS(SELECT 1 FROM airing_observation WHERE leased_until>? OR attempted>? OR (outcome IN ('rate_limited','auth') AND due>?))
+ AND NOT EXISTS(SELECT 1 FROM app_config WHERE section='airing_pacing' AND (key='challenge_stop' OR (key='paused_until' AND CAST(value_json AS INTEGER)>?)))
+ AND NOT EXISTS(SELECT 1 FROM airing_observation WHERE leased_until>? OR attempted>? OR outcome='challenge' OR (outcome IN ('rate_limited','auth','endpoint_cooldown') AND due>?))
  ORDER BY coalesce(o.due,0),coalesce((SELECT max(a.attempted) FROM airing_observation a WHERE a.work_id=t.work),0),t.work,t.sn LIMIT 1`, now.Add(-freshness).Unix(), now.Unix(), now.Unix(), now.Unix(), now.Unix(), now.Add(-pacing).Unix(), now.Unix()).Scan(&t.work, &t.id, &t.season, &t.seasonID, &t.count, &t.failures, &t.old)
 		if errors.Is(e, sql.ErrNoRows) {
 			return nil
@@ -123,7 +123,7 @@ func (o *Observer) run(ctx context.Context, t *target) error {
 		var eps []tmdb.AiringEpisode
 		eps, e = o.provider.SeasonAiring(c, t.id, t.season, t.seasonID)
 		if e == nil {
-			payload, state, e = observations(eps, t)
+			payload, state, e = observations(eps, t, o.now())
 		}
 	}
 	now := o.now()
@@ -133,7 +133,19 @@ func (o *Observer) run(ctx context.Context, t *target) error {
 		failures = t.failures + 1
 		state = "failed"
 		next = now.Add(time.Hour << min(failures-1, 5))
+		var endpoint *tmdb.EndpointCooldownError
+		var httpStatus *tmdb.HTTPStatusError
 		switch {
+		case errors.Is(e, tmdb.ErrChallenge):
+			state = "challenge"
+			// The persisted stop, not a countdown or account rotation, is decisive.
+			next = now.Add(cadence)
+		case errors.As(e, &endpoint):
+			state = "endpoint_cooldown"
+			next = maxTime(now.Add(cadence), endpoint.Until)
+		case errors.As(e, &httpStatus) && httpStatus.Code == 405:
+			state = "endpoint_cooldown"
+			next = now.Add(cadence)
 		case errors.Is(e, tmdb.ErrRateLimited):
 			state = "rate_limited"
 			next = now.Add(24 * time.Hour)
@@ -151,7 +163,12 @@ func (o *Observer) run(ctx context.Context, t *target) error {
 	}
 	// Close out on the worker's parent context even when the HTTP deadline elapsed.
 	return o.store.Write(ctx, func(c context.Context, tx *sql.Tx) error {
-		if state == "rate_limited" || state == "auth" {
+		if state == "challenge" {
+			if _, er := tx.ExecContext(c, `INSERT INTO app_config(section,key,value_json,updated_at) VALUES('airing_pacing','challenge_stop','true',?) ON CONFLICT(section,key) DO NOTHING`, now.UTC().Format(time.RFC3339)); er != nil {
+				return er
+			}
+		}
+		if state == "rate_limited" || state == "auth" || state == "endpoint_cooldown" {
 			_, er := tx.ExecContext(c, `INSERT INTO app_config(section,key,value_json,updated_at) VALUES('airing_pacing','paused_until',cast(? as text),?) ON CONFLICT(section,key) DO UPDATE SET value_json=cast(max(cast(value_json AS integer),cast(excluded.value_json AS integer)) AS text),updated_at=excluded.updated_at`, next.Unix(), now.UTC().Format(time.RFC3339))
 			if er != nil {
 				return er
@@ -203,30 +220,72 @@ func validDate(d string) bool {
 	t, e := time.Parse(time.DateOnly, d)
 	return e == nil && t.Year() > 0 && t.Format(time.DateOnly) == d
 }
-func observations(eps []tmdb.AiringEpisode, t *target) ([]byte, string, error) {
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+func airingDay(now time.Time) string { return now.UTC().Add(8 * time.Hour).Format(time.DateOnly) }
+
+// The stored evidence retains the last non-contradictory identity/date and a
+// dispute bit. A disputed row never supplies an aired coordinate. When the
+// provider later agrees with the preserved evidence, that bit may clear.
+type observedEpisode struct {
+	tmdb.AiringEpisode
+	Disputed bool `json:"disputed,omitempty"`
+}
+
+func observations(eps []tmdb.AiringEpisode, t *target, now time.Time) ([]byte, string, error) {
 	if len(eps) != t.count || len(eps) == 0 {
 		return nil, "", tmdb.ErrInvalidResponse
 	}
-	state := "complete"
 	byNum := map[int]tmdb.AiringEpisode{}
+	byID := map[int]bool{}
 	for _, ep := range eps {
-		if ep.Date == "" {
-			state = "partial"
-		} else if !validDate(ep.Date) {
+		if ep.ID < 1 || ep.Show != t.id || ep.Season != t.season || ep.Number < 1 || byNum[ep.Number].ID != 0 || byID[ep.ID] {
 			return nil, "", tmdb.ErrInvalidResponse
 		}
-		byNum[ep.Number] = ep
+		byNum[ep.Number], byID[ep.ID] = ep, true
 	}
-	var prev []tmdb.AiringEpisode
+	var prev []observedEpisode
 	if err := json.Unmarshal([]byte(t.old), &prev); err != nil {
 		return nil, "", err
 	}
+	previous := map[int]observedEpisode{}
+	previousIDs := map[int]int{}
 	for _, v := range prev {
-		n, ok := byNum[v.Number]
-		if !ok || n.ID != v.ID || v.Date != "" && n.Date != v.Date {
+		if _, ok := byNum[v.Number]; !ok {
 			return nil, "", tmdb.ErrInvalidResponse
 		}
+		previous[v.Number] = v
+		previousIDs[v.ID] = v.Number
 	}
-	b, err := json.Marshal(eps)
+	today := airingDay(now)
+	state := "complete"
+	out := make([]observedEpisode, 0, len(eps))
+	for _, ep := range eps {
+		old, ok := previous[ep.Number]
+		v := observedEpisode{AiringEpisode: ep}
+		malformed := ep.Date != "" && !validDate(ep.Date)
+		moved := previousIDs[ep.ID] != 0 && previousIDs[ep.ID] != ep.Number
+		// Only a date still in the future can be safely rescheduled. Contradicting
+		// past/today, removing a verified date, or changing IDs remains disputed.
+		dateConflict := ok && old.Date != "" && old.Date != ep.Date &&
+			!(validDate(old.Date) && old.Date > today && validDate(ep.Date) && ep.Date > today)
+		if malformed || moved || ok && (old.ID != ep.ID || dateConflict) {
+			if ok {
+				v = old
+			} else {
+				v.Date = ""
+			}
+			v.Disputed = true
+		}
+		if v.Disputed || v.Date == "" {
+			state = "partial"
+		}
+		out = append(out, v)
+	}
+	b, err := json.Marshal(out)
 	return b, state, err
 }

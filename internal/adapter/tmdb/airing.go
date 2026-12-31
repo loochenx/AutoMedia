@@ -15,13 +15,22 @@ type RateLimitError struct{ Until time.Time }
 func (e *RateLimitError) Error() string { return ErrRateLimited.Error() }
 func (e *RateLimitError) Unwrap() error { return ErrRateLimited }
 func rateLimit(header string, now time.Time) error {
+	return &RateLimitError{Until: retryUntil(header, now)}
+}
+
+// A 405 is not proof of a challenge. Pause the endpoint independently.
+type EndpointCooldownError struct{ Until time.Time }
+
+func (e *EndpointCooldownError) Error() string { return "tmdb endpoint returned HTTP 405" }
+func (e *EndpointCooldownError) Unwrap() error { return &HTTPStatusError{Code: 405} }
+func retryUntil(header string, now time.Time) time.Time {
 	until := now.Add(24 * time.Hour)
 	if sec, e := strconv.ParseInt(header, 10, 32); e == nil && sec > 0 {
 		until = now.Add(time.Duration(sec) * time.Second)
 	} else if t, e := http.ParseTime(header); e == nil && t.After(now) {
 		until = t
 	}
-	return &RateLimitError{Until: until}
+	return until
 }
 
 type AiringEpisode struct {

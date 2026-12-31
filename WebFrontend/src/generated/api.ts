@@ -8474,6 +8474,10 @@ export interface components {
                 asOf?: string;
                 aired: number;
                 held: number;
+                unmatchedHeld: number;
+                wholeWorkHeld: boolean;
+                reviewRequired: boolean;
+                unverifiedAiring: number;
                 unverified: number;
                 unregistered: {
                     season: number;

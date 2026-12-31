@@ -14923,6 +14923,10 @@
               "state",
               "aired",
               "held",
+              "unmatchedHeld",
+              "wholeWorkHeld",
+              "reviewRequired",
+              "unverifiedAiring",
               "unverified",
               "unregistered"
             ],
@@ -14945,6 +14949,20 @@
                 "minimum": 0
               },
               "held": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "unmatchedHeld": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "wholeWorkHeld": {
+                "type": "boolean"
+              },
+              "reviewRequired": {
+                "type": "boolean"
+              },
+              "unverifiedAiring": {
                 "type": "integer",
                 "minimum": 0
               },
