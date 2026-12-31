@@ -123,7 +123,7 @@ func setupUpgradeRunsTestServer(t *testing.T, shadowMode bool) (*db.DualStore, f
 	return ds, doReq, cleanup
 }
 
-func TestV6UpgradeRunsFullExecutionFlow(t *testing.T) {
+func TestV6UpgradePreviewAndLegacyReceiptWithoutFakeDelivery(t *testing.T) {
 	ds, doReq, cleanup := setupUpgradeRunsTestServer(t, false)
 	defer cleanup()
 
@@ -144,9 +144,9 @@ func TestV6UpgradeRunsFullExecutionFlow(t *testing.T) {
 		t.Fatalf("unexpected created run: %+v", created)
 	}
 
-	// Detail should report trackInspectionEnabled=true & acquisitionEnabled=true
+	// A title alone cannot establish track or file evidence.
 	rec = doReq(http.MethodGet, "/api/v1/upgrade-runs/"+created.ID, nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"trackInspectionEnabled":true`) || !strings.Contains(rec.Body.String(), `"cand_7007_e1_4k"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"trackInspectionEnabled":false`) || !strings.Contains(rec.Body.String(), `"cand_7007_e1_4k"`) {
 		t.Fatalf("run detail = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
@@ -176,7 +176,7 @@ func TestV6UpgradeRunsFullExecutionFlow(t *testing.T) {
 		t.Fatalf("unexpected acquisition ticket: %+v", ticket)
 	}
 
-	// 3. POST acquisition-confirm (202) + idempotent replay + version conflict
+	// Legacy authorizations remain readable, but no new work can be created.
 	op1 := newUUIDv4()
 	if rec := doReq(http.MethodPost, "/api/v1/upgrade-runs/"+created.ID+"/items/"+item1+"/acquisition-confirm", map[string]any{
 		"operationId": op1,
@@ -193,15 +193,13 @@ func TestV6UpgradeRunsFullExecutionFlow(t *testing.T) {
 		"previewId":   ticket.PreviewID,
 		"confirm":     true,
 	})
-	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"state":"authorized"`) {
-		t.Fatalf("acquisition-confirm = %d, body = %s", rec.Code, rec.Body.String())
+	if rec.Code != 409 {
+		t.Fatal(rec.Code)
 	}
-	var acq1 struct {
-		ID    string `json:"id"`
-		State string `json:"state"`
+	acq1 := persistedUpgradeAcqReceipt{OperationID: op1, RunID: created.ID, ItemID: item1, PreviewID: ticket.PreviewID, Version: 1, AcquisitionID: "legacy", State: "authorized"}
+	if err := (&Server{store: ds}).saveUpgradeAcqReceipt(context.Background(), acq1); err != nil {
+		t.Fatal(err)
 	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &acq1)
-
 	// Idempotent replay with same operationId returns same id
 	rec = doReq(http.MethodPost, "/api/v1/upgrade-runs/"+created.ID+"/items/"+item1+"/acquisition-confirm", map[string]any{
 		"operationId": op1,
@@ -209,13 +207,13 @@ func TestV6UpgradeRunsFullExecutionFlow(t *testing.T) {
 		"previewId":   ticket.PreviewID,
 		"confirm":     true,
 	})
-	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), acq1.ID) {
+	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), acq1.AcquisitionID) {
 		t.Fatalf("idempotent acquisition-confirm = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
 	// 4. GET acquisition-operations/{operation_id}
 	rec = doReq(http.MethodGet, "/api/v1/upgrade-runs/"+created.ID+"/acquisition-operations/"+op1+"?previewId="+ticket.PreviewID+"&version=1&itemId="+item1, nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), acq1.ID) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), acq1.AcquisitionID) {
 		t.Fatalf("acquisition receipt = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	if rec := doReq(http.MethodGet, "/api/v1/upgrade-runs/"+created.ID+"/acquisition-operations/"+op1+"?version=99", nil); rec.Code != http.StatusConflict {
@@ -255,62 +253,29 @@ func TestV6UpgradeRunsFullExecutionFlow(t *testing.T) {
 		t.Fatalf("unexpected group ticket: %+v", groupTicket)
 	}
 
-	// 7. POST acquisition-group-confirm (run version is now 2)
+	// The group preview is also read-only.
 	opGroup := newUUIDv4()
 	rec = doReq(http.MethodPost, "/api/v1/upgrade-runs/"+created.ID+"/acquisition-group-confirm", map[string]any{
 		"operationId": opGroup,
-		"version":     2,
+		"version":     1,
 		"previewId":   groupTicket.PreviewID,
 		"confirm":     true,
 	})
-	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"state":"authorized"`) {
-		t.Fatalf("acquisition-group-confirm = %d, body = %s", rec.Code, rec.Body.String())
+	if rec.Code != 409 {
+		t.Fatal(rec.Code)
 	}
-
-	// Verify acquisition_order rows were created in runtime.db (1 single + 2 group = 3)
-	var orderCount int
-	if err := ds.Runtime.ReadDB().QueryRow(`SELECT COUNT(*) FROM acquisition_order WHERE trigger_ref_id = ?`, created.ID).Scan(&orderCount); err != nil || orderCount != 3 {
-		t.Fatalf("expected 3 acquisition_order rows, got %d (err=%v)", orderCount, err)
+	var n int
+	if err := ds.Runtime.ReadDB().QueryRow("SELECT COUNT(*) FROM acquisition_order WHERE trigger_ref_id=?", created.ID).Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
 	}
-
-	// 8. POST inspect-tracks (run version is now 3) + dedupe + job status check
-	rec = doReq(http.MethodPost, "/api/v1/upgrade-runs/"+created.ID+"/items/"+item1+"/inspect-tracks", map[string]any{
-		"operationId":     newUUIDv4(),
-		"version":         3,
-		"candidateFileId": "cand_7007_e1_4k",
-	})
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("inspect-tracks = %d, body = %s", rec.Code, rec.Body.String())
+	rec = doReq(http.MethodPost, "/api/v1/upgrade-runs/"+created.ID+"/items/"+item1+"/inspect-tracks", map[string]any{"operationId": newUUIDv4(), "version": 1, "candidateFileId": "cand_7007_e1_4k"})
+	if rec.Code != 409 {
+		t.Fatal("file name alone is not track evidence")
 	}
-	var insp1 struct {
-		JobID        string `json:"jobId"`
-		Deduplicated bool   `json:"deduplicated"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &insp1)
-	if insp1.JobID == "" || insp1.Deduplicated {
-		t.Fatalf("unexpected first inspect-tracks: %+v", insp1)
-	}
-
-	// Second call deduplicates
-	rec = doReq(http.MethodPost, "/api/v1/upgrade-runs/"+created.ID+"/items/"+item1+"/inspect-tracks", map[string]any{
-		"operationId":     newUUIDv4(),
-		"version":         3,
-		"candidateFileId": "cand_7007_e1_4k",
-	})
-	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"deduplicated":true`) {
-		t.Fatalf("expected deduplicated=true, got %d body=%s", rec.Code, rec.Body.String())
-	}
-
-	// GET /api/v1/jobs/{jobId} returns succeeded
-	rec = doReq(http.MethodGet, "/api/v1/jobs/"+insp1.JobID, nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"succeeded"`) {
-		t.Fatalf("inspect job detail = %d, body = %s", rec.Code, rec.Body.String())
-	}
-
 	// 10. POST confirm: user-owned item2 without confirmOwned=true -> 409
 	if rec := doReq(http.MethodPost, "/api/v1/upgrade-runs/"+created.ID+"/confirm", map[string]any{
 		"operationId": newUUIDv4(),
-		"version":     3,
+		"version":     1,
 		"items": []map[string]any{
 			{"id": item2, "versionId": "ast_7007_e2", "fileId": "cand_7007_e2_4k", "confirmOwned": false},
 		},
@@ -318,26 +283,24 @@ func TestV6UpgradeRunsFullExecutionFlow(t *testing.T) {
 		t.Fatalf("expected 409 when user-owned asset lacks confirmOwned, got %d", rec.Code)
 	}
 
-	// Valid confirm for both system item1 and user item2 (with confirmOwned=true)
+	// Explicit consent cannot substitute for a verified file delivery.
 	confirmOp := newUUIDv4()
 	rec = doReq(http.MethodPost, "/api/v1/upgrade-runs/"+created.ID+"/confirm", map[string]any{
 		"operationId": confirmOp,
-		"version":     3,
+		"version":     1,
 		"items": []map[string]any{
 			{"id": item1, "versionId": "ast_7007_e1", "fileId": "cand_7007_e1_4k", "confirmOwned": false},
 			{"id": item2, "versionId": "ast_7007_e2", "fileId": "cand_7007_e2_4k", "confirmOwned": true},
 		},
 	})
-	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"version":4`) {
-		t.Fatalf("confirm run = %d, body = %s", rec.Code, rec.Body.String())
+	if rec.Code != 409 {
+		t.Fatal("unverified replacement was accepted")
 	}
-
-	// Verify old system asset entered replaced (Recycle Bin) while user asset stayed active, and candidates promoted to active
 	var stE1, stE2, stCand1 string
 	_ = ds.Core.ReadDB().QueryRow(`SELECT status FROM media_asset WHERE id = 'ast_7007_e1'`).Scan(&stE1)
 	_ = ds.Core.ReadDB().QueryRow(`SELECT status FROM media_asset WHERE id = 'ast_7007_e2'`).Scan(&stE2)
 	_ = ds.Core.ReadDB().QueryRow(`SELECT status FROM media_asset WHERE id = 'cand_7007_e1_4k'`).Scan(&stCand1)
-	if stE1 != "replaced" || stE2 != "active" || stCand1 != "active" {
+	if stE1 != "active" || stE2 != "active" || stCand1 != "unverified" {
 		t.Fatalf("unexpected asset statuses after confirm: e1=%s e2=%s cand1=%s", stE1, stE2, stCand1)
 	}
 

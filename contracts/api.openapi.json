@@ -10019,23 +10019,17 @@
       },
       "PackCommit": {
         "properties": {
+          "scanId": {
+            "type": "string"
+          },
           "operationId": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Operationid"
+            "type": "string"
           },
           "selections": {
             "items": {
               "$ref": "#/components/schemas/PackSelection"
             },
-            "maxItems": 1000,
+            "maxItems": 100,
             "title": "Selections",
             "type": "array"
           },
@@ -10046,7 +10040,9 @@
         },
         "required": [
           "url",
-          "selections"
+          "selections",
+          "scanId",
+          "operationId"
         ],
         "title": "PackCommit",
         "type": "object"
@@ -10062,6 +10058,19 @@
             "title": "Filecount",
             "type": "integer"
           },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
           "targetDir": {
             "title": "Targetdir",
             "type": "string"
@@ -10073,7 +10082,8 @@
         },
         "required": [
           "transferId",
-          "targetDir",
+          "state",
+          "error",
           "episodeCount",
           "fileCount"
         ],
@@ -14604,6 +14614,12 @@
       },
       "SubscriptionCreate": {
         "properties": {
+          "futureOnly": {
+            "type": "boolean"
+          },
+          "syncEpisodes": {
+            "type": "boolean"
+          },
           "aliases": {
             "default": "",
             "title": "Aliases",
@@ -14977,6 +14993,9 @@
       "SubscriptionDetail": {
         "additionalProperties": true,
         "properties": {
+          "syncEpisodes": {
+            "type": "boolean"
+          },
           "airingObservation": {
             "type": "object",
             "required": [
@@ -15673,7 +15692,9 @@
                 "enum": [
                   "not_in_library",
                   "not_aired",
-                  "air_date_unknown"
+                  "air_date_unknown",
+                  "missing",
+                  "unverified"
                 ],
                 "type": "string"
               }
@@ -16231,6 +16252,9 @@
       },
       "SubscriptionUpdate": {
         "properties": {
+          "syncEpisodes": {
+            "type": "boolean"
+          },
           "aliases": {
             "anyOf": [
               {
@@ -17082,7 +17106,10 @@
                   "numbering",
                   "confirmation",
                   "prior_download",
-                  "bad_link"
+                  "bad_link",
+                  "dead_link",
+                  "blocked_sibling",
+                  "unsupported"
                 ],
                 "type": "string"
               },

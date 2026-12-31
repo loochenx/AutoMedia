@@ -143,6 +143,16 @@ describe("手动补集", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([["failed", "原文件已变化"], ["succeeded", "2 集已入库。"]])("补集回执 %s 按实际结果展示", async (state, message) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      response(String(input).includes("/pack/operations/")
+        ? { transferId: "pack-1", episodeCount: 2, state, error: state === "failed" ? message : null }
+        : waitingDetail)));
+    renderPage("/subscriptions/sub-1?action=pack&packOp=03ce0437-8ec7-40d7-b774-74fc94854214");
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(/已排队转存/)).not.toBeInTheDocument();
+  });
+
   it("只有原授权号而没有扫描号时也只读核对，不出现新扫描入口", async () => {
     const id = "03ce0437-8ec7-40d7-b774-74fc94854214";
     const requests: { url: string; method: string }[] = [];
@@ -222,11 +232,12 @@ describe("手动补集", () => {
 
     fireEvent.click(commit);
 
-    await screen.findByText("已排队转存");
+    await screen.findByText("已收到转存回执");
     const request = fetchMock.mock.calls.find(([input]) => String(input).includes("/pack/commit"));
     expect(request?.[0]).toContain("/api/v1/subscriptions/sub-1/pack/commit");
     expect(JSON.parse(String((request?.[1] as RequestInit).body))).toEqual({
       operationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      scanId: "job:scan-1",
       url: "https://115.com/s/pack",
       selections: [{ taskId: "task-85", fileId: "fid-85", fileName: "吞噬星空 S01E85 4K.mp4" }],
     });
@@ -254,7 +265,7 @@ describe("手动补集", () => {
     fireEvent.click(await screen.findByLabelText("选中 S01E86"));
     fireEvent.click(screen.getByRole("button", { name: "转存选中的 2 集" }));
 
-    await screen.findByText("已排队转存");
+    await screen.findByText("已收到转存回执");
     const request = fetchMock.mock.calls.find(([input]) => String(input).includes("/pack/commit"));
     const body = JSON.parse(String((request?.[1] as RequestInit).body)) as {
       selections: Array<{ taskId: string }>;
@@ -364,7 +375,7 @@ describe("手动补集", () => {
     fireEvent.click(screen.getByRole("button", { name: "开始扫描" }));
     fireEvent.click(await screen.findByRole("button", { name: "转存选中的 1 集" }));
 
-    await screen.findByText("已排队转存");
+    await screen.findByText("已收到转存回执");
     // 成功提示和地址栏是两次 setState，中间还夹着一次列表刷新。断言不能假定它
     // 们落在同一次提交里——偶尔不落，这个用例就无缘无故红一次。
     await waitFor(() => {

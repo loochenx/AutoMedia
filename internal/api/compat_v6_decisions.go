@@ -13,9 +13,8 @@ import (
 	"time"
 
 	"automedia/internal/adapter/pan115"
-	"automedia/internal/adapter/pansou"
+	"automedia/internal/pipeline"
 	"automedia/internal/runtime/jobcenter"
-	"automedia/internal/storage/pathmap"
 )
 
 type v6TaskContext struct {
@@ -58,7 +57,7 @@ func (s *Server) registerV6DecisionRoutes() {
 	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/cancel", s.withV6Auth(s.handleV6TaskCancel))
 	s.mux.HandleFunc("GET /api/v1/tasks/{taskId}/transfer-files", s.withV6Auth(s.handleV6TaskTransferFiles))
 	s.mux.HandleFunc("GET /api/v1/tasks/{taskId}/prior-file-preflight", s.withV6Auth(s.handleV6TaskPriorFilePreflight))
-	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/confirm-file", s.withV6Auth(s.handleV6TaskShadowWriteAction("confirm_file", "确认转存文件")))
+	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/confirm-file", s.withV6Auth(s.confirmOriginalFile))
 	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/adopt-existing", s.withV6Auth(s.handleV6TaskShadowWriteAction("adopt_existing", "采纳已有文件")))
 	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/replace-source", s.withV6Auth(s.handleV6TaskShadowWriteAction("replace_source", "替换来源重下")))
 	s.mux.HandleFunc("POST /api/v1/tasks/{taskId}/recheck-transfer-files", s.withV6Auth(s.handleV6RecheckOriginal))
@@ -229,6 +228,18 @@ func classifyCoverageKind(coverageLabel string) (string, int) {
 	return "unknown", 0
 }
 
+func selectionBlock(blocked int, state, kind string) (any, any) {
+	switch {
+	case blocked != 0:
+		return "blocked_sibling", "资源与订阅作品不符"
+	case state == "permanent_invalid":
+		return "dead_link", "分享链接已失效"
+	case kind != "pan115_share":
+		return "unsupported", "当前仅支持 115 分享转存"
+	}
+	return nil, nil
+}
+
 func (s *Server) loadTaskCandidates(ctx context.Context, tc v6TaskContext) []map[string]any {
 	out := make([]map[string]any, 0)
 	if s.store == nil || s.store.Runtime == nil || tc.WorkID == "" {
@@ -258,12 +269,7 @@ func (s *Server) loadTaskCandidates(ctx context.Context, tc v6TaskContext) []map
 		}
 		tType := transferTypeForLink(linkType)
 		covKind, covCount := classifyCoverageKind(cov)
-		var blockCode any
-		if blocked == 1 {
-			blockCode = "blocked_sibling"
-		} else if state == "permanent_invalid" {
-			blockCode = "dead_link"
-		}
+		blockCode, blockReason := selectionBlock(blocked, state, linkType)
 		displayName := title
 		if workTitle != "" && cov != "" {
 			displayName = workTitle + " · " + cov
@@ -279,7 +285,7 @@ func (s *Server) loadTaskCandidates(ctx context.Context, tc v6TaskContext) []map
 			"accessCode":                    accessCode,
 			"transferType":                  tType,
 			"transferLabel":                 transferLabelForType(tType),
-			"linkState":                     state,
+			"linkState":                     resourceState(state),
 			"linkCheckApplicable":           linkType == "pan115_share",
 			"coverageKind":                  covKind,
 			"coverageLabel":                 cov,
@@ -288,11 +294,11 @@ func (s *Server) loadTaskCandidates(ctx context.Context, tc v6TaskContext) []map
 			"blocked":                       blocked == 1,
 			"resolveReason":                 reason,
 			"requiresNumberingConfirmation": false,
-			"selectionBlockCode":            blockCode,
-			"selected":                      tc.SelectedResourceID != "" && tc.SelectedResourceID == id,
-			"publishedAt":                   pubAt,
-			"checkedAt":                     checkedAt,
-			"updatedAt":                     updatedAt,
+			"selectionBlockReason":          blockReason, "selectionBlockCode": blockCode,
+			"selected":    tc.SelectedResourceID != "" && tc.SelectedResourceID == id,
+			"publishedAt": pubAt,
+			"checkedAt":   checkedAt,
+			"updatedAt":   updatedAt,
 		})
 	}
 	return out
@@ -307,6 +313,18 @@ const unresolvedTransferDecision = `(t.state='unknown_remote' OR
         JOIN acquisition_order held_order ON held_order.id=held_link.order_id
         WHERE held_link.transfer_id=t.id
           AND held_order.status='waiting_user' AND held_order.failure_code='unknown_remote')))`
+
+const latestSubscriptionDecision = `(o.trigger_type!='subscription' OR o.failure_code='unknown_remote' OR NOT EXISTS(
+ SELECT 1 FROM acquisition_order n WHERE n.trigger_type=o.trigger_type AND n.trigger_ref_id=o.trigger_ref_id AND n.canonical_episode_id=o.canonical_episode_id
+ AND n.status!='cancelled' AND (n.updated_at,n.rowid)>(o.updated_at,o.rowid)))`
+
+func (s *Server) closedSubscriptionDecision(ctx context.Context, sub, work, ep string) (bool, error) {
+	var closed bool
+	err := s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM media_asset WHERE work_id=? AND episode_id=? AND status IN ('active','unverified')) OR EXISTS(
+ SELECT 1 FROM subscription s JOIN media_work w ON w.id=s.work_id LEFT JOIN media_episode e ON e.work_id=s.work_id AND e.id=?
+ WHERE s.id=? AND (s.status!='active' OR s.work_id!=? OR e.id IS NULL OR `+pipeline.HistoricalHoldSQL+` OR (w.media_type!='movie' AND NOT (`+pipeline.MatchesScopeSQL+`))))`, work, ep, ep, sub, work).Scan(&closed)
+	return closed, err
+}
 
 func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -385,7 +403,8 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 			          ORDER BY t.updated_at DESC,t.id ASC LIMIT 1), '')
 			FROM acquisition_order o
 			WHERE o.status IN ('waiting_user', 'failed')
-			ORDER BY o.updated_at DESC, o.id ASC
+ AND `+latestSubscriptionDecision+`
+ ORDER BY o.updated_at DESC, o.id ASC
 		`)
 		if err != nil {
 			unavailable()
@@ -407,7 +426,17 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 					}
 					continue
 				}
-				if archived[trigRef] {
+				if trigType == "subscription" && failCode != "unknown_remote" && s.store.Core != nil {
+					resolved, err := s.closedSubscriptionDecision(ctx, trigRef, workID, epID)
+					if err != nil {
+						unavailable()
+						return
+					}
+					if resolved {
+						continue
+					}
+				}
+				if archived[trigRef] && failCode != "unknown_remote" {
 					continue
 				}
 				kind := "job"
@@ -570,9 +599,9 @@ func (s *Server) loadResourceReviews(ctx context.Context, upgradeOnly bool) []ma
 		return items
 	}
 	query := `
-		SELECT id, work_id, canonical_episode_id, trigger_type, stage, failure_code, failure_reason
-		FROM acquisition_order
-		WHERE status = 'waiting_user'
+		SELECT id, work_id, canonical_episode_id, trigger_type, stage, failure_code, failure_reason,trigger_ref_id
+		FROM acquisition_order o
+		WHERE status = 'waiting_user' AND ` + latestSubscriptionDecision + `
 	`
 	if upgradeOnly {
 		query += ` AND trigger_type IN ('auto_upgrade', 'manual_wash')`
@@ -585,9 +614,14 @@ func (s *Server) loadResourceReviews(ctx context.Context, upgradeOnly bool) []ma
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, workID, epID, trigType, stage, failCode, failReason string
-		if rows.Scan(&id, &workID, &epID, &trigType, &stage, &failCode, &failReason) != nil {
+		var id, workID, epID, trigType, stage, failCode, failReason, sub string
+		if rows.Scan(&id, &workID, &epID, &trigType, &stage, &failCode, &failReason, &sub) != nil {
 			continue
+		}
+		if trigType == "subscription" && failCode != "unknown_remote" && s.store.Core != nil {
+			if closed, err := s.closedSubscriptionDecision(ctx, sub, workID, epID); err != nil || closed {
+				continue
+			}
 		}
 		category := "file_selection"
 		switch {
@@ -855,6 +889,16 @@ func (s *Server) handleV6TaskCandidatesCheck(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) upsertOrderFromTask(ctx context.Context, tx *sql.Tx, tc *v6TaskContext, stage, status, selectedResID, failCode, failReason string, incRetry bool, clearLock bool) error {
+	if status == "queued" && tc.TriggerType == "subscription" {
+		var blocked bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM acquisition_order n JOIN acquisition_order o ON o.id=? WHERE n.trigger_type=o.trigger_type AND n.trigger_ref_id=o.trigger_ref_id AND n.canonical_episode_id=o.canonical_episode_id AND n.status!='cancelled' AND (n.updated_at,n.rowid)>(o.updated_at,o.rowid))`, tc.ID).Scan(&blocked)
+		if err != nil || blocked {
+			return fmt.Errorf("已有更新的订单，请刷新")
+		}
+		if err := s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM media_asset WHERE episode_id=? AND work_id=? AND status IN ('active','unverified'))`, tc.CanonicalEpisodeID, tc.WorkID).Scan(&blocked); err != nil || blocked {
+			return fmt.Errorf("本集已有库存记录，请核对")
+		}
+	}
 	if status == "queued" {
 		if s.store == nil || s.store.Core == nil {
 			return fmt.Errorf("无法核对历史转存记录")
@@ -970,17 +1014,23 @@ func (s *Server) handleV6TaskSelectCandidate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var candTitle, linkState string
+	if tc.TriggerType == "subscription" && s.store.Core != nil {
+		if closed, err := s.closedSubscriptionDecision(r.Context(), tc.TriggerRefID, tc.WorkID, tc.CanonicalEpisodeID); err != nil || closed {
+			WriteJSON(w, 409, map[string]string{"detail": "订阅范围或库存已变化，请刷新后查看"})
+			return
+		}
+	}
+	var candTitle, linkState, kind string
 	var blocked int
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-		`SELECT title, link_state, blocked FROM discovered_resource WHERE id = ? AND work_id=?`, candID, tc.WorkID,
-	).Scan(&candTitle, &linkState, &blocked)
+		`SELECT title, link_state, blocked,link_type FROM discovered_resource WHERE id = ? AND work_id=?`, candID, tc.WorkID,
+	).Scan(&candTitle, &linkState, &blocked, &kind)
 	if err != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "候选资源不存在"})
 		return
 	}
-	if blocked == 1 || linkState == "permanent_invalid" {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "候选资源已被拦截或已失效，请重新选择"})
+	if _, why := selectionBlock(blocked, linkState, kind); why != nil {
+		WriteJSON(w, 409, map[string]any{"detail": why})
 		return
 	}
 
@@ -1235,17 +1285,41 @@ func (s *Server) handleV6TaskTransferFiles(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"taskId":   tc.ID,
-		"files":    files,
-		"verified": false,
-		"recovery": map[string]any{
-			"taskId": tc.ID, "taskVersion": tc.UpdatedAt, "transferId": emptyToNil(latestID), "transferVersion": emptyToNil(latestVersion),
-			"status": "blocked", "reasonCode": "read_only", "reason": "当前仅可查看已保存的转存记录，未核验远端文件。",
-			"canReplaceSource": false, "canRecheckFiles": false, "confirmableFileIds": []string{},
-		},
-		"shadowMode": s.isShadowMode(),
-	})
+	can := !s.isShadowMode() && s.orch != nil && tc.Status == "waiting_user" && tc.FailureCode == "unknown_remote" && s.orch.CanRecheck(r.Context(), latestID, latestVersion)
+	ids := []string{}
+	status, reason := "blocked", "仅可查看保存的记录，尚未核实原文件"
+	reasonCode := "read_only"
+	if can {
+		reasonCode = ""
+		ids = s.orch.Confirmable(r.Context(), tc.ID, latestID, latestVersion)
+		reason = "请重新读取原目录，核对文件名与集号"
+		if len(ids) > 0 {
+			status = "choose_file"
+			reason = "确认后将移动原目录中的文件并写入 STRM，不重复转存"
+		}
+		current := files[:0]
+		for _, f := range files {
+			if f["transferId"] == latestID {
+				current = append(current, f)
+			}
+		}
+		files = current
+	}
+	WriteJSON(w, 200, map[string]any{"taskId": tc.ID, "files": files, "verified": len(ids) > 0, "shadowMode": s.isShadowMode(),
+		"recovery": map[string]any{"taskId": tc.ID, "taskVersion": tc.UpdatedAt, "transferId": emptyToNil(latestID), "transferVersion": emptyToNil(latestVersion), "status": status, "reason": reason, "reasonCode": reasonCode, "canReplaceSource": false, "canRecheckFiles": can, "confirmableFileIds": ids}})
+}
+
+func (s *Server) confirmOriginalFile(w http.ResponseWriter, r *http.Request) {
+	var req struct{ TaskVersion, TransferVersion, FileID string }
+	tc, ok := s.resolveTaskContext(r.Context(), r.PathValue("taskId"))
+	if ok && !s.isShadowMode() && json.NewDecoder(r.Body).Decode(&req) == nil && req.TaskVersion == tc.UpdatedAt && req.TransferVersion != "" {
+		var tr string
+		if s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `SELECT t.id FROM transfer_execution t JOIN order_transfer_link l ON l.transfer_id=t.id WHERE l.order_id=? AND t.updated_at=? AND t.state='unknown_remote'`, tc.ID, req.TransferVersion).Scan(&tr) == nil && s.orch.ConfirmFile(r.Context(), tc.ID, tr, req.TransferVersion, req.TaskVersion, req.FileID) == nil {
+			WriteJSON(w, 202, map[string]string{"id": tc.ID, "jobId": "media:" + tc.ID, "state": "pending_organize"})
+			return
+		}
+	}
+	s.handleV6TaskShadowWriteAction("confirm_file", "确认转存文件")(w, r)
 }
 
 func (s *Server) handleV6TaskPriorFilePreflight(w http.ResponseWriter, r *http.Request) {
@@ -1502,7 +1576,7 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 	subReq, subDeliv, upgReq, upgDeliv, upgRev := 0, 0, 0, 0, 0
 
 	lRows, lErr := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
-		SELECT o.id, o.work_id, o.canonical_episode_id, o.trigger_type, o.status, o.failure_code,o.updated_at
+		SELECT o.id, o.work_id, o.canonical_episode_id, o.trigger_type, o.status, o.failure_code,o.updated_at,o.trigger_ref_id
 		FROM acquisition_order o
 		JOIN order_transfer_link l ON l.order_id = o.id
 		WHERE l.transfer_id = ?
@@ -1518,8 +1592,8 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 	{
 		defer lRows.Close()
 		for lRows.Next() {
-			var oid, wid, epID, trigType, oStatus, oFailCode, orderVersion string
-			if lRows.Scan(&oid, &wid, &epID, &trigType, &oStatus, &oFailCode, &orderVersion) != nil {
+			var oid, wid, epID, trigType, oStatus, oFailCode, orderVersion, sub string
+			if lRows.Scan(&oid, &wid, &epID, &trigType, &oStatus, &oFailCode, &orderVersion, &sub) != nil {
 				unavailable()
 				return
 			}
@@ -1561,7 +1635,7 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 				"state":               oStatus,
 				"failure_code":        emptyToNil(oFailCode),
 				"delivery_receipt_id": emptyToNil(receipt),
-				"taskVersion":         orderVersion,
+				"taskVersion":         orderVersion, "subscriptionId": sub,
 			})
 		}
 		if lRows.Err() != nil {
@@ -1574,16 +1648,22 @@ func (s *Server) handleV6TransferDetail(w http.ResponseWriter, r *http.Request) 
 		singleEpisode = linked[0]["episode"]
 	}
 
-	// No credential binding is persisted in runtime v1. Do not enable a
-	// provider-read command merely because the old record has a CID.
+	canRecheck := hasHeldOrder && s.orch != nil && s.orch.CanRecheck(r.Context(), id, version)
+	if canRecheck {
+		for _, item := range linked {
+			if item["failure_code"] == "unknown_remote" {
+				item["canConfirm"] = len(s.orch.Confirmable(r.Context(), item["id"].(string), id, version)) > 0
+			}
+		}
+	}
 	var recheckBlockReason any
-	if state == "unknown_remote" || ((state == "failed" || state == "cancelled") && errCode == "unknown_remote") || (state == "polling" && hasHeldOrder) {
+	if !canRecheck && (state == "unknown_remote" || errCode == "unknown_remote" || state == "polling" && hasHeldOrder) {
 		recheckBlockReason = "original_account_unproven"
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"id":                 id,
 		"work_title":         workTitle,
-		"canRecheck":         false,
+		"canRecheck":         canRecheck,
 		"recheckBlockReason": recheckBlockReason,
 		"transferVersion":    version,
 		"failureCategory":    emptyToNil(localTransferFailureCategory(errMessage)),
@@ -1616,190 +1696,3 @@ func (s *Server) subscriptionExists(ctx context.Context, subID string) bool {
 	_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM subscription WHERE id = ?)`, subID).Scan(&exists)
 	return exists == 1
 }
-
-func (s *Server) handleV6PackScanResume(w http.ResponseWriter, r *http.Request) {
-	subID := r.PathValue("id")
-	if !s.subscriptionExists(r.Context(), subID) {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"scan": nil,
-	})
-}
-
-func (s *Server) handleV6PackScanStart(w http.ResponseWriter, r *http.Request) {
-	subID := r.PathValue("id")
-	if !s.subscriptionExists(r.Context(), subID) {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
-		return
-	}
-	var req struct {
-		URL string `json:"url"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.URL) == "" {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "请输入有效的分享链接"})
-		return
-	}
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式已保护：整包扫描需读取 115 分享链接，当前实例已禁用 115 交互",
-		})
-		return
-	}
-	if s.store == nil || s.store.Runtime == nil {
-		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "运行态存储未就绪"})
-		return
-	}
-	jobID := "pack_" + randomHex(8)
-	now := time.Now().UTC().Format(time.RFC3339)
-	payload, _ := json.Marshal(map[string]any{"subscriptionId": subID, "url": strings.TrimSpace(req.URL)})
-	err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO job_run (id, lane, job_kind, payload_json, status, priority, created_at, updated_at)
-			VALUES (?, 'express', 'pack_scan', ?, 'queued', 50, ?, ?)
-		`, jobID, string(payload), now, now)
-		return err
-	})
-	if err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"jobId": jobID,
-	})
-}
-
-func (s *Server) handleV6PackScanStatus(w http.ResponseWriter, r *http.Request) {
-	subID := r.PathValue("id")
-	jobID := r.PathValue("jobId")
-	if !s.subscriptionExists(r.Context(), subID) {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
-		return
-	}
-	if s.store == nil || s.store.Runtime == nil {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "扫描作业不存在"})
-		return
-	}
-	var status, lastErr string
-	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-		`SELECT status, COALESCE(last_error, '') FROM job_run WHERE id = ? AND job_kind = 'pack_scan'`,
-		jobID,
-	).Scan(&status, &lastErr)
-	if err != nil {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "扫描作业不存在"})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"state":    status,
-		"detail":   nil,
-		"error":    emptyToNil(lastErr),
-		"preview":  nil,
-		"progress": nil,
-	})
-}
-
-func (s *Server) handleV6PackCommit(w http.ResponseWriter, r *http.Request) {
-	subID := r.PathValue("id")
-	if !s.subscriptionExists(r.Context(), subID) {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
-		return
-	}
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式已保护：整包转存提交需写入 115 网盘，当前实例已禁用 115 写操作",
-		})
-		return
-	}
-	var req struct {
-		URL         string           `json:"url"`
-		OperationID string           `json:"operationId"`
-		Selections  []map[string]any `json:"selections"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.URL) == "" {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "整包提交参数无效"})
-		return
-	}
-	// The legacy pack ledger records a whole share; it cannot prove that a
-	// per-file subset is all the provider will receive. A queue entry must not
-	// be fabricated for a subscription scope containing held historical gaps.
-	var held bool
-	if err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM subscription s JOIN historical_episode_protection e ON e.work_id=s.work_id
- WHERE s.id=?)`, subID).Scan(&held); err != nil || held {
-		WriteJSON(w, 422, map[string]string{"detail": "无法确认整包是否涉及未核实的历史转存，未提交"})
-		return
-	}
-	opID := strings.TrimSpace(req.OperationID)
-	if opID == "" {
-		opID = "op_" + randomHex(8)
-	}
-	if s.store.Runtime == nil || s.effectiveConfig.Revision < 1 {
-		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "配置或运行记录不可用，未提交"})
-		return
-	}
-	transferID := "tr_" + randomHex(8)
-	target := pathmap.IsolatedTempDir(s.effectiveConfig.String("tempDir"), transferID)
-	now := time.Now().UTC().Format(time.RFC3339)
-	var inserted int64
-	err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `
-			INSERT INTO transfer_execution (
-				id, provider, transfer_mode, canonical_link_key, source_url, idempotency_key,
-				isolated_dir_path, state, created_at, updated_at
-			) VALUES (?, 'pan115', 'share_receive', ?, ?, ?, ?, 'preparing', ?, ?)
-			ON CONFLICT(idempotency_key) DO NOTHING
-		`, transferID, strings.TrimSpace(req.URL), strings.TrimSpace(req.URL), "pack:"+opID, target, now, now)
-		if err != nil {
-			return err
-		}
-		inserted, err = res.RowsAffected()
-		return err
-	})
-	if err != nil {
-		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "无法确认提交结果，请查看原操作记录"})
-		return
-	}
-	if inserted != 1 {
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "这次操作已有记录，未重复提交"})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"episodeCount": len(req.Selections),
-		"fileCount":    len(req.Selections),
-		"targetDir":    target,
-		"transferId":   transferID,
-	})
-}
-
-func (s *Server) handleV6PackOperationStatus(w http.ResponseWriter, r *http.Request) {
-	subID := r.PathValue("id")
-	opID := strings.TrimSpace(r.PathValue("operationId"))
-	if !s.subscriptionExists(r.Context(), subID) {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
-		return
-	}
-	if s.store == nil || s.store.Runtime == nil || opID == "" {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "整包操作不存在"})
-		return
-	}
-	var transferID string
-	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-		`SELECT id FROM transfer_execution WHERE idempotency_key = ? OR id = ? LIMIT 1`,
-		"pack:"+opID, opID,
-	).Scan(&transferID)
-	if err != nil {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "整包操作不存在"})
-		return
-	}
-	var epCnt int
-	_ = s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-		`SELECT COUNT(*) FROM order_transfer_link WHERE transfer_id = ?`, transferID,
-	).Scan(&epCnt)
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"transferId":   transferID,
-		"episodeCount": epCnt,
-	})
-}
-
-// Keep unused import check satisfied if pansou is used via s.getPansouClient().
-var _ = (*pansou.Client)(nil)

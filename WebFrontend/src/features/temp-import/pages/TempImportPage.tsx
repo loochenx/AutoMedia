@@ -215,7 +215,7 @@ export function TempImportPage() {
       />
       <ReviewNextLink />
       {preflight && <Dialog title="检查入库范围" presentation="sheet" onClose={() => setPreflight(false)}>
-        <p className="break-all">扫描 {manualPath}。作品、季集明确且无冲突的文件会自动入库；其余进入待办。不会覆盖或回收文件。</p>
+        <p className="break-all">扫描 {manualPath} 的直属文件。能唯一对应订阅已播缺集且无冲突的文件会自动入库，其他文件和子目录保留在原处。</p>
         <Button type="button" variant="ghost" disabled={sources.isFetching} onClick={() => void sources.refetch()}>
           {sources.isFetching ? "正在读取目录…" : "仅读取一级目录"}
         </Button>
@@ -266,7 +266,7 @@ export function TempImportPage() {
             )}
             {current.error && <p className="op-failed">{current.error}</p>}
             <p role="status">
-              已入库 {current.counts?.imported ?? 0} 组 · 待处理 {needsAttention} 组 · 失败 {current.counts?.failed ?? 0} 组
+              已入库 {current.counts?.imported ?? 0} 组 · 待处理 {needsAttention} 组 · 失败 {current.counts?.failed ?? 0} 组{current.counts?.unsupported ? ` · 保留原处 ${current.counts.unsupported} 组` : ""}
               {!!current.counts?.queued && ` · ${current.counts.queued} 组入库中`}
             </p>
             {(["discovered", "auto_ready", "recycle", "unsupported"] as const).some(key => (current.counts?.[key] ?? 0) > 0) && (
@@ -313,7 +313,7 @@ export function TempImportPage() {
                         {group.reason ? ` · ${group.reason}` : ""}
                       </p>
                     </div>
-                    {canonical &&
+                    {group.readOnly ? null : canonical &&
                     ["needs_identification", "recycle"].includes(group.status) &&
                     params.get("pending") !== `import:${runId}:${group.groupId}` ? (
                       <Button asChild variant="outline"><Link
@@ -332,7 +332,7 @@ export function TempImportPage() {
                       </Button>
                     )}
                   </div>
-                  {openGroup === group.groupId &&
+                  {!group.readOnly && openGroup === group.groupId &&
                     (!canonical ||
                       !["needs_identification", "recycle"].includes(group.status) ||
                       params.get("pending") === `import:${runId}:${group.groupId}`) &&

@@ -16,6 +16,7 @@ import (
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/identity"
 	"automedia/internal/pipeline"
+	"automedia/internal/runtime/airing"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/runtime/logbuf"
 	"automedia/internal/storage/db"
@@ -123,7 +124,7 @@ func (o *Orchestrator) RecoverInterrupted(ctx context.Context) error {
 			`UPDATE acquisition_order SET status='failed',active_lock_key=NULL,failure_code='interrupted',
             failure_reason='上次任务已中断，请核对后重试',updated_at=? WHERE trigger_type='subscription' AND status IN ('queued','running')`,
 			`UPDATE job_run SET status='failed',last_error='服务重启，原任务已中断',updated_at=?
-             WHERE job_kind IN ('subscription_reconcile','telegram_sync','telegram_index_recent') AND status IN ('queued','running')`,
+             WHERE job_kind IN ('subscription_reconcile','telegram_sync','telegram_index_recent','pack_scan','temp_import_run','strm_generate_apply','metadata_rebuild','library_scrape','pack_delivery','confirm_file') AND status IN ('queued','running')`,
 		}
 		for _, q := range statements {
 			if _, err := tx.ExecContext(ctx, q, now); err != nil {
@@ -189,11 +190,22 @@ func (o *Orchestrator) Start() {
 		defer close(o.doneCh)
 		ticker := time.NewTicker(o.cfg.Interval)
 		defer ticker.Stop()
+		// Align calendar jobs with the same wall-clock minute shown by the UI.
+		timer := time.NewTimer(time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)))
+		defer timer.Stop()
 
 		for {
 			select {
 			case <-o.stopCh:
 				return
+			case <-timer.C:
+				now := time.Now()
+				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				if err := o.runSchedules(ctx, now); err != nil {
+					slog.Warn("calendar scheduling failed", "error", err)
+				}
+				cancel()
+				timer.Reset(time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)))
 			case <-ticker.C:
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 				if err := o.enqueueAiring(ctx); err != nil {
@@ -201,9 +213,6 @@ func (o *Orchestrator) Start() {
 				}
 				if err := o.enqueueTelegram(ctx); err != nil {
 					slog.Warn("telegram scheduling failed", "error", err)
-				}
-				if _, err := o.EnqueueSweepAll(ctx); err != nil {
-					slog.Warn("periodic subscription sweep failed", "error", err)
 				}
 				cancel()
 			}
@@ -245,9 +254,10 @@ func (o *Orchestrator) EnqueueReconcile(ctx context.Context, subID string, lane 
 }
 
 type orderScope struct {
-	id, episode string
-	selected    *pansou.ResourceHit
-	episodes    map[string]bool // immutable selected gap-prewarm targets; nil means ordinary reconcile
+	scheduledRefresh bool
+	id, episode      string
+	selected         *pansou.ResourceHit
+	episodes         map[string]bool // immutable selected gap-prewarm targets; nil means ordinary reconcile
 }
 
 // EnqueueOrder preserves the original reservation, target and selected source through execution.
@@ -485,7 +495,7 @@ func (o *Orchestrator) EnqueuePrewarmBatch(ctx context.Context, limit int, trigg
 	count := 0
 	var firstJobID string
 	for _, id := range subIDs {
-		if jid, err := o.EnqueueReconcile(ctx, id, jobcenter.LaneUnattended, "prewarm"); err == nil {
+		if jid, err := o.enqueue(ctx, id, jobcenter.LaneUnattended, "prewarm", orderScope{scheduledRefresh: triggerSource == "scheduled"}); err == nil {
 			if firstJobID == "" {
 				firstJobID = jid
 			}
@@ -501,6 +511,17 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	defer func() { o.releaseQueuedOrder(scope.id, "waiting_resource", releaseReason) }()
 	_ = o.markJobStatus(ctx, jobID, "running", "", nil)
 
+	if triggerSource == "scheduled" || scope.scheduledRefresh {
+		key := "subscription.reconcile"
+		if scope.scheduledRefresh {
+			key = "resource.refresh"
+		}
+		v, err := o.schedule(ctx, key)
+		if err != nil || !v.Enabled {
+			_ = o.markJobStatus(ctx, jobID, "cancelled", "定时已停用或配置不可用", nil)
+			return err
+		}
+	}
 	var workID, title, mediaType, subStatus, qualityPolicyJSON string
 	var tmdbID int
 	var year, seasonNum sql.NullInt64
@@ -535,6 +556,12 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 		var policy map[string]any
 		if json.Unmarshal([]byte(qualityPolicyJSON), &policy) == nil {
 			category, _ = policy["category"].(string)
+			if policy["syncEpisodes"] == true && mediaType == "tv" && !o.cfg.ShadowMode && triggerSource != "prewarm" && scope.id == "" {
+				if err := airing.Register(ctx, o.store.Core, subID, time.Now()); err != nil {
+					_ = o.markJobStatus(ctx, jobID, "failed", "核对新增分集失败", nil)
+					return err
+				}
+			}
 		}
 	}
 
@@ -633,9 +660,10 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	blockedHits := 0
 	deliveredCount := 0
 	var chaseErr error
-	if scope.episodes != nil && len(planned) > 0 && o.pansou == nil {
+	if scope.selected == nil && o.pansou == nil && (triggerSource == "prewarm" || len(planned) > 0 && !o.cfg.ShadowMode) {
 		// Registration is not proof of a completed search.
 		chaseErr = fmt.Errorf("盘搜未配置，本次未执行补搜")
+		releaseReason = chaseErr.Error()
 	}
 	sampleHits := make([]string, 0, 3)
 	matchedResources := make([]pansou.ResourceHit, 0)
@@ -839,7 +867,7 @@ func (o *Orchestrator) persistDiscoveredResources(ctx context.Context, workID, w
 					resolve_reason = excluded.resolve_reason,
 					coverage_label = excluded.coverage_label,
 					published_at = CASE WHEN excluded.published_at != '' THEN excluded.published_at ELSE discovered_resource.published_at END,
-					updated_at = excluded.updated_at
+					updated_at = excluded.updated_at WHERE discovered_resource.resolve_reason!='manual_binding'
 			`, id, workID, workTitle, subID, r.Hit.Title, r.Hit.Link, r.Hit.Password,
 				r.Hit.LinkType, r.Hit.Source, matchedInt, blockedInt, r.ResolveReason,
 				r.CoverageLabel, r.LinkState, r.Hit.PublishedAt, now, now); err != nil {

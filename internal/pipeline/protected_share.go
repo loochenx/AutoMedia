@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"automedia/internal/adapter/pan115"
 	"automedia/internal/adapter/storage"
 	"automedia/internal/identity"
 )
@@ -20,6 +21,10 @@ var explicitSingle = regexp.MustCompile(`(?i)^[ ._-]+(?:[12][0-9]{3}[ ._-]+)?S([
 func protectedShareCoordinate(w identity.WorkContext, source string, f storage.RemoteFile) (string, bool) {
 	if f.IsDir || !isVideoFileName(f.Name) || strings.ContainsAny(f.Name, "/\\\x00") {
 		return "", false
+	}
+	if w.MediaType == "movie" {
+		result := identity.ResolveDeterministically(w, identity.ResolveInput{SourceOrigin: source, RawText: f.Name})
+		return result.CanonicalEpisodeID, result.Matched && result.CanonicalEpisodeID != ""
 	}
 	for _, title := range []string{w.Title, w.OriginalTitle} {
 		if title == "" || len(f.Name) <= len(title) || !strings.EqualFold(f.Name[:len(title)], title) {
@@ -43,6 +48,26 @@ func protectedShareCoordinate(w identity.WorkContext, source string, f storage.R
 	return "", false
 }
 
+func ManualCoordinate(w identity.WorkContext, f storage.RemoteFile) (string, bool) {
+	return protectedShareCoordinate(w, "manual", f)
+}
+
+func (e *Executor) InspectShare(ctx context.Context, link string) ([]storage.RemoteFile, error) {
+	reader, ok := e.acquirer.(interface {
+		InspectShare(context.Context, string) ([]storage.RemoteFile, error)
+	})
+	if !ok || e.coord == nil {
+		return nil, storage.ErrShareSelectionUnproven
+	}
+	var files []storage.RemoteFile
+	err := e.coord.Do(ctx, pan115.PriorityP05Express, func(c context.Context) error {
+		var err error
+		files, err = reader.InspectShare(c, link)
+		return err
+	})
+	return files, err
+}
+
 func selectProtectedFiles(ctx context.Context, req BatchExecutionRequest, files []storage.RemoteFile, validate func(context.Context, EpisodeOrderTarget) error) ([]string, error) {
 	// Use only observed, leaf IDs. Pick at most one version per authorized
 	// coordinate so a bundled share cannot smuggle unrelated episodes.
@@ -58,6 +83,12 @@ func selectProtectedFiles(ctx context.Context, req BatchExecutionRequest, files 
 		t, wanted := req.Targets[ep]
 		if !wanted || t.CanonicalEpisodeID != ep {
 			continue
+		}
+		if len(req.SelectedFiles) > 0 {
+			expected, ok := req.SelectedFiles[ep]
+			if !ok || expected.RemoteID != f.RemoteID || expected.Name != f.Name || expected.SizeBytes != f.SizeBytes {
+				continue
+			}
 		}
 		if err := validate(ctx, t); err != nil {
 			return nil, err

@@ -1,3 +1,4 @@
+import { TransferFilePicker } from "../../subscriptions/components/TransferFilePicker";
 import { Button } from "@/components/ui/button";
 import { CardSection } from "@/components/ui/card";
 import { EpisodeFactsDisclosure } from "../../jobs/components/TransferFacts";
@@ -33,6 +34,8 @@ type Batch = {
   linked: {
     id: string;
     taskVersion?: string;
+    subscriptionId?: string;
+    canConfirm?: boolean;
     season: number;
     episode: number;
     state: string;
@@ -64,6 +67,7 @@ const failureReasons: Record<string, string> = {
 
 export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id: string; onRun?: (run: string) => void; initiallyOpen?: boolean }) {
   const [open, setOpen] = useState(initiallyOpen);
+  const [accepted, setAccepted] = useState("");
   const batch = useQuery({
     queryKey: ["upgrade", "transfer-detail", id],
     enabled: open,
@@ -106,6 +110,7 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
           {info.state === "polling" && <p role="status">{pending
             ? "转存结果尚未确认。请在原 115 账号查看下载记录，不要重复转存。"
             : "转存记录仍在处理中，无需重新提交。"}</p>}
+          {accepted && <p role="status">已提交原文件核验。<Link to={"/jobs/" + encodeURIComponent(accepted)}>查看入库进度</Link></p>}
           {uncertain && <CardSection aria-label="核对转存">
             <p>转存结果尚未确认，请勿重复提交。</p>
             {info.canRecheck && pending?.taskVersion && info.transferVersion
@@ -134,6 +139,10 @@ export function TransferBatchDetails({ id, onRun, initiallyOpen = false }: { id:
                     </span>
                     {terminal && <Link to={"/jobs/" + encodeURIComponent("media:" + item.id)}>查看关联任务</Link>}
                     <EpisodeFactsDisclosure taskId={item.id} batchId={id}/>
+                    {item.canConfirm && item.subscriptionId && !accepted && <TransferFilePicker single
+                      taskId={item.id} expectedTransferId={id} coordinate={{subscriptionId:item.subscriptionId,season:item.season,episode:item.episode}}
+                      onConfirmed={receipt => setAccepted(receipt.jobId)} onSelectTask={() => undefined}
+                      onDone={async () => { await batch.refetch(); }} />}
                   </li>
                 ))}
               </ul>

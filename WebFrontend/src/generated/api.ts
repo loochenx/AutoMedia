@@ -7040,8 +7040,8 @@ export interface components {
         };
         /** PackCommit */
         PackCommit: {
-            /** Operationid */
-            operationId?: string | null;
+            scanId: string;
+            operationId: string;
             /** Selections */
             selections: components["schemas"]["PackSelection"][];
             /** Url */
@@ -7053,8 +7053,10 @@ export interface components {
             episodeCount: number;
             /** Filecount */
             fileCount: number;
+            error: string | null;
+            state: string;
             /** Targetdir */
-            targetDir: string;
+            targetDir?: string;
             /** Transferid */
             transferId: string;
         } & {
@@ -8418,6 +8420,8 @@ export interface components {
         };
         /** SubscriptionCreate */
         SubscriptionCreate: {
+            futureOnly?: boolean;
+            syncEpisodes?: boolean;
             /**
              * Aliases
              * @default
@@ -8513,6 +8517,7 @@ export interface components {
         };
         /** SubscriptionDetail */
         SubscriptionDetail: {
+            syncEpisodes?: boolean;
             airingObservation?: {
                 /** @enum {string} */
                 state: "unknown" | "partial" | "complete" | "stale";
@@ -8674,7 +8679,7 @@ export interface components {
             /** Season */
             season: number;
             /** Status */
-            status: components["schemas"]["TaskState"] | ("not_in_library" | "not_aired" | "air_date_unknown");
+            status: components["schemas"]["TaskState"] | ("not_in_library" | "not_aired" | "air_date_unknown" | "missing" | "unverified");
             /** Taskid */
             taskId?: string | null;
             /** Title */
@@ -8811,6 +8816,7 @@ export interface components {
         };
         /** SubscriptionUpdate */
         SubscriptionUpdate: {
+            syncEpisodes?: boolean;
             /** Aliases */
             aliases?: string | null;
             /** Category */
@@ -9030,7 +9036,7 @@ export interface components {
             /** Selected */
             selected: boolean;
             /** Selectionblockcode */
-            selectionBlockCode?: ("invalid_context" | "numbering" | "confirmation" | "prior_download" | "bad_link") | null;
+            selectionBlockCode?: ("invalid_context" | "numbering" | "confirmation" | "prior_download" | "bad_link" | "dead_link" | "blocked_sibling" | "unsupported") | null;
             /** Selectionblockreason */
             selectionBlockReason?: string | null;
             /** Sharehash */

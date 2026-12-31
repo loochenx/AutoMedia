@@ -39,6 +39,9 @@ type AiringEpisode struct {
 	Season int    `json:"season_number"`
 	Number int    `json:"episode_number"`
 	Date   string `json:"air_date"`
+	// Only the explicit catalog refresh uses these. Observation snapshots omit them.
+	Name    string `json:"-"`
+	Runtime int    `json:"-"`
 }
 
 // AiringManifest reads only season identities/counts, without translations or
@@ -50,8 +53,11 @@ func (c *Client) AiringManifest(ctx context.Context, id int) (TVDetails, error) 
 		return TVDetails{}, err
 	}
 	var data struct {
-		ID      int `json:"id"`
-		Seasons []struct {
+		ID           int    `json:"id"`
+		PosterPath   string `json:"poster_path"`
+		FirstAirDate string `json:"first_air_date"`
+		OriginalName string `json:"original_name"`
+		Seasons      []struct {
 			ID     int  `json:"id"`
 			Number *int `json:"season_number"`
 			Count  *int `json:"episode_count"`
@@ -60,7 +66,7 @@ func (c *Client) AiringManifest(ctx context.Context, id int) (TVDetails, error) 
 	if json.Unmarshal(raw, &data) != nil || id < 1 || data.ID != id || len(data.Seasons) == 0 || len(data.Seasons) > 256 {
 		return TVDetails{}, ErrInvalidResponse
 	}
-	result := TVDetails{ID: id}
+	result := TVDetails{ID: id, PosterPath: data.PosterPath, FirstAirDate: data.FirstAirDate, OriginalName: data.OriginalName}
 	for _, r := range data.Seasons {
 		if r.ID < 1 || r.Number == nil || r.Count == nil {
 			return TVDetails{}, ErrInvalidResponse
@@ -82,7 +88,9 @@ func (c *Client) SeasonAiring(ctx context.Context, show, season, seasonID int) (
 		Season   *int `json:"season_number"`
 		Episodes []struct {
 			AiringEpisode
-			ExplicitSeason *int `json:"season_number"`
+			Name           string `json:"name"`
+			Runtime        int    `json:"runtime"`
+			ExplicitSeason *int   `json:"season_number"`
 		} `json:"episodes"`
 	}
 	if json.Unmarshal(raw, &data) != nil || seasonID < 1 || data.ID != seasonID || data.Season == nil || *data.Season != season || data.Episodes == nil || len(data.Episodes) > 4096 {
@@ -96,6 +104,7 @@ func (c *Client) SeasonAiring(ctx context.Context, show, season, seasonID int) (
 		}
 		v := wire.AiringEpisode
 		v.Season = *wire.ExplicitSeason
+		v.Name, v.Runtime = wire.Name, wire.Runtime
 		if v.ID < 1 || v.Show != show || v.Season != season || v.Number < 1 || ids[v.ID] || nums[v.Number] {
 			return nil, ErrInvalidResponse
 		}

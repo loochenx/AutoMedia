@@ -97,7 +97,7 @@ func (s *Server) registerV6UpgradeAndStorageRoutes() {
 }
 
 func (s *Server) handleV6UpgradeCapabilities(w http.ResponseWriter, _ *http.Request) {
-	canAuto := !s.isShadowMode()
+	canAuto := s.washAvailable()
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"automaticAcquisition": canAuto,
 		"automaticReplacement": canAuto,
@@ -630,7 +630,7 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 		Skipped:       skipped,
 		Review:        review,
 		Uncertain:     0,
-		WritesEnabled: !s.isShadowMode(),
+		WritesEnabled: s.washAvailable(),
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
@@ -863,9 +863,9 @@ func (s *Server) handleV6UpgradeRunDetail(w http.ResponseWriter, r *http.Request
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"id":                     run.ID,
 		"version":                run.Version,
-		"writesEnabled":          run.WritesEnabled,
-		"acquisitionEnabled":     !s.isShadowMode(),
-		"trackInspectionEnabled": !s.isShadowMode(),
+		"writesEnabled":          run.WritesEnabled && s.washAvailable(),
+		"acquisitionEnabled":     s.washAvailable(),
+		"trackInspectionEnabled": false,
 		"policy":                 run.Policy,
 		"rule_id":                ruleIDVal,
 		"items":                  run.Items,
@@ -1251,50 +1251,4 @@ func (s *Server) handleV6RecycleOperationReceipt(w http.ResponseWriter, r *http.
 	var op persistedRecycleOp
 	_ = json.Unmarshal([]byte(raw), &op)
 	WriteJSON(w, http.StatusOK, op)
-}
-
-func (s *Server) handleV6TempImportLatest(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"runId":  nil,
-		"state":  "idle",
-		"counts": map[string]int{"pending": 0, "imported": 0, "failed": 0, "skipped": 0},
-	})
-}
-
-func (s *Server) handleV6TempImportSources(w http.ResponseWriter, r *http.Request) {
-	root := s.effectiveConfig.String("tempDir")
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"root":          root,
-		"sampleFolders": 0,
-		"sampleFiles":   0,
-		"total":         0,
-		"partial":       false,
-		"startFresh":    true,
-		"resumable":     false,
-		"scopeToken":    "v7_shadow_scope",
-	})
-}
-
-func (s *Server) handleV6TempImportStart(w http.ResponseWriter, _ *http.Request) {
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式已保护：临时目录导入需读写 115 网盘，当前实例已禁用",
-		})
-		return
-	}
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"jobId": "ti_" + randomHex(8),
-	})
-}
-
-func (s *Server) handleV6TempImportRunDetail(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "临时导入记录不存在"})
-}
-
-func (s *Server) handleV6TempImportRunGroups(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"items":  []any{},
-		"total":  0,
-		"offset": 0,
-	})
 }

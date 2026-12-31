@@ -159,7 +159,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
   const external = transferType === "share" ? safeExternalUrl(resourceLink(link)?.manual) : null;
   const addressLabel = transferType === "ed2k" ? "电驴地址" : transferType === "magnet" ? "磁力地址" : "转存地址";
   const name = resource.displayName || resource.displayTitle || resource.title || "资源详情";
-  const events = showAllEvents ? resource.validationEvents : resource.validationEvents.slice(0, 10);
+  const events = showAllEvents ? (resource.validationEvents || []) : (resource.validationEvents || []).slice(0, 10);
   return (
     <>
       {back}
@@ -193,7 +193,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
         >
           {activeTab === "info" && <>
             <ResourceInfo resource={resource} addressLabel={addressLabel} busy={action.busy} onCheck={() => run(false)} onPermanentCheck={() => run(true)} />
-            {(resource.structuredKind === "tv" || resource.mediaBindings?.some(binding => binding.media.mediaKind === "tv")) &&
+            {(resource.structuredKind === "tv" || resource.mediaBindings?.some(binding => binding.media?.mediaKind === "tv")) &&
               <EpisodeNumberingPanel resourceId={resourceId} origins={Object.fromEntries(resource.origins.map(origin => [origin.id, origin.sourceName || sourceLabel(origin.provider)]))} />}
           </>}
           {activeTab === "sources" && <ResourceSources origins={resource.origins} busy={action.busy}
@@ -237,7 +237,7 @@ function ResourceDetailPageContent({ resourceId }: { resourceId: string }) {
                   ))}
                 </ol>
               )}
-              {!showAllEvents && resource.validationEvents.length > 10 && <Button variant="ghost" onClick={() => setShowAllEvents(true)}>查看全部</Button>}
+              {!showAllEvents && resource.validationEvents?.length > 10 && <Button variant="ghost" onClick={() => setShowAllEvents(true)}>查看全部</Button>}
             </section>
           )}
         </Tabs>
@@ -344,7 +344,7 @@ function ClassificationPanel(props: {
   setCoverageKind: (value: string) => void;
   onBind: () => void;
 }) {
-  const bindings = props.resource.mediaBindings || [];
+  const bindings = (props.resource.mediaBindings || []).filter(binding => binding.media);
   return (
     <section className="resource-tab-panel classification-panel">
       <header><h3>当前归类</h3>{!props.editing && <Button variant="outline" onClick={() => props.setEditing(true)}>修改归类</Button>}</header>

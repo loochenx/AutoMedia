@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -23,9 +24,10 @@ type Provider interface {
 	SeasonAiring(context.Context, int, int, int) ([]tmdb.AiringEpisode, error)
 }
 type Observer struct {
-	store    *db.SingleWriterPool
-	provider Provider
-	now      func() time.Time
+	trackingOnly bool
+	store        *db.SingleWriterPool
+	provider     Provider
+	now          func() time.Time
 }
 
 func New(store *db.SingleWriterPool, p Provider) *Observer {
@@ -58,12 +60,25 @@ const targets = `WITH active AS (` + active + `), targets AS (
  JOIN json_each(d.payload) j WHERE a.scope=j.value->>'n' OR (a.scope IS NULL AND j.value->>'n'>0)
  ) `
 
+// Tracking-only mode must never cause traffic for subscriptions whose owner
+// did not enable automatic episode registration.
+func NewTracking(store *db.SingleWriterPool, p Provider) *Observer {
+	o := New(store, p)
+	o.trackingOnly = true
+	return o
+}
+func (o *Observer) targetsSQL() string {
+	if !o.trackingOnly {
+		return targets
+	}
+	return strings.Replace(targets, active, active+" AND json_extract(s.quality_policy_json,'$.syncEpisodes')=1", 1)
+}
 func (o *Observer) claim(ctx context.Context) (*target, error) {
 	now := o.now()
 	var out *target
 	err := o.store.Write(ctx, func(c context.Context, tx *sql.Tx) error {
 		var t target
-		e := tx.QueryRowContext(c, targets+`SELECT t.work,t.tid,t.sn,t.sid,t.cnt,coalesce(o.failures,0),coalesce(o.payload,'[]')
+		e := tx.QueryRowContext(c, o.targetsSQL()+`SELECT t.work,t.tid,t.sn,t.sid,t.cnt,coalesce(o.failures,0),coalesce(o.payload,'[]')
  FROM targets t LEFT JOIN airing_observation o ON o.work_id=t.work AND o.season=t.sn
  WHERE coalesce(o.due,0)<=? AND coalesce(o.leased_until,0)<=?
  AND NOT EXISTS(SELECT 1 FROM app_config WHERE section='airing_pacing' AND (key='challenge_stop' OR (key='paused_until' AND CAST(value_json AS INTEGER)>?)))
@@ -100,7 +115,7 @@ func (o *Observer) stillDue(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, t *target, now time.Time) (bool, error) {
 	var yes bool
-	e := q.QueryRowContext(ctx, targets+`SELECT EXISTS(SELECT 1 FROM targets d JOIN airing_observation a ON a.work_id=d.work AND a.season=d.sn AND a.tmdb_id=d.tid
+	e := q.QueryRowContext(ctx, o.targetsSQL()+`SELECT EXISTS(SELECT 1 FROM targets d JOIN airing_observation a ON a.work_id=d.work AND a.season=d.sn AND a.tmdb_id=d.tid
  WHERE d.work=? AND d.tid=? AND d.sn=? AND d.sid=? AND d.cnt=? AND a.token=? AND a.leased_until>?)`, now.Add(-freshness).Unix(), t.work, t.id, t.season, t.seasonID, t.count, t.token, now.Unix()).Scan(&yes)
 	return yes, e
 }

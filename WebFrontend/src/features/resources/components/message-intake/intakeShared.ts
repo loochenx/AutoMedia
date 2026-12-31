@@ -38,7 +38,7 @@ export type BatchScan = { subscriptionId: string; jobId: string };
 export const intakeKey = (row: number, subscriptionId: string) => `${row}:${subscriptionId}`;
 
 export function intakeAction(row: LinkRow, match: LinkMatch): IntakeAction {
-  return row.transferType !== "share" ? "offline_download" : match.kind === "movie" ? "transfer_share" : "scan_share";
+  return row.transferType !== "share" ? "offline_download" : match.kind === "movie" && !row.scanRequired ? "transfer_share" : "scan_share";
 }
 
 export function verifiedScope(scope: LinkRow["torrentScope"]): scope is NonNullable<LinkRow["torrentScope"]> {
@@ -124,7 +124,7 @@ export function pickedLinks(preview: Preview | null, checked: Record<string, boo
     row.matches.flatMap(match => {
       const id = intakeKey(index, match.subscriptionId);
       const action = intakeAction(row, match);
-      const fills = match.fills.filter(fill => !targets[id] || targets[id].includes(fill.taskId));
+      const fills = (match.fills || []).filter(fill => !targets[id] || targets[id].includes(fill.taskId));
       return checked[id] ? [{ id, row, match, action, fills }] : [];
     }),
   );

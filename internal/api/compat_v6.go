@@ -118,6 +118,13 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/reconcile", s.withV6Auth(s.handleV6SubscriptionReconcile))
 	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/prewarm", s.withV6Auth(s.handleV6SubscriptionPrewarm))
 
+	s.mux.HandleFunc("POST /api/v1/resources/{id}/bind-media", s.withV6Auth(s.bindMedia))
+	s.mux.HandleFunc("PUT /api/v1/resources/{id}/source-numbering-review", s.withV6Auth(func(w http.ResponseWriter, r *http.Request) {
+		problem(w, 422, "没有可核实的来源编号提案，未修改映射")
+	}))
+	s.mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.withV6Auth(s.cancelScan))
+	s.mux.HandleFunc("POST /api/v1/jobs/{id}/retry", s.withV6Auth(s.retryJob))
+	s.mux.HandleFunc("POST /api/v1/library/{id}/scrape", s.withV6Auth(s.scrapeMedia))
 	// Episode Identities & Source Numbering Review
 	s.mux.HandleFunc("GET /api/v1/episode-identities/{tmdbId}", s.withV6Auth(s.handleV6EpisodeIdentityView))
 	s.mux.HandleFunc("GET /api/v1/episode-identities/{tmdbId}/episodes", s.withV6Auth(s.handleV6EpisodeIdentityEpisodes))
@@ -556,7 +563,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 			SELECT id, canonical_episode_id,trigger_ref_id,status,failure_reason,failure_code,trigger_type,active_lock_key IS NOT NULL
 			FROM acquisition_order
 			WHERE status != 'cancelled' OR active_lock_key IS NOT NULL
-			ORDER BY updated_at DESC,id DESC
+			ORDER BY updated_at DESC,rowid DESC
 		`)
 		if oErr == nil {
 			defer oRows.Close()
@@ -659,6 +666,7 @@ func (s *Server) handleV6SubscriptionGaps(w http.ResponseWriter, r *http.Request
 				group = "processing"
 			case "failed":
 				group = "unavailable"
+				requiresDecision = true
 			}
 			if strings.TrimSpace(ord.FailureReason) != "" {
 				reason = ord.FailureReason
@@ -952,6 +960,8 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	}
 	startEp, prefSrc, res, qual := parseSubPrefs(qualityJSON, sourceJSON)
 
+	var prefs subQualityPolicy
+	_ = json.Unmarshal([]byte(qualityJSON), &prefs)
 	episodeOrderMap := make(map[string]map[string]any)
 	tasksList := make([]map[string]any, 0)
 	activeTaskCount := 0
@@ -982,9 +992,6 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 						"updatedAt":          uAt,
 					}
 					tasksList = append(tasksList, tObj)
-					if _, seen := episodeOrderMap[epID]; !seen && status == "active" && (st == "queued" || st == "running" || st == "waiting_user" || st == "waiting_resource") {
-						activeTaskCount++
-					}
 					if _, exists := episodeOrderMap[epID]; !exists && st != "cancelled" {
 						episodeOrderMap[epID] = tObj
 					}
@@ -993,6 +1000,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	activeSubscription := status == "active"
 	episodes := make([]map[string]any, 0)
 	presentCount := 0
 	missingCount := 0
@@ -1033,11 +1041,12 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		var taskIDVal any
-		if ord, ok := episodeOrderMap[epID]; ok {
+		if ord, ok := episodeOrderMap[epID]; ok && !present {
 			taskIDVal = ord["id"]
-			if !present {
-				if st, _ := ord["status"].(string); st != "" {
-					status = st
+			if st, _ := ord["status"].(string); st != "" {
+				status = st
+				if activeSubscription && ((!unverified && !held) || ord["failureCode"] == "unknown_remote") && (st == "queued" || st == "running" || st == "waiting_user" || st == "waiting_resource") {
+					activeTaskCount++
 				}
 			}
 		}
@@ -1093,6 +1102,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		"tasks":           tasksList,
 		"presentCount":    presentCount,
 		"expectedCount":   expectedCount,
+		"syncEpisodes":    prefs.SyncEpisodes,
 		"taskCount":       len(episodes),
 		"activeTaskCount": activeTaskCount,
 		"missingCount":    missingCount,
@@ -1118,7 +1128,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, result)
 }
 
-func (s *Server) syncSubscriptionEpisodes(ctx context.Context, mediaType string, tmdbID int, season *int) int {
+func (s *Server) syncSubscriptionEpisodes(ctx context.Context, subID, mediaType string, tmdbID int, season *int) int {
 	if s.store == nil || s.store.Core == nil || tmdbID <= 0 {
 		return 0
 	}
@@ -1130,8 +1140,8 @@ func (s *Server) syncSubscriptionEpisodes(ctx context.Context, mediaType string,
 	if mediaType == "movie" {
 		var releaseDate, title, origTitle, posterPath string
 		var yearVal any
-		if s.tmdbClient != nil {
-			if md, err := s.tmdbClient.MovieDetails(syncCtx, tmdbID, false); err == nil {
+		if client := s.getTMDBClient(); client != nil {
+			if md, err := client.MovieDetails(syncCtx, tmdbID, false); err == nil && md.ID == tmdbID {
 				releaseDate = md.ReleaseDate
 				title = md.Title
 				origTitle = md.OriginalTitle
@@ -1140,91 +1150,43 @@ func (s *Server) syncSubscriptionEpisodes(ctx context.Context, mediaType string,
 			}
 		}
 		epID := fmt.Sprintf("movie:%d:S00E00", tmdbID)
-		_ = s.store.Core.Write(syncCtx, func(wctx context.Context, tx *sql.Tx) error {
+		err := s.store.Core.Write(syncCtx, func(wctx context.Context, tx *sql.Tx) error {
 			if posterPath != "" || yearVal != nil {
-				_, _ = tx.ExecContext(wctx, `
+				_, err := tx.ExecContext(wctx, `
 					UPDATE media_work SET
 						poster_path = CASE WHEN poster_path = '' THEN ? ELSE poster_path END,
 						original_title = CASE WHEN original_title = '' THEN ? ELSE original_title END,
 						year = COALESCE(year, ?),
 						updated_at = ?
 					WHERE id = ?`, posterPath, origTitle, yearVal, now, workID)
+				if err != nil {
+					return err
+				}
 			}
 			_, err := tx.ExecContext(wctx, `
 				INSERT INTO media_episode (id, work_id, season_number, episode_number, air_date, title)
 				VALUES (?, ?, 0, 0, ?, ?)
 				ON CONFLICT(id) DO UPDATE SET
-					air_date = CASE WHEN excluded.air_date != '' THEN excluded.air_date ELSE media_episode.air_date END,
+					air_date = CASE WHEN media_episode.air_date = '' THEN excluded.air_date ELSE media_episode.air_date END,
 					title = CASE WHEN excluded.title != '' THEN excluded.title ELSE media_episode.title END
 			`, epID, workID, releaseDate, title)
 			return err
 		})
+		if err != nil {
+			s.logEvent("ERROR", "subscriptions", "电影资料保存失败")
+			return 0
+		}
 		return 1
 	}
-
-	if s.tmdbClient == nil {
+	client := s.getTMDBClient()
+	if client == nil {
 		return 0
 	}
-	seasonsToSync := make([]int, 0)
-	var posterPath, origTitle string
-	var yearVal any
-	if details, err := s.tmdbClient.TVDetails(syncCtx, tmdbID, false); err == nil {
-		posterPath = details.PosterPath
-		origTitle = details.OriginalName
-		yearVal = yearFromDate(details.FirstAirDate)
-		if season != nil && *season > 0 {
-			seasonsToSync = append(seasonsToSync, *season)
-		} else {
-			for _, sn := range details.Seasons {
-				if sn.SeasonNumber > 0 {
-					seasonsToSync = append(seasonsToSync, sn.SeasonNumber)
-				}
-			}
-		}
-	} else if season != nil && *season > 0 {
-		seasonsToSync = append(seasonsToSync, *season)
+	n, err := airing.RefreshSubscription(syncCtx, s.store.Core, client, subID, tmdbID, season)
+	if err != nil {
+		s.logEvent("WARNING", "subscriptions", "未能核实订阅分集，保留已有记录")
 	}
-	if len(seasonsToSync) == 0 {
-		return 0
-	}
-
-	var allEps []tmdb.EpisodeSummary
-	for _, sn := range seasonsToSync {
-		if eps, err := s.tmdbClient.TVSeasonEpisodes(syncCtx, tmdbID, sn); err == nil {
-			allEps = append(allEps, eps...)
-		}
-	}
-	if len(allEps) == 0 && posterPath == "" && yearVal == nil {
-		return 0
-	}
-	_ = s.store.Core.Write(syncCtx, func(wctx context.Context, tx *sql.Tx) error {
-		if posterPath != "" || yearVal != nil || origTitle != "" {
-			_, _ = tx.ExecContext(wctx, `
-				UPDATE media_work SET
-					poster_path = CASE WHEN poster_path = '' THEN ? ELSE poster_path END,
-					original_title = CASE WHEN original_title = '' THEN ? ELSE original_title END,
-					year = COALESCE(year, ?),
-					updated_at = ?
-				WHERE id = ?`, posterPath, origTitle, yearVal, now, workID)
-		}
-		for _, ep := range allEps {
-			epID := fmt.Sprintf("tv:%d:S%02dE%02d", tmdbID, ep.SeasonNumber, ep.EpisodeNumber)
-			var rt any
-			if ep.Runtime > 0 {
-				rt = ep.Runtime
-			}
-			_, _ = tx.ExecContext(wctx, `
-				INSERT INTO media_episode (id, work_id, season_number, episode_number, air_date, title, runtime_minutes)
-				VALUES (?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(id) DO UPDATE SET
-					air_date = CASE WHEN excluded.air_date != '' THEN excluded.air_date ELSE media_episode.air_date END,
-					title = CASE WHEN excluded.title != '' THEN excluded.title ELSE media_episode.title END,
-					runtime_minutes = COALESCE(excluded.runtime_minutes, media_episode.runtime_minutes)
-			`, epID, workID, ep.SeasonNumber, ep.EpisodeNumber, ep.AirDate, ep.Name, rt)
-		}
-		return nil
-	})
-	return len(allEps)
+	return n
 }
 
 func (s *Server) ensureSubscriptionEpisodes(ctx context.Context, subID string) {
@@ -1237,17 +1199,8 @@ func (s *Server) ensureSubscriptionEpisodes(ctx context.Context, subID string) {
 	if err := s.store.Core.ReadDB().QueryRowContext(ctx, `
 		SELECT s.work_id, w.media_type, w.primary_tmdb_id, s.season_number
 		FROM subscription s JOIN media_work w ON w.id = s.work_id
-		WHERE s.id = ?
+		WHERE s.id = ? AND s.status='active'
 	`, subID).Scan(&workID, &mediaType, &tmdbID, &season); err != nil {
-		return
-	}
-	var epCount int
-	if season.Valid {
-		_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM media_episode WHERE work_id = ? AND season_number = ?`, workID, season.Int64).Scan(&epCount)
-	} else {
-		_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM media_episode WHERE work_id = ?`, workID).Scan(&epCount)
-	}
-	if epCount > 0 {
 		return
 	}
 	var snPtr *int
@@ -1255,7 +1208,7 @@ func (s *Server) ensureSubscriptionEpisodes(ctx context.Context, subID string) {
 		v := int(season.Int64)
 		snPtr = &v
 	}
-	s.syncSubscriptionEpisodes(ctx, mediaType, tmdbID, snPtr)
+	s.syncSubscriptionEpisodes(ctx, subID, mediaType, tmdbID, snPtr)
 }
 
 func validMediaCategory(category string) bool {
@@ -1274,12 +1227,16 @@ func subscriptionCategory(raw string) any {
 	return nil
 }
 
+var errSubscriptionExists = errors.New("已有订阅")
+
 func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil || s.store.Core == nil {
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "存储未就绪"})
 		return
 	}
 	var req struct {
+		FutureOnly      bool   `json:"futureOnly"`
+		SyncEpisodes    bool   `json:"syncEpisodes"`
 		Title           string `json:"title"`
 		Category        string `json:"category"`
 		FirstAirDate    string `json:"firstAirDate"`
@@ -1317,14 +1274,29 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 	if mediaType == "movie" {
 		date = req.ReleaseDate
 	}
+	if req.Season != nil && *req.Season < 1 {
+		WriteJSON(w, 400, map[string]string{"detail": "请选择有效季度"})
+		return
+	}
+	if req.FutureOnly {
+		if mediaType != "tv" || req.Season == nil {
+			WriteJSON(w, 400, map[string]string{"detail": "仅追后续需要指定季"})
+			return
+		}
+		if s.rangePreview(r.Context(), req.TMDBID, *req.Season, 1)["followFromEpisode"] != startEp {
+			WriteJSON(w, 409, map[string]string{"detail": "播期已变化或未核实，请重新预览"})
+			return
+		}
+	}
 	policyBytes, _ := json.Marshal(map[string]any{
+		"syncEpisodes":  req.SyncEpisodes && mediaType == "tv",
 		"category":      req.Category,
 		"resolution":    req.Resolution,
 		"quality":       req.Quality,
 		"start_episode": startEp,
 	})
 	sourceBytes, _ := json.Marshal(map[string]any{
-		"preferred_source": req.PreferredSource,
+		"preferredSource": req.PreferredSource,
 	})
 
 	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
@@ -1339,6 +1311,12 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 		if req.Season != nil && *req.Season > 0 {
 			seasonVal = *req.Season
 		}
+		var other string
+		if e := tx.QueryRowContext(ctx, `SELECT id FROM subscription WHERE work_id=? AND (season_number IS ? OR (status!='archived' AND (season_number IS NULL OR ? IS NULL))) LIMIT 1`, workID, seasonVal, seasonVal).Scan(&other); e == nil {
+			return errSubscriptionExists
+		} else if !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO subscription (id, work_id, season_number, status, quality_policy_json, source_pref_json, auto_upgrade, created_at, updated_at)
 			 VALUES (?, ?, ?, 'active', ?, ?, 0, ?, ?)`,
@@ -1346,12 +1324,15 @@ func (s *Server) handleV6SubscriptionCreate(w http.ResponseWriter, r *http.Reque
 		)
 		return err
 	})
-	if err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+	if errors.Is(err, errSubscriptionExists) {
+		WriteJSON(w, 409, map[string]string{"detail": "这个范围已有订阅，请查看或恢复原订阅"})
 		return
 	}
-
-	s.syncSubscriptionEpisodes(r.Context(), mediaType, req.TMDBID, req.Season)
+	if err != nil {
+		WriteJSON(w, 500, map[string]string{"detail": "无法保存订阅"})
+		return
+	}
+	s.syncSubscriptionEpisodes(r.Context(), subID, mediaType, req.TMDBID, req.Season)
 
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"id":        subID,
@@ -1547,6 +1528,21 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 				summary = fmt.Sprintf("%d 部作品 · %d 条活跃资产", int(works), int(assets))
 			}
 		}
+	case "confirm_file":
+		module = "subscriptions"
+		title = "核验原文件并入库"
+	case "pack_scan":
+		module = "subscriptions"
+		title = "扫描分享文件"
+	case "pack_delivery":
+		module = "subscriptions"
+		title = "转存已确认文件"
+	case "temp_import_run":
+		module = "library"
+		title = "人工入库"
+	case "library_scrape":
+		module = "library"
+		title = "更新 TMDB 资料"
 	case "temp_organize_preview":
 		module = "system"
 		function = "organize"
@@ -1580,7 +1576,7 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 		"lane":      lane,
 		"source":    source,
 		"summary":   summary,
-		"lastError": lastErrVal,
+		"lastError": lastErrVal, "canCancel": kind == "pack_scan" && (status == "queued" || status == "running"), "canRetry": status == "failed" && (kind == "pack_scan" || kind == "library_scrape"),
 		"createdAt": createdAt,
 		"updatedAt": updatedAt,
 	}
@@ -1684,6 +1680,9 @@ func (s *Server) handleV6JobDetail(w http.ResponseWriter, r *http.Request) {
 	item := formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt)
 	var payload map[string]any
 	_ = json.Unmarshal([]byte(payloadJSON), &payload)
+	if kind == "pack_scan" || kind == "temp_import_run" || kind == "pack_delivery" {
+		payload = nil
+	}
 	item["result"] = payload
 	WriteJSON(w, http.StatusOK, item)
 }
@@ -1709,7 +1708,22 @@ func (s *Server) handleV6JobsClearCompleted(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 }
 
+func resourceState(state string) string {
+	switch state {
+	case "available":
+		return "ok"
+	case "suspected":
+		return "suspected_invalid"
+	}
+	return state
+}
 func transferTypeForLink(linkType string) string {
+	if linkType == "pan115_share" {
+		return "share"
+	}
+	return checkerType(linkType)
+}
+func checkerType(linkType string) string {
 	switch linkType {
 	case "magnet":
 		return "magnet"
@@ -1749,11 +1763,7 @@ func (s *Server) loadResourceStatsSummary(ctx context.Context) map[string]any {
 		if s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT MAX(updated_at) FROM discovered_resource`).Scan(&maxTS) == nil && maxTS.Valid {
 			latestAt = maxTS.String
 		}
-		var negCnt int
-		_ = s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM link_negative_cache`).Scan(&negCnt)
-		if negCnt > invalid {
-			invalid = negCnt
-		}
+
 	}
 	return map[string]any{
 		"resourceCount":         total,
@@ -1785,10 +1795,24 @@ func (s *Server) handleV6ResourcesList(w http.ResponseWriter, r *http.Request) {
 		limit = l
 	}
 	offset := 0
-	if o, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && o >= 0 {
-		offset = o
+	cursor := r.URL.Query().Get("cursor")
+	if cursor == "" {
+		cursor = r.URL.Query().Get("offset")
 	}
-
+	if cursor != "" {
+		n, err := strconv.ParseUint(cursor, 10, 31)
+		if err != nil {
+			WriteJSON(w, 400, map[string]string{"detail": "资源分页位置无效"})
+			return
+		}
+		offset = int(n)
+	}
+	switch linkState {
+	case "ok":
+		linkState = "available"
+	case "suspected_invalid":
+		linkState = "suspected"
+	}
 	where := "WHERE 1=1"
 	args := make([]any, 0)
 	if q != "" {
@@ -1799,7 +1823,7 @@ func (s *Server) handleV6ResourcesList(w http.ResponseWriter, r *http.Request) {
 	if transferType == "magnet" || transferType == "ed2k" {
 		where += " AND link_type = ?"
 		args = append(args, transferType)
-	} else if transferType == "115" || transferType == "pan115_share" {
+	} else if transferType == "share" || transferType == "115" || transferType == "pan115_share" {
 		where += " AND link_type = 'pan115_share'"
 	}
 	if provider != "" && provider != "all" {
@@ -1823,7 +1847,7 @@ func (s *Server) handleV6ResourcesList(w http.ResponseWriter, r *http.Request) {
 		SELECT id, work_id, work_title, title, share_url, access_code, link_type, provider, source_name,
 		       matched, blocked, resolve_reason, coverage_label, link_state, published_at, updated_at
 		FROM discovered_resource `+where+`
-		ORDER BY matched DESC, blocked ASC, updated_at DESC
+		ORDER BY matched DESC, blocked ASC, updated_at DESC, id ASC
 		LIMIT ? OFFSET ?
 	`, queryArgs...)
 	if err == nil {
@@ -1860,7 +1884,7 @@ func (s *Server) handleV6ResourcesList(w http.ResponseWriter, r *http.Request) {
 				"providers":          []string{prov},
 				"sourceCount":        1,
 				"sourceName":         sourceName,
-				"linkState":          state,
+				"linkState":          resourceState(state),
 				"matched":            matched == 1,
 				"blocked":            blocked == 1,
 				"resolveReason":      reason,
@@ -1900,7 +1924,7 @@ func (s *Server) handleV6ResourceMediaOptions(w http.ResponseWriter, r *http.Req
 			if rows.Scan(&id, &mediaType, &tmdbID, &title) == nil {
 				options = append(options, map[string]any{
 					"id":     id,
-					"workId": id,
+					"workId": id, "mediaKind": mediaType,
 					"kind":   mediaType,
 					"tmdbId": tmdbID,
 					"title":  title,
@@ -1938,7 +1962,16 @@ func (s *Server) handleV6ResourceDetail(w http.ResponseWriter, r *http.Request) 
 	}
 	mediaBindings := make([]map[string]any, 0)
 	if workID != "" {
+		var tmdbID int
+		if s.store.Core != nil {
+			_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), "SELECT media_type,primary_tmdb_id,title FROM media_work WHERE id=?", workID).Scan(&structuredKind, &tmdbID, &workTitle)
+		}
+		match := "automatic"
+		if reason == "manual_binding" {
+			match = "confirmed"
+		}
 		mediaBindings = append(mediaBindings, map[string]any{
+			"id": workID, "matchState": match, "media": map[string]any{"id": workID, "title": workTitle, "mediaKind": structuredKind, "tmdbId": tmdbID},
 			"workId":  workID,
 			"title":   workTitle,
 			"kind":    structuredKind,
@@ -1949,9 +1982,9 @@ func (s *Server) handleV6ResourceDetail(w http.ResponseWriter, r *http.Request) 
 	validationEvents := make([]map[string]any, 0)
 	if checkedAt != "" {
 		validationEvents = append(validationEvents, map[string]any{
-			"checkedAt": checkedAt,
-			"state":     state,
-			"provider":  "pansou",
+			"id": id, "resultCode": resourceState(state), "createdAt": checkedAt, "checkedAt": checkedAt,
+			"state":    state,
+			"provider": "pansou",
 		})
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
@@ -1967,7 +2000,7 @@ func (s *Server) handleV6ResourceDetail(w http.ResponseWriter, r *http.Request) 
 		"transferType":        transferTypeForLink(linkType),
 		"providers":           []string{prov},
 		"sourceCount":         1,
-		"linkState":           state,
+		"linkState":           resourceState(state),
 		"canCheck":            s.psClient != nil,
 		"canRecheckPermanent": state == "permanent_invalid" && s.psClient != nil,
 		"mediaBindings":       mediaBindings,
@@ -2140,7 +2173,7 @@ func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) 
 	checkReq := make([]map[string]string, 0, len(targets))
 	urlToID := make(map[string]string, len(targets))
 	for _, t := range targets {
-		checkReq = append(checkReq, map[string]string{"url": t.URL, "type": transferTypeForLink(t.Type)})
+		checkReq = append(checkReq, map[string]string{"url": t.URL, "type": checkerType(t.Type)})
 		urlToID[t.URL] = t.ID
 	}
 
@@ -2490,47 +2523,94 @@ func (s *Server) handleV6SubscriptionPreview(w http.ResponseWriter, r *http.Requ
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "无效的季数参数"})
 		return
 	}
-	airedCount := 0
-	scheduleState := "unknown"
-	if s.tmdbClient != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-		details, dErr := s.tmdbClient.TVDetails(ctx, tmdbID, false)
-		cancel()
-		if dErr == nil {
-			for _, sn := range details.Seasons {
-				if sn.SeasonNumber == seasonNum {
-					airedCount = sn.EpisodeCount
-					scheduleState = "known"
-					break
-				}
-			}
+	start := 1
+	if raw := r.URL.Query().Get("startEpisode"); raw != "" {
+		start, err = strconv.Atoi(raw)
+		if err != nil || start < 1 {
+			WriteJSON(w, 400, map[string]string{"detail": "起始集无效"})
+			return
 		}
 	}
-	presentCount := 0
-	inventoryState := "current"
-	if s.store != nil && s.store.Core != nil {
-		workID := fmt.Sprintf("tv:%d", tmdbID)
-		_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `
-			SELECT COUNT(DISTINCT e.episode_number)
-			FROM media_asset a
-			JOIN media_episode e ON e.id = a.episode_id
-			WHERE a.work_id = ? AND a.status = 'active' AND e.season_number = ?
-		`, workID, seasonNum).Scan(&presentCount)
+	WriteJSON(w, 200, s.rangePreview(r.Context(), tmdbID, seasonNum, start))
+}
+
+func (s *Server) rangePreview(ctx context.Context, tmdbID, season, start int) map[string]any {
+	out := map[string]any{"scheduleState": "unavailable", "inventoryState": "unavailable", "followFromEpisode": nil, "airedCount": nil, "presentCount": nil, "missingCount": nil}
+	client := s.getTMDBClient()
+	if client == nil || s.store == nil || s.store.Core == nil {
+		return out
 	}
-	missingCount := airedCount - presentCount
-	if missingCount < 0 {
-		missingCount = 0
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	details, err := client.AiringManifest(ctx, tmdbID)
+	if err != nil {
+		return out
 	}
-	followFrom := presentCount + 1
-	if followFrom < 1 {
-		followFrom = 1
+	var sn tmdb.SeasonSummary
+	for _, item := range details.Seasons {
+		if item.SeasonNumber == season {
+			if sn.ID != 0 {
+				return out
+			}
+			sn = item
+		}
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"scheduleState":     scheduleState,
-		"inventoryState":    inventoryState,
-		"airedCount":        airedCount,
-		"presentCount":      presentCount,
-		"missingCount":      missingCount,
-		"followFromEpisode": followFrom,
-	})
+	if sn.ID == 0 || sn.EpisodeCount <= 0 {
+		return out
+	}
+	eps, err := client.SeasonAiring(ctx, tmdbID, season, sn.ID)
+	if err != nil || len(eps) != sn.EpisodeCount {
+		return out
+	}
+	due := map[int]bool{}
+	last, firstFuture := 0, len(eps)+1
+	today := libraryToday()
+	for _, ep := range eps {
+		if _, err := time.Parse(time.DateOnly, ep.Date); err != nil || ep.Number > len(eps) || strings.HasPrefix(ep.Date, "0000") {
+			out["scheduleState"] = "partial"
+			return out
+		}
+		if ep.Date <= today {
+			last = max(last, ep.Number)
+			if ep.Number >= start {
+				due[ep.Number] = true
+			}
+		} else {
+			firstFuture = min(firstFuture, ep.Number)
+		}
+	}
+	if last >= firstFuture {
+		out["scheduleState"] = "partial"
+		return out
+	}
+	out["scheduleState"] = "known"
+	out["airedCount"] = len(due)
+
+	rows, err := s.store.Core.ReadDB().QueryContext(ctx, `SELECT e.episode_number,MAX(a.status='active') FROM media_asset a JOIN media_episode e ON e.id=a.episode_id AND a.work_id=e.work_id WHERE a.work_id=? AND e.season_number=? AND a.status IN ('active','unverified') GROUP BY e.episode_number`, fmt.Sprintf("tv:%d", tmdbID), season)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	present := 0
+	for rows.Next() {
+		var ep int
+		var valid bool
+		if rows.Scan(&ep, &valid) != nil {
+			return out
+		}
+		if due[ep] {
+			if !valid {
+				return out
+			}
+			present++
+		}
+	}
+	if rows.Err() != nil {
+		return out
+	}
+	out["followFromEpisode"] = last + 1
+	out["inventoryState"] = "current"
+	out["presentCount"] = present
+	out["missingCount"] = len(due) - present
+	return out
 }
