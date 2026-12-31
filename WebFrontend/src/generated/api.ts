@@ -8467,6 +8467,19 @@ export interface components {
         };
         /** SubscriptionDetail */
         SubscriptionDetail: {
+            airingObservation?: {
+                /** @enum {string} */
+                state: "unknown" | "partial" | "complete" | "stale";
+                /** Format: date-time */
+                asOf?: string;
+                aired: number;
+                held: number;
+                unverified: number;
+                unregistered: {
+                    season: number;
+                    episode: number;
+                }[];
+            };
             /** Activetaskcount */
             activeTaskCount: number;
             /** Aliases */

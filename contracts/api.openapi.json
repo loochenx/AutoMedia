@@ -14917,6 +14917,63 @@
       "SubscriptionDetail": {
         "additionalProperties": true,
         "properties": {
+          "airingObservation": {
+            "type": "object",
+            "required": [
+              "state",
+              "aired",
+              "held",
+              "unverified",
+              "unregistered"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "unknown",
+                  "partial",
+                  "complete",
+                  "stale"
+                ]
+              },
+              "asOf": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "aired": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "held": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "unverified": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "unregistered": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "season",
+                    "episode"
+                  ],
+                  "properties": {
+                    "season": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "episode": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
           "activeTaskCount": {
             "title": "Activetaskcount",
             "type": "integer"

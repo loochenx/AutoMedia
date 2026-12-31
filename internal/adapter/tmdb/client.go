@@ -60,6 +60,7 @@ type SearchResult struct {
 }
 
 type SeasonSummary struct {
+	ID           int    `json:"id"`
 	SeasonNumber int    `json:"season_number"`
 	EpisodeCount int    `json:"episode_count"`
 	Name         string `json:"name"`
@@ -172,7 +173,7 @@ func (c *Client) getJSON(ctx context.Context, path string, params url.Values) ([
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, ErrAuthRejected
 	case http.StatusTooManyRequests:
-		return nil, ErrRateLimited
+		return nil, rateLimit(resp.Header.Get("Retry-After"), time.Now())
 	default:
 		return nil, &HTTPStatusError{Code: resp.StatusCode}
 	}
@@ -257,7 +258,7 @@ func (c *Client) TVDetails(ctx context.Context, tmdbID int, force bool) (TVDetai
 			} `json:"translations"`
 		} `json:"translations"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err := json.Unmarshal(raw, &payload); err != nil || tmdbID <= 0 || payload.ID != tmdbID {
 		return TVDetails{}, ErrInvalidResponse
 	}
 	sum := sha256.Sum256(raw)

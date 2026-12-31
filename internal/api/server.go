@@ -15,6 +15,7 @@ import (
 	"automedia/internal/adapter/tmdb"
 	"automedia/internal/hotupdate"
 	"automedia/internal/identity"
+	"automedia/internal/runtime/airing"
 	"automedia/internal/runtime/lifecycle"
 	"automedia/internal/runtime/logbuf"
 	"automedia/internal/runtime/orchestrator"
@@ -95,6 +96,9 @@ func (s *Server) AttachOrchestrator(orch *orchestrator.Orchestrator) {
 	s.orch = orch
 	if orch != nil {
 		orch.SetTelegramPlanner(s.planTelegramSync)
+		if c := s.getTMDBClient(); s.effectiveConfig.Bool("observeSubscriptionAiring") && c != nil && s.store != nil && s.store.Core != nil {
+			orch.SetAiringPlanner(airing.New(s.store.Core, c).Plan)
+		}
 	}
 	s.maybeRestoreTelegramSession(context.Background())
 }

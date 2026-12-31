@@ -450,3 +450,30 @@ func TestBootstrapLegacyProxyCaseAliasesPreserveSingleTruth(t *testing.T) {
 		}
 	}
 }
+
+func TestAiringOptInReopensWithoutChangingV71ConfigShape(t *testing.T) {
+	s, d := openStore(t, t.TempDir())
+	st := boot(t, s, nil)
+	if st.Bool(observeKey) {
+		t.Fatal("unexpected opt in")
+	}
+	st, e := s.Apply(context.Background(), st.Revision, []Change{{Key: observeKey, Value: json.RawMessage("true")}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !boot(t, New(d.Core), nil).Bool(observeKey) {
+		t.Fatal("lost opt in")
+	}
+	for _, k := range []string{rawKey, metaKey} {
+		if strings.Contains(scalar(t, d, "SELECT value_json FROM app_config WHERE section='runtime_settings' AND key=?", k), observeKey) {
+			t.Fatal("v7.1 cannot open these settings")
+		}
+	}
+	if _, e = s.Apply(context.Background(), st.Revision, []Change{{Key: observeKey, Clear: true}}); e != nil {
+		t.Fatal(e)
+	}
+	after := boot(t, New(d.Core), nil)
+	if after.Bool(observeKey) || after.State(observeKey) != "cleared" {
+		t.Fatal("explicit clear failed")
+	}
+}

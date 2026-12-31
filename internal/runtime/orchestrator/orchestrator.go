@@ -61,6 +61,7 @@ type Orchestrator struct {
 	stopCh          chan struct{}
 	doneCh          chan struct{}
 	started         bool
+	airingPlanner   func(context.Context) (*jobcenter.Job, error)
 	telegramPlanner func(context.Context) (*jobcenter.Job, error)
 }
 
@@ -133,6 +134,26 @@ func (o *Orchestrator) RecoverInterrupted(ctx context.Context) error {
 	})
 }
 
+func (o *Orchestrator) SetAiringPlanner(plan func(context.Context) (*jobcenter.Job, error)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.airingPlanner = plan
+}
+
+func (o *Orchestrator) enqueueAiring(ctx context.Context) error {
+	o.mu.Lock()
+	plan := o.airingPlanner
+	o.mu.Unlock()
+	if o.cfg.ShadowMode || plan == nil || o.jc == nil {
+		return nil
+	}
+	job, e := plan(ctx)
+	if e != nil || job == nil {
+		return e
+	}
+	return o.jc.Submit(*job)
+}
+
 // SetTelegramPlanner shares the existing sweep clock and unattended lane.
 func (o *Orchestrator) SetTelegramPlanner(plan func(context.Context) (*jobcenter.Job, error)) {
 	o.mu.Lock()
@@ -175,6 +196,9 @@ func (o *Orchestrator) Start() {
 				return
 			case <-ticker.C:
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				if err := o.enqueueAiring(ctx); err != nil {
+					slog.Warn("airing observation scheduling failed", "error", err)
+				}
 				if err := o.enqueueTelegram(ctx); err != nil {
 					slog.Warn("telegram scheduling failed", "error", err)
 				}

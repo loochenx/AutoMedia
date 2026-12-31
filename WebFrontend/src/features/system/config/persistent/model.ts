@@ -24,7 +24,7 @@ export function looksRevisioned(v: unknown) {
 export const sections = {
   "115": ["pan115DriveId", "pan115Cookie", "pan115UserAgent"],
   paths: ["tempDir", "targetDir", "recycleDir", "localMediaRoot", "embyMediaRoot", "redirectBaseURL", "playBaseURL"],
-  network: ["httpProxy", "tmdbAPIKey", "tmdbAPIBaseURL", "tmdbUseProxy", "embyURL", "embyAPIKey"],
+  network: ["httpProxy", "tmdbAPIKey", "tmdbAPIBaseURL", "tmdbUseProxy", "observeSubscriptionAiring", "embyURL", "embyAPIKey"],
   resources: ["resourcePrewarmScope", "organizeDedupeRule"],
   retention: ["jobRetentionDays", "taskEventRetentionDays", "logBufferSize"],
   pansou: ["pansouAPIAddress", "pansouToken"],
@@ -36,7 +36,7 @@ export const titles: Record<SectionID, string> = { "115": "115 网盘", paths:"�
 export const labels: Record<string,string> = {
   pan115DriveId:"115 账号标识",pan115Cookie:"登录凭据（Cookie）",pan115UserAgent:"客户端标识（User-Agent）",
   tempDir:"115 临时目录",targetDir:"115 媒体目录",recycleDir:"115 回收目录",localMediaRoot:"NAS 本地根目录",embyMediaRoot:"Emby 媒体根目录",redirectBaseURL:"重定向地址",playBaseURL:"播放地址",
-  httpProxy:"HTTP 代理",tmdbAPIBaseURL:"TMDB 接口地址",tmdbAPIKey:"TMDB API Key",tmdbUseProxy:"TMDB 使用代理",embyURL:"Emby 服务地址",embyAPIKey:"Emby API Key",
+  observeSubscriptionAiring:"定期核对订阅播出日期（不补集）",httpProxy:"HTTP 代理",tmdbAPIBaseURL:"TMDB 接口地址",tmdbAPIKey:"TMDB API Key",tmdbUseProxy:"TMDB 使用代理",embyURL:"Emby 服务地址",embyAPIKey:"Emby API Key",
   pansouAPIAddress:"PanSou 服务地址",pansouToken:"PanSou Token",telegramAPIId:"Telegram API ID",telegramAPIHash:"Telegram API Hash",
   enableTgNotify:"发送入库通知",enableTgIntake:"接收转发消息",tgChatId:"Chat ID",tgBotToken:"Bot Token",
   resourcePrewarmScope:"资源预热范围",organizeDedupeRule:"候选优选规则",jobRetentionDays:"作业记录保留期（天）",taskEventRetentionDays:"任务时间线保留期（天）",logBufferSize:"日志缓冲条数",
