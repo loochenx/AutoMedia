@@ -127,3 +127,59 @@ func TestTMDBProviderFailureNeverLeaksRequestOrUpstreamDetails(t *testing.T) {
 		t.Fatal("failed response body was not closed")
 	}
 }
+
+func TestSeasonAiringRejectsWrongIdentityAndRepeatedCoordinates(t *testing.T) {
+	for _, body := range []string{`{"id":11,"season_number":2,"episodes":[{"show_id":74,"season_number":2,"episode_number":36,"id":31}]}`, `{"id":12,"season_number":2,"episodes":[{"show_id":75,"season_number":2,"episode_number":36,"id":31}]}`, `{"id":12,"season_number":2,"episodes":[{"show_id":74,"season_number":1,"episode_number":36,"id":31}]}`, `{"id":12,"season_number":2,"episodes":[{"show_id":74,"season_number":2,"episode_number":36,"id":31},{"show_id":74,"season_number":2,"episode_number":36,"id":32}]}`} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) }))
+		client := NewClient(Config{BaseURL: s.URL, APIKey: "test"})
+		_, err := client.SeasonAiring(context.Background(), 74, 2, 12)
+		s.Close()
+		if !errors.Is(err, ErrInvalidResponse) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAiringManifestNotSharedWithDetailCacheAndRequiresExplicitCoordinates(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{
+		{`{"id":74,"seasons":[{"id":12,"season_number":0,"episode_count":0}]}`, true},
+		{`{"id":75,"seasons":[{"id":12,"season_number":1,"episode_count":3}]}`, false},
+		{`{"id":74,"seasons":[{"id":12,"episode_count":3}]}`, false},
+		{`{"id":74,"seasons":[{"id":12,"season_number":1}]}`, false},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/tv/74" || r.URL.Query().Has("append_to_response") {
+				t.Error("unexpected endpoint")
+			}
+			w.Write([]byte(tc.value))
+		}))
+		client := NewClient(Config{BaseURL: s.URL, APIKey: "test"})
+		_, err := client.AiringManifest(context.Background(), 74)
+		s.Close()
+		if (err == nil) != tc.valid || len(client.tvCache) != 0 {
+			t.Fatalf("result=%v cache size=%d", err, len(client.tvCache))
+		}
+	}
+}
+
+func TestAiringSpecialRequiresEpisodeSeasonField(t *testing.T) {
+	for _, tc := range []struct {
+		episode string
+		ok      bool
+	}{
+		{`{"id":42,"show_id":74,"episode_number":1}`, false}, {`{"id":42,"show_id":74,"season_number":0,"episode_number":1}`, true},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(`{"id":12,"season_number":0,"episodes":[` + tc.episode + `]}`))
+		}))
+		client := NewClient(Config{BaseURL: s.URL, APIKey: "test"})
+		out, err := client.SeasonAiring(context.Background(), 74, 0, 12)
+		s.Close()
+		if tc.ok != (err == nil) || tc.ok && (len(out) != 1 || out[0].ID != 42 || out[0].Show != 74 || out[0].Season != 0) {
+			t.Fatalf("result %+v: %v", out, err)
+		}
+	}
+}

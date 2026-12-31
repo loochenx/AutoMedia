@@ -2,6 +2,7 @@ package api
 
 import (
 	"automedia/internal/pipeline"
+	"automedia/internal/runtime/airing"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -1069,7 +1070,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	WriteJSON(w, http.StatusOK, map[string]any{
+	result := map[string]any{
 		"id":              id,
 		"workId":          workID,
 		"title":           title,
@@ -1105,7 +1106,15 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		},
 		"createdAt": createdAt,
 		"updatedAt": updatedAt,
-	})
+	}
+	if mediaType == "tv" && status == "active" && s.effectiveConfig.Bool("observeSubscriptionAiring") {
+		view, err := airing.Read(r.Context(), s.store.Core.ReadDB(), id, time.Now())
+		if err != nil {
+			view = airing.View{State: "unknown", Unregistered: []airing.Gap{}}
+		}
+		result["airingObservation"] = view
+	}
+	WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) syncSubscriptionEpisodes(ctx context.Context, mediaType string, tmdbID int, season *int) int {

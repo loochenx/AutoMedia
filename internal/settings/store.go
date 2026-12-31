@@ -21,6 +21,13 @@ func New(core *db.SingleWriterPool) *Store { return &Store{core} }
 
 const rawKey = "v7"
 const metaKey = "v7-registry-meta"
+const observeKey = "observeSubscriptionAiring"
+const observeStorageKey = "v72-airing-rollout"
+
+type rolloutSwitch struct {
+	Value  *bool  `json:"value"`
+	Source string `json:"source"`
+}
 
 type metadata struct {
 	Schema     int                  `json:"schema"`
@@ -36,12 +43,12 @@ type queryer interface {
 func fingerprint(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
 func load(ctx context.Context, q queryer) (Snapshot, bool, error) {
 	out := Snapshot{values: map[string]any{}, attrs: map[string]attribute{}}
-	rows, e := q.QueryContext(ctx, "SELECT key,value_json FROM app_config WHERE section='runtime_settings' AND key IN (?,?)", rawKey, metaKey)
+	rows, e := q.QueryContext(ctx, "SELECT key,value_json FROM app_config WHERE section='runtime_settings' AND key IN (?,?,?)", rawKey, metaKey, observeStorageKey)
 	if e != nil {
 		return Snapshot{}, false, e
 	}
 	defer rows.Close()
-	var data, meta []byte
+	var data, meta, rollout []byte
 	var mirror int64
 	for rows.Next() {
 		var k string
@@ -54,6 +61,8 @@ func load(ctx context.Context, q queryer) (Snapshot, bool, error) {
 		}
 		if k == rawKey {
 			data = raw
+		} else if k == observeStorageKey {
+			rollout = raw
 		} else {
 			meta = raw
 		}
@@ -107,7 +116,7 @@ func load(ctx context.Context, q queryer) (Snapshot, bool, error) {
 		}
 	}
 	if meta == nil {
-		if mirror != 0 {
+		if mirror != 0 || rollout != nil {
 			return Snapshot{}, false, ErrCorrupt
 		}
 		return out, false, nil
@@ -152,6 +161,26 @@ func load(ctx context.Context, q queryer) (Snapshot, bool, error) {
 		}
 	}
 	out.attrs = m.Attributes
+	// v7.1 rejects unknown keys in its revisioned JSON. Keep the opt-in
+	// outside that blob but in the same app_config transaction/revision so a
+	// rollback can boot, edit settings and return without losing this selection.
+	if rollout != nil {
+		v, err := ParseObject(rollout)
+		if err != nil || len(v) != 2 || v["source"] == nil || v["value"] == nil {
+			return Snapshot{}, false, ErrCorrupt
+		}
+		var sw rolloutSwitch
+		if json.Unmarshal(rollout, &sw) != nil || sw.Source != SourceUser {
+			return Snapshot{}, false, ErrCorrupt
+		}
+		state := "cleared"
+		if sw.Value != nil {
+			state = "stored"
+			out.values[observeKey] = *sw.Value
+		}
+		out.attrs[observeKey] = attribute{state, sw.Source}
+	}
+
 	out.Revision = m.Revision
 	out.skipped = m.Skipped
 	if err := validateCloudRoots(out); err != nil {
@@ -179,7 +208,9 @@ func persist(ctx context.Context, tx *sql.Tx, s Snapshot) error {
 	obj := make(map[string]any, len(s.values)+4)
 	obj["_registryRevision"] = s.Revision
 	for k, v := range s.values {
-		obj[k] = v
+		if k != observeKey {
+			obj[k] = v
+		}
 	}
 	for flag, k := range legacyClear {
 		if s.State(k) == "cleared" {
@@ -190,12 +221,35 @@ func persist(ctx context.Context, tx *sql.Tx, s Snapshot) error {
 	if e != nil {
 		return ErrInvalid
 	}
-	m, e := json.Marshal(metadata{SchemaVersion, s.Revision, fingerprint(raw), s.attrs, s.skipped})
+	attrs := make(map[string]attribute, len(s.attrs))
+	for k, a := range s.attrs {
+		if k != observeKey {
+			attrs[k] = a
+		}
+	}
+	m, e := json.Marshal(metadata{SchemaVersion, s.Revision, fingerprint(raw), attrs, s.skipped})
 	if e != nil {
 		return ErrInvalid
 	}
 	const stmt = "INSERT INTO app_config(section,key,value_json,updated_at) VALUES('runtime_settings',?,?,?) ON CONFLICT(section,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at"
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if a, ok := s.attrs[observeKey]; ok {
+		var val *bool
+		if a.State == "stored" {
+			v := s.Bool(observeKey)
+			val = &v
+		}
+		if a.Source != SourceUser {
+			return ErrInvalid
+		}
+		b, err := json.Marshal(rolloutSwitch{val, a.Source})
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, stmt, observeStorageKey, string(b), now); err != nil {
+			return err
+		}
+	}
 	if _, e = tx.ExecContext(ctx, stmt, rawKey, string(raw), now); e != nil {
 		return e
 	}
@@ -392,7 +446,7 @@ func (s Snapshot) preview(changes []Change, source string) (Snapshot, error) {
 	changed := false
 	for _, c := range changes {
 		f, ok := fields[c.Key]
-		if !ok || seen[c.Key] {
+		if !ok || seen[c.Key] || (c.Key == observeKey && source != SourceUser) {
 			return Snapshot{}, invalid(c.Key)
 		}
 		seen[c.Key] = true

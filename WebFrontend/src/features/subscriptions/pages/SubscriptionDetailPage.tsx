@@ -2,6 +2,7 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useRetainPosterPages } from "../../../shared/components/posterReturn";
+import { AiringObservation } from "../components/AiringObservation";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
 import { episodeWorkActive } from "../../episodes/episodeWork";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -433,6 +434,7 @@ function SubscriptionDetailPageContent({ subscriptionId }: { subscriptionId: str
           )}
           {isSeries && unknownAirDates > 0 && <p className="muted">已确认播出 {expectedEpisodes} 集，{unknownAirDates} 集暂无播出日期。</p>}
         </MediaOverview>
+        {isSeries && detail.data.airingObservation && <AiringObservation observation={detail.data.airingObservation} />}
         {compact && <PageActions actions={actions}/>}
         {typeof detail.data.overview === "string" && detail.data.overview && <details className="secondary-details">
           <summary>简介</summary><p>{detail.data.overview}</p>

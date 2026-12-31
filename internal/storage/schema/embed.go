@@ -19,3 +19,6 @@ var HistoryCatalog string
 
 //go:embed history_hold.sql
 var HistoryHold string
+
+//go:embed airing.sql
+var Airing string

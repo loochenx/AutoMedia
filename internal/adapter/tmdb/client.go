@@ -23,6 +23,7 @@ var (
 	ErrInvalidResponse = errors.New("tmdb invalid response")
 	ErrUnavailable     = errors.New("tmdb service unavailable")
 	ErrRateLimited     = errors.New("tmdb rate limited")
+	ErrChallenge       = errors.New("tmdb provider challenge requires review")
 )
 
 // HTTPStatusError retains a non-auth/non-rate status without the request
@@ -60,6 +61,7 @@ type SearchResult struct {
 }
 
 type SeasonSummary struct {
+	ID           int    `json:"id"`
 	SeasonNumber int    `json:"season_number"`
 	EpisodeCount int    `json:"episode_count"`
 	Name         string `json:"name"`
@@ -167,12 +169,19 @@ func (c *Client) getJSON(ctx context.Context, path string, params url.Values) ([
 		return nil, requestFailure(ctx)
 	}
 	defer resp.Body.Close()
+	// Cloudflare can return an HTML challenge with HTTP 200 or 403. Never
+	// mistake an explicitly signalled challenge for invalid metadata or auth.
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Cf-Mitigated")), "challenge") {
+		return nil, ErrChallenge
+	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, ErrAuthRejected
+	case http.StatusMethodNotAllowed:
+		return nil, &EndpointCooldownError{Until: retryUntil(resp.Header.Get("Retry-After"), time.Now())}
 	case http.StatusTooManyRequests:
-		return nil, ErrRateLimited
+		return nil, rateLimit(resp.Header.Get("Retry-After"), time.Now())
 	default:
 		return nil, &HTTPStatusError{Code: resp.StatusCode}
 	}
@@ -257,7 +266,7 @@ func (c *Client) TVDetails(ctx context.Context, tmdbID int, force bool) (TVDetai
 			} `json:"translations"`
 		} `json:"translations"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err := json.Unmarshal(raw, &payload); err != nil || tmdbID <= 0 || payload.ID != tmdbID {
 		return TVDetails{}, ErrInvalidResponse
 	}
 	sum := sha256.Sum256(raw)
