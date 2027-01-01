@@ -62,6 +62,22 @@ export async function createGoFixture(port) {
       const timeout = setTimeout(() => child?.kill("SIGKILL"), 5000);
       try { await exited; } finally { clearTimeout(timeout); child = undefined; }
     },
+    // Test-only: seed known terminal rows after migrations in this fixture's
+    // own temporary DB, with the process stopped. No app endpoint or NAS path.
+    async seedTerminalJobs(rows) {
+      if (child) throw Error("Fixture must be stopped before seeding");
+      const { DatabaseSync } = await import("node:sqlite");
+      const db = new DatabaseSync(join(root, "data", "runtime.db"));
+      try {
+        db.exec("BEGIN");
+        const insert = db.prepare("INSERT INTO job_run(id,job_kind,status,created_at,updated_at) VALUES(?,?,?,'2027-01-01','2027-01-01')");
+        for (const row of rows) {
+          if (!["succeeded","failed","cancelled"].includes(row.status)) throw Error("Only terminal history fixture rows are allowed");
+          insert.run(row.id,row.kind,row.status);
+        }
+        db.exec("COMMIT");
+      } finally { db.close(); }
+    },
     async dispose() {
       await this.stop();
       await rm(root, { recursive:true, force:true });

@@ -46,6 +46,9 @@ func (s *Server) handleV6JobsList(w http.ResponseWriter, r *http.Request) {
 			query += " AND status IN (" + strings.Join(placeholders, ",") + ")"
 		}
 	}
+	predicate, functionArgs := jobFunctionPredicate(q.Get("function"))
+	query += predicate
+	args = append(args, functionArgs...)
 	if raw := q.Get("cursor"); raw != "" {
 		if len(raw) > 2048 {
 			WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "分页位置无效，请刷新后重试"})

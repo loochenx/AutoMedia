@@ -13,7 +13,7 @@ export default defineConfig({
   use: { ...standard.use, baseURL:origin, serviceWorkers:"block",
     proxy:{server:"http://127.0.0.1:9",bypass:"127.0.0.1,localhost"},
   },
-  projects: [...(standard.projects ?? []), {name:"go-process",testDir:"./ci-browser",testMatch:"remember.spec.ts"}],
+  projects: [...(standard.projects ?? []), {name:"go-process",testDir:"./ci-browser",testMatch:["remember.spec.ts","jobs-history.spec.ts"]}],
   webServer: {command:"node ci-browser/serve.mjs",url:origin+"/readyz",reuseExistingServer:false,
     gracefulShutdown:{signal:"SIGTERM",timeout:10000}},
 });

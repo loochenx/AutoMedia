@@ -1426,25 +1426,30 @@ func (s *Server) handleV6SubscriptionSiblings(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleV6JobsSummary(w http.ResponseWriter, r *http.Request) {
-	counts := map[string]int{"queued": 0, "running": 0, "waitingUser": 0, "waitingResource": 0, "waitingRetry": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "active": 0, "attention": 0}
+	counts := newJobCounts()
+	functions := map[string]map[string]int{}
+	for group := range jobKindsByFunction {
+		functions[group] = newJobCounts()
+	}
 	if s.store == nil || s.store.Runtime == nil {
 		jobReadError(w)
 		return
 	}
-	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `SELECT status, COUNT(*) FROM job_run WHERE `+visibleJobHistory+` GROUP BY status`)
+	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `SELECT job_kind, status, COUNT(*) FROM job_run WHERE `+visibleJobHistory+` GROUP BY job_kind, status`)
 	if err != nil {
 		jobReadError(w)
 		return
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var st string
+		var kind, st string
 		var n int
-		if err := rows.Scan(&st, &n); err != nil {
+		if err := rows.Scan(&kind, &st, &n); err != nil {
 			jobReadError(w)
 			return
 		}
-		counts[st] = n
+		counts[st] += n
+		functions[jobFunction(kind)][st] += n
 	}
 	if rows.Err() != nil {
 		jobReadError(w)
@@ -1452,7 +1457,11 @@ func (s *Server) handleV6JobsSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	counts["active"] = counts["queued"] + counts["running"]
 	counts["attention"] = counts["failed"]
-	WriteJSON(w, 200, map[string]any{"counts": counts, "clearableCount": counts["succeeded"] + counts["cancelled"], "clearableFailedCount": counts["failed"], "decisionInbox": true, "decisionDeepLinks": true})
+	for _, fn := range functions {
+		fn["active"] = fn["queued"] + fn["running"]
+		fn["attention"] = fn["failed"]
+	}
+	WriteJSON(w, 200, map[string]any{"counts": counts, "functions": functions, "clearableCount": counts["succeeded"] + counts["cancelled"], "clearableFailedCount": counts["failed"], "decisionInbox": true, "decisionDeepLinks": true})
 }
 
 func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string) map[string]any {
@@ -1460,7 +1469,6 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 	_ = json.Unmarshal([]byte(payloadJSON), &payload)
 
 	module := "system"
-	function := kind
 	title := kind
 	summary := ""
 	source := "manual"
@@ -1471,17 +1479,15 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 	}
 	switch kind {
 	case "resource_refresh":
-		module, function, title = "resources", "resource.refresh", "资源刷新"
+		module, title = "resources", "资源刷新"
 		summary, _ = payload["summary"].(string)
 	case "player_subscription_change":
-		module, function, title = "subscriptions", "player.subscription", "播放器订阅变更"
+		module, title = "subscriptions", "播放器订阅变更"
 		summary, _ = payload["summary"].(string)
 	case "subscription_reconcile", "resource_refresh_item":
 		module = "subscriptions"
-		function = "reconcile"
 		label := "订阅对账"
 		if source == "prewarm" || kind == "resource_refresh_item" {
-			function = "prewarm"
 			label = "资源预热"
 		}
 		title = label
@@ -1526,7 +1532,6 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 		}
 	case "library_scan":
 		module = "library"
-		function = "scan"
 		title = "媒体库巡检"
 		if payload != nil {
 			if works, ok := payload["works"].(float64); ok {
@@ -1553,14 +1558,13 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 		module = "library"
 		title = "人工入库"
 	case "episode_identity_sync":
-		module, function, title = "system", "sync", "同步编号资料"
+		module, title = "system", "同步编号资料"
 		summary, _ = payload["summary"].(string)
 	case "library_scrape":
 		module = "library"
 		title = "更新 TMDB 资料"
 	case "temp_organize_preview":
 		module = "system"
-		function = "organize"
 		title = "整理 115 临时目录（预演）"
 		if payload != nil {
 			if sText, ok := payload["summary"].(string); ok {
@@ -1569,7 +1573,6 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 		}
 	case "strm_generate_preview":
 		module = "system"
-		function = "strm"
 		title = "全量生成 STRM（预览）"
 		if payload != nil {
 			if sText, ok := payload["summary"].(string); ok {
@@ -1584,7 +1587,7 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 	return map[string]any{
 		"id":        id,
 		"module":    module,
-		"function":  function,
+		"function":  jobFunction(kind),
 		"kind":      kind,
 		"title":     title,
 		"state":     status,
