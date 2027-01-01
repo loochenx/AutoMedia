@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"automedia/internal/adapter/operationgate"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -331,6 +332,10 @@ func (o *Orchestrator) lookupSources(ctx context.Context, title string, policy s
 		return r
 	}
 	defer o.sourceMu.Unlock()
+	if e := operationgate.Check(ctx); e != nil {
+		r.err = e
+		return r
+	}
 	if f := o.localCatalog(); f != nil {
 		hits, configured, e := f(ctx, title)
 		if configured || e != nil {
@@ -362,6 +367,10 @@ func (o *Orchestrator) lookupSources(ctx context.Context, title string, policy s
 		r.reads = append(r.reads, sourceRead{Provider: src.Kind, Source: src.Name, State: "deferred", Reason: "本轮限额，后续轮换"})
 	}
 	for _, src := range external {
+		if e := operationgate.Check(ctx); e != nil {
+			r.err = e
+			return r
+		}
 		// Revalidate enabled binding immediately before contacting the endpoint.
 		current, e := o.externalSources(ctx)
 		valid := false
@@ -383,10 +392,18 @@ func (o *Orchestrator) lookupSources(ctx context.Context, title string, policy s
 			r.err = errSourceProtection
 			return r
 		}
+		if e := operationgate.Check(ctx); e != nil {
+			r.err = e
+			return r
+		}
 		if ctx.Err() != nil {
 			r.err = ctx.Err()
 			return r
 		}
+	}
+	if e := operationgate.Check(ctx); e != nil {
+		r.err = e
+		return r
 	}
 	if o.pansou != nil && o.pansou.BaseURL() != "" {
 		hits, e := o.searchPanSouLocked(ctx, o.pansou, title, false)
@@ -402,6 +419,10 @@ func (o *Orchestrator) lookupSources(ctx context.Context, title string, policy s
 		r.add("pansou", "PanSou", hits, e)
 	} else {
 		r.reads = append(r.reads, sourceRead{Provider: "pansou", Source: "PanSou", State: "unconfigured"})
+	}
+	if e := operationgate.Check(ctx); e != nil {
+		r.err = e
+		return r
 	}
 	if r.successes == 0 {
 		r.err = errors.New("资源来源未配置或均未完成检索")

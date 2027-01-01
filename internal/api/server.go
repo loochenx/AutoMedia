@@ -24,28 +24,32 @@ import (
 )
 
 type Server struct {
-	configStore     *settings.Store
-	effectiveConfig settings.Snapshot
-	configPreviews  previewCache
-	nas             nasChecks
-	hot             *hotupdate.Manager
-	mux             *http.ServeMux
-	lifecycle       *lifecycle.Manager
-	sse             *SSEHub
-	panCoord        *pan115.Coordinator
-	store           *db.DualStore
-	orch            *orchestrator.Orchestrator
-	logs            *logbuf.Buffer
-	clientMu        sync.RWMutex
-	tmdbClient      *tmdb.Client
-	psClient        *pansou.Client
-	tgUserClient    *telegram.UserClient
-	tgSyncMu        sync.Mutex
-	tgEditMu        sync.Mutex
-	v6              *v6CompatState
-	assetGrant      assetGrantRuntime
-	webDistDir      string
-	version         string
+	configStore              *settings.Store
+	effectiveConfig          settings.Snapshot
+	configPreviews           previewCache
+	nas                      nasChecks
+	hot                      *hotupdate.Manager
+	mux                      *http.ServeMux
+	lifecycle                *lifecycle.Manager
+	sse                      *SSEHub
+	panCoord                 *pan115.Coordinator
+	store                    *db.DualStore
+	orch                     *orchestrator.Orchestrator
+	logs                     *logbuf.Buffer
+	clientMu                 sync.RWMutex
+	tmdbClient               *tmdb.Client
+	psClient                 *pansou.Client
+	tgUserClient             *telegram.UserClient
+	tgSyncMu                 sync.Mutex
+	tgEditMu                 sync.Mutex
+	playerProjectionMu       sync.Mutex
+	playerProjectionWorkerMu sync.Mutex
+	playerProjectionStore    *db.DualStore
+	playerProjectionCancel   context.CancelFunc
+	v6                       *v6CompatState
+	assetGrant               assetGrantRuntime
+	webDistDir               string
+	version                  string
 }
 
 // Public health is intentionally limited to process state. Provider details
@@ -91,6 +95,7 @@ func (s *Server) AttachStore(store *db.DualStore) {
 		s.v6.store = store
 	}
 	s.projectPlayerCommands(context.Background())
+	s.startPlayerProjection(store)
 }
 
 // AttachOrchestrator wires the live v7 background orchestrator into API handlers.

@@ -3,6 +3,7 @@
 package feedsource
 
 import (
+	"automedia/internal/adapter/operationgate"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -280,6 +281,11 @@ func request(ctx context.Context, src Source, title *string) ([]byte, int, error
 			req.Header.Set("X-Api-Key", src.Token)
 		}
 	}
+	release, err := operationgate.Admit(ctx, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer release()
 	resp, e := client().Do(req)
 	if e != nil {
 		return nil, 0, ErrNetwork

@@ -239,3 +239,84 @@ func playerLookupScope(rKey string, query map[string][]string) (playerIdentity, 
 	return i, nil
 }
 func playerScopeNotFound(err error) bool { return errors.Is(err, sql.ErrNoRows) }
+
+// Legacy reads omit season. Resolve only among the requesting principal's
+// visible declarations, never globally, so another person's subscriptions
+// cannot change the presence/ambiguity response. Mutations still require
+// explicit TV season.
+func lookupPlayerUnscoped(ctx context.Context, q playerQuery, i playerIdentity, principal string) (*playerSubscription, error) {
+	rows, e := q.QueryContext(ctx, playerSelect+` WHERE o.principal_id=? AND s.status!='archived' AND
+   (w.primary_tmdb_id=? OR EXISTS(SELECT 1 FROM work_external_anchor a WHERE a.primary_work_id=w.id AND a.provider='tmdb_alias' AND a.external_id=? AND a.state='active' AND a.mapped_season IS s.season_number)) LIMIT 3`, principal, i.ID, strconv.FormatInt(i.ID, 10))
+	if e != nil {
+		return nil, e
+	}
+	var visible []playerSubscription
+	for rows.Next() {
+		p, e := scanPlayerSubscription(rows)
+		if e != nil {
+			rows.Close()
+			return nil, e
+		}
+		visible = append(visible, p)
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return nil, e
+	}
+	if len(visible) == 0 {
+		return nil, nil
+	}
+	if len(visible) != 1 {
+		return nil, errPlayerConflict
+	}
+	p := visible[0]
+	i.Kind = p.Kind
+	if p.Kind == "tv" {
+		if !p.Season.Valid {
+			return nil, errPlayerConflict
+		}
+		season := p.Season.Int64
+		if p.TMDB != i.ID {
+			// Alias source season must itself be unique for this visible canonical
+			// season. The ordinary full-coverage resolver then validates the mapping.
+			ar, e := q.QueryContext(ctx, `SELECT DISTINCT d.alias_season FROM work_external_anchor a JOIN episode_redirect d ON d.anchor_id=a.id JOIN media_episode ep ON ep.id=d.canonical_episode_id
+   WHERE a.primary_work_id=? AND a.provider='tmdb_alias' AND a.external_id=? AND a.state='active' AND a.mapped_season=? AND d.alias_provider='tmdb_alias' AND d.alias_external_id=a.external_id AND d.state='active' AND ep.work_id=a.primary_work_id AND ep.season_number=? LIMIT 2`, p.Work, strconv.FormatInt(i.ID, 10), p.Season.Int64, p.Season.Int64)
+			if e != nil {
+				return nil, e
+			}
+			var options []int64
+			for ar.Next() {
+				var n int64
+				if e = ar.Scan(&n); e != nil {
+					ar.Close()
+					return nil, e
+				}
+				options = append(options, n)
+			}
+			e = ar.Err()
+			ar.Close()
+			if e != nil {
+				return nil, e
+			}
+			if len(options) != 1 {
+				return nil, errPlayerConflict
+			}
+			season = options[0]
+		}
+		i.Season = &season
+	}
+	scope, e := resolvePlayerScope(ctx, q, i)
+	if e != nil {
+		return nil, e
+	}
+	if scope.work != p.Work || !playerSeasonEqual(scope.season, func() *int64 {
+		if !p.Season.Valid {
+			return nil
+		}
+		return &p.Season.Int64
+	}()) {
+		return nil, errPlayerConflict
+	}
+	return &p, nil
+}

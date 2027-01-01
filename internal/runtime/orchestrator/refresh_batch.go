@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	"automedia/internal/adapter/operationgate"
+	"automedia/internal/runtime/playerguard"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -12,11 +14,12 @@ import (
 )
 
 type refreshItem struct {
-	JobID          string       `json:"jobId"`
-	SubscriptionID string       `json:"subscriptionId"`
-	State          string       `json:"state"`
-	Error          string       `json:"error,omitempty"`
-	SourceResults  []sourceRead `json:"sourceResults,omitempty"`
+	PlayerAuth     *playerguard.Scope `json:"playerAuthorization,omitempty"`
+	JobID          string             `json:"jobId"`
+	SubscriptionID string             `json:"subscriptionId"`
+	State          string             `json:"state"`
+	Error          string             `json:"error,omitempty"`
+	SourceResults  []sourceRead       `json:"sourceResults,omitempty"`
 }
 type refreshBatch struct {
 	Source    string        `json:"source"`
@@ -110,7 +113,13 @@ func (o *Orchestrator) enqueueRefreshBatchReceipt(ctx context.Context, limit int
 			if e = rows.Scan(&id); e != nil {
 				return e
 			}
-			batch.Items = append(batch.Items, refreshItem{JobID: newJobID("rfi"), SubscriptionID: id, State: "queued"})
+			auth, e := playerguard.Capture(ctx, o.store.Core, id)
+			if errors.Is(e, operationgate.ErrRevoked) {
+				auth = &playerguard.Scope{Subscription: id}
+			} else if e != nil {
+				return e
+			}
+			batch.Items = append(batch.Items, refreshItem{JobID: newJobID("rfi"), SubscriptionID: id, State: "queued", PlayerAuth: auth})
 		}
 		if e = rows.Err(); e != nil {
 			return e
@@ -130,7 +139,7 @@ func (o *Orchestrator) enqueueRefreshBatchReceipt(ctx context.Context, limit int
 			return e
 		}
 		for _, item := range batch.Items {
-			raw, _ := json.Marshal(map[string]any{"source": "prewarm", "subscription_id": item.SubscriptionID, "parentJobId": parent})
+			raw, _ := json.Marshal(map[string]any{"source": "prewarm", "subscription_id": item.SubscriptionID, "parentJobId": parent, "playerAuthorization": item.PlayerAuth})
 			if _, e = tx.ExecContext(ctx, `INSERT INTO job_run(id,lane,job_kind,dedupe_key,payload_json,status,priority,created_at,updated_at) VALUES(?,'unattended','resource_refresh_item',?,?,'queued',100,?,?)`, item.JobID, "resource.refresh:"+item.SubscriptionID, string(raw), now, now); e != nil {
 				return e
 			}
@@ -180,7 +189,7 @@ func (o *Orchestrator) runRefreshBatch(ctx context.Context, parent string, batch
 			item.Error = "本批已停止，未执行检索"
 			_ = o.markJobStatus(context.WithoutCancel(ctx), item.JobID, "cancelled", item.Error, nil)
 		} else {
-			runErr = o.runReconcile(ctx, item.JobID, item.SubscriptionID, jobcenter.LaneUnattended, "prewarm", orderScope{scheduledRefresh: batch.Source == "scheduled"})
+			runErr = o.runReconcile(ctx, item.JobID, item.SubscriptionID, jobcenter.LaneUnattended, "prewarm", orderScope{scheduledRefresh: batch.Source == "scheduled", playerAuth: item.PlayerAuth})
 			if errors.Is(runErr, errSourceProtection) {
 				protected = true
 			}

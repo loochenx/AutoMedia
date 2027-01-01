@@ -1,34 +1,31 @@
 package orchestrator
 
 import (
+	"automedia/internal/adapter/operationgate"
+	"automedia/internal/runtime/playerguard"
 	"context"
-	"database/sql"
-	"errors"
-	"time"
 )
 
-// Player cancellation/disable/rotation changes the declaration version before
-// a worker may start. A queued job from an earlier declaration must not run
-// merely because the player restored the subscription before execution.
-// Admin-adopted subscriptions retain their ordinary management lifecycle.
-func (o *Orchestrator) playerJobCurrent(ctx context.Context, jobID, subID string) bool {
-	var changed string
-	var enabled bool
-	err := o.store.Core.ReadDB().QueryRowContext(ctx, `SELECT s.updated_at,
-      EXISTS(SELECT 1 FROM app_config c JOIN player_principal d ON d.id=p.principal_id AND d.enabled=1
-        WHERE c.section='player_subscriptions' AND c.key='protocol_v1' AND CASE WHEN json_valid(c.value_json) THEN json_extract(c.value_json,'$.enabled')=1 AND json_extract(c.value_json,'$.autoFollow')=1 ELSE 0 END)
-      FROM subscription s JOIN player_subscription_origin p ON p.subscription_id=s.id WHERE s.id=? AND p.managed=0`, subID).Scan(&changed, &enabled)
-	if errors.Is(err, sql.ErrNoRows) {
-		return true
+// Capture authority at queue admission. An explicitly reserved player order
+// retains its original declaration rather than inheriting a later restoration.
+func (o *Orchestrator) capturePlayerJobScope(ctx context.Context, subID, orderID string) (*playerguard.Scope, error) {
+	auth, authErr := playerguard.Capture(ctx, o.store.Core, subID)
+	if authErr != nil {
+		return nil, authErr
 	}
-	if err != nil || !enabled {
-		return false
+	if orderID != "" && auth == nil {
+		var oldPlayer bool
+		e := o.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM player_order_authorization WHERE order_id=?)`, orderID).Scan(&oldPlayer)
+		if e != nil || oldPlayer {
+			return nil, operationgate.ErrRevoked
+		}
 	}
-	var created string
-	if err = o.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT created_at FROM job_run WHERE id=?`, jobID).Scan(&created); err != nil {
-		return false
+	if orderID != "" && auth != nil {
+		var ok bool
+		e := o.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM player_order_authorization WHERE order_id=? AND subscription_id=? AND principal_id=? AND revision=? AND principal_generation=? AND incarnation=? AND protocol_binding=?)`, orderID, auth.Subscription, auth.Principal, auth.Revision, auth.PrincipalGeneration, auth.Incarnation, auth.ProtocolBinding).Scan(&ok)
+		if e != nil || !ok {
+			return nil, operationgate.ErrRevoked
+		}
 	}
-	t, e := time.Parse(time.RFC3339Nano, created)
-	v, e2 := time.Parse(time.RFC3339Nano, changed)
-	return e == nil && e2 == nil && !t.Before(v)
+	return auth, nil
 }

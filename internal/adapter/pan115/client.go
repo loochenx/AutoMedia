@@ -1,6 +1,7 @@
 package pan115
 
 import (
+	"automedia/internal/adapter/operationgate"
 	"context"
 	"encoding/json"
 	"errors"
@@ -101,6 +102,11 @@ func (c *Client) doJSONDecoded(ctx context.Context, prio Priority, method, targe
 				return err
 			}
 		}
+		release, gateErr := operationgate.Admit(ctx, method != http.MethodGet && method != http.MethodHead)
+		if gateErr != nil {
+			return gateErr
+		}
+		defer release()
 		resp, err := c.http.Do(req)
 		if err != nil {
 			// Do not expose request/redirect URLs from net/http errors. Keep
@@ -537,7 +543,7 @@ func (c *Client) acquireShare(ctx context.Context, req storage.AcquireRequest, s
 		return nil
 	})
 	if err != nil {
-		if !sent {
+		if !sent || errors.Is(err, operationgate.ErrRevoked) {
 			return storage.AcquireResult{}, fmt.Errorf("%w: %w", ErrSharePreflight, err)
 		}
 		return storage.AcquireResult{}, fmt.Errorf("%w: %w", ErrReceiveUnknown, err)
