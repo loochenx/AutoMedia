@@ -22,3 +22,6 @@ var HistoryHold string
 
 //go:embed airing.sql
 var Airing string
+
+//go:embed inventory.sql
+var Inventory string

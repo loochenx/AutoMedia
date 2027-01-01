@@ -626,39 +626,12 @@ func (s *Server) handleV6PlayerSubscriptionsRevoke(w http.ResponseWriter, r *htt
 // --- STRM Orphans ---
 
 func (s *Server) handleV6StrmOrphansList(w http.ResponseWriter, r *http.Request) {
-	items := make([]map[string]any, 0)
-	if s.store != nil && s.store.Core != nil {
-		rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
-			SELECT strm_path, remote_path, status
-			FROM media_asset
-			WHERE strm_path != '' AND status IN ('missing', 'recycled', 'replaced')
-			ORDER BY updated_at DESC
-			LIMIT 500
-		`)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var strmPath, remotePath, status string
-				if rows.Scan(&strmPath, &remotePath, &status) == nil {
-					reason := "missing_cloud"
-					if status == "replaced" {
-						reason = "replaced"
-					} else if status == "recycled" {
-						reason = "recycled"
-					}
-					items = append(items, map[string]any{
-						"path":      strmPath,
-						"cloudPath": remotePath,
-						"reason":    reason,
-					})
-				}
-			}
-		}
+	preview, err := s.orphanPreview(r.Context())
+	if err != nil {
+		WriteJSON(w, 500, map[string]string{"detail": "未能读取目录盘点"})
+		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"items": items,
-		"total": len(items),
-	})
+	WriteJSON(w, 200, preview)
 }
 
 func (s *Server) handleV6StrmOrphansDelete(w http.ResponseWriter, r *http.Request) {
@@ -676,8 +649,5 @@ func (s *Server) handleV6StrmOrphansDelete(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"deleted":  0,
-		"rejected": req.Paths,
-	})
+	WriteJSON(w, http.StatusConflict, map[string]any{"detail": "仅支持只读预演，不能证明归属的文件不会删除", "deleted": 0, "rejected": req.Paths})
 }

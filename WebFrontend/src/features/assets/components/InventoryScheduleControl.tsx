@@ -69,7 +69,7 @@ export function InventoryScheduleToggle({ root }: { root: InventoryRoot }) {
     </div>
     {intent && <Dialog title={unchanged ? label + "？" : "扫描计划已变化"} presentation="sheet" onClose={() => setIntent(null)}>
       {unchanged ? <>
-        <p className="break-all">{intent.path} · {frequency(root)}{enabled ? "的后续扫描将停止，已开始的扫描不受影响。" : "扫描一次。启用后会尽快安排首次扫描。"}</p>
+        <p className="break-all">{intent.path} · {frequency(root)}{enabled ? "的后续扫描将停止，已开始的扫描不受影响。" : "扫描一次。"}</p>
         <div className="button-row">
           <Button variant="outline" type="button" onClick={() => setIntent(null)}>取消</Button>
           <Button type="button" variant={enabled ? "destructive" : "default"} disabled={action.busy} onClick={confirm}>

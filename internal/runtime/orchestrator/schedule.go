@@ -76,5 +76,5 @@ func (o *Orchestrator) runSchedules(ctx context.Context, now time.Time) error {
 			return err
 		}
 	}
-	return nil
+	return o.runInventorySchedules(ctx, now)
 }

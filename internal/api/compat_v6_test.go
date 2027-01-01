@@ -1670,7 +1670,7 @@ func TestV6IntegrationsAndSystemEndpoints(t *testing.T) {
 
 	// 6. STRM Orphans list & shadow-guarded delete/generate/rebuild
 	rec = doReq(http.MethodGet, "/api/v1/system/strm/orphans", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/strm/灵笼/S01E01.strm") {
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "/strm/灵笼/S01E01.strm") || !strings.Contains(rec.Body.String(), `"state":"unverified"`) {
 		t.Fatalf("strm orphans = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	if rec := doReq(http.MethodPost, "/api/v1/system/strm/orphans/delete", map[string]any{"paths": []string{"/strm/灵笼/S01E01.strm"}}); rec.Code != http.StatusConflict {

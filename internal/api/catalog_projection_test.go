@@ -90,7 +90,7 @@ func TestHistoryCatalog34IsVisibleNotActionable(t *testing.T) {
 	}
 	var sub struct{ ExpectedCount, PresentCount, MissingCount int }
 	projectRead(t, s.handleV6SubscriptionDetail, "/api/v1/subscriptions/sub-0", "sub-0", &sub)
-	if sub.ExpectedCount != 69 || sub.PresentCount != 56 || sub.MissingCount != 13 {
+	if sub.ExpectedCount != 69 || sub.PresentCount != 0 || sub.MissingCount != 0 {
 		t.Fatalf("subscription %+v", sub)
 	}
 	var subs []struct {
@@ -179,15 +179,15 @@ func TestSubscriptionMissingOnlyHistoricalScope(t *testing.T) {
 		}
 	}
 	projectRead(t, s.handleV6SubscriptionDetail, "/api/v1/subscriptions/s1", "s1", &sub)
-	if len(sub.Episodes) != 69 || sub.ExpectedCount != 13 || sub.PresentCount != 56 || sub.MissingCount != 13 {
+	if len(sub.Episodes) != 69 || sub.ExpectedCount != 13 || sub.PresentCount != 0 || sub.MissingCount != 0 {
 		t.Fatalf("scope total=%d due=%d present=%d missing=%d", len(sub.Episodes), sub.ExpectedCount, sub.PresentCount, sub.MissingCount)
 	}
 	for _, e := range sub.Episodes {
 		if e.Episode <= 56 {
-			if e.Aired || e.AirState != "unknown" || e.InventoryState != "present" || e.WatchReason != "" {
+			if e.Aired || e.AirState != "unknown" || e.InventoryState != "unverified" || e.WatchReason != "" {
 				t.Fatalf("incorrect stocked row: %+v", e)
 			}
-		} else if !e.Aired || e.InventoryState != "missing" || e.WatchReason != "historical_transfer" || e.FunctionLabel != historicalGapReason || e.TaskID != nil {
+		} else if !e.Aired || e.InventoryState != "unknown" || e.WatchReason != "historical_transfer" || e.FunctionLabel != historicalGapReason || e.TaskID != nil {
 			t.Fatalf("incorrect historical row: %+v", e)
 		}
 	}
@@ -317,7 +317,7 @@ func TestHistoricalAndCurrentGapUncertaintyStaySeparate(t *testing.T) {
 		if row.Episode == 2 && (row.TaskID == nil || *row.TaskID != "held-job" || row.Status != "waiting_user" || row.WatchReason != "historical_transfer" || row.FunctionLabel != historicalGapReason) {
 			t.Fatalf("real held job detail lost: %+v", row)
 		}
-		if row.Episode == 3 && (row.TaskID != nil || row.Status != "missing" || row.WatchReason != "historical_transfer") {
+		if row.Episode == 3 && (row.TaskID != nil || row.Status != "unverified" || row.WatchReason != "historical_transfer") {
 			t.Fatalf("pure history created an active job: %+v", row)
 		}
 		if row.Episode == 1 && (row.WatchReason != "" || row.InventoryState != "unverified") {

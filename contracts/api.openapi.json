@@ -5266,7 +5266,8 @@
             "enum": [
               "present",
               "missing_candidate",
-              "missing_confirmed"
+              "missing_confirmed",
+              "unverified"
             ],
             "title": "State",
             "type": "string"
@@ -14549,6 +14550,14 @@
           "reason": {
             "title": "Reason",
             "type": "string"
+          },
+          "rootId": {
+            "title": "rootId",
+            "type": "string"
+          },
+          "scanId": {
+            "title": "scanId",
+            "type": "string"
           }
         },
         "required": [
@@ -14569,6 +14578,26 @@
             },
             "title": "Items",
             "type": "array"
+          },
+          "deleteSupported": {
+            "title": "deleteSupported",
+            "type": "boolean"
+          },
+          "state": {
+            "enum": [
+              "complete",
+              "unverified"
+            ],
+            "title": "state",
+            "type": "string"
+          },
+          "total": {
+            "title": "total",
+            "type": "integer"
+          },
+          "truncated": {
+            "title": "truncated",
+            "type": "boolean"
           }
         },
         "required": [

@@ -1005,11 +1005,13 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	presentCount := 0
 	missingCount := 0
 	expectedCount := 0
+	inventoryState, inventoryScans := s.subscriptionInventory(r.Context())
 	epRows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `WITH `+catalogViews+` SELECT e.id,e.season_number,e.episode_number,e.title,e.air_date,
  CASE WHEN NOT coalesce(`+validAirDateSQL+`,0) THEN 'unknown' WHEN e.air_date<=? THEN 'due' ELSE 'scheduled' END,
+ EXISTS(SELECT 1 FROM media_asset a JOIN inventory_asset f ON f.asset_id=a.id AND f.path=a.strm_path WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='active' AND f.state='present' AND f.scan_id IN (SELECT value FROM json_each(?))),
  `+activeInventorySQL+`,EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified'), `+pipeline.HistoricalHoldSQL+`
  FROM subscription s JOIN subscription_display_episodes e ON e.work_id=s.work_id AND `+visibleToSub+`
- WHERE s.id=? AND (?='movie' OR (`+matchesScopeSQL+`)) ORDER BY e.season_number,e.episode_number`, libraryToday(), id, mediaType)
+ WHERE s.id=? AND (?='movie' OR (`+matchesScopeSQL+`)) ORDER BY e.season_number,e.episode_number`, libraryToday(), inventoryScans, id, mediaType)
 	if qErr != nil {
 		libraryReadError(w)
 		return
@@ -1018,8 +1020,8 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	for epRows.Next() {
 		var epID, epTitle, airDate, airState string
 		var sn, en int
-		var present, unverified, held bool
-		if err := epRows.Scan(&epID, &sn, &en, &epTitle, &airDate, &airState, &present, &unverified, &held); err != nil {
+		var present, registered, unverified, held bool
+		if err := epRows.Scan(&epID, &sn, &en, &epTitle, &airDate, &airState, &present, &registered, &unverified, &held); err != nil {
 			libraryReadError(w)
 			return
 		}
@@ -1027,8 +1029,10 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		if present {
 			presentCount++
 			status, inv = "completed", "present"
-		} else if unverified {
+		} else if unverified || registered {
 			status, inv = "unverified", "unverified"
+		} else if inventoryState != "current" {
+			status, inv = "unverified", "unknown"
 		} else if airState == "scheduled" {
 			status = "not_aired"
 		} else if airState == "unknown" {
@@ -1036,12 +1040,12 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		}
 		if airState == "due" {
 			expectedCount++
-			if !present {
+			if inv == "missing" {
 				missingCount++
 			}
 		}
 		var taskIDVal any
-		if ord, ok := episodeOrderMap[epID]; ok && !present {
+		if ord, ok := episodeOrderMap[epID]; ok && !registered {
 			taskIDVal = ord["id"]
 			if st, _ := ord["status"].(string); st != "" {
 				status = st
@@ -1053,7 +1057,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		row := map[string]any{"season": sn, "episode": en, "title": epTitle, "airDate": airDate, "aired": airState == "due", "airState": airState, "inventoryState": inv, "status": status, "taskId": taskIDVal}
 		// Carry the persisted hold, not a guess based on a synthetic ID or a missing date.
 		// Preserve the actual task status and inventory fact independently of the hold.
-		if held && !present && airState == "due" {
+		if held && !registered && airState == "due" {
 			row["watchReason"] = "historical_transfer"
 			row["functionLabel"] = historicalGapReason
 		}
@@ -1096,7 +1100,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		"enabled":         status == "active",
 		"status":          status,
 		"archivedAt":      archivedAtValue(status, updatedAt),
-		"inventoryState":  "current",
+		"inventoryState":  inventoryState,
 		"posterURL":       formatPosterURL(posterPath),
 		"episodes":        episodes,
 		"tasks":           tasksList,

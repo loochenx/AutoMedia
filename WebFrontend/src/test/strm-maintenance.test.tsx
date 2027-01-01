@@ -59,32 +59,17 @@ describe("STRM 维护入口", () => {
     expect(screen.queryByText("STRM 孤儿清单")).toBeNull();
   });
 
-  it("孤儿清单默认不勾非本服务写入的文件", async () => {
+  it("已观察的未登记文件只读展示，不提供删除", async () => {
     const calls = stubFetch({
       "/api/v1/operations": { items: [] },
-      "/api/v1/system/strm/orphans": {
-        items: [
-          { path: "/media/剧集/旧集.strm", cloudPath: "/Media/a.mkv", reason: "missing_cloud_file", detectedAt: "" },
-          { path: "/media/剧集/别人的.strm", cloudPath: "", reason: "foreign", detectedAt: "" },
-        ],
-      },
-      "/api/v1/system/strm/orphans/delete": { deleted: 1, rejected: [] },
+      "/api/v1/system/strm/orphans": {state:"complete",total:1,truncated:false,deleteSupported:false,
+        items: [{path:"/media/剧集/别人的.strm",cloudPath:"",reason:"unregistered",detectedAt:"2027-01-01T00:00:00Z"}]},
     });
     wrap(<MaintenancePage />, "/maintenance");
-
     fireEvent.click(await screen.findByRole("button", { name: /^STRM 孤儿清单$/ }));
     expect(await screen.findByText("/media/剧集/别人的.strm")).toBeInTheDocument();
-    expect(screen.getByText("非本服务写入")).toBeInTheDocument();
-
-    // 只选可安全删除的那一条：别人写的 .strm 可能指向我们管不着的目录。
-    fireEvent.click(screen.getByRole("button", { name: "选中可安全删除的 1 个" }));
-    fireEvent.click(screen.getByRole("button", { name: "删除所选（1）" }));
-    fireEvent.click(await screen.findByRole("button", { name: "确认删除" }));
-    await waitFor(() => expect(calls).toContainEqual({
-      path: "/api/v1/system/strm/orphans/delete", method: "POST",
-      body: JSON.stringify({ paths: ["/media/剧集/旧集.strm"] }),
-    }));
-    expect(await screen.findByText("已删除 1 个 STRM 文件")).toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:/删除/})).toBeNull();
+    expect(calls.some(c=>c.path.endsWith("orphans/delete"))).toBe(false);
   });
 
   it("改完重定向地址，保存后当场提示重建", async () => {

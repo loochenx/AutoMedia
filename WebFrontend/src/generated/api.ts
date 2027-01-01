@@ -5659,7 +5659,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "present" | "missing_candidate" | "missing_confirmed";
+            state: "present" | "missing_candidate" | "missing_confirmed" | "unverified";
             /** Versionid */
             versionId: string;
         } & {
@@ -8391,6 +8391,10 @@ export interface components {
             path: string;
             /** Reason */
             reason: string;
+            /** rootId */
+            rootId?: string;
+            /** scanId */
+            scanId?: string;
         } & {
             [key: string]: unknown;
         };
@@ -8398,6 +8402,17 @@ export interface components {
         StrmOrphanListResponse: {
             /** Items */
             items: components["schemas"]["StrmOrphanItem"][];
+            /** deleteSupported */
+            deleteSupported?: boolean;
+            /**
+             * state
+             * @enum {string}
+             */
+            state?: "complete" | "unverified";
+            /** total */
+            total?: number;
+            /** truncated */
+            truncated?: boolean;
         } & {
             [key: string]: unknown;
         };

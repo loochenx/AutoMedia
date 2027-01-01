@@ -233,6 +233,6 @@ describe("计划与维护", () => {
     await screen.findByText("整理 115 临时目录");
     expect(screen.queryByRole("heading", { name: "STRM 孤儿清单" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "STRM 孤儿清单" }));
-    expect(await screen.findByText(/没有孤儿文件/)).toBeTruthy();
+    expect(await screen.findByText(/目录尚未核实/)).toBeTruthy();
   });
 });

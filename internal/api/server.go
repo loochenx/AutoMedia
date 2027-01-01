@@ -95,6 +95,7 @@ func (s *Server) AttachStore(store *db.DualStore) {
 func (s *Server) AttachOrchestrator(orch *orchestrator.Orchestrator) {
 	s.orch = orch
 	if orch != nil {
+		orch.SetInventoryRunner(s.inventoryRun)
 		orch.SetTelegramPlanner(s.planTelegramSync)
 		if c := s.getTMDBClient(); c != nil && s.store != nil && s.store.Core != nil {
 			observer := airing.NewTracking(s.store.Core, c)

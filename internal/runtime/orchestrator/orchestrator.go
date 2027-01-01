@@ -62,6 +62,7 @@ type Orchestrator struct {
 	stopCh          chan struct{}
 	doneCh          chan struct{}
 	started         bool
+	inventoryRunner InventoryRunner
 	airingPlanner   func(context.Context) (*jobcenter.Job, error)
 	telegramPlanner func(context.Context) (*jobcenter.Job, error)
 }
@@ -124,7 +125,7 @@ func (o *Orchestrator) RecoverInterrupted(ctx context.Context) error {
 			`UPDATE acquisition_order SET status='failed',active_lock_key=NULL,failure_code='interrupted',
             failure_reason='上次任务已中断，请核对后重试',updated_at=? WHERE trigger_type='subscription' AND status IN ('queued','running')`,
 			`UPDATE job_run SET status='failed',last_error='服务重启，原任务已中断',updated_at=?
-             WHERE job_kind IN ('subscription_reconcile','telegram_sync','telegram_index_recent','pack_scan','temp_import_run','strm_generate_apply','metadata_rebuild','library_scrape','pack_delivery','confirm_file') AND status IN ('queued','running')`,
+             WHERE job_kind IN ('subscription_reconcile','telegram_sync','telegram_index_recent','pack_scan','temp_import_run','strm_generate_apply','metadata_rebuild','library_scrape','pack_delivery','confirm_file','asset_inventory_scan','library_scan','strm_generate_preview') AND status IN ('queued','running')`,
 		}
 		for _, q := range statements {
 			if _, err := tx.ExecContext(ctx, q, now); err != nil {
@@ -344,54 +345,14 @@ func (o *Orchestrator) enqueue(ctx context.Context, subID string, lane jobcenter
 
 // EnqueueLibraryScan persists and runs a lightweight core.db asset audit job.
 func (o *Orchestrator) EnqueueLibraryScan(ctx context.Context, triggerSource string) (string, error) {
-	if o.store == nil || o.jc == nil {
-		return "", fmt.Errorf("orchestrator not initialized")
-	}
-	jobID := newJobID("scan")
-	now := time.Now().UTC().Format(time.RFC3339)
-	payloadBytes, _ := json.Marshal(map[string]any{
-		"source":      triggerSource,
-		"shadow_mode": o.cfg.ShadowMode,
-	})
-	if err := o.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO job_run (id, lane, job_kind, dedupe_key, payload_json, status, priority, created_at, updated_at)
-			VALUES (?, 'unattended', 'library_scan', 'library_scan', ?, 'queued', 80, ?, ?)
-		`, jobID, string(payloadBytes), now, now)
-		return err
-	}); err != nil {
-		return "", err
-	}
-
-	err := o.jc.Submit(jobcenter.Job{
-		ID:   jobID,
-		Lane: jobcenter.LaneUnattended,
-		Kind: "library_scan",
-		Run: func(runCtx context.Context) error {
-			_ = o.markJobStatus(runCtx, jobID, "running", "", nil)
-			var works, assets int
-			_ = o.store.Core.ReadDB().QueryRowContext(runCtx, `SELECT COUNT(*) FROM media_work`).Scan(&works)
-			_ = o.store.Core.ReadDB().QueryRowContext(runCtx, `SELECT COUNT(*) FROM media_asset WHERE status = 'active'`).Scan(&assets)
-			summary := map[string]any{
-				"works":        works,
-				"assets":       assets,
-				"shadow_mode":  o.cfg.ShadowMode,
-				"completed_at": time.Now().UTC().Format(time.RFC3339),
-			}
-			o.log("INFO", "pipeline", fmt.Sprintf("媒体库巡检完成：%d 部作品，%d 条活跃资产", works, assets))
-			_ = o.markJobStatus(runCtx, jobID, "succeeded", "", summary)
-			return nil
-		},
-	})
-	if err != nil {
-		_ = o.markJobStatus(context.Background(), jobID, "failed", err.Error(), nil)
-		return jobID, err
-	}
-	return jobID, nil
+	return o.enqueueInventory(ctx, "", "library_scan", triggerSource, "")
 }
 
 // EnqueuePreviewOp runs a shadow-safe read-only preview operation (e.g. temp_organize_preview, strm_generate_preview).
 func (o *Orchestrator) EnqueuePreviewOp(ctx context.Context, opKind, summaryText, triggerSource string) (string, error) {
+	if opKind == "strm_generate_preview" {
+		return o.enqueueInventory(ctx, "", opKind, triggerSource, "")
+	}
 	if o.store == nil || o.jc == nil {
 		return "", fmt.Errorf("orchestrator not initialized")
 	}

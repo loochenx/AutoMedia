@@ -340,20 +340,43 @@ func (s *Server) handleV6AssetRootSchedule(w http.ResponseWriter, r *http.Reques
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "参数无效"})
 		return
 	}
-	raw, _ := json.Marshal(req)
+	if _, ok := s.findAssetRoot(r.Context(), rootID); !ok {
+		WriteJSON(w, 404, map[string]string{"detail": "媒体目录不存在"})
+		return
+	}
+	v := orchestrator.InventorySchedule{Enabled: req.Enabled}
+	if v.Enabled {
+		v.Next = orchestrator.NextInventory(time.Now())
+	}
+	raw, _ := json.Marshal(v)
 	now := time.Now().UTC().Format(time.RFC3339)
-	_ = s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+	if err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO app_config (section, key, value_json, updated_at)
 			VALUES ('inventory_schedule', ?, ?, ?)
 			ON CONFLICT(section, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
 		`, rootID, string(raw), now)
 		return err
-	})
+	}); err != nil {
+		WriteJSON(w, 500, map[string]string{"detail": "定时盘点设置未保存"})
+		return
+	}
 	s.logEvent("INFO", "operations", fmt.Sprintf("媒体目录 %s 定时扫描已更新（enabled=%v）", rootID, req.Enabled))
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"enabled":         req.Enabled,
 		"intervalSeconds": 900,
-		"nextScanAt":      nextRunPreview("*/15 * * * *", req.Enabled),
+		"nextScanAt":      s.nextInventoryScan(r.Context(), rootID, req.Enabled),
 	})
+}
+
+func (s *Server) nextInventoryScan(ctx context.Context, id string, enabled bool) any {
+	if !enabled {
+		return nil
+	}
+	var raw, at string
+	var v orchestrator.InventorySchedule
+	if s.store.Core.ReadDB().QueryRowContext(ctx, "SELECT value_json,updated_at FROM app_config WHERE section='inventory_schedule' AND key=?", id).Scan(&raw, &at) != nil || json.Unmarshal([]byte(raw), &v) != nil || !v.Enabled {
+		return nil
+	}
+	return orchestrator.InventoryDue(v, at, time.Now())
 }

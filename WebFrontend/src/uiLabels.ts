@@ -379,7 +379,7 @@ export const assetRootHealthLabels: Record<string, string> = {
   incomplete: "扫描未完成", needs_review: "目录待复核",
 };
 export const assetInventoryLabels: Record<string, string> = {
-  initializing: "尚无完整索引", current: "索引有效", stale: "索引已过期", unknown: "库存待核对",
+  unverified: "库存待核对", initializing: "尚无完整索引", current: "索引有效", stale: "索引已过期", unknown: "库存待核对",
 };
 
 export const subscriptionInventoryBlockLabels = {
@@ -402,7 +402,7 @@ export const assetObservationLabels: Record<string, string> = {
   external: "外部链接", signature_unchecked: "签名未验证",
 };
 export const assetPresenceLabels: Record<string, string> = {
-  present: "文件存在", missing_candidate: "疑似缺失", missing_confirmed: "已确认缺失",
+  unverified:"尚未核实", present: "文件存在", missing_candidate: "疑似缺失", missing_confirmed: "已确认缺失",
 };
 const assetIssueLabels: Record<string, string> = {
   identity_conflict: "媒体身份冲突", identity_missing: "缺少媒体身份", episode_identity_missing: "缺少季集信息",
@@ -412,6 +412,7 @@ const assetIssueLabels: Record<string, string> = {
   nfo_type_unsupported: "NFO 类型不支持", multiple_episodes_unsupported: "多集文件需人工核对",
   task_file_changed: "文件与任务凭据不一致", file_unavailable: "文件无法读取",
   file_too_large: "文件超过读取上限", file_changed_during_read: "读取期间文件发生变化",
+  root_unverified: "未能核实当前媒体目录", missing_on_disk: "盘点时未找到有效文件",
   root_unavailable: "目录无法访问", root_path_unsafe: "目录路径包含链接",
   root_marker_missing: "目录标识缺失", root_marker_invalid: "目录标识无效",
   root_binding_changed: "目录绑定发生变化", root_changed: "扫描期间目录被替换",
