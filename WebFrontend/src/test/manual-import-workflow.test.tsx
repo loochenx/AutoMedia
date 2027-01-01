@@ -118,3 +118,39 @@ it("核对唯一文件后明确确认，带原版本与季集提交指定入库"
   fireEvent.click(screen.getByRole("button",{name:"确认入库"}));
   await waitFor(()=>expect(calls.filter(call=>call.method==="POST")).toEqual([expect.objectContaining({body:{revision:42,tmdbId:7,kind:"tv",season:1,episode:1,fileId:"g"}})]));
 });
+
+it("仅核对模式不自动入库", async () => {
+  const calls=setup("/library/import",url=>url.endsWith("/settings")?{tempDir:"/fixture"}:
+    url.endsWith("/sources")?{root:"/fixture/人工入库",sampleFiles:1,sampleFolders:0,total:1,scopeToken:"test",startFresh:false}:
+    url.endsWith("/runs")?{jobId:"review-run"}:null);
+  await screen.findByText("/fixture/人工入库");
+  fireEvent.click(screen.getByRole("button",{name:"检查入库范围"}));
+  const dialog=within(await screen.findByRole("dialog"));
+  fireEvent.click(dialog.getByRole("button",{name:"仅读取一级目录"}));
+  await waitFor(()=>expect(dialog.getByRole("button",{name:"先核对再入库"})).toBeEnabled());
+  fireEvent.click(dialog.getByRole("button",{name:"先核对再入库"}));
+  await waitFor(()=>expect(calls.some(c=>c.method==="POST"&&JSON.stringify(c.body)===JSON.stringify({scopeToken:"test",startFresh:true,reviewOnly:true}))).toBe(true));
+});
+
+it("模糊文件可纠错到主/别名编号，确认前不提交入库",async()=>{
+  const group={groupId:"g",folder:"unknown.mkv",query:"unknown",status:"selection_required",fileCount:1,revision:42,canChoose:true,canImport:false,
+    options:[{subscriptionId:"sub",title:"Fixture",kind:"tv",tmdbId:7,season:1}],candidates:[],files:[{fileId:"g",source:{name:"unknown.mkv",path:"/temp/unknown.mkv",size:100}}]};
+  const calls=setup("/library/import?run=fixture-run&group=g",url=>{
+    if(url.endsWith("/settings"))return {tempDir:"/temp"};
+    if(url.endsWith("/runs/latest")||url.endsWith("/runs/fixture-run"))return {runId:"fixture-run",state:"succeeded",counts:{selection_required:1}};
+    if(url.includes("/groups?"))return {items:[group],total:1,offset:0};
+    if(url.endsWith("/plan"))return {planToken:"review-token",fileName:"unknown.mkv",targetTitle:"Fixture",season:1,episode:2,tmdbId:7};
+    if(url.endsWith("/import"))return {jobId:"new-job",state:"queued"};
+    return group;
+  });
+  fireEvent.change(await screen.findByLabelText("目标订阅"),{target:{value:"sub"}});
+  fireEvent.change(screen.getByLabelText("TMDB 编号"),{target:{value:"77"}});
+  fireEvent.change(screen.getByLabelText("集"),{target:{value:"8"}});
+  fireEvent.click(screen.getByRole("button",{name:"核对入库目标"}));
+  const dialog=within(await screen.findByRole("dialog",{name:"核对文件与目标"}));
+  expect(dialog.getByText(/unknown.mkv.*Fixture.*S1E2/)).toBeInTheDocument();
+  expect(calls.filter(c=>c.method==="POST")).toEqual([expect.objectContaining({body:{revision:42,fileId:"g",subscriptionId:"sub",kind:"tv",tmdbId:77,season:1,episode:8,retry:false}})]);
+  fireEvent.click(dialog.getByRole("button",{name:"确认入库"}));
+  await waitFor(()=>expect(calls.filter(c=>c.method==="POST")).toHaveLength(2));
+  expect(calls.at(-1)?.body === null || calls.some(c=>c.url.endsWith("/import")&&JSON.stringify(c.body)===JSON.stringify({planToken:"review-token"}))).toBe(true);
+});

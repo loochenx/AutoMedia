@@ -89,12 +89,16 @@ func (s *Server) registerV6UpgradeAndStorageRoutes() {
 	s.mux.HandleFunc("GET /api/v1/recycle-entries/{key}/operations/{operation_id}", s.withV6Auth(s.handleV6RecycleOperationReceipt))
 
 	// Temp Import (Read-only status + shadow-guarded trigger)
+	s.mux.HandleFunc("GET /api/v1/temp-import/previews/{preview_id}", s.withV6Auth(s.handleHistoricalImportPreview))
+	s.mux.HandleFunc("POST /api/v1/temp-import/previews", s.withV6Auth(s.unavailableHistoricalImportPreview))
+	s.mux.HandleFunc("POST /api/v1/temp-import/previews/{preview_id}/apply", s.withV6Auth(s.unavailableHistoricalImportPreview))
 	s.mux.HandleFunc("GET /api/v1/temp-import/runs/latest", s.withV6Auth(s.handleV6TempImportLatest))
 	s.mux.HandleFunc("GET /api/v1/temp-import/sources", s.withV6Auth(s.handleV6TempImportSources))
 	s.mux.HandleFunc("POST /api/v1/temp-import/runs", s.withV6Auth(s.handleV6TempImportStart))
 	s.mux.HandleFunc("GET /api/v1/temp-import/runs/{run_id}", s.withV6Auth(s.handleV6TempImportRunDetail))
 	s.mux.HandleFunc("GET /api/v1/temp-import/runs/{run_id}/groups", s.withV6Auth(s.handleV6TempImportRunGroups))
 	s.mux.HandleFunc("GET /api/v1/temp-import/runs/{run_id}/groups/{group_id}", s.withV6Auth(s.handleImportGroupDetail))
+	s.mux.HandleFunc("POST /api/v1/temp-import/runs/{run_id}/groups/{group_id}/plan", s.withV6Auth(s.handleImportGroupPlan))
 	s.mux.HandleFunc("POST /api/v1/temp-import/runs/{run_id}/groups/{group_id}/import", s.withV6Auth(s.handleImportGroupSubmit))
 	s.mux.HandleFunc("POST /api/v1/temp-import/runs/{run_id}/groups/{group_id}/retry", s.withV6Auth(s.handleImportGroupRetry))
 

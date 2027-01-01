@@ -6424,6 +6424,25 @@
               }
             ],
             "title": "Watchreason"
+          },
+          "importGroup": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string"
+              },
+              "groupId": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "runId",
+              "groupId",
+              "phase"
+            ]
           }
         },
         "required": [
@@ -14489,6 +14508,10 @@
             "default": false,
             "title": "Startfresh",
             "type": "boolean"
+          },
+          "reviewOnly": {
+            "type": "boolean",
+            "default": false
           }
         },
         "required": [
@@ -19193,6 +19216,9 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "canChoose": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -19286,11 +19312,40 @@
           },
           "transferId": {
             "title": "Transferid",
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "canChoose": {
+            "type": "boolean"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ManualImportOption"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retryChoice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManualImportChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -19307,36 +19362,52 @@
         "type": "object"
       },
       "VerifiedImportGroupCommand": {
-        "additionalProperties": false,
-        "properties": {
-          "revision": {
-            "type": "integer"
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "episode": {
+                "type": "integer"
+              },
+              "fileId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer"
+              },
+              "season": {
+                "type": "integer"
+              },
+              "tmdbId": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "tmdbId",
+              "kind",
+              "season",
+              "episode",
+              "fileId"
+            ],
+            "type": "object"
           },
-          "tmdbId": {
-            "type": "integer"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "season": {
-            "type": "integer"
-          },
-          "episode": {
-            "type": "integer"
-          },
-          "fileId": {
-            "type": "string"
+          {
+            "additionalProperties": false,
+            "properties": {
+              "planToken": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "planToken"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "revision",
-          "tmdbId",
-          "kind",
-          "season",
-          "episode",
-          "fileId"
-        ],
-        "type": "object"
+        ]
       },
       "TempImportGroupImportResult": {
         "additionalProperties": true,
@@ -22839,6 +22910,133 @@
           "expiresAt",
           "changedKeys",
           "changes"
+        ],
+        "type": "object"
+      },
+      "ManualImportChoice": {
+        "properties": {
+          "episode": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "season": {
+            "type": "integer"
+          },
+          "subscriptionId": {
+            "type": "string"
+          },
+          "tmdbId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "subscriptionId",
+          "kind",
+          "tmdbId",
+          "season",
+          "episode"
+        ],
+        "type": "object"
+      },
+      "ManualImportOption": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "season": {
+            "type": "integer"
+          },
+          "subscriptionId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tmdbId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "subscriptionId",
+          "kind",
+          "tmdbId",
+          "season",
+          "title"
+        ],
+        "type": "object"
+      },
+      "ManualImportReviewRequest": {
+        "properties": {
+          "episode": {
+            "type": "integer"
+          },
+          "fileId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "retry": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "season": {
+            "type": "integer"
+          },
+          "subscriptionId": {
+            "type": "string"
+          },
+          "tmdbId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "subscriptionId",
+          "kind",
+          "tmdbId",
+          "season",
+          "episode",
+          "revision",
+          "fileId"
+        ],
+        "type": "object"
+      },
+      "ManualImportReviewResult": {
+        "properties": {
+          "episode": {
+            "type": "integer"
+          },
+          "expiresAt": {
+            "type": "integer"
+          },
+          "fileName": {
+            "type": "string"
+          },
+          "planToken": {
+            "type": "string"
+          },
+          "season": {
+            "type": "integer"
+          },
+          "targetTitle": {
+            "type": "string"
+          },
+          "tmdbId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "planToken",
+          "expiresAt",
+          "fileName",
+          "targetTitle",
+          "tmdbId",
+          "season",
+          "episode"
         ],
         "type": "object"
       }
@@ -26885,8 +27083,8 @@
             "name": "offset",
             "required": false,
             "schema": {
-              "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           }
         ],
@@ -26933,8 +27131,8 @@
             "name": "through",
             "required": false,
             "schema": {
-              "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           }
         ]
@@ -26962,8 +27160,8 @@
             "name": "through",
             "required": false,
             "schema": {
-              "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           }
         ]
@@ -32546,23 +32744,8 @@
           }
         },
         "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+          "410": {
+            "description": "Historical preview is read-only; use current import run"
           }
         },
         "summary": "Start Preview"
@@ -32620,6 +32803,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "410": {
+            "description": "Historical receipt known but details unavailable"
           }
         },
         "summary": "Read Preview"
@@ -32650,23 +32836,8 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+          "410": {
+            "description": "Historical preview is read-only; use current import run"
           }
         },
         "summary": "Apply Preview"
@@ -32945,6 +33116,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "Unverified, expired, or changed scope"
           }
         },
         "summary": "Import Group"
@@ -33011,6 +33185,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "409": {
+            "description": "Unverified, expired, or changed scope"
           }
         },
         "summary": "Retry Group"
@@ -35252,6 +35429,67 @@
             "description": "Local store unavailable"
           }
         }
+      }
+    },
+    "/api/v1/temp-import/runs/{run_id}/groups/{group_id}/plan": {
+      "post": {
+        "operationId": "manual_import_review_plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "title": "Group Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualImportReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManualImportReviewResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Unverified, expired, or changed scope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Review exact manual import file and canonical target"
       }
     }
   }

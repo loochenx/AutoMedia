@@ -593,7 +593,7 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 		// Persist per-episode receipt immediately, but defer claiming task
 		// success until the executor has finished the root/cleanup fence.
 		persisted := map[string]pipeline.DeliveredEpisode{}
-		batchReq := pipeline.BatchExecutionRequest{SelectedFiles: manual.Files, StorageRoot: rootPin,
+		batchReq := pipeline.BatchExecutionRequest{SelectedFiles: manual.Files, ManualDecision: manual.Decision, StorageRoot: rootPin,
 			StorageBindingValid: func() bool { return o.getDelivery() == deps },
 			BeforeMove: func(c context.Context) error {
 				if deps.AccountBinding == "" || manual.Inbox {
@@ -645,6 +645,9 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 				return held, err
 			},
 			ValidateTarget: func(cbCtx context.Context, target pipeline.EpisodeOrderTarget) error {
+				if manual.Decision != nil && (target.CanonicalEpisodeID != manual.Decision.EpisodeID || manual.Decision.Validate == nil || manual.Decision.Validate(cbCtx) != nil) {
+					return pipeline.ErrTargetScopeChanged
+				}
 				if !o.eligibleMissingEpisode(cbCtx, subID, workCtx.WorkID, target.CanonicalEpisodeID) {
 					return fmt.Errorf("订阅范围、播期或库存已变化")
 				}
@@ -657,7 +660,7 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 			},
 
 			OnEpisodeDelivered: func(cbCtx context.Context, del pipeline.DeliveredEpisode) error {
-				if err := o.persistDeliveredAsset(context.WithoutCancel(cbCtx), workCtx.WorkID, transferID, deps.AccountBinding, del); err != nil {
+				if err := o.persistDeliveredAsset(context.WithoutCancel(cbCtx), workCtx.WorkID, transferID, deps.AccountBinding, del, manual.ReceiptGuard); err != nil {
 					slog.Warn("failed to persist delivered media_asset", "episode", del.CanonicalEpisodeID, "error", err)
 					return err
 				}

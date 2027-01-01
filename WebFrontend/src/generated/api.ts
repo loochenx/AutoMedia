@@ -4150,6 +4150,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/temp-import/runs/{run_id}/groups/{group_id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Review exact manual import file and canonical target */
+        post: operations["manual_import_review_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -6030,6 +6047,11 @@ export interface components {
             updatedAt: string;
             /** Watchreason */
             watchReason?: string | null;
+            importGroup?: {
+                runId: string;
+                groupId: string;
+                phase: string;
+            };
         } & {
             [key: string]: unknown;
         };
@@ -8415,6 +8437,8 @@ export interface components {
              * @default false
              */
             startFresh?: boolean;
+            /** @default false */
+            reviewOnly?: boolean;
         };
         /** StatusResult */
         StatusResult: {
@@ -9618,6 +9642,7 @@ export interface components {
             selection?: components["schemas"]["TempImportSelection"] | null;
             /** Status */
             status: string;
+            canChoose?: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -9650,16 +9675,21 @@ export interface components {
             transferId?: string | null;
             /** Status */
             status: string;
+            canChoose?: boolean;
+            options?: components["schemas"]["ManualImportOption"][] | null;
+            retryChoice?: components["schemas"]["ManualImportChoice"] | null;
         } & {
             [key: string]: unknown;
         };
         VerifiedImportGroupCommand: {
-            revision: number;
-            tmdbId: number;
-            kind: string;
-            season: number;
             episode: number;
             fileId: string;
+            kind: string;
+            revision: number;
+            season: number;
+            tmdbId: number;
+        } | {
+            planToken: string;
         };
         /** TempImportGroupImportResult */
         TempImportGroupImportResult: {
@@ -10780,6 +10810,39 @@ export interface components {
             /** Format: date-time */
             expiresAt: string;
             previewId: string;
+        };
+        ManualImportChoice: {
+            episode: number;
+            kind: string;
+            season: number;
+            subscriptionId: string;
+            tmdbId: number;
+        };
+        ManualImportOption: {
+            kind: string;
+            season: number;
+            subscriptionId: string;
+            title: string;
+            tmdbId: number;
+        };
+        ManualImportReviewRequest: {
+            episode: number;
+            fileId: string;
+            kind: string;
+            retry?: boolean;
+            revision: number;
+            season: number;
+            subscriptionId: string;
+            tmdbId: number;
+        };
+        ManualImportReviewResult: {
+            episode: number;
+            expiresAt: number;
+            fileName: string;
+            planToken: string;
+            season: number;
+            targetTitle: string;
+            tmdbId: number;
         };
     };
     responses: never;
@@ -17363,23 +17426,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
-            202: {
+            /** @description Historical preview is read-only; use current import run */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -17405,6 +17457,13 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Historical receipt known but details unavailable */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -17432,23 +17491,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Historical preview is read-only; use current import run */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -17628,6 +17676,13 @@ export interface operations {
                     "application/json": components["schemas"]["TempImportGroupImportResult"];
                 };
             };
+            /** @description Unverified, expired, or changed scope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -17663,6 +17718,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TempImportGroupRetryResult"] | components["schemas"]["AsyncJobAccepted"];
                 };
+            };
+            /** @description Unverified, expired, or changed scope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -19314,6 +19376,49 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    manual_import_review_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualImportReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualImportReviewResult"];
+                };
+            };
+            /** @description Unverified, expired, or changed scope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };

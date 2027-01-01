@@ -17,7 +17,7 @@ var errDeliveryReceiptConflict = errors.New("交付凭证或资产归属冲突�
 // A replay may acknowledge one unchanged, already-recorded delivery, never
 // fabricate a new receipt or reactivate a historical asset. All comparisons and
 // inserts are under the same core.db serial write transaction.
-func (o *Orchestrator) persistDeliveredAsset(ctx context.Context, workID, transferID, accountBinding string, del pipeline.DeliveredEpisode) error {
+func (o *Orchestrator) persistDeliveredAsset(ctx context.Context, workID, transferID, accountBinding string, del pipeline.DeliveredEpisode, guards ...func(context.Context, *sql.Tx) error) error {
 	if hash, err := hex.DecodeString(del.STRMDigest); err != nil || len(hash) != 32 ||
 		workID == "" || transferID == "" || del.OrderID == "" || del.CanonicalEpisodeID == "" ||
 		del.RemoteID == "" || del.FormalCloudPath == "" || del.LocalSTRMPath == "" {
@@ -35,6 +35,13 @@ func (o *Orchestrator) persistDeliveredAsset(ctx context.Context, workID, transf
 		// A queue wait cannot turn an old in-memory root into current proof.
 		if err := del.CheckStorageBinding(); err != nil {
 			return err
+		}
+		for _, guard := range guards {
+			if guard != nil {
+				if err := guard(wctx, tx); err != nil {
+					return err
+				}
+			}
 		}
 		// Also fence reuse of one received file for two different episodes in
 		// the same transfer. Do not silently choose one of any old duplicate

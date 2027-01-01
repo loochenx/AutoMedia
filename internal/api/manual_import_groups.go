@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -29,10 +28,12 @@ type importRunRecord struct {
 	Groups                                 []importGroup
 }
 type groupActionReceipt struct {
-	RunID      string `json:"runId"`
-	GroupID    string `json:"groupId"`
-	Phase      string `json:"phase"`
-	TransferID string `json:"transferId,omitempty"`
+	RunID      string            `json:"runId"`
+	GroupID    string            `json:"groupId"`
+	Phase      string            `json:"phase"`
+	TransferID string            `json:"transferId,omitempty"`
+	Assignment *importAssignment `json:"assignment,omitempty"`
+	PlanID     string            `json:"planId,omitempty"`
 }
 type groupActionRecord struct {
 	ID, State, Raw, Updated, Error string
@@ -45,6 +46,9 @@ type importGroupView struct {
 	WorkTitle, Kind         string
 	TMDBID, Season, Episode int
 	CanImport, CanRetry     bool
+	CanChoose               bool
+	Options                 []map[string]any
+	ReceiptPath             string
 }
 
 func importReadProblem(w http.ResponseWriter, err error) {
@@ -130,19 +134,52 @@ func (s *Server) verifiedImportCandidate(c context.Context, e *importCandidate) 
 	}
 	return v, errors.New("目标不再是可补的已播缺集")
 }
-func noInboxClaim(c context.Context, q interface {
+
+var errInboxClaim = errors.New("已有转存或移动事实，禁止重试")
+
+type inboxQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, e *importCandidate) error {
+}
+
+func noInboxClaim(c context.Context, q inboxQuery, e *importCandidate) error {
+	return inboxClaimExcept(c, q, e, "")
+}
+func inboxClaimExcept(c context.Context, q inboxQuery, e *importCandidate, self string) error {
 	key := inboxSourceKey(e)
 	var used bool
-	err := q.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM transfer_execution WHERE canonical_link_key=? OR idempotency_key=? OR substr(idempotency_key,1,length(?)+9)=?||'/history/')`, key, key, key, key).Scan(&used)
+	// A historical share/unknown request can also own this leaf. Its original
+	// account may be absent; never assume a matching ID belongs to the new account.
+	err := q.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM transfer_execution t WHERE t.id<>? AND (
+	canonical_link_key=? OR idempotency_key=? OR substr(idempotency_key,1,length(?)+9)=?||'/history/'
+	OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(t.received_files_json) THEN t.received_files_json ELSE '[]' END) f
+	WHERE CASE WHEN f.type='object' THEN CAST(json_extract(f.value,'$.id') AS TEXT) ELSE '' END=?)))`, self, key, key, key, key, e.File.RemoteID).Scan(&used)
 	if err != nil {
 		return err
 	}
 	if used {
-		return errors.New("已有转存或移动事实，禁止重试")
+		return errInboxClaim
 	}
 	return nil
+}
+func (s *Server) noInboxAsset(c context.Context, e *importCandidate) error {
+	return noInboxAssetFrom(c, s.store.Core.ReadDB(), e)
+}
+func noInboxAssetFrom(c context.Context, q inboxQuery, e *importCandidate) error {
+	var exists bool
+	err := q.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM media_asset WHERE provider='pan115' AND remote_id=? UNION ALL SELECT 1 FROM asset_delivery_receipt WHERE provider='pan115' AND remote_id=?)`, e.File.RemoteID, e.File.RemoteID).Scan(&exists)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return errInboxClaim
+	}
+	return nil
+}
+func (s *Server) cleanInboxSource(c context.Context, q inboxQuery, e *importCandidate) error {
+	if err := s.noInboxAsset(c, e); err != nil {
+		return err
+	}
+	return noInboxClaim(c, q, e)
 }
 func (s *Server) projectImportGroup(c context.Context, rec importRunRecord, g importGroup, detail bool) (importGroupView, error) {
 	job, err := s.latestGroupAction(c, rec.ID, g.ID)
@@ -156,6 +193,22 @@ func (s *Server) projectImportGroup(c context.Context, rec importRunRecord, g im
 			v.Status = "imported"
 			v.Reason = "指定文件已入库"
 			v.Transfer = job.TransferID
+			if g.Evidence != nil {
+				var count int
+				var expectedEpisode = g.Evidence.EpisodeID
+				if job.Assignment != nil {
+					expectedEpisode = job.Assignment.EpisodeID
+				}
+				err := s.store.Core.ReadDB().QueryRowContext(c, `SELECT COUNT(*),COALESCE(MAX(remote_path),'') FROM asset_delivery_receipt WHERE transfer_id=? AND episode_id=? AND provider='pan115' AND account_binding=? AND remote_id=?`, job.TransferID, expectedEpisode, g.Evidence.Binding, g.Evidence.File.RemoteID).Scan(&count, &v.ReceiptPath)
+				if err != nil {
+					return importGroupView{}, err
+				}
+				if count != 1 || v.ReceiptPath == "" {
+					v.Status = "failed"
+					v.Reason = "缺少对应交付回执，请核对原记录"
+					v.ReceiptPath = ""
+				}
+			}
 		case "queued", "running":
 			v.Status = "queued"
 			v.Reason = "指定文件处理中"
@@ -176,14 +229,31 @@ func (s *Server) projectImportGroup(c context.Context, rec importRunRecord, g im
 	if detail && g.Evidence != nil && g.Status == "selection_required" && (rec.State == "succeeded" || rec.State == "failed") {
 		found, err := s.verifiedImportCandidate(c, g.Evidence)
 		if err == nil {
-			err = noInboxClaim(c, s.store.Runtime.ReadDB(), g.Evidence)
+			err = s.cleanInboxSource(c, s.store.Runtime.ReadDB(), g.Evidence)
 		}
 		if err == nil {
 			v.WorkTitle, v.Kind, v.TMDBID, v.Season, v.Episode = found.WorkTitle, found.Kind, found.TMDBID, found.Season, found.Episode
 			v.CanImport = job.ID == ""
-			v.CanRetry = job.State == "failed" && job.Phase == "not_started"
+			v.CanRetry = job.State == "failed" && job.Phase == "not_started" && job.Assignment == nil
 		} else if job.ID == "" {
 			v.Reason = "原账号、文件归属或缺集范围不能核实，禁止入库"
+		}
+	}
+	if v.Job.Assignment != nil {
+		a := v.Job.Assignment
+		v.TMDBID, v.Season, v.Episode, v.WorkTitle, v.Kind = a.TMDB, a.Season, a.Episode, a.Title, a.Choice.Kind
+	}
+	if s.assignableGroup(c, rec, v) {
+		v.CanChoose = true
+		if v.Job.ID == "" && !v.CanImport {
+			v.Reason = "文件来源已记录，请指定作品与集数"
+		}
+		if detail {
+			options, err := s.importOptions(c)
+			if err != nil {
+				return importGroupView{}, err
+			}
+			v.Options = options
 		}
 	}
 	// All persisted groups may be opened read-only, including old failures.
@@ -203,9 +273,17 @@ func (v importGroupView) public() map[string]any {
 	}
 	files := []any{}
 	if e := v.Evidence; e != nil {
-		files = append(files, map[string]any{"fileId": v.ID, "source": map[string]any{"name": e.File.Name, "path": e.File.Path, "size": e.File.SizeBytes}, "season": v.Season, "episode": v.Episode, "status": v.Status, "sameEpisode": []any{}, "recycle": []any{}})
+		entry := map[string]any{"fileId": v.ID, "source": map[string]any{"name": e.File.Name, "path": e.File.Path, "size": e.File.SizeBytes}, "season": v.Season, "episode": v.Episode, "status": v.Status, "sameEpisode": []any{}, "recycle": []any{}}
+		if v.ReceiptPath != "" {
+			entry["result"] = map[string]any{"status": "imported", "actualPath": v.ReceiptPath, "strmDone": true}
+		}
+		files = append(files, entry)
 	}
-	return map[string]any{"groupId": v.ID, "folder": v.Folder, "query": v.Folder, "status": v.Status, "reason": v.Reason, "fileCount": v.FileCount, "readOnly": false, "revision": v.Revision, "canImport": v.CanImport, "canRetry": v.CanRetry, "jobId": emptyToNil(v.Job.ID), "transferId": emptyToNil(v.Transfer), "selection": selection, "files": files, "candidates": candidates}
+	var retryChoice any
+	if v.CanChoose && v.Job.Assignment != nil && v.Job.Phase == "not_started" {
+		retryChoice = v.Job.Assignment.Choice
+	}
+	return map[string]any{"retryChoice": retryChoice, "groupId": v.ID, "folder": v.Folder, "query": v.Folder, "status": v.Status, "reason": v.Reason, "fileCount": v.FileCount, "readOnly": false, "revision": v.Revision, "canImport": v.CanImport, "canRetry": v.CanRetry, "canChoose": v.CanChoose, "options": v.Options, "jobId": emptyToNil(v.Job.ID), "transferId": emptyToNil(v.Transfer), "selection": selection, "files": files, "candidates": candidates}
 }
 func (s *Server) findImportGroup(r *http.Request) (importRunRecord, importGroupView, error) {
 	rec, err := s.loadImportRun(r.Context(), r.PathValue("run_id"))
@@ -230,12 +308,13 @@ func (s *Server) handleImportGroupDetail(w http.ResponseWriter, r *http.Request)
 }
 
 type importGroupCommand struct {
-	Revision uint64 `json:"revision"`
-	TMDBID   int    `json:"tmdbId"`
-	Kind     string `json:"kind"`
-	Season   int    `json:"season"`
-	Episode  int    `json:"episode"`
-	FileID   string `json:"fileId"`
+	Revision  uint64 `json:"revision"`
+	TMDBID    int    `json:"tmdbId"`
+	Kind      string `json:"kind"`
+	Season    int    `json:"season"`
+	Episode   int    `json:"episode"`
+	FileID    string `json:"fileId"`
+	PlanToken string `json:"planToken,omitempty"`
 }
 
 func (s *Server) handleImportGroupSubmit(w http.ResponseWriter, r *http.Request) {
@@ -246,9 +325,18 @@ func (s *Server) handleImportGroupRetry(w http.ResponseWriter, r *http.Request) 
 }
 func (s *Server) submitImportGroup(w http.ResponseWriter, r *http.Request, retry bool) {
 	var cmd importGroupCommand
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
-	d.DisallowUnknownFields()
-	if d.Decode(&cmd) != nil || cmd.Revision == 0 || d.Decode(new(any)) != io.EOF {
+	if !readImportCommand(w, r, &cmd) {
+		return
+	}
+	if cmd.PlanToken != "" {
+		if cmd.Revision != 0 || cmd.TMDBID != 0 || cmd.Kind != "" || cmd.Season != 0 || cmd.Episode != 0 || cmd.FileID != "" {
+			problem(w, 422, "只能提交已确认计划")
+			return
+		}
+		s.submitImportPlan(w, r, cmd.PlanToken, retry)
+		return
+	}
+	if cmd.Revision == 0 {
 		problem(w, 422, "请重新核对分组并确认指定文件")
 		return
 	}
@@ -283,7 +371,7 @@ func (s *Server) submitImportGroup(w http.ResponseWriter, r *http.Request, retry
 				return errors.New("作业已变化")
 			}
 		}
-		return noInboxClaim(c, tx, e)
+		return s.cleanInboxSource(c, tx, e)
 	}, Run: func(c context.Context) (any, error) {
 		// Retry is legal ONLY for a positively proven local preflight rejection.
 		// A crash, queue interruption or any attempted delivery is never replayable.
@@ -291,7 +379,7 @@ func (s *Server) submitImportGroup(w http.ResponseWriter, r *http.Request, retry
 			action.Phase = "not_started"
 			return action, errors.New("本地范围核对未通过，未执行入库")
 		}
-		if err := noInboxClaim(c, s.store.Runtime.ReadDB(), e); err != nil {
+		if err := s.cleanInboxSource(c, s.store.Runtime.ReadDB(), e); err != nil {
 			action.Phase = "blocked"
 			return action, errors.New("原文件已有执行记录，禁止重试")
 		}

@@ -244,7 +244,8 @@ export function JobDetailPage() {
         {providerIsProcessing && <p role="status">
           上次记录：115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
         </p>}
-        {job.kind === "temp_import_run" && job.state === "failed" && !job.canRetry && <Link to="/library/import">前往人工入库，重新核对范围</Link>}
+        {job.kind === "temp_import_run" && <Link to={"/library/import?"+new URLSearchParams({run:job.id.replace(/^job:/,"")})}>查看人工入库记录</Link>}
+        {job.kind === "temp_import_group_action" && job.importGroup && <Link to={"/library/import?"+new URLSearchParams({run:job.importGroup.runId,group:job.importGroup.groupId})}>{job.importGroup.phase==="not_started"?"核对并重试原文件":"查看原分组记录"}</Link>}
         {job.nextOperationAt && <p className="muted">同一计划下次执行 · {dateTimeLabel(job.nextOperationAt)}</p>}
         {job.laterSuccess && <p role="status">同一范围的后续执行已成功 · {dateTimeLabel(job.laterSuccess.completedAt)}{" "}
           <Link to={jobDetailUrl(job.laterSuccess.jobId)} state={relatedJobOrigin(returnState)}>查看后续结果</Link></p>}

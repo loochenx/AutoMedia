@@ -16,14 +16,16 @@ import (
 )
 
 type importGroup struct {
-	ID        string           `json:"groupId"`
-	Folder    string           `json:"folder"`
-	Status    string           `json:"status"`
-	Reason    string           `json:"reason"`
-	FileCount int              `json:"fileCount"`
-	Transfer  string           `json:"transferId,omitempty"`
-	ReadOnly  bool             `json:"readOnly"`
-	Evidence  *importCandidate `json:"candidateEvidence,omitempty"`
+	ID        string `json:"groupId"`
+	Folder    string `json:"folder"`
+	Status    string `json:"status"`
+	Reason    string `json:"reason"`
+	FileCount int    `json:"fileCount"`
+	Transfer  string `json:"transferId,omitempty"`
+	ReadOnly  bool   `json:"readOnly"`
+	// Only a new witnessed, non-submitted leaf may be assigned by a user.
+	Assignable bool             `json:"assignable,omitempty"`
+	Evidence   *importCandidate `json:"candidateEvidence,omitempty"`
 }
 
 func (s *Server) inboxSnapshot(c context.Context) (string, string, string, []storage.RemoteFile, error) {
@@ -79,22 +81,27 @@ func (s *Server) handleV6TempImportStart(w http.ResponseWriter, r *http.Request)
 	var p struct {
 		ScopeToken string
 		StartFresh bool
+		ReviewOnly bool
 	}
 	if json.NewDecoder(r.Body).Decode(&p) != nil || !strings.HasPrefix(p.ScopeToken, "scope_") {
 		problem(w, 422, "请先检查目录范围")
 		return
 	}
-	id := s.resumableImport(r.Context(), p.ScopeToken)
+	runKey := p.ScopeToken
+	if p.ReviewOnly {
+		runKey = opKey("review_scope", p.ScopeToken)
+	}
+	id := s.resumableImport(r.Context(), runKey)
 	resume := id != "" && !p.StartFresh
 	if !resume {
 		id = "ti_" + randomHex(12)
 	}
-	job := orchestrator.ManualJob{ID: id, ResumeImport: resume, Kind: "temp_import_run", Key: p.ScopeToken, Run: func(c context.Context) (any, error) {
+	job := orchestrator.ManualJob{ID: id, ResumeImport: resume, Kind: "temp_import_run", Key: runKey, Run: func(c context.Context) (any, error) {
 		root, binding, key, files, err := s.inboxSnapshot(c)
 		if err != nil || key != p.ScopeToken {
 			return nil, errors.New("账号、目录或文件已变化，请重新检查范围")
 		}
-		return s.runImport(c, files, binding, root)
+		return s.runImport(c, files, binding, root, p.ReviewOnly)
 	}}
 	if s.orch.EnqueueManual(r.Context(), job) != nil {
 		problem(w, 503, "人工入库未能排队")
@@ -103,7 +110,7 @@ func (s *Server) handleV6TempImportStart(w http.ResponseWriter, r *http.Request)
 	WriteJSON(w, 202, map[string]string{"jobId": id, "state": "queued"})
 }
 
-func (s *Server) runImport(c context.Context, files []storage.RemoteFile, binding, root string) (any, error) {
+func (s *Server) runImport(c context.Context, files []storage.RemoteFile, binding, root string, reviewOnly bool) (any, error) {
 	executor, currentBinding := s.orch.ManualProvider()
 	if executor == nil || binding == "" || currentBinding != binding || executor.InboxPath() != root {
 		return nil, errors.New("账号未绑定")
@@ -161,20 +168,39 @@ func (s *Server) runImport(c context.Context, files []storage.RemoteFile, bindin
 			g.FileCount = 0
 			g.Reason = "仅处理直属文件，未进入子目录"
 		}
+		// Keep evidence even when no parser candidate exists. Never retain a new
+		// executable candidate for any already claimed file or non-leaf.
+		if fileIDs[f.RemoteID] == 1 && pipeline.IsManualVideoLeaf(f) {
+			e := &importCandidate{Binding: binding, Root: root, File: f}
+			if s.cleanInboxSource(c, s.store.Runtime.ReadDB(), e) == nil {
+				g.Evidence = e
+				g.Assignable = true
+				g.Status = "selection_required"
+				g.ReadOnly = false
+				g.Reason = "请指定此文件对应的作品和集数"
+			}
+		}
 		if len(matches[i]) == 1 {
 			m := matches[i][0]
 			for ep := range m.Files {
-				if counts[ep] != 1 {
-					g.Reason = "存在多个版本；选择一个已核对文件"
-					if f.ParentID != "" && f.RemoteID != "" && f.ProviderMeta["pickcode"] != "" {
+				if counts[ep] != 1 || reviewOnly {
+					g.Reason = "请核对已识别文件"
+					if counts[ep] != 1 {
+						g.Reason = "存在多个版本；选择一个已核对文件"
+					}
+					if g.Assignable {
 						g.Evidence = &importCandidate{Binding: binding, Root: root, File: f, SubscriptionID: m.SubscriptionID, WorkID: m.WorkID, EpisodeID: ep}
 						g.Status = "selection_required"
 						g.ReadOnly = false
 					}
 					continue
 				}
+				// A failed or attempted automatic delivery never exposes a fresh
+				// correction permit; the retained receipt is still readable.
+				g.Assignable = false
+				g.Evidence = nil
 				candidate := &importCandidate{Binding: binding, Root: root, File: f, SubscriptionID: m.SubscriptionID, WorkID: m.WorkID, EpisodeID: ep}
-				if err := noInboxClaim(c, s.store.Runtime.ReadDB(), candidate); err != nil {
+				if err := s.cleanInboxSource(c, s.store.Runtime.ReadDB(), candidate); err != nil {
 					failed = true
 					g.Status = "failed"
 					g.Reason = "原文件执行记录无法核实或已存在，未重新提交"

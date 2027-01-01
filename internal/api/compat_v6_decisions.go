@@ -585,6 +585,18 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 			}
 			tRows.Close()
 		}
+		imports, err := s.importInbox(ctx, tx)
+		if err != nil {
+			unavailable()
+			return
+		}
+		for _, item := range imports {
+			if !accept("conflict", decisionIDFilter == "" || decisionIDFilter == item["id"]) {
+				continue
+			}
+			item["cursor"] = strconv.Itoa(counts["all"])
+			pageItems = append(pageItems, item)
+		}
 		if err := tx.Commit(); err != nil {
 			unavailable()
 			return

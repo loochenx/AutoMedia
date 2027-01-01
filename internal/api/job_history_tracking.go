@@ -65,6 +65,12 @@ func (s *Server) readTrackedJob(ctx context.Context, id string, detail bool) (ma
 				if kind != "pack_scan" && kind != "temp_import_run" && kind != "pack_delivery" && kind != "temp_import_group_action" {
 					_ = json.Unmarshal([]byte(payload), &result)
 				}
+				if kind == "temp_import_group_action" {
+					var a groupActionReceipt
+					if json.Unmarshal([]byte(payload), &a) == nil && a.RunID != "" && a.GroupID != "" {
+						item["importGroup"] = map[string]string{"runId": a.RunID, "groupId": a.GroupID, "phase": a.Phase}
+					}
+				}
 				item["result"] = result
 			}
 			return item, nil
