@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"automedia/internal/adapter/operationgate"
 	"context"
 	"errors"
 	"fmt"
@@ -177,6 +178,9 @@ func (e *Executor) LocalBinding(remote, local string, tmdb int) (int, error) {
 }
 
 func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) (res BatchExecutionResult, resultErr error) {
+	ref := operationgate.ReferenceFrom(ctx)
+	ref.TransferID = req.TransferID
+	ctx = operationgate.WithReference(ctx, ref)
 	res = BatchExecutionResult{
 		TransferState: TransferPreparing,
 		Delivered:     make([]DeliveredEpisode, 0),
@@ -184,6 +188,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		FailedSpecs:   make([]string, 0),
 	}
 
+	if err := operationgate.Check(ctx); err != nil {
+		return res, err
+	}
 	mount, err := e.pinStorage(req)
 	if err != nil {
 		return res, err
@@ -312,6 +319,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			return err
 		}
 		var dirErr error
+		if err := operationgate.Check(c); err != nil {
+			return err
+		}
 		isolatedDirID, dirErr = e.storage.EnsureDir(c, isolatedDirPath)
 		return dirErr
 	})
@@ -323,13 +333,16 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 
 	// Always clean up isolated temp directory once transfer is settled.
 	cleanupTemp := func() error {
-		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		if err := mount.check(); err != nil {
 			return err
 		}
 		return e.coord.Do(cleanup, pan115.PriorityP2Maintenance, func(c context.Context) error {
 			if err := mount.check(); err != nil {
+				return err
+			}
+			if err := operationgate.Check(c); err != nil {
 				return err
 			}
 			err := e.storage.DeleteDir(c, isolatedDirID)
@@ -347,6 +360,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 	}
 
 	validate := func(ctx context.Context, target EpisodeOrderTarget) error {
+		if err := operationgate.Check(ctx); err != nil {
+			return err
+		}
 		if req.ValidateTarget != nil {
 			if err := req.ValidateTarget(ctx, target); err != nil {
 				return fmt.Errorf("%w: %v", ErrTargetScopeChanged, err)
@@ -372,6 +388,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 		var aErr error
 		acquireReq := storage.AcquireRequest{
 			BeforeReceive: func(c context.Context) error {
+				if err := operationgate.Check(c); err != nil {
+					return err
+				}
 				for _, target := range req.Targets {
 					if err := e.checkLocalDestination(mount, target); err != nil {
 						return err
@@ -390,6 +409,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			return err
 		}
 		if err := mount.check(); err != nil {
+			return err
+		}
+		if err := operationgate.Check(c); err != nil {
 			return err
 		}
 		if exact || len(req.SelectedFiles) > 0 {
@@ -482,6 +504,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 				return err
 			}
 			var listErr error
+			if err := operationgate.Check(c); err != nil {
+				return err
+			}
 			files, listErr = e.storage.ListRecursive(c, isolatedDirID)
 			return listErr
 		})
@@ -633,6 +658,9 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 				return err
 			}
 			var dErr error
+			if err := operationgate.Check(c); err != nil {
+				return err
+			}
 			formalDirID, dErr = e.storage.EnsureDir(c, target.FormalDirPath)
 			return dErr
 		})
@@ -660,6 +688,9 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 			if err := mount.destination(localSTRM); err != nil {
 				return err
 			}
+			if err := operationgate.Check(c); err != nil {
+				return err
+			}
 			return e.storage.MoveAndRename(c, f.RemoteID, formalDirID, newName)
 		})
 		if err != nil {
@@ -673,7 +704,14 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 		if err := mount.check(); err != nil {
 			return res, err
 		}
+		publishRef := operationgate.ReferenceFrom(ctx)
+		publishRef.Operation = "strm_publish"
+		releasePublish, permitErr := operationgate.Admit(operationgate.WithReference(ctx, publishRef), true)
+		if permitErr != nil {
+			return res, permitErr
+		}
 		digest, err := mount.root.WriteNewWithDigest(localSTRM, playURL)
+		releasePublish()
 		if err != nil {
 			return res, err
 		}
@@ -681,7 +719,7 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 		if err := mount.check(); err != nil {
 			return res, err
 		}
-		if e.emby != nil {
+		if e.emby != nil && operationgate.Check(ctx) == nil {
 			if embyPath, mErr := e.paths.LocalSTRMToEmby(localSTRM); mErr == nil {
 				_ = e.emby.RefreshPath(ctx, embyPath)
 			}
@@ -699,11 +737,17 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 					return err
 				}
 				var dErr error
+				if err := operationgate.Check(c); err != nil {
+					return err
+				}
 				recycleDirID, dErr = e.storage.EnsureDir(c, req.RecycleDirPath)
 				return dErr
 			}); rErr == nil {
 				if mErr := e.coord.Do(ctx, pri, func(c context.Context) error {
 					if err := mount.check(); err != nil {
+						return err
+					}
+					if err := operationgate.Check(c); err != nil {
 						return err
 					}
 					return e.storage.MoveAndRename(c, target.ReplaceRemoteID, recycleDirID, "replaced_"+target.ReplaceRemoteID+ext)
@@ -785,7 +829,7 @@ func (e *Executor) completeBatch(ctx context.Context, req BatchExecutionRequest,
 		return res, err
 	}
 	if err := cleanupTemp(); err != nil {
-		if errors.Is(err, strm.ErrRootChanged) {
+		if errors.Is(err, strm.ErrRootChanged) || errors.Is(err, operationgate.ErrRevoked) {
 			return res, err
 		}
 		e.markState(ctx, req.TransferID, TransferReady, "文件核对完成，临时目录清理失败")

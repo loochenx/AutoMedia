@@ -121,6 +121,15 @@ func (s *Server) handlePlayerLookup(w http.ResponseWriter, r *http.Request) {
 		playerError(w, err)
 		return
 	}
+	if i.Season == nil {
+		p, e := lookupPlayerUnscoped(ctx, tx, i, a.ID)
+		if e != nil {
+			playerError(w, e)
+			return
+		}
+		WriteJSON(w, 200, playerObject(p))
+		return
+	}
 	scope, err := resolvePlayerScope(ctx, tx, i)
 	if playerScopeNotFound(err) {
 		WriteJSON(w, 200, playerObject(nil))

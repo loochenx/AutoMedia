@@ -1,6 +1,7 @@
 package pansou
 
 import (
+	"automedia/internal/adapter/operationgate"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -231,6 +232,11 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	release, gateErr := operationgate.Admit(ctx, false)
+	if gateErr != nil {
+		return nil, gateErr
+	}
+	defer release()
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, requestFailure(ctx)

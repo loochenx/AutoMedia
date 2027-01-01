@@ -1,6 +1,7 @@
 package emby
 
 import (
+	"automedia/internal/adapter/operationgate"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -50,6 +51,13 @@ func (c *Client) RefreshPath(ctx context.Context, embyPath string) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Emby-Token", c.apiKey)
 
+	ref := operationgate.ReferenceFrom(ctx)
+	ref.Operation = "emby_refresh"
+	release, gateErr := operationgate.Admit(operationgate.WithReference(ctx, ref), true)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err

@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	"automedia/internal/adapter/operationgate"
+	"automedia/internal/runtime/playerguard"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -27,8 +29,9 @@ type GapReceipt struct {
 	AcceptedCount  int      `json:"acceptedCount"`
 }
 type gapRow struct {
-	ID, SubID string
-	Episodes  []string
+	PlayerAuth *playerguard.Scope
+	ID, SubID  string
+	Episodes   []string
 }
 type gapReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -117,12 +120,18 @@ func (o *Orchestrator) EnqueueGapPrewarm(ctx context.Context, key, fingerprint s
 				epIDs = append(epIDs, ep)
 			}
 			sort.Strings(epIDs)
+			auth, e := playerguard.Capture(ctx, o.store.Core, subID)
+			if errors.Is(e, operationgate.ErrRevoked) {
+				auth = &playerguard.Scope{Subscription: subID}
+			} else if e != nil {
+				return e
+			}
 			jobID := newJobID("gap")
-			raw, _ := json.Marshal(map[string]any{"subscription_id": subID, "source": "prewarm", "shadow_mode": o.cfg.ShadowMode, "gap_fingerprint": fingerprint, "gap_episode_ids": epIDs})
+			raw, _ := json.Marshal(map[string]any{"playerAuthorization": auth, "subscription_id": subID, "source": "prewarm", "shadow_mode": o.cfg.ShadowMode, "gap_fingerprint": fingerprint, "gap_episode_ids": epIDs})
 			if _, err := tx.ExecContext(ctx, `INSERT INTO job_run(id,lane,job_kind,dedupe_key,payload_json,status,priority,created_at,updated_at) VALUES(?,'express','subscription_reconcile',?,?,'queued',10,?,?)`, jobID, "gap-refresh:"+key, string(raw), now, now); err != nil {
 				return err
 			}
-			jobs = append(jobs, gapRow{jobID, subID, epIDs})
+			jobs = append(jobs, gapRow{auth, jobID, subID, epIDs})
 			result.JobIDs = append(result.JobIDs, jobID)
 			result.AcceptedCount += len(epIDs)
 		}
@@ -139,7 +148,7 @@ func (o *Orchestrator) EnqueueGapPrewarm(ctx context.Context, key, fingerprint s
 		return GapReceipt{}, err
 	}
 	for _, job := range jobs {
-		scope := orderScope{episodes: map[string]bool{}}
+		scope := orderScope{episodes: map[string]bool{}, playerAuth: job.PlayerAuth}
 		for _, ep := range job.Episodes {
 			scope.episodes[ep] = true
 		}

@@ -138,6 +138,20 @@ func (s *Server) handleV6PlayerSubscriptionsPut(w http.ResponseWriter, r *http.R
 		if e != nil || saved != next {
 			return errors.New("player configuration not persisted")
 		}
+		// Atomic protocol changes fence every still player-owned declaration.
+		// Keep app_config free of triggers: the offline disabled-config
+		// migration verifies that isolation surface.
+		var expected int
+		if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM player_subscription_origin WHERE managed=0`).Scan(&expected); e != nil {
+			return e
+		}
+		res, e := tx.ExecContext(ctx, `UPDATE player_authorization_revision SET generation=generation+1 WHERE subscription_id IN(SELECT subscription_id FROM player_subscription_origin WHERE managed=0)`)
+		if e != nil {
+			return e
+		}
+		if n, e := res.RowsAffected(); e != nil || n != int64(expected) {
+			return errors.New("player authorization generation not persisted")
+		}
 		if !next.Enabled {
 			return revokePlayers(ctx, tx, "")
 		}

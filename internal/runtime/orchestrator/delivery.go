@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	"automedia/internal/adapter/operationgate"
+	"automedia/internal/runtime/playerguard"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -343,6 +345,9 @@ func (o *Orchestrator) executeAutoChase(
 }
 
 func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.WorkContext, mediaType, category string, year int, subID string, planned []pipeline.PlannedOrder, candidates []pansou.ResourceHit, lane jobcenter.Lane, manualID string, ranking *selectionTrace, selection ...ManualSelection) (int, error) {
+	if err := operationgate.Check(ctx); err != nil {
+		return 0, err
+	}
 	if o.cfg.ShadowMode {
 		return 0, nil
 	}
@@ -477,12 +482,18 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 				return requireSingleRow(tx.ExecContext(wctx, `UPDATE acquisition_order SET stage='transfer',status='running',updated_at=?
                     WHERE id=? AND status='queued' AND active_lock_key=? AND trigger_ref_id=? AND work_id=?`, now, ordID, ep.ID, subID, workCtx.WorkID))
 			}
-			return requireSingleRow(tx.ExecContext(wctx, `
+			if e := requireSingleRow(tx.ExecContext(wctx, `
                 INSERT OR IGNORE INTO acquisition_order (
                     id, work_id, canonical_episode_id, trigger_type, trigger_ref_id,
                     lane, stage, status, active_lock_key, created_at, updated_at
                 ) VALUES (?, ?, ?, 'subscription', ?, ?, 'transfer', 'running', ?, ?, ?)
-            `, ordID, workCtx.WorkID, ep.ID, subID, string(pipeLane), ep.ID, now, now))
+            `, ordID, workCtx.WorkID, ep.ID, subID, string(pipeLane), ep.ID, now, now)); e != nil {
+				return e
+			}
+			if auth := playerguard.ScopeFrom(ctx); auth != nil {
+				return requireSingleRow(tx.ExecContext(wctx, `INSERT INTO player_order_authorization(order_id,subscription_id,principal_id,revision,principal_generation,incarnation,protocol_binding) VALUES(?,?,?,?,?,?,?)`, ordID, subID, auth.Principal, auth.Revision, auth.PrincipalGeneration, auth.Incarnation, auth.ProtocolBinding))
+			}
+			return nil
 		})
 		if err != nil {
 			continue
@@ -511,7 +522,7 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 			if deliveredSet[epID] || reviewSet[epID] {
 				continue
 			}
-			if archivedStop {
+			if archivedStop || operationgate.Check(context.WithoutCancel(ctx)) != nil {
 				o.finishOrder(context.Background(), ordID, epID, "cancelled", "subscription_archived", "订阅已归档，已停止自动转存")
 				continue
 			}
@@ -539,6 +550,10 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 	committedTransfers := map[string]bool{}
 
 	for attempt := 0; attempt < maxAttempts && len(targets) > 0; attempt++ {
+		if e := operationgate.Check(ctx); e != nil {
+			archivedStop = true
+			return totalDelivered, e
+		}
 		if !o.isSubscriptionActive(ctx, subID) {
 			archivedStop = true
 			o.log("INFO", "pipeline", fmt.Sprintf("《%s》订阅已归档，中止后续转存尝试", workCtx.Title))
@@ -611,6 +626,9 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 				if err := o.pendingVersionRestore(c); err != nil {
 					return err
 				}
+				if e := operationgate.Check(c); e != nil {
+					return e
+				}
 				if deps.AccountBinding == "" || manual.Inbox {
 					return nil
 				}
@@ -621,6 +639,9 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 			BeforeReceive: func(c context.Context) error {
 				if err := o.pendingVersionRestore(c); err != nil {
 					return err
+				}
+				if e := operationgate.Check(c); e != nil {
+					return e
 				}
 				if hit.SourceID != "" && !o.sourceStillAllowed(c, hit, workCtx.Title) {
 					return pipeline.ErrTargetScopeChanged
@@ -683,6 +704,9 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 						return strm.ErrRootChanged
 					}
 				}
+				if e := operationgate.Check(cbCtx); e != nil {
+					return e
+				}
 				if manual.Decision != nil && (target.CanonicalEpisodeID != manual.Decision.EpisodeID || manual.Decision.Validate == nil || manual.Decision.Validate(cbCtx) != nil) {
 					return pipeline.ErrTargetScopeChanged
 				}
@@ -725,6 +749,10 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 		}
 		if ranking != nil {
 			ranking.record(workCtx.WorkID, hit)
+		}
+		if e := operationgate.Check(ctx); e != nil {
+			archivedStop = true
+			return totalDelivered, e
 		}
 		batchRes, err := deps.Executor.ExecuteBatch(ctx, batchReq)
 		// The plan keeps its descriptor through the handoff from the executor
@@ -809,6 +837,10 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 					o.finishOrder(context.Background(), ordID, epID, "waiting_user", "unknown_remote", "远端转存状态未知，已阻止重复提交，请人工核验")
 				}
 				break
+			}
+			if errors.Is(err, operationgate.ErrRevoked) || operationgate.Check(ctx) != nil {
+				archivedStop = true
+				return totalDelivered, operationgate.ErrRevoked
 			}
 			if errors.Is(err, strm.ErrDestinationConflict) {
 				// The local preflight failed before starting a transfer (or the

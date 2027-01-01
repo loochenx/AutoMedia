@@ -34,6 +34,10 @@ type SingleWriterPool struct {
 	writeCh chan writeReq
 	closed  atomic.Bool
 	wg      sync.WaitGroup
+	// Background projectors terminate with store shutdown. Guard enqueue/close
+	// so their bounded writes cannot race closing the writer channel.
+	submitMu sync.RWMutex
+	done     chan struct{}
 }
 
 func NewSingleWriterPool(name string, readDB, writeDB *sql.DB, queueSize int) *SingleWriterPool {
@@ -45,6 +49,7 @@ func NewSingleWriterPool(name string, readDB, writeDB *sql.DB, queueSize int) *S
 		readDB:  readDB,
 		writeDB: writeDB,
 		writeCh: make(chan writeReq, queueSize),
+		done:    make(chan struct{}),
 	}
 	p.wg.Add(1)
 	go p.writeLoop()
@@ -84,8 +89,11 @@ func (p *SingleWriterPool) execTx(ctx context.Context, fn func(ctx context.Conte
 }
 
 // Write serializes a mutating transaction through the bounded single-writer queue.
+func (p *SingleWriterPool) Done() <-chan struct{} { return p.done }
 func (p *SingleWriterPool) Write(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx) error) error {
+	p.submitMu.RLock()
 	if p.closed.Load() {
+		p.submitMu.RUnlock()
 		return ErrClosed
 	}
 	req := writeReq{
@@ -95,9 +103,12 @@ func (p *SingleWriterPool) Write(ctx context.Context, fn func(ctx context.Contex
 	}
 	select {
 	case p.writeCh <- req:
+		p.submitMu.RUnlock()
 	case <-ctx.Done():
+		p.submitMu.RUnlock()
 		return ctx.Err()
 	default:
+		p.submitMu.RUnlock()
 		return ErrWriteQueueFull
 	}
 	select {
@@ -121,10 +132,14 @@ func (p *SingleWriterPool) Checkpoint(ctx context.Context) error {
 
 // Close drains all queued writes, checkpoints WAL, and closes underlying pools.
 func (p *SingleWriterPool) Close(ctx context.Context) error {
+	p.submitMu.Lock()
 	if p.closed.Swap(true) {
+		p.submitMu.Unlock()
 		return nil
 	}
+	close(p.done)
 	close(p.writeCh)
+	p.submitMu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		p.wg.Wait()

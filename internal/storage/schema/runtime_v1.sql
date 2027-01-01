@@ -139,3 +139,16 @@ CREATE TABLE IF NOT EXISTS console_session (
     expires_unix INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS console_session_expiry ON console_session(expires_unix);
+
+
+-- A queued/reserved player order cannot gain new authority from a later
+-- cancellation and restoration of the same subscription.
+CREATE TABLE IF NOT EXISTS player_order_authorization (
+    order_id TEXT PRIMARY KEY REFERENCES acquisition_order(id) ON DELETE CASCADE,
+    subscription_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    principal_generation INTEGER NOT NULL,
+    incarnation TEXT NOT NULL,
+    protocol_binding TEXT NOT NULL
+);

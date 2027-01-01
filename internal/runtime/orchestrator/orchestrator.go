@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	"automedia/internal/adapter/operationgate"
+	"automedia/internal/runtime/playerguard"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -32,23 +34,24 @@ type Config struct {
 
 // ReconcileSummary captures the outcome of one subscription reconciliation run.
 type ReconcileSummary struct {
-	SourceResults     []sourceRead       `json:"source_results,omitempty"`
-	CandidateAttempts []candidateAttempt `json:"candidate_attempts,omitempty"`
-	JobID             string             `json:"job_id"`
-	SubscriptionID    string             `json:"subscription_id"`
-	WorkID            string             `json:"work_id"`
-	WorkTitle         string             `json:"work_title"`
-	Source            string             `json:"source,omitempty"`
-	PresentEpisodes   int                `json:"present_episodes"`
-	PlannedOrders     int                `json:"planned_orders"`
-	PanSouHits        int                `json:"pansou_hits"`
-	MatchedHits       int                `json:"matched_hits"`
-	DeadHits          int                `json:"dead_hits,omitempty"`
-	BlockedHits       int                `json:"blocked_hits,omitempty"`
-	DeliveredCount    int                `json:"delivered_count,omitempty"`
-	SampleHits        []string           `json:"sample_hits,omitempty"`
-	ShadowMode        bool               `json:"shadow_mode"`
-	CompletedAt       string             `json:"completed_at"`
+	PlayerAuthorization *playerguard.Scope `json:"playerAuthorization,omitempty"`
+	SourceResults       []sourceRead       `json:"source_results,omitempty"`
+	CandidateAttempts   []candidateAttempt `json:"candidate_attempts,omitempty"`
+	JobID               string             `json:"job_id"`
+	SubscriptionID      string             `json:"subscription_id"`
+	WorkID              string             `json:"work_id"`
+	WorkTitle           string             `json:"work_title"`
+	Source              string             `json:"source,omitempty"`
+	PresentEpisodes     int                `json:"present_episodes"`
+	PlannedOrders       int                `json:"planned_orders"`
+	PanSouHits          int                `json:"pansou_hits"`
+	MatchedHits         int                `json:"matched_hits"`
+	DeadHits            int                `json:"dead_hits,omitempty"`
+	BlockedHits         int                `json:"blocked_hits,omitempty"`
+	DeliveredCount      int                `json:"delivered_count,omitempty"`
+	SampleHits          []string           `json:"sample_hits,omitempty"`
+	ShadowMode          bool               `json:"shadow_mode"`
+	CompletedAt         string             `json:"completed_at"`
 }
 
 // Orchestrator connects Core 1 (identity), Core 2 (reconciler + coalescer + executor),
@@ -265,6 +268,7 @@ func (o *Orchestrator) EnqueueReconcile(ctx context.Context, subID string, lane 
 }
 
 type orderScope struct {
+	playerAuth       *playerguard.Scope // immutable at enqueue; never recaptured to renew authorization
 	scheduledRefresh bool
 	id, episode      string
 	selected         *pansou.ResourceHit
@@ -275,6 +279,9 @@ type orderScope struct {
 func (o *Orchestrator) EnqueueOrder(ctx context.Context, subID, orderID, episode, source string, lane jobcenter.Lane) (string, error) {
 	scope := orderScope{id: orderID, episode: episode}
 	submit := func() (string, error) {
+		if _, e := playerguard.Capture(ctx, o.store.Core, subID); e != nil {
+			return "", e
+		}
 		if o.cfg.ShadowMode || !o.isSubscriptionActive(ctx, subID) || o.getDelivery().Executor == nil {
 			return "", fmt.Errorf("订阅未启用或转存服务未就绪")
 		}
@@ -297,17 +304,54 @@ func (o *Orchestrator) EnqueueOrder(ctx context.Context, subID, orderID, episode
 	}
 	job, err := submit()
 	if err != nil {
-		o.releaseQueuedOrder(orderID, "failed", err.Error())
+		if errors.Is(err, operationgate.ErrRevoked) {
+			o.releaseRevokedPlayerOrder(orderID, subID, "failed", err.Error())
+		} else {
+			o.releaseQueuedOrder(orderID, "failed", err.Error())
+		}
 	}
 	return job, err
 }
 
 func (o *Orchestrator) releaseQueuedOrder(id, status, reason string) {
+	o.releaseQueuedOrderWithPlayerProof(id, status, reason, "")
+}
+
+// Missing old order-generation evidence must not turn a known player-owned
+// subscription transfer into an unprotected retry. Require live unmanaged
+// player origin plus an exact subscription trigger reference; never infer
+// provenance from an order text/title or change ordinary management orders.
+func (o *Orchestrator) releaseRevokedPlayerOrder(id, subID, status, reason string) {
+	if id == "" {
+		return
+	}
+	var owned bool
+	e := o.store.Core.ReadDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM player_subscription_origin WHERE subscription_id=? AND managed=0)`, subID).Scan(&owned)
+	if e != nil {
+		slog.Warn("stale player order ownership unavailable; retaining existing order")
+		return
+	}
+	proof := ""
+	if owned {
+		proof = subID
+	}
+	o.releaseQueuedOrderWithPlayerProof(id, status, reason, proof)
+}
+func (o *Orchestrator) releaseQueuedOrderWithPlayerProof(id, status, reason, provenPlayer string) {
 	if id == "" {
 		return
 	}
 	err := o.store.Runtime.Write(context.Background(), func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE acquisition_order SET status=?,active_lock_key=NULL,failure_reason=?,updated_at=? WHERE id=? AND status='queued'`, status, reason, time.Now().UTC().Format(time.RFC3339Nano), id)
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		// A stale player order may contain an already accepted/uncertain
+		// receive. Never turn that protection into a failed unlocked retry
+		// merely because an operator tried to requeue an old declaration.
+		if _, e := tx.ExecContext(ctx, `UPDATE acquisition_order SET status='waiting_user',failure_code='unknown_remote',failure_reason='远端状态未确认，旧播放器授权已失效',updated_at=?
+           WHERE id=? AND status='queued' AND (EXISTS(SELECT 1 FROM player_order_authorization p WHERE p.order_id=acquisition_order.id) OR (?<>'' AND trigger_type='subscription' AND trigger_ref_id=?))
+           AND (failure_code='unknown_remote' OR EXISTS(SELECT 1 FROM order_transfer_link l JOIN transfer_execution t ON t.id=l.transfer_id WHERE l.order_id=acquisition_order.id AND t.state IN ('submitting','polling','ready','unknown_remote')))`, now, id, provenPlayer, provenPlayer); e != nil {
+			return e
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE acquisition_order SET status=?,active_lock_key=NULL,failure_reason=?,updated_at=? WHERE id=? AND status='queued'`, status, reason, now, id)
 		return err
 	})
 	if err != nil {
@@ -319,13 +363,19 @@ func (o *Orchestrator) enqueue(ctx context.Context, subID string, lane jobcenter
 	if o.store == nil || o.jc == nil {
 		return "", fmt.Errorf("orchestrator not initialized")
 	}
+	auth, authErr := o.capturePlayerJobScope(ctx, subID, scope.id)
+	if authErr != nil {
+		return "", authErr
+	}
+	scope.playerAuth = auth
 	jobID := newJobID("job")
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	payloadBytes, _ := json.Marshal(map[string]any{
-		"subscription_id": subID,
-		"order_id":        scope.id,
-		"source":          triggerSource,
-		"shadow_mode":     o.cfg.ShadowMode,
+		"subscription_id":     subID,
+		"order_id":            scope.id,
+		"source":              triggerSource,
+		"playerAuthorization": scope.playerAuth,
+		"shadow_mode":         o.cfg.ShadowMode,
 	})
 
 	if err := o.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -476,23 +526,31 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 		_ = o.markJobStatus(ctx, jobID, "failed", "subscription not found: "+err.Error(), nil)
 		return err
 	}
-	if subStatus != "active" || !o.playerJobCurrent(ctx, jobID, subID) {
-		o.releaseQueuedOrder(scope.id, "cancelled", "订阅已停用")
+	guardedCtx, guardErr := playerguard.Bind(ctx, o.store.Core, subID, scope.playerAuth)
+	if subStatus != "active" || guardErr != nil {
+		if errors.Is(guardErr, operationgate.ErrRevoked) {
+			o.releaseRevokedPlayerOrder(scope.id, subID, "cancelled", "播放器订阅授权已变化")
+		} else {
+			o.releaseQueuedOrder(scope.id, "cancelled", "订阅已停用")
+		}
 		reason := "subscription is not active: " + subStatus
 		if subStatus == "active" {
 			reason = "player subscription declaration changed before job started"
 		}
 		_ = o.markJobStatus(ctx, jobID, "cancelled", reason, map[string]any{
-			"job_id":          jobID,
-			"subscription_id": subID,
-			"work_id":         workID,
-			"work_title":      title,
-			"status":          subStatus,
-			"skipped":         true,
+			"job_id":              jobID,
+			"subscription_id":     subID,
+			"work_id":             workID,
+			"work_title":          title,
+			"status":              subStatus,
+			"skipped":             true,
+			"playerAuthorization": scope.playerAuth,
 		})
 		o.log("INFO", "pipeline", fmt.Sprintf("《%s》订阅未获当前执行授权，跳过对账与自动转存", title))
 		return nil
 	}
+
+	ctx = operationgate.WithReference(guardedCtx, operationgate.Reference{JobID: jobID})
 
 	// Parse optional start_episode / startEpisode bound from subscription quality_policy_json.
 	var category string
@@ -624,6 +682,9 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	} else if len(planned) > 0 && (!o.cfg.ShadowMode || o.SourceAvailable(ctx) || triggerSource == "prewarm") || triggerSource == "prewarm" && scope.episodes == nil {
 		o.publish("order.stage", map[string]any{"job_id": jobID, "lane": string(lane), "stage": "search", "work_title": title, "message": "正在检索启用的资源来源"})
 		lookup := o.lookupSources(ctx, title, pref)
+		if lookup.err == nil {
+			lookup.err = operationgate.Check(ctx)
+		}
 		sourceResults = lookup.reads
 		pansouHits = lookup.pansouHits
 		if lookup.err != nil {
@@ -721,6 +782,10 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 		}
 	}
 
+	if chaseErr == nil {
+		chaseErr = operationgate.Check(ctx)
+	}
+
 	// 4. Production write-side auto-chase loop (skipped in shadow mode and on read-only prewarm).
 	chaseCandidates := append(matchedResources, packResources...)
 	if chaseErr == nil && !o.cfg.ShadowMode && triggerSource != "prewarm" && len(planned) > 0 && len(chaseCandidates) > 0 {
@@ -740,29 +805,39 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 		}
 	}
 
+	if e := operationgate.Check(ctx); e != nil && !errors.Is(chaseErr, errSourceProtection) {
+		chaseErr = errors.Join(chaseErr, e)
+	}
 	summary := ReconcileSummary{
-		SourceResults:     sourceResults,
-		CandidateAttempts: trace.attempts,
-		JobID:             jobID,
-		SubscriptionID:    subID,
-		WorkID:            workID,
-		WorkTitle:         title,
-		Source:            triggerSource,
-		PresentEpisodes:   presentCount,
-		PlannedOrders:     len(planned),
-		PanSouHits:        pansouHits,
-		MatchedHits:       matchedHits,
-		BlockedHits:       blockedHits,
-		DeadHits:          deadHits,
-		DeliveredCount:    deliveredCount,
-		SampleHits:        sampleHits,
-		ShadowMode:        o.cfg.ShadowMode,
-		CompletedAt:       time.Now().UTC().Format(time.RFC3339),
+		PlayerAuthorization: scope.playerAuth,
+		SourceResults:       sourceResults,
+		CandidateAttempts:   trace.attempts,
+		JobID:               jobID,
+		SubscriptionID:      subID,
+		WorkID:              workID,
+		WorkTitle:           title,
+		Source:              triggerSource,
+		PresentEpisodes:     presentCount,
+		PlannedOrders:       len(planned),
+		PanSouHits:          pansouHits,
+		MatchedHits:         matchedHits,
+		BlockedHits:         blockedHits,
+		DeadHits:            deadHits,
+		DeliveredCount:      deliveredCount,
+		SampleHits:          sampleHits,
+		ShadowMode:          o.cfg.ShadowMode,
+		CompletedAt:         time.Now().UTC().Format(time.RFC3339),
 	}
 
 	if (scope.id != "" && deliveredCount == 0) || chaseErr != nil {
 		if chaseErr != nil {
-			_ = o.markJobStatus(context.WithoutCancel(ctx), jobID, "failed", chaseErr.Error(), summary)
+			status := "failed"
+			if errors.Is(chaseErr, operationgate.ErrRevoked) {
+				status = "cancelled"
+				releaseReason = "播放器订阅授权变更，已停止后续操作"
+				o.releaseRevokedPlayerOrder(scope.id, subID, "cancelled", releaseReason)
+			}
+			_ = o.markJobStatus(context.WithoutCancel(ctx), jobID, status, chaseErr.Error(), summary)
 			return chaseErr
 		}
 		if len(planned) == 0 {
