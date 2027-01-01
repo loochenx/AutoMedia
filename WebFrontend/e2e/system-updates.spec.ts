@@ -533,3 +533,39 @@ test("旧检查注明实际时间，主动重查前不声称实时最新，再�
   await expect(page.getByText("需在飞牛更新", { exact: true })).toBeVisible();
   expect(posts).toEqual(["/api/v1/system/updates/check"]);
 });
+
+test("页面脚本 525 后原地址恢复，不自动刷新或重发更新操作", async ({ page }) => {
+  const url = "/system/updates?return=maintenance#notes";
+  let broken = true, documents = 0, failures = 0;
+  const writes: string[] = [];
+  page.on("request", req => {
+    if (req.resourceType() === "document" && req.isNavigationRequest()) documents++;
+    if (req.method() !== "GET" && req.url().includes("/api/v1/")) writes.push(req.method());
+  });
+  await page.route("**/api/v1/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    const json = path.endsWith("/auth/session") ? { authenticated:true, csrfToken:"fixture" }
+      : path === "/api/v1/system/updates" ? { available:true,connected:true,updateMode:"nas",suiteVersion:"v7.4.1" } : {items:[]};
+    return route.fulfill({json});
+  });
+  await page.route(/\/assets\/SystemUpdatesPage-[^/]+\.js(?:\?.*)?$/, route => {
+    if (!broken) return route.continue();
+    failures++;
+    return route.fulfill({status:525,contentType:"text/plain",body:"fixture: static asset unavailable"});
+  });
+  await page.goto(url);
+  const retry = page.getByRole("button", {name:"重试加载"});
+  await expect(retry).toBeVisible();
+  expect(failures).toBeGreaterThan(0);
+  await retry.click();
+  const reload = page.getByRole("button", {name:"刷新当前页"});
+  await expect(reload).toBeVisible();
+  expect(documents).toBe(1);
+  expect(new URL(page.url()).pathname + new URL(page.url()).search + new URL(page.url()).hash).toBe(url);
+  broken = false;
+  await reload.click();
+  await expect(page.getByText("运行版本 v7.4.1")).toBeVisible();
+  expect(documents).toBe(2);
+  expect(new URL(page.url()).pathname + new URL(page.url()).search + new URL(page.url()).hash).toBe(url);
+  expect(writes).toEqual([]);
+});

@@ -143,3 +143,20 @@ test("检查连接只反映服务证据，不把 HTTP 200 或未验证凭据当�
   await expect(page.getByText(message,{exact:true})).toBeVisible();
   expect(calls).toEqual(["pansou","pansou","tmdb"]);expect(f.writes).toEqual([]);
 });
+
+test("115 状态响应不完整时保留当前配置分区，只重新读取本地记录",async({page})=>{
+  await setup(page);
+  let ready=false;
+  const writes:string[]=[];
+  await page.route("**/api/v1/drives/115/risk-status",route=>route.fulfill({json:ready ? [] : {items:[]}}));
+  page.on("request",req=>{if(req.method()!=="GET" && req.url().includes("/api/v1/")) writes.push(req.method());});
+  await page.goto("/system/config/115?return=maintenance&operation=local.check");
+  await expect(page.getByText("账号状态数据不完整")).toBeVisible();
+  await expect(page.getByRole("heading",{name:"配置中心"})).toBeVisible();
+  await expect(page.getByText(/尚无检查记录|凭证失效|检查正常/)).toHaveCount(0);
+  ready=true;
+  await page.getByRole("button",{name:"重新读取状态"}).click();
+  await expect(page.getByText("连接状态：尚无检查记录")).toBeVisible();
+  expect(new URL(page.url()).search).toBe("?return=maintenance&operation=local.check");
+  expect(writes).toEqual([]);
+});

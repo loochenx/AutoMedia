@@ -1,9 +1,10 @@
+import { lazyScreen } from "@/app/lazyScreen";
 import { Button } from "@/components/ui/button";
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
 import { LoginPage, UpdateSessionReconnect, useAuth } from "../features/auth/AuthContext";
 
-const AuthenticatedWorkspace = lazy(() =>
-  import("./AuthenticatedWorkspace").then(module => ({ default: module.AuthenticatedWorkspace })),
+const AuthenticatedWorkspace = lazyScreen(() =>
+  import("./AuthenticatedWorkspace").then(module => module.AuthenticatedWorkspace),
 );
 
 export function PageFailure() {
