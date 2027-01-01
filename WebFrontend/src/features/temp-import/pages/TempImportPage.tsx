@@ -1,3 +1,4 @@
+import { useSettingsQuery } from "../../system/config/persistent/model";
 import { CardSection } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,10 +26,7 @@ export function TempImportPage() {
   const canonical = useDecisionLinks();
   const client = useQueryClient();
   const visiblePoll = useVisiblePollInterval(3000);
-  const settings = useQuery({
-    queryKey: ["settings"],
-    queryFn: ({ signal }) => api<{ tempDir?: string }>("/api/v1/settings", { signal }),
-  });
+  const settings = useSettingsQuery();
   const tempDir = settings.data?.tempDir?.trim() || "";
   const manualPath = tempDir ? `${tempDir.replace(/\/+$/, "")}/人工入库` : "";
   const action = useActionFeedback();

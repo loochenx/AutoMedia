@@ -1,5 +1,5 @@
 import { Component, type ReactNode, StrictMode, Suspense } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { lazyScreen } from "@/app/lazyScreen";
 
@@ -97,4 +97,28 @@ it.each([
     expect(screen.queryByText("页面样式未能加载")).toBeNull();
     expect(load).toHaveBeenCalledTimes(1);
   } finally {log.mockRestore();}
+});
+
+it.each([true,false])("共享样式尚未加载时从 A 切换到 B；后者等待真实依赖结果（失败=%s）",async fail=>{
+  const group=fail?"raceFailure":"raceSuccess";
+  let finish:()=>void;
+  const a=vi.fn(()=>new Promise<typeof content>((resolve,reject)=>{
+    finish=()=>fail?reject(failedStylesheet("/assets/"+group+"-a1B2c3D4.css")):resolve(content);
+  }));
+  const b=vi.fn(async()=>content);
+  const First=lazyScreen(a,group), Second=lazyScreen(b,group);
+  const view=render(<Suspense fallback="正在加载"><First name="入口 A"/></Suspense>);
+  await waitFor(()=>expect(a).toHaveBeenCalledTimes(1));
+  await act(async()=>{view.rerender(<Suspense fallback="正在加载"><Second name="入口 B"/></Suspense>);});
+  expect(screen.queryByText("入口 B")).toBeNull();
+  expect(b).not.toHaveBeenCalled();
+  await act(async()=>{finish!();});
+  if(fail){
+    expect(await screen.findByText("页面样式未能加载")).toBeInTheDocument();
+    expect(b).not.toHaveBeenCalled();
+    expect(screen.queryByText("入口 B")).toBeNull();
+  }else{
+    expect(await screen.findByText("入口 B")).toBeInTheDocument();
+    expect(b).toHaveBeenCalledTimes(1);
+  }
 });

@@ -45,7 +45,7 @@ export function SettingsEditor({section,snapshot,embedded=false,onSaved,reading=
     });
   };
   const refresh = async () => {
-    const fresh = await client.fetchQuery({queryKey,queryFn:({signal})=>readSettings(signal),staleTime:0});
+    const fresh = await client.fetchQuery({queryKey,queryFn:({signal})=>readSettings(client,signal),staleTime:0});
     if (!revisioned(fresh)) throw new Error("配置版本未能核对，请刷新。");
     return fresh;
   };

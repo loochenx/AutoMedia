@@ -4,6 +4,7 @@ import { createElement, type FunctionComponent, lazy, useState } from "react";
 // Vite records a CSS dependency as seen *before* loading it. A second import
 // can skip the broken stylesheet and appear successful, so never retry it.
 const failedStyles = new Set<string>();
+const styleRequests = new Map<string, Promise<void>>();
 const verifiedStyleErrors = new WeakSet<Error>();
 function recordStyleError(event: Event) {
   const error = (event as Event & { payload?: unknown }).payload;
@@ -40,7 +41,7 @@ export function lazyScreen<F extends FunctionComponent<never>>(load: () => Promi
   let inFlight: Promise<void> | null = null;
   const styleBlocked = () => sharedStyle !== undefined && failedStyles.has(sharedStyle);
   const StyleRecovery = () => <RefreshScreen style />;
-  async function loadScreen(): Promise<FunctionComponent<Props>> {
+  async function loadOneScreen(): Promise<FunctionComponent<Props>> {
     if (styleBlocked()) return StyleRecovery;
     // Scope the Vite preload listener to this import; never prevent the default
     // rejection. Verify the exact error object, not just its display text.
@@ -55,6 +56,18 @@ export function lazyScreen<F extends FunctionComponent<never>>(load: () => Promi
     } finally {
       window.removeEventListener("vite:preloadError", listener);
     }
+  }
+  function loadScreen(): Promise<FunctionComponent<Props>> {
+    if (!sharedStyle) return loadOneScreen();
+    // Vite skips a stylesheet as soon as another import starts loading it.
+    // Serialize imports in this documented shared-style group, including a
+    // route change while the first import is still unresolved.
+    const current = (styleRequests.get(sharedStyle) ?? Promise.resolve()).then(loadOneScreen);
+    const settled = current.then(() => undefined, () => undefined);
+    styleRequests.set(sharedStyle, settled);
+    return current.finally(() => {
+      if (styleRequests.get(sharedStyle) === settled) styleRequests.delete(sharedStyle);
+    });
   }
   function retryImport() {
     return inFlight ??= loadScreen().then(screen => { recovered = screen; })

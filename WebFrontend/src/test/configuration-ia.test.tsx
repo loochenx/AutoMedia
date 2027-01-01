@@ -7,7 +7,7 @@ import { legacyConfigTab } from "../features/system/config/configPaths";
 
 function response(payload: unknown) { return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } }); }
 function mount(entry: string) {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => response(String(input) === "/api/v1/drives" ? [] : {})));
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => response(String(input) === "/api/v1/drives" ? [] : String(input) === "/api/v1/settings" ? {tempDir:""} : {})));
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <MemoryRouter initialEntries={[entry]}>
       <Routes>

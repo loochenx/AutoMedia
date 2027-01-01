@@ -163,11 +163,14 @@ test("115 状态响应不完整时保留当前配置分区，只重新读取本�
 
 test("配置凭据字段缺失和格式错误都不会显示未配置；只读配置后恢复已配置",async({page})=>{
   await setup(page);
-  let quality:"missing"|"invalid"|"known"="missing";
+  let quality:"missing"|"invalid"|"empty"|"null"|"legacy"|"known"="missing";
   const writes:string[]=[], reads:string[]=[];
   await page.route("**/api/v1/settings",route=>{
     if(route.request().method()!=="GET"){writes.push(route.request().method());return route.fulfill({status:405});}
     reads.push("settings");
+    if(quality==="empty")return route.fulfill({json:{}});
+    if(quality==="null")return route.fulfill({json:null});
+    if(quality==="legacy")return route.fulfill({json:{tempDir:"/old"}});
     const fields=quality==="missing"?{}:{pan115Cookie:{state:"stored",source:"legacy-env",sensitive:true,configured:quality==="known"?true:"bad",supported:true,editable:false,restartRequired:false}};
     return route.fulfill({json:{revision:1,effectiveRevision:1,fields,restartRequiredKeys:[],portableKeys:[]}});
   });
@@ -176,12 +179,16 @@ test("配置凭据字段缺失和格式错误都不会显示未配置；只读�
   await expect(page.getByText("登录凭据：未核实")).toBeVisible();
   await expect(page.getByText("登录凭据：未配置")).toHaveCount(0);
   const read=page.getByRole("button",{name:"重新读取配置"});
-  quality="invalid";
-  await read.click();
-  await expect.poll(()=>reads.length).toBeGreaterThan(1);
-  await expect(read).toBeEnabled();
-  await expect(page.getByText("登录凭据：未核实")).toBeVisible();
-  await expect(page.getByText("登录凭据：未配置")).toHaveCount(0);
+  for(const next of ["invalid","empty","null","legacy"] as const){
+    const before=reads.length;
+    quality=next;
+    await read.click();
+    await expect.poll(()=>reads.length).toBeGreaterThan(before);
+    await expect(read).toBeEnabled();
+    await expect(page.getByText("登录凭据：未核实")).toBeVisible();
+    await expect(page.getByText("登录凭据：未配置")).toHaveCount(0);
+    await expect(page.getByText("暂无网盘")).toHaveCount(0);
+  }
   quality="known";
   await read.click();
   await expect(page.getByText("登录凭据：已配置")).toBeVisible();

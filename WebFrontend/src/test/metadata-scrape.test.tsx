@@ -41,7 +41,7 @@ describe("刮削入口", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   it("运行设置里不再有库级维护按钮", async () => {
-    stubFetch({ "/api/v1/settings": {}, "/api/v1/drives": [] });
+    stubFetch({ "/api/v1/settings": {tempDir:""}, "/api/v1/drives": [] });
     wrap(<ConfigurationPage />, "/config?tab=paths");
 
     await screen.findByText("115 临时目录");
