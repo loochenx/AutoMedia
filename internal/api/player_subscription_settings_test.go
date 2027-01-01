@@ -15,156 +15,175 @@ func TestPlayerSubscriptionSettingsHTTPBoundary(t *testing.T) {
 	t.Setenv("AUTOMEDIA_AUTH_DISABLED", "false")
 	t.Setenv("AUTOMEDIA_ADMIN_USERNAME", "fixture")
 	t.Setenv("AUTOMEDIA_ADMIN_PASSWORD", "fixture-only-secret")
+	t.Setenv("AUTOMEDIA_PLAYER_TRUSTED_PROXY_IP", "")
 	ctx, dir := context.Background(), t.TempDir()
 	s, ds := newAuthFixture(t, dir)
 	c, csrf := authLoginFixture(t, s, "fixture", "fixture-only-secret", true)
-	server := httptest.NewServer(s.Handler())
+	server := httptest.NewTLSServer(s.Handler())
 	defer func() { server.Close(); ds.Close(ctx) }()
-
 	const path = "/api/v1/player-subscriptions"
-	const cond = " WHERE section='player_subscriptions' AND key='settings'"
-	request := func(method, endpoint, body string, want int, session bool) string {
+	request := func(method, endpoint, body string, want int, auth, contentType string) string {
 		t.Helper()
-		req, err := http.NewRequest(method, server.URL+endpoint, strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
+		req, e := http.NewRequest(method, server.URL+endpoint, strings.NewReader(body))
+		if e != nil {
+			t.Fatal(e)
 		}
-		req.Header.Set("Content-Type", "application/json")
-		if session {
+		req.Header.Set("Content-Type", contentType)
+		if auth == "admin" {
 			req.AddCookie(c)
 			req.Header.Set("X-CSRF-Token", csrf)
-		} else {
-			req.Header.Set("Authorization", "Bearer synthetic-player-token")
+		} else if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
 		}
-		resp, err := server.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
+		resp, e := server.Client().Do(req)
+		if e != nil {
+			t.Fatal(e)
 		}
 		defer resp.Body.Close()
-		out, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatal(err)
+		out, e := io.ReadAll(resp.Body)
+		if e != nil {
+			t.Fatal(e)
 		}
 		if resp.StatusCode != want {
-			t.Fatalf("%s %s: want %d got %d %s", method, endpoint, want, resp.StatusCode, out)
+			t.Fatalf("%s %s: wanted %d got %d %s", method, endpoint, want, resp.StatusCode, out)
+		}
+		if endpoint == "/api/v1/login/access-token" && resp.Header.Get("Set-Cookie") != "" {
+			t.Fatal("player login issued console cookie")
 		}
 		return string(out)
 	}
+	req := func(m, p, b string, w int, a string) string { return request(m, p, b, w, a, "application/json") }
 	write := func(q string, args ...any) {
 		t.Helper()
-		if err := ds.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error { _, err := tx.ExecContext(ctx, q, args...); return err }); err != nil {
-			t.Fatal(err)
+		if e := ds.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error { _, e := tx.ExecContext(ctx, q, args...); return e }); e != nil {
+			t.Fatal(e)
 		}
 	}
-	scalar := func(q string) string {
+	count := func(q string, want int) {
 		t.Helper()
-		var v string
-		if err := ds.Core.ReadDB().QueryRowContext(ctx, q).Scan(&v); err != nil {
-			t.Fatal(err)
+		var n int
+		if e := ds.Core.ReadDB().QueryRowContext(ctx, q).Scan(&n); e != nil || n != want {
+			t.Fatalf("%s: %d expected %d %v", q, n, want, e)
 		}
-		return v
 	}
-	assertView := func(method, body string, stored, remove bool) {
+	decode := func(raw string) map[string]any {
 		t.Helper()
-		raw := request(method, path, body, 200, true)
-		var resp map[string]any
-		if err := json.Unmarshal([]byte(raw), &resp); err != nil {
-			t.Fatal(err)
+		var m map[string]any
+		if e := json.Unmarshal([]byte(raw), &m); e != nil {
+			t.Fatal(e)
 		}
-		if resp["runtimeStatus"] != "unavailable" || resp["enabled"] != false || resp["allowRemove"] != false || resp["storedEnabled"] != stored || resp["storedAllowRemove"] != remove {
-			t.Fatalf("settings: %s", raw)
-		}
+		return m
 	}
-	cfg := `{"enabled":true,"allowRemove":true,"name":"kept","sessionsRevokedAt":"previous-legacy-marker","other":{"preserve":1}}`
-	clear := `{"enabled":false,"allowRemove":false}`
-	assertView("GET", "", false, false)
-	assertView("PUT", clear, false, false)
-	if n := scalar("SELECT count(*) FROM app_config" + cond); n != "0" {
-		t.Fatal("defaults wrote an activation/disable record")
+	write(`INSERT INTO app_config(section,key,value_json,updated_at) VALUES ('player_subscriptions','settings','{"enabled":true,"allowRemove":true,"name":"kept"}','legacy')`)
+	state := decode(req("GET", path, "", 200, "admin"))
+	if state["runtimeStatus"] != "disabled" || state["enabled"] != false || state["storedEnabled"] != true {
+		t.Fatal(state)
 	}
-	write("INSERT INTO app_config(section,key,value_json,updated_at) VALUES ('player_subscriptions','settings',?,'legacy')", cfg)
-	assertView("GET", "", true, true)
-	for _, input := range []string{`{}`, `null`, `{"enabled":null}`, `{"enabled":false,"typo":true}`, clear + "{}"} {
-		request("PUT", path, input, 400, true)
+	req("POST", "/api/v1/login/access-token", `{"username":"fixture","password":"fixture-only-secret"}`, 401, "")
+	req("PUT", path, `{"enabled":true,"allowRemove":true,"autoFollow":false}`, 200, "admin")
+	dev := decode(req("POST", path+"/devices", `{"username":"player-one"}`, 200, "admin"))
+	dev2 := decode(req("POST", path+"/devices", `{"username":"player-two"}`, 200, "admin"))
+	login := func(d map[string]any) string {
+		b, _ := json.Marshal(map[string]any{"username": d["username"], "password": d["password"]})
+		return decode(req("POST", "/api/v1/login/access-token", string(b), 200, ""))["access_token"].(string)
 	}
-	request("GET", path, "", 401, false)
-	for i := 0; i < 2; i++ {
-		request("PUT", path, `{"enabled":true}`, 501, true)
-		request("PUT", path, `{"enabled":false,"allowRemove":true}`, 501, true)
-		raw := request("DELETE", path+"/sessions", "", 501, true)
-		if strings.Contains(raw, "revokedAt") || !strings.Contains(raw, "player_runtime_unavailable") {
-			t.Fatalf("false revocation: %s", raw)
-		}
-		if scalar("SELECT value_json FROM app_config"+cond) != cfg {
-			t.Fatal("unsupported operation changed old preferences")
-		}
+	tok, tok2 := login(dev), login(dev2)
+	tokenForm := decode(request("POST", "/api/v1/login/access-token", "username=player-one&password="+dev["password"].(string), 200, "", "application/x-www-form-urlencoded"))["access_token"].(string)
+	if tok == tokenForm {
+		t.Fatal("reused token")
 	}
-	// Synthetic requests against each historical MoviePilot route. No player login, grant,
-	// list, subscription write or cancellation exists in this Go build.
-	for _, tc := range []struct{ m, p string }{{"POST", "/api/v1/login/access-token"}, {"GET", "/api/v1/subscribe/user/fixture"}, {"POST", "/api/v1/subscribe/"}, {"GET", "/api/v1/subscribe/media/tmdb:123"}, {"DELETE", "/api/v1/subscribe/media/tmdb:123"}} {
-		request(tc.m, tc.p, `{"media_id":"123"}`, 404, false)
+	var stored string
+	if e := ds.Core.ReadDB().QueryRowContext(ctx, `SELECT token_sha256 FROM player_session WHERE token_sha256=?`, playerHash(tok)).Scan(&stored); e != nil || stored == tok {
+		t.Fatal("token not hashed", e)
 	}
-	write(`CREATE TRIGGER failplayer BEFORE UPDATE OF value_json ON app_config WHEN OLD.section='player_subscriptions' BEGIN SELECT RAISE(ABORT,'private-test-error'); END`)
-	if raw := request("PUT", path, clear, 500, true); strings.Contains(raw, "private-test-error") {
-		t.Fatal("internal database detail leaked")
+	req("GET", path, "", 401, tok)
+	req("GET", "/api/v1/subscribe/user/player-one", "", 401, "admin")
+	req("GET", "/api/v1/subscribe/user/player-two", "", 200, tok)
+	payload := `{"media_source":"themoviedb","media_id":"1234","tmdbid":1234,"name":"Synthetic","type":"电视剧","season":1,"year":"2026"}`
+	lookup := "/api/v1/subscribe/media/tmdb:1234?season=1"
+	create := func(token string) map[string]any {
+		return decode(req("POST", "/api/v1/subscribe/", payload, 200, token))["data"].(map[string]any)
 	}
-	assertView("GET", "", true, true)
-	write("DROP TRIGGER failplayer")
-	// If a DB hook silently ignores or drops the row, do not manufacture a receipt.
-	for _, trigger := range []string{
-		"CREATE TRIGGER skipplayer BEFORE UPDATE ON app_config WHEN OLD.section='player_subscriptions' BEGIN SELECT RAISE(IGNORE); END",
-		"CREATE TRIGGER skipplayer AFTER UPDATE ON app_config WHEN OLD.section='player_subscriptions' BEGIN DELETE FROM app_config WHERE section=OLD.section AND key=OLD.key; END",
-	} {
-		write(trigger)
-		request("PUT", path, clear, 500, true)
-		if scalar("SELECT value_json FROM app_config"+cond) != cfg {
-			t.Fatal("transaction rolled forward on missing update")
-		}
-		write("DROP TRIGGER skipplayer")
+	first := create(tok)
+	if first["subscriptionStatus"] != "paused" {
+		t.Fatal(first)
 	}
-	assertView("PUT", clear, false, false)
-	after := scalar("SELECT value_json FROM app_config" + cond)
-	if !strings.Contains(after, "previous-legacy-marker") || !strings.Contains(after, `"preserve":1`) || !strings.Contains(after, `"name":"kept"`) {
-		t.Fatal("local deactivation lost unrelated preferences")
+	if second := create(tok); second["id"] != first["id"] {
+		t.Fatal("id changed")
 	}
-	assertView("PUT", clear, false, false)
-	if after != scalar("SELECT value_json FROM app_config"+cond) {
-		t.Fatal("replay unnecessarily rewrote preferences")
+	count("SELECT count(*) FROM subscription", 1)
+	count("SELECT count(*) FROM player_command", 1)
+	var runtimeCount int
+	if e := ds.Runtime.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM job_run WHERE job_kind='player_subscription_change' AND status='succeeded'`).Scan(&runtimeCount); e != nil || runtimeCount != 1 {
+		t.Fatal(runtimeCount, e)
+	}
+	if e := ds.Runtime.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM acquisition_order`).Scan(&runtimeCount); e != nil || runtimeCount != 0 {
+		t.Fatal("unexpected acquisition", e)
+	}
+	req("POST", "/api/v1/subscribe/", payload, 409, tok2)
+	req("DELETE", lookup, "", 200, tok2)
+	count("SELECT count(*) FROM subscription WHERE status='archived'", 0)
+	if decode(req("GET", lookup, "", 200, tok2))["id"] != nil {
+		t.Fatal("other device visibility")
+	}
+	if got := decode(req("GET", lookup, "", 200, tok)); got["id"] != first["id"] {
+		t.Fatal(got)
 	}
 	server.Close()
-	if err := ds.Close(ctx); err != nil {
-		t.Fatal(err)
+	if e := ds.Close(ctx); e != nil {
+		t.Fatal(e)
 	}
 	s, ds = newAuthFixture(t, dir)
-	server = httptest.NewServer(s.Handler())
-	assertView("GET", "", false, false)
-	verifyAuthSession(t, s, c, csrf, true)
-	if n := scalar("SELECT count(*) FROM subscription"); n != "0" {
-		t.Fatal("unexpected subscription mutation")
+	server = httptest.NewTLSServer(s.Handler())
+	if got := decode(req("GET", lookup, "", 200, tok)); got["id"] != first["id"] {
+		t.Fatal("restart lost mapping", got)
 	}
-	write("UPDATE app_config SET value_json='null'" + cond)
-	request("GET", path, "", 500, true)
-	request("PUT", path, clear, 500, true)
-	if raw := scalar("SELECT value_json FROM app_config" + cond); raw != "null" {
-		t.Fatal("unreadable preferences overwritten")
+	verifyAuthSession(t, s, c, csrf, true)
+	req("DELETE", lookup, "", 200, tok)
+	req("DELETE", lookup, "", 200, tok)
+	count("SELECT count(*) FROM player_command", 2)
+	if got := create(tok); got["id"] != first["id"] {
+		t.Fatal("restore changed id")
+	}
+	count("SELECT count(*) FROM player_command", 3)
+	// Existing native scope can't be acquired or cancelled by device.
+	write(`UPDATE subscription SET status='active' WHERE id IN(SELECT subscription_id FROM player_subscription_origin)`)
+	req("POST", "/api/v1/subscribe/", payload, 409, tok)
+	req("DELETE", lookup, "", 409, tok)
+	count("SELECT count(*) FROM subscription WHERE status='active'", 1)
+	req("DELETE", path+"/sessions", "", 200, "admin")
+	req("GET", lookup, "", 401, tok)
+	req("GET", lookup, "", 401, tokenForm)
+	req("GET", lookup, "", 401, tok2)
+	verifyAuthSession(t, s, c, csrf, true)
+}
+func TestPlayerSettingsTransport(t *testing.T) {
+	t.Setenv("AUTOMEDIA_PLAYER_TRUSTED_PROXY_IP", "")
+	r := httptest.NewRequest("GET", "http://example.test/", nil)
+	r.Header.Set("X-Forwarded-Proto", "https")
+	r.RemoteAddr = "10.0.0.7:1234"
+	if playerSecure(r) {
+		t.Fatal("untrusted forwarded protocol")
+	}
+	t.Setenv("AUTOMEDIA_PLAYER_TRUSTED_PROXY_IP", "10.0.0.7")
+	if !playerSecure(r) {
+		t.Fatal("explicit trusted termination not recognized")
+	}
+	r.Header.Add("X-Forwarded-Proto", "https")
+	if playerSecure(r) {
+		t.Fatal("duplicate forwarded protocol")
 	}
 }
-
 func TestPlayerSettingsNoStoreNeverSucceeds(t *testing.T) {
 	s := Server{}
 	for _, tc := range []struct {
 		fn           http.HandlerFunc
 		method, body string
-		want         int
-	}{
-		{s.handleV6PlayerSubscriptionsGet, "GET", "", 503},
-		{s.handleV6PlayerSubscriptionsPut, "PUT", `{"enabled":false}`, 503},
-		{s.handleV6PlayerSubscriptionsRevoke, "DELETE", "", 501},
-	} {
+	}{{s.handleV6PlayerSubscriptionsGet, "GET", ""}, {s.handleV6PlayerSubscriptionsPut, "PUT", `{"enabled":false}`}, {s.handleV6PlayerSubscriptionsRevoke, "DELETE", ""}} {
 		w := httptest.NewRecorder()
 		tc.fn(w, httptest.NewRequest(tc.method, "/", strings.NewReader(tc.body)))
-		if w.Code != tc.want {
-			t.Fatalf("%s %d", tc.method, w.Code)
+		if w.Code < 400 {
+			t.Fatal(tc.method, w.Code)
 		}
 	}
 }

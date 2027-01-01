@@ -95,7 +95,7 @@ test("12 个原深链及导入页可达，没有页面级横向溢出",async({pa
   for(const tab of ["115","telegram","bot","player","account","pansou","sources","channels","paths","network","resources","retention","backup"]){
     await page.goto("/system/config/"+tab);
     await expect(page.getByRole("heading",{name:"配置中心"})).toBeVisible();
-    if(tab==="player")await expect(page.getByText(/暂不支持从播放器/)).toBeVisible();
+    if(tab==="player")await expect(page.getByText(/播放器订阅未开放/)).toBeVisible();
     else await expect(page.locator(".config-panel h2").first()).toBeVisible();
     expect(await page.locator("html").evaluate(el=>el.scrollWidth<=el.clientWidth+1),tab).toBe(true);
     expect(new URL(page.url()).pathname).toBe("/system/config/"+tab);

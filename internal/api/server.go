@@ -89,6 +89,7 @@ func (s *Server) AttachStore(store *db.DualStore) {
 	if s.v6 != nil {
 		s.v6.store = store
 	}
+	s.projectPlayerCommands(context.Background())
 }
 
 // AttachOrchestrator wires the live v7 background orchestrator into API handlers.

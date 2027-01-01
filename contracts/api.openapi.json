@@ -11037,6 +11037,10 @@
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
+          },
+          "autoFollow": {
+            "type": "boolean",
+            "default": false
           }
         },
         "required": [
@@ -11071,7 +11075,9 @@
           "runtimeStatus": {
             "type": "string",
             "enum": [
-              "unavailable"
+              "unavailable",
+              "disabled",
+              "enabled"
             ]
           },
           "storedEnabled": {
@@ -11079,6 +11085,40 @@
           },
           "storedAllowRemove": {
             "type": "boolean"
+          },
+          "autoFollow": {
+            "type": "boolean"
+          },
+          "secureTransport": {
+            "type": "boolean"
+          },
+          "lastReceipt": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "action": {
+                "type": "string"
+              },
+              "subscriptionStatus": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "projected": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "action",
+              "subscriptionStatus",
+              "createdAt",
+              "projected"
+            ]
           }
         },
         "required": [
@@ -11089,7 +11129,9 @@
           "tokenLifetimeDays",
           "runtimeStatus",
           "storedEnabled",
-          "storedAllowRemove"
+          "storedAllowRemove",
+          "autoFollow",
+          "secureTransport"
         ],
         "title": "PlayerSubscriptionSettingsResponse",
         "type": "object"
@@ -19286,7 +19328,10 @@
           },
           "transferId": {
             "title": "Transferid",
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "status": {
             "title": "Status",
@@ -22841,6 +22886,48 @@
           "changes"
         ],
         "type": "object"
+      },
+      "PlayerDevice": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "sessions": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "enabled",
+          "sessions"
+        ]
+      },
+      "PlayerDeviceSecret": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "password"
+        ]
       }
     }
   },
@@ -35252,6 +35339,121 @@
             "description": "Local store unavailable"
           }
         }
+      }
+    },
+    "/api/v1/player-subscriptions/devices": {
+      "get": {
+        "operationId": "player_devices_list",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlayerDevice"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "player_device_create",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayerDeviceSecret"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "username"
+                ],
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/player-subscriptions/devices/{id}/rotate": {
+      "post": {
+        "operationId": "player_device_rotate",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayerDeviceSecret"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/player-subscriptions/devices/{id}": {
+      "delete": {
+        "operationId": "player_device_revoke",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     }
   }

@@ -37,3 +37,6 @@ var RuntimeResourceSources string
 
 //go:embed runtime_console_notice.sql
 var RuntimeConsoleNotice string
+
+//go:embed player_subscriptions.sql
+var PlayerSubscriptions string

@@ -93,7 +93,7 @@ func (c *v6CompatState) changeAccount(ctx context.Context, old consoleAccount, u
 		if n != 1 {
 			return errAccountChanged
 		}
-		return nil
+		return revokePlayers(ctx, tx, "")
 	})
 }
 
