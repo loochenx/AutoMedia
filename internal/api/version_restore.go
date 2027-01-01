@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"automedia/internal/adapter/strm"
@@ -225,7 +226,14 @@ func (s *Server) versionOpen(ctx context.Context, m versionManifest) (*strm.Quar
 	if e != nil {
 		return nil, e
 	}
-	return strm.OpenQuarantine(m.Root, rel)
+	f, e := strm.OpenQuarantine(m.Root, rel)
+	if errors.Is(e, syscall.EWOULDBLOCK) || errors.Is(e, syscall.EAGAIN) {
+		return nil, errVersionBusy
+	}
+	if e != nil {
+		return nil, strm.ErrNotPrivate
+	}
+	return f, nil
 }
 func (s *Server) versionMark(ctx context.Context, id, state string) error {
 	return s.store.Core.Write(context.WithoutCancel(ctx), func(c context.Context, tx *sql.Tx) error {
