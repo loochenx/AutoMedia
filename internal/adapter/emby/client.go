@@ -58,7 +58,15 @@ func (c *Client) RefreshPath(ctx context.Context, embyPath string) error {
 		return gateErr
 	}
 	defer release()
-	resp, err := c.http.Do(req)
+	// An individual authorization admits this exact mutating request, not a
+	// redirected URL or an implicit replay after revocation. A shallow client
+	// copy preserves the configured transport (including proxy/TLS), timeout
+	// and jar without changing redirect behavior of a shared client or Ping.
+	refreshHTTP := *c.http
+	refreshHTTP.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := refreshHTTP.Do(req)
 	if err != nil {
 		return err
 	}
