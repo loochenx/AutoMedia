@@ -322,7 +322,16 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 		if e != nil {
 			t.Fatal(e)
 		}
-		if e = q.qSet(t.Context(), qPlan.ID, "preview", "moving"); e != nil {
+		// Capture the real authenticated admission actor before simulating the crash.
+		request := httptest.NewRequest("GET", "/", nil)
+		request.AddCookie(q.c)
+		session, ok, e := q.v6.authenticate(request)
+		if !ok || e != nil {
+			f.Close()
+			t.Fatal("fixture authentication failed", e)
+		}
+		admittedCtx := context.WithValue(t.Context(), consoleContextKey{}, session)
+		if e = q.qSet(admittedCtx, qPlan.ID, "preview", "moving"); e != nil {
 			f.Close()
 			t.Fatal(e)
 		}
