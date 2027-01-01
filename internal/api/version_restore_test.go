@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"automedia/internal/adapter/pan115"
@@ -196,6 +197,22 @@ func TestVersionRestoreRealHTTPAndReverse(t *testing.T) {
 	qBytes(t, filepath.Join(f.root, strm.HeldDirectory, "restore-"+reverse.ID), f.oldBytes)
 	f.checkAsset("cur", "active")
 	f.checkAsset("old", "replaced")
+	// A -> B -> A -> B: grants belong to the active version at the
+	// confirmation boundary and each switch revokes its old grant in audit.
+	f.q.rescan()
+	f.grant("cur", 3)
+	third := f.plan("old", "cur", 2, 4)
+	f.req("POST", "recycle-entries/old/version-restore", confirmBody(third), 200)
+	f.req("POST", "recycle-entries/old/version-restore", confirmBody(third), 200)
+	qBytes(t, f.path, f.oldBytes)
+	qBytes(t, filepath.Join(f.root, strm.HeldDirectory, "restore-"+third.ID), f.curBytes)
+	f.checkAsset("old", "active")
+	f.checkAsset("cur", "replaced")
+	var deliveries, restores, grants, revoked int
+	if e := f.q.d.Core.ReadDB().QueryRow(`SELECT (SELECT count(*) FROM asset_delivery_receipt),(SELECT count(*) FROM asset_restore_receipt),
+         (SELECT count(*) FROM asset_authority_event WHERE verb='grant'),(SELECT count(*) FROM asset_authority_event WHERE verb='revoke' AND actor LIKE 'version_restore:%')`).Scan(&deliveries, &restores, &grants, &revoked); e != nil || deliveries != 2 || restores != 3 || grants != 3 || revoked != 3 {
+		t.Fatal("missing preserved history or grant lifecycle", deliveries, restores, grants, revoked, e)
+	}
 }
 
 func TestVersionRestoreRiskAndRevokeProtect(t *testing.T) {
@@ -375,4 +392,43 @@ func TestVersionRestoreUnjournaledStageDoesNotFreezeRoot(t *testing.T) {
 	if len(f.snapshot.queried) != 0 {
 		t.Fatal("unchanged local original queried provider")
 	}
+}
+
+func TestVersionRestoreConcurrentExactReplay(t *testing.T) {
+	f := versionFixtureNew(t)
+	f.grant("cur", 1)
+	v := f.plan("old", "cur", 1, 2)
+	var wg sync.WaitGroup
+	statuses := make(chan int, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := configReq(f.s, "POST", "/api/v1/recycle-entries/old/version-restore", confirmBody(v), f.q.c, f.q.csrf)
+			statuses <- r.Code
+		}()
+	}
+	wg.Wait()
+	close(statuses)
+	success := 0
+	for code := range statuses {
+		if code == 200 {
+			success++
+		}
+		if code != 200 && code != 202 && code != 409 {
+			t.Fatal("bad replay status", code)
+		}
+	}
+	if success < 1 {
+		t.Fatal("no successful confirmed switch")
+	}
+	f.req("POST", "recycle-entries/old/version-restore", confirmBody(v), 200)
+	if strings.Join(f.snapshot.queried, ",") != "123,124" {
+		t.Fatal("duplicate remote verification", f.snapshot.queried)
+	}
+	var n, a int
+	if e := f.q.d.Core.ReadDB().QueryRow("SELECT (SELECT count(*) FROM asset_restore_receipt),(SELECT count(*) FROM asset_authority_event WHERE actor LIKE 'version_restore:%')").Scan(&n, &a); e != nil || n != 1 || a != 1 {
+		t.Fatal(n, a, e)
+	}
+	qBytes(t, f.path, f.oldBytes)
 }

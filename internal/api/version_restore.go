@@ -430,6 +430,14 @@ func (s *Server) versionFinish(ctx context.Context, v versionOperation, f *strm.
 		if e = qCAS(e, x); e != nil {
 			return e
 		}
+		// Grant evidence refers to the previous active identity. Neither old
+		// authority follows the new active version automatically. Record an
+		// immutable revocation caused by this exact confirmed switch.
+		for _, id := range []string{m.Old.ID, m.Current.ID} {
+			if e := revokeSwitchedGrant(c, tx, v, id, obs.VerifiedBy, now); e != nil {
+				return e
+			}
+		}
 		// Former current version becomes a new protected restore choice. No fake
 		// transfer or delivery receipt is inserted or altered.
 		var prev string
@@ -543,5 +551,30 @@ func rejectPendingVersionRestore(ctx context.Context, tx *sql.Tx) error {
 	if errors.Is(e, settings.ErrConflict) {
 		return errVersionBusy
 	}
+	return e
+}
+
+func revokeSwitchedGrant(ctx context.Context, tx *sql.Tx, v versionOperation, id, verifiedBy, now string) error {
+	version, state, digest, subject, _, e := grantVersion(ctx, tx, id)
+	if e != nil {
+		return e
+	}
+	if state != "granted" {
+		return nil
+	}
+	res, e := tx.ExecContext(ctx, "UPDATE asset_authority SET version=?,state='revoked',updated_at=? WHERE asset_id=? AND version=? AND state='granted'", version+1, now, id, version)
+	if e = qCAS(e, res); e != nil {
+		return e
+	}
+	if verifiedBy == "" {
+		verifiedBy = v.Actor
+	}
+	why := grantDigest([]any{"invalidated_by_confirmed_version_switch", v.ID, v.Digest, id, version})
+	// Prefix marks a consequence of a version switch, rather than a fictitious
+	// stand-alone user revoke command. Original grant and its evidence survive.
+	actor := "version_restore:" + verifiedBy
+	op := "restore_" + v.ID + "_" + digestString(id)[:12]
+	_, e = tx.ExecContext(ctx, `INSERT INTO asset_authority_event(actor,operation_id,asset_id,verb,request_digest,version,state,scope,evidence_digest,subject_json,created_at)
+   VALUES(?,?,?,'revoke',?,?,'revoked','restore_only',?,?,?)`, actor, op, id, why, version+1, digest, subject, now)
 	return e
 }

@@ -94,7 +94,7 @@ export function VersionRestoreReceipt({entry,operation,onBack}:{entry:string;ope
   {p&&<div>
    <h2>{restored?p?.result?.isCurrent===false?"本次恢复已完成（当前版本已变化）":"旧版已恢复":p.state==="preview"?"尚未执行":p.state==="cancelled"?"已取消":p.state==="not_executed"?"未切换文件":"恢复结果待核实"}</h2>
    <dl><dt>所选旧版</dt><dd>{p.oldPath}</dd><dt>现版</dt><dd>{p.currentPath}</dd></dl>
-   {restored?<p>本次已切换播放入口，未移动云端文件，被替换版本已保留。适用洗版设置已暂停，请重新盘点媒体目录。</p>:null}
+   {restored?<p>本次已切换播放入口，未移动云端文件，被替换版本已保留。适用洗版设置已暂停，请重新盘点媒体目录；再次切换需重新核验授权。</p>:null}
    {p.state==="review"&&<Button disabled={busy} onClick={()=>void reconcile()}>核对恢复结果</Button>}
    {p.state==="preview"&&<Button variant="outline" disabled={busy} onClick={()=>void reconcile(true)}>取消此预演</Button>}
   </div>}
