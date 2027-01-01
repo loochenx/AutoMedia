@@ -97,6 +97,7 @@ func (s *Server) AttachOrchestrator(orch *orchestrator.Orchestrator) {
 	if orch != nil {
 		orch.SetInventoryRunner(s.inventoryRun)
 		orch.SetTelegramPlanner(s.planTelegramSync)
+		orch.SetTelegramCatalog(s.telegramCatalog)
 		if c := s.getTMDBClient(); c != nil && s.store != nil && s.store.Core != nil {
 			observer := airing.NewTracking(s.store.Core, c)
 			if s.effectiveConfig.Bool("observeSubscriptionAiring") {

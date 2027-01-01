@@ -18,6 +18,7 @@ import (
 var (
 	ErrUnavailable     = errors.New("pansou service unavailable")
 	ErrRateLimited     = errors.New("pansou rate limited")
+	ErrSourceProtected = errors.New("pansou provider protection")
 	ErrAuthRejected    = errors.New("pansou authentication rejected")
 	ErrInvalidResponse = errors.New("pansou invalid response")
 	ErrUnhealthy       = errors.New("pansou unhealthy service")
@@ -48,13 +49,16 @@ var SearchCloudTypes = []string{"115", "ed2k", "magnet"}
 
 // ResourceHit represents a normalized PanSou search match ready for Core 1 identity resolution.
 type ResourceHit struct {
-	Title       string `json:"title"`
-	Link        string `json:"link"`
-	Source      string `json:"source"`
-	PublishedAt string `json:"published_at,omitempty"`
-	WorkTitle   string `json:"work_title,omitempty"`
-	Password    string `json:"password,omitempty"`
-	LinkType    string `json:"link_type"` // "pan115_share" | "magnet" | "ed2k"
+	Provider      string `json:"provider,omitempty"`
+	SourceID      string `json:"-"`
+	SourceBinding string `json:"-"`
+	Title         string `json:"title"`
+	Link          string `json:"link"`
+	Source        string `json:"source"`
+	PublishedAt   string `json:"published_at,omitempty"`
+	WorkTitle     string `json:"work_title,omitempty"`
+	Password      string `json:"password,omitempty"`
+	LinkType      string `json:"link_type"` // "pan115_share" | "magnet" | "ed2k"
 }
 
 type LinkCheck struct {
@@ -158,6 +162,9 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 	}
 	defer resp.Body.Close()
 
+	if strings.EqualFold(resp.Header.Get("cf-mitigated"), "challenge") || resp.StatusCode == http.StatusMethodNotAllowed {
+		return nil, ErrSourceProtected
+	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return nil, fmt.Errorf("%w: http 429", ErrRateLimited)
 	}
@@ -170,6 +177,12 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return nil, requestFailure(ctx)
+	}
+	lower := strings.ToLower(strings.TrimSpace(string(raw)))
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") || strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
+		if strings.Contains(lower, "cf-chl") || strings.Contains(lower, "challenge-platform") || strings.Contains(lower, "captcha") || strings.Contains(lower, "验证码") {
+			return nil, ErrSourceProtected
+		}
 	}
 	return raw, nil
 }
@@ -343,6 +356,8 @@ func resultEnvelope(raw []byte) (map[string]any, error) {
 			return nil, fmt.Errorf("%w: %w", ErrUnavailable, ErrAuthRejected)
 		case 429:
 			return nil, ErrRateLimited
+		case 405:
+			return nil, ErrSourceProtected
 		default:
 			return nil, ErrUnavailable
 		}

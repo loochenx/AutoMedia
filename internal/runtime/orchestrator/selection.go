@@ -106,6 +106,8 @@ func (p sourcePolicy) rank(hits []pansou.ResourceHit) {
 			cmp.Compare(b.s.quality, a.s.quality),
 			cmp.Compare(a.h.Link, b.h.Link),
 			cmp.Compare(a.h.Source, b.h.Source),
+			cmp.Compare(a.h.Provider, b.h.Provider),
+			cmp.Compare(a.h.SourceID, b.h.SourceID),
 			cmp.Compare(a.h.Title, b.h.Title),
 			cmp.Compare(a.h.Password, b.h.Password),
 			cmp.Compare(a.h.PublishedAt, b.h.PublishedAt),

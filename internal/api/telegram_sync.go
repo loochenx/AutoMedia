@@ -412,10 +412,21 @@ func writeTGResources(ctx context.Context, tx *sql.Tx, ch *persistedTelegramChan
 			}
 			if n == 1 {
 				r.Added++
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE discovered_resource SET access_code=COALESCE(NULLIF(?,''),access_code),updated_at=? WHERE id=?`, link.AccessCode, ch.UpdatedAt, id); err != nil {
+			} else if _, err := tx.ExecContext(ctx, `UPDATE discovered_resource SET access_code=COALESCE(NULLIF(?,''),access_code),updated_at=? WHERE id=?`, link.AccessCode, ch.UpdatedAt, id); err != nil {
 				return err
+			}
+			if ch.owner != "" {
+				title := firstLineTitle(m.Text, ch.Title)
+				// Do not bind a globally deduplicated row to a new channel
+				// merely because it has the same URL; its title and code need
+				// to agree with the actual message just observed.
+				if _, err := tx.ExecContext(ctx, `
+ INSERT INTO telegram_resource_origin(resource_id,channel_key,owner,channel_identity,evidence_digest)
+ SELECT id,?,?,?,? FROM discovered_resource WHERE id=? AND provider='telegram' AND title=? AND share_url=? AND access_code=? AND link_type=?
+ ON CONFLICT(resource_id,channel_key,owner) DO UPDATE SET channel_identity=excluded.channel_identity,evidence_digest=excluded.evidence_digest`,
+					ch.ID, ch.owner, tgChannelIdentity(*ch), tgEvidenceDigest(title, link.Link, link.AccessCode, link.LinkType), id, title, link.Link, link.AccessCode, link.LinkType); err != nil {
+					return err
+				}
 			}
 		}
 	}

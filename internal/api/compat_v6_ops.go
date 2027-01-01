@@ -84,8 +84,8 @@ func (s *Server) loadLatestJobForKinds(ctx context.Context, kinds []string) (act
 	q := fmt.Sprintf(`
 		SELECT id, status, COALESCE(payload_json, '{}'), updated_at
 		FROM job_run
-		WHERE job_kind IN (%s)
-		ORDER BY created_at DESC
+		WHERE job_kind IN (%s) AND (job_kind!='subscription_reconcile' OR COALESCE(json_extract(payload_json,'$.source'),'')!='prewarm')
+		ORDER BY created_at DESC, rowid DESC
 		LIMIT 10
 	`, strings.Join(placeholders, ","))
 	rows, err := s.store.Runtime.ReadDB().QueryContext(ctx, q, args...)
@@ -114,7 +114,7 @@ func (s *Server) loadLatestJobForKinds(ctx context.Context, kinds []string) (act
 		}
 		if (st == "queued" || st == "running") && active == nil {
 			active = rec
-		} else if lastRun == nil {
+		} else if st != "queued" && st != "running" && lastRun == nil {
 			lastRun = rec
 		}
 		if active != nil && lastRun != nil {
@@ -146,7 +146,7 @@ func (s *Server) handleV6OperationsList(w http.ResponseWriter, r *http.Request) 
 	ctx := r.Context()
 	shadow := s.isShadowMode()
 	schedules := s.loadOperationSchedules(ctx)
-	pansouReady := s.psClient != nil && s.psClient.BaseURL() != ""
+	sourcesReady := s.orch != nil && s.orch.SourceAvailable(ctx)
 
 	buildOp := func(
 		id, group string,
@@ -194,19 +194,22 @@ func (s *Server) handleV6OperationsList(w http.ResponseWriter, r *http.Request) 
 	}
 
 	shadowReason := "影子只读模式已保护"
-	pansouReason := "未配置盘搜地址"
-	if pansouReady {
-		pansouReason = ""
+	sourceReason := "尚无可用的资源来源"
+	if sourcesReady {
+		sourceReason = ""
 	}
 
 	_, tgErr := s.telegramUserClient().SyncSession()
 	tgReason := "需先登录 Telegram"
+	if tgErr == nil {
+		tgReason = ""
+	}
 	if shadow {
 		tgReason = shadowReason
 	}
 	items := []map[string]any{
 		buildOp("subscription.reconcile", "media", true, true, false, "*/15 * * * *", true, "", "", []string{"subscription_reconcile"}),
-		buildOp("resource.refresh", "resources", pansouReady, true, false, "0 */6 * * *", false, "", pansouReason, []string{"subscription_reconcile"}),
+		buildOp("resource.refresh", "resources", sourcesReady, true, false, "0 */6 * * *", false, "", sourceReason, []string{"resource_refresh"}),
 		buildOp("telegram.index.recent", "resources", !shadow && tgErr == nil, false, false, "", false, "telegram", tgReason, []string{"telegram_index_recent"}),
 		buildOp("telegram.accesscode.backfill", "resources", false, false, false, "", false, "telegram", "需先登录 Telegram", nil),
 		buildOp("telegram.accesscode.reconcile", "resources", false, false, false, "", false, "telegram", "需先登录 Telegram", nil),
@@ -229,6 +232,8 @@ func (s *Server) handleV6OperationRun(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	var jobID string
+	var deduplicated bool
+	var planned int
 	var err error
 	switch opID {
 	case "subscription.reconcile":
@@ -237,11 +242,11 @@ func (s *Server) handleV6OperationRun(w http.ResponseWriter, r *http.Request) {
 			err = fmt.Errorf("没有可安排的活跃订阅")
 		}
 	case "resource.refresh":
-		if s.psClient == nil {
-			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "未配置盘搜地址"})
+		if !s.orch.SourceAvailable(ctx) {
+			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "尚无可用的资源来源"})
 			return
 		}
-		jobID, _, err = s.orch.EnqueuePrewarmBatch(ctx, 5, "manual")
+		jobID, planned, deduplicated, err = s.orch.EnqueueManualRefreshReceipt(ctx, 5)
 		if err == nil && jobID == "" {
 			err = fmt.Errorf("没有可安排的活跃订阅")
 		}
@@ -277,7 +282,8 @@ func (s *Server) handleV6OperationRun(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusAccepted, map[string]any{
 		"jobId":        jobID,
 		"state":        "queued",
-		"deduplicated": false,
+		"deduplicated": deduplicated,
+		"plannedCount": planned,
 	})
 }
 

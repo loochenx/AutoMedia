@@ -31,3 +31,6 @@ var Inventory string
 
 //go:embed asset_delivery_receipt.sql
 var AssetDeliveryReceipt string
+
+//go:embed runtime_resource_sources.sql
+var RuntimeResourceSources string

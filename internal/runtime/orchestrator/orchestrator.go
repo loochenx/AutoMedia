@@ -32,6 +32,7 @@ type Config struct {
 
 // ReconcileSummary captures the outcome of one subscription reconciliation run.
 type ReconcileSummary struct {
+	SourceResults     []sourceRead       `json:"source_results,omitempty"`
 	CandidateAttempts []candidateAttempt `json:"candidate_attempts,omitempty"`
 	JobID             string             `json:"job_id"`
 	SubscriptionID    string             `json:"subscription_id"`
@@ -61,13 +62,16 @@ type Orchestrator struct {
 	cfg      Config
 	delivery DeliveryDeps
 
-	mu              sync.Mutex
-	stopCh          chan struct{}
-	doneCh          chan struct{}
-	started         bool
-	inventoryRunner InventoryRunner
-	airingPlanner   func(context.Context) (*jobcenter.Job, error)
-	telegramPlanner func(context.Context) (*jobcenter.Job, error)
+	mu                     sync.Mutex
+	stopCh                 chan struct{}
+	doneCh                 chan struct{}
+	started                bool
+	inventoryRunner        InventoryRunner
+	airingPlanner          func(context.Context) (*jobcenter.Job, error)
+	telegramPlanner        func(context.Context) (*jobcenter.Job, error)
+	telegramCatalog        telegramCatalog
+	sourceMu               sync.Mutex
+	sourceProtectionFailed bool
 }
 
 func New(
@@ -126,14 +130,14 @@ func (o *Orchestrator) RecoverInterrupted(ctx context.Context) error {
 			`UPDATE acquisition_order SET status='failed',active_lock_key=NULL,failure_code='interrupted',
             failure_reason='上次任务已中断，请核对后重试',updated_at=? WHERE trigger_type='subscription' AND status IN ('queued','running')`,
 			`UPDATE job_run SET status='failed',last_error='服务重启，原任务已中断',updated_at=?
-             WHERE job_kind IN ('subscription_reconcile','telegram_sync','telegram_index_recent','pack_scan','temp_import_run','strm_generate_apply','metadata_rebuild','library_scrape','pack_delivery','confirm_file','asset_inventory_scan','library_scan','strm_generate_preview') AND status IN ('queued','running')`,
+             WHERE job_kind IN ('subscription_reconcile','telegram_sync','telegram_index_recent','pack_scan','temp_import_run','strm_generate_apply','metadata_rebuild','library_scrape','pack_delivery','confirm_file','asset_inventory_scan','library_scan','strm_generate_preview','resource_refresh','resource_refresh_item') AND status IN ('queued','running')`,
 		}
 		for _, q := range statements {
 			if _, err := tx.ExecContext(ctx, q, now); err != nil {
 				return err
 			}
 		}
-		return nil
+		return recoverRefreshBatches(ctx, tx, now)
 	})
 }
 
@@ -437,37 +441,6 @@ func (o *Orchestrator) EnqueueSweepAllWithSource(ctx context.Context, triggerSou
 	return firstJobID, count, nil
 }
 
-// EnqueuePrewarmBatch triggers live read-only PanSou prewarm for up to limit active subscriptions.
-func (o *Orchestrator) EnqueuePrewarmBatch(ctx context.Context, limit int, triggerSource string) (string, int, error) {
-	if limit <= 0 || limit > 10 {
-		limit = 5
-	}
-	rows, err := o.store.Core.ReadDB().QueryContext(ctx, `SELECT id FROM subscription WHERE status = 'active' ORDER BY updated_at DESC LIMIT ?`, limit)
-	if err != nil {
-		return "", 0, err
-	}
-	defer rows.Close()
-	subIDs := make([]string, 0)
-	for rows.Next() {
-		var id string
-		if rows.Scan(&id) == nil && id != "" {
-			subIDs = append(subIDs, id)
-		}
-	}
-	count := 0
-	var firstJobID string
-	for _, id := range subIDs {
-		if jid, err := o.enqueue(ctx, id, jobcenter.LaneUnattended, "prewarm", orderScope{scheduledRefresh: triggerSource == "scheduled"}); err == nil {
-			if firstJobID == "" {
-				firstJobID = jid
-			}
-			count++
-		}
-	}
-	o.log("INFO", "pansou", fmt.Sprintf("已触发 %d 个订阅的盘搜资源刷新（来源：%s）", count, triggerSource))
-	return firstJobID, count, nil
-}
-
 func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, lane jobcenter.Lane, triggerSource string, scope orderScope) error {
 	releaseReason := "暂未找到可用资源"
 	defer func() { o.releaseQueuedOrder(scope.id, "waiting_resource", releaseReason) }()
@@ -625,11 +598,7 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	trace := selectionTrace{policy: pref, manual: scope.selected != nil}
 	deliveredCount := 0
 	var chaseErr error
-	if scope.selected == nil && o.pansou == nil && (triggerSource == "prewarm" || len(planned) > 0 && !o.cfg.ShadowMode) {
-		// Registration is not proof of a completed search.
-		chaseErr = fmt.Errorf("盘搜未配置，本次未执行补搜")
-		releaseReason = chaseErr.Error()
-	}
+	var sourceResults []sourceRead
 	sampleHits := make([]string, 0, 3)
 	matchedResources := make([]pansou.ResourceHit, 0)
 	packResources := make([]pansou.ResourceHit, 0)
@@ -643,23 +612,30 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	}
 	if scope.selected != nil {
 		matchedResources = append(matchedResources, *scope.selected)
-	} else if o.pansou != nil && (len(planned) > 0 || (triggerSource == "prewarm" && scope.episodes == nil)) {
-		o.publish("order.stage", map[string]any{
-			"job_id":     jobID,
-			"lane":       string(lane),
-			"stage":      "search",
-			"work_title": title,
-			"message":    fmt.Sprintf("正在通过 PanSou 检索《%s》并执行 Core 1 识别…", title),
-		})
-		hits, sErr := o.pansou.Search(ctx, title, false)
-		if sErr != nil {
-			chaseErr = fmt.Errorf("资源检索失败，请检查盘搜连接")
+	} else if len(planned) > 0 && (!o.cfg.ShadowMode || o.SourceAvailable(ctx) || triggerSource == "prewarm") || triggerSource == "prewarm" && scope.episodes == nil {
+		o.publish("order.stage", map[string]any{"job_id": jobID, "lane": string(lane), "stage": "search", "work_title": title, "message": "正在检索启用的资源来源"})
+		lookup := o.lookupSources(ctx, title, pref)
+		sourceResults = lookup.reads
+		pansouHits = lookup.pansouHits
+		if lookup.err != nil {
+			chaseErr = lookup.err
 			releaseReason = chaseErr.Error()
-			slog.Warn("pansou search failed during reconcile", "work", title, "error", sErr)
-			o.log("WARNING", "pansou", fmt.Sprintf("《%s》盘搜检索失败：%v", title, sErr))
 		} else {
-			pansouHits = len(hits)
+			hits := lookup.hits
 			pref.rank(hits)
+			seenResources := map[string]bool{}
+			identityClaims := map[string]string{}
+			identityConflicts := map[string]bool{}
+			for _, h := range hits {
+				r := identity.ResolveDeterministically(workCtx, identity.ResolveInput{SourceOrigin: h.Source, RawText: h.Title})
+				if r.Matched {
+					key := strings.TrimSpace(h.Link)
+					if prev := identityClaims[key]; prev != "" && prev != r.CanonicalEpisodeID {
+						identityConflicts[key] = true
+					}
+					identityClaims[key] = r.CanonicalEpisodeID
+				}
+			}
 			persisted := make([]discoveredRow, 0, len(hits))
 			refs := make([]string, 0, len(hits))
 			for _, h := range hits {
@@ -680,7 +656,22 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 					SourceOrigin: h.Source,
 					RawText:      h.Title,
 				})
-				blocked := strings.HasPrefix(res.Reason, "blocked_sibling")
+				if h.Provider != "pansou" && res.Reason == "title_mismatch" {
+					continue
+				}
+				if seenResources[strings.TrimSpace(h.Link)] {
+					continue
+				}
+				seenResources[strings.TrimSpace(h.Link)] = true
+				if known := identityClaims[strings.TrimSpace(h.Link)]; known != "" && !res.Matched && !identityConflicts[strings.TrimSpace(h.Link)] {
+					delete(seenResources, strings.TrimSpace(h.Link))
+					continue
+				}
+				if identityConflicts[strings.TrimSpace(h.Link)] {
+					res.Matched = false
+					res.Reason = "conflicting_source_identity"
+				}
+				blocked := strings.HasPrefix(res.Reason, "blocked_sibling") || res.Reason == "conflicting_source_identity"
 				if !dead {
 					if res.Matched {
 						matchedHits++
@@ -714,22 +705,34 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 				}
 			}
 			if len(persisted) > 0 {
-				_ = o.persistDiscoveredResources(ctx, workID, title, subID, persisted)
+				if err := o.persistDiscoveredResources(ctx, workID, title, subID, persisted); err != nil {
+					chaseErr = errors.New("资源结果保存失败，未提交转存")
+				}
 			}
 		}
 	}
 
 	// 4. Production write-side auto-chase loop (skipped in shadow mode and on read-only prewarm).
 	chaseCandidates := append(matchedResources, packResources...)
-	if !o.cfg.ShadowMode && triggerSource != "prewarm" && len(planned) > 0 && len(chaseCandidates) > 0 {
-		workYear := 0
-		if year.Valid {
-			workYear = int(year.Int64)
+	if chaseErr == nil && !o.cfg.ShadowMode && triggerSource != "prewarm" && len(planned) > 0 && len(chaseCandidates) > 0 {
+		o.sourceMu.Lock()
+		if o.sourceProtectionFailed {
+			chaseErr = errSourceProtection
+		} else {
+			chaseErr = o.rateFence(ctx)
 		}
-		deliveredCount, chaseErr = o.executeRankedChase(ctx, workCtx, mediaType, category, workYear, subID, planned, chaseCandidates, lane, scope.id, &trace)
+		o.sourceMu.Unlock()
+		if chaseErr == nil {
+			workYear := 0
+			if year.Valid {
+				workYear = int(year.Int64)
+			}
+			deliveredCount, chaseErr = o.executeRankedChase(ctx, workCtx, mediaType, category, workYear, subID, planned, chaseCandidates, lane, scope.id, &trace)
+		}
 	}
 
 	summary := ReconcileSummary{
+		SourceResults:     sourceResults,
 		CandidateAttempts: trace.attempts,
 		JobID:             jobID,
 		SubscriptionID:    subID,
@@ -825,6 +828,10 @@ func (o *Orchestrator) persistDiscoveredResources(ctx context.Context, workID, w
 	return o.store.Runtime.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		for _, r := range rows {
 			id := resourceIDFor(workID, r.Hit.Link)
+			provider := r.Hit.Provider
+			if provider == "" {
+				provider = "pansou"
+			}
 			matchedInt := 0
 			if r.Matched {
 				matchedInt = 1
@@ -833,16 +840,22 @@ func (o *Orchestrator) persistDiscoveredResources(ctx context.Context, workID, w
 			if r.Blocked {
 				blockedInt = 1
 			}
+			var existed bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM discovered_resource WHERE id=?)", id).Scan(&existed); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO discovered_resource (
 					id, work_id, work_title, subscription_id, title, share_url, access_code,
 					link_type, provider, source_name, matched, blocked, resolve_reason,
 					coverage_label, link_state, published_at, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pansou', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(id) DO UPDATE SET
 					work_title = excluded.work_title,
 					subscription_id = excluded.subscription_id,
 					title = excluded.title,
+					provider = excluded.provider,
+					source_name = excluded.source_name,
 					matched = excluded.matched,
 					blocked = excluded.blocked,
 					resolve_reason = excluded.resolve_reason,
@@ -850,11 +863,11 @@ func (o *Orchestrator) persistDiscoveredResources(ctx context.Context, workID, w
 					published_at = CASE WHEN excluded.published_at != '' THEN excluded.published_at ELSE discovered_resource.published_at END,
 					updated_at = excluded.updated_at WHERE discovered_resource.resolve_reason!='manual_binding'
 			`, id, workID, workTitle, subID, r.Hit.Title, r.Hit.Link, r.Hit.Password,
-				r.Hit.LinkType, r.Hit.Source, matchedInt, blockedInt, r.ResolveReason,
+				r.Hit.LinkType, provider, r.Hit.Source, matchedInt, blockedInt, r.ResolveReason,
 				r.CoverageLabel, r.LinkState, r.Hit.PublishedAt, now, now); err != nil {
 				return err
 			}
-			if r.Hit.Source != "" {
+			if !existed && r.Hit.Source != "" {
 				_, _ = tx.ExecContext(ctx, `
 					INSERT INTO source_reputation (source_origin, matched_count, failed_count, spec_verified_hits, score, updated_at)
 					VALUES (?, ?, 0, 0, 0.5, ?)
@@ -898,7 +911,7 @@ func (o *Orchestrator) markJobStatus(ctx context.Context, jobID, status, lastErr
 		if summary != nil {
 			raw, _ := json.Marshal(summary)
 			_, err := tx.ExecContext(ctx,
-				`UPDATE job_run SET status = ?, last_error = ?, payload_json = CASE WHEN dedupe_key LIKE 'gap-refresh:%' THEN json_patch(payload_json,?) ELSE ? END, updated_at = ? WHERE id = ?`,
+				`UPDATE job_run SET status = ?, last_error = ?, payload_json = CASE WHEN dedupe_key LIKE 'gap-refresh:%' OR job_kind='resource_refresh_item' THEN json_patch(payload_json,?) ELSE ? END, updated_at = ? WHERE id = ?`,
 				status, strings.TrimSpace(lastErr), string(raw), string(raw), now, jobID,
 			)
 			return err

@@ -1,0 +1,27 @@
+-- Runtime-only state. Neither the cursor nor the provider backoff is a setting.
+CREATE TABLE IF NOT EXISTS resource_refresh_cursor (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    after_id TEXT NOT NULL DEFAULT '',
+    scheduled_slot TEXT NOT NULL DEFAULT '',
+    job_id TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS source_poll_state (
+    source_key TEXT PRIMARY KEY,
+    binding TEXT NOT NULL,
+    retry_after INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT '',
+    fetched_at INTEGER NOT NULL DEFAULT 0,
+    hits_json TEXT NOT NULL DEFAULT '[]'
+);
+
+-- Only a real, authorized Telegram indexing transaction can bind an indexed
+-- resource to an account/channel. Old title-only rows are not backfilled.
+CREATE TABLE IF NOT EXISTS telegram_resource_origin (
+    resource_id TEXT NOT NULL REFERENCES discovered_resource(id) ON DELETE CASCADE,
+    channel_key TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    channel_identity TEXT NOT NULL,
+    evidence_digest TEXT NOT NULL,
+    PRIMARY KEY(resource_id,channel_key,owner)
+);
+CREATE INDEX IF NOT EXISTS idx_telegram_resource_origin_owner ON telegram_resource_origin(owner,channel_key);

@@ -1467,11 +1467,14 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 		}
 	}
 	switch kind {
-	case "subscription_reconcile":
+	case "resource_refresh":
+		module, function, title = "resources", "resource.refresh", "资源刷新"
+		summary, _ = payload["summary"].(string)
+	case "subscription_reconcile", "resource_refresh_item":
 		module = "subscriptions"
 		function = "reconcile"
 		label := "订阅对账"
-		if source == "prewarm" {
+		if source == "prewarm" || kind == "resource_refresh_item" {
 			function = "prewarm"
 			label = "资源预热"
 		}
@@ -1484,7 +1487,10 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 				planned, _ := payload["planned_orders"].(float64)
 				summary = fmt.Sprintf("库中 %d 集，待补 %d 集", int(present), int(planned))
 				pansouHits, hasHits := payload["pansou_hits"].(float64)
-				if hasHits && (pansouHits > 0 || source == "prewarm") {
+				if rs, ok := payload["source_results"].([]any); ok && len(rs) > 0 && pansouHits == 0 {
+					matched, _ := payload["matched_hits"].(float64)
+					summary += fmt.Sprintf(" · 识别命中 %d 条", int(matched))
+				} else if hasHits && (pansouHits > 0 || source == "prewarm") {
 					matched, _ := payload["matched_hits"].(float64)
 					blocked, _ := payload["blocked_hits"].(float64)
 					summary += fmt.Sprintf(" · 盘搜 %d 条（命中 %d，拦截 %d）", int(pansouHits), int(matched), int(blocked))

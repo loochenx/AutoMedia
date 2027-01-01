@@ -369,6 +369,9 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 		if !isPan115ShareLink(link, h.LinkType) {
 			continue
 		}
+		if !o.sourceStillAllowed(ctx, h, workCtx.Title) {
+			continue
+		}
 		if len(selection) == 0 || !selection[0].Inbox {
 			dead, e := resourcehealth.IsDead(ctx, o.store.Runtime.ReadDB(), link, workCtx.WorkID)
 			if e != nil {
@@ -524,6 +527,21 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 			break
 		}
 		hit := shareHits[attempt]
+		if hit.SourceID != "" && !o.sourceStillAllowed(ctx, hit, workCtx.Title) {
+			lastFailure = errors.New("来源已停用或变化，未提交转存")
+			continue
+		}
+		if ranking != nil && !ranking.manual {
+			o.sourceMu.Lock()
+			guardErr := o.rateFence(ctx)
+			if o.sourceProtectionFailed {
+				guardErr = errSourceProtection
+			}
+			o.sourceMu.Unlock()
+			if guardErr != nil {
+				return totalDelivered, guardErr
+			}
+		}
 		transferID := newJobID("tr")
 		var manual ManualSelection
 		if len(selection) > 0 {
@@ -564,6 +582,19 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 				})
 			},
 			BeforeReceive: func(c context.Context) error {
+				if hit.SourceID != "" && !o.sourceStillAllowed(c, hit, workCtx.Title) {
+					return pipeline.ErrTargetScopeChanged
+				}
+				if ranking != nil && !ranking.manual {
+					o.sourceMu.Lock()
+					defer o.sourceMu.Unlock()
+					if o.sourceProtectionFailed {
+						return errSourceProtection
+					}
+					if e := o.rateFence(c); e != nil {
+						return e
+					}
+				}
 				for _, t := range targets {
 					if !o.eligibleMissingEpisode(c, subID, workCtx.WorkID, t.CanonicalEpisodeID) {
 						return pipeline.ErrTargetScopeChanged
