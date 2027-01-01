@@ -453,6 +453,8 @@ describe("批量补集", () => {
     stubFetch();
     renderPage();
     const textarea = await openCompose();
+    expect(textarea).toHaveAccessibleDescription("支持 115 分享、电驴和磁力链接。");
+    expect(screen.getByText("至少选一部。")).toBeVisible();
     fireEvent.change(textarea, { target: { value: "凡人修仙传 https://115.com/s/x" } });
 
     const next = screen.getByRole("button", { name: "看看能补什么" });
