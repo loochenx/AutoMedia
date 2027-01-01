@@ -4362,6 +4362,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/recycle-entries/{key}/version-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** preview */
+        post: operations["version_restore_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recycle-entries/{key}/version-restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** confirm */
+        post: operations["version_restore_confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recycle-entries/{key}/version-operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** receipt */
+        get: operations["version_restore_receipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recycle-entries/{key}/version-operations/{operation_id}/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** reconcile */
+        post: operations["version_restore_reconcile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recycle-entries/{key}/version-operations/{operation_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** cancel */
+        post: operations["version_restore_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -11129,6 +11214,44 @@ export interface components {
             sourceIds?: string[];
             /** Tmdbid */
             tmdbId: number;
+        };
+        VersionRestorePreviewRequest: {
+            currentAssetId: string;
+            version: number;
+            grantVersion: number;
+        };
+        VersionRestoreCommand: {
+            operationId?: string;
+            digest: string;
+            confirm: boolean;
+        };
+        VersionRestoreReceipt: {
+            id: string;
+            digest: string;
+            oldAssetId: string;
+            currentAssetId: string;
+            title: string;
+            oldPath: string;
+            currentPath: string;
+            assetPath: string;
+            expiresAt: string;
+            /** @enum {string} */
+            state: "preview" | "review" | "restored" | "not_executed" | "cancelled";
+            season: number;
+            episode: number;
+            /** @constant */
+            relation: "user_selected_verified_version";
+            /** @constant */
+            cloudMoved: false;
+            result?: {
+                activeAssetId: string;
+                preservedAssetId: string;
+                /** @constant */
+                protectedBackup: true;
+                isCurrent: boolean;
+                pausedRules: string[];
+                receiptDigest: string;
+            };
         };
     };
     responses: never;
@@ -20144,6 +20267,250 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    version_restore_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionRestorePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Version operation receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version operation receipt */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version or evidence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_restore_confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionRestoreCommand"];
+            };
+        };
+        responses: {
+            /** @description Version operation receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version operation receipt */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version or evidence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_restore_receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Version operation receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version operation receipt */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version or evidence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_restore_reconcile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionRestoreCommand"];
+            };
+        };
+        responses: {
+            /** @description Version operation receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version operation receipt */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version or evidence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_restore_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionRestoreCommand"];
+            };
+        };
+        responses: {
+            /** @description Version operation receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version operation receipt */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version or evidence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

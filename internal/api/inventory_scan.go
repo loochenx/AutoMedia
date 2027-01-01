@@ -97,6 +97,18 @@ func (s *Server) inventoryHistory(ctx context.Context, id string, limit int) []p
 	return out
 }
 func (s *Server) inventoryState(ctx context.Context, root persistedAssetRoot) rootEvidence {
+	ev := s.inventoryStateEvidence(ctx, root)
+	if s.store != nil && s.store.Core != nil {
+		var pending bool
+		if e := s.store.Core.ReadDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM asset_restore_operation WHERE root=? AND state IN('executing','review'))", root.Path).Scan(&pending); e != nil || pending {
+			ev.Fresh = false
+			ev.State = "stale"
+			ev.Health = "unavailable"
+		}
+	}
+	return ev
+}
+func (s *Server) inventoryStateEvidence(ctx context.Context, root persistedAssetRoot) rootEvidence {
 	ev := rootEvidence{State: "unknown", Health: "initializing"}
 	if s.store == nil || s.store.Core == nil {
 		return ev

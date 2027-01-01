@@ -26,3 +26,7 @@ func noExtendedACL(fd int) error {
 func renameNoReplace(a int, from string, b int, to string) error {
 	return unix.Renameat2(a, from, b, to, unix.RENAME_NOREPLACE)
 }
+
+func renameExchange(a int, from string, b int, to string) error {
+	return unix.Renameat2(a, from, b, to, unix.RENAME_EXCHANGE)
+}

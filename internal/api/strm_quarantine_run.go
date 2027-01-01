@@ -122,6 +122,7 @@ func (s *Server) qRun(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().Unix()
 		v, e := t.ExecContext(c, `UPDATE strm_quarantine SET state=?,action=?,updated=?,restore_ticket='' WHERE id=? AND state=? AND digest=? AND
  NOT EXISTS (SELECT 1 FROM strm_quarantine AS other WHERE other.id<>? AND other.root=strm_quarantine.root AND other.state IN ('moving','restoring','review')) AND
+ NOT EXISTS (SELECT 1 FROM asset_restore_operation WHERE root=strm_quarantine.root AND state IN ('executing','review')) AND
  ((?='move' AND principal=? AND expiry>?) OR (?='restore' AND restore_session=? AND restore_ticket=? AND restore_until>?))`, pending, action, now, x.ID, from, x.Digest, x.ID, action, configOwner(r), now, action, configOwner(r), digestConfig(req.Ticket), now)
 		return qCAS(e, v)
 	})

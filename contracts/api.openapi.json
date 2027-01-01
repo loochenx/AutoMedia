@@ -23370,6 +23370,155 @@
         ],
         "title": "WashWorkspaceRequest",
         "type": "object"
+      },
+      "VersionRestorePreviewRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "currentAssetId",
+          "version",
+          "grantVersion"
+        ],
+        "properties": {
+          "currentAssetId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "grantVersion": {
+            "type": "integer",
+            "minimum": 2
+          }
+        }
+      },
+      "VersionRestoreCommand": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "digest",
+          "confirm"
+        ],
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "confirm": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VersionRestoreReceipt": {
+        "type": "object",
+        "required": [
+          "id",
+          "digest",
+          "state",
+          "oldAssetId",
+          "currentAssetId",
+          "title",
+          "season",
+          "episode",
+          "oldPath",
+          "currentPath",
+          "assetPath",
+          "expiresAt",
+          "relation",
+          "cloudMoved"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "oldAssetId": {
+            "type": "string"
+          },
+          "currentAssetId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "oldPath": {
+            "type": "string"
+          },
+          "currentPath": {
+            "type": "string"
+          },
+          "assetPath": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "review",
+              "restored",
+              "not_executed",
+              "cancelled"
+            ]
+          },
+          "season": {
+            "type": "integer"
+          },
+          "episode": {
+            "type": "integer"
+          },
+          "relation": {
+            "type": "string",
+            "const": "user_selected_verified_version"
+          },
+          "cloudMoved": {
+            "type": "boolean",
+            "const": false
+          },
+          "result": {
+            "type": "object",
+            "required": [
+              "activeAssetId",
+              "preservedAssetId",
+              "protectedBackup",
+              "pausedRules",
+              "receiptDigest",
+              "isCurrent"
+            ],
+            "properties": {
+              "activeAssetId": {
+                "type": "string"
+              },
+              "preservedAssetId": {
+                "type": "string"
+              },
+              "protectedBackup": {
+                "type": "boolean",
+                "const": true
+              },
+              "isCurrent": {
+                "type": "boolean"
+              },
+              "pausedRules": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "receiptDigest": {
+                "type": "string"
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -36366,6 +36515,290 @@
           }
         },
         "summary": "Manual Wash Workspace"
+      }
+    },
+    "/api/v1/recycle-entries/{key}/version-preview": {
+      "post": {
+        "operationId": "version_restore_preview",
+        "summary": "preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Version operation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionRestoreReceipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Version operation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionRestoreReceipt"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Version or evidence conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionRestorePreviewRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/recycle-entries/{key}/version-restore": {
+      "post": {
+        "operationId": "version_restore_confirm",
+        "summary": "confirm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Version operation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionRestoreReceipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Version operation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionRestoreReceipt"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Version or evidence conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionRestoreCommand"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/recycle-entries/{key}/version-operations/{operation_id}": {
+      "get": {
+        "operationId": "version_restore_receipt",
+        "summary": "receipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Version operation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionRestoreReceipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Version operation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionRestoreReceipt"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Version or evidence conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        }
+      }
+    },
+    "/api/v1/recycle-entries/{key}/version-operations/{operation_id}/reconcile": {
+      "post": {
+        "operationId": "version_restore_reconcile",
+        "summary": "reconcile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Version operation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionRestoreReceipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Version operation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionRestoreReceipt"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Version or evidence conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionRestoreCommand"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/recycle-entries/{key}/version-operations/{operation_id}/cancel": {
+      "post": {
+        "operationId": "version_restore_cancel",
+        "summary": "cancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Version operation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionRestoreReceipt"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Version operation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionRestoreReceipt"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Version or evidence conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionRestoreCommand"
+              }
+            }
+          }
+        }
       }
     }
   }

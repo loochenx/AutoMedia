@@ -26,6 +26,9 @@ export type StorageItem = {
   asset_path?: string;
   canKeep?: boolean;
   canRestore?: boolean;
+  restoreReason?: string;
+  pendingVersionOperation?: string;
+  restoreChoice?: {currentAssetId:string;currentPath:string;grantVersion:number;grantState?:string;canPreview:boolean;tmdbId:number;kind:"tv"|"movie";season:number};
   failure_code?: string | null;
 };
 

@@ -116,6 +116,9 @@ func (o *Orchestrator) ConfirmFile(c context.Context, order, tr, version, taskVe
 			return nil, err
 		}
 		defer rootPin.Close()
+		if e := o.pendingVersionRestore(ctx); e != nil {
+			return nil, e
+		}
 		w, _, err := o.ManualWork(ctx, req.Sub)
 		if err != nil || w.WorkID != req.Work {
 			return nil, pipeline.ErrTargetScopeChanged

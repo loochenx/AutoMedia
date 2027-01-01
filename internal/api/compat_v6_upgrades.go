@@ -60,6 +60,7 @@ func (s *Server) registerV6UpgradeAndStorageRoutes() {
 	s.mux.HandleFunc("GET /api/v1/upgrade-assets", s.withV6Auth(s.handleV6UpgradeAssets))
 	s.mux.HandleFunc("POST /api/v1/upgrade-assets/{key}/bind", s.withV6Auth(s.handleV6UpgradeAssetBind))
 	s.registerAssetGrantRoutes()
+	s.registerVersionRestoreRoutes()
 	s.mux.HandleFunc("GET /api/v1/upgrade-rules", s.withV6Auth(s.handleV6UpgradeRulesList))
 	s.mux.HandleFunc("POST /api/v1/upgrade-rules", s.withV6Auth(s.handleV6UpgradeRuleCreate))
 	s.mux.HandleFunc("PATCH /api/v1/upgrade-rules/{key}", s.withV6Auth(s.handleV6UpgradeRulePatch))
@@ -895,7 +896,7 @@ func (s *Server) queryRecycleItems(ctx context.Context, keyword, stateFilter, en
 			}
 		}
 		canKeep := st == "protected" || st == "review"
-		items = append(items, map[string]any{
+		item := map[string]any{
 			"id":            id,
 			"path":          displayPath,
 			"original_path": displayPath,
@@ -908,7 +909,17 @@ func (s *Server) queryRecycleItems(ctx context.Context, keyword, stateFilter, en
 			"due_at":        nil,
 			"canKeep":       canKeep,
 			"canRestore":    false,
-		})
+		}
+		if status == "replaced" && ver > 0 && (st == "protected" || st == "kept" || st == "review") {
+			s.addVersionRestoreChoice(ctx, item, id)
+			var pending string
+			if e := s.store.Core.ReadDB().QueryRowContext(ctx, "SELECT id FROM asset_restore_operation WHERE old_asset=? AND state IN('executing','review') ORDER BY updated DESC LIMIT 1", id).Scan(&pending); e == nil && pending != "" {
+				item["pendingVersionOperation"] = pending
+				item["canKeep"] = false
+				item["canRestore"] = false
+			}
+		}
+		items = append(items, item)
 	}
 	return items, rows.Err()
 }

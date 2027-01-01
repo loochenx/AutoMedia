@@ -426,6 +426,13 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 	if rootPin != nil {
 		defer rootPin.Close()
 	}
+	// A process may have crashed after exchanging a STRM and before its
+	// catalog commit. Do not initiate a new acquisition while that local
+	// operation requires reconciliation.
+	if err := o.pendingVersionRestore(ctx); err != nil {
+		o.releaseQueuedOrder(manualID, "failed", err.Error())
+		return 0, err
+	}
 	// Infer existing show directory from core.db media_asset so new episodes land in the exact same folder.
 	layout, err := o.workLayout(ctx, workCtx, mediaType, category, year, cloudLibRoot, deps.Executor)
 	if err != nil {
@@ -982,4 +989,18 @@ func (o *Orchestrator) eligibleMissingEpisode(ctx context.Context, subID, workID
  AND NOT EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status IN ('active','unverified')))
  `, subID, episodeID, workID, pipeline.SubscriptionToday()).Scan(&ok)
 	return err == nil && ok
+}
+
+func (o *Orchestrator) pendingVersionRestore(ctx context.Context) error {
+	if o.store == nil || o.store.Core == nil {
+		return errors.New("无法核实本地恢复操作")
+	}
+	var busy bool
+	if e := o.store.Core.ReadDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM asset_restore_operation WHERE state IN('executing','review'))").Scan(&busy); e != nil {
+		return e
+	}
+	if busy {
+		return errors.New("媒体版本恢复尚未核实，暂停新交付")
+	}
+	return nil
 }

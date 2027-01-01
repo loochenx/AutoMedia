@@ -46,3 +46,6 @@ var RuntimeManualReview string
 
 //go:embed player_subscriptions.sql
 var PlayerSubscriptions string
+
+//go:embed asset_restore.sql
+var AssetRestore string

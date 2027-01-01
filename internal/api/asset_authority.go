@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"automedia/internal/adapter/pan115"
+	"automedia/internal/adapter/strm"
 )
 
 func (s *Server) registerAssetGrantRoutes() {
@@ -68,7 +69,7 @@ func grantError(w http.ResponseWriter, e error) {
 	switch {
 	case errors.Is(e, sql.ErrNoRows):
 		WriteJSON(w, 404, map[string]string{"detail": "未找到资产或授权回执"})
-	case errors.Is(e, errGrantProtected), errors.Is(e, errGrantEvidence), errors.Is(e, errGrantStale), errors.Is(e, errGrantNotReady):
+	case errors.Is(e, errGrantProtected), errors.Is(e, errGrantEvidence), errors.Is(e, errGrantStale), errors.Is(e, errGrantNotReady), errors.Is(e, errVersionRestore), errors.Is(e, errVersionBusy), errors.Is(e, strm.ErrNotPrivate), errors.Is(e, errQuarantine):
 		WriteJSON(w, 409, map[string]string{"detail": e.Error()})
 	case errors.Is(e, pan115.ErrRiskControl), errors.Is(e, pan115.ErrCircuitOpen), errors.Is(e, pan115.ErrAuthExpired):
 		WriteJSON(w, 409, map[string]string{"detail": "115 账号保护已生效，已停止核对"})
@@ -369,6 +370,13 @@ func (s *Server) executeAssetGrant(w http.ResponseWriter, r *http.Request, verb 
 			return err
 		}
 		if version != req.Version {
+			return errGrantStale
+		}
+		var inRestore bool
+		if err := tx.QueryRowContext(c, "SELECT EXISTS(SELECT 1 FROM asset_restore_operation WHERE state IN('executing','review') AND (old_asset=? OR current_asset=?))", id, id).Scan(&inRestore); err != nil {
+			return err
+		}
+		if inRestore {
 			return errGrantStale
 		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
