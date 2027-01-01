@@ -11,7 +11,7 @@ function response(payload: unknown) {
   });
 }
 
-function mount({ count = 1, state = "done", result = { deletedJobs: 1, hiddenMediaTasks: 0 } } = {}) {
+function mount({ count = 1, state = "done", result = { hiddenJobs: 1, deletedJobs: 0, hiddenMediaTasks: 0 } } = {}) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (path === "/api/v1/jobs/summary") return response({ clearableCount: count });
@@ -55,25 +55,25 @@ describe("任务中心清理已完成记录", () => {
     expect(writes()).toHaveLength(0);
   });
 
-  it("明确删除范围，取消不提交，确认后回报实际变化", async () => {
+  it("明确隐藏范围，取消不提交，确认后回报实际变化", async () => {
     const writes = mount({ count: 2 });
     const firstClear = await openClearMenu();
     await waitFor(() => expect(firstClear).toBeEnabled());
     fireEvent.click(firstClear);
     const dialog = await screen.findByRole("dialog", { name: "清理已完成记录" });
     expect(dialog).toHaveTextContent("不限当前筛选");
-    expect(dialog).toHaveTextContent("媒体与媒体历史保留");
+    expect(dialog).toHaveTextContent("操作详情和入库记录保留");
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(writes()).toHaveLength(0);
     fireEvent.click(await openClearMenu());
     fireEvent.click(await screen.findByRole("button", { name: "确认清理" }));
-    expect(await screen.findByText("已清理 1 个任务，媒体历史保留")).toBeInTheDocument();
+    expect(await screen.findByText("已从列表隐藏 1 条记录")).toBeInTheDocument();
     expect(writes()).toHaveLength(1);
     expect(await openClearMenu()).toBeDisabled();
   });
 
   it("另一页先清理后不虚报成功条数", async () => {
-    const writes = mount({ result: { deletedJobs: 0, hiddenMediaTasks: 0 } });
+    const writes = mount({ result: { hiddenJobs: 0, deletedJobs: 0, hiddenMediaTasks: 0 } });
     const clear = await openClearMenu();
     await waitFor(() => expect(clear).toBeEnabled());
     fireEvent.click(clear);

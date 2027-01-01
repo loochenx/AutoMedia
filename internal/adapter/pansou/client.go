@@ -1,27 +1,99 @@
 package pansou
 
 import (
+	"automedia/internal/adapter/operationgate"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"automedia/internal/adapter/sourceguard"
 )
 
 var (
 	ErrUnavailable     = errors.New("pansou service unavailable")
 	ErrRateLimited     = errors.New("pansou rate limited")
+	ErrSourceProtected = errors.New("pansou provider protection")
 	ErrAuthRejected    = errors.New("pansou authentication rejected")
 	ErrInvalidResponse = errors.New("pansou invalid response")
 	ErrUnhealthy       = errors.New("pansou unhealthy service")
 )
+
+// SourceProtectionError preserves a provider's safe retry delay while
+// remaining compatible with callers using errors.Is on the original classes.
+type SourceProtectionError struct {
+	Cause error
+	Wait  time.Duration
+}
+
+func (e *SourceProtectionError) Error() string { return e.Cause.Error() }
+func (e *SourceProtectionError) Unwrap() error { return e.Cause }
+func ProtectionWait(err error) time.Duration {
+	var e *SourceProtectionError
+	if errors.As(err, &e) {
+		return max(sourceguard.MinimumWait, e.Wait)
+	}
+	return sourceguard.MinimumWait
+}
+func protectedResponse(cause error, header http.Header) error {
+	return &SourceProtectionError{cause, sourceguard.RetryWait(header.Get("Retry-After"), time.Now())}
+}
+
+// BindingDigest includes credentials without exposing their contents.
+func (c *Client) BindingDigest() string {
+	if c == nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(c.baseURL+"\x00"+c.token)))
+}
+
+// envelopeCode accepts the existing integer and integer-string forms,
+// including exact decimal/exponent number encodings. Bound input before
+// rational conversion, so malicious exponents cannot allocate large numbers.
+// Fractional values are rejected exactly rather than rounded via float64.
+func envelopeCode(raw json.RawMessage) (int, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || len(raw) > 64 || !json.Valid(raw) {
+		return 0, false
+	}
+	if raw[0] == '"' {
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return 0, false
+		}
+		n, e := strconv.ParseInt(text, 10, 32)
+		return int(n), e == nil
+	}
+	if (raw[0] < '0' || raw[0] > '9') && raw[0] != '-' {
+		return 0, false
+	}
+	text := string(raw)
+	if i := strings.IndexAny(text, "eE"); i >= 0 {
+		exp, e := strconv.Atoi(text[i+1:])
+		if e != nil || exp < -128 || exp > 128 {
+			return 0, false
+		}
+	}
+	v, ok := new(big.Rat).SetString(text)
+	if !ok || !v.IsInt() || !v.Num().IsInt64() {
+		return 0, false
+	}
+	n := v.Num().Int64()
+	if n < -2147483648 || n > 2147483647 {
+		return 0, false
+	}
+	return int(n), true
+}
 
 // HTTPStatusError retains the status only, never a private endpoint or body.
 type HTTPStatusError struct{ Code int }
@@ -48,13 +120,16 @@ var SearchCloudTypes = []string{"115", "ed2k", "magnet"}
 
 // ResourceHit represents a normalized PanSou search match ready for Core 1 identity resolution.
 type ResourceHit struct {
-	Title       string `json:"title"`
-	Link        string `json:"link"`
-	Source      string `json:"source"`
-	PublishedAt string `json:"published_at,omitempty"`
-	WorkTitle   string `json:"work_title,omitempty"`
-	Password    string `json:"password,omitempty"`
-	LinkType    string `json:"link_type"` // "pan115_share" | "magnet" | "ed2k"
+	Provider      string `json:"provider,omitempty"`
+	SourceID      string `json:"-"`
+	SourceBinding string `json:"-"`
+	Title         string `json:"title"`
+	Link          string `json:"link"`
+	Source        string `json:"source"`
+	PublishedAt   string `json:"published_at,omitempty"`
+	WorkTitle     string `json:"work_title,omitempty"`
+	Password      string `json:"password,omitempty"`
+	LinkType      string `json:"link_type"` // "pan115_share" | "magnet" | "ed2k"
 }
 
 type LinkCheck struct {
@@ -63,6 +138,25 @@ type LinkCheck struct {
 	Summary       string `json:"summary,omitempty"`
 	NormalizedURL string `json:"normalized_url,omitempty"`
 	CacheHit      bool   `json:"cache_hit"`
+	CacheReported bool   `json:"-"`
+}
+
+// Missing freshness metadata is not a certificate for clearing a permanent block.
+func (l *LinkCheck) UnmarshalJSON(raw []byte) error {
+	type plain LinkCheck
+	var v struct {
+		plain
+		Hit *bool `json:"cache_hit"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	*l = LinkCheck(v.plain)
+	if v.Hit != nil {
+		l.CacheHit = *v.Hit
+		l.CacheReported = true
+	}
+	return nil
 }
 
 type Config struct {
@@ -90,10 +184,15 @@ func NewClient(cfg Config) *Client {
 			},
 		}
 	}
+	// A redirect is a second HTTP request outside the admitted endpoint and
+	// can conceal the first response's explicit challenge. Inspect the
+	// configured endpoint's response directly, even with an injected client.
+	guardedHTTP := *hc
+	guardedHTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
 		token:   strings.TrimSpace(cfg.Token),
-		http:    hc,
+		http:    &guardedHTTP,
 	}
 }
 
@@ -133,14 +232,45 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	release, gateErr := operationgate.Admit(ctx, false)
+	if gateErr != nil {
+		return nil, gateErr
+	}
+	defer release()
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, requestFailure(ctx)
 	}
 	defer resp.Body.Close()
 
+	if sourceguard.HeaderProtected(resp.Header) || resp.StatusCode == http.StatusMethodNotAllowed {
+		return nil, protectedResponse(ErrSourceProtected, resp.Header)
+	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, fmt.Errorf("%w: http 429", ErrRateLimited)
+		return nil, protectedResponse(ErrRateLimited, resp.Header)
+	}
+	const maxResponse = 8 << 20
+	limit := int64(maxResponse + 1)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		limit = 64 << 10
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if sourceguard.ExplicitChallenge(resp.Header, raw) {
+		return nil, protectedResponse(ErrSourceProtected, resp.Header)
+	}
+	// Application-level 405/429 also carry an HTTP Retry-After when present.
+	var signal struct {
+		Code json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal(raw, &signal) == nil {
+		if code, ok := envelopeCode(signal.Code); ok {
+			switch code {
+			case 405:
+				return nil, protectedResponse(ErrSourceProtected, resp.Header)
+			case 429:
+				return nil, protectedResponse(ErrRateLimited, resp.Header)
+			}
+		}
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, ErrAuthRejected)
@@ -148,10 +278,13 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, &HTTPStatusError{Code: resp.StatusCode}
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
+	if readErr != nil {
 		return nil, requestFailure(ctx)
 	}
+	if len(raw) > maxResponse {
+		return nil, ErrInvalidResponse
+	}
+
 	return raw, nil
 }
 
@@ -199,7 +332,7 @@ func (c *Client) Health(ctx context.Context) error {
 func (c *Client) HealthDetails(ctx context.Context) (HealthInfo, error) {
 	raw, err := c.doJSON(ctx, http.MethodGet, "/api/health", nil)
 	if err != nil {
-		if errors.Is(err, ErrAuthRejected) || errors.Is(err, ErrRateLimited) {
+		if errors.Is(err, ErrAuthRejected) || errors.Is(err, ErrRateLimited) || errors.Is(err, ErrSourceProtected) {
 			return HealthInfo{}, err
 		}
 		return HealthInfo{}, ErrUnavailable
@@ -301,21 +434,15 @@ func resultEnvelope(raw []byte) (map[string]any, error) {
 	if json.Unmarshal(raw, &doc) != nil || doc == nil {
 		return nil, ErrInvalidResponse
 	}
-	if value, exists := doc["code"]; exists {
-		var code int
-		switch v := value.(type) {
-		case string:
-			n, e := strconv.Atoi(v)
-			if e != nil {
-				return nil, ErrInvalidResponse
-			}
-			code = n
-		case float64:
-			if v < -2147483648 || v > 2147483647 || v != float64(int(v)) {
-				return nil, ErrInvalidResponse
-			}
-			code = int(v)
-		default:
+	if _, exists := doc["code"]; exists {
+		var signal struct {
+			Code json.RawMessage `json:"code"`
+		}
+		if json.Unmarshal(raw, &signal) != nil {
+			return nil, ErrInvalidResponse
+		}
+		code, ok := envelopeCode(signal.Code)
+		if !ok {
 			return nil, ErrInvalidResponse
 		}
 		switch code {
@@ -324,6 +451,8 @@ func resultEnvelope(raw []byte) (map[string]any, error) {
 			return nil, fmt.Errorf("%w: %w", ErrUnavailable, ErrAuthRejected)
 		case 429:
 			return nil, ErrRateLimited
+		case 405:
+			return nil, ErrSourceProtected
 		default:
 			return nil, ErrUnavailable
 		}

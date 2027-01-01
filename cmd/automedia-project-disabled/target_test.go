@@ -195,3 +195,49 @@ func TestStrictRecordValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectionRefusesUnreconciledVersionRestore(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	ds, e := db.OpenDualStore(ctx, dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer ds.Close(ctx)
+	e = ds.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, e := tx.ExecContext(c, "INSERT INTO app_config VALUES('runtime_settings','v7','{\"telegramAPIId\":\"123\",\"telegramAPIHash\":\"FAKE-APP-HASH\"}','fixture')")
+		return e
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = settings.New(ds.Core).Bootstrap(ctx, nil); e != nil {
+		t.Fatal(e)
+	}
+	e = ds.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		if _, e := tx.ExecContext(c, "INSERT INTO app_config VALUES('telegram_session','mtproto',?,'fixture')", fakeSession()); e != nil {
+			return e
+		}
+		// A genuine interrupted-operation state is all this config tool must
+		// know; no restore manifest/receipt is fabricated by the tool.
+		_, e := tx.ExecContext(c, `INSERT INTO asset_restore_operation(id,actor,principal,root,path,old_asset,current_asset,manifest,digest,state,expiry,updated)
+       VALUES('pending','fixture','fixture','/fixture','/fixture/a.strm','old','cur','{}',?,'review',1,1)`, strings.Repeat("a", 64))
+		return e
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	path, e := filepath.EvalSymlinks(filepath.Join(dir, "core.db"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	req, _ := json.Marshal(exampleProj())
+	out := new(strings.Builder)
+	if e = target(ctx, path, strings.NewReader(string(req)), out); e == nil {
+		t.Fatal("offline config projection accepted unresolved restore")
+	}
+	var n int
+	if e = ds.Core.ReadDB().QueryRow("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND lower(tbl_name)='app_config'").Scan(&n); e != nil || n != 0 {
+		t.Fatal("old trigger safety boundary altered", n, e)
+	}
+}

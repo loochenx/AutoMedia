@@ -10,7 +10,7 @@ function response(payload: unknown) {
   return new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } });
 }
 
-it("后处理失败在待处理中显示原因，并从组内提供安全重试和作业入口", async () => {
+it("后处理失败显示原原因与作业入口，不谎称可重试已执行的文件", async () => {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url === "/api/v1/settings") return response({ tempDir: "/自定义临时目录/" });
@@ -43,11 +43,11 @@ it("后处理失败在待处理中显示原因，并从组内提供安全重试�
   expect(screen.queryByText("/MediaTemp/人工入库")).toBeNull();
   expect(screen.getByRole("button", { name: "收起" })).toHaveAttribute("aria-expanded", "true");
   expect(await screen.findByRole("link", { name: "查看关联入库作业" })).toHaveAttribute("href", "/jobs/apply-1");
-  expect(screen.getByRole("button", { name: "重试失败项" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "重试未执行项" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "本组入库" })).not.toBeInTheDocument();
 });
 
-it("收起或切换筛选后重新打开分组，仍保留原来的输入", async () => {
+it("收起或切换筛选后重新打开旧分组，始终保持原事实只读", async () => {
   const group = { groupId: "group-1", folder: "待识别", status: "needs_identification", fileCount: 0, candidates: [], files: [], revision: 1 };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -60,9 +60,10 @@ it("收起或切换筛选后重新打开分组，仍保留原来的输入", asyn
   render(<MemoryRouter><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <TempImportPage />
   </QueryClientProvider></MemoryRouter>);
-  fireEvent.change(await screen.findByLabelText("TMDB ID"), { target: { value: "12345" } });
+  expect(await screen.findByText("此记录只读。")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "收起" }));
   fireEvent.click(screen.getByRole("button", { name: /^全部$/ }));
   fireEvent.click(await screen.findByRole("button", { name: "选择作品" }));
-  expect(await screen.findByLabelText("TMDB ID")).toHaveValue("12345");
+  expect(await screen.findByText("此记录只读。")).toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"本组入库"})).toBeNull();
 });

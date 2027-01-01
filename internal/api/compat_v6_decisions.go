@@ -14,6 +14,7 @@ import (
 
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/pipeline"
+	"automedia/internal/resourcehealth"
 	"automedia/internal/runtime/jobcenter"
 )
 
@@ -87,40 +88,11 @@ func (s *Server) resolveTaskContext(ctx context.Context, taskID string) (v6TaskC
 		return v6TaskContext{}, false
 	}
 
-	var tc v6TaskContext
-	if s.store.Runtime != nil {
-		err := s.store.Runtime.ReadDB().QueryRowContext(ctx, `
-			SELECT id, work_id, canonical_episode_id, trigger_type, trigger_ref_id, lane, stage, status,
-			       selected_resource_id, failure_code, failure_reason, retry_count, created_at, updated_at
-			FROM acquisition_order`+lookupOrderSQL, taskID, taskID, taskID).Scan(
-			&tc.ID, &tc.WorkID, &tc.CanonicalEpisodeID, &tc.TriggerType, &tc.TriggerRefID,
-			&tc.Lane, &tc.Stage, &tc.Status, &tc.SelectedResourceID, &tc.FailureCode,
-			&tc.FailureReason, &tc.RetryCount, &tc.CreatedAt, &tc.UpdatedAt,
-		)
-		if err == nil {
-			tc.HasOrderRow = true
-		}
+	tc, err := s.readPersistedOrder(ctx, taskID)
+	if err == nil {
+		return tc, true
 	}
-
 	if s.store.Core != nil {
-		if tc.HasOrderRow {
-			_ = s.store.Core.ReadDB().QueryRowContext(ctx,
-				`SELECT title, primary_tmdb_id FROM media_work WHERE id = ?`, tc.WorkID,
-			).Scan(&tc.WorkTitle, &tc.TMDBID)
-			_ = s.store.Core.ReadDB().QueryRowContext(ctx,
-				`SELECT season_number, episode_number FROM media_episode WHERE id = ?`, tc.CanonicalEpisodeID,
-			).Scan(&tc.Season, &tc.Episode)
-			if tc.TriggerRefID != "" {
-				tc.SubscriptionID = tc.TriggerRefID
-			} else {
-				_ = s.store.Core.ReadDB().QueryRowContext(ctx,
-					`SELECT id FROM subscription WHERE work_id = ? AND status != 'archived' ORDER BY created_at DESC LIMIT 1`,
-					tc.WorkID,
-				).Scan(&tc.SubscriptionID)
-			}
-			return tc, true
-		}
-
 		// Fallback: treat taskId as canonical_episode_id (e.g. from /subscriptions/gaps)
 		var workID, workTitle string
 		var tmdbID, sn, en int
@@ -157,10 +129,45 @@ func (s *Server) resolveTaskContext(ctx context.Context, taskID string) (v6TaskC
 		}
 	}
 
-	if tc.HasOrderRow {
-		return tc, true
-	}
 	return v6TaskContext{}, false
+}
+
+// Tracking must distinguish absent orders from SQL failures; a catalog-only
+// episode may project a task in the UI but is not evidence of an acquisition.
+func (s *Server) readPersistedOrder(ctx context.Context, taskID string) (v6TaskContext, error) {
+	var tc v6TaskContext
+	if s.store == nil || s.store.Runtime == nil {
+		return tc, errJobStoreUnavailable
+	}
+	err := s.store.Runtime.ReadDB().QueryRowContext(ctx, `
+			SELECT id, work_id, canonical_episode_id, trigger_type, trigger_ref_id, lane, stage, status,
+			       selected_resource_id, failure_code, failure_reason, retry_count, created_at, updated_at
+			FROM acquisition_order`+lookupOrderSQL, taskID, taskID, taskID).Scan(
+		&tc.ID, &tc.WorkID, &tc.CanonicalEpisodeID, &tc.TriggerType, &tc.TriggerRefID,
+		&tc.Lane, &tc.Stage, &tc.Status, &tc.SelectedResourceID, &tc.FailureCode,
+		&tc.FailureReason, &tc.RetryCount, &tc.CreatedAt, &tc.UpdatedAt,
+	)
+	if err != nil {
+		return tc, err
+	}
+	tc.HasOrderRow = true
+	if s.store.Core != nil {
+		_ = s.store.Core.ReadDB().QueryRowContext(ctx,
+			`SELECT title, primary_tmdb_id FROM media_work WHERE id = ?`, tc.WorkID,
+		).Scan(&tc.WorkTitle, &tc.TMDBID)
+		_ = s.store.Core.ReadDB().QueryRowContext(ctx,
+			`SELECT season_number, episode_number FROM media_episode WHERE id = ?`, tc.CanonicalEpisodeID,
+		).Scan(&tc.Season, &tc.Episode)
+		if tc.TriggerRefID != "" {
+			tc.SubscriptionID = tc.TriggerRefID
+		} else {
+			_ = s.store.Core.ReadDB().QueryRowContext(ctx,
+				`SELECT id FROM subscription WHERE work_id = ? AND status != 'archived' ORDER BY created_at DESC LIMIT 1`,
+				tc.WorkID,
+			).Scan(&tc.SubscriptionID)
+		}
+	}
+	return tc, nil
 }
 
 func (s *Server) formatTaskObject(tc v6TaskContext) map[string]any {
@@ -248,12 +255,12 @@ func (s *Server) loadTaskCandidates(ctx context.Context, tc v6TaskContext) []map
 
 	rows, err := s.store.Runtime.ReadDB().QueryContext(ctx, `
 		SELECT id, title, work_title, share_url, access_code, link_type, provider, source_name,
-		       matched, blocked, resolve_reason, coverage_label, link_state, published_at, checked_at, updated_at
+		       matched, blocked, resolve_reason, coverage_label, `+resourcehealth.StateExpr+`, published_at, checked_at, updated_at
 		FROM discovered_resource
 		WHERE work_id = ?
 		ORDER BY matched DESC, blocked ASC,
-		         CASE link_state WHEN 'available' THEN 0 WHEN 'unchecked' THEN 1 WHEN 'suspected' THEN 2 ELSE 3 END,
-		         updated_at DESC
+		         CASE `+resourcehealth.StateExpr+` WHEN 'available' THEN 0 WHEN 'unchecked' THEN 1 WHEN 'suspected' THEN 2 ELSE 3 END,
+		         updated_at DESC,id ASC
 		LIMIT 50
 	`, tc.WorkID)
 	if err != nil {
@@ -453,7 +460,7 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 				}
 				var transferReview any
 				bucket := "episode"
-				if stage == "transfer" || strings.Contains(failCode, "transfer") {
+				if failCode != "local_strm_conflict" && (stage == "transfer" || strings.Contains(failCode, "transfer")) {
 					bucket = "transfer"
 					transferReview = "files"
 				}
@@ -489,7 +496,12 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 						reason = "获取失败，需要人工处理或重试"
 					}
 				}
-				if kind == "media" {
+				if failCode == "local_strm_conflict" {
+					// Keep the canonical media: task ID used by the
+					// subscription/gaps deep links. This is a local-file
+					// issue, never a source selection decision.
+					reason = failCode
+				} else if kind == "media" {
 					reason = "source_choice"
 				}
 				item := map[string]any{
@@ -572,6 +584,18 @@ func (s *Server) handleV6ReviewsInbox(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			tRows.Close()
+		}
+		imports, err := s.importInbox(ctx, tx)
+		if err != nil {
+			unavailable()
+			return
+		}
+		for _, item := range imports {
+			if !accept("conflict", decisionIDFilter == "" || decisionIDFilter == item["id"]) {
+				continue
+			}
+			item["cursor"] = strconv.Itoa(counts["all"])
+			pageItems = append(pageItems, item)
 		}
 		if err := tx.Commit(); err != nil {
 			unavailable()
@@ -726,7 +750,7 @@ func (s *Server) handleV6TaskCandidatesRefresh(w http.ResponseWriter, r *http.Re
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	hits, err := psClient.Search(ctx, queryTitle, true)
+	hits, err := s.sourceRuntime().SearchPanSou(ctx, psClient, queryTitle, true)
 	if err != nil {
 		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "盘搜刷新候选失败：" + pansouOperationError(err)})
 		return
@@ -737,15 +761,18 @@ func (s *Server) handleV6TaskCandidatesRefresh(w http.ResponseWriter, r *http.Re
 	changed := false
 
 	if s.store != nil && s.store.Runtime != nil && len(hits) > 0 {
-		_ = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		if err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
 			for i, h := range hits {
 				if i >= 30 {
 					break
 				}
 				rid := deterministicResourceID(tc.WorkID, h.Link)
 				linkState := "unchecked"
-				var negReason string
-				if tx.QueryRowContext(ctx, `SELECT reason_code FROM link_negative_cache WHERE canonical_link_key = ?`, h.Link).Scan(&negReason) == nil && negReason != "" {
+				dead, err := resourcehealth.IsDead(ctx, tx, h.Link, tc.WorkID)
+				if err != nil {
+					return err
+				}
+				if dead {
 					linkState = "permanent_invalid"
 				}
 				covLabel := ""
@@ -767,14 +794,20 @@ func (s *Server) handleV6TaskCandidatesRefresh(w http.ResponseWriter, r *http.Re
 						updated_at = excluded.updated_at
 				`, rid, tc.WorkID, tc.WorkTitle, tc.SubscriptionID, h.Title, h.Link, h.Password,
 					h.LinkType, h.Source, covLabel, linkState, h.PublishedAt, now, now)
-				if execErr == nil {
-					if aff, _ := res.RowsAffected(); aff > 0 {
-						changed = true
-					}
+				if execErr != nil {
+					return execErr
+				}
+				if aff, err := res.RowsAffected(); err != nil {
+					return err
+				} else if aff > 0 {
+					changed = true
 				}
 			}
 			return nil
-		})
+		}); err != nil {
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "无法保存候选或核对链接状态"})
+			return
+		}
 	}
 
 	cands := s.loadTaskCandidates(r.Context(), tc)
@@ -843,40 +876,18 @@ func (s *Server) handleV6TaskCandidatesCheck(w http.ResponseWriter, r *http.Requ
 	checkedCount := 0
 	if len(checkItems) > 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		results, err := psClient.CheckLinks(ctx, checkItems)
+		results, err := s.sourceRuntime().CheckPanSouLinks(ctx, psClient, checkItems)
 		cancel()
 		if err != nil {
 			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "候选链接校验失败：" + pansouOperationError(err)})
 			return
 		}
-		checkedCount = len(results)
-		now := time.Now().UTC().Format(time.RFC3339)
-		if s.store != nil && s.store.Runtime != nil {
-			_ = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-				for _, res := range results {
-					newState := "unchecked"
-					switch strings.ToLower(res.State) {
-					case "ok", "valid", "available":
-						newState = "available"
-					case "bad", "invalid", "dead":
-						newState = "permanent_invalid"
-						_, _ = tx.ExecContext(ctx,
-							`INSERT OR REPLACE INTO link_negative_cache (canonical_link_key, reason_code, expires_at, created_at) VALUES (?, 'pansou_dead', NULL, ?)`,
-							res.URL, now,
-						)
-					case "locked", "uncertain":
-						newState = "suspected"
-					}
-					if rid, exists := urlToID[res.URL]; exists {
-						_, _ = tx.ExecContext(ctx,
-							`UPDATE discovered_resource SET link_state = ?, checked_at = ?, updated_at = ? WHERE id = ?`,
-							newState, now, now, rid,
-						)
-					}
-				}
-				return nil
-			})
+		accepted, _, _, err := s.recordLinkChecks(r.Context(), results, urlToID, nil)
+		if err != nil {
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "无法保存链接检查结果"})
+			return
 		}
+		checkedCount = len(accepted)
 	}
 
 	updatedCands := s.loadTaskCandidates(r.Context(), tc)
@@ -1023,7 +1034,7 @@ func (s *Server) handleV6TaskSelectCandidate(w http.ResponseWriter, r *http.Requ
 	var candTitle, linkState, kind string
 	var blocked int
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-		`SELECT title, link_state, blocked,link_type FROM discovered_resource WHERE id = ? AND work_id=?`, candID, tc.WorkID,
+		`SELECT title, `+resourcehealth.StateExpr+`, blocked,link_type FROM discovered_resource WHERE id = ? AND work_id=?`, candID, tc.WorkID,
 	).Scan(&candTitle, &linkState, &blocked, &kind)
 	if err != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "候选资源不存在"})
@@ -1058,6 +1069,15 @@ func (s *Server) handleV6TaskSelectCandidate(w http.ResponseWriter, r *http.Requ
 	}
 
 	err = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		// Re-read under the same write transaction that admits the order.
+		var state, lt string
+		var block int
+		if err := tx.QueryRowContext(ctx, `SELECT `+resourcehealth.StateExpr+`,link_type,blocked FROM discovered_resource WHERE id=? AND work_id=?`, candID, tc.WorkID).Scan(&state, &lt, &block); err != nil {
+			return fmt.Errorf("无法确认候选资源状态")
+		}
+		if _, why := selectionBlock(block, state, lt); why != nil {
+			return fmt.Errorf("%v", why)
+		}
 		// Preserve the episode reservation until the scoped worker settles it.
 		if err := s.upsertOrderFromTask(ctx, tx, &tc, targetStage, targetStatus, candID, failCode, failReason, false, shadow); err != nil {
 			return err
@@ -1385,8 +1405,7 @@ func (s *Server) deliveryReceipt(ctx context.Context, episode, order, transfer s
 		return ""
 	}
 	var id string
-	_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT id FROM media_asset WHERE episode_id=? AND strm_path!=''
-    AND json_extract(provider_meta_json,'$.order_id')=? AND json_extract(provider_meta_json,'$.transfer_id')=? LIMIT 1`, episode, order, transfer).Scan(&id)
+	_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT min(asset_id) FROM asset_delivery_receipt WHERE episode_id=? AND order_id=? AND transfer_id=? HAVING count(*)=1`, episode, order, transfer).Scan(&id)
 	return id
 }
 

@@ -12,7 +12,7 @@ function response(payload: unknown, status = 200) {
   });
 }
 
-function mount(items: unknown[], summary: Record<string, unknown> = {}, hiddenMediaTasks = 0) {
+function mount(items: unknown[], summary: Record<string, unknown> = {}, moreJobs = 0) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
     if (path === "/api/v1/jobs/summary") {
@@ -24,7 +24,7 @@ function mount(items: unknown[], summary: Record<string, unknown> = {}, hiddenMe
     }
     if (path.startsWith("/api/v1/jobs?")) return response({ items, nextCursor: null });
     if (path === "/api/v1/jobs/clear-failed" && init?.method === "POST") {
-      return response({ deletedJobs: 4, hiddenMediaTasks });
+      return response({ deletedJobs: 0, hiddenJobs: 4 + moreJobs, hiddenMediaTasks: 0 });
     }
     return response({});
   });
@@ -69,13 +69,13 @@ describe("清除失败记录", () => {
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(button);
 
-    expect(await screen.findByText(/清除 4 条失败记录/)).toBeInTheDocument();
+    expect(await screen.findByText(/从列表隐藏 4 条失败记录/)).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalledWith(
       "/api/v1/jobs/clear-failed", expect.anything(),
     );
 
     fireEvent.click(screen.getByRole("button", { name: "确认清除" }));
-    expect(await screen.findByText("已删除 4 条失败记录")).toBeInTheDocument();
+    expect(await screen.findByText("已从列表隐藏 4 条失败记录")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/v1/jobs/clear-failed",
       expect.objectContaining({ method: "POST" }),
@@ -86,9 +86,9 @@ describe("清除失败记录", () => {
     const fetchMock = mount([], { clearableFailedCount: 26 }, 22);
     fireEvent.click(await screen.findByRole("button", { name: "更多操作" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "清除失败记录" }));
-    expect(await screen.findByText(/待核对的转存、媒体历史和重试能力会保留。系统作业记录删除后不可重试/)).toBeInTheDocument();
+    expect(await screen.findByText(/作业详情、转存记录和原有重试入口保留/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "确认清除" }));
-    expect(await screen.findByText("已清除 26 条失败记录，媒体历史与重试能力保留")).toBeInTheDocument();
+    expect(await screen.findByText("已从列表隐藏 26 条失败记录")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith("/api/v1/jobs/clear-failed", expect.objectContaining({ method: "POST" }));
   });
 
@@ -101,7 +101,7 @@ describe("清除失败记录", () => {
     fireEvent.click(await screen.findByRole("button", { name: "取消" }));
 
     await waitFor(() =>
-      expect(screen.queryByText(/清除 4 条失败记录/)).not.toBeInTheDocument());
+      expect(screen.queryByText(/从列表隐藏 4 条失败记录/)).not.toBeInTheDocument());
     expect(fetchMock).not.toHaveBeenCalledWith(
       "/api/v1/jobs/clear-failed", expect.anything(),
     );

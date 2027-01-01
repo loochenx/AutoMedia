@@ -14,13 +14,13 @@ test("11 个配置分区可直接进入；诊断按需读取，浏览不触发�
   await page.route("**/api/v1/drives/115/risk-status", route => route.fulfill({json:[]}));
   await page.route("**/api/v1/external-sources", route => route.fulfill({json:[]}));
   await page.route("**/api/v1/player-subscriptions", route => route.fulfill({json:{
-    name:"fixture",username:"fixture",enabled:true,allowRemove:false,tokenLifetimeDays:30,
+    name:"fixture",username:"fixture",runtimeStatus:"unavailable",storedEnabled:true,storedAllowRemove:false,enabled:false,allowRemove:false,tokenLifetimeDays:30,
   }}));
   await page.route("**/api/v1/telegram/index/status", route => route.fulfill({json:{
     jobId:"example-run",state:"completed",channels:[],bodyLinkCount:281,rawLink:"sensitive.invalid/token",
   }}));
   for (const [tab, ready] of [
-    ["115","家庭 115"], ["player","复制地址"], ["pansou","PanSou"], ["sources","添加来源"],
+    ["115","家庭 115"], ["player","播放器订阅未开放。"], ["pansou","PanSou"], ["sources","添加来源"],
     ["telegram","Telegram 资源账号"], ["channels","频道白名单"], ["bot","Telegram Bot"],
     ["paths","115 网盘目录"], ["network","HTTP 代理"], ["resources","PanSou 检索"], ["retention","作业记录保留期"],
   ]) {

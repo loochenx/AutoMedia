@@ -103,3 +103,6 @@ export type InventoryAssetPage = components["schemas"]["InventoryAssetPage"];
 export type InventoryVersion = components["schemas"]["InventoryVersion"];
 export type AssetObservation = components["schemas"]["AssetObservationResponse"];
 export type AssetProvenance = components["schemas"]["AssetProvenance"];
+
+export type StrmQuarantineOperation = components["schemas"]["StrmQuarantineOperation"];
+export type StrmQuarantineRestoreTicket = components["schemas"]["StrmQuarantineRestoreTicket"];

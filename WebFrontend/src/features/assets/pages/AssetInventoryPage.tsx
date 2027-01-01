@@ -167,7 +167,9 @@ export function AssetInventoryPage() {
             </p>)}
           </div>}
           <div className="asset-counts">
-            <span>文件存在 <strong>{root.counts.present || 0}</strong></span>
+            {root.isFresh ? <span>文件存在 <strong>{root.counts.present || 0}</strong></span>
+              : root.lastCompleteAt && root.counts.previousPresent != null ? <span>上次盘点存在 <strong>{root.counts.previousPresent}</strong></span>
+              : <span>文件存在 <strong>未核实</strong></span>}
             {root.quarantinedCount > 0 && <span>待核对 <strong>{root.quarantinedCount}</strong></span>}
             {(root.counts.missingCandidate ?? 0) > 0 && <span>疑似缺失 <strong>{root.counts.missingCandidate}</strong></span>}
             {(root.counts.missingConfirmed ?? 0) > 0 && <span>累计已确认缺失 <strong>{root.counts.missingConfirmed}</strong></span>}
@@ -175,7 +177,7 @@ export function AssetInventoryPage() {
           <div className="button-row">
             <Button disabled={action.busy || !!active} onClick={() => void action.run(async () => {
               const result = await post(`/api/v1/assets/roots/${encodeURIComponent(root.id)}/scan`); await refresh(); return result;
-            }, "扫描作业已排队")}>扫描目录</Button>
+            }, "目录扫描已完成")}>扫描目录</Button>
             {lastJob && <Button asChild variant="ghost"><Link to={`/jobs/${encodeURIComponent(lastJob.id)}`}>查看扫描作业 · {stateLabel(lastJob.state)}</Link></Button>}
             <Button variant="ghost" type="button" aria-expanded={historyOpen} aria-controls={historyOpen || showScanIssues ? "inventory-scan-issues" : undefined}
               onClick={()=>setHistoryRoot(historyOpen ? "" : root.id)}>扫描历史</Button>
@@ -210,7 +212,7 @@ export function AssetInventoryPage() {
             <div className="list">{assets.data.items.map((asset) => {
               const identity = asset.observation.identity;
               const tmdbId = asset.episodeOutput?.tmdbId ?? identity?.tmdbId;
-              const mediaUrl = asset.state === "present" && asset.observation.status === "verified" &&
+              const mediaUrl = asset.state === "present" && ["verified", "signature_unchecked"].includes(asset.observation.status) &&
                 identity && tmdbId && root.id
                 ? `/library/${encodeURIComponent(`asset:${root.id}:${identity.kind}:${tmdbId}`)}` : null;
               return <article className="list-row asset-row asset-file-row" key={asset.id}>

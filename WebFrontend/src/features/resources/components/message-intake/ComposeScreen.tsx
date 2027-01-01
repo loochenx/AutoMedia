@@ -46,11 +46,12 @@ export function ComposeScreen({
           rows={6}
           value={text}
           disabled={busy}
-          placeholder="把频道里那段消息整段贴进来，链接、访问码、集数说明都留着"
+          aria-describedby="message-link-formats"
+          placeholder="粘贴原文，保留链接、访问码和集数"
           onChange={event => setText(event.target.value)}
         />
       </Label>
-      <p className="form-hint">可批量粘贴 115 分享、电驴或磁力链接，自动识别访问码。</p>
+      <p id="message-link-formats" className="form-hint">支持 115 分享、电驴和磁力链接。</p>
       <Label className="field-group">
         <span>比对哪几部</span>
         <Input
@@ -60,7 +61,7 @@ export function ComposeScreen({
           onChange={event => setQuery(event.target.value)}
         />
       </Label>
-      <p className="form-hint">至少选一部，只比对所选订阅。</p>
+      <p className="form-hint">至少选一部。</p>
       {subscriptions.isLoading ? (
         <Loading />
       ) : subscriptions.error ? (

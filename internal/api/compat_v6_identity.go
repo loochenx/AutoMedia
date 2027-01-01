@@ -1085,86 +1085,6 @@ func (s *Server) handleV6EpisodeIdentityEpisodes(w http.ResponseWriter, r *http.
 	})
 }
 
-func (s *Server) handleV6EpisodeIdentitySync(w http.ResponseWriter, r *http.Request) {
-	tmdbID, err := strconv.Atoi(strings.TrimSpace(r.PathValue("tmdbId")))
-	if err != nil || tmdbID <= 0 {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "无效的 TMDB ID"})
-		return
-	}
-	if s.store == nil || s.store.Core == nil {
-		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "存储未就绪"})
-		return
-	}
-
-	syncedEpisodes := 0
-	workID := fmt.Sprintf("tv:%d", tmdbID)
-	now := time.Now().UTC().Format(time.RFC3339)
-
-	if s.tmdbClient != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-		details, dErr := s.tmdbClient.TVDetails(ctx, tmdbID, true)
-		if dErr == nil {
-			var yearVal any
-			if y := yearFromDate(details.FirstAirDate); y != nil {
-				yearVal = y
-			}
-			_ = s.store.Core.Write(r.Context(), func(wctx context.Context, tx *sql.Tx) error {
-				_, err := tx.ExecContext(wctx, `
-					INSERT INTO media_work (id, media_type, primary_tmdb_id, title, original_title, year, airing_status, poster_path, updated_at)
-					VALUES (?, 'tv', ?, ?, ?, ?, ?, ?, ?)
-					ON CONFLICT(id) DO UPDATE SET
-						title = excluded.title,
-						original_title = excluded.original_title,
-						airing_status = excluded.airing_status,
-						poster_path = CASE WHEN excluded.poster_path != '' THEN excluded.poster_path ELSE media_work.poster_path END,
-						updated_at = excluded.updated_at
-				`, workID, tmdbID, details.Name, details.OriginalName, yearVal, details.Status, details.PosterPath, now)
-				return err
-			})
-
-			seasonsSynced := 0
-			for _, sn := range details.Seasons {
-				if sn.SeasonNumber <= 0 {
-					continue
-				}
-				if seasonsSynced >= 10 {
-					break
-				}
-				eps, eErr := s.tmdbClient.TVSeasonEpisodes(ctx, tmdbID, sn.SeasonNumber)
-				if eErr != nil {
-					continue
-				}
-				seasonsSynced++
-				_ = s.store.Core.Write(r.Context(), func(wctx context.Context, tx *sql.Tx) error {
-					for _, ep := range eps {
-						epID := fmt.Sprintf("%s:S%02dE%02d", workID, ep.SeasonNumber, ep.EpisodeNumber)
-						_, _ = tx.ExecContext(wctx, `
-							INSERT INTO media_episode (id, work_id, season_number, episode_number, air_date, title, runtime_minutes)
-							VALUES (?, ?, ?, ?, ?, ?, ?)
-							ON CONFLICT(work_id, season_number, episode_number) DO UPDATE SET
-								air_date = CASE WHEN excluded.air_date != '' THEN excluded.air_date ELSE media_episode.air_date END,
-								title = CASE WHEN excluded.title != '' THEN excluded.title ELSE media_episode.title END,
-								runtime_minutes = COALESCE(excluded.runtime_minutes, media_episode.runtime_minutes)
-						`, epID, workID, ep.SeasonNumber, ep.EpisodeNumber, ep.AirDate, ep.Name, ep.Runtime)
-						syncedEpisodes++
-					}
-					return nil
-				})
-			}
-		}
-		cancel()
-	}
-
-	jobID := "sync_" + randomHex(6)
-	s.logEvent("INFO", "identity", fmt.Sprintf("已同步 TMDB %d 剧集资料（写入 %d 集）", tmdbID, syncedEpisodes))
-	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"jobId":        jobID,
-		"state":        "succeeded",
-		"deduplicated": false,
-		"syncedCount":  syncedEpisodes,
-	})
-}
-
 type epCoordinate struct {
 	TMDBID  int `json:"tmdbId"`
 	Season  int `json:"season"`
@@ -1383,50 +1303,6 @@ func (s *Server) handleV6EpisodeIdentityWithdraw(w http.ResponseWriter, r *http.
 	})
 }
 
-func (s *Server) handleV6SourceNumberingPreview(w http.ResponseWriter, r *http.Request) {
-	tmdbID, err := strconv.Atoi(strings.TrimSpace(r.PathValue("tmdbId")))
-	if err != nil || tmdbID <= 0 {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "无效的 TMDB ID"})
-		return
-	}
-	workID := fmt.Sprintf("tv:%d", tmdbID)
-	reviews := make([]map[string]any, 0)
-	if s.store != nil && s.store.Core != nil {
-		rows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `
-			SELECT id, source_origin, source_season, source_ep_start, source_ep_end
-			FROM numbering_segment_rule
-			WHERE work_id = ? AND state = 'active'
-			ORDER BY source_season ASC, source_ep_start ASC
-		`, workID)
-		if qErr == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var rid, origin string
-				var sSn, sStart, sEnd int
-				if rows.Scan(&rid, &origin, &sSn, &sStart, &sEnd) == nil {
-					cnt := sEnd - sStart + 1
-					if cnt < 1 {
-						cnt = 1
-					}
-					reviews = append(reviews, map[string]any{
-						"reviewId":     rid,
-						"releaseLabel": origin,
-						"sourceSeason": sSn,
-						"firstEpisode": sStart,
-						"lastEpisode":  sEnd,
-						"episodeCount": cnt,
-					})
-				}
-			}
-		}
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"proposals":    []any{},
-		"releaseLabel": "",
-		"reviews":      reviews,
-	})
-}
-
 func (s *Server) handleV6SourceNumberingRevoke(w http.ResponseWriter, r *http.Request) {
 	tmdbID, err := strconv.Atoi(strings.TrimSpace(r.PathValue("tmdbId")))
 	reviewID := strings.TrimSpace(r.PathValue("reviewId"))
@@ -1435,10 +1311,23 @@ func (s *Server) handleV6SourceNumberingRevoke(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if s.store == nil || s.store.Core == nil {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "编号记录不存在"})
+		numberReadError(w)
 		return
 	}
-	workID := fmt.Sprintf("tv:%d", tmdbID)
+	var workID string
+	err = s.store.Core.ReadDB().QueryRowContext(r.Context(), "SELECT id FROM media_work WHERE media_type='tv' AND primary_tmdb_id=?", tmdbID).Scan(&workID)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "本地没有这部作品")
+		return
+	}
+	if err != nil {
+		numberReadError(w)
+		return
+	}
+	if strings.HasPrefix(reviewID, "resource-v1:") {
+		s.revokeResourceNumbering(w, r, workID, reviewID)
+		return
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	var affected int64
 	err = s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
@@ -1453,7 +1342,7 @@ func (s *Server) handleV6SourceNumberingRevoke(w http.ResponseWriter, r *http.Re
 		return nil
 	})
 	if err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		numberReadError(w)
 		return
 	}
 	if affected == 0 {

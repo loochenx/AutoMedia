@@ -25,7 +25,7 @@ export function SubscriptionPreferences({
   return (
     <details className="secondary-details">
       <summary>高级选源偏好</summary>
-      <p className="muted">默认沿用全局选源规则。偏好只影响之后的匹配排序，不替换已入库文件。</p>
+      <p className="muted">先比来源，再比标题中的分辨率和画质。没有匹配项时尝试其他候选，不替换已入库文件。</p>
       <form key={JSON.stringify([preferredSource, resolution, quality])} className="subscription-season-fields subscription-preferences" onSubmit={(event) => {
         event.preventDefault();
         const form = event.currentTarget;
@@ -40,19 +40,18 @@ export function SubscriptionPreferences({
       }}>
         <Label>来源
           <NativeSelect name="preferredSource" defaultValue={preferredSource || ""}>
-            <option value="">沿用全局</option>
+            <option value="">不限</option>
             {sources.map((source) => <option value={source} key={source}>{sourceLabel(source)}</option>)}
           </NativeSelect>
         </Label>
         <Label>分辨率
           <NativeSelect name="resolution" defaultValue={resolution || ""}>
-            <option value="">沿用全局</option>
+            <option value="">不限</option>
             {resolutions.map((value) => <option key={value}>{value}</option>)}
           </NativeSelect>
         </Label>
         <fieldset>
           <legend>画质与编码</legend>
-          <p className="muted">不选则沿用全局。</p>
           <div className="subscription-quality-options">{qualities.map((value) => <Label key={value}>
             <NativeCheckbox name="quality" value={value} defaultChecked={selected.has(value)} />{value}
           </Label>)}</div>

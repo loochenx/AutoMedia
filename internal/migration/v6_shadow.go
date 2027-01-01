@@ -2,6 +2,7 @@ package migration
 
 import (
 	"automedia/internal/catalogrecovery"
+	"automedia/internal/settings"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -271,6 +272,10 @@ func ImportV6At(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, me
 
 	// 1. Seed core.db: media_work, subscription, tmdb_sibling, media_episode, media_asset, and app_config.
 	seedCore := func(ctx context.Context, tx *sql.Tx) error {
+		if e := settings.CheckVersionRestoreIdleTx(ctx, tx); e != nil {
+			return e
+		}
+
 		for workID, w := range workMap {
 			mediaType := normalizeMediaType(w.Kind)
 			var yearVal any
@@ -413,6 +418,19 @@ func ImportV6At(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, me
 	}
 	if err := ds.Core.Write(ctx, seedCore); err != nil {
 		return report, err
+	}
+	// Preview history may only come from an explicitly captured cold source.
+	// Existing runtime copies are handled by the separate offline importer.
+	if !captured.IsZero() {
+		history, err := CollectManualHistory(ctx, src)
+		if err != nil {
+			return report, err
+		}
+		if len(history) > 0 {
+			if err = ds.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error { return ApplyManualHistory(c, tx, history) }); err != nil {
+				return report, err
+			}
+		}
 	}
 	// 2. Seed runtime.db: permanent dead links into link_negative_cache.
 	if len(deadLinks) > 0 {

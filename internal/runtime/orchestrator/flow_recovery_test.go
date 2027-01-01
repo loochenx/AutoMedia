@@ -5,6 +5,7 @@ import (
 	"automedia/internal/runtime/jobcenter"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -64,5 +65,62 @@ func TestNextRunOnlyAcceptsFiveFields(t *testing.T) {
 	}
 	if next, err := NextRun("*/15 * * * *", now); err != nil || next != now.Add(14*time.Minute) {
 		t.Fatal(next, err)
+	}
+}
+
+func TestInventorySchedulePersistsDeduplicatesAndStops(t *testing.T) {
+	o, _ := setupDelivery(t)
+	ctx := context.Background()
+	now := time.Date(2027, 1, 1, 3, 15, 0, 0, time.UTC)
+	save := func(enabled bool) {
+		t.Helper()
+		v, _ := json.Marshal(InventorySchedule{Enabled: enabled, Next: now})
+		if err := o.store.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+			_, e := tx.ExecContext(c, `INSERT INTO app_config(section,key,value_json,updated_at) VALUES('inventory_schedule','fixture',?,?) ON CONFLICT(section,key) DO UPDATE SET value_json=excluded.value_json`, string(v), now.Format(time.RFC3339))
+			return e
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := make(chan string, 4)
+	install := func(v *Orchestrator) {
+		v.SetInventoryRunner(func(_ context.Context, root string) (map[string]any, error) {
+			seen <- root
+			return map[string]any{"scanIds": []string{"synthetic"}}, nil
+		})
+	}
+	install(o)
+	save(true)
+	for i := 0; i < 2; i++ {
+		if i == 1 {
+			o = New(o.store, o.jc, nil, nil, Config{})
+			install(o)
+		}
+		at := now.Add(time.Duration(i) * 15 * time.Minute)
+		for j := 0; j < 2; j++ {
+			if err := o.runInventorySchedules(ctx, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		select {
+		case root := <-seen:
+			if root != "fixture" {
+				t.Fatal(root)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("no scheduled worker")
+		}
+		var n int
+		if err := o.store.Runtime.ReadDB().QueryRow("SELECT count(*) FROM job_run WHERE job_kind='asset_inventory_scan'").Scan(&n); err != nil || n != i+1 {
+			t.Fatal(n, err)
+		}
+	}
+	save(false)
+	if err := o.runInventorySchedules(ctx, now.Add(1*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := o.store.Runtime.ReadDB().QueryRow("SELECT count(*) FROM job_run WHERE job_kind='asset_inventory_scan'").Scan(&n); err != nil || n != 2 {
+		t.Fatal(n, err)
 	}
 }

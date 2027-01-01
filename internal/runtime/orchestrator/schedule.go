@@ -69,12 +69,12 @@ func (o *Orchestrator) runSchedules(ctx context.Context, now time.Time) error {
 		}
 		if key == "subscription.reconcile" {
 			_, err = o.EnqueueSweepAll(ctx)
-		} else if o.pansou != nil {
-			_, _, err = o.EnqueuePrewarmBatch(ctx, 5, "scheduled")
+		} else if o.SourceAvailable(ctx) {
+			_, _, err = o.enqueueRefreshBatch(ctx, 5, "scheduled", minute.UTC().Format(time.RFC3339))
 		}
 		if err != nil {
 			return err
 		}
 	}
-	return nil
+	return o.runInventorySchedules(ctx, now)
 }

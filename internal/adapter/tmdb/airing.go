@@ -54,6 +54,8 @@ func (c *Client) AiringManifest(ctx context.Context, id int) (TVDetails, error) 
 	}
 	var data struct {
 		ID           int    `json:"id"`
+		Name         string `json:"name"`
+		Status       string `json:"status"`
 		PosterPath   string `json:"poster_path"`
 		FirstAirDate string `json:"first_air_date"`
 		OriginalName string `json:"original_name"`
@@ -66,7 +68,7 @@ func (c *Client) AiringManifest(ctx context.Context, id int) (TVDetails, error) 
 	if json.Unmarshal(raw, &data) != nil || id < 1 || data.ID != id || len(data.Seasons) == 0 || len(data.Seasons) > 256 {
 		return TVDetails{}, ErrInvalidResponse
 	}
-	result := TVDetails{ID: id, PosterPath: data.PosterPath, FirstAirDate: data.FirstAirDate, OriginalName: data.OriginalName}
+	result := TVDetails{ID: id, Name: data.Name, Status: data.Status, PosterPath: data.PosterPath, FirstAirDate: data.FirstAirDate, OriginalName: data.OriginalName}
 	for _, r := range data.Seasons {
 		if r.ID < 1 || r.Number == nil || r.Count == nil {
 			return TVDetails{}, ErrInvalidResponse
@@ -85,6 +87,7 @@ func (c *Client) SeasonAiring(ctx context.Context, show, season, seasonID int) (
 	}
 	var data struct {
 		ID       int  `json:"id"`
+		Show     *int `json:"show_id"`
 		Season   *int `json:"season_number"`
 		Episodes []struct {
 			AiringEpisode
@@ -93,7 +96,7 @@ func (c *Client) SeasonAiring(ctx context.Context, show, season, seasonID int) (
 			ExplicitSeason *int   `json:"season_number"`
 		} `json:"episodes"`
 	}
-	if json.Unmarshal(raw, &data) != nil || seasonID < 1 || data.ID != seasonID || data.Season == nil || *data.Season != season || data.Episodes == nil || len(data.Episodes) > 4096 {
+	if json.Unmarshal(raw, &data) != nil || seasonID < 1 || data.ID != seasonID || (data.Show != nil && *data.Show != show) || data.Season == nil || *data.Season != season || data.Episodes == nil || len(data.Episodes) > 4096 {
 		return nil, ErrInvalidResponse
 	}
 	ids, nums := map[int]bool{}, map[int]bool{}

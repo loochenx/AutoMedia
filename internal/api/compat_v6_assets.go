@@ -4,8 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io/fs"
+
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ type persistedAssetScan struct {
 	RootID       string `json:"rootId"`
 	Status       string `json:"status"`
 	StartedAt    string `json:"startedAt"`
-	CompletedAt  string `json:"completedAt"`
+	CompletedAt  string `json:"finishedAt"`
 	FilesScanned int    `json:"filesScanned"`
 	PresentCount int    `json:"presentCount"`
 	IssueCount   int    `json:"issueCount"`
@@ -100,37 +101,28 @@ func (s *Server) configuredLocalMediaRoot(ctx context.Context) string {
 }
 
 func (s *Server) loadAssetRoots(ctx context.Context) []persistedAssetRoot {
-	out := make([]persistedAssetRoot, 0)
-	if s.store != nil && s.store.Core != nil {
-		rows, err := s.store.Core.ReadDB().QueryContext(ctx,
-			`SELECT value_json FROM app_config WHERE section = 'asset_roots' ORDER BY updated_at ASC, key ASC`,
-		)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var raw string
-				if rows.Scan(&raw) == nil {
-					var root persistedAssetRoot
-					if json.Unmarshal([]byte(raw), &root) == nil && root.ID != "" {
-						out = append(out, root)
-					}
-				}
-			}
+	out := []persistedAssetRoot{}
+	if s.store == nil || s.store.Core == nil {
+		return nil
+	}
+	rows, err := s.store.Core.ReadDB().QueryContext(ctx, "SELECT key,value_json FROM app_config WHERE section='asset_roots' ORDER BY updated_at,key")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, raw string
+		var root persistedAssetRoot
+		if rows.Scan(&key, &raw) != nil || json.Unmarshal([]byte(raw), &root) != nil || key == "" || key != root.ID {
+			return nil
 		}
+		out = append(out, root)
+	}
+	if rows.Err() != nil {
+		return nil
 	}
 	if len(out) == 0 {
-		now := time.Now().UTC().Format(time.RFC3339)
-		out = append(out, persistedAssetRoot{
-			ID:              "root_default",
-			Path:            s.configuredLocalMediaRoot(ctx),
-			BindingVersion:  1,
-			Health:          "healthy",
-			InventoryState:  "current",
-			PublishedScanID: "scan_v7_default",
-			LastCompleteAt:  now,
-			CreatedAt:       now,
-			UpdatedAt:       now,
-		})
+		out = append(out, persistedAssetRoot{ID: "root_default", Path: s.configuredLocalMediaRoot(ctx), BindingVersion: 1})
 	}
 	return out
 }
@@ -150,6 +142,9 @@ func (s *Server) saveAssetRoot(ctx context.Context, root persistedAssetRoot) err
 	}
 	raw, _ := json.Marshal(root)
 	return s.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if e := rejectPendingVersionRestore(wctx, tx); e != nil {
+			return e
+		}
 		_, err := tx.ExecContext(wctx, `
 			INSERT INTO app_config (section, key, value_json, updated_at)
 			VALUES ('asset_roots', ?, ?, ?)
@@ -178,86 +173,22 @@ func (s *Server) loadAssetRootScheduleEnabled(ctx context.Context, rootID string
 }
 
 func (s *Server) loadAssetScansForRoot(ctx context.Context, rootID string, limit int) []persistedAssetScan {
-	out := make([]persistedAssetScan, 0)
-	if s.store != nil && s.store.Core != nil {
-		rows, err := s.store.Core.ReadDB().QueryContext(ctx,
-			`SELECT value_json FROM app_config WHERE section = 'asset_scans' AND key LIKE ? ORDER BY updated_at DESC LIMIT ?`,
-			rootID+":%", limit,
-		)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var raw string
-				if rows.Scan(&raw) == nil {
-					var sc persistedAssetScan
-					if json.Unmarshal([]byte(raw), &sc) == nil && sc.ID != "" {
-						out = append(out, sc)
-					}
-				}
-			}
-		}
-	}
-	return out
+	return s.inventoryHistory(ctx, rootID, limit)
 }
 
 func (s *Server) formatInventoryRoot(ctx context.Context, root persistedAssetRoot) map[string]any {
-	var present, missingConfirmed int
-	if s.store != nil && s.store.Core != nil {
-		_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM media_asset WHERE status = 'active'`).Scan(&present)
-		_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM media_asset WHERE status = 'missing'`).Scan(&missingConfirmed)
-	}
-	schedEnabled := s.loadAssetRootScheduleEnabled(ctx, root.ID)
-	scans := s.loadAssetScansForRoot(ctx, root.ID, 1)
-	latestScan := map[string]any{
-		"id":        root.PublishedScanID,
-		"status":    "completed",
-		"startedAt": root.LastCompleteAt,
-	}
-	if len(scans) > 0 {
-		latestScan = map[string]any{
-			"id":          scans[0].ID,
-			"status":      scans[0].Status,
-			"startedAt":   scans[0].StartedAt,
-			"completedAt": scans[0].CompletedAt,
-		}
-	}
-	health := root.Health
-	if health == "" {
-		health = "healthy"
-	}
-	invState := root.InventoryState
-	if invState == "" {
-		invState = "current"
-	}
+	e := s.inventoryState(ctx, root)
+	enabled := s.loadAssetRootScheduleEnabled(ctx, root.ID)
 	return map[string]any{
-		"id":               root.ID,
-		"path":             root.Path,
-		"bindingVersion":   root.BindingVersion,
-		"health":           health,
-		"inventoryState":   invState,
-		"isFresh":          true,
-		"lastCompleteAt":   root.LastCompleteAt,
-		"publishedScanId":  root.PublishedScanID,
-		"issueCount":       root.IssueCount,
-		"quarantinedCount": 0,
-		"counts": map[string]int{
-			"present":          present,
-			"missingCandidate": root.MissingCount,
-			"missingConfirmed": missingConfirmed,
-		},
-		"localChanges": map[string]any{
-			"pendingCount":    0,
-			"recentConflicts": []any{},
-		},
-		"latestScan": latestScan,
-		"schedule": map[string]any{
-			"enabled":         schedEnabled,
-			"intervalSeconds": 900,
-			"nextScanAt":      nextRunPreview("*/15 * * * *", schedEnabled),
-		},
+		"id": root.ID, "path": root.Path, "bindingVersion": root.BindingVersion,
+		"health": e.Health, "inventoryState": e.State, "isFresh": e.Fresh,
+		"lastCompleteAt": emptyToNil(e.Complete.CompletedAt), "publishedScanId": emptyToNil(e.Complete.ID),
+		"issueCount": e.Last.IssueCount, "quarantinedCount": e.Unverified,
+		"counts":       map[string]int{"present": e.Present, "previousPresent": e.Complete.PresentCount, "missingCandidate": e.Missing, "missingConfirmed": 0},
+		"localChanges": map[string]any{"pendingCount": 0, "recentConflicts": []any{}}, "latestScan": e.Latest,
+		"schedule": map[string]any{"enabled": enabled, "intervalSeconds": 900, "nextScanAt": s.nextInventoryScan(ctx, root.ID, enabled)},
 	}
 }
-
 func isMediaOrSTRMFile(name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
 	switch ext {
@@ -266,103 +197,6 @@ func isMediaOrSTRMFile(name string) bool {
 	default:
 		return false
 	}
-}
-
-func (s *Server) runAssetRootScan(ctx context.Context, root persistedAssetRoot) (persistedAssetScan, []persistedAssetIssue) {
-	now := time.Now().UTC().Format(time.RFC3339)
-	scan := persistedAssetScan{
-		ID:        "scan_" + randomHex(8),
-		RootID:    root.ID,
-		Status:    "completed",
-		StartedAt: now,
-	}
-	issues := make([]persistedAssetIssue, 0)
-
-	// Walk local directory if it exists on disk
-	if info, err := os.Stat(root.Path); err == nil && info.IsDir() {
-		diskFiles := make(map[string]bool)
-		_ = filepath.WalkDir(root.Path, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				issues = append(issues, persistedAssetIssue{Path: p, Reason: "read_error"})
-				return nil
-			}
-			if d.IsDir() {
-				if strings.HasPrefix(d.Name(), ".") && p != root.Path {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if isMediaOrSTRMFile(d.Name()) {
-				scan.FilesScanned++
-				diskFiles[filepath.Clean(p)] = true
-			}
-			return nil
-		})
-		// Cross-check active STRM paths under this root
-		if s.store != nil && s.store.Core != nil {
-			rows, qErr := s.store.Core.ReadDB().QueryContext(ctx,
-				`SELECT strm_path FROM media_asset WHERE status = 'active' AND strm_path != '' LIMIT 5000`,
-			)
-			if qErr == nil {
-				defer rows.Close()
-				cleanRoot := filepath.Clean(root.Path)
-				for rows.Next() {
-					var sp string
-					if rows.Scan(&sp) != nil {
-						continue
-					}
-					cp := filepath.Clean(sp)
-					if strings.HasPrefix(cp, cleanRoot+string(filepath.Separator)) {
-						if !diskFiles[cp] {
-							issues = append(issues, persistedAssetIssue{Path: cp, Reason: "missing_on_disk"})
-						}
-					}
-				}
-			}
-		}
-	}
-
-	var present int
-	if s.store != nil && s.store.Core != nil {
-		_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM media_asset WHERE status = 'active'`).Scan(&present)
-	}
-	scan.PresentCount = present
-	scan.IssueCount = len(issues)
-	scan.CompletedAt = time.Now().UTC().Format(time.RFC3339)
-
-	// Persist scan record, issues, and updated root
-	if s.store != nil && s.store.Core != nil {
-		scanRaw, _ := json.Marshal(scan)
-		issuesRaw, _ := json.Marshal(issues)
-		_ = s.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
-			if _, err := tx.ExecContext(wctx, `
-				INSERT INTO app_config (section, key, value_json, updated_at)
-				VALUES ('asset_scans', ?, ?, ?)
-				ON CONFLICT(section, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
-			`, root.ID+":"+scan.ID, string(scanRaw), scan.CompletedAt); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(wctx, `
-				INSERT INTO app_config (section, key, value_json, updated_at)
-				VALUES ('asset_scan_issues', ?, ?, ?)
-				ON CONFLICT(section, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
-			`, scan.ID, string(issuesRaw), scan.CompletedAt)
-			return err
-		})
-	}
-
-	root.PublishedScanID = scan.ID
-	root.LastCompleteAt = scan.CompletedAt
-	root.IssueCount = len(issues)
-	root.MissingCount = len(issues)
-	root.Health = "healthy"
-	if len(issues) > 0 {
-		root.Health = "degraded"
-	}
-	root.UpdatedAt = scan.CompletedAt
-	_ = s.saveAssetRoot(ctx, root)
-
-	return scan, issues
 }
 
 // GET /api/v1/assets/overview
@@ -451,44 +285,73 @@ func (s *Server) handleV6AssetsRegister(w http.ResponseWriter, r *http.Request) 
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	rootID := "root_" + randomHex(6)
+	binding := 1
 	for _, existing := range s.loadAssetRoots(r.Context()) {
 		if filepath.Clean(existing.Path) == configured {
 			rootID = existing.ID
+			binding = existing.BindingVersion
+			var previous string
+			err := s.store.Core.ReadDB().QueryRowContext(r.Context(), "SELECT directory_id FROM inventory_scan WHERE root_id=? AND root_path=? AND binding=? AND status='published' ORDER BY started_at DESC LIMIT 1", rootID, configured, binding).Scan(&previous)
+			if err != nil && err != sql.ErrNoRows {
+				WriteJSON(w, 500, map[string]string{"detail": "无法核对目录绑定"})
+				return
+			}
+			current, e := s.inventoryDirectory(r.Context(), existing)
+			if e == nil && previous != "" && current != previous {
+				binding++
+			}
 			break
 		}
 	}
 	root := persistedAssetRoot{
 		ID:             rootID,
 		Path:           configured,
-		BindingVersion: 1,
-		Health:         "healthy",
-		InventoryState: "current",
+		BindingVersion: binding,
+		Health:         "unknown",
+		InventoryState: "unverified",
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
 	if err := s.saveAssetRoot(r.Context(), root); err != nil {
+		if errors.Is(err, errVersionBusy) {
+			grantError(w, err)
+			return
+		}
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 		return
 	}
-	scan, _ := s.runAssetRootScan(r.Context(), root)
+	scan, _, scanErr := s.runAssetRootScan(r.Context(), root)
 
+	status := "succeeded"
+	detail := ""
+	if scanErr != nil {
+		status = "failed"
+		detail = "目录盘点未完成，请核对本地挂载或盘点记录"
+	}
 	jobID := "areg_" + randomHex(8)
 	if s.store != nil && s.store.Runtime != nil {
 		payload, _ := json.Marshal(map[string]any{
 			"targetId": configured,
 			"rootId":   rootID,
 			"scanId":   scan.ID,
-			"summary":  fmt.Sprintf("已登记媒体目录 %s（扫描 %d 个文件）", configured, scan.FilesScanned),
+			"summary":  scanFailureSummary(scanErr, fmt.Sprintf("已登记媒体目录 %s（扫描 %d 个文件）", configured, scan.FilesScanned)),
 		})
-		_ = s.store.Runtime.Write(r.Context(), func(wctx context.Context, tx *sql.Tx) error {
+		if err := s.store.Runtime.Write(r.Context(), func(wctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(wctx, `
-				INSERT INTO job_run (id, lane, job_kind, payload_json, status, priority, created_at, updated_at)
-				VALUES (?, 'express', 'asset_root_register', ?, 'succeeded', 30, ?, ?)
-			`, jobID, string(payload), now, now)
+				INSERT INTO job_run (id, lane, job_kind, payload_json, status, priority, created_at, updated_at,last_error)
+				VALUES (?, 'express', 'asset_root_register', ?, ?, 30, ?, ?, ?)
+			`, jobID, string(payload), status, now, now, detail)
 			return err
-		})
+		}); err != nil {
+			WriteJSON(w, 500, map[string]string{"detail": "未能保存盘点作业回执"})
+			return
+		}
 	}
 
+	if scanErr != nil {
+		WriteJSON(w, http.StatusConflict, map[string]any{"detail": detail, "jobId": jobID, "scanId": scan.ID, "rootId": root.ID, "status": status})
+		return
+	}
 	s.logEvent("info", "assets", fmt.Sprintf("已登记媒体根目录 %s（%s）", configured, rootID))
 	WriteJSON(w, http.StatusAccepted, map[string]any{
 		"jobId":  jobID,
@@ -527,8 +390,14 @@ func (s *Server) handleV6AssetRootScan(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体目录不存在"})
 		return
 	}
-	scan, issues := s.runAssetRootScan(r.Context(), root)
+	scan, issues, scanErr := s.runAssetRootScan(r.Context(), root)
 
+	status := "succeeded"
+	detail := ""
+	if scanErr != nil {
+		status = "failed"
+		detail = "目录盘点未完成，请核对本地挂载或盘点记录"
+	}
 	jobID := "ascan_" + randomHex(8)
 	now := time.Now().UTC().Format(time.RFC3339)
 	if s.store != nil && s.store.Runtime != nil {
@@ -539,20 +408,24 @@ func (s *Server) handleV6AssetRootScan(w http.ResponseWriter, r *http.Request) {
 			"filesScanned": scan.FilesScanned,
 			"present":      scan.PresentCount,
 			"issues":       len(issues),
-			"summary":      fmt.Sprintf("目录 %s 扫描完成（文件 %d，异常 %d）", root.Path, scan.FilesScanned, len(issues)),
+			"summary":      scanFailureSummary(scanErr, fmt.Sprintf("目录 %s 扫描完成（文件 %d，异常 %d）", root.Path, scan.FilesScanned, len(issues))),
 		})
-		_ = s.store.Runtime.Write(r.Context(), func(wctx context.Context, tx *sql.Tx) error {
+		if err := s.store.Runtime.Write(r.Context(), func(wctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(wctx, `
-				INSERT INTO job_run (id, lane, job_kind, payload_json, status, priority, created_at, updated_at)
-				VALUES (?, 'unattended', 'asset_inventory_scan', ?, 'succeeded', 50, ?, ?)
-			`, jobID, string(payload), now, now)
+				INSERT INTO job_run (id, lane, job_kind, payload_json, status, priority, created_at, updated_at,last_error)
+				VALUES (?, 'unattended', 'asset_inventory_scan', ?, ?, 50, ?, ?, ?)
+			`, jobID, string(payload), status, now, now, detail)
 			return err
-		})
-	}
-	if s.orch != nil {
-		_, _ = s.orch.EnqueueLibraryScan(r.Context(), "manual")
+		}); err != nil {
+			WriteJSON(w, 500, map[string]string{"detail": "未能保存盘点作业回执"})
+			return
+		}
 	}
 
+	if scanErr != nil {
+		WriteJSON(w, http.StatusConflict, map[string]any{"detail": detail, "jobId": jobID, "scanId": scan.ID, "rootId": root.ID, "status": status})
+		return
+	}
 	s.logEvent("info", "assets", fmt.Sprintf("目录 %s 扫描完成（%s，异常 %d）", root.Path, scan.ID, len(issues)))
 	WriteJSON(w, http.StatusAccepted, map[string]any{
 		"jobId":  jobID,
@@ -574,24 +447,14 @@ func (s *Server) handleV6AssetRootScans(w http.ResponseWriter, r *http.Request) 
 		limit = l
 	}
 	scans := s.loadAssetScansForRoot(r.Context(), root.ID, limit)
-	if len(scans) == 0 {
-		WriteJSON(w, http.StatusOK, []map[string]any{
-			{
-				"id":        root.PublishedScanID,
-				"status":    "completed",
-				"startedAt": root.LastCompleteAt,
-			},
-		})
-		return
-	}
 	out := make([]map[string]any, 0, len(scans))
 	for _, sc := range scans {
 		out = append(out, map[string]any{
-			"id":          sc.ID,
-			"status":      sc.Status,
-			"startedAt":   sc.StartedAt,
-			"completedAt": sc.CompletedAt,
-			"reason":      emptyToNil(sc.Reason),
+			"id":         sc.ID,
+			"status":     sc.Status,
+			"startedAt":  sc.StartedAt,
+			"finishedAt": sc.CompletedAt, "completedAt": sc.CompletedAt,
+			"reason": emptyToNil(sc.Reason),
 		})
 	}
 	WriteJSON(w, http.StatusOK, out)
@@ -609,13 +472,16 @@ func (s *Server) handleV6AssetScanIssues(w http.ResponseWriter, r *http.Request)
 		offset = o
 	}
 
-	issues := make([]persistedAssetIssue, 0)
-	if s.store != nil && s.store.Core != nil && scanID != "" {
+	issues := []persistedAssetIssue{}
+	if s.store != nil && s.store.Core != nil {
 		var raw string
-		if s.store.Core.ReadDB().QueryRowContext(r.Context(),
-			`SELECT value_json FROM app_config WHERE section = 'asset_scan_issues' AND key = ?`, scanID,
-		).Scan(&raw) == nil && raw != "" {
-			_ = json.Unmarshal([]byte(raw), &issues)
+		err := s.store.Core.ReadDB().QueryRowContext(r.Context(), "SELECT issues_json FROM inventory_scan WHERE id=?", scanID).Scan(&raw)
+		if err == nil {
+			err = json.Unmarshal([]byte(raw), &issues)
+		}
+		if err != nil && err != sql.ErrNoRows {
+			WriteJSON(w, 500, map[string]string{"detail": "盘点问题读取失败"})
+			return
 		}
 	}
 	total := len(issues)
@@ -635,10 +501,12 @@ func (s *Server) handleV6AssetScanIssues(w http.ResponseWriter, r *http.Request)
 // GET /api/v1/assets/roots/{id}/assets
 func (s *Server) handleV6AssetRootAssets(w http.ResponseWriter, r *http.Request) {
 	rootID := strings.TrimSpace(r.PathValue("id"))
-	if _, ok := s.findAssetRoot(r.Context(), rootID); !ok {
+	root, ok := s.findAssetRoot(r.Context(), rootID)
+	if !ok {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体目录不存在"})
 		return
 	}
+	qroot := s.scopedCatalog(r.Context(), root)
 	items := make([]map[string]any, 0)
 	if s.store == nil || s.store.Core == nil {
 		WriteJSON(w, http.StatusOK, map[string]any{"total": 0, "items": items})
@@ -667,19 +535,13 @@ func (s *Server) handleV6AssetRootAssets(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	where := "WHERE 1=1"
-	args := make([]any, 0)
+	where := "WHERE a.status IN ('active','missing','unverified')"
+	args := []any{}
 	if quarantined {
-		where += " AND a.status = 'unverified'"
-	} else {
-		switch stateFilter {
-		case "missing_confirmed":
-			where += " AND a.status = 'missing'"
-		case "missing_candidate":
-			where += " AND a.status = 'missing'"
-		case "present", "":
-			where += " AND a.status = 'active'"
-		}
+		where += " AND a.observed='unverified'"
+	} else if stateFilter != "" {
+		where += " AND a.observed=?"
+		args = append(args, stateFilter)
 	}
 	if kindFilter == "movie" || kindFilter == "tv" {
 		where += " AND w.media_type = ?"
@@ -695,7 +557,7 @@ func (s *Server) handleV6AssetRootAssets(w http.ResponseWriter, r *http.Request)
 	}
 
 	var total int
-	_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `
+	_ = qroot.QueryRowContext(r.Context(), `
 		SELECT COUNT(*)
 		FROM media_asset a
 		JOIN media_work w ON w.id = a.work_id
@@ -704,8 +566,8 @@ func (s *Server) handleV6AssetRootAssets(w http.ResponseWriter, r *http.Request)
 	).Scan(&total)
 
 	queryArgs := append(append([]any{}, args...), limit, offset)
-	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
-		SELECT a.id, COALESCE(a.strm_path, ''), COALESCE(a.remote_path, ''), a.status,
+	rows, err := qroot.QueryContext(r.Context(), `
+		SELECT a.id, COALESCE(a.strm_path, ''), COALESCE(a.remote_path, ''), a.observed,
 		       w.media_type, w.primary_tmdb_id, COALESCE(e.season_number, 0), COALESCE(e.episode_number, 0), a.updated_at
 		FROM media_asset a
 		JOIN media_work w ON w.id = a.work_id
@@ -726,12 +588,12 @@ func (s *Server) handleV6AssetRootAssets(w http.ResponseWriter, r *http.Request)
 			if displayPath == "" {
 				displayPath = strings.TrimSpace(rPath)
 			}
-			assetState := "present"
-			obsStatus := "verified"
-			if status == "missing" {
-				assetState = "missing_confirmed"
-			} else if status == "unverified" {
-				obsStatus = "quarantined"
+			assetState := status
+			obsStatus := "unverified"
+			prov := []map[string]any{}
+			if status != "unverified" {
+				obsStatus = "signature_unchecked"
+				prov = append(prov, map[string]any{"kind": "local_scan", "recordId": qroot.scan, "observedAt": qroot.ev.Complete.CompletedAt})
 			}
 			identity := map[string]any{"kind": mediaType, "tmdbId": tmdbID}
 			if mediaType == "tv" {
@@ -742,17 +604,11 @@ func (s *Server) handleV6AssetRootAssets(w http.ResponseWriter, r *http.Request)
 				"id":    id,
 				"state": assetState,
 				"observation": map[string]any{
-					"path":     displayPath,
+					"path": displayPath, "sha256": "",
 					"status":   obsStatus,
 					"identity": identity,
 				},
-				"provenance": []map[string]any{
-					{
-						"kind":       "local_scan",
-						"recordId":   id,
-						"observedAt": updatedAt,
-					},
-				},
+				"provenance": prov,
 			})
 		}
 	}
@@ -795,13 +651,13 @@ func (s *Server) handleV6AssetVersions(w http.ResponseWriter, r *http.Request) {
 			"createdAt": createdAt,
 			"observation": map[string]any{
 				"path":     displayPath,
-				"status":   "verified",
-				"sha256":   id,
+				"status":   "unverified",
+				"sha256":   "",
 				"identity": identity,
 			},
 			"provenance": []map[string]any{
 				{
-					"kind":       "local_scan",
+					"kind":       "asset_registry",
 					"recordId":   id,
 					"observedAt": createdAt,
 				},
@@ -814,10 +670,12 @@ func (s *Server) handleV6AssetVersions(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/assets/roots/{root_id}/library
 func (s *Server) handleV6AssetRootLibrary(w http.ResponseWriter, r *http.Request) {
 	rootID := strings.TrimSpace(r.PathValue("root_id"))
-	if _, ok := s.findAssetRoot(r.Context(), rootID); !ok {
+	root, ok := s.findAssetRoot(r.Context(), rootID)
+	if !ok {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体目录不存在"})
 		return
 	}
+	qroot := s.scopedCatalog(r.Context(), root)
 	limit := 50
 	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 200 {
 		limit = l
@@ -847,10 +705,10 @@ func (s *Server) handleV6AssetRootLibrary(w http.ResponseWriter, r *http.Request
 	}
 
 	var total int
-	_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_work w `+where, args...).Scan(&total)
+	_ = qroot.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_work w `+where, args...).Scan(&total)
 
 	qArgs := append(append([]any{}, args...), limit, offset)
-	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
+	rows, err := qroot.QueryContext(r.Context(), `
 		SELECT w.id, w.media_type, w.primary_tmdb_id, w.title, w.original_title, w.year, w.poster_path, w.updated_at,
 		       (SELECT COUNT(*) FROM media_asset a WHERE a.work_id = w.id AND a.status = 'active') AS file_count
 		FROM media_work w
@@ -896,27 +754,29 @@ func (s *Server) handleV6AssetRootLibrary(w http.ResponseWriter, r *http.Request
 // GET /api/v1/assets/roots/{root_id}/library/stats
 func (s *Server) handleV6AssetRootLibraryStats(w http.ResponseWriter, r *http.Request) {
 	rootID := strings.TrimSpace(r.PathValue("root_id"))
-	if _, ok := s.findAssetRoot(r.Context(), rootID); !ok {
+	root, ok := s.findAssetRoot(r.Context(), rootID)
+	if !ok {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体目录不存在"})
 		return
 	}
+	qroot := s.scopedCatalog(r.Context(), root)
 	var movies, tv, episodes, assets, missing int
 	if s.store != nil && s.store.Core != nil {
-		_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `
+		_ = qroot.QueryRowContext(r.Context(), `
 			SELECT COUNT(DISTINCT w.id) FROM media_work w
 			JOIN media_asset a ON a.work_id = w.id AND a.status = 'active'
 			WHERE w.media_type = 'movie'
 		`).Scan(&movies)
-		_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `
+		_ = qroot.QueryRowContext(r.Context(), `
 			SELECT COUNT(DISTINCT w.id) FROM media_work w
 			JOIN media_asset a ON a.work_id = w.id AND a.status = 'active'
 			WHERE w.media_type = 'tv'
 		`).Scan(&tv)
-		_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `
+		_ = qroot.QueryRowContext(r.Context(), `
 			SELECT COUNT(DISTINCT episode_id) FROM media_asset WHERE status = 'active' AND episode_id != ''
 		`).Scan(&episodes)
-		_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_asset WHERE status = 'active'`).Scan(&assets)
-		_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_asset WHERE status = 'missing'`).Scan(&missing)
+		_ = qroot.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_asset WHERE status = 'active'`).Scan(&assets)
+		_ = qroot.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_asset WHERE status = 'missing'`).Scan(&missing)
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"total":    movies + tv,
@@ -924,18 +784,20 @@ func (s *Server) handleV6AssetRootLibraryStats(w http.ResponseWriter, r *http.Re
 		"tv":       tv,
 		"episodes": episodes,
 		"assets":   assets,
-		"present":  assets,
-		"missing":  missing,
+		"present":  qroot.ev.Present,
+		"missing":  qroot.ev.Missing, "inventoryState": qroot.ev.State,
 	})
 }
 
 // GET /api/v1/assets/roots/{root_id}/library/preview
 func (s *Server) handleV6AssetRootLibraryPreview(w http.ResponseWriter, r *http.Request) {
 	rootID := strings.TrimSpace(r.PathValue("root_id"))
-	if _, ok := s.findAssetRoot(r.Context(), rootID); !ok {
+	root, ok := s.findAssetRoot(r.Context(), rootID)
+	if !ok {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体目录不存在"})
 		return
 	}
+	qroot := s.scopedCatalog(r.Context(), root)
 	q := strings.TrimSpace(r.URL.Query().Get("query"))
 	kind := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("kind")))
 	limit := 50
@@ -953,7 +815,7 @@ func (s *Server) handleV6AssetRootLibraryPreview(w http.ResponseWriter, r *http.
 		return
 	}
 
-	where := "WHERE EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id = w.id AND a.status = 'active')"
+	where := "WHERE EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id = w.id AND a.status = 'active' AND a.observed='present')"
 	args := make([]any, 0)
 	if q != "" {
 		where += " AND (w.title LIKE ? OR w.original_title LIKE ?)"
@@ -966,12 +828,12 @@ func (s *Server) handleV6AssetRootLibraryPreview(w http.ResponseWriter, r *http.
 	}
 
 	var total int
-	_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_work w `+where, args...).Scan(&total)
+	_ = qroot.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_work w `+where, args...).Scan(&total)
 
 	qArgs := append(append([]any{}, args...), limit, offset)
-	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
+	rows, err := qroot.QueryContext(r.Context(), `
 		SELECT w.id, w.media_type, w.primary_tmdb_id, w.title, w.original_title, w.year, w.poster_path, w.updated_at,
-		       (SELECT COUNT(*) FROM media_asset a WHERE a.work_id = w.id AND a.status = 'active') AS present_count
+		       (SELECT COUNT(*) FROM media_asset a WHERE a.work_id = w.id AND a.status = 'active' AND a.observed='present') AS present_count
 		FROM media_work w
 		`+where+`
 		ORDER BY w.updated_at DESC
@@ -1017,10 +879,12 @@ func (s *Server) handleV6AssetRootLibraryPreview(w http.ResponseWriter, r *http.
 // GET /api/v1/assets/roots/{root_id}/reconciliation-preview
 func (s *Server) handleV6AssetReconciliationPreview(w http.ResponseWriter, r *http.Request) {
 	rootID := strings.TrimSpace(r.PathValue("root_id"))
-	if _, ok := s.findAssetRoot(r.Context(), rootID); !ok {
+	root, ok := s.findAssetRoot(r.Context(), rootID)
+	if !ok {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体目录不存在"})
 		return
 	}
+	qroot := s.scopedCatalog(r.Context(), root)
 	subID := strings.TrimSpace(r.URL.Query().Get("subscriptionId"))
 	if subID == "" || s.store == nil || s.store.Core == nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "订阅不存在"})
@@ -1028,7 +892,7 @@ func (s *Server) handleV6AssetReconciliationPreview(w http.ResponseWriter, r *ht
 	}
 	var workID, title string
 	var season sql.NullInt64
-	if err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `
+	if err := qroot.QueryRowContext(r.Context(), `
 		SELECT s.work_id, w.title, s.season_number
 		FROM subscription s
 		JOIN media_work w ON w.id = s.work_id
@@ -1041,9 +905,9 @@ func (s *Server) handleV6AssetReconciliationPreview(w http.ResponseWriter, r *ht
 	expectedCount := 0
 	presentCount := 0
 	missing := make([]map[string]any, 0)
-	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
+	rows, err := qroot.QueryContext(r.Context(), `
 		SELECT e.id, e.season_number, e.episode_number, COALESCE(e.title, ''), COALESCE(e.air_date, ''),
-		       EXISTS(SELECT 1 FROM media_asset a WHERE a.episode_id = e.id AND a.status = 'active') AS present
+		       `+episodeEvidenceSQL+` AS present
 		FROM media_episode e
 		WHERE e.work_id = ?
 		ORDER BY e.season_number ASC, e.episode_number ASC
@@ -1062,7 +926,7 @@ func (s *Server) handleV6AssetReconciliationPreview(w http.ResponseWriter, r *ht
 			expectedCount++
 			if present == 1 {
 				presentCount++
-			} else {
+			} else if present == 0 && qroot.ev.Fresh {
 				missing = append(missing, map[string]any{
 					"episodeId": epID,
 					"season":    sn,
@@ -1075,13 +939,13 @@ func (s *Server) handleV6AssetReconciliationPreview(w http.ResponseWriter, r *ht
 	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"subscriptionId":  subID,
-		"rootId":          rootID,
-		"workId":          workID,
-		"title":           title,
-		"expectedCount":   expectedCount,
-		"presentCount":    presentCount,
-		"missingCount":    len(missing),
+		"subscriptionId": subID,
+		"rootId":         rootID,
+		"workId":         workID,
+		"title":          title,
+		"expectedCount":  expectedCount,
+		"presentCount":   presentCount,
+		"missingCount":   len(missing), "inventoryState": qroot.ev.State,
 		"missingEpisodes": missing,
 	})
 }
@@ -1089,10 +953,12 @@ func (s *Server) handleV6AssetReconciliationPreview(w http.ResponseWriter, r *ht
 // GET /api/v1/assets/roots/{root_id}/library/tv/{tmdb_id}/episodes
 func (s *Server) handleV6AssetRootTVEpisodes(w http.ResponseWriter, r *http.Request) {
 	rootID := strings.TrimSpace(r.PathValue("root_id"))
-	if _, ok := s.findAssetRoot(r.Context(), rootID); !ok {
+	root, ok := s.findAssetRoot(r.Context(), rootID)
+	if !ok {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体目录不存在"})
 		return
 	}
+	qroot := s.scopedCatalog(r.Context(), root)
 	tmdbID, err := strconv.Atoi(strings.TrimSpace(r.PathValue("tmdb_id")))
 	if err != nil || tmdbID <= 0 {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "无效的 TMDB ID"})
@@ -1130,12 +996,12 @@ func (s *Server) handleV6AssetRootTVEpisodes(w http.ResponseWriter, r *http.Requ
 		args = append(args, seasonNum)
 	}
 	var total int
-	_ = s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_episode e `+where, args...).Scan(&total)
+	_ = qroot.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM media_episode e `+where, args...).Scan(&total)
 
 	qArgs := append(append([]any{}, args...), limit, offset)
-	rows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `
+	rows, qErr := qroot.QueryContext(r.Context(), `
 		SELECT e.id, e.season_number, e.episode_number, COALESCE(e.title, ''), COALESCE(e.air_date, ''),
-		       EXISTS(SELECT 1 FROM media_asset a WHERE a.episode_id = e.id AND a.status = 'active') AS present
+		       `+episodeEvidenceSQL+` AS present
 		FROM media_episode e
 		`+where+`
 		ORDER BY e.season_number ASC, e.episode_number ASC
@@ -1149,7 +1015,10 @@ func (s *Server) handleV6AssetRootTVEpisodes(w http.ResponseWriter, r *http.Requ
 			if rows.Scan(&epID, &sn, &en, &title, &airDate, &present) != nil {
 				continue
 			}
-			state := "missing"
+			state := "unverified"
+			if present == 0 && qroot.ev.Fresh {
+				state = "missing"
+			}
 			if present == 1 {
 				state = "present"
 			}
@@ -1175,10 +1044,12 @@ func (s *Server) handleV6AssetRootTVEpisodes(w http.ResponseWriter, r *http.Requ
 // GET /api/v1/assets/roots/{root_id}/library/{kind}/{tmdb_id}/files
 func (s *Server) handleV6AssetRootWorkFiles(w http.ResponseWriter, r *http.Request) {
 	rootID := strings.TrimSpace(r.PathValue("root_id"))
-	if _, ok := s.findAssetRoot(r.Context(), rootID); !ok {
+	root, ok := s.findAssetRoot(r.Context(), rootID)
+	if !ok {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "媒体目录不存在"})
 		return
 	}
+	qroot := s.scopedCatalog(r.Context(), root)
 	kind := strings.ToLower(strings.TrimSpace(r.PathValue("kind")))
 	tmdbID, err := strconv.Atoi(strings.TrimSpace(r.PathValue("tmdb_id")))
 	if (kind != "movie" && kind != "tv") || err != nil || tmdbID <= 0 {
@@ -1202,11 +1073,11 @@ func (s *Server) handleV6AssetRootWorkFiles(w http.ResponseWriter, r *http.Reque
 	}
 
 	var total int
-	_ = s.store.Core.ReadDB().QueryRowContext(r.Context(),
+	_ = qroot.QueryRowContext(r.Context(),
 		`SELECT COUNT(*) FROM media_asset WHERE work_id = ? AND status = 'active'`, workID,
 	).Scan(&total)
 
-	rows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `
+	rows, qErr := qroot.QueryContext(r.Context(), `
 		SELECT a.id, COALESCE(a.strm_path, ''), COALESCE(a.remote_path, ''), COALESCE(a.file_size_bytes, 0),
 		       COALESCE(a.resolution, ''), COALESCE(a.hdr_format, ''), COALESCE(a.bit_depth, 0),
 		       COALESCE(e.season_number, 0), COALESCE(e.episode_number, 0), a.updated_at
@@ -1255,10 +1126,12 @@ func (s *Server) handleV6AssetRootWorkFiles(w http.ResponseWriter, r *http.Reque
 // POST /api/v1/assets/roots/{root_id}/video-sizes
 func (s *Server) handleV6AssetVideoSizesStart(w http.ResponseWriter, r *http.Request) {
 	rootID := strings.TrimSpace(r.PathValue("root_id"))
-	if _, ok := s.findAssetRoot(r.Context(), rootID); !ok {
+	root, ok := s.findAssetRoot(r.Context(), rootID)
+	if !ok {
 		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "媒体目录不存在或状态已变化"})
 		return
 	}
+	qroot := s.scopedCatalog(r.Context(), root)
 	if s.isShadowMode() {
 		WriteJSON(w, http.StatusConflict, map[string]string{
 			"detail": "影子只读模式已保护：采集视频大小需探测远端或本地媒体文件，当前实例已禁用",
@@ -1280,7 +1153,7 @@ func (s *Server) handleV6AssetVideoSizesStart(w http.ResponseWriter, r *http.Req
 	items := make([]map[string]any, 0)
 	var totalBytes int64
 	if s.store != nil && s.store.Core != nil {
-		rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
+		rows, err := qroot.QueryContext(r.Context(), `
 			SELECT id, COALESCE(strm_path, ''), COALESCE(remote_path, ''), COALESCE(file_size_bytes, 0)
 			FROM media_asset
 			WHERE status = 'active'

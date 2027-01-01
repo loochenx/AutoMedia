@@ -20,6 +20,7 @@ type ManualJob struct {
 	ID, Kind, Key string
 	Input         any
 	ResumeImport  bool
+	Guard         func(context.Context, *sql.Tx) error
 	Run           func(context.Context) (any, error)
 }
 
@@ -30,9 +31,9 @@ func (o *Orchestrator) EnqueueManual(ctx context.Context, jobs ...ManualJob) err
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	err := o.store.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
 		for _, j := range jobs {
-			if j.Kind == "temp_import_run" {
+			if j.Kind == "temp_import_run" || j.Kind == "temp_import_group_action" {
 				var busy bool
-				if err := tx.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM job_run WHERE job_kind='temp_import_run' AND status IN ('queued','running'))`).Scan(&busy); err != nil {
+				if err := tx.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM job_run WHERE job_kind IN ('temp_import_run','temp_import_group_action') AND status IN ('queued','running'))`).Scan(&busy); err != nil {
 					return err
 				}
 				if busy {
@@ -45,6 +46,11 @@ func (o *Orchestrator) EnqueueManual(ctx context.Context, jobs ...ManualJob) err
 						return err
 					}
 					continue
+				}
+			}
+			if j.Guard != nil {
+				if err := j.Guard(c, tx); err != nil {
+					return err
 				}
 			}
 			raw, err := json.Marshal(j.Input)
@@ -107,6 +113,10 @@ type ManualSelection struct {
 	TransferID, SubscriptionID, Link, Binding, WorkID string
 	Inbox                                             bool
 	Files                                             map[string]storage.RemoteFile
+	Decision                                          *pipeline.ManualDecision
+	ReceiptGuard                                      func(context.Context, *sql.Tx) error
+	// Explicitly confirmed one-leaf plans carry the exact destination witness.
+	Destination *ManualDestination
 }
 
 func (o *Orchestrator) ManualWork(ctx context.Context, sub string) (identity.WorkContext, string, error) {
@@ -137,7 +147,12 @@ func (o *Orchestrator) DeliverSelection(ctx context.Context, m ManualSelection) 
 	}
 	planned := make([]pipeline.PlannedOrder, 0, len(m.Files))
 	for ep, f := range m.Files {
-		if id, ok := pipeline.ManualCoordinate(w, f); !ok || ep != id || !o.eligibleMissingEpisode(ctx, m.SubscriptionID, w.WorkID, id) {
+		id, ok := pipeline.ManualCoordinate(w, f)
+		if m.Decision != nil {
+			id = m.Decision.EpisodeID
+			ok = m.Inbox && len(m.Files) == 1 && m.Destination != nil && pipeline.IsManualVideoLeaf(f) && m.Decision.Validate != nil && m.Decision.Validate(ctx) == nil
+		}
+		if !ok || ep != id || !o.eligibleMissingEpisode(ctx, m.SubscriptionID, w.WorkID, id) {
 			return nil, errors.New("分集或文件已变化，请重新扫描")
 		}
 		planned = append(planned, pipeline.PlannedOrder{CanonicalEpisodeID: ep, Lane: pipeline.LaneExpress})

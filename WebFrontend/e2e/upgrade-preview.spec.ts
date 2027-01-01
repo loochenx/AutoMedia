@@ -401,7 +401,7 @@ test("历史资产按回执区分管理权限，确认只提交所选版本", as
     json: {automaticAcquisition:false,automaticReplacement:false},
   }));
   const files = [1, 2].map(episode => ({
-    id: "asset-" + episode, versionId: "version-" + episode, bindingVersion: 7,
+    id: "asset-" + episode, versionId: "version-" + episode, bindingVersion: 7, canBind: true,
     hasReceipt: episode === 1, ownership: "unknown", path: "剧集/第一季/E0" + episode + ".strm",
     identity: {kind: "tv", tmdb_id: 11, season: 1, episode},
   }));
@@ -414,7 +414,7 @@ test("历史资产按回执区分管理权限，确认只提交所选版本", as
   });
   await page.goto("/library/upgrades?view=upgrade-assets");
   await page.getByLabel("作品").selectOption("tv-11");
-  await page.getByText("文件归属 · 2 项待核对").click();
+  await page.getByText("文件归属 · 2 项未核验").click();
   const restore = page.getByRole("button", {name:"恢复系统管理"});
   await expect(restore).toHaveCount(1);
   await page.getByRole("button", {name:"登记个人文件"}).last().click();
@@ -424,7 +424,7 @@ test("历史资产按回执区分管理权限，确认只提交所选版本", as
   await restore.click();
   await expect(page.getByRole("dialog")).toContainText("7 天");
   await page.getByRole("button", {name:"确认核对并登记"}).click();
-  await expect(page.getByText("文件归属 · 1 项待核对")).toBeVisible();
+  await expect(page.getByText("文件归属 · 1 项未核验")).toBeVisible();
   expect(commands).toEqual([{operationId:expect.stringMatching(requestIdV4),version:7,
     versionId:"version-1",ownership:"system",confirm:true}]);
 });

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"automedia/internal/resourcehealth"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -280,6 +281,9 @@ func (s *Server) washSaveConfig(ctx context.Context, section, key string, val an
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	return s.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if e := rejectPendingVersionRestore(wctx, tx); e != nil {
+			return e
+		}
 		_, err := tx.ExecContext(wctx, `
 			INSERT INTO app_config (section, key, value_json, updated_at)
 			VALUES (?, ?, ?, ?)
@@ -797,9 +801,9 @@ func (s *Server) buildWashWorkspace(ctx context.Context, req washWorkspaceReques
 	// 2. Discovered resources from runtime.db
 	if goalStr != "" && s.store != nil && s.store.Runtime != nil && len(presentKeys) > 0 {
 		if dRows, dErr := s.store.Runtime.ReadDB().QueryContext(ctx, `
-			SELECT id, title, source_name, coverage_label, link_state
+			SELECT id, title, source_name, coverage_label, `+resourcehealth.StateExpr+`
 			FROM discovered_resource
-			WHERE work_id = ? AND blocked = 0 AND link_state != 'permanent_invalid'
+			WHERE work_id = ? AND blocked = 0 AND `+resourcehealth.StateExpr+` != 'permanent_invalid'
 			ORDER BY matched DESC, updated_at DESC
 			LIMIT 30
 		`, workID); dErr == nil {
@@ -1046,7 +1050,7 @@ func (s *Server) handleV6WashCatalogSources(w http.ResponseWriter, r *http.Reque
 		rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
 			SELECT id, title, source_name, coverage_label
 			FROM discovered_resource
-			WHERE work_id = ? AND blocked = 0 AND link_state != 'permanent_invalid'
+			WHERE work_id = ? AND blocked = 0 AND `+resourcehealth.StateExpr+` != 'permanent_invalid'
 			ORDER BY matched DESC, updated_at DESC
 			LIMIT 13
 		`, workID)

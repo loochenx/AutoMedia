@@ -182,6 +182,7 @@ export function JobDetailPage() {
     }) : navigate(href, {
     state: { ...returnState, episodeActionBack: `${jobDetailUrl(job.id)}${returnQuery}`, jobReturnState: returnState },
   });
+  const canChooseSource = Boolean(job.subscriptionId && job.canSelectCandidate);
   const canCancel = job.canCancel && !workPending && !review;
   const canResume = review && review.code !== "prior_file" && job.deliveryHeld && job.canRetry && !workPending;
   const showRecord = review?.record && review.code !== "prior_file" && !workPending;
@@ -208,7 +209,7 @@ export function JobDetailPage() {
   });
   const showNext = (inSearch && checkOnly) || (!workPending && !waitsAutomatically && (
     review || (waitAction && job.resourceWait?.reason === "source_numbering") ||
-    (job.subscriptionId && job.canSelectCandidate) || (job.canSearchGap && job.domainTaskId) ||
+    canChooseSource || (job.canSearchGap && job.domainTaskId) ||
     (job.canRetry && !review)
   ));
   const logWindow = jobLogWindow(job);
@@ -244,7 +245,8 @@ export function JobDetailPage() {
         {providerIsProcessing && <p role="status">
           上次记录：115 {providerStateLabel(job.providerState)}{job.nextCheckAt ? ` · 下次检查 ${dateTimeLabel(job.nextCheckAt)}` : ""}
         </p>}
-        {job.kind === "temp_import_run" && job.state === "failed" && !job.canRetry && <Link to="/library/import">前往人工入库，重新核对范围</Link>}
+        {job.kind === "temp_import_run" && <Link to={"/library/import?"+new URLSearchParams({run:job.id.replace(/^job:/,"")})}>查看人工入库记录</Link>}
+        {job.kind === "temp_import_group_action" && job.importGroup && <Link to={"/library/import?"+new URLSearchParams({run:job.importGroup.runId,group:job.importGroup.groupId})}>{job.importGroup.phase==="not_started"?"核对并重试原文件":"查看原分组记录"}</Link>}
         {job.nextOperationAt && <p className="muted">同一计划下次执行 · {dateTimeLabel(job.nextOperationAt)}</p>}
         {job.laterSuccess && <p role="status">同一范围的后续执行已成功 · {dateTimeLabel(job.laterSuccess.completedAt)}{" "}
           <Link to={jobDetailUrl(job.laterSuccess.jobId)} state={relatedJobOrigin(returnState)}>查看后续结果</Link></p>}
@@ -253,12 +255,12 @@ export function JobDetailPage() {
         </p> : workPending && <p role="status">补搜已排队</p>}
         {job.resourceWait?.nextSearchAt && !workPending && <p className="job-next-step">下次补搜计划 {dateTimeLabel(job.resourceWait.nextSearchAt)}</p>}
         {job.resourceWait?.retryAt && <p className="job-next-step">重试时间 {dateTimeLabel(job.resourceWait.retryAt)}</p>}
-        {!stale && !workPending && !waitsAutomatically && !review && !waitAction && !checkOnly &&
-          (job.canSelectCandidate ? <p className="job-next-step">选择本集的下载来源，确认后才会提交。</p>
-            : job.canSearchGap && job.domainTaskId ? <p className="job-next-step">补搜会重新查找本集资源。找到后按订阅规则处理。</p>
-            : job.canRetry && !job.canResubmit && <p className="job-next-step">{job.deliveryHeld
+        {!stale && !workPending && !waitsAutomatically && !review && !waitAction && !checkOnly && !canChooseSource &&
+          (job.canSearchGap && job.domainTaskId ? <p className="job-next-step">补搜会重新查找本集资源。找到后按订阅规则处理。</p>
+            : job.canRetry && !job.canResubmit ? <p className="job-next-step">{job.deliveryHeld
               ? "恢复后将继续处理这次交付，请先确认暂停原因已解除。"
-              : "重试会把这项任务重新加入队列。"}</p>)}
+              : "重试会把这项任务重新加入队列。"}</p>
+            : job.canSelectCandidate && !job.canRetry && <p className="job-next-step">此记录无法直接选源。</p>)}
         {!stale && (showNext || secondary.length > 0 || canCancel || job.subscriptionId) && <div className="row-actions" role="group" aria-label="下一步操作">
           {inSearch && checkOnly ? <Button variant="outline" disabled={action.busy} onClick={() => void action.run(async () => {
             if (!job.domainTaskId) return null;
@@ -272,7 +274,7 @@ export function JobDetailPage() {
             : review && !review.record ? <Button variant="default" onClick={() => openEpisodeAction(review.href)}>{review.label}</Button>
             : review?.record ? readRecord
             : waitAction && job.resourceWait?.reason === "source_numbering" ? <Button variant="default" onClick={() => openEpisodeAction(waitAction.href)}>{waitAction.label}</Button>
-            : job.subscriptionId && job.canSelectCandidate ? <Button variant="default" onClick={() => openEpisodeAction(subscriptionUrl(job, "candidates"))}>选择资源</Button>
+            : canChooseSource ? <Button variant="default" onClick={() => openEpisodeAction(subscriptionUrl(job, "candidates"))}>选择资源</Button>
             : job.canSearchGap && job.domainTaskId ? <Button variant={job.resourceWait?.nextSearchAt ? "ghost" : "default"} disabled={action.busy} onClick={() => void action.run(async () => {
               try {
                 const accepted = await queueEpisodeSearch([job.domainTaskId!]);

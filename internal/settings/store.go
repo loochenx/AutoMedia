@@ -281,6 +281,9 @@ func (s *Store) Bootstrap(ctx context.Context, lookup func(string) (string, bool
 		if e = validateCloudRoots(st); e != nil {
 			return e
 		}
+		if e = CheckVersionRestoreIdleTx(c, tx); e != nil {
+			return e
+		}
 		st.Revision = 1
 		if e = persist(c, tx, st); e != nil {
 			return e
@@ -406,6 +409,10 @@ func ApplyTx(ctx context.Context, tx *sql.Tx, expected int64, changes []Change, 
 	if tx == nil || !validWriteSource(source) {
 		return Snapshot{}, ErrInvalid
 	}
+	if e := CheckVersionRestoreIdleTx(ctx, tx); e != nil {
+		return Snapshot{}, e
+	}
+
 	st, done, e := load(ctx, tx)
 	if e != nil {
 		return Snapshot{}, safeErr(e)
@@ -604,6 +611,32 @@ func CheckTelegramPairTx(ctx context.Context, tx *sql.Tx, effective Snapshot) er
 		return ErrUninitialized
 	}
 	if st.String("telegramAPIId") == "" || st.String("telegramAPIHash") == "" || !sameTelegramPair(effective, st) {
+		return ErrConflict
+	}
+	return nil
+}
+
+// CheckVersionRestoreIdleTx protects configuration edits and offline
+// configuration migration from changing the effective account/paths while
+// a local version exchange has not been reconciled. Old offline schema
+// versions have no restore table; they cannot hold such an operation.
+func CheckVersionRestoreIdleTx(ctx context.Context, tx *sql.Tx) error {
+	var kind string
+	e := tx.QueryRowContext(ctx, "SELECT type FROM sqlite_master WHERE name='asset_restore_operation'").Scan(&kind)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil
+	}
+	if e != nil {
+		return safeErr(e)
+	}
+	if kind != "table" {
+		return ErrCorrupt
+	}
+	var pending bool
+	if e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM asset_restore_operation WHERE state IN('executing','review'))").Scan(&pending); e != nil {
+		return safeErr(e)
+	}
+	if pending {
 		return ErrConflict
 	}
 	return nil

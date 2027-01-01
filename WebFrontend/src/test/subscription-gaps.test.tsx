@@ -14,11 +14,12 @@ const first = {
 const review = { ...first, episode: 2, group: "review", taskId: "held", reason: "原转存待核对", canSearch: false, requiresDecision: true };
 const unknown = { ...review, episode: 3, taskId: null, requiresDecision: false, reason: "缺少原任务" };
 
-function mount(items: ((typeof first | typeof review | typeof unknown) & { decisionLabel?: string; alternatives?: unknown[] })[] = [first, review, unknown], entry = "/subscriptions/gaps", canonical = false) {
+function mount(items: ((typeof first | typeof review | typeof unknown) & { decisionLabel?: string; alternatives?: unknown[] })[] = [first, review, unknown], entry = "/subscriptions/gaps", canonical = false, audit?: object) {
   const calls: URL[] = [];
   const posts: unknown[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit) => {
     const url = new URL(String(input), "https://localhost");
+    if (url.pathname.endsWith("/numbering-audit") && audit) return Response.json(audit);
     if (url.pathname === "/api/v1/subscriptions/gaps/refresh" && init.method === "POST") {
       posts.push(JSON.parse(String(init.body)));
       return Response.json({ jobId: "search-job", acceptedCount: 1 });
@@ -131,4 +132,11 @@ describe("缺集管理", () => {
     await waitFor(() => expect(calls.at(-1)?.searchParams.get("filter")).toBe("review"));
     expect(calls.at(-1)?.searchParams.get("offset")).toBe("0");
   });
+});
+
+it("没有原文件证据时不把未核对写成无异常", async () => {
+  mount([], "/subscriptions/gaps", false, {state:"unverified",checked:0,unverified:2,items:[],total:0});
+  fireEvent.click(await screen.findByText("已入库编号核查"));
+  expect(await screen.findByText(/还没有可核对的原文件证据/)).toHaveTextContent("另有 2 个文件未核实");
+  expect(screen.queryByText(/未发现编号冲突/)).not.toBeInTheDocument();
 });

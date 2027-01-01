@@ -26,6 +26,9 @@ export type StorageItem = {
   asset_path?: string;
   canKeep?: boolean;
   canRestore?: boolean;
+  restoreReason?: string;
+  pendingVersionOperation?: string;
+  restoreChoice?: {currentAssetId:string;currentPath:string;grantVersion:number;grantState?:string;canPreview:boolean;tmdbId:number;kind:"tv"|"movie";season:number};
   failure_code?: string | null;
 };
 
@@ -48,6 +51,7 @@ export const STORAGE_STATES: Record<StorageView, Array<[string, string]>> = {
     ["restoring", "恢复中"],
     ["restored", "已恢复"],
     ["uncertain", "待核对结果"],
+    ["legacy_unverified", "旧操作结果未核实"],
     ["recycled", "已回收"],
   ],
   // Batch status is transfer_job.state, not the provider state or receive phase.

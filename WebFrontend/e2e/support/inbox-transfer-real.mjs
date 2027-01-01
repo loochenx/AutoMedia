@@ -2,6 +2,7 @@
 // No user profile, provider, external API mock, production data, or cloud writes.
 import assert from "node:assert/strict";
 import { chromium, expect } from "@playwright/test";
+import { loginAndCheckNotices, openNoticeInbox } from "./notification-inbox-real.mjs";
 const origin = process.argv[2];
 assert.equal(new URL(origin).hostname,"127.0.0.1");
 const browser=await chromium.launch({headless:true,args:["--disable-background-networking"]});
@@ -17,16 +18,14 @@ try {
     });
     const page=await context.newPage();
     page.on("pageerror",e=>errors.push(e.message));
-    await page.goto(origin+"/jobs/inbox");
-    await page.getByLabel("用户名",{exact:true}).fill("automedia");
-    await page.getByLabel("密码",{exact:true}).fill("automedia");
-    await page.getByRole("button",{name:"登录",exact:true}).click();
+    await page.goto(origin+"/jobs/inbox?scope=all");
+    const noticeSubjects=["media:ord_ok","media:ord_fail"];
+    await loginAndCheckNotices(page,origin,noticeSubjects);
     const inbox=page.getByRole("region",{name:"人工待办"});
     await expect(inbox.getByRole("listitem")).toHaveCount(2);
     await expect(inbox.getByRole("link",{name:"选择资源"})).toBeVisible();
     await expect(inbox.getByText("转存核对",{exact:true})).toBeVisible();
-    await page.getByRole("button",{name:"通知",exact:true}).click();
-    await page.getByRole("button",{name:"待我处理 · 全部 2 项"}).click();
+    await openNoticeInbox(page,origin,noticeSubjects.length,2);
     await inbox.getByRole("link",{name:"核对原转存"}).click();
     await expect(page.getByText("原转存账号未核实，请在原 115 账号查看下载记录。")).toBeVisible();
     await expect(page.getByRole("button",{name:"重新读取原目录"})).toHaveCount(0);

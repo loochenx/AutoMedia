@@ -161,6 +161,18 @@ func TestV6AssetRootsRegisterScanLibraryAndPoster(t *testing.T) {
 		t.Fatalf("unexpected register response: %+v", regResp)
 	}
 
+	// Presence in the catalog alone is not proof that a local STRM exists.
+	subView := doReq(http.MethodGet, "/api/v1/subscriptions/sub_fanren", nil)
+	if subView.Code != 200 || !strings.Contains(subView.Body.String(), `"presentCount":1`) || !strings.Contains(subView.Body.String(), `"inventoryState":"current"`) {
+		t.Fatal(subView.Body.String())
+	}
+	guard := doReq(http.MethodPost, "/api/v1/system/strm/orphans/delete", map[string]any{"paths": []string{presentSTRM}})
+	if guard.Code != 409 || !strings.Contains(guard.Body.String(), "仅支持只读预演") {
+		t.Fatal(guard.Code, guard.Body.String())
+	}
+	if _, e := os.Stat(presentSTRM); e != nil {
+		t.Fatal(e)
+	}
 	// 2. GET /api/v1/assets/roots & /roots/{root_id} & /scans & /scans/{scan_id}/issues
 	rec = doReq(http.MethodGet, "/api/v1/assets/roots", nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), regResp.RootID) {
@@ -203,9 +215,9 @@ func TestV6AssetRootsRegisterScanLibraryAndPoster(t *testing.T) {
 		t.Fatalf("library work files = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
-	// 5. Reconciliation preview detects 1 missing episode (S01E03)
+	// 5. Reconciliation preview distinguishes registered-but-absent S01E02 and unregistered S01E03
 	rec = doReq(http.MethodGet, "/api/v1/assets/roots/"+regResp.RootID+"/reconciliation-preview?subscriptionId=sub_fanren", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"missingCount":1`) || !strings.Contains(rec.Body.String(), "tv:106557:S01E03") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"missingCount":2`) || !strings.Contains(rec.Body.String(), "tv:106557:S01E03") {
 		t.Fatalf("reconciliation-preview = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
@@ -241,4 +253,216 @@ func TestV6AssetRootsRegisterScanLibraryAndPoster(t *testing.T) {
 func mustJSONString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestInventoryEvidenceFailureAndScope(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "library")
+	s, d, cookie, csrf := settingsHTTPWithLegacy(t, `{"localMediaRoot":`+mustJSONString(root)+`}`)
+	get := func(path string) string { return configReq(s, "GET", path, "", cookie, csrf).Body.String() }
+	scan := func() *httptest.ResponseRecorder {
+		return configReq(s, "POST", "/api/v1/assets/roots/root_default/scan", "", cookie, csrf)
+	}
+	if b := get("/api/v1/assets/roots/root_default"); strings.Contains(b, "scan_v7_default") || strings.Contains(b, `"isFresh":true`) {
+		t.Fatalf("invented inventory %s", b)
+	}
+	if b := scan(); b.Code < 400 || strings.Contains(b.Body.String(), `"status":"succeeded"`) {
+		t.Fatalf("nonexistent root claimed success: %d %s", b.Code, b.Body.String())
+	}
+	if e := os.Mkdir(root, 0700); e != nil {
+		t.Fatal(e)
+	}
+	write := func(name string) {
+		t.Helper()
+		if e := os.WriteFile(name, []byte("fixture"), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	a, b, other := filepath.Join(root, "one.strm"), filepath.Join(root, "absent.strm"), root+"-other/other.strm"
+	write(a)
+	write(filepath.Join(root, "unregistered.strm"))
+	write(filepath.Join(root, "retired.strm"))
+	if e := d.Core.Write(context.Background(), func(ctx context.Context, tx *sql.Tx) error {
+		if _, e := tx.Exec("INSERT INTO media_work(id,media_type,primary_tmdb_id,title,original_title,updated_at)VALUES('w','tv',8,'w','w','1'); INSERT INTO media_episode(id,work_id,season_number,episode_number)VALUES('e','w',1,1)"); e != nil {
+			return e
+		}
+		for i, p := range []string{a, b, other, filepath.Join(root, "retired.strm")} {
+			status := "active"
+			if i == 3 {
+				status = "replaced"
+			}
+			if _, e := tx.Exec("INSERT INTO media_asset(id,work_id,episode_id,remote_id,remote_path,strm_path,status,created_at,updated_at)VALUES(?,'w','e',?,'x',?,?,'1','1')", p, p, p, status); e != nil {
+				return e
+			}
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	if resp := scan(); resp.Code != 202 {
+		t.Fatalf("scan %d %s", resp.Code, resp.Body.String())
+	}
+	if v := get("/api/v1/assets/roots/root_default"); !strings.Contains(v, `"present":1`) || !strings.Contains(v, `"missingCandidate":1`) {
+		t.Fatal(v)
+	}
+	if v := get("/api/v1/assets/roots/root_default/assets?state=present"); strings.Contains(v, b) || strings.Contains(v, other) || !strings.Contains(v, a) {
+		t.Fatal(v)
+	}
+	if v := get("/api/v1/system/strm/orphans"); !strings.Contains(v, "unregistered.strm") || strings.Contains(v, "retired.strm") {
+		t.Fatal(v)
+	}
+	if e := os.Rename(root, root+".detached"); e != nil {
+		t.Fatal(e)
+	}
+	if v := scan(); v.Code < 400 {
+		t.Fatal(v.Body.String())
+	}
+	if v := get("/api/v1/assets/roots/root_default"); strings.Contains(v, `"isFresh":true`) || !strings.Contains(v, "scan_") {
+		t.Fatal(v)
+	}
+	if v := get("/api/v1/system/strm/orphans"); strings.Contains(v, "unregistered.strm") {
+		t.Fatal(v)
+	}
+}
+
+func TestInventoryLargeScopeInterruptionAndChangedFilePreview(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	s, d, cookie, csrf := settingsHTTPWithLegacy(t, `{"localMediaRoot":`+mustJSONString(root)+`}`)
+	binding := persistedAssetRoot{ID: "root_default", Path: root, BindingVersion: 1}
+	if e := d.Core.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(c, `INSERT INTO media_work(id,media_type,primary_tmdb_id,title,original_title,updated_at) VALUES('w','tv',9,'w','w','1');
+ INSERT INTO media_episode(id,work_id,season_number,episode_number) VALUES('e','w',1,1);
+ WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5010) INSERT INTO media_asset(id,work_id,episode_id,remote_id,remote_path,strm_path,status,created_at,updated_at)
+ SELECT 'outside'||i,'w','e',i,'/library','/elsewhere/'||i||'.strm','active','1','1' FROM n;
+ `)
+		if err != nil {
+			return err
+		}
+		for _, local := range []string{"last.strm", "empty.strm", "alias.strm"} {
+			p := filepath.Join(root, local)
+			if _, err = tx.ExecContext(c, "INSERT INTO media_asset(id,work_id,episode_id,remote_id,remote_path,strm_path,status,created_at,updated_at) VALUES(?,'w','e',?,'/library',?,'active','1','1')", local, local, p); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	orphan := filepath.Join(root, "orphan.strm")
+	for _, n := range []string{orphan, filepath.Join(root, "last.strm")} {
+		if err := os.WriteFile(n, []byte("example"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "empty.strm"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "last.strm"), filepath.Join(root, "alias.strm")); err != nil {
+		t.Fatal(err)
+	}
+	sc, _, err := s.runAssetRootScan(ctx, binding)
+	if err != nil || sc.PresentCount != 1 || sc.IssueCount != 2 {
+		t.Fatal(sc, err)
+	}
+	if p := configReq(s, "GET", "/api/v1/assets/roots/root_default/assets?quarantined=true", "", cookie, csrf); !strings.Contains(p.Body.String(), "empty.strm") || !strings.Contains(p.Body.String(), "alias.strm") {
+		t.Fatal(p.Body.String())
+	}
+	if err = os.WriteFile(orphan, []byte("different fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.orphanPreview(ctx)
+	if err != nil || p.Total != 0 || p.State != "unverified" {
+		t.Fatal(p, err)
+	}
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err = s.runAssetRootScan(cancelCtx, binding); err == nil {
+		t.Fatal("canceled scan not reported")
+	}
+	ev := s.inventoryState(ctx, binding)
+	if ev.Fresh || ev.Complete.ID != sc.ID {
+		t.Fatal(ev)
+	}
+	var files int
+	if err = d.Core.ReadDB().QueryRow("SELECT COUNT(*) FROM inventory_file WHERE scan_id=?", sc.ID).Scan(&files); err != nil || files != 3 {
+		t.Fatal(files, err)
+	}
+}
+func TestInventoryScheduleHTTPWriteFailureAndEmptyRoot(t *testing.T) {
+	root := t.TempDir()
+	s, d, cookie, csrf := settingsHTTPWithLegacy(t, `{"localMediaRoot":`+mustJSONString(root)+`}`)
+	if r := configReq(s, "PUT", "/api/v1/assets/roots/missing/schedule", `{"enabled":true}`, cookie, csrf); r.Code != 404 {
+		t.Fatal(r.Code, r.Body.String())
+	}
+	set := func() *httptest.ResponseRecorder {
+		return configReq(s, "PUT", "/api/v1/assets/roots/root_default/schedule", `{"enabled":true}`, cookie, csrf)
+	}
+	r := set()
+	var sched struct {
+		Next string `json:"nextScanAt"`
+	}
+	if json.Unmarshal(r.Body.Bytes(), &sched) != nil || r.Code != 200 || sched.Next == "" {
+		t.Fatal(r.Body.String())
+	}
+	if r := configReq(s, "GET", "/api/v1/assets/roots/root_default", "", cookie, csrf); !strings.Contains(r.Body.String(), sched.Next) {
+		t.Fatal(r.Body.String())
+	}
+	if err := d.Core.Write(context.Background(), func(c context.Context, tx *sql.Tx) error {
+		_, e := tx.Exec("CREATE TRIGGER block_schedule BEFORE UPDATE ON app_config WHEN NEW.section='inventory_schedule' BEGIN SELECT RAISE(ABORT,'fixture');END")
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if r := set(); r.Code != 500 {
+		t.Fatal(r.Body.String())
+	}
+	if r := configReq(s, "POST", "/api/v1/assets/roots/root_default/scan", "", cookie, csrf); r.Code != 202 {
+		t.Fatal(r.Body.String())
+	}
+	if r := configReq(s, "GET", "/api/v1/system/strm/orphans", "", cookie, csrf); !strings.Contains(r.Body.String(), `"state":"complete"`) {
+		t.Fatal(r.Body.String())
+	}
+}
+
+func TestInventoryPermissionAndMountMismatchKeepLastSnapshot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission denial requires an unprivileged account")
+	}
+	r := filepath.Join(t.TempDir(), "mount")
+	if e := os.MkdirAll(filepath.Join(r, "sub"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	s, _, cookie, csrf := settingsHTTPWithLegacy(t, `{"localMediaRoot":`+mustJSONString(r)+`}`)
+	root := persistedAssetRoot{ID: "root_default", Path: r, BindingVersion: 1}
+	ctx := context.Background()
+	good, _, err := s.runAssetRootScan(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(r, "sub"), 0000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(filepath.Join(r, "sub"), 0700)
+	if _, _, err = s.runAssetRootScan(ctx, root); err == nil {
+		t.Fatal("unreadable subtree published")
+	}
+	if ev := s.inventoryState(ctx, root); ev.Fresh || ev.Complete.ID != good.ID {
+		t.Fatal(ev)
+	}
+	if e := os.Chmod(filepath.Join(r, "sub"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Rename(r, r+"-detached"); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Mkdir(r, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, err = s.runAssetRootScan(ctx, root); err == nil {
+		t.Fatal("replacement mount accepted without rebinding")
+	}
+	resp := configReq(s, "POST", "/api/v1/system/strm/orphans/delete", `{"paths":["/synthetic/not-a-file.strm"]}`, cookie, csrf)
+	if resp.Code != 409 {
+		t.Fatal(resp.Code, resp.Body.String())
+	}
 }

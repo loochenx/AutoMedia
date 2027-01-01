@@ -1247,7 +1247,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Login */
+        /**
+         * Login
+         * @deprecated
+         */
         post: operations["login_api_v1_login_access_token_post"];
         delete?: never;
         options?: never;
@@ -1377,6 +1380,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notifications/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["hideConsoleNotice"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/{id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["readConsoleNotice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/operations": {
         parameters: {
             query?: never;
@@ -1493,11 +1528,59 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Settings */
+        /** Read runtime capability and stored player preferences */
         get: operations["settings_api_v1_player_subscriptions_get"];
-        /** Configure */
+        /** Disable existing local player preferences (does not change subscriptions) */
         put: operations["configure_api_v1_player_subscriptions_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/player-subscriptions/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["player_devices_list"];
+        put?: never;
+        post: operations["player_device_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/player-subscriptions/devices/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["player_device_revoke"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/player-subscriptions/devices/{id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["player_device_rotate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1514,7 +1597,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Revoke */
+        /** Player session revocation unavailable */
         delete: operations["revoke_api_v1_player_subscriptions_sessions_delete"];
         options?: never;
         head?: never;
@@ -1831,6 +1914,57 @@ export interface paths {
         patch: operations["patch_api_v1_settings_patch"];
         trace?: never;
     };
+    "/api/v1/settings/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** export_settings */
+        get: operations["export_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/import/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** apply_settings_import */
+        post: operations["apply_settings_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/import/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** preview_settings_import */
+        post: operations["preview_settings_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/test/pansou": {
         parameters: {
             query?: never;
@@ -1908,7 +2042,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create */
+        /**
+         * Create
+         * @deprecated
+         */
         post: operations["create_api_v1_subscribe__post"];
         delete?: never;
         options?: never;
@@ -1923,11 +2060,17 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Lookup */
+        /**
+         * Lookup
+         * @deprecated
+         */
         get: operations["lookup_api_v1_subscribe_media__media_key__get"];
         put?: never;
         post?: never;
-        /** Remove */
+        /**
+         * Remove
+         * @deprecated
+         */
         delete: operations["remove_api_v1_subscribe_media__media_key__delete"];
         options?: never;
         head?: never;
@@ -1941,7 +2084,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Listing */
+        /**
+         * Listing
+         * @deprecated
+         */
         get: operations["listing_api_v1_subscribe_user__username__get"];
         put?: never;
         post?: never;
@@ -2491,6 +2637,102 @@ export interface paths {
         put?: never;
         /** Delete Strm Orphans */
         post: operations["delete_strm_orphans_api_v1_system_strm_orphans_delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/strm/orphans/quarantine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["orphanQuarantine_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/strm/orphans/quarantine/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["orphanQuarantine_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/strm/orphans/quarantine/{id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["orphanQuarantine_confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/strm/orphans/quarantine/{id}/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["orphanQuarantine_reconcile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/strm/orphans/quarantine/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["orphanQuarantine_restore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/strm/orphans/quarantine/{id}/restore-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["orphanQuarantine_restorePreview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3398,6 +3640,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/temp-import/runs/{run_id}/groups/{group_id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Review exact manual import file and canonical target */
+        post: operations["manual_import_review_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/temp-import/runs/{run_id}/groups/{group_id}/retry": {
         parameters: {
             query?: never;
@@ -3511,6 +3770,57 @@ export interface paths {
         put?: never;
         /** Bind History */
         post: operations["bind_history_api_v1_upgrade_assets__key__bind_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-assets/{key}/binding-operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Asset authority receipt */
+        get: operations["asset_authority_receipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-assets/{key}/binding-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** binding-preview */
+        post: operations["asset_authority_binding_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-assets/{key}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** revoke */
+        post: operations["asset_authority_revoke"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4052,15 +4362,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/settings/export": {
+    "/api/v1/recycle-entries/{key}/version-preview": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** export_settings */
-        get: operations["export_settings"];
+        get?: never;
+        put?: never;
+        /** preview */
+        post: operations["version_restore_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recycle-entries/{key}/version-restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** confirm */
+        post: operations["version_restore_confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recycle-entries/{key}/version-operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** receipt */
+        get: operations["version_restore_receipt"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4069,7 +4413,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/settings/import/apply": {
+    "/api/v1/recycle-entries/{key}/version-operations/{operation_id}/reconcile": {
         parameters: {
             query?: never;
             header?: never;
@@ -4078,15 +4422,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** apply_settings_import */
-        post: operations["apply_settings_import"];
+        /** reconcile */
+        post: operations["version_restore_reconcile"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/settings/import/preview": {
+    "/api/v1/recycle-entries/{key}/version-operations/{operation_id}/cancel": {
         parameters: {
             query?: never;
             header?: never;
@@ -4095,8 +4439,93 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** preview_settings_import */
-        post: operations["preview_settings_import"];
+        /** cancel */
+        post: operations["version_restore_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-assets/{key}/version-candidates/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** version_candidate_preview */
+        post: operations["version_candidate_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-assets/{key}/version-candidates/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** version_candidate_register */
+        post: operations["version_candidate_register"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-assets/{key}/version-candidates/operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** version_candidate_receipt */
+        get: operations["version_candidate_receipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-assets/{key}/version-candidates/operations/{operation_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** version_candidate_cancel */
+        post: operations["version_candidate_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recycle-entries/{key}/version-operations/{operation_id}/action-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** version_restore_action_preview */
+        post: operations["version_restore_action_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4213,6 +4642,57 @@ export interface components {
         AliasGroupChoice: {
             /** Groupid */
             groupId?: string | null;
+        };
+        AssetAuthorityPreview: {
+            assetId: string;
+            episode: number;
+            /** @enum {string} */
+            evidenceSource: "delivery_receipt" | "user_verified_file";
+            expiresAt: string;
+            path: string;
+            previewId: string;
+            receiptVerified: boolean;
+            remotePath: string;
+            /** @constant */
+            scope: "restore_only";
+            season: number;
+            title: string;
+            version: number;
+        };
+        /** AssetAuthorityPreviewRequest */
+        AssetAuthorityPreviewRequest: {
+            /** @constant */
+            scope: "restore_only";
+            /** Version */
+            version: number;
+            /** Versionid */
+            versionId: string;
+        };
+        AssetAuthorityReceipt: {
+            assetId: string;
+            id: string;
+            /** @constant */
+            scope: "restore_only";
+            /** @enum {string} */
+            state: "granted" | "revoked";
+            updatedAt: string;
+            version: number;
+        };
+        /** AssetAuthorityRevoke */
+        AssetAuthorityRevoke: {
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: true;
+            /** Operationid */
+            operationId: string;
+            /** @constant */
+            scope: "restore_only";
+            /** Version */
+            version: number;
+            /** Versionid */
+            versionId: string;
         };
         /** AssetIdentity */
         AssetIdentity: {
@@ -4444,10 +4924,14 @@ export interface components {
              */
             state: "scheduled" | "checked" | "superseded";
         };
-        /** ClearFailedResponse */
-        ClearFailedResponse: {
+        /** ClearJobHistoryResponse */
+        ClearJobHistoryResponse: {
+            /** Clearedat */
+            clearedAt: string;
             /** Deletedjobs */
             deletedJobs: number;
+            /** Hiddenjobs */
+            hiddenJobs: number;
             /** Hiddenmediatasks */
             hiddenMediaTasks: number;
         } & {
@@ -5487,6 +5971,8 @@ export interface components {
              * @default false
              */
             requiresDecision?: boolean;
+            /** Searchtargetid */
+            searchTargetId?: string | null;
             /** Searches */
             searches: components["schemas"]["GapSearch"][];
             /** Season */
@@ -5499,21 +5985,19 @@ export interface components {
             title: string;
             /** Watchreason */
             watchReason?: string | null;
-            /** Searchtargetid */
-            searchTargetId?: string | null;
         };
         /** GapJob */
         GapJob: {
-            /** @description Stable key to read this receipt after removable job history is cleaned. */
-            requestId?: string;
             /** Acceptedcount */
             acceptedCount: number;
+            /** Archivedjobids */
+            archivedJobIds?: string[];
             /** Jobid */
             jobId: string;
             /** Jobids */
             jobIds?: string[];
-            /** Archivedjobids */
-            archivedJobIds?: string[];
+            /** @description Stable key to read this receipt after removable job history is cleaned. */
+            requestId?: string;
         };
         /** GapPage */
         GapPage: {
@@ -5598,11 +6082,9 @@ export interface components {
             confirm: true;
             /** Operationid */
             operationId: string;
-            /**
-             * Ownership
-             * @enum {string}
-             */
-            ownership: "user" | "system";
+            previewId: string;
+            /** @constant */
+            scope: "restore_only";
             /** Version */
             version: number;
             /** Versionid */
@@ -5659,7 +6141,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "present" | "missing_candidate" | "missing_confirmed";
+            state: "present" | "missing_candidate" | "missing_confirmed" | "unverified";
             /** Versionid */
             versionId: string;
         } & {
@@ -5900,6 +6382,11 @@ export interface components {
             historicalTransfer?: boolean;
             /** Id */
             id: string;
+            importGroup?: {
+                groupId: string;
+                phase: string;
+                runId: string;
+            };
             /** Kind */
             kind: string;
             /** Lastreceivecheckedat */
@@ -6590,6 +7077,39 @@ export interface components {
              */
             authenticated: false;
         };
+        ManualImportChoice: {
+            episode: number;
+            kind: string;
+            season: number;
+            subscriptionId: string;
+            tmdbId: number;
+        };
+        ManualImportOption: {
+            kind: string;
+            season: number;
+            subscriptionId: string;
+            title: string;
+            tmdbId: number;
+        };
+        ManualImportReviewRequest: {
+            episode: number;
+            fileId: string;
+            kind: string;
+            retry?: boolean;
+            revision: number;
+            season: number;
+            subscriptionId: string;
+            tmdbId: number;
+        };
+        ManualImportReviewResult: {
+            episode: number;
+            expiresAt: number;
+            fileName: string;
+            planToken: string;
+            season: number;
+            targetTitle: string;
+            tmdbId: number;
+        };
         /** MessageArchiveProof */
         MessageArchiveProof: {
             /** Sourcehost */
@@ -6894,11 +7414,15 @@ export interface components {
         };
         /** NotificationItem */
         NotificationItem: {
+            /** canOpen */
+            canOpen?: boolean;
             error?: components["schemas"]["Failure"] | null;
             /** Functionlabel */
             functionLabel?: string | null;
             /** Id */
             id: string;
+            /** jobId */
+            jobId?: string;
             /** Title */
             title: string;
             /** Unread */
@@ -6918,6 +7442,10 @@ export interface components {
             decisionInbox?: boolean | null;
             /** Items */
             items?: components["schemas"]["NotificationItem"][];
+            /** through */
+            through?: number;
+            /** total */
+            total?: number;
             /**
              * Unread
              * @default 0
@@ -6928,10 +7456,16 @@ export interface components {
         };
         /** NumberingAudit */
         NumberingAudit: {
+            /** checked */
+            checked?: number;
             /** Items */
             items: components["schemas"]["NumberingReview"][];
+            /** state */
+            state?: string;
             /** Total */
             total: number;
+            /** unverified */
+            unverified?: number;
         };
         /** NumberingChoice */
         NumberingChoice: {
@@ -6970,6 +7504,10 @@ export interface components {
         };
         /** NumberingReview */
         NumberingReview: {
+            /** assetId */
+            assetId?: string;
+            /** declaredEpisode */
+            declaredEpisode?: number;
             /** Declaredseason */
             declaredSeason: number;
             /** Episode */
@@ -7040,8 +7578,8 @@ export interface components {
         };
         /** PackCommit */
         PackCommit: {
-            scanId: string;
             operationId: string;
+            scanId: string;
             /** Selections */
             selections: components["schemas"]["PackSelection"][];
             /** Url */
@@ -7051,9 +7589,9 @@ export interface components {
         PackCommitResult: {
             /** Episodecount */
             episodeCount: number;
+            error: string | null;
             /** Filecount */
             fileCount: number;
-            error: string | null;
             state: string;
             /** Targetdir */
             targetDir?: string;
@@ -7341,6 +7879,17 @@ export interface components {
             /** Resourceids */
             resourceIds: string[];
         };
+        PlayerDevice: {
+            enabled: boolean;
+            id: string;
+            sessions: number;
+            username: string;
+        };
+        PlayerDeviceSecret: {
+            id: string;
+            password: string;
+            username: string;
+        };
         /** PlayerSettings */
         PlayerSettings: {
             /**
@@ -7348,6 +7897,8 @@ export interface components {
              * @default false
              */
             allowRemove?: boolean;
+            /** @default false */
+            autoFollow?: boolean;
             /** Enabled */
             enabled: boolean;
         };
@@ -7355,10 +7906,23 @@ export interface components {
         PlayerSubscriptionSettingsResponse: {
             /** Allowremove */
             allowRemove: boolean;
+            autoFollow: boolean;
             /** Enabled */
             enabled: boolean;
+            lastReceipt?: {
+                action: string;
+                createdAt: string;
+                id: string;
+                projected: boolean;
+                subscriptionStatus: string;
+            } | null;
             /** Name */
             name: string;
+            /** @enum {string} */
+            runtimeStatus: "unavailable" | "disabled" | "enabled";
+            secureTransport: boolean;
+            storedAllowRemove: boolean;
+            storedEnabled: boolean;
             /** Tokenlifetimedays */
             tokenLifetimeDays: number;
             /** Username */
@@ -7418,6 +7982,19 @@ export interface components {
             season?: number | null;
             /** Tmdbid */
             tmdbId: number;
+        };
+        PortableSettingsManifest: {
+            /** @enum {string} */
+            format: "automedia.settings.v1";
+            omissions?: {
+                configured: boolean;
+                key: string;
+                /** @enum {string} */
+                reason: "private" | "unsupported" | "not_portable" | "cleared";
+            }[];
+            settings: {
+                [key: string]: string | number | boolean;
+            };
         };
         /** Preview */
         Preview: {
@@ -8097,6 +8674,31 @@ export interface components {
             /** Filereviewscope */
             fileReviewScope?: string | null;
         };
+        SettingField: {
+            configured: boolean;
+            editable: boolean;
+            restartRequired: boolean;
+            sensitive: boolean;
+            source: string;
+            /** @enum {string} */
+            state: "unset" | "stored" | "cleared";
+            supported: boolean;
+            value?: string | number | boolean;
+        };
+        SettingsApiError: {
+            detail: string;
+        };
+        SettingsImportConfirm: {
+            /** @enum {boolean} */
+            confirm: true;
+            previewId: string;
+        };
+        SettingsImportReceipt: {
+            replayed: boolean;
+            revision: number;
+            /** @enum {string} */
+            status: "ok";
+        };
         /** SettingsInventoryConfig */
         SettingsInventoryConfig: {
             /** Bindingversion */
@@ -8111,6 +8713,32 @@ export interface components {
             source?: "filesystem";
         } & {
             [key: string]: unknown;
+        };
+        SettingsPreviewChange: {
+            after: string | number | boolean;
+            before: string | number | boolean | null;
+            /** @description A private current address or other nonportable previous value is intentionally hidden, rather than unset. */
+            beforeRedacted?: boolean;
+            key: string;
+            restartRequired: boolean;
+            supported: boolean;
+        };
+        SettingsPreviewRequest: {
+            expectedRevision: number;
+            manifest: components["schemas"]["PortableSettingsManifest"];
+            selectedKeys?: string[];
+        } | {
+            expectedRevision: number;
+            manifestText: string;
+            selectedKeys?: string[];
+        };
+        SettingsPreviewResult: {
+            changedKeys: string[];
+            changes: components["schemas"]["SettingsPreviewChange"][];
+            expectedRevision: number;
+            /** Format: date-time */
+            expiresAt: string;
+            previewId: string;
         };
         /** SettingsResponse */
         SettingsResponse: {
@@ -8258,6 +8886,8 @@ export interface components {
         };
         /** SourceNumberingProposal */
         SourceNumberingProposal: {
+            /** evidenceKind */
+            evidenceKind?: string;
             /** Pairs */
             pairs: components["schemas"]["SourceNumberingPair"][];
             /** Releaselabel */
@@ -8273,6 +8903,8 @@ export interface components {
         };
         /** SourceNumberingReviewRecord */
         SourceNumberingReviewRecord: {
+            /** absolute */
+            absolute?: boolean;
             /** Episodecount */
             episodeCount: number;
             /** Firstepisode */
@@ -8289,7 +8921,7 @@ export interface components {
         /** SourceNumberingRevoked */
         SourceNumberingRevoked: {
             /** Revoked */
-            revoked: number;
+            revoked: boolean;
         };
         /** SourceOutcome */
         SourceOutcome: {
@@ -8331,6 +8963,8 @@ export interface components {
         };
         /** StartRun */
         StartRun: {
+            /** @default false */
+            reviewOnly?: boolean;
             /** Scopetoken */
             scopeToken: string;
             /**
@@ -8383,23 +9017,60 @@ export interface components {
         };
         /** StrmOrphanItem */
         StrmOrphanItem: {
+            canPreview?: boolean;
             /** Cloudpath */
             cloudPath: string;
             /** Detectedat */
             detectedAt: string;
+            itemId?: string;
             /** Path */
             path: string;
             /** Reason */
             reason: string;
+            /** rootId */
+            rootId?: string;
+            /** scanId */
+            scanId?: string;
         } & {
             [key: string]: unknown;
         };
         /** StrmOrphanListResponse */
         StrmOrphanListResponse: {
+            /** deleteSupported */
+            deleteSupported?: boolean;
             /** Items */
             items: components["schemas"]["StrmOrphanItem"][];
+            /** protectedTotal */
+            protectedTotal?: number;
+            /**
+             * state
+             * @enum {string}
+             */
+            state?: "complete" | "unverified";
+            /** total */
+            total?: number;
+            /** truncated */
+            truncated?: boolean;
         } & {
             [key: string]: unknown;
+        };
+        StrmQuarantineHistory: {
+            items: components["schemas"]["StrmQuarantineOperation"][];
+            nextCursor?: string;
+        };
+        StrmQuarantineOperation: {
+            digest: string;
+            expiresAt: number;
+            id: string;
+            path: string;
+            /** @enum {string} */
+            state: "preview" | "moving" | "held" | "restoring" | "restored" | "review" | "rejected";
+        };
+        StrmQuarantineRestoreTicket: {
+            expiresAt: number;
+            id: string;
+            path: string;
+            ticket: string;
         };
         /** SubmitPreview */
         SubmitPreview: {
@@ -8420,8 +9091,6 @@ export interface components {
         };
         /** SubscriptionCreate */
         SubscriptionCreate: {
-            futureOnly?: boolean;
-            syncEpisodes?: boolean;
             /**
              * Aliases
              * @default
@@ -8431,6 +9100,7 @@ export interface components {
             category?: string | null;
             /** Firstairdate */
             firstAirDate?: string | null;
+            futureOnly?: boolean;
             /** Kind */
             kind: string;
             /** Originaltitle */
@@ -8450,6 +9120,7 @@ export interface components {
              * @default 1
              */
             startEpisode?: number;
+            syncEpisodes?: boolean;
             /** Title */
             title: string;
             /** Tmdbid */
@@ -8517,26 +9188,25 @@ export interface components {
         };
         /** SubscriptionDetail */
         SubscriptionDetail: {
-            syncEpisodes?: boolean;
-            airingObservation?: {
-                /** @enum {string} */
-                state: "unknown" | "partial" | "complete" | "stale";
-                /** Format: date-time */
-                asOf?: string;
-                aired: number;
-                held: number;
-                unmatchedHeld: number;
-                wholeWorkHeld: boolean;
-                reviewRequired: boolean;
-                unverifiedAiring: number;
-                unverified: number;
-                unregistered: {
-                    season: number;
-                    episode: number;
-                }[];
-            };
             /** Activetaskcount */
             activeTaskCount: number;
+            airingObservation?: {
+                aired: number;
+                /** Format: date-time */
+                asOf?: string;
+                held: number;
+                reviewRequired: boolean;
+                /** @enum {string} */
+                state: "unknown" | "partial" | "complete" | "stale";
+                unmatchedHeld: number;
+                unregistered: {
+                    episode: number;
+                    season: number;
+                }[];
+                unverified: number;
+                unverifiedAiring: number;
+                wholeWorkHeld: boolean;
+            };
             /** Aliases */
             aliases?: string | null;
             /** Archivedat */
@@ -8604,6 +9274,7 @@ export interface components {
             startEpisode?: number | null;
             /** Status */
             status?: ("not_in_library" | "partial" | "complete" | "ended" | "current_complete") | null;
+            syncEpisodes?: boolean;
             /** Tasks */
             tasks: components["schemas"]["TaskResponse"][];
             /** Title */
@@ -8816,7 +9487,6 @@ export interface components {
         };
         /** SubscriptionUpdate */
         SubscriptionUpdate: {
-            syncEpisodes?: boolean;
             /** Aliases */
             aliases?: string | null;
             /** Category */
@@ -8833,6 +9503,7 @@ export interface components {
             season?: number | null;
             /** Startepisode */
             startEpisode?: number | null;
+            syncEpisodes?: boolean;
             /** Wholeseries */
             wholeSeries?: boolean | null;
         };
@@ -9501,6 +10172,11 @@ export interface components {
         };
         /** TempImportGroup */
         TempImportGroup: {
+            canChoose?: boolean;
+            /** Canimport */
+            canImport?: boolean;
+            /** Canretry */
+            canRetry?: boolean;
             /** Candidates */
             candidates: components["schemas"]["TempImportCandidate"][];
             /** Filecount */
@@ -9525,6 +10201,11 @@ export interface components {
         };
         /** TempImportGroupDetail */
         TempImportGroupDetail: {
+            canChoose?: boolean;
+            /** Canimport */
+            canImport?: boolean;
+            /** Canretry */
+            canRetry?: boolean;
             /** Candidates */
             candidates: components["schemas"]["TempImportCandidate"][];
             /** Filecount */
@@ -9537,15 +10218,19 @@ export interface components {
             groupId: string;
             /** Jobid */
             jobId?: string | null;
+            options?: components["schemas"]["ManualImportOption"][] | null;
             /** Query */
             query: string;
             /** Reason */
             reason?: string | null;
+            retryChoice?: components["schemas"]["ManualImportChoice"] | null;
             /** Revision */
             revision: number;
             selection?: components["schemas"]["TempImportSelection"] | null;
             /** Status */
             status: string;
+            /** Transferid */
+            transferId?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -10127,6 +10812,16 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        VerifiedImportGroupCommand: {
+            episode: number;
+            fileId: string;
+            kind: string;
+            revision: number;
+            season: number;
+            tmdbId: number;
+        } | {
+            planToken: string;
+        };
         /** VideoSizeCollectionRequest */
         VideoSizeCollectionRequest: {
             /** Selectedrefs */
@@ -10605,69 +11300,83 @@ export interface components {
             /** Tmdbid */
             tmdbId: number;
         };
-        PortableSettingsManifest: {
-            /** @enum {string} */
-            format: "automedia.settings.v1";
-            settings: {
-                [key: string]: string | number | boolean;
-            };
-            omissions?: {
-                key: string;
-                configured: boolean;
-                /** @enum {string} */
-                reason: "private" | "unsupported" | "not_portable" | "cleared";
-            }[];
+        VersionRestorePreviewRequest: {
+            currentAssetId: string;
+            version: number;
+            grantVersion: number;
         };
-        SettingField: {
-            configured: boolean;
-            restartRequired: boolean;
-            sensitive: boolean;
-            source: string;
-            /** @enum {string} */
-            state: "unset" | "stored" | "cleared";
-            supported: boolean;
-            value?: string | number | boolean;
-            editable: boolean;
+        VersionRestoreCommand: {
+            operationId?: string;
+            digest: string;
+            confirm: boolean;
+            ticket?: string;
         };
-        SettingsApiError: {
-            detail: string;
-        };
-        SettingsImportConfirm: {
-            /** @enum {boolean} */
-            confirm: true;
-            previewId: string;
-        };
-        SettingsImportReceipt: {
-            replayed: boolean;
-            revision: number;
-            /** @enum {string} */
-            status: "ok";
-        };
-        SettingsPreviewChange: {
-            after: string | number | boolean;
-            before: string | number | boolean | null;
-            /** @description A private current address or other nonportable previous value is intentionally hidden, rather than unset. */
-            beforeRedacted?: boolean;
-            key: string;
-            restartRequired: boolean;
-            supported: boolean;
-        };
-        SettingsPreviewRequest: {
-            expectedRevision: number;
-            manifest: components["schemas"]["PortableSettingsManifest"];
-            selectedKeys?: string[];
-        } | {
-            expectedRevision: number;
-            manifestText: string;
-            selectedKeys?: string[];
-        };
-        SettingsPreviewResult: {
-            changedKeys: string[];
-            changes: components["schemas"]["SettingsPreviewChange"][];
-            expectedRevision: number;
-            /** Format: date-time */
+        VersionRestoreReceipt: {
+            id: string;
+            digest: string;
+            oldAssetId: string;
+            currentAssetId: string;
+            title: string;
+            oldPath: string;
+            currentPath: string;
+            assetPath: string;
             expiresAt: string;
-            previewId: string;
+            /** @enum {string} */
+            state: "preview" | "review" | "restored" | "not_executed" | "cancelled";
+            season: number;
+            episode: number;
+            /** @constant */
+            relation: "user_selected_verified_version";
+            /** @constant */
+            cloudMoved: false;
+            result?: {
+                activeAssetId: string;
+                preservedAssetId: string;
+                /** @constant */
+                protectedBackup: true;
+                isCurrent: boolean;
+                pausedRules: string[];
+                receiptDigest: string;
+            };
+        };
+        VersionCandidatePreviewRequest: {
+            fileId: string;
+            grantVersion: number;
+        };
+        VersionCandidateCommand: {
+            operationId?: string;
+            digest: string;
+            confirm: boolean;
+        };
+        VersionCandidateReceipt: {
+            id: string;
+            digest: string;
+            currentAssetId: string;
+            candidateAssetId: string;
+            remoteId: string;
+            remotePath: string;
+            expiresAt: string;
+            size: number;
+            season: number;
+            episode: number;
+            grantVersion: number;
+            /** @enum {string} */
+            state: "preview" | "registered" | "cancelled";
+            /** @constant */
+            evidenceSource: "operator_selected_file";
+            /** @constant */
+            cloudMoved: false;
+        };
+        VersionRestoreActionPreviewRequest: {
+            digest: string;
+            /** @enum {string} */
+            action: "cancel" | "reconcile";
+        };
+        VersionRestoreActionTicket: {
+            ticket: string;
+            expiresAt: string;
+            /** @enum {string} */
+            action: "cancel" | "reconcile";
         };
     };
     responses: never;
@@ -12251,6 +12960,13 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Local evidence unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     revoke_number_review_api_v1_episode_identities__tmdb_id__source_numbering_review__review_id__delete: {
@@ -12551,7 +13267,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ClearJobHistoryResponse"];
                 };
             };
         };
@@ -12571,7 +13287,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ClearFailedResponse"];
+                    "application/json": components["schemas"]["ClearJobHistoryResponse"];
                 };
             };
         };
@@ -13061,14 +13777,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Legacy player protocol not registered by the Go runtime. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
+                content?: never;
             };
         };
     };
@@ -13209,6 +13923,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -13225,20 +13940,27 @@ export interface operations {
                     "application/json": components["schemas"]["NotificationsResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description Invalid pagination */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                content?: never;
+            };
+            /** @description Local evidence unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
                 };
+                content?: never;
             };
         };
     };
     clear_api_v1_notifications_clear_post: {
         parameters: {
-            query?: never;
+            query?: {
+                through?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13258,7 +13980,9 @@ export interface operations {
     };
     mark_read_api_v1_notifications_read_post: {
         parameters: {
-            query?: never;
+            query?: {
+                through?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13273,6 +13997,78 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["NotificationAckResult"];
                 };
+            };
+        };
+    };
+    hideConsoleNotice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationAckResult"];
+                };
+            };
+            /** @description Notice not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Local store unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    readConsoleNotice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationAckResult"];
+                };
+            };
+            /** @description Notice not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Local store unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -13481,6 +14277,28 @@ export interface operations {
                     "application/json": components["schemas"]["PlayerSubscriptionSettingsResponse"];
                 };
             };
+            /** @description Stored preferences could not be read or updated. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail?: string;
+                    };
+                };
+            };
+            /** @description Store unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail?: string;
+                    };
+                };
+            };
         };
     };
     configure_api_v1_player_subscriptions_put: {
@@ -13505,13 +14323,142 @@ export interface operations {
                     "application/json": components["schemas"]["PlayerSubscriptionSettingsResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description Invalid settings. */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": {
+                        detail?: string;
+                    };
+                };
+            };
+            /** @description Stored preferences could not be read or updated. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail?: string;
+                    };
+                };
+            };
+            /** @description Player authentication and subscription runtime unavailable. No action was performed. */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code?: "player_runtime_unavailable";
+                        detail?: string;
+                    };
+                };
+            };
+            /** @description Store unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail?: string;
+                    };
+                };
+            };
+        };
+    };
+    player_devices_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlayerDevice"][];
+                };
+            };
+        };
+    };
+    player_device_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    username: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlayerDeviceSecret"];
+                };
+            };
+        };
+    };
+    player_device_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        status: string;
+                    };
+                };
+            };
+        };
+    };
+    player_device_rotate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlayerDeviceSecret"];
                 };
             };
         };
@@ -13525,13 +14472,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Player authentication and subscription runtime unavailable. No action was performed. */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["StatusResult"];
+                    "application/json": {
+                        /** @enum {string} */
+                        code?: "player_runtime_unavailable";
+                        detail?: string;
+                    };
                 };
             };
         };
@@ -14025,6 +14976,13 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Local evidence unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     confirm_review_api_v1_resources__resource_id__source_numbering_review_put: {
@@ -14059,6 +15017,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Local evidence unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -14380,6 +15345,236 @@ export interface operations {
             };
         };
     };
+    export_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PortableSettingsManifest"];
+                };
+            };
+            /** @description 需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要 CSRF 校验 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+        };
+    };
+    apply_settings_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsImportConfirm"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsImportReceipt"];
+                };
+            };
+            /** @description 确认无效 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要 CSRF 校验 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 预览过期或版本冲突 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 预览失效 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 请求过大 */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+        };
+    };
+    preview_settings_import: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsPreviewResult"];
+                };
+            };
+            /** @description 设置无效 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 需要 CSRF 校验 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置版本已变化 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 请求过大 */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 缺少配置版本 */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 预览数量已满 */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+            /** @description 配置不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApiError"];
+                };
+            };
+        };
+    };
     test_pansou_api_v1_settings_test_pansou_post: {
         parameters: {
             query?: never;
@@ -14596,14 +15791,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Legacy player protocol not registered by the Go runtime. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
+                content?: never;
             };
         };
     };
@@ -14618,23 +15811,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Legacy player protocol not registered by the Go runtime. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -14649,23 +15831,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Legacy player protocol not registered by the Go runtime. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -14680,23 +15851,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Legacy player protocol not registered by the Go runtime. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -14855,14 +16015,19 @@ export interface operations {
                     "application/json": components["schemas"]["NumberingAudit"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description Invalid pagination */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                content?: never;
+            };
+            /** @description Local evidence unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
                 };
+                content?: never;
             };
         };
     };
@@ -15769,6 +16934,231 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    orphanQuarantine_list: {
+        parameters: {
+            query?: {
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current local operation, not proof of a cloud change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineHistory"];
+                };
+            };
+            /** @description Unverified binding or conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    orphanQuarantine_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    itemId: string;
+                    rootId: string;
+                    scanId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Current local operation, not proof of a cloud change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineOperation"];
+                };
+            };
+            /** @description Unverified binding or conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    orphanQuarantine_confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    confirm: boolean;
+                    digest: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Current local operation, not proof of a cloud change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineOperation"];
+                };
+            };
+            /** @description Current local operation, not proof of a cloud change */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineOperation"];
+                };
+            };
+            /** @description Unverified binding or conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    orphanQuarantine_reconcile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    digest: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Current local operation, not proof of a cloud change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineOperation"];
+                };
+            };
+            /** @description Unverified binding or conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    orphanQuarantine_restore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    confirm: boolean;
+                    digest: string;
+                    ticket: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Current local operation, not proof of a cloud change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineOperation"];
+                };
+            };
+            /** @description Current local operation, not proof of a cloud change */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineOperation"];
+                };
+            };
+            /** @description Unverified binding or conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    orphanQuarantine_restorePreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    digest: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Current local operation, not proof of a cloud change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StrmQuarantineRestoreTicket"];
+                };
+            };
+            /** @description Unverified binding or conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -17189,23 +18579,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
-            202: {
+            /** @description Historical preview is read-only; use current import run */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -17231,6 +18610,13 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Historical receipt known but details unavailable */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -17258,23 +18644,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Historical preview is read-only; use current import run */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -17441,7 +18816,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ImportGroup"];
+                "application/json": components["schemas"]["VerifiedImportGroupCommand"];
             };
         };
         responses: {
@@ -17453,6 +18828,56 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TempImportGroupImportResult"];
                 };
+            };
+            /** @description Unverified, expired, or changed scope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    manual_import_review_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualImportReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualImportReviewResult"];
+                };
+            };
+            /** @description Unverified, expired, or changed scope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -17475,7 +18900,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifiedImportGroupCommand"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {
@@ -17485,6 +18914,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TempImportGroupRetryResult"] | components["schemas"]["AsyncJobAccepted"];
                 };
+            };
+            /** @description Unverified, expired, or changed scope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -17651,17 +19087,139 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AssetAuthorityReceipt"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description Evidence, authorization or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    asset_authority_receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["AssetAuthorityReceipt"];
                 };
+            };
+            /** @description Evidence, authorization or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    asset_authority_binding_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssetAuthorityPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetAuthorityPreview"];
+                };
+            };
+            /** @description Evidence, authorization or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    asset_authority_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssetAuthorityRevoke"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetAuthorityReceipt"];
+                };
+            };
+            /** @description Evidence, authorization or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -18837,233 +20395,446 @@ export interface operations {
             };
         };
     };
-    export_settings: {
+    version_restore_preview: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionRestorePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Version operation receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version operation receipt */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version or evidence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_restore_confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionRestoreCommand"];
+            };
+        };
+        responses: {
+            /** @description Version operation receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version operation receipt */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version or evidence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_restore_receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description 成功 */
+            /** @description Version operation receipt */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PortableSettingsManifest"];
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
                 };
             };
-            /** @description 需要登录 */
-            401: {
+            /** @description Version operation receipt */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
                 };
             };
-            /** @description 需要 CSRF 校验 */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
-            };
-            /** @description 配置不可用 */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
-            };
-        };
-    };
-    apply_settings_import: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SettingsImportConfirm"];
-            };
-        };
-        responses: {
-            /** @description 成功 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsImportReceipt"];
-                };
-            };
-            /** @description 确认无效 */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
-            };
-            /** @description 需要登录 */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
-            };
-            /** @description 需要 CSRF 校验 */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
-            };
-            /** @description 预览过期或版本冲突 */
+            /** @description Version or evidence conflict */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
+                content?: never;
             };
-            /** @description 预览失效 */
-            410: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
-            };
-            /** @description 请求过大 */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
-            };
-            /** @description 配置不可用 */
+            /** @description Could not verify result */
             503: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
+                content?: never;
             };
         };
     };
-    preview_settings_import: {
+    version_restore_reconcile: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SettingsPreviewRequest"];
+                "application/json": components["schemas"]["VersionRestoreCommand"];
             };
         };
         responses: {
-            /** @description 成功 */
+            /** @description Version operation receipt */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SettingsPreviewResult"];
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
                 };
             };
-            /** @description 设置无效 */
-            400: {
+            /** @description Version operation receipt */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
                 };
             };
-            /** @description 需要登录 */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
-            };
-            /** @description 需要 CSRF 校验 */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
-            };
-            /** @description 配置版本已变化 */
+            /** @description Version or evidence conflict */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
+                content?: never;
             };
-            /** @description 请求过大 */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
-            };
-            /** @description 缺少配置版本 */
-            428: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
-            };
-            /** @description 预览数量已满 */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
-                };
-            };
-            /** @description 配置不可用 */
+            /** @description Could not verify result */
             503: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["SettingsApiError"];
+                content?: never;
+            };
+        };
+    };
+    version_restore_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionRestoreCommand"];
+            };
+        };
+        responses: {
+            /** @description Version operation receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
                 };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version operation receipt */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreReceipt"];
+                };
+            };
+            /** @description Version or evidence conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_candidate_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionCandidatePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Evidence-bound operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionCandidateReceipt"];
+                };
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_candidate_register: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionCandidateCommand"];
+            };
+        };
+        responses: {
+            /** @description Evidence-bound operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionCandidateReceipt"];
+                };
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_candidate_receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Evidence-bound operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionCandidateReceipt"];
+                };
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_candidate_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionCandidateCommand"];
+            };
+        };
+        responses: {
+            /** @description Evidence-bound operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionCandidateReceipt"];
+                };
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    version_restore_action_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionRestoreActionPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Evidence-bound operation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionRestoreActionTicket"];
+                };
+            };
+            /** @description Evidence or operation conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

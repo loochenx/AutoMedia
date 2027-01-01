@@ -28,12 +28,16 @@ type writeReq struct {
 // SingleWriterPool wraps a SQLite database with concurrent read connections
 // and a bounded single-writer goroutine to eliminate "database is locked" errors.
 type SingleWriterPool struct {
-	name     string
-	readDB   *sql.DB
-	writeDB  *sql.DB
-	writeCh  chan writeReq
-	closed   atomic.Bool
-	wg       sync.WaitGroup
+	name    string
+	readDB  *sql.DB
+	writeDB *sql.DB
+	writeCh chan writeReq
+	closed  atomic.Bool
+	wg      sync.WaitGroup
+	// Background projectors terminate with store shutdown. Guard enqueue/close
+	// so their bounded writes cannot race closing the writer channel.
+	submitMu sync.RWMutex
+	done     chan struct{}
 }
 
 func NewSingleWriterPool(name string, readDB, writeDB *sql.DB, queueSize int) *SingleWriterPool {
@@ -45,6 +49,7 @@ func NewSingleWriterPool(name string, readDB, writeDB *sql.DB, queueSize int) *S
 		readDB:  readDB,
 		writeDB: writeDB,
 		writeCh: make(chan writeReq, queueSize),
+		done:    make(chan struct{}),
 	}
 	p.wg.Add(1)
 	go p.writeLoop()
@@ -84,8 +89,11 @@ func (p *SingleWriterPool) execTx(ctx context.Context, fn func(ctx context.Conte
 }
 
 // Write serializes a mutating transaction through the bounded single-writer queue.
+func (p *SingleWriterPool) Done() <-chan struct{} { return p.done }
 func (p *SingleWriterPool) Write(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx) error) error {
+	p.submitMu.RLock()
 	if p.closed.Load() {
+		p.submitMu.RUnlock()
 		return ErrClosed
 	}
 	req := writeReq{
@@ -95,9 +103,12 @@ func (p *SingleWriterPool) Write(ctx context.Context, fn func(ctx context.Contex
 	}
 	select {
 	case p.writeCh <- req:
+		p.submitMu.RUnlock()
 	case <-ctx.Done():
+		p.submitMu.RUnlock()
 		return ctx.Err()
 	default:
+		p.submitMu.RUnlock()
 		return ErrWriteQueueFull
 	}
 	select {
@@ -121,10 +132,14 @@ func (p *SingleWriterPool) Checkpoint(ctx context.Context) error {
 
 // Close drains all queued writes, checkpoints WAL, and closes underlying pools.
 func (p *SingleWriterPool) Close(ctx context.Context) error {
+	p.submitMu.Lock()
 	if p.closed.Swap(true) {
+		p.submitMu.Unlock()
 		return nil
 	}
+	close(p.done)
 	close(p.writeCh)
+	p.submitMu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		p.wg.Wait()
@@ -150,11 +165,23 @@ func (p *SingleWriterPool) Close(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// SourceRequestScope is process memory shared by all provider-access facades
+// over one open DualStore. Durable protection still lives in runtime.db.
+// Failed is accessed only while holding Mu: a failed protection write cannot
+// be bypassed by opening another API or scheduler facade in the same process.
+type SourceRequestScope struct {
+	Mu     sync.Mutex
+	Failed bool
+}
+
 // DualStore separates high-value cold state (core.db) from regenerable hot state (runtime.db).
 type DualStore struct {
-	Core    *SingleWriterPool
-	Runtime *SingleWriterPool
+	Core           *SingleWriterPool
+	Runtime        *SingleWriterPool
+	sourceRequests SourceRequestScope
 }
+
+func (ds *DualStore) SourceRequests() *SourceRequestScope { return &ds.sourceRequests }
 
 // PruneBackups retains only the newest keepCount backup files matching prefix in dir.
 func PruneBackups(dir, prefix string, keepCount int) ([]string, error) {

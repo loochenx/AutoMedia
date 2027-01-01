@@ -393,8 +393,12 @@ func TestCandidateAndResourcePanSouErrorsNeverExposeCredentials(t *testing.T) {
 					t.Fatalf("wrong or unsafe PanSou response (%s, %d)", p.path, w.Code)
 				}
 			}
-			if hits.Load() != 3 {
-				t.Fatalf("unexpected request count %d", hits.Load())
+			wantRequests := int32(3)
+			if tc.name == "envelope rate" || tc.name == "HTTP rate" {
+				wantRequests = 1
+			}
+			if hits.Load() != wantRequests {
+				t.Fatalf("unexpected request count %d, want %d", hits.Load(), wantRequests)
 			}
 			var state string
 			if e := d.Runtime.ReadDB().QueryRowContext(ctx, "SELECT link_state FROM discovered_resource WHERE id='fixture-res'").Scan(&state); e != nil {

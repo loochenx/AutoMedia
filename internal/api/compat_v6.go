@@ -2,7 +2,9 @@ package api
 
 import (
 	"automedia/internal/pipeline"
+	"automedia/internal/resourcehealth"
 	"automedia/internal/runtime/airing"
+	"automedia/internal/runtime/orchestrator"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -98,9 +100,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps", s.withV6Auth(s.handleV6SubscriptionGaps))
 	s.mux.HandleFunc("POST /api/v1/subscriptions/gaps/refresh", s.withV6Auth(s.handleV6SubscriptionGapsRefresh))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps/refresh/{request_id}", s.withV6Auth(s.handleV6GapRefreshReceipt))
-	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps/numbering-audit", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "total": 0})
-	}))
+	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps/numbering-audit", s.withV6Auth(s.handleNumberingAudit))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionDetail))
 	s.mux.HandleFunc("PUT /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionUpdate))
 	s.mux.HandleFunc("DELETE /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionArchive))
@@ -119,9 +119,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/prewarm", s.withV6Auth(s.handleV6SubscriptionPrewarm))
 
 	s.mux.HandleFunc("POST /api/v1/resources/{id}/bind-media", s.withV6Auth(s.bindMedia))
-	s.mux.HandleFunc("PUT /api/v1/resources/{id}/source-numbering-review", s.withV6Auth(func(w http.ResponseWriter, r *http.Request) {
-		problem(w, 422, "没有可核实的来源编号提案，未修改映射")
-	}))
+	s.mux.HandleFunc("PUT /api/v1/resources/{id}/source-numbering-review", s.withV6Auth(s.confirmSourceNumbering))
 	s.mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.withV6Auth(s.cancelScan))
 	s.mux.HandleFunc("POST /api/v1/jobs/{id}/retry", s.withV6Auth(s.retryJob))
 	s.mux.HandleFunc("POST /api/v1/library/{id}/scrape", s.withV6Auth(s.scrapeMedia))
@@ -799,11 +797,11 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 		"lastCheckedAt": nil,
 		"errorCode":     nil,
 	}
-	if s.psClient != nil && s.psClient.BaseURL() != "" {
+	if client := s.getPansouClient(); client != nil && client.BaseURL() != "" {
 		pansouConn["configured"] = true
 		pansouConn["lastCheckedAt"] = time.Now().UTC().Format(time.RFC3339)
 		probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		info, err := s.psClient.HealthDetails(probeCtx)
+		info, err := s.sourceRuntime().ProbePanSou(probeCtx, client)
 		cancel()
 		if err == nil {
 			pansouConn["healthy"] = true
@@ -812,7 +810,13 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 			pansouConn["pluginCount"] = info.PluginCount
 			pansouConn["channelCount"] = info.ChannelCount
 		} else {
-			pansouConn["errorCode"] = "unreachable"
+			if errors.Is(err, orchestrator.ErrSourceProtection) {
+				pansouConn["errorCode"] = "source_protected"
+			} else if errors.Is(err, orchestrator.ErrSourceBusy) {
+				pansouConn["errorCode"] = "source_busy"
+			} else {
+				pansouConn["errorCode"] = "unreachable"
+			}
 		}
 	}
 	tmdbConfigured := s.getTMDBClient() != nil
@@ -1005,11 +1009,13 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	presentCount := 0
 	missingCount := 0
 	expectedCount := 0
+	inventoryState, inventoryScans := s.subscriptionInventory(r.Context())
 	epRows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `WITH `+catalogViews+` SELECT e.id,e.season_number,e.episode_number,e.title,e.air_date,
  CASE WHEN NOT coalesce(`+validAirDateSQL+`,0) THEN 'unknown' WHEN e.air_date<=? THEN 'due' ELSE 'scheduled' END,
+ EXISTS(SELECT 1 FROM media_asset a JOIN inventory_asset f ON f.asset_id=a.id AND f.path=a.strm_path WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='active' AND f.state='present' AND f.scan_id IN (SELECT value FROM json_each(?))),
  `+activeInventorySQL+`,EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status='unverified'), `+pipeline.HistoricalHoldSQL+`
  FROM subscription s JOIN subscription_display_episodes e ON e.work_id=s.work_id AND `+visibleToSub+`
- WHERE s.id=? AND (?='movie' OR (`+matchesScopeSQL+`)) ORDER BY e.season_number,e.episode_number`, libraryToday(), id, mediaType)
+ WHERE s.id=? AND (?='movie' OR (`+matchesScopeSQL+`)) ORDER BY e.season_number,e.episode_number`, libraryToday(), inventoryScans, id, mediaType)
 	if qErr != nil {
 		libraryReadError(w)
 		return
@@ -1018,8 +1024,8 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 	for epRows.Next() {
 		var epID, epTitle, airDate, airState string
 		var sn, en int
-		var present, unverified, held bool
-		if err := epRows.Scan(&epID, &sn, &en, &epTitle, &airDate, &airState, &present, &unverified, &held); err != nil {
+		var present, registered, unverified, held bool
+		if err := epRows.Scan(&epID, &sn, &en, &epTitle, &airDate, &airState, &present, &registered, &unverified, &held); err != nil {
 			libraryReadError(w)
 			return
 		}
@@ -1027,8 +1033,10 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		if present {
 			presentCount++
 			status, inv = "completed", "present"
-		} else if unverified {
+		} else if unverified || registered {
 			status, inv = "unverified", "unverified"
+		} else if inventoryState != "current" {
+			status, inv = "unverified", "unknown"
 		} else if airState == "scheduled" {
 			status = "not_aired"
 		} else if airState == "unknown" {
@@ -1036,12 +1044,12 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		}
 		if airState == "due" {
 			expectedCount++
-			if !present {
+			if inv == "missing" {
 				missingCount++
 			}
 		}
 		var taskIDVal any
-		if ord, ok := episodeOrderMap[epID]; ok && !present {
+		if ord, ok := episodeOrderMap[epID]; ok && !registered {
 			taskIDVal = ord["id"]
 			if st, _ := ord["status"].(string); st != "" {
 				status = st
@@ -1053,7 +1061,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		row := map[string]any{"season": sn, "episode": en, "title": epTitle, "airDate": airDate, "aired": airState == "due", "airState": airState, "inventoryState": inv, "status": status, "taskId": taskIDVal}
 		// Carry the persisted hold, not a guess based on a synthetic ID or a missing date.
 		// Preserve the actual task status and inventory fact independently of the hold.
-		if held && !present && airState == "due" {
+		if held && !registered && airState == "due" {
 			row["watchReason"] = "historical_transfer"
 			row["functionLabel"] = historicalGapReason
 		}
@@ -1096,7 +1104,7 @@ func (s *Server) handleV6SubscriptionDetail(w http.ResponseWriter, r *http.Reque
 		"enabled":         status == "active",
 		"status":          status,
 		"archivedAt":      archivedAtValue(status, updatedAt),
-		"inventoryState":  "current",
+		"inventoryState":  inventoryState,
 		"posterURL":       formatPosterURL(posterPath),
 		"episodes":        episodes,
 		"tasks":           tasksList,
@@ -1417,45 +1425,34 @@ func (s *Server) handleV6SubscriptionSiblings(w http.ResponseWriter, r *http.Req
 	WriteJSON(w, http.StatusOK, map[string]any{"siblings": siblings})
 }
 
-func (s *Server) handleV6JobsSummary(w http.ResponseWriter, _ *http.Request) {
-	counts := map[string]int{
-		"queued":          0,
-		"running":         0,
-		"waitingUser":     0,
-		"waitingResource": 0,
-		"waitingRetry":    0,
-		"succeeded":       0,
-		"failed":          0,
-		"cancelled":       0,
-		"active":          0,
-		"attention":       0,
+func (s *Server) handleV6JobsSummary(w http.ResponseWriter, r *http.Request) {
+	counts := map[string]int{"queued": 0, "running": 0, "waitingUser": 0, "waitingResource": 0, "waitingRetry": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "active": 0, "attention": 0}
+	if s.store == nil || s.store.Runtime == nil {
+		jobReadError(w)
+		return
 	}
-	if s.store != nil && s.store.Runtime != nil {
-		rows, err := s.store.Runtime.ReadDB().Query(`SELECT status, COUNT(*) FROM job_run GROUP BY status`)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var st string
-				var cnt int
-				if rows.Scan(&st, &cnt) == nil {
-					if _, ok := counts[st]; ok {
-						counts[st] += cnt
-					}
-					if st == "queued" || st == "running" {
-						counts["active"] += cnt
-					}
-					if st == "failed" {
-						counts["attention"] += cnt
-					}
-				}
-			}
+	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `SELECT status, COUNT(*) FROM job_run WHERE `+visibleJobHistory+` GROUP BY status`)
+	if err != nil {
+		jobReadError(w)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var st string
+		var n int
+		if err := rows.Scan(&st, &n); err != nil {
+			jobReadError(w)
+			return
 		}
+		counts[st] = n
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"counts":            counts,
-		"decisionInbox":     true,
-		"decisionDeepLinks": true,
-	})
+	if rows.Err() != nil {
+		jobReadError(w)
+		return
+	}
+	counts["active"] = counts["queued"] + counts["running"]
+	counts["attention"] = counts["failed"]
+	WriteJSON(w, 200, map[string]any{"counts": counts, "clearableCount": counts["succeeded"] + counts["cancelled"], "clearableFailedCount": counts["failed"], "decisionInbox": true, "decisionDeepLinks": true})
 }
 
 func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string) map[string]any {
@@ -1473,11 +1470,17 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 		}
 	}
 	switch kind {
-	case "subscription_reconcile":
+	case "resource_refresh":
+		module, function, title = "resources", "resource.refresh", "资源刷新"
+		summary, _ = payload["summary"].(string)
+	case "player_subscription_change":
+		module, function, title = "subscriptions", "player.subscription", "播放器订阅变更"
+		summary, _ = payload["summary"].(string)
+	case "subscription_reconcile", "resource_refresh_item":
 		module = "subscriptions"
 		function = "reconcile"
 		label := "订阅对账"
-		if source == "prewarm" {
+		if source == "prewarm" || kind == "resource_refresh_item" {
 			function = "prewarm"
 			label = "资源预热"
 		}
@@ -1490,7 +1493,10 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 				planned, _ := payload["planned_orders"].(float64)
 				summary = fmt.Sprintf("库中 %d 集，待补 %d 集", int(present), int(planned))
 				pansouHits, hasHits := payload["pansou_hits"].(float64)
-				if hasHits && (pansouHits > 0 || source == "prewarm") {
+				if rs, ok := payload["source_results"].([]any); ok && len(rs) > 0 && pansouHits == 0 {
+					matched, _ := payload["matched_hits"].(float64)
+					summary += fmt.Sprintf(" · 识别命中 %d 条", int(matched))
+				} else if hasHits && (pansouHits > 0 || source == "prewarm") {
 					matched, _ := payload["matched_hits"].(float64)
 					blocked, _ := payload["blocked_hits"].(float64)
 					summary += fmt.Sprintf(" · 盘搜 %d 条（命中 %d，拦截 %d）", int(pansouHits), int(matched), int(blocked))
@@ -1528,6 +1534,10 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 				summary = fmt.Sprintf("%d 部作品 · %d 条活跃资产", int(works), int(assets))
 			}
 		}
+	case "telegram_access_codes_backfill":
+		module, title = "resources", "回填 Telegram 提取码"
+	case "telegram_access_codes_reconcile":
+		module, title = "resources", "复核 Telegram 提取码"
 	case "confirm_file":
 		module = "subscriptions"
 		title = "核验原文件并入库"
@@ -1537,9 +1547,14 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 	case "pack_delivery":
 		module = "subscriptions"
 		title = "转存已确认文件"
+	case "temp_import_group_action":
+		module, title = "library", "人工入库 · 指定文件"
 	case "temp_import_run":
 		module = "library"
 		title = "人工入库"
+	case "episode_identity_sync":
+		module, function, title = "system", "sync", "同步编号资料"
+		summary, _ = payload["summary"].(string)
 	case "library_scrape":
 		module = "library"
 		title = "更新 TMDB 资料"
@@ -1638,74 +1653,20 @@ func (s *Server) handleV6LibraryScan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleV6JobDetail(w http.ResponseWriter, r *http.Request) {
-	jobID := strings.TrimSpace(r.PathValue("id"))
-	rawID := strings.TrimPrefix(jobID, "job:")
-	if s.store == nil || s.store.Runtime == nil || rawID == "" {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "作业不存在"})
-		return
-	}
-	var id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string
-	err := sql.ErrNoRows
-	if !strings.HasPrefix(jobID, "media:") {
-		err = s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-			`SELECT id, lane, job_kind, status, COALESCE(payload_json, '{}'), COALESCE(last_error, ''), created_at, updated_at FROM job_run`+lookupJobSQL,
-			rawID, jobID, rawID,
-		).Scan(&id, &lane, &kind, &status, &payloadJSON, &lastErr, &createdAt, &updatedAt)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		WriteJSON(w, 503, map[string]string{"detail": "暂时无法读取作业"})
+	row, err := s.readTrackedJob(r.Context(), strings.TrimSpace(r.PathValue("id")), true)
+	if errors.Is(err, sql.ErrNoRows) {
+		WriteJSON(w, 404, map[string]string{"detail": "作业不存在"})
 		return
 	}
 	if err != nil {
-		if strings.HasPrefix(jobID, "media:") || strings.HasPrefix(jobID, "job:") {
-			if tc, ok := s.resolveTaskContext(r.Context(), jobID); ok && tc.HasOrderRow {
-				item := s.formatTaskObject(tc)
-				item["id"] = jobID
-				item["module"] = "media"
-				item["kind"] = "acquisition_order"
-				item["domainTaskId"] = tc.ID
-				item["state"] = tc.Status
-				item["summary"] = tc.FailureReason
-				item["pipelineState"] = tc.Status
-				item["pipelineStage"] = tc.Stage
-				item["source"] = "subscription"
-				item["events"] = []any{}
-				WriteJSON(w, http.StatusOK, item)
-				return
-			}
-		}
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "作业不存在"})
+		jobReadError(w)
 		return
 	}
-	item := formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt)
-	var payload map[string]any
-	_ = json.Unmarshal([]byte(payloadJSON), &payload)
-	if kind == "pack_scan" || kind == "temp_import_run" || kind == "pack_delivery" {
-		payload = nil
-	}
-	item["result"] = payload
-	WriteJSON(w, http.StatusOK, item)
+	WriteJSON(w, 200, row)
 }
 
 func (s *Server) handleV6JobsClearCompleted(w http.ResponseWriter, r *http.Request) {
-	if s.store == nil || s.store.Runtime == nil {
-		WriteJSON(w, http.StatusOK, map[string]any{"deleted": 0})
-		return
-	}
-	var deleted int64
-	err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM job_run WHERE status IN ('succeeded', 'cancelled')`)
-		if err != nil {
-			return err
-		}
-		deleted, _ = res.RowsAffected()
-		return nil
-	})
-	if err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+	s.hideTerminalJobHistory(w, r, false)
 }
 
 func resourceState(state string) string {
@@ -1734,11 +1695,22 @@ func checkerType(linkType string) string {
 	}
 }
 
+// A verified work projection and its identical raw Telegram resource are
+// separate durable rows but not two choices in the global catalog. Hide only
+// the exact metadata duplicate. IDs and detail endpoints remain addressable.
+const resourceGlobalProjection = `NOT (discovered_resource.provider='telegram' AND discovered_resource.work_id='' AND EXISTS(
+    SELECT 1 FROM discovered_resource p
+    WHERE p.work_id!='' AND p.provider=discovered_resource.provider AND p.source_name=discovered_resource.source_name
+      AND p.share_url=discovered_resource.share_url AND p.access_code=discovered_resource.access_code
+      AND p.title=discovered_resource.title AND p.link_type=discovered_resource.link_type
+      AND p.link_state=discovered_resource.link_state AND p.matched=1 AND p.blocked=0
+ ))`
+
 func (s *Server) loadResourceStatsSummary(ctx context.Context) map[string]any {
 	var total, available, unchecked, suspected, invalid int
 	var latestAt any
 	if s.store != nil && s.store.Runtime != nil {
-		rows, err := s.store.Runtime.ReadDB().QueryContext(ctx, `SELECT link_state, COUNT(*) FROM discovered_resource GROUP BY link_state`)
+		rows, err := s.store.Runtime.ReadDB().QueryContext(ctx, `SELECT `+resourcehealth.StateExpr+`, COUNT(*) FROM discovered_resource WHERE `+resourceGlobalProjection+` GROUP BY 1`)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -1760,7 +1732,7 @@ func (s *Server) loadResourceStatsSummary(ctx context.Context) map[string]any {
 			}
 		}
 		var maxTS sql.NullString
-		if s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT MAX(updated_at) FROM discovered_resource`).Scan(&maxTS) == nil && maxTS.Valid {
+		if s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT MAX(updated_at) FROM discovered_resource WHERE `+resourceGlobalProjection).Scan(&maxTS) == nil && maxTS.Valid {
 			latestAt = maxTS.String
 		}
 
@@ -1814,6 +1786,9 @@ func (s *Server) handleV6ResourcesList(w http.ResponseWriter, r *http.Request) {
 		linkState = "suspected"
 	}
 	where := "WHERE 1=1"
+	if workIDFilter == "" {
+		where += " AND " + resourceGlobalProjection
+	}
 	args := make([]any, 0)
 	if q != "" {
 		where += " AND (title LIKE ? OR work_title LIKE ? OR share_url LIKE ?)"
@@ -1831,7 +1806,7 @@ func (s *Server) handleV6ResourcesList(w http.ResponseWriter, r *http.Request) {
 		args = append(args, provider)
 	}
 	if linkState != "" && linkState != "all" {
-		where += " AND link_state = ?"
+		where += " AND " + resourcehealth.StateExpr + " = ?"
 		args = append(args, linkState)
 	}
 	if workIDFilter != "" {
@@ -1845,7 +1820,7 @@ func (s *Server) handleV6ResourcesList(w http.ResponseWriter, r *http.Request) {
 	queryArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
 		SELECT id, work_id, work_title, title, share_url, access_code, link_type, provider, source_name,
-		       matched, blocked, resolve_reason, coverage_label, link_state, published_at, updated_at
+		       matched, blocked, resolve_reason, coverage_label, `+resourcehealth.StateExpr+`, published_at, updated_at
 		FROM discovered_resource `+where+`
 		ORDER BY matched DESC, blocked ASC, updated_at DESC, id ASC
 		LIMIT ? OFFSET ?
@@ -1945,7 +1920,7 @@ func (s *Server) handleV6ResourceDetail(w http.ResponseWriter, r *http.Request) 
 	var matched, blocked int
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `
 		SELECT id, work_id, work_title, title, share_url, access_code, link_type, provider, source_name,
-		       matched, blocked, resolve_reason, coverage_label, link_state, published_at, checked_at, updated_at
+		       matched, blocked, resolve_reason, coverage_label, `+resourcehealth.StateExpr+`, published_at, checked_at, updated_at
 		FROM discovered_resource WHERE id = ?
 	`, resID).Scan(&id, &workID, &workTitle, &title, &shareURL, &accessCode, &linkType, &prov, &sourceName, &matched, &blocked, &reason, &cov, &state, &pubAt, &checkedAt, &updatedAt)
 	if err != nil {
@@ -2115,7 +2090,8 @@ func (s *Server) handleV6ResourceEpisodeResolution(w http.ResponseWriter, r *htt
 }
 
 func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) {
-	if s.psClient == nil || s.store == nil || s.store.Runtime == nil {
+	client := s.getPansouClient()
+	if client == nil || s.store == nil || s.store.Runtime == nil {
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "盘搜校验服务未就绪"})
 		return
 	}
@@ -2151,7 +2127,7 @@ func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) 
 		}
 	} else {
 		rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(),
-			`SELECT id, share_url, link_type FROM discovered_resource WHERE link_state = 'unchecked' ORDER BY matched DESC, updated_at DESC LIMIT ?`,
+			`SELECT id, share_url, link_type FROM discovered_resource WHERE `+resourcehealth.StateExpr+` = 'unchecked' ORDER BY matched DESC, updated_at DESC LIMIT ?`,
 			limit,
 		)
 		if err == nil {
@@ -2173,79 +2149,45 @@ func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) 
 	checkReq := make([]map[string]string, 0, len(targets))
 	urlToID := make(map[string]string, len(targets))
 	for _, t := range targets {
+		if _, seen := urlToID[t.URL]; seen {
+			continue
+		}
 		checkReq = append(checkReq, map[string]string{"url": t.URL, "type": checkerType(t.Type)})
 		urlToID[t.URL] = t.ID
 	}
 
+	var version *resourcehealth.Version
+	if strings.HasSuffix(r.URL.Path, "/recheck-permanent") {
+		if len(ids) != 1 || len(targets) != 1 {
+			WriteJSON(w, 400, map[string]string{"detail": "请选择一个失效资源"})
+			return
+		}
+		v, e := resourcehealth.Snapshot(r.Context(), s.store.Runtime.ReadDB(), targets[0].URL)
+		if e != nil {
+			WriteJSON(w, 503, map[string]string{"detail": "无法核对链接失效记录"})
+			return
+		}
+		version = &v
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	results, err := s.psClient.CheckLinks(ctx, checkReq)
+	results, err := s.sourceRuntime().CheckPanSouLinks(ctx, client, checkReq)
 	if err != nil {
 		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "链接校验失败：" + pansouOperationError(err)})
 		return
 	}
 
-	now := time.Now().UTC().Format(time.RFC3339)
-	available := 0
-	invalid := 0
-	_ = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		for _, res := range results {
-			newState := "unchecked"
-			switch strings.ToLower(res.State) {
-			case "ok", "valid", "available":
-				newState = "available"
-				available++
-			case "bad", "invalid", "dead":
-				newState = "permanent_invalid"
-				invalid++
-				_, _ = tx.ExecContext(ctx,
-					`INSERT OR REPLACE INTO link_negative_cache (canonical_link_key, reason_code, expires_at, created_at) VALUES (?, 'pansou_dead', NULL, ?)`,
-					res.URL, now,
-				)
-			case "locked", "uncertain":
-				newState = "suspected"
-			}
-			if rid, ok := urlToID[res.URL]; ok {
-				_, _ = tx.ExecContext(ctx,
-					`UPDATE discovered_resource SET link_state = ?, checked_at = ?, updated_at = ? WHERE id = ?`,
-					newState, now, now, rid,
-				)
-			}
-		}
-		return nil
-	})
+	results, available, invalid, err := s.recordLinkChecks(r.Context(), results, urlToID, version)
+	if err != nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "无法保存链接检查结果"})
+		return
+	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"checked":   len(results),
 		"available": available,
 		"invalid":   invalid,
 		"results":   results,
-	})
-}
-
-func (s *Server) handleV6Notifications(w http.ResponseWriter, _ *http.Request) {
-	conditions := make([]map[string]any, 0)
-	if s.panCoord != nil && s.panCoord.State().Open {
-		conditions = append(conditions, map[string]any{
-			"id":      "pan115:global:circuit",
-			"tone":    "warning",
-			"message": "115 触发风控冷却，后台请求已暂停",
-			"href":    "/config?tab=115",
-		})
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"items":             []any{},
-		"unreadCount":       0,
-		"conditions":        conditions,
-		"decisionInbox":     true,
-		"decisionDeepLinks": true,
-	})
-}
-
-func (s *Server) handleV6NotificationsAck(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"status":      "ok",
-		"unreadCount": 0,
 	})
 }
 

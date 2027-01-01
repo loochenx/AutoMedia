@@ -1,6 +1,7 @@
 package api
 
 import (
+	"automedia/internal/resourcehealth"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -217,9 +218,9 @@ func (s *Server) queryCatalogCandidatesForWork(ctx context.Context, workID strin
 		return out
 	}
 	rows, err := s.store.Runtime.ReadDB().QueryContext(ctx, `
-		SELECT id, title, share_url, access_code, link_type, source_name, link_state, matched
+		SELECT id, title, share_url, access_code, link_type, source_name, `+resourcehealth.StateExpr+`, matched
 		FROM discovered_resource
-		WHERE work_id = ? AND blocked = 0 AND link_state NOT IN ('invalid', 'expired', 'dead')
+		WHERE work_id = ? AND blocked = 0 AND `+resourcehealth.StateExpr+` NOT IN ('invalid', 'expired', 'dead')
 		ORDER BY matched DESC, updated_at DESC
 		LIMIT 50
 	`, workID)
@@ -402,14 +403,14 @@ func (s *Server) handleV6UpgradeItemAcquisitionPreview(w http.ResponseWriter, r 
 	var title, shareURL, accessCode, linkState string
 	var blocked int
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `
-		SELECT title, share_url, access_code, link_state, blocked
+		SELECT title, share_url, access_code, `+resourcehealth.StateExpr+`, blocked
 		FROM discovered_resource WHERE id = ?
 	`, req.ResourceID).Scan(&title, &shareURL, &accessCode, &linkState, &blocked)
 	if err != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "候选资源不存在"})
 		return
 	}
-	if blocked != 0 || linkState == "invalid" || linkState == "expired" || linkState == "dead" {
+	if blocked != 0 || linkState == resourcehealth.Dead || linkState == "invalid" || linkState == "expired" || linkState == "dead" {
 		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "候选资源已失效或被屏蔽"})
 		return
 	}

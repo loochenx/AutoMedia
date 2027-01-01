@@ -1,6 +1,7 @@
 package emby
 
 import (
+	"automedia/internal/adapter/operationgate"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -50,7 +51,22 @@ func (c *Client) RefreshPath(ctx context.Context, embyPath string) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Emby-Token", c.apiKey)
 
-	resp, err := c.http.Do(req)
+	ref := operationgate.ReferenceFrom(ctx)
+	ref.Operation = "emby_refresh"
+	release, gateErr := operationgate.Admit(operationgate.WithReference(ctx, ref), true)
+	if gateErr != nil {
+		return gateErr
+	}
+	defer release()
+	// An individual authorization admits this exact mutating request, not a
+	// redirected URL or an implicit replay after revocation. A shallow client
+	// copy preserves the configured transport (including proxy/TLS), timeout
+	// and jar without changing redirect behavior of a shared client or Ping.
+	refreshHTTP := *c.http
+	refreshHTTP.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := refreshHTTP.Do(req)
 	if err != nil {
 		return err
 	}

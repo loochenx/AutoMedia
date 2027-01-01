@@ -31,10 +31,10 @@ function TempImportHistoryPageContent({ previewId }: { previewId: string }) {
       ) : (
         <section className="panel-stack">
           <p className="muted">
-            {stateLabel(history.data?.state)} · 共 {history.data?.total || 0} 个视频
+            历史记录 · {stateLabel(history.data?.state)} · 共 {history.data?.total || 0} 个视频
           </p>
           <div className="list">
-            {history.data?.items.map(item => (
+            {history.data?.items?.map(item => (
               <article className="list-row" key={item.fileId}>
                 <div>
                   <strong className="break-all">{item.source.path}</strong>

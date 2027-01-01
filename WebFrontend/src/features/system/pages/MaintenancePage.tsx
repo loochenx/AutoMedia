@@ -196,6 +196,9 @@ export function MaintenancePage() {
                               {operation.requires === "telegram" && (
                                 <Button asChild variant="outline"><Link to={configTabUrl("telegram", operation.id)}>去登录</Link></Button>
                               )}
+                              {operation.requires === "telegram_channels" && (
+                                <Button asChild variant="outline"><Link to={configTabUrl("channels", operation.id)}>去处理</Link></Button>
+                              )}
                             </>
                           )}
                           {operation.schedulable && (
@@ -206,14 +209,14 @@ export function MaintenancePage() {
                           {preview && <Button variant="outline" type="button"
                             disabled={action.busy || !!operation.active || !!preview.active || !preview.available}
                             onClick={() => run(preview)}>{runLabel(preview.id)}</Button>}
-                          <Button type="button" size="lg"
+                          {operation.requires !== "telegram_channels" && <Button type="button" size="lg"
                             variant={scope !== null ? "default" : "outline"}
                             aria-describedby={`op-title-${operation.id}`}
                             disabled={action.busy || !!operation.active || !!preview?.active || !operation.available}
                             onClick={() => run(operation)}
                           >
                             <Play size={15} />{runLabel(operation.id)}
-                          </Button>
+                          </Button>}
                         </div>
                       </article>
                     );

@@ -10,7 +10,7 @@ import { InventoryScheduleToggle } from "../features/assets/components/Inventory
 const scan = { id: "scan-new", status: "published", reason: "", startedAt: "2026-10-16T06:00:00Z", finishedAt: "2026-10-16T06:00:02Z" };
 const root = {
   id: "root-1", path: "/media", health: "healthy", reason: "", inventoryState: "unknown",
-  counts: { present: 2956, missingCandidate: 2, missingConfirmed: 3 }, quarantinedCount: 46, issueCount: 46,
+  counts: { present: 2956, previousPresent: 2956, missingCandidate: 2, missingConfirmed: 3 }, quarantinedCount: 46, issueCount: 46,
   publishedScanId: "scan-new", latestScan: scan, lastCompleteAt: scan.finishedAt, isFresh: true,
   schedule: { enabled: 0, intervalSeconds: 900, nextScanAt: null },
   localChanges: { pendingCount: 0, recentConflicts: [] as { id: string; relativePath: string; operation: "write" | "delete"; errorCode: string; updatedAt: string }[] },
@@ -123,7 +123,7 @@ describe("本地资产索引", () => {
     renderPage({ data: { ...overview, roots: [{ ...root, health: "needs_review", reason: "mass_disappearance", isFresh: false, latestScan: { ...scan, status: "rejected", reason: "mass_disappearance" } }] } });
     expect(await screen.findByText("目录待复核")).toBeTruthy();
     expect(screen.getByText("索引已过期")).toBeTruthy();
-    expect(screen.getByText("文件存在", { selector: "span" })).toHaveTextContent("2956");
+    expect(screen.getByText("上次盘点存在", { selector: "span" })).toHaveTextContent("2956");
     expect(screen.getAllByText("大量文件消失，保留上次索引").length).toBeGreaterThan(0);
   });
   it("交付登记单独标识，不能读作完整目录扫描", async () => {

@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {readFile,readdir,writeFile} from 'node:fs/promises';
 import {join,extname} from 'node:path';
 import {cpus,platform,arch} from 'node:os';
-import {baseline,fixture,marker,sizes,stats,views} from './list-fixture.mjs';
+import {baseline,fixture,marker,serveIdleConsoleEvents,sizes,stats,views} from './list-fixture.mjs';
 
 const [baseDir,headDir,output,profile]=process.argv.slice(2);
 const viewport=({desktop:{width:1440,height:900},mobile:{width:390,height:844}})[profile];
@@ -32,6 +32,7 @@ async function serve(root) {
     if(!['GET','HEAD'].includes(req.method)) return deny('unexpected '+req.method+' '+p,405);
     if(p.startsWith('/api/')){
       origin.requests.push(p);
+      if(serveIdleConsoleEvents(req,res)) return;
       const data=origin.fixture?.(url);
       if(data===undefined) return deny('unmocked api: '+p);
       res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}).end(JSON.stringify(data));return;

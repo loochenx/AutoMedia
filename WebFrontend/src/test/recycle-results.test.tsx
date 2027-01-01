@@ -71,3 +71,16 @@ it("恢复前能取消；提交断线后刷新只查原回执并定位准确记�
   expect(posts).toHaveLength(1);
   await waitFor(()=>expect(screen.queryByRole("button",{name:"恢复旧版"})).toBeNull());
 });
+
+it("历史恢复仅登记过状态，不显示成功、不引导用户再次执行",async()=>{
+  vi.stubGlobal("fetch",async(input:RequestInfo|URL,init?:RequestInit)=>{
+    expect(init?.method ?? "GET").toBe("GET");
+    if(String(input).includes("/operations/"))return resp({entry:{id:"old",state:"legacy_unverified"},result:null});
+    return resp({items:[{...row,version:2,state:"legacy_unverified",canKeep:false,canRestore:false}],total:1});
+  });
+  mount("recycle","/resources?view=recycle&entry=old&op=sample&decision=restore&rev=1");
+  expect(await screen.findByText("旧操作没有文件回执，未确认恢复或回收。")).toBeInTheDocument();
+  expect(screen.queryByText(/恢复请求已受理/)).toBeNull();
+  expect(screen.queryByRole("link",{name:"查看这次恢复记录"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"恢复旧版"})).toBeNull();
+});

@@ -22,7 +22,7 @@ async function setup(page:Page) {
   });
   await page.route("**/api/v1/auth/account",r=>r.fulfill({json:{username:"fixture"}}));
   await page.route("**/api/v1/external-sources",r=>r.fulfill({json:[]}));
-  await page.route("**/api/v1/player-subscriptions",r=>r.fulfill({json:{enabled:false,allowRemove:false,name:"Fixture",username:"fixture",tokenLifetimeDays:30}}));
+  await page.route("**/api/v1/player-subscriptions",r=>r.fulfill({json:{runtimeStatus:"unavailable",storedEnabled:false,storedAllowRemove:false,enabled:false,allowRemove:false,name:"Fixture",username:"fixture",tokenLifetimeDays:30}}));
   await page.route("**/api/v1/drives",r=>r.fulfill({json:[{id:"fixture-drive",name:"我的115网盘",loginApp:"web",capabilities:{account:"unknown"}}]}));
   await page.route("**/api/v1/drives/115/risk-status",r=>r.fulfill({json:[]}));
   await page.route("**/api/v1/settings/export",r=>r.fulfill({json:{format:"automedia.settings.v1",settings:{tempDir:"/Temp"}}}));
@@ -95,7 +95,7 @@ test("12 个原深链及导入页可达，没有页面级横向溢出",async({pa
   for(const tab of ["115","telegram","bot","player","account","pansou","sources","channels","paths","network","resources","retention","backup"]){
     await page.goto("/system/config/"+tab);
     await expect(page.getByRole("heading",{name:"配置中心"})).toBeVisible();
-    if(tab==="player")await expect(page.getByText("服务器名称")).toBeVisible();
+    if(tab==="player")await expect(page.getByText(/播放器订阅未开放/)).toBeVisible();
     else await expect(page.locator(".config-panel h2").first()).toBeVisible();
     expect(await page.locator("html").evaluate(el=>el.scrollWidth<=el.clientWidth+1),tab).toBe(true);
     expect(new URL(page.url()).pathname).toBe("/system/config/"+tab);

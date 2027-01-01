@@ -116,6 +116,7 @@ func main() {
 	apiServer.AttachStore(dualStore)
 	apiServer.AttachUpdates(updates)
 	apiServer.AttachClients(services.tmdb, services.pansou)
+	apiServer.AttachAssetGrantRuntime(services.delivery.AccountBinding, services.delivery.DriveID, strmKeyPath, services.pan)
 	apiServer.AttachLogBuffer(logs)
 	apiServer.MountPlaybackProxy(playbackProxy)
 	mainListener, err := net.Listen("tcp", addr)

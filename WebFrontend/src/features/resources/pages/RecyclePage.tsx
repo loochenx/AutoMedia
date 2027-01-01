@@ -9,6 +9,7 @@ import { DetailBackLink, Dialog, FilterBar, Loading, OffsetPager, PageHeader } f
 import { dateTimeLabel } from "../../../uiLabels";
 import { ReviewNextLink } from "../../jobs/components/ReviewNextLink";
 import { decisionHref, useDecisionLinks } from "../../jobs/decisionInbox";
+import { VersionRestoreAction, VersionRestoreReceipt } from "../components/VersionRestore";
 import { StorageEmpty } from "../components/StorageEmpty";
 import { RecycleOperationReceipt, type RecycleDecision } from "../components/RecycleOperationReceipt";
 import {
@@ -33,6 +34,9 @@ export function RecyclePage() {
   const canonical = useDecisionLinks();
   const entry = params.get("entry") || "";
   const receipt = recycleReceipt(params);
+  const versionEntry=params.get("versionEntry")||"";
+  const versionOp=params.get("versionOp")||"";
+  const versionReceipt=!!versionEntry&&!!versionOp;
   const client = useQueryClient();
   const [choice, choose] = useState<{ id: string; version: number; verb: RecycleDecision; scope: string } | null>(null);
   const action = useMutation({
@@ -47,7 +51,7 @@ export function RecyclePage() {
       void client.invalidateQueries({ queryKey: ["resource-storage-file", entry] });
     },
   });
-  const list = useStorageList("recycle", { entry, enabled: !receipt });
+  const list = useStorageList("recycle", { entry, enabled: !receipt&&!versionReceipt });
   const { offset, keyword, state, listQuery, setFilter } = list;
 
   const scope = JSON.stringify(list.queryKey);
@@ -90,6 +94,8 @@ export function RecyclePage() {
     next.set("rev", String(choice.version));
     setParams(next, { replace: params.has("pending"), state: location.state });
   };
+
+  if(versionReceipt) return <div className="resource-storage"><PageHeader title={STORAGE_TITLES.recycle}/><VersionRestoreReceipt entry={versionEntry} operation={versionOp} onBack={()=>{const next=new URLSearchParams(params);next.delete("versionEntry");next.delete("versionOp");setParams(next);void client.invalidateQueries({queryKey:["resource-storage"]});}}/></div>;
 
   if (receipt) return (
     <div className="resource-storage">
@@ -165,6 +171,7 @@ export function RecyclePage() {
                         保留文件
                       </Button>
                     )}
+                    {(!needsReview && (item.restoreChoice||item.restoreReason))&&<VersionRestoreAction item={item} disabled={!actionable||action.isPending} onReceipt={(id,op)=>{const next=new URLSearchParams(params);next.set("versionEntry",id);next.set("versionOp",op);setParams(next);}}/>}
                     {!needsReview && canDecideRecycle(item, "restore") && (
                       <Button type="button" variant="ghost" disabled={action.isPending || !actionable} onClick={() => recycleAction(item, "restore")}>
                         恢复旧版

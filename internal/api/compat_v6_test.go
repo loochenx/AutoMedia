@@ -1196,6 +1196,21 @@ func TestV6DecisionInboxAndTaskControls(t *testing.T) {
 		t.Fatalf("candidates check = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
+	// Simulate a catalog projection left behind by an older process. Neither
+	// the user-selected override nor a fresh server process may bypass the durable mark.
+	if err := ds.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		if _, e := tx.Exec("UPDATE discovered_resource SET link_state='available' WHERE id='res_dead_1'"); e != nil {
+			return e
+		}
+		_, e := tx.Exec("INSERT OR REPLACE INTO link_negative_cache(canonical_link_key,reason_code,created_at) VALUES(?,'pansou_dead','fixture')", shareDead)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/select-candidate", map[string]any{"candidateId": "res_dead_1", "force": true}); rec.Code != 409 || !strings.Contains(rec.Body.String(), "已失效") {
+		t.Fatalf("projected live overrode durable death: %d %s", rec.Code, rec.Body.String())
+	}
+
 	// 4. Select candidate: reject dead without force (409), reject stale expectedDecisionAt (409), succeed in shadow mode
 	if rec := doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/select-candidate", map[string]any{"candidateId": "res_dead_1"}); rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 for dead candidate without force, got %d", rec.Code)
@@ -1457,7 +1472,7 @@ func TestV6UpgradesStorageAndRecycle(t *testing.T) {
 		t.Fatalf("expected 409 shadow guard for recycle restore, got %d", rec.Code)
 	}
 	// Stale version -> 409
-	if rec := doReq(http.MethodPost, "/api/v1/recycle-entries/ast_4004_replaced/keep", map[string]any{"version": 99}); rec.Code != http.StatusConflict {
+	if rec := doReq(http.MethodPost, "/api/v1/recycle-entries/ast_4004_replaced/keep", map[string]any{"version": 99, "operationId": "rop_stale"}); rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 on stale recycle version, got %d", rec.Code)
 	}
 	// Valid keep -> version 2 + operation receipt
@@ -1630,10 +1645,10 @@ func TestV6IntegrationsAndSystemEndpoints(t *testing.T) {
 		t.Fatalf("player-subscriptions get = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(http.MethodPut, "/api/v1/player-subscriptions", map[string]any{"enabled": true, "allowRemove": true})
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"allowRemove":true`) {
+	if rec.Code != http.StatusForbidden {
 		t.Fatalf("player-subscriptions put = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodDelete, "/api/v1/player-subscriptions/sessions", nil); rec.Code != http.StatusOK {
+	if rec := doReq(http.MethodDelete, "/api/v1/player-subscriptions/sessions", nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("player-subscriptions revoke = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
@@ -1670,7 +1685,7 @@ func TestV6IntegrationsAndSystemEndpoints(t *testing.T) {
 
 	// 6. STRM Orphans list & shadow-guarded delete/generate/rebuild
 	rec = doReq(http.MethodGet, "/api/v1/system/strm/orphans", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/strm/灵笼/S01E01.strm") {
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "/strm/灵笼/S01E01.strm") || !strings.Contains(rec.Body.String(), `"state":"unverified"`) {
 		t.Fatalf("strm orphans = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	if rec := doReq(http.MethodPost, "/api/v1/system/strm/orphans/delete", map[string]any{"paths": []string{"/strm/灵笼/S01E01.strm"}}); rec.Code != http.StatusConflict {
@@ -1807,15 +1822,15 @@ func TestV6CloseoutParityEndpoints(t *testing.T) {
 		t.Fatalf("jobs track = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(http.MethodPost, "/api/v1/jobs/clear-failed", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":1`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hiddenJobs":1`) {
 		t.Fatalf("jobs clear-failed = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
 	// 2. Notification item ack / delete
-	if rec := doReq(http.MethodPost, "/api/v1/notifications/n1/read", nil); rec.Code != http.StatusOK {
+	if rec := doReq(http.MethodPost, "/api/v1/notifications/n1/read", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("notification item read = %d", rec.Code)
 	}
-	if rec := doReq(http.MethodDelete, "/api/v1/notifications/n1", nil); rec.Code != http.StatusOK {
+	if rec := doReq(http.MethodDelete, "/api/v1/notifications/n1", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("notification item delete = %d", rec.Code)
 	}
 

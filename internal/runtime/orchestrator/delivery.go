@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	"automedia/internal/adapter/operationgate"
+	"automedia/internal/runtime/playerguard"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -17,9 +19,11 @@ import (
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/adapter/storage"
+	"automedia/internal/adapter/strm"
 	"automedia/internal/identity"
 	"automedia/internal/pipeline"
 	"automedia/internal/proxy"
+	"automedia/internal/resourcehealth"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/storage/db"
 )
@@ -198,12 +202,19 @@ func (o *Orchestrator) RecheckTransfer(ctx context.Context, orderID, transferID,
 	return len(files), NewSQLiteIntentStore(o.store).recordFiles(ctx, transferID, files, version)
 }
 
-func (o *Orchestrator) recordReceiveBoundary(ctx context.Context, id, binding string, targets map[string]pipeline.EpisodeOrderTarget, selected map[string]storage.RemoteFile) error {
+func (o *Orchestrator) recordReceiveBoundary(ctx context.Context, id, binding, link, workID string, targets map[string]pipeline.EpisodeOrderTarget, selected map[string]storage.RemoteFile) error {
 	raw, err := json.Marshal(receivePermit{Account: binding, Phase: "receive", Targets: targets, Selected: selected})
 	if err != nil {
 		return err
 	}
 	return o.store.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		dead, err := resourcehealth.IsDead(c, tx, link, workID)
+		if err != nil {
+			return errors.New("无法核对链接失效记录，未提交转存")
+		}
+		if dead {
+			return errors.New("分享链接已失效，未提交转存")
+		}
 		return requireSingleRow(tx.ExecContext(c, `UPDATE transfer_execution SET permit_json=? WHERE id=? AND state='submitting' AND isolated_dir_cid<>''`, string(raw), id))
 	})
 }
@@ -330,6 +341,13 @@ func (o *Orchestrator) executeAutoChase(
 	lane jobcenter.Lane,
 	manualID string, selection ...ManualSelection,
 ) (int, error) {
+	return o.executeRankedChase(ctx, workCtx, mediaType, category, year, subID, planned, candidates, lane, manualID, nil, selection...)
+}
+
+func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.WorkContext, mediaType, category string, year int, subID string, planned []pipeline.PlannedOrder, candidates []pansou.ResourceHit, lane jobcenter.Lane, manualID string, ranking *selectionTrace, selection ...ManualSelection) (int, error) {
+	if err := operationgate.Check(ctx); err != nil {
+		return 0, err
+	}
 	if o.cfg.ShadowMode {
 		return 0, nil
 	}
@@ -357,8 +375,17 @@ func (o *Orchestrator) executeAutoChase(
 		if !isPan115ShareLink(link, h.LinkType) {
 			continue
 		}
-		if o.negCache.IsDead(link, time.Now()) {
+		if !o.sourceStillAllowed(ctx, h, workCtx.Title) {
 			continue
+		}
+		if len(selection) == 0 || !selection[0].Inbox {
+			dead, e := resourcehealth.IsDead(ctx, o.store.Runtime.ReadDB(), link, workCtx.WorkID)
+			if e != nil {
+				return 0, errors.New("无法核对链接失效记录，未提交转存")
+			}
+			if dead {
+				continue
+			}
 		}
 		seenLinks[link] = true
 		shareHits = append(shareHits, h)
@@ -398,11 +425,42 @@ func (o *Orchestrator) executeAutoChase(
 		recycleRoot = "/MediaRecycle"
 	}
 
+	// Keep the mount observed while building this plan across every candidate
+	// attempt; a later same-name directory does not admit a fresh transfer.
+	rootPin, rootErr := deps.Executor.PinStorageRoot()
+	if rootPin != nil {
+		defer rootPin.Close()
+	}
+	// A process may have crashed after exchanging a STRM and before its
+	// catalog commit. Do not initiate a new acquisition while that local
+	// operation requires reconciliation.
+	if err := o.pendingVersionRestore(ctx); err != nil {
+		o.releaseQueuedOrder(manualID, "failed", err.Error())
+		return 0, err
+	}
 	// Infer existing show directory from core.db media_asset so new episodes land in the exact same folder.
 	layout, err := o.workLayout(ctx, workCtx, mediaType, category, year, cloudLibRoot, deps.Executor)
 	if err != nil {
 		o.releaseQueuedOrder(manualID, "failed", err.Error())
 		return 0, err
+	}
+
+	// A reviewed manual plan cannot adopt a fresh mount or an edited target
+	// after confirmation. Compare with the exact descriptor that will be
+	// retained through the remote write, local publication and receipt.
+	if len(selection) > 0 && (selection[0].Decision != nil || selection[0].Destination != nil) {
+		m := selection[0]
+		if rootErr != nil || m.Destination == nil || len(coords) != 1 || len(m.Files) != 1 {
+			return 0, strm.ErrRootChanged
+		}
+		f, ok := m.Files[coords[0].ID]
+		if !ok {
+			return 0, pipeline.ErrTargetScopeChanged
+		}
+		actual, err := o.freezeManualDestination(deps, rootPin, deliveryEpisodeTarget(workCtx, mediaType, year, layout, coords[0]), f, signingKey)
+		if err != nil || actual != *m.Destination {
+			return 0, strm.ErrRootChanged
+		}
 	}
 
 	// Build target map & acquire per-episode acquisition_order locks in runtime.db.
@@ -424,12 +482,18 @@ func (o *Orchestrator) executeAutoChase(
 				return requireSingleRow(tx.ExecContext(wctx, `UPDATE acquisition_order SET stage='transfer',status='running',updated_at=?
                     WHERE id=? AND status='queued' AND active_lock_key=? AND trigger_ref_id=? AND work_id=?`, now, ordID, ep.ID, subID, workCtx.WorkID))
 			}
-			return requireSingleRow(tx.ExecContext(wctx, `
+			if e := requireSingleRow(tx.ExecContext(wctx, `
                 INSERT OR IGNORE INTO acquisition_order (
                     id, work_id, canonical_episode_id, trigger_type, trigger_ref_id,
                     lane, stage, status, active_lock_key, created_at, updated_at
                 ) VALUES (?, ?, ?, 'subscription', ?, ?, 'transfer', 'running', ?, ?, ?)
-            `, ordID, workCtx.WorkID, ep.ID, subID, string(pipeLane), ep.ID, now, now))
+            `, ordID, workCtx.WorkID, ep.ID, subID, string(pipeLane), ep.ID, now, now)); e != nil {
+				return e
+			}
+			if auth := playerguard.ScopeFrom(ctx); auth != nil {
+				return requireSingleRow(tx.ExecContext(wctx, `INSERT INTO player_order_authorization(order_id,subscription_id,principal_id,revision,principal_generation,incarnation,protocol_binding) VALUES(?,?,?,?,?,?,?)`, ordID, subID, auth.Principal, auth.Revision, auth.PrincipalGeneration, auth.Incarnation, auth.ProtocolBinding))
+			}
+			return nil
 		})
 		if err != nil {
 			continue
@@ -441,22 +505,9 @@ func (o *Orchestrator) executeAutoChase(
 			continue
 		}
 		orderIDs[ep.ID] = ordID
-		formalDir := layout.dir
-		baseName := buildFormalBaseName(workCtx.Title, year, mediaType, ep.Season, ep.Episode)
-		if mediaType != "movie" {
-			season := layout.seasons[ep.Season]
-			if season == "" {
-				season = fmt.Sprintf("Season %d", ep.Season)
-			}
-			formalDir = path.Join(layout.dir, season)
-		}
-		targets[ep.ID] = pipeline.EpisodeOrderTarget{
-			OrderID:            ordID,
-			CanonicalEpisodeID: ep.ID,
-			FormalDirPath:      formalDir,
-			LocalFolderTMDB:    layout.localTMDB,
-			FormalFilenameBase: baseName,
-		}
+		t := deliveryEpisodeTarget(workCtx, mediaType, year, layout, ep)
+		t.OrderID = ordID
+		targets[ep.ID] = t
 	}
 	if len(targets) == 0 {
 		return 0, nil
@@ -471,7 +522,7 @@ func (o *Orchestrator) executeAutoChase(
 			if deliveredSet[epID] || reviewSet[epID] {
 				continue
 			}
-			if archivedStop {
+			if archivedStop || operationgate.Check(context.WithoutCancel(ctx)) != nil {
 				o.finishOrder(context.Background(), ordID, epID, "cancelled", "subscription_archived", "订阅已归档，已停止自动转存")
 				continue
 			}
@@ -479,6 +530,16 @@ func (o *Orchestrator) executeAutoChase(
 		}
 	}()
 
+	if rootErr == nil {
+		rootErr = rootPin.CheckIdentity()
+	}
+	if rootErr != nil {
+		for ep, ord := range orderIDs {
+			o.finishOrder(context.Background(), ord, ep, "waiting_user", "local_strm_conflict", "STRM 目录未核实，未提交转存，请检查媒体目录")
+			reviewSet[ep] = true
+		}
+		return 0, rootErr
+	}
 	// Attempt up to 5 distinct candidate share links to skip expired shares while bounding 115 API usage.
 	maxAttempts := 5
 	if len(shareHits) < maxAttempts {
@@ -486,8 +547,13 @@ func (o *Orchestrator) executeAutoChase(
 	}
 	totalDelivered := 0
 	var lastFailure error
+	committedTransfers := map[string]bool{}
 
 	for attempt := 0; attempt < maxAttempts && len(targets) > 0; attempt++ {
+		if e := operationgate.Check(ctx); e != nil {
+			archivedStop = true
+			return totalDelivered, e
+		}
 		if !o.isSubscriptionActive(ctx, subID) {
 			archivedStop = true
 			o.log("INFO", "pipeline", fmt.Sprintf("《%s》订阅已归档，中止后续转存尝试", workCtx.Title))
@@ -506,6 +572,21 @@ func (o *Orchestrator) executeAutoChase(
 			break
 		}
 		hit := shareHits[attempt]
+		if hit.SourceID != "" && !o.sourceStillAllowed(ctx, hit, workCtx.Title) {
+			lastFailure = errors.New("来源已停用或变化，未提交转存")
+			continue
+		}
+		if ranking != nil && !ranking.manual {
+			o.sourceMu.Lock()
+			guardErr := o.rateFence(ctx)
+			if *o.sourceProtectionFailed {
+				guardErr = errSourceProtection
+			}
+			o.sourceMu.Unlock()
+			if guardErr != nil {
+				return totalDelivered, guardErr
+			}
+		}
 		transferID := newJobID("tr")
 		var manual ManualSelection
 		if len(selection) > 0 {
@@ -536,8 +617,18 @@ func (o *Orchestrator) executeAutoChase(
 			}
 		}
 
-		batchReq := pipeline.BatchExecutionRequest{SelectedFiles: manual.Files,
+		// Persist per-episode receipt immediately, but defer claiming task
+		// success until the executor has finished the root/cleanup fence.
+		persisted := map[string]pipeline.DeliveredEpisode{}
+		batchReq := pipeline.BatchExecutionRequest{SelectedFiles: manual.Files, ManualDecision: manual.Decision, StorageRoot: rootPin,
+			StorageBindingValid: func() bool { return o.getDelivery() == deps },
 			BeforeMove: func(c context.Context) error {
+				if err := o.pendingVersionRestore(c); err != nil {
+					return err
+				}
+				if e := operationgate.Check(c); e != nil {
+					return e
+				}
 				if deps.AccountBinding == "" || manual.Inbox {
 					return nil
 				}
@@ -546,12 +637,31 @@ func (o *Orchestrator) executeAutoChase(
 				})
 			},
 			BeforeReceive: func(c context.Context) error {
+				if err := o.pendingVersionRestore(c); err != nil {
+					return err
+				}
+				if e := operationgate.Check(c); e != nil {
+					return e
+				}
+				if hit.SourceID != "" && !o.sourceStillAllowed(c, hit, workCtx.Title) {
+					return pipeline.ErrTargetScopeChanged
+				}
+				if ranking != nil && !ranking.manual {
+					o.sourceMu.Lock()
+					defer o.sourceMu.Unlock()
+					if *o.sourceProtectionFailed {
+						return errSourceProtection
+					}
+					if e := o.rateFence(c); e != nil {
+						return e
+					}
+				}
 				for _, t := range targets {
 					if !o.eligibleMissingEpisode(c, subID, workCtx.WorkID, t.CanonicalEpisodeID) {
 						return pipeline.ErrTargetScopeChanged
 					}
 				}
-				return o.recordReceiveBoundary(c, transferID, deps.AccountBinding, targets, manual.Files)
+				return o.recordReceiveBoundary(c, transferID, deps.AccountBinding, hit.Link, workCtx.WorkID, targets, manual.Files)
 			},
 			TransferID:     transferID,
 			IdempotencyKey: idemKey,
@@ -574,6 +684,32 @@ func (o *Orchestrator) executeAutoChase(
 				return held, err
 			},
 			ValidateTarget: func(cbCtx context.Context, target pipeline.EpisodeOrderTarget) error {
+				if err := o.pendingVersionRestore(cbCtx); err != nil {
+					return err
+				}
+				if manual.Destination != nil {
+					if len(coords) != 1 || target.CanonicalEpisodeID != coords[0].ID {
+						return pipeline.ErrTargetScopeChanged
+					}
+					currentLayout, e := o.workLayout(cbCtx, workCtx, mediaType, category, year, cloudLibRoot, deps.Executor)
+					if e != nil {
+						return e
+					}
+					f, ok := manual.Files[target.CanonicalEpisodeID]
+					if !ok {
+						return pipeline.ErrTargetScopeChanged
+					}
+					actual, e := o.freezeManualDestination(deps, rootPin, deliveryEpisodeTarget(workCtx, mediaType, year, currentLayout, coords[0]), f, signingKey)
+					if e != nil || actual != *manual.Destination {
+						return strm.ErrRootChanged
+					}
+				}
+				if e := operationgate.Check(cbCtx); e != nil {
+					return e
+				}
+				if manual.Decision != nil && (target.CanonicalEpisodeID != manual.Decision.EpisodeID || manual.Decision.Validate == nil || manual.Decision.Validate(cbCtx) != nil) {
+					return pipeline.ErrTargetScopeChanged
+				}
 				if !o.eligibleMissingEpisode(cbCtx, subID, workCtx.WorkID, target.CanonicalEpisodeID) {
 					return fmt.Errorf("订阅范围、播期或库存已变化")
 				}
@@ -586,14 +722,11 @@ func (o *Orchestrator) executeAutoChase(
 			},
 
 			OnEpisodeDelivered: func(cbCtx context.Context, del pipeline.DeliveredEpisode) error {
-				if err := o.persistDeliveredAsset(context.WithoutCancel(cbCtx), workCtx.WorkID, transferID, del); err != nil {
+				if err := o.persistDeliveredAsset(context.WithoutCancel(cbCtx), workCtx.WorkID, transferID, deps.AccountBinding, del, manual.ReceiptGuard); err != nil {
 					slog.Warn("failed to persist delivered media_asset", "episode", del.CanonicalEpisodeID, "error", err)
 					return err
 				}
-				deliveredSet[del.CanonicalEpisodeID] = true
-				delete(targets, del.CanonicalEpisodeID)
-				o.finishOrder(cbCtx, del.OrderID, del.CanonicalEpisodeID, "succeeded", "", "已自动转存并写入 STRM")
-				totalDelivered++
+				persisted[del.CanonicalEpisodeID] = del
 				return nil
 			},
 		}
@@ -604,7 +737,86 @@ func (o *Orchestrator) executeAutoChase(
 			batchReq.IdempotencyKey = "inbox:" + resourceIDFor(manual.Binding, manual.Link)
 			batchReq.SourceURL = ""
 		}
+		if !manual.Inbox {
+			dead, e := resourcehealth.IsDead(ctx, o.store.Runtime.ReadDB(), hit.Link, workCtx.WorkID)
+			if e != nil {
+				return totalDelivered, errors.New("无法核对链接失效记录，未提交转存")
+			}
+			if dead {
+				lastFailure = errors.New("分享链接已失效，未提交转存")
+				continue
+			}
+		}
+		if ranking != nil {
+			ranking.record(workCtx.WorkID, hit)
+		}
+		if e := operationgate.Check(ctx); e != nil {
+			archivedStop = true
+			return totalDelivered, e
+		}
 		batchRes, err := deps.Executor.ExecuteBatch(ctx, batchReq)
+		// The plan keeps its descriptor through the handoff from the executor
+		// to runtime settlement, so a mount change here cannot claim success.
+		rootErr := rootPin.CheckIdentity()
+		if rootErr == nil && o.getDelivery() != deps {
+			rootErr = strm.ErrRootChanged
+		}
+		if rootErr != nil {
+			err = errors.Join(err, rootErr)
+			switch batchRes.TransferState {
+			case pipeline.TransferReady, pipeline.TransferCleaned, pipeline.TransferPolling:
+				batchRes.TransferState = pipeline.TransferUnknownRemote
+				if e := NewSQLiteIntentStore(o.store).MarkTransferState(context.WithoutCancel(ctx), transferID, pipeline.TransferUnknownRemote, rootErr.Error()); e != nil {
+					err = errors.Join(err, e)
+				}
+			}
+		}
+		// A local adopt owns no disposable temporary directory. Settle its
+		// successful ready state only after the immutable delivery receipt
+		// and exact original leaf/order are proven; never run cloud cleanup.
+		if manual.Inbox && err == nil && batchRes.TransferState == pipeline.TransferReady && len(persisted) == 1 {
+			ledger := NewSQLiteIntentStore(o.store)
+			for _, del := range persisted {
+				err = ledger.closeLocalAdopt(ctx, transferID, deps.Executor.InboxPath(), deps.AccountBinding, manual.Files[del.CanonicalEpisodeID], del)
+			}
+			if err == nil {
+				err = rootPin.CheckIdentity()
+			}
+			if err == nil && o.getDelivery() != deps {
+				err = strm.ErrRootChanged
+			}
+			if err != nil {
+				batchRes.TransferState = pipeline.TransferUnknownRemote
+				if e := ledger.MarkTransferState(context.WithoutCancel(ctx), transferID, pipeline.TransferUnknownRemote, "人工入库终态未核实"); e != nil {
+					err = errors.Join(err, e)
+				}
+			} else {
+				batchRes.TransferState = pipeline.TransferCleaned
+			}
+		}
+
+		if errors.Is(err, strm.ErrRootChanged) {
+			// A historical receipt committed before a later root loss must
+			// survive, but it is not proof of a live mounted inventory.
+			committedTransfers[transferID] = true
+			for tr := range committedTransfers {
+				if e := o.unverifyDeliveryRoot(ctx, workCtx.WorkID, tr, deps.AccountBinding); e != nil {
+					slog.Error("failed to mark root-lost asset unverified", "transfer", tr, "error", e)
+					err = errors.Join(err, e)
+				}
+			}
+			totalDelivered = 0
+		} else if !(manual.Inbox && err != nil && batchRes.TransferState == pipeline.TransferUnknownRemote) {
+			// Non-root partial errors still settle the episodes whose real
+			// receipt committed, preserving existing partial delivery behavior.
+			for _, del := range persisted {
+				committedTransfers[transferID] = true
+				deliveredSet[del.CanonicalEpisodeID] = true
+				delete(targets, del.CanonicalEpisodeID)
+				o.finishOrder(ctx, del.OrderID, del.CanonicalEpisodeID, "succeeded", "", "已自动转存并写入 STRM")
+				totalDelivered++
+			}
+		}
 		if err == nil && batchRes.TransferState == pipeline.TransferCleaned && len(batchRes.Delivered) == 0 {
 			lastFailure = fmt.Errorf("转存文件未匹配目标分集")
 		}
@@ -623,6 +835,23 @@ func (o *Orchestrator) executeAutoChase(
 					lastFailure = fmt.Errorf("转存结果未确认，已暂停重复下载")
 					reviewSet[epID] = true
 					o.finishOrder(context.Background(), ordID, epID, "waiting_user", "unknown_remote", "远端转存状态未知，已阻止重复提交，请人工核验")
+				}
+				break
+			}
+			if errors.Is(err, operationgate.ErrRevoked) || operationgate.Check(ctx) != nil {
+				archivedStop = true
+				return totalDelivered, operationgate.ErrRevoked
+			}
+			if errors.Is(err, strm.ErrDestinationConflict) {
+				// The local preflight failed before starting a transfer (or the
+				// provider confirmed no receive was sent). Do not fan out to other
+				// candidates. A late collision is handled by unknown_remote above.
+				lastFailure = strm.ErrDestinationConflict
+				for ep, ord := range orderIDs {
+					if !deliveredSet[ep] {
+						o.finishOrder(context.Background(), ord, ep, "waiting_user", "local_strm_conflict", "STRM 目标已有文件或目录未核实，未提交转存，请检查媒体目录")
+						reviewSet[ep] = true
+					}
 				}
 				break
 			}
@@ -665,11 +894,17 @@ func (o *Orchestrator) executeAutoChase(
 				// Already submitting/polling/completed for this share link; skip without double-submitting.
 				continue
 			}
-			if errors.Is(err, pan115.ErrShareExpired) || errors.Is(err, pan115.ErrAccessCodeInvalid) {
-				o.recordDeadLink(ctx, hit.Link, "share_invalid")
-			}
-			if errors.Is(err, pan115.ErrCircuitOpen) || errors.Is(err, pan115.ErrRiskControl) {
+			if errors.Is(err, pan115.ErrCircuitOpen) || errors.Is(err, pan115.ErrRiskControl) || errors.Is(err, pan115.ErrAuthExpired) {
 				break
+			}
+			// A bad access code is not a dead share. Never poison other accounts
+			// or corrected credentials, and do not fan out an uncertain outcome.
+			if errors.Is(err, pan115.ErrShareExpired) {
+				if e := o.store.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+					return resourcehealth.MarkDead(c, tx, hit.Link, "share_invalid")
+				}); e != nil {
+					return totalDelivered, errors.New("无法保存失效记录，已停止后续尝试")
+				}
 			}
 			continue
 		}
@@ -805,22 +1040,6 @@ func buildFormalBaseName(title string, year int, mediaType string, season, episo
 	return strings.Join(parts, ".")
 }
 
-func (o *Orchestrator) persistDeliveredAsset(ctx context.Context, workID, transferID string, del pipeline.DeliveredEpisode) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	assetID := newJobID("ast")
-	metaBytes, _ := json.Marshal(map[string]string{"pickcode": del.Pickcode, "transfer_id": transferID, "order_id": del.OrderID})
-	return o.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(wctx, `
-			INSERT INTO media_asset (
-				id, work_id, episode_id, provider, remote_id, remote_path,
-				provider_meta_json, file_size_bytes, strm_path, status, created_at, updated_at
-			) VALUES (?, ?, ?, 'pan115', ?, ?, ?, ?, ?, 'active', ?, ?)
-		`, assetID, workID, del.CanonicalEpisodeID, del.RemoteID, del.FormalCloudPath,
-			string(metaBytes), del.SizeBytes, del.LocalSTRMPath, now, now)
-		return err
-	})
-}
-
 func (o *Orchestrator) finishOrder(ctx context.Context, orderID, epID, status, failCode, summary string) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	stage := "deliver"
@@ -845,22 +1064,6 @@ func (o *Orchestrator) finishOrder(ctx context.Context, orderID, epID, status, f
 	}
 }
 
-func (o *Orchestrator) recordDeadLink(ctx context.Context, link, reasonCode string) {
-	o.negCache.MarkDead(link, reasonCode, 0, time.Now())
-	if o.store == nil || o.store.Runtime == nil {
-		return
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	_ = o.store.Runtime.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(wctx, `
-			INSERT INTO link_negative_cache (canonical_link_key, reason_code, expires_at, created_at)
-			VALUES (?, ?, NULL, ?)
-			ON CONFLICT(canonical_link_key) DO UPDATE SET reason_code = excluded.reason_code
-		`, link, reasonCode, now)
-		return err
-	})
-}
-
 // Re-read live local facts before an external submission; this is intentionally
 // fail-closed. Never inspect remote files in order to determine eligibility.
 func (o *Orchestrator) eligibleMissingEpisode(ctx context.Context, subID, workID, episodeID string) bool {
@@ -873,4 +1076,18 @@ func (o *Orchestrator) eligibleMissingEpisode(ctx context.Context, subID, workID
  AND NOT EXISTS(SELECT 1 FROM media_asset a WHERE a.work_id=e.work_id AND a.episode_id=e.id AND a.status IN ('active','unverified')))
  `, subID, episodeID, workID, pipeline.SubscriptionToday()).Scan(&ok)
 	return err == nil && ok
+}
+
+func (o *Orchestrator) pendingVersionRestore(ctx context.Context) error {
+	if o.store == nil || o.store.Core == nil {
+		return errors.New("无法核实本地恢复操作")
+	}
+	var busy bool
+	if e := o.store.Core.ReadDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM asset_restore_operation WHERE state IN('executing','review')) OR EXISTS(SELECT 1 FROM strm_quarantine WHERE state IN('moving','restoring','review'))").Scan(&busy); e != nil {
+		return e
+	}
+	if busy {
+		return errors.New("媒体恢复或隔离操作尚未核实，暂停新交付")
+	}
+	return nil
 }

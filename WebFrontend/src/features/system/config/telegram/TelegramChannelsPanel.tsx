@@ -6,7 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { type FormEvent, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, patch, post } from "../../../../api";
 import { useActionFeedback, useVisiblePollInterval } from "../../../../hooks";
 import { ActionNotice, Dialog, Empty, MoreMenu, Status, useConfirm } from "../../../../shared/ui";
@@ -111,7 +111,20 @@ export function TelegramChannels() {
     enabled: authorized,
     refetchInterval: query => (query.state.status === "error" || document.hidden ? false : jobStatusInterval(query.state.data?.state)),
   });
-  const [showIndex, setShowIndex] = useState(false);
+  const [params] = useSearchParams();
+  const [showIndex, setShowIndex] = useState(() => params.get("return") === "maintenance" &&
+    ["telegram.accesscode.backfill", "telegram.accesscode.reconcile"].includes(params.get("operation") || ""));
+  function repairAccessCodes(reconcile: boolean) {
+    const url = reconcile ? "/api/v1/telegram/access-codes/reconcile" : "/api/v1/telegram/access-codes/backfill";
+    void action.run(async () => {
+      const result = await post<TelegramTaskMetrics>(url);
+      await Promise.all([client.invalidateQueries({ queryKey: ["telegram-access-codes"] }),
+        client.invalidateQueries({ queryKey: ["telegram-access-code-reconcile"] }),
+        client.invalidateQueries({ queryKey: ["jobs"] })]);
+      if (result.state !== "completed" || !result.jobId) throw new Error("本地处理尚未完成");
+      return result;
+    }, reconcile ? "本地访问码复核完成" : "本地访问码回填完成");
+  }
   const accessCodeBackfill = useQuery({
     queryKey: ["telegram-access-codes"],
     queryFn: ({ signal }) => api<TelegramTaskMetrics>("/api/v1/telegram/access-codes/status", { signal }),
@@ -253,7 +266,7 @@ export function TelegramChannels() {
         )}
         {authorized && (channels.data?.length || recentIndex.data?.jobId) ? (
           <div className="stack-form">
-            <details onToggle={event => setShowIndex(event.currentTarget.open)}>
+            <details open={showIndex} onToggle={event => setShowIndex(event.currentTarget.open)}>
               <summary>查看索引统计</summary>
               {showIndex && (
                 <div className="system-status-list">
@@ -265,18 +278,19 @@ export function TelegramChannels() {
                         : "尚未导入"}
                     </span>
                   </div>
+                  <p className="muted">仅处理本地索引，不向 Telegram 或 115 请求。</p>
                   <div className="list-row">
-                    <strong>{operationName("telegram.accesscode.backfill")}</strong>
-                    <span className="muted">
-                      缺失 {accessCodeBackfill.data?.missingOrigins ?? "—"} · 已恢复 {countLabel(accessCodeBackfill.data?.recovered)}
-                    </span>
+                    <div><strong>{operationName("telegram.accesscode.backfill")}</strong>
+                      <p className="muted">缺失 {accessCodeBackfill.data?.missingOrigins ?? "—"} · 已恢复 {countLabel(accessCodeBackfill.data?.recovered)}</p>
+                    </div>
+                    <Button variant="outline" type="button" disabled={action.busy} onClick={() => repairAccessCodes(false)}>手动回填</Button>
                   </div>
                   <div className="list-row">
-                    <strong>{operationName("telegram.accesscode.reconcile")}</strong>
-                    <span className="muted">
-                      复核 {countLabel(accessCodeReconcile.data?.processed)}/{countLabel(accessCodeReconcile.data?.messageCount)} · 修正{" "}
-                      {countLabel(accessCodeReconcile.data?.corrected)} · 待确认 {countLabel(accessCodeReconcile.data?.review)}
-                    </span>
+                    <div><strong>{operationName("telegram.accesscode.reconcile")}</strong>
+                      <p className="muted">复核 {countLabel(accessCodeReconcile.data?.processed)}/{countLabel(accessCodeReconcile.data?.messageCount)} · 修正{" "}
+                      {countLabel(accessCodeReconcile.data?.corrected)} · 待确认 {countLabel(accessCodeReconcile.data?.review)}</p>
+                    </div>
+                    <Button variant="outline" type="button" disabled={action.busy} onClick={() => repairAccessCodes(true)}>手动复核</Button>
                   </div>
                 </div>
               )}

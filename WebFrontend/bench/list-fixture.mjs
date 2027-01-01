@@ -43,6 +43,24 @@ export function fixture(size) {
     return Object.hasOwn(staticReplies,key) ? staticReplies[key] : undefined;
   };
 }
+// The v7 shell opens the authenticated console stream on each navigation.
+// This fixture is already signed in; an idle console emits no business events.
+// Keep the stream open until navigation/disconnect, as completing it immediately
+// triggers EventSource reconnects and changes the cold/warm workload.
+export function serveIdleConsoleEvents(req, res) {
+  if (req.method !== 'GET' || req.url !== '/api/v7/events') return false;
+  res.writeHead(200, {
+    'Content-Type':'text/event-stream', 'Cache-Control':'private, no-store',
+    'Connection':'keep-alive', 'X-Accel-Buffering':'no',
+  });
+  res.write(': connected\n\n');
+  const heartbeat = setInterval(() => res.write(': ping\n\n'), 25_000);
+  // Both bounds exceed the 10s first-row timeout; normal navigations close first.
+  const deadline = setTimeout(() => res.end(), 35_000);
+  heartbeat.unref(); deadline.unref();
+  res.once('close', () => { clearInterval(heartbeat); clearTimeout(deadline); });
+  return true;
+}
 export function stats(xs) {
   if (!xs.length || xs.some(x=>!Number.isFinite(x))) throw Error('missing or invalid observation');
   const s=[...xs].sort((a,b)=>a-b), half=Math.floor(s.length/2);

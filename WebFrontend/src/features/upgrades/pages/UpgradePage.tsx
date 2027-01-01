@@ -7,7 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../../../api";
-import type { components } from "../../../generated/api";
+import { AssetAuthorityRow } from "../components/AssetAuthorityRow";
 import { Empty, PageHeader, SegmentedFilter, useConfirm } from "../../../shared/ui";
 import { useUnsavedChanges } from "../../../app/navigation/DraftContext";
 import { libraryOriginUrl } from "../../../shared/lib/detailNav";
@@ -286,28 +286,6 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
       : undefined,
   });
 
-  const bindHistory = (asset: Asset, ownership: "user" | "system") => {
-    if (!asset.versionId || !asset.bindingVersion) return;
-    const body: components["schemas"]["HistoryBinding"] = {
-      ...upgradeCommand(asset.bindingVersion),
-      versionId: asset.versionId,
-      ownership,
-      confirm: true,
-    };
-    const managed = ownership === "system";
-    confirmation.ask({
-      title: managed ? "恢复系统管理" : "登记个人文件",
-      message: `将只读核对 115 文件和本地签名。${asset.path}。${
-        managed
-          ? "原始回执匹配后，此版本可由已授权的自动规则替换。换版成功后旧文件保留 7 天，满足回收条件后可自动回收。"
-          : "仅登记你拥有的文件。换版、回收仍需分别确认。"
-      } 本次不会下载、移动或删除文件。`,
-      confirmLabel: "确认核对并登记",
-      danger: managed,
-      onConfirm: () => send("upgrade-assets/" + encodeURIComponent(asset.id) + "/bind", body),
-    });
-  };
-
   const policy = current && {
     kind: current.identity.kind,
     tmdbId: current.identity.tmdb_id,
@@ -429,9 +407,7 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
       )}
       {actionIsCurrent && action.isSuccess && !action.variables.url.endsWith("/check") && (
         <p role="status">
-          {action.variables.url.endsWith("/bind")
-            ? "文件归属已核验，请重新预览洗版。"
-            : action.data.state
+          {action.data.state
               ? upgradeLabel(action.data.state)
               : "操作已记录"}
         </p>
@@ -599,29 +575,11 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
                   )}
                 </fieldset>
               )}
-              {!editingRule && matches.some(a => a.versionId && a.bindingVersion) && (
+              {!editingRule && matches.length > 0 && (
                 <details>
-                  <summary>文件归属 · {matches.filter(a => a.ownership === "unknown").length} 项待核对</summary>
-                  <p className="muted">仅登记你有权管理的文件。</p>
-                  {matches.map(a => (
-                    <div className="upgrade-row" key={a.id}>
-                      <div>{a.path}</div>
-                      {a.ownership === "unknown" && a.versionId && a.bindingVersion ? (
-                        <div className="button-row">
-                          <Button variant="outline" disabled={busy} onClick={() => bindHistory(a, "user")}>
-                            登记个人文件
-                          </Button>
-                          {a.hasReceipt && (
-                            <Button variant="outline" disabled={busy} onClick={() => bindHistory(a, "system")}>
-                              恢复系统管理
-                            </Button>
-                          )}
-                        </div>
-                      ) : (
-                        <span>{{ system: "系统管理", user: "个人文件", external: "外部管理" }[a.ownership] || "待核对"}</span>
-                      )}
-                    </div>
-                  ))}
+                  <summary>文件归属 · {matches.filter(a => a.grantState !== "granted" && (a.canBind !== true || a.ownership === "unknown")).length} 项未核验</summary>
+                  <p className="muted">交付回执只证明曾经入库，不代表允许替换文件。</p>
+                  {matches.map(a => <AssetAuthorityRow key={a.id} asset={a} disabled={busy} />)}
                 </details>
               )}
               {editingRule && (

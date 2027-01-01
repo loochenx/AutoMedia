@@ -7,12 +7,33 @@ export type Capabilities = { automaticAcquisition: boolean; automaticReplacement
 export type Asset = {
   id: string;
   versionId?: string;
-  bindingVersion?: number;
+  bindingVersion?: number | null;
+  canBind?: boolean;
+  canRevoke?: boolean;
+  canRegisterVersion?: boolean;
+  grantState?: "granted" | "revoked";
+  grantScope?: "restore_only";
+  bindingReason?: string;
+  declaredOwnership?: "user" | "external" | null;
   hasReceipt?: boolean;
   path: string;
   identity: { kind: "movie" | "tv"; tmdb_id: number; season: number | null };
   ownership: string;
 };
+// Legacy APIs supplied a constant "system"/hasReceipt even for imported files.
+ // No historical hint implies permission to replace a current file.
+export function assetOwnershipLabel(asset: Asset): string {
+  if(asset.grantState === "granted") return "恢复资格已登记";
+  if(asset.grantState === "revoked") return "恢复授权已撤销";
+  if (asset.canBind === true) {
+    const known: Record<string, string> = {system: "系统管理", user: "个人文件", external: "外部管理"};
+    if (known[asset.ownership]) return known[asset.ownership];
+  }
+  if (asset.declaredOwnership === "user") return "曾登记为个人文件 · 未核验";
+  if (asset.declaredOwnership === "external") return "曾登记为外部文件 · 未核验";
+  if (asset.canBind === undefined) return "归属未核验";
+  return asset.hasReceipt ? "有交付回执 · 归属未核验" : "无可核验的交付回执";
+}
 export type RuleRow = { id: string; version: number; policy?: Policy; enabled: number };
 export type FileSpecs = {
   resolution?: number | null;

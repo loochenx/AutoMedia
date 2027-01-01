@@ -19,8 +19,9 @@ import (
 const sessionCookieName = "automedia_session"
 
 type v6Session struct {
-	Token, CSRF, Username string
-	ExpiresAt             time.Time
+	Token, CSRF, Username      string
+	ownerID, accountGeneration string
+	ExpiresAt                  time.Time
 }
 type consoleContextKey struct{}
 
@@ -93,7 +94,7 @@ func (c *v6CompatState) changeAccount(ctx context.Context, old consoleAccount, u
 		if n != 1 {
 			return errAccountChanged
 		}
-		return nil
+		return revokePlayers(ctx, tx, "")
 	})
 }
 
@@ -111,7 +112,7 @@ func (c *v6CompatState) sessionKey(a consoleAccount, bearer string) string {
 }
 func sessionValue(a consoleAccount, token string, expiry int64) v6Session {
 	d := sha256.Sum256([]byte("AutoMedia/console/csrf/v1\x00" + token))
-	return v6Session{Token: token, CSRF: hex.EncodeToString(d[:]), Username: a.username, ExpiresAt: time.Unix(expiry, 0)}
+	return v6Session{Token: token, CSRF: hex.EncodeToString(d[:]), Username: a.username, ownerID: consoleOwnerID, accountGeneration: a.generation, ExpiresAt: time.Unix(expiry, 0)}
 }
 func (c *v6CompatState) authenticate(r *http.Request) (v6Session, bool, error) {
 	if c.authDisabled {

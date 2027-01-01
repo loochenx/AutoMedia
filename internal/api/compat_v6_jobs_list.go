@@ -24,7 +24,7 @@ func (s *Server) handleV6JobsList(w http.ResponseWriter, r *http.Request) {
 	if n, err := strconv.Atoi(q.Get("limit")); err == nil && n > 0 && n <= 200 {
 		limit = n
 	}
-	query := `SELECT id,lane,job_kind,status,COALESCE(payload_json,'{}'),COALESCE(last_error,''),created_at,updated_at FROM job_run WHERE 1=1`
+	query := `SELECT id,lane,job_kind,status,COALESCE(payload_json,'{}'),COALESCE(last_error,''),created_at,updated_at FROM job_run WHERE ` + visibleJobHistory
 	args := []any{}
 	if raw := strings.TrimSpace(q.Get("states")); raw != "" {
 		// Only the bounded set of persisted job_run states can match. Requests for

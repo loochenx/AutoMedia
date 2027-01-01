@@ -33,6 +33,8 @@ const MAX_AGE = 24 * 60 * 60 * 1000;
 function completionKeys(jobs: JobSummary[]) {
   const keys = new Set(["jobs", "job", "job-summary", "dashboard", "notifications"]);
   for (const job of jobs) {
+    if (job.kind === "episode_identity_sync") ["episode-work", "episode-native", "resource-episode-resolution", "subscription"].forEach(key=>keys.add(key));
+    if (job.kind === "temp_import_group_action") ["temp-import-groups", "temp-import-group", "temp-import-run", "temp-import-latest", "library", "library-item", "subscriptions", "subscription", "asset-inventory", "transfer-files", "candidates"].forEach(key=>keys.add(key));
     if (job.kind === "episode_gap_review") keys.add("transfer-files");
     if (job.kind === "episode_gap_search" || job.kind === "resource_feed_sync") {
       ["subscriptions", "resources", "external-sources", "resource-stats"].forEach(key => keys.add(key));
