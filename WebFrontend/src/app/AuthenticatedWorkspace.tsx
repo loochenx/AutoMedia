@@ -17,11 +17,11 @@ import {
 import { PageFailure } from "./App";
 
 const ConfigurationPage = lazyScreen(() => import("../features/system/pages/ConfigurationPage").then(module => module.ConfigurationPage));
-const DecisionPage = lazyScreen(() => import("../features/jobs/pages/DecisionPage").then(module => module.DecisionPage));
+const DecisionPage = lazyScreen(() => import("../features/jobs/pages/DecisionPage").then(module => module.DecisionPage), "washWorkspace");
 const JobDetailPage = lazyScreen(() => import("../features/jobs/pages/JobDetailPage").then(module => module.JobDetailPage));
 const JobsPage = lazyScreen(() => import("../features/jobs/pages/JobsPage").then(module => module.JobsPage));
 const LibraryPage = lazyScreen(() => import("../features/library/pages/LibraryPage").then(module => module.LibraryPage));
-const WashWorkspacePage = lazyScreen(() => import("../features/upgrades/workspace/WashWorkspacePage").then(module => module.default));
+const WashWorkspacePage = lazyScreen(() => import("../features/upgrades/workspace/WashWorkspacePage").then(module => module.default), "washWorkspace");
 const UpgradePage = lazyScreen(() => import("../features/upgrades/pages/UpgradePage").then(module => module.default));
 const MaintenancePage = lazyScreen(() => import("../features/system/pages/MaintenancePage").then(module => module.MaintenancePage));
 const AssetInventoryPage = lazyScreen(() => import("../features/assets/pages/AssetInventoryPage").then(module => module.AssetInventoryPage));

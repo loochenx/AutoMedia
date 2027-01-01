@@ -145,3 +145,34 @@ test("库存仍在核对时保留深链接，只有当前作品响应才进入�
   expect(writes).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test("洗版样式 525 不挂载无样式操作页；手动刷新仍失败时停下，修复后恢复原范围",async({page})=>{
+  const {writes,reads}=await fixture(page);
+  const url="/library/wash-demo/wash?season=2&washPreview=1";
+  let broken=true, failures=0, documents=0;
+  page.on("request",r=>{if(r.resourceType()==="document" && r.isNavigationRequest())documents++;});
+  await page.route(/\/assets\/washWorkspace-[\w-]+\.css$/,r=>{
+    if(!broken)return r.continue();
+    failures++;
+    return r.fulfill({status:525,contentType:"text/plain",body:"fixture: stylesheet unavailable"});
+  });
+  await page.goto(url);
+  const refresh=page.getByRole("button",{name:"刷新当前页"});
+  await expect(page.getByText("页面样式未能加载")).toBeVisible();
+  await expect(page.getByRole("button",{name:"重试加载"})).toHaveCount(0);
+  await expect(page.getByRole("combobox",{name:"目标版本"})).toHaveCount(0);
+  expect(reads).toEqual([]);
+  expect(failures).toBeGreaterThan(0);
+  expect(documents).toBe(1);
+  await refresh.click();
+  await expect(page.getByText("页面样式未能加载")).toBeVisible();
+  expect(documents).toBe(2);
+  expect(new URL(page.url()).pathname+new URL(page.url()).search).toBe(url);
+  broken=false;
+  await refresh.click();
+  await expect(page.getByRole("combobox",{name:"洗版范围"})).toHaveValue("2");
+  await expect(page.getByRole("combobox",{name:"目标版本"})).toHaveValue("");
+  expect(documents).toBe(3);
+  expect(new URL(page.url()).pathname+new URL(page.url()).search).toBe(url);
+  expect(writes).toEqual([]);
+});

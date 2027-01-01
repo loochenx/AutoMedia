@@ -22,7 +22,7 @@ it.each([
     <DriveFacts configured />
   </QueryClientProvider>);
   expect(await screen.findByText("账号状态数据不完整")).toBeInTheDocument();
-  expect(screen.queryByText(/尚无检查记录|凭证失效|检查正常/)).toBeNull();
+  expect(screen.queryByText(/尚无检查记录|凭据失效|检查正常/)).toBeNull();
   repaired=true;
   fireEvent.click(screen.getByRole("button",{name:"重新读取状态"}));
   expect(await screen.findByText("连接状态：尚无检查记录")).toBeInTheDocument();

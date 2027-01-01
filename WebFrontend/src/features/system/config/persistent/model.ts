@@ -9,7 +9,14 @@ export type Snapshot = Pick<Schema["SettingsResponse"], "revision" | "effectiveR
 export type Changes = Schema["SettingsSave"]["changes"];
 export const endpoint = "/api/v1/settings";
 export const queryKey = ["settings"] as const;
-export const useSettingsQuery = () => useQuery({ queryKey, queryFn: ({ signal }) => api<unknown>(endpoint, { signal }) });
+// Validate a revisioned envelope before replacing cached settings. A failed
+// read must not discard an unrelated editor's last valid snapshot or draft.
+export async function readSettings(signal: AbortSignal): Promise<unknown> {
+  const value = await api<unknown>(endpoint, { signal });
+  if (looksRevisioned(value) && !revisioned(value)) throw new Error("配置数据不完整");
+  return value;
+}
+export const useSettingsQuery = () => useQuery({ queryKey, queryFn: ({ signal }) => readSettings(signal) });
 export function revisioned(v: unknown): v is Snapshot {
   if (!v || typeof v !== "object") return false;
   const obj = v as Partial<Snapshot>;

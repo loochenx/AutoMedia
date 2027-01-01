@@ -66,16 +66,21 @@ export function ConfigurationPage() {
   const settings = useSettingsQuery();
   const snapshot = revisioned(settings.data) ? settings.data : null;
   const navGroups = snapshot ? groups.map(group=>group.label==="运行设置"?{...group,items:[...group.items,backup]}:group) : groups;
+  const read = () => { void settings.refetch({cancelRefetch:false}); };
+  const readAction = <Button type="button" variant="outline" disabled={settings.isFetching} onClick={read}>重新读取配置</Button>;
   const revisedPanel = () => {
     if (!isSection(active.tab) && active.tab!=="backup") return active.render();
     if (settings.isLoading) return <Loading/>;
+    if (active.tab==="115" && (settings.isError || (!snapshot && looksRevisioned(settings.data)))) {
+      return <ErrorState error={new Error("登录凭据：未核实")} action={readAction}/>;
+    }
     // Do not fall back to legacy writes on a failed/incomplete revisioned response.
     if (settings.isError && (!settings.data || settings.error instanceof ApiError && [401,403,404].includes(settings.error.status))) return <ErrorState error={settings.error}/>;
     if (!snapshot && (looksRevisioned(settings.data) || active.tab==="backup")) return <ErrorState error={new Error("当前服务未提供完整的配置管理接口")}/>;
     if (!snapshot) return active.render(); // pre-7.1 server
     const panel = active.tab==="backup" ? <ConfigTransfer snapshot={snapshot}/> : active.tab==="telegram"
       ? <TelegramAccount persistent={snapshot}/>
-      : <SettingsEditor key={active.tab} section={active.tab} snapshot={snapshot}/>;
+      : <SettingsEditor key={active.tab} section={active.tab} snapshot={snapshot} reading={settings.isFetching} onRead={read}/>;
     return <>{settings.isError && <ErrorState error={settings.error} action={<Button onClick={()=>void settings.refetch()}>重新读取配置</Button>}/>}<div inert={settings.isError || undefined}>{panel}</div></>;
   };
   return <>
