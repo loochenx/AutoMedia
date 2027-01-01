@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { components } from "../src/generated/api";
 import { requestIdV4, serveLanHttp } from "./lanHttp";
 import { installMobileFixtures } from "./mobileFixtures";
 
@@ -395,38 +396,101 @@ test("只有尚未执行的换版可取消，按钮确认后才发请求", async
   await expect(page.getByRole("button",{name:"取消换版",exact:true})).toHaveCount(0);
 });
 
-test("历史资产按回执区分管理权限，确认只提交所选版本", async ({page}) => {
+test("历史资产须逐文件核验；恢复资格可撤销，丢回执不重复授权", async ({ page }) => {
   await installMobileFixtures(page);
+  type Receipt = components["schemas"]["AssetAuthorityReceipt"];
+  const scope = "restore_only" as const;
+  const path = (n: number) => `剧集/第一季/E0${n}.strm`;
+  const asset = (episode: number, version: number | null, state?: Receipt["state"]) => ({
+    id: `asset-${episode}`, versionId: `asset-${episode}`, bindingVersion: version,
+    canBind: version !== null && state !== "granted", canRevoke: state === "granted",
+    ownership: "unknown", hasReceipt: episode !== 2, grantState: state, grantScope: state ? scope : undefined,
+    path: path(episode), identity: {kind: "tv", tmdb_id: 11, season: 1, episode},
+  });
+  const files = [asset(1, 7), asset(2, 1), asset(3, null)];
+  const writes: Array<{ action: string; id: string; body: unknown }> = [];
+  const previews: string[] = [], receiptReads: string[] = [];
+  const events = new Map<string, Receipt>();
   await page.route("**/api/v1/upgrade-capabilities", r => r.fulfill({
-    json: {automaticAcquisition:false,automaticReplacement:false},
+    json: {automaticAcquisition: false, automaticReplacement: false},
   }));
-  const files = [1, 2].map(episode => ({
-    id: "asset-" + episode, versionId: "version-" + episode, bindingVersion: 7, canBind: true,
-    hasReceipt: episode === 1, ownership: "unknown", path: "剧集/第一季/E0" + episode + ".strm",
-    identity: {kind: "tv", tmdb_id: 11, season: 1, episode},
-  }));
-  const commands: unknown[] = [];
   await page.route("**/api/v1/upgrade-assets", r => r.fulfill({json: files}));
-  await page.route("**/api/v1/upgrade-assets/*/bind", r => {
-    commands.push(r.request().postDataJSON());
-    files[0].ownership = "system";
-    return r.fulfill({json:{id:"one",ownership:"system"}});
+  await page.route("**/api/v1/upgrade-assets/**", async r => {
+    const req = r.request();
+    const [id, action, op] = new URL(req.url()).pathname.slice("/api/v1/upgrade-assets/".length).split("/");
+    if (action === "binding-operations" && req.method() === "GET") {
+      receiptReads.push(op);
+      const receipt = events.get(op);
+      return r.fulfill(receipt?.assetId === id ? {json: receipt} : {status: 404, json: {}});
+    }
+    expect(req.method()).toBe("POST");
+    const file = files.find(a => a.id === id);
+    if (!file || file.bindingVersion === null) throw Error("read-only or unselected asset: " + id);
+    const body = req.postDataJSON();
+    if (action === "binding-preview") {
+      expect(body).toEqual({versionId: id, version: file.bindingVersion, scope});
+      previews.push(id);
+      const episode = file.identity.episode;
+      const preview: components["schemas"]["AssetAuthorityPreview"] = {
+        previewId: "preview-" + id, assetId: id, version: file.bindingVersion, scope,
+        expiresAt: "2099-01-01T00:00:00Z", title: "测试剧", season: 1, episode,
+        evidenceSource: file.hasReceipt ? "delivery_receipt" : "user_verified_file",
+        receiptVerified: file.hasReceipt, path: file.path, remotePath: `/cloud/E0${episode}.mkv`,
+      };
+      return r.fulfill({json: preview});
+    }
+    writes.push({action, id, body});
+    expect(id).toBe("asset-1");
+    expect(["bind", "revoke"]).toContain(action);
+    expect(body).toEqual({versionId: id, version: file.bindingVersion, scope, confirm: true,
+      operationId: expect.stringMatching(requestIdV4), ...(action === "bind" ? {previewId: "preview-asset-1"} : {})});
+    expect(events.has(body.operationId)).toBe(false);
+    const receipt: Receipt = {id: body.operationId, assetId: id, scope, version: file.bindingVersion + 1,
+      state: action === "bind" ? "granted" : "revoked", updatedAt: "2027-01-01T00:00:00Z"};
+    events.set(receipt.id, receipt);
+    files[0] = asset(1, receipt.version, receipt.state);
+    // The committed bind response is lost. The UI must GET its original receipt, never post a new bind.
+    return action === "bind" ? r.abort("connectionreset") : r.fulfill({json: receipt});
   });
   await page.goto("/library/upgrades?view=upgrade-assets");
   await page.getByLabel("作品").selectOption("tv-11");
-  await page.getByText("文件归属 · 2 项未核验").click();
-  const restore = page.getByRole("button", {name:"恢复系统管理"});
-  await expect(restore).toHaveCount(1);
-  await page.getByRole("button", {name:"登记个人文件"}).last().click();
-  await expect(page.getByRole("dialog")).toContainText("E02.strm");
-  await page.getByRole("button",{name:"取消", exact:true}).click();
-  expect(commands).toEqual([]);
-  await restore.click();
-  await expect(page.getByRole("dialog")).toContainText("7 天");
-  await page.getByRole("button", {name:"确认核对并登记"}).click();
-  await expect(page.getByText("文件归属 · 1 项未核验")).toBeVisible();
-  expect(commands).toEqual([{operationId:expect.stringMatching(requestIdV4),version:7,
-    versionId:"version-1",ownership:"system",confirm:true}]);
+  await page.getByText("文件归属 · 3 项未核验").click();
+  const row = (episode: number) => page.locator(".upgrade-row").filter({has: page.getByText(path(episode), {exact: true})});
+  const button = (episode: number, name: string) => row(episode).getByRole("button", {name, exact: true});
+  // Neither an old delivery receipt nor simply opening the list grants write permission.
+  await expect(row(3).getByText("有交付回执 · 归属未核验")).toBeVisible();
+  await expect(row(3).getByRole("button")).toHaveCount(0);
+  await expect(page.getByRole("button", {name: "确认授权", exact: true})).toHaveCount(0);
+  expect(previews).toEqual([]);
+  await button(2, "核验并授权").click();
+  await expect(row(2).getByText("/cloud/E02.mkv")).toBeVisible();
+  await expect(row(2).getByText(/已核对单个云端文件和本地签名/)).toBeVisible();
+  await button(2, "取消").click();
+  await expect(button(2, "确认授权")).toHaveCount(0);
+  await button(1, "核验并授权").click();
+  await expect(row(1).getByText("/cloud/E01.mkv")).toBeVisible();
+  await expect(row(1).getByText(/已核对原交付回执.*仅授予此文件的恢复资格/)).toBeVisible();
+  expect(previews).toEqual(["asset-2", "asset-1"]);
+  expect(writes).toEqual([]);
+  await button(1, "确认授权").click();
+  await expect(row(1).getByRole("alert")).toBeVisible();
+  await expect(row(1).getByText("已登记恢复资格", {exact: true})).toHaveCount(0);
+  await button(1, "查询本次回执").click();
+  await expect(row(1).getByText("已登记恢复资格", {exact: true})).toBeVisible();
+  await expect(page.getByText("文件归属 · 2 项未核验")).toBeVisible();
+  expect(writes.map(w => [w.id, w.action])).toEqual([["asset-1", "bind"]]);
+  const [grant] = events.values();
+  expect(receiptReads).toEqual([grant.id]);
+  expect(grant).toMatchObject({assetId: "asset-1", version: 8, state: "granted", scope});
+  await button(1, "撤销授权").click();
+  await button(1, "取消").click();
+  expect(writes).toHaveLength(1);
+  await button(1, "撤销授权").click();
+  await button(1, "确认撤销").click();
+  await expect(row(1).getByText("授权已撤销", {exact: true})).toBeVisible();
+  await expect(page.getByText("文件归属 · 3 项未核验")).toBeVisible();
+  expect(writes.map(w => [w.id, w.action])).toEqual([["asset-1", "bind"], ["asset-1", "revoke"]]);
+  expect(Array.from(events.values()).map(e => [e.version, e.state])).toEqual([[8, "granted"], [9, "revoked"]]);
 });
 
 test("取消最后一集不会把洗版范围扩大为全剧", async ({ page }) => {
