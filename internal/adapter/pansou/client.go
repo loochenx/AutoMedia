@@ -3,6 +3,7 @@ package pansou
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"automedia/internal/adapter/sourceguard"
 )
 
 var (
@@ -23,6 +26,34 @@ var (
 	ErrInvalidResponse = errors.New("pansou invalid response")
 	ErrUnhealthy       = errors.New("pansou unhealthy service")
 )
+
+// SourceProtectionError preserves a provider's safe retry delay while
+// remaining compatible with callers using errors.Is on the original classes.
+type SourceProtectionError struct {
+	Cause error
+	Wait  time.Duration
+}
+
+func (e *SourceProtectionError) Error() string { return e.Cause.Error() }
+func (e *SourceProtectionError) Unwrap() error { return e.Cause }
+func ProtectionWait(err error) time.Duration {
+	var e *SourceProtectionError
+	if errors.As(err, &e) {
+		return max(sourceguard.MinimumWait, e.Wait)
+	}
+	return sourceguard.MinimumWait
+}
+func protectedResponse(cause error, header http.Header) error {
+	return &SourceProtectionError{cause, sourceguard.RetryWait(header.Get("Retry-After"), time.Now())}
+}
+
+// BindingDigest includes credentials without exposing their contents.
+func (c *Client) BindingDigest() string {
+	if c == nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(c.baseURL+"\x00"+c.token)))
+}
 
 // HTTPStatusError retains the status only, never a private endpoint or body.
 type HTTPStatusError struct{ Code int }
@@ -162,11 +193,32 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 	}
 	defer resp.Body.Close()
 
-	if strings.EqualFold(resp.Header.Get("cf-mitigated"), "challenge") || resp.StatusCode == http.StatusMethodNotAllowed {
-		return nil, ErrSourceProtected
+	if sourceguard.HeaderProtected(resp.Header) || resp.StatusCode == http.StatusMethodNotAllowed {
+		return nil, protectedResponse(ErrSourceProtected, resp.Header)
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, fmt.Errorf("%w: http 429", ErrRateLimited)
+		return nil, protectedResponse(ErrRateLimited, resp.Header)
+	}
+	const maxResponse = 8 << 20
+	limit := int64(maxResponse + 1)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		limit = 64 << 10
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if sourceguard.ExplicitChallenge(resp.Header, raw) {
+		return nil, protectedResponse(ErrSourceProtected, resp.Header)
+	}
+	// Application-level 405/429 also carry an HTTP Retry-After when present.
+	var signal struct {
+		Code json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal(raw, &signal) == nil {
+		switch strings.Trim(string(signal.Code), "\"") {
+		case "405":
+			return nil, protectedResponse(ErrSourceProtected, resp.Header)
+		case "429":
+			return nil, protectedResponse(ErrRateLimited, resp.Header)
+		}
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, ErrAuthRejected)
@@ -174,16 +226,13 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, &HTTPStatusError{Code: resp.StatusCode}
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
+	if readErr != nil {
 		return nil, requestFailure(ctx)
 	}
-	lower := strings.ToLower(strings.TrimSpace(string(raw)))
-	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") || strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
-		if strings.Contains(lower, "cf-chl") || strings.Contains(lower, "challenge-platform") || strings.Contains(lower, "captcha") || strings.Contains(lower, "验证码") {
-			return nil, ErrSourceProtected
-		}
+	if len(raw) > maxResponse {
+		return nil, ErrInvalidResponse
 	}
+
 	return raw, nil
 }
 
@@ -231,7 +280,7 @@ func (c *Client) Health(ctx context.Context) error {
 func (c *Client) HealthDetails(ctx context.Context) (HealthInfo, error) {
 	raw, err := c.doJSON(ctx, http.MethodGet, "/api/health", nil)
 	if err != nil {
-		if errors.Is(err, ErrAuthRejected) || errors.Is(err, ErrRateLimited) {
+		if errors.Is(err, ErrAuthRejected) || errors.Is(err, ErrRateLimited) || errors.Is(err, ErrSourceProtected) {
 			return HealthInfo{}, err
 		}
 		return HealthInfo{}, ErrUnavailable

@@ -144,9 +144,12 @@ func TestAuthorizedTGLocalIndexReadWithoutRPC(t *testing.T) {
 	}
 	tgExec(t, s, `INSERT INTO discovered_resource(id,title,share_url,provider,source_name,created_at,updated_at) VALUES('ok','Fixture S01E01','code115://ok','telegram','tg:@ok','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z'),('other','Fixture S01E01','code115://other','telegram','tg:@off','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z'),('private','Fixture S01E01','code115://private','telegram','tg:Private','2026-01-02T00:00:00Z','2026-01-02T00:00:00Z'),('old','Fixture S01E01','code115://old','telegram','tg:@ok','2025-01-01T00:00:00Z','2025-01-01T00:00:00Z')`)
 	hits, configured, e := s.telegramCatalog(ctx, "Fixture")
-	if e != nil || !configured || len(hits) != 1 || hits[0].Link != "code115://ok" {
+	if e != nil || !configured || len(hits) != 0 {
 		t.Fatal(hits, configured, e)
 	}
+	// Original public row remains addressable for browsing despite no automatic proof.
+	var legacy map[string]any
+	projectRead(t, s.handleV6ResourceDetail, "/api/v1/resources/ok", "ok", &legacy)
 	// A private channel becomes eligible only through an actually authorized
 	// normal sync with a proof-bearing transaction, never by guessing old rows.
 	s.TelegramUserClient().FetchHook = func(context.Context, string, string, int64, int, int) ([]telegram.ChannelMessage, error) {
@@ -156,7 +159,7 @@ func TestAuthorizedTGLocalIndexReadWithoutRPC(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	hits, configured, e = s.telegramCatalog(ctx, "Fixture")
-	if e != nil || !configured || len(hits) != 2 {
+	if e != nil || !configured || len(hits) != 1 || hits[0].Link != "code115://private-new" {
 		t.Fatal("private proof", hits, configured, e)
 	}
 	s.TelegramUserClient().SetAuthorizedForTest(&telegram.AccountUser{ID: 99})

@@ -12,6 +12,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"automedia/internal/adapter/feedsource"
+	"automedia/internal/runtime/orchestrator"
 )
 
 type persistedExternalSource struct {
@@ -182,33 +185,91 @@ func (s *Server) loadExternalSources(ctx context.Context) []persistedExternalSou
 	return out
 }
 
-func (s *Server) loadExternalSourceByID(ctx context.Context, id string) (persistedExternalSource, bool) {
-	if s.store == nil || s.store.Core == nil || strings.TrimSpace(id) == "" {
-		return persistedExternalSource{}, false
-	}
-	var raw string
-	err := s.store.Core.ReadDB().QueryRowContext(ctx,
-		`SELECT value_json FROM app_config WHERE section = 'external_sources' AND key = ?`, id,
-	).Scan(&raw)
-	if err != nil {
-		return persistedExternalSource{}, false
-	}
-	var src persistedExternalSource
-	if json.Unmarshal([]byte(raw), &src) != nil || src.ID == "" {
-		return persistedExternalSource{}, false
-	}
-	return src, true
+type externalSourceSnapshot struct {
+	Source       persistedExternalSource
+	Raw, Version string
 }
 
+var errExternalSourceChanged = errors.New("来源配置已变化，请刷新后重试")
+
+func (s *Server) externalSourceSnapshot(ctx context.Context, id string) (snapshot externalSourceSnapshot, err error) {
+	if s.store == nil || s.store.Core == nil || strings.TrimSpace(id) == "" {
+		return snapshot, sql.ErrNoRows
+	}
+	err = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT value_json,updated_at FROM app_config WHERE section='external_sources' AND key=?`, id).Scan(&snapshot.Raw, &snapshot.Version)
+	if err != nil {
+		return snapshot, err
+	}
+	if json.Unmarshal([]byte(snapshot.Raw), &snapshot.Source) != nil || snapshot.Source.ID != id {
+		return snapshot, errors.New("外部来源配置无效")
+	}
+	return snapshot, nil
+}
+func (s *Server) loadExternalSourceByID(ctx context.Context, id string) (persistedExternalSource, bool) {
+	snapshot, e := s.externalSourceSnapshot(ctx, id)
+	return snapshot.Source, e == nil
+}
 func (s *Server) saveExternalSource(ctx context.Context, src persistedExternalSource) error {
-	raw, _ := json.Marshal(src)
-	return s.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(wctx, `
-			INSERT INTO app_config (section, key, value_json, updated_at)
-			VALUES ('external_sources', ?, ?, ?)
-			ON CONFLICT(section, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
-		`, src.ID, string(raw), src.UpdatedAt)
-		return err
+	raw, e := json.Marshal(src)
+	if e != nil {
+		return e
+	}
+	return s.store.Core.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `INSERT INTO app_config(section,key,value_json,updated_at) VALUES('external_sources',?,?,?)`, src.ID, string(raw), src.UpdatedAt)
+		return e
+	})
+}
+func (s *Server) updateExternalSource(ctx context.Context, before externalSourceSnapshot, src persistedExternalSource) error {
+	raw, e := json.Marshal(src)
+	if e != nil {
+		return e
+	}
+	request := ctx
+	return s.store.Core.Write(context.WithoutCancel(ctx), func(ctx context.Context, tx *sql.Tx) error {
+		if e := request.Err(); e != nil {
+			return e
+		}
+		res, e := tx.ExecContext(ctx, `UPDATE app_config SET value_json=?,updated_at=? WHERE section='external_sources' AND key=? AND value_json=? AND updated_at=?`, string(raw), src.UpdatedAt, src.ID, before.Raw, before.Version)
+		return externalSourceCAS(res, e)
+	})
+}
+func externalSourceCAS(res sql.Result, e error) error {
+	if e != nil {
+		return e
+	}
+	n, e := res.RowsAffected()
+	if e != nil {
+		return e
+	}
+	if n != 1 {
+		return errExternalSourceChanged
+	}
+	return nil
+}
+
+// Update only observation fields, never recreate a removed source, overwrite
+// credentials, or change the configuration revision. Exact original bytes +
+// version also reject a late result when enable/disable changed during probe.
+func (s *Server) saveExternalProbe(ctx context.Context, before externalSourceSnapshot, ok bool, code string) error {
+	if e := ctx.Err(); e != nil {
+		return e
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	request := ctx
+	return s.store.Core.Write(context.WithoutCancel(ctx), func(ctx context.Context, tx *sql.Tx) error {
+		if e := request.Err(); e != nil {
+			return e
+		}
+		query := `UPDATE app_config SET value_json=json_set(value_json,'$.lastCheckedAt',?,'$.errorCode',?)`
+		args := []any{now, code}
+		if ok {
+			query = `UPDATE app_config SET value_json=json_set(value_json,'$.lastCheckedAt',?,'$.errorCode',?,'$.lastSuccessAt',?)`
+			args = append(args, now)
+		}
+		query += ` WHERE section='external_sources' AND key=? AND value_json=? AND updated_at=?`
+		args = append(args, before.Source.ID, before.Raw, before.Version)
+		res, e := tx.ExecContext(ctx, query, args...)
+		return externalSourceCAS(res, e)
 	})
 }
 
@@ -233,8 +294,8 @@ func formatExternalSourceDTO(src persistedExternalSource) map[string]any {
 }
 
 func validateExternalSourceURL(raw string) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	u, err := feedsource.ValidateURL(raw)
+	if err != nil {
 		return nil, fmt.Errorf("来源地址必须是有效的 http/https URL")
 	}
 	return u, nil
@@ -308,7 +369,7 @@ func (s *Server) handleV6ExternalSourceCreate(w http.ResponseWriter, r *http.Req
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	src := persistedExternalSource{
 		ID:               "ext_" + randomHex(8),
 		Name:             name,
@@ -331,11 +392,12 @@ func (s *Server) handleV6ExternalSourceCreate(w http.ResponseWriter, r *http.Req
 
 func (s *Server) handleV6ExternalSourcePatch(w http.ResponseWriter, r *http.Request) {
 	sourceID := strings.TrimSpace(r.PathValue("source_id"))
-	existing, ok := s.loadExternalSourceByID(r.Context(), sourceID)
-	if !ok {
+	before, readErr := s.externalSourceSnapshot(r.Context(), sourceID)
+	if readErr != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "外部来源不存在"})
 		return
 	}
+	existing := before.Source
 	var raw map[string]json.RawMessage
 	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "更新参数无效"})
@@ -409,9 +471,13 @@ func (s *Server) handleV6ExternalSourcePatch(w http.ResponseWriter, r *http.Requ
 		existing.EnclosurePath = ""
 	}
 
-	existing.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	if err := s.saveExternalSource(r.Context(), existing); err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+	existing.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if err := s.updateExternalSource(r.Context(), before, existing); err != nil {
+		if errors.Is(err, errExternalSourceChanged) {
+			WriteJSON(w, http.StatusConflict, map[string]string{"detail": errExternalSourceChanged.Error()})
+			return
+		}
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "来源配置未保存"})
 		return
 	}
 	s.logEvent("info", "external_source", fmt.Sprintf("更新外部来源「%s」（enabled=%v）", existing.Name, existing.Enabled))
@@ -436,78 +502,96 @@ func (s *Server) handleV6ExternalSourceDelete(w http.ResponseWriter, r *http.Req
 	WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted", "id": sourceID})
 }
 
-func probeExternalSourceHTTP(ctx context.Context, address, kind, token string) (bool, string, string) {
-	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+func (s *Server) probeExternalSourceHTTP(ctx context.Context, source feedsource.Source, admit ...func(context.Context) error) (bool, string, string) {
+	if s.orch == nil {
+		return false, "source_unavailable", "资源来源服务未就绪"
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, address, nil)
-	if err != nil {
-		return false, "invalid_url", "来源地址无效"
+	status, e := s.orch.ProbeExternalSource(probeCtx, source, admit...)
+	if e == nil {
+		return true, "", fmt.Sprintf("连接正常（HTTP %d）", status)
 	}
-	if token != "" {
-		if kind == "rss" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		} else {
-			req.Header.Set("X-Api-Key", token)
-		}
+	if errors.Is(e, orchestrator.ErrSourceBusy) {
+		return false, "source_busy", orchestrator.ErrSourceBusy.Error()
 	}
-	client := &http.Client{Timeout: 6 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return false, "network_error", fmt.Sprintf("连接失败：%v", err)
+	if errors.Is(e, errExternalSourceChanged) {
+		return false, "source_changed", errExternalSourceChanged.Error()
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
-		return true, "", fmt.Sprintf("连接正常（HTTP %d）", resp.StatusCode)
+	if errors.Is(e, orchestrator.ErrSourceProtection) {
+		return false, "source_protected", orchestrator.ErrSourceProtection.Error()
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return false, "auth_failed", fmt.Sprintf("鉴权失败（HTTP %d）", resp.StatusCode)
+	if errors.Is(e, feedsource.ErrAuth) {
+		return false, "auth_failed", "来源鉴权失败"
 	}
-	return false, "http_error", fmt.Sprintf("来源返回异常状态（HTTP %d）", resp.StatusCode)
+	if errors.Is(e, feedsource.ErrResponse) {
+		return false, "invalid_response", "来源响应无效"
+	}
+	var httpErr *feedsource.HTTPStatusError
+	if errors.As(e, &httpErr) {
+		return false, "http_error", fmt.Sprintf("来源返回异常状态（HTTP %d）", httpErr.Code)
+	}
+	// Never pass a URL, body, query or credential-bearing transport error through.
+	return false, "network_error", "来源连接失败或暂时受保护"
 }
-
 func (s *Server) handleV6ExternalSourceTestDraft(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Kind  string `json:"kind"`
-		URL   string `json:"url"`
-		Token string `json:"token"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var req struct{ Kind, URL, Token string }
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&req) != nil {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "测试参数无效"})
 		return
 	}
-	u, err := validateExternalSourceURL(req.URL)
-	if err != nil {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": err.Error()})
+	u, e := validateExternalSourceURL(req.URL)
+	kind := strings.ToLower(strings.TrimSpace(req.Kind))
+	if e != nil || (kind != "rss" && kind != "torznab") {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "来源类型或地址无效"})
 		return
 	}
-	ok, errCode, msg := probeExternalSourceHTTP(r.Context(), u.String(), strings.ToLower(strings.TrimSpace(req.Kind)), strings.TrimSpace(req.Token))
+	ok, code, msg := s.probeExternalSourceHTTP(r.Context(), feedsource.Source{Kind: kind, Address: u.String(), Token: strings.TrimSpace(req.Token)})
 	if !ok {
-		WriteJSON(w, http.StatusBadGateway, map[string]any{"detail": msg, "errorCode": errCode})
+		WriteJSON(w, http.StatusBadGateway, map[string]any{"detail": msg, "errorCode": code})
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
 }
-
 func (s *Server) handleV6ExternalSourceTestSaved(w http.ResponseWriter, r *http.Request) {
 	sourceID := strings.TrimSpace(r.PathValue("source_id"))
-	existing, ok := s.loadExternalSourceByID(r.Context(), sourceID)
-	if !ok {
+	before, e := s.externalSourceSnapshot(r.Context(), sourceID)
+	if errors.Is(e, sql.ErrNoRows) {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "外部来源不存在"})
 		return
 	}
-	okProbe, errCode, msg := probeExternalSourceHTTP(r.Context(), existing.Address, existing.Kind, existing.Token)
-	now := time.Now().UTC().Format(time.RFC3339)
-	existing.LastCheckedAt = now
-	existing.UpdatedAt = now
-	if okProbe {
-		existing.LastSuccessAt = now
-		existing.ErrorCode = ""
-	} else {
-		existing.ErrorCode = errCode
+	if e != nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "无法读取来源配置"})
+		return
 	}
-	_ = s.saveExternalSource(r.Context(), existing)
-	if !okProbe {
-		WriteJSON(w, http.StatusBadGateway, map[string]any{"detail": msg, "errorCode": errCode})
+	src := before.Source
+	ok, code, msg := s.probeExternalSourceHTTP(r.Context(), feedsource.Source{ID: src.ID, Kind: src.Kind, Address: src.Address, Token: src.Token, Enabled: src.Enabled}, func(ctx context.Context) error {
+		current, e := s.externalSourceSnapshot(ctx, sourceID)
+		if errors.Is(e, sql.ErrNoRows) {
+			return errExternalSourceChanged
+		}
+		if e != nil {
+			return e
+		}
+		if current.Raw != before.Raw || current.Version != before.Version {
+			return errExternalSourceChanged
+		}
+		return nil
+	})
+	if code == "source_changed" || code == "source_busy" {
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": msg})
+		return
+	}
+	if e = s.saveExternalProbe(r.Context(), before, ok, code); e != nil {
+		if errors.Is(e, errExternalSourceChanged) {
+			WriteJSON(w, http.StatusConflict, map[string]string{"detail": errExternalSourceChanged.Error()})
+			return
+		}
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "测试结果未保存"})
+		return
+	}
+	if !ok {
+		WriteJSON(w, http.StatusBadGateway, map[string]any{"detail": msg, "errorCode": code})
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})

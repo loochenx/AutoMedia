@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"automedia/internal/adapter/pansou"
+	"automedia/internal/adapter/sourceguard"
 )
 
 const maxBody = 2 << 20
@@ -25,7 +26,7 @@ const MaxHits = 200
 
 var (
 	shareRef    = regexp.MustCompile(`(?i)(?:code115://[a-z0-9_-]+(?:\?[^\s<>"#]+)?|https?://(?:115\.com|115cdn\.com|anxia\.com)/s/[a-z0-9_-]+(?:\?[^\s<>"#]+)?|magnet:\?xt=urn:btih:[a-z0-9]+[^\s<>"]*|ed2k://\|file\|[^\s<>"]+)`)
-	accessCode  = regexp.MustCompile(`(?:访问码|提取码|密码)[：:\s]*([a-zA-Z0-9]{4})`)
+	accessCode  = regexp.MustCompile(`(?:访问码|提取码|密码)[：:\s]*([a-zA-Z0-9]{4})\b`)
 	ErrNetwork  = errors.New("来源连接失败")
 	ErrResponse = errors.New("来源响应不是有效的订阅源")
 	ErrAuth     = errors.New("来源鉴权失败")
@@ -164,11 +165,30 @@ func Parse(raw []byte, src Source) ([]pansou.ResourceHit, error) {
 			date = t.UTC().Format(time.RFC3339)
 		}
 		text := strings.Join(values, "\n")
-		pwd := ""
-		if m := accessCode.FindStringSubmatch(text); len(m) == 2 {
-			pwd = m[1]
+		refs := shareRef.FindAllString(text, -1)
+		// An item-wide textual code can be attached only to the single
+		// distinct share it describes. Multi-share text is ambiguous; retain
+		// only credentials already bound to each URL.
+		shareKeys := map[string]bool{}
+		for _, r := range refs {
+			lower := strings.ToLower(r)
+			if strings.HasPrefix(lower, "code115://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+				shareKeys[strings.TrimRight(r, ".,;)>]】）")] = true
+			}
 		}
-		for _, link := range shareRef.FindAllString(text, -1) {
+		pwd := ""
+		if len(shareKeys) == 1 {
+			codes := map[string]bool{}
+			for _, m := range accessCode.FindAllStringSubmatch(text, -1) {
+				codes[m[1]] = true
+			}
+			if len(codes) == 1 {
+				for c := range codes {
+					pwd = c
+				}
+			}
+		}
+		for _, link := range refs {
 			link = strings.TrimRight(link, ".,;)>]】）")
 			if len(link) > 4096 {
 				continue
@@ -212,26 +232,45 @@ func Parse(raw []byte, src Source) ([]pansou.ResourceHit, error) {
 	}
 	return hits, nil
 }
-func Search(ctx context.Context, src Source, title string) ([]pansou.ResourceHit, error) {
-	u, e := url.Parse(strings.TrimSpace(src.Address))
-	if e != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+
+// ValidateURL rejects ambiguous or credential-bearing URL syntax before any
+// request. DNS/IP admission, redirects and request deadlines are enforced by client().
+func ValidateURL(raw string) (*url.URL, error) {
+	u, e := url.Parse(strings.TrimSpace(raw))
+	if e != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.Opaque != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, ErrNetwork
+	}
+	return u, nil
+}
+
+type HTTPStatusError struct{ Code int }
+
+func (e *HTTPStatusError) Error() string { return fmt.Sprintf("来源 HTTP %d", e.Code) }
+
+func request(ctx context.Context, src Source, title *string) ([]byte, int, error) {
+	u, e := ValidateURL(src.Address)
+	if e != nil {
+		return nil, 0, e
 	}
 	if src.Kind == "torznab" {
 		q := u.Query()
-		q.Set("t", "search")
-		q.Set("q", title)
-		q.Set("limit", strconv.Itoa(MaxHits))
+		if title != nil {
+			q.Set("t", "search")
+			q.Set("q", *title)
+			q.Set("limit", strconv.Itoa(MaxHits))
+		} else if q.Get("t") == "" {
+			q.Set("t", "caps")
+		}
 		if src.Token != "" {
 			q.Set("apikey", src.Token)
 		}
 		u.RawQuery = q.Encode()
 	} else if src.Kind != "rss" {
-		return nil, ErrNetwork
+		return nil, 0, ErrNetwork
 	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if e != nil {
-		return nil, ErrNetwork
+		return nil, 0, ErrNetwork
 	}
 	req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml")
 	if src.Token != "" {
@@ -243,37 +282,23 @@ func Search(ctx context.Context, src Source, title string) ([]pansou.ResourceHit
 	}
 	resp, e := client().Do(req)
 	if e != nil {
-		return nil, ErrNetwork
+		return nil, 0, ErrNetwork
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == 429 || resp.StatusCode == 405 || strings.EqualFold(resp.Header.Get("cf-mitigated"), "challenge") {
-		wait := time.Hour
-		if n, e := strconv.Atoi(resp.Header.Get("Retry-After")); e == nil && n > 0 && n <= 2592000 {
-			wait = max(wait, time.Duration(n)*time.Second)
-		} else if t, e := http.ParseTime(resp.Header.Get("Retry-After")); e == nil {
-			wait = max(wait, time.Until(t))
-		}
-		return nil, &Protection{wait}
+	st := resp.StatusCode
+	protect := func() error { return &Protection{sourceguard.RetryWait(resp.Header.Get("Retry-After"), time.Now())} }
+	if st == 429 || st == 405 || sourceguard.HeaderProtected(resp.Header) {
+		return nil, st, protect()
 	}
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return nil, ErrAuth
+	limit := int64(maxBody + 1)
+	if st < 200 || st >= 300 {
+		limit = 64 << 10
 	}
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("来源 HTTP %d", resp.StatusCode)
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if sourceguard.ExplicitChallenge(resp.Header, raw) {
+		return nil, st, protect()
 	}
-	raw, e := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
-	if e != nil {
-		return nil, ErrNetwork
-	}
-	if len(raw) > maxBody {
-		return nil, ErrResponse
-	}
-	lower := strings.ToLower(strings.TrimSpace(string(raw)))
-	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") || strings.HasPrefix(lower, "<!doctype html") || strings.HasPrefix(lower, "<html") {
-		if strings.Contains(lower, "cf-chl") || strings.Contains(lower, "challenge-platform") || strings.Contains(lower, "captcha") || strings.Contains(lower, "验证码") {
-			return nil, &Protection{time.Hour}
-		}
-	}
+	// Torznab may encode a protection/auth refusal in an XML envelope.
 	var problem struct {
 		XMLName xml.Name
 		Code    int `xml:"code,attr"`
@@ -281,10 +306,40 @@ func Search(ctx context.Context, src Source, title string) ([]pansou.ResourceHit
 	if xml.Unmarshal(raw, &problem) == nil && problem.XMLName.Local == "error" {
 		switch problem.Code {
 		case 405, 429:
-			return nil, &Protection{time.Hour}
+			return nil, st, protect()
 		case 100, 101, 401, 403:
-			return nil, ErrAuth
+			return nil, st, ErrAuth
 		}
+		return nil, st, ErrResponse
+	}
+	if st == 401 || st == 403 {
+		return nil, st, ErrAuth
+	}
+	if st < 200 || st >= 300 {
+		return nil, st, &HTTPStatusError{st}
+	}
+	if readErr != nil {
+		return nil, st, ErrNetwork
+	}
+	if len(raw) > maxBody {
+		return nil, st, ErrResponse
+	}
+	return raw, st, nil
+}
+func Search(ctx context.Context, src Source, title string) ([]pansou.ResourceHit, error) {
+	raw, st, e := request(ctx, src, &title)
+	if e != nil {
+		return nil, e
+	}
+	if st != 200 {
+		return nil, &HTTPStatusError{st}
 	}
 	return Parse(raw, src)
+}
+
+// Probe checks the configured endpoint only, with no link/enclosure fetch.
+// Success proves HTTP connectivity, not an available media resource.
+func Probe(ctx context.Context, src Source) (int, error) {
+	_, st, e := request(ctx, src, nil)
+	return st, e
 }

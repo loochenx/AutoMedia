@@ -20,7 +20,7 @@ import (
 type sourceRead struct {
 	Provider string `json:"provider"`
 	Source   string `json:"source"`
-	State    string `json:"state"` // unconfigured, not_searched, no_results, results, error, protected
+	State    string `json:"state"` // unconfigured, deferred, not_searched, no_results, results, error, protected
 	Hits     int    `json:"hits"`
 	Reason   string `json:"reason,omitempty"`
 }
@@ -31,7 +31,11 @@ type lookupResult struct {
 	err                   error
 }
 
-var errSourceProtection = errors.New("资源来源频控或验证保护，本次停止检索及自动提交")
+var ErrSourceProtection = errors.New("资源来源频控或验证保护，本次停止检索及自动提交")
+var ErrSourceBusy = errors.New("来源检索正在进行，本次未执行测试")
+
+// Keep the internal name for existing scheduler callers.
+var errSourceProtection = ErrSourceProtection
 
 type telegramCatalog func(context.Context, string) ([]pansou.ResourceHit, bool, error)
 
@@ -102,7 +106,7 @@ func binding(src feedsource.Source) string {
 func (o *Orchestrator) protectSource(ctx context.Context, key, version string, wait time.Duration) error {
 	// A provider's protective response stops the whole automatic lookup path;
 	// do not use another source or the 115 submit path as a fallback.
-	until := time.Now().Add(max(wait, time.Hour)).Unix()
+	until := time.Now().Add(max(wait, time.Hour)).Unix() + 1
 	e := o.store.Runtime.Write(context.WithoutCancel(ctx), func(ctx context.Context, tx *sql.Tx) error {
 		for _, k := range []string{"global", key} {
 			_, e := tx.ExecContext(ctx, `INSERT INTO source_poll_state(source_key,binding,retry_after,reason) VALUES(?,?,?,'provider_protection') ON CONFLICT(source_key) DO UPDATE SET binding=excluded.binding,retry_after=max(source_poll_state.retry_after,excluded.retry_after),reason=excluded.reason,fetched_at=CASE WHEN source_poll_state.binding=excluded.binding THEN source_poll_state.fetched_at ELSE 0 END,hits_json=CASE WHEN source_poll_state.binding=excluded.binding THEN source_poll_state.hits_json ELSE '[]' END`, k, version, until)
@@ -117,6 +121,88 @@ func (o *Orchestrator) protectSource(ctx context.Context, key, version string, w
 		return errors.New("来源保护状态保存失败，已停止检索")
 	}
 	return errSourceProtection
+}
+
+// ProbeExternalSource is an explicit connectivity test, not a discovery job.
+// Its protective response is shared with scheduled searches and survives restarts.
+func (o *Orchestrator) ProbeExternalSource(ctx context.Context, src feedsource.Source, admit ...func(context.Context) error) (int, error) {
+	if o == nil || o.store == nil || o.store.Runtime == nil {
+		return 0, errors.New("资源来源服务未就绪")
+	}
+	for !o.sourceMu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return 0, ErrSourceBusy
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	defer o.sourceMu.Unlock()
+	if ctx.Err() != nil {
+		return 0, ErrSourceBusy
+	}
+	if o.sourceProtectionFailed {
+		return 0, ErrSourceProtection
+	}
+	if e := o.rateFence(ctx); e != nil {
+		return 0, e
+	}
+	// The saved-source caller can revalidate its exact configuration snapshot
+	// after waiting for the same source lock as unattended searches.
+	if len(admit) > 0 && admit[0] != nil {
+		if e := admit[0](ctx); e != nil {
+			return 0, e
+		}
+	}
+	status, e := feedsource.Probe(ctx, src)
+	var p *feedsource.Protection
+	if errors.As(e, &p) {
+		v := binding(src)
+		key := "feed:" + src.ID
+		if src.ID == "" {
+			key = "feed:draft:" + v
+		}
+		return status, o.protectSource(ctx, key, v, p.Wait)
+	}
+	return status, e
+}
+
+// sourceWindow reserves a bounded round-robin slice in a runtime-only row;
+// stable IDs survive updates, deactivation, deletion and process restart.
+func (o *Orchestrator) sourceWindow(ctx context.Context, sources []feedsource.Source) (selected, deferred []feedsource.Source, e error) {
+	const budget = 10
+	if len(sources) <= budget {
+		return sources, nil, nil
+	}
+	sort.Slice(sources, func(i, j int) bool { return sources[i].ID < sources[j].ID })
+	request := ctx
+	e = o.store.Runtime.Write(context.WithoutCancel(ctx), func(ctx context.Context, tx *sql.Tx) error {
+		if request.Err() != nil {
+			return request.Err()
+		}
+		var cursor string
+		e := tx.QueryRowContext(ctx, "SELECT binding FROM source_poll_state WHERE source_key='external_cursor'").Scan(&cursor)
+		if e != nil && !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+		start := sort.Search(len(sources), func(i int) bool { return sources[i].ID > cursor })
+		if start >= len(sources) {
+			start = 0
+		}
+		for i := 0; i < len(sources); i++ {
+			src := sources[(start+i)%len(sources)]
+			if i < budget {
+				selected = append(selected, src)
+			} else {
+				deferred = append(deferred, src)
+			}
+		}
+		_, e = tx.ExecContext(ctx, `INSERT INTO source_poll_state(source_key,binding) VALUES('external_cursor',?) ON CONFLICT(source_key) DO UPDATE SET binding=excluded.binding`, selected[len(selected)-1].ID)
+		return e
+	})
+	if e != nil {
+		return nil, nil, errors.New("无法保存外部来源公平游标")
+	}
+	return selected, deferred, nil
 }
 func (o *Orchestrator) feedHits(ctx context.Context, src feedsource.Source, title string) ([]pansou.ResourceHit, error) {
 	key, version := "feed:"+src.ID, binding(src)
@@ -247,16 +333,20 @@ func (o *Orchestrator) lookupSources(ctx context.Context, title string, policy s
 	if len(external) == 0 && e == nil {
 		r.reads = append(r.reads, sourceRead{Provider: "external", Source: "外部来源", State: "unconfigured"})
 	}
+	external, deferred, e := o.sourceWindow(ctx, external)
+	if e != nil {
+		r.err = e
+		return r
+	}
+	// Preference changes ordering within the selected window only. It cannot
+	// exclude the remaining sources indefinitely.
 	sort.SliceStable(external, func(i, j int) bool {
 		return external[i].Kind == strings.ToLower(policy.PreferredSource) && external[j].Kind != strings.ToLower(policy.PreferredSource)
 	})
-	// Bound the request budget per lookup; do not silently imply other sources
-	// were searched. RSS is cached per binding across subscriptions/restarts.
-	for i, src := range external {
-		if i >= 10 {
-			r.reads = append(r.reads, sourceRead{Provider: src.Kind, Source: src.Name, State: "not_searched"})
-			continue
-		}
+	for _, src := range deferred {
+		r.reads = append(r.reads, sourceRead{Provider: src.Kind, Source: src.Name, State: "deferred", Reason: "本轮限额，后续轮换"})
+	}
+	for _, src := range external {
 		// Revalidate enabled binding immediately before contacting the endpoint.
 		current, e := o.externalSources(ctx)
 		valid := false
@@ -286,7 +376,7 @@ func (o *Orchestrator) lookupSources(ctx context.Context, title string, policy s
 	if o.pansou != nil && o.pansou.BaseURL() != "" {
 		hits, e := o.pansou.Search(ctx, title, false)
 		if errors.Is(e, pansou.ErrRateLimited) || errors.Is(e, pansou.ErrSourceProtected) {
-			r.err = o.protectSource(ctx, "pansou", fmt.Sprintf("%x", sha256.Sum256([]byte(o.pansou.BaseURL()))), time.Hour)
+			r.err = o.protectSource(ctx, "pansou", o.pansou.BindingDigest(), pansou.ProtectionWait(e))
 			r.add("pansou", "PanSou", nil, errSourceProtection)
 			return r
 		}

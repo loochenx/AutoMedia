@@ -216,7 +216,7 @@ func (o *Orchestrator) runRefreshBatch(ctx context.Context, parent string, batch
 	}
 	state := "succeeded"
 	reason := ""
-	if batch.Failed > 0 || batch.Partial > 0 || protected {
+	if batch.Failed > 0 || batch.Partial > 0 || batch.Cancelled > 0 || protected {
 		state = "failed"
 		reason = "部分资源刷新未完成"
 	}

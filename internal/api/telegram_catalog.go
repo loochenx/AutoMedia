@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
 	"automedia/internal/adapter/pansou"
 )
@@ -54,66 +53,41 @@ func (s *Server) telegramCatalog(ctx context.Context, title string) (hits []pans
 			return e
 		}
 		byID := map[string]persistedTelegramChannel{}
-		byLabel := map[string]persistedTelegramChannel{}
-		labels := map[string]int{}
-		var allowedIDs, activeLabels []string
+		var allowedIDs []string
 		for _, ch := range channels {
-			label := tgSourceName(ch)
-			labels[label]++
 			if !ch.Enabled || ch.owner != owner || ch.CreatedAt == "" {
 				continue
 			}
 			byID[ch.ID] = ch
 			allowedIDs = append(allowedIDs, ch.ID)
-			// Old indexes lack account/channel foreign keys. Unique public username
-			// labels under the current bound whitelist may be read conservatively;
-			// private name-only history is not proof of a channel's ownership.
-			if ch.Username != "" && ch.LastSyncedAt != "" {
-				byLabel[label] = ch
-			}
-		}
-		for label := range byLabel {
-			if labels[label] == 1 {
-				activeLabels = append(activeLabels, label)
-			}
 		}
 		configured = len(allowedIDs) > 0
 		if !configured || title == "" {
 			return nil
 		}
 		ids, _ := json.Marshal(allowedIDs)
-		legacy, _ := json.Marshal(activeLabels)
+		// A username/time interval is not account provenance. Old index rows
+		// remain browsable but cannot enter automatic candidate selection
+		// without the exact binding from an authorized normal synchronization.
 		rows, e := s.store.Runtime.ReadDB().QueryContext(ctx, `
- SELECT r.title,r.share_url,r.access_code,r.link_type,r.source_name,r.published_at,r.created_at,
-        COALESCE(a.channel_key,''),COALESCE(a.channel_identity,''),COALESCE(a.evidence_digest,'')
- FROM discovered_resource r LEFT JOIN telegram_resource_origin a ON a.resource_id=r.id AND a.owner=? AND a.channel_key IN (SELECT value FROM json_each(?))
+ SELECT r.title,r.share_url,r.access_code,r.link_type,r.source_name,r.published_at,
+        a.channel_key,a.channel_identity,a.evidence_digest
+ FROM discovered_resource r JOIN telegram_resource_origin a ON a.resource_id=r.id AND a.owner=? AND a.channel_key IN (SELECT value FROM json_each(?))
  WHERE r.provider='telegram' AND r.work_id='' AND instr(lower(r.title),lower(?))>0
- AND (a.channel_key IS NOT NULL OR (NOT EXISTS(SELECT 1 FROM telegram_resource_origin p WHERE p.resource_id=r.id) AND r.source_name IN (SELECT value FROM json_each(?))))
- ORDER BY r.published_at DESC,r.id,a.channel_key LIMIT 200`, owner, string(ids), title, string(legacy))
+ ORDER BY r.published_at DESC,r.id,a.channel_key LIMIT 200`, owner, string(ids), title)
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var h pansou.ResourceHit
-			var created, key, channelIdentity, digest string
-			if e = rows.Scan(&h.Title, &h.Link, &h.Password, &h.LinkType, &h.Source, &h.PublishedAt, &created, &key, &channelIdentity, &digest); e != nil {
+			var key, channelIdentity, digest string
+			if e = rows.Scan(&h.Title, &h.Link, &h.Password, &h.LinkType, &h.Source, &h.PublishedAt, &key, &channelIdentity, &digest); e != nil {
 				return e
 			}
-			var ch persistedTelegramChannel
-			if key != "" {
-				ch = byID[key]
-				if channelIdentity != tgChannelIdentity(ch) || !matchesTGEvidence(digest, h) {
-					continue
-				}
-			} else {
-				ch = byLabel[h.Source]
-				start, e1 := time.Parse(time.RFC3339Nano, ch.CreatedAt)
-				indexed, e2 := time.Parse(time.RFC3339Nano, created)
-				updated, e3 := time.Parse(time.RFC3339Nano, ch.UpdatedAt)
-				if e1 != nil || e2 != nil || e3 != nil || indexed.Before(start) || indexed.After(updated) {
-					continue
-				}
+			ch, allowed := byID[key]
+			if !allowed || channelIdentity != tgChannelIdentity(ch) || !matchesTGEvidence(digest, h) {
+				continue
 			}
 			h.Provider = "telegram"
 			h.Source = tgSourceName(ch)
