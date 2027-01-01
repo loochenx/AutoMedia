@@ -22,6 +22,12 @@ func TestPanSouProtectionHeadersAndChallengeStatus(t *testing.T) {
 		{429, "", "14400", ErrRateLimited, 4 * time.Hour},
 		{405, "", "14400", ErrSourceProtected, 4 * time.Hour},
 		{200, `{"code":"429"}`, "14400", ErrRateLimited, 4 * time.Hour},
+		{200, `{"code":429.0}`, "14400", ErrRateLimited, 4 * time.Hour},
+		{200, `{"code":4.29e2}`, "14400", ErrRateLimited, 4 * time.Hour},
+		{503, `{"code":405.00}`, "14400", ErrSourceProtected, 4 * time.Hour},
+		{200, `{"code":429.00000000000001}`, "14400", ErrInvalidResponse, 0},
+		{200, `{"code":"429.0"}`, "14400", ErrInvalidResponse, 0},
+		{200, `{"code":4.29e9999999999}`, "14400", ErrInvalidResponse, 0},
 		{403, "Forbidden", "", ErrAuthRejected, 0},
 	} {
 		t.Run(fmt.Sprintf("%d-%s", tc.status, tc.retry), func(t *testing.T) {
@@ -39,5 +45,21 @@ func TestPanSouProtectionHeadersAndChallengeStatus(t *testing.T) {
 				t.Fatal("short retry wait", ProtectionWait(e))
 			}
 		})
+	}
+}
+
+func TestEnvelopeProtectionCodeExact(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  int
+		valid bool
+	}{
+		{"429", 429, true}, {"429.00", 429, true}, {"4.29e2", 429, true}, {"4.05E+2", 405, true}, {`"429"`, 429, true},
+		{"429.00000000000001", 0, false}, {"429.1", 0, false}, {`"429.0"`, 0, false}, {"NaN", 0, false}, {"Infinity", 0, false}, {"4e9999999999", 0, false}, {"2147483648", 0, false}, {"null", 0, false},
+	} {
+		n, ok := envelopeCode([]byte(tc.input))
+		if ok != tc.valid || (ok && n != tc.want) {
+			t.Fatal(tc.input, n, ok)
+		}
 	}
 }

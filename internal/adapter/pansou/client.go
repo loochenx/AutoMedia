@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -53,6 +54,44 @@ func (c *Client) BindingDigest() string {
 		return ""
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(c.baseURL+"\x00"+c.token)))
+}
+
+// envelopeCode accepts the existing integer and integer-string forms,
+// including exact decimal/exponent number encodings. Bound input before
+// rational conversion, so malicious exponents cannot allocate large numbers.
+// Fractional values are rejected exactly rather than rounded via float64.
+func envelopeCode(raw json.RawMessage) (int, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || len(raw) > 64 || !json.Valid(raw) {
+		return 0, false
+	}
+	if raw[0] == '"' {
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return 0, false
+		}
+		n, e := strconv.ParseInt(text, 10, 32)
+		return int(n), e == nil
+	}
+	if (raw[0] < '0' || raw[0] > '9') && raw[0] != '-' {
+		return 0, false
+	}
+	text := string(raw)
+	if i := strings.IndexAny(text, "eE"); i >= 0 {
+		exp, e := strconv.Atoi(text[i+1:])
+		if e != nil || exp < -128 || exp > 128 {
+			return 0, false
+		}
+	}
+	v, ok := new(big.Rat).SetString(text)
+	if !ok || !v.IsInt() || !v.Num().IsInt64() {
+		return 0, false
+	}
+	n := v.Num().Int64()
+	if n < -2147483648 || n > 2147483647 {
+		return 0, false
+	}
+	return int(n), true
 }
 
 // HTTPStatusError retains the status only, never a private endpoint or body.
@@ -213,11 +252,13 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, reqBody an
 		Code json.RawMessage `json:"code"`
 	}
 	if json.Unmarshal(raw, &signal) == nil {
-		switch strings.Trim(string(signal.Code), "\"") {
-		case "405":
-			return nil, protectedResponse(ErrSourceProtected, resp.Header)
-		case "429":
-			return nil, protectedResponse(ErrRateLimited, resp.Header)
+		if code, ok := envelopeCode(signal.Code); ok {
+			switch code {
+			case 405:
+				return nil, protectedResponse(ErrSourceProtected, resp.Header)
+			case 429:
+				return nil, protectedResponse(ErrRateLimited, resp.Header)
+			}
 		}
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -382,21 +423,15 @@ func resultEnvelope(raw []byte) (map[string]any, error) {
 	if json.Unmarshal(raw, &doc) != nil || doc == nil {
 		return nil, ErrInvalidResponse
 	}
-	if value, exists := doc["code"]; exists {
-		var code int
-		switch v := value.(type) {
-		case string:
-			n, e := strconv.Atoi(v)
-			if e != nil {
-				return nil, ErrInvalidResponse
-			}
-			code = n
-		case float64:
-			if v < -2147483648 || v > 2147483647 || v != float64(int(v)) {
-				return nil, ErrInvalidResponse
-			}
-			code = int(v)
-		default:
+	if _, exists := doc["code"]; exists {
+		var signal struct {
+			Code json.RawMessage `json:"code"`
+		}
+		if json.Unmarshal(raw, &signal) != nil {
+			return nil, ErrInvalidResponse
+		}
+		code, ok := envelopeCode(signal.Code)
+		if !ok {
 			return nil, ErrInvalidResponse
 		}
 		switch code {
