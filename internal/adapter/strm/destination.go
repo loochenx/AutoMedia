@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+
+	"golang.org/x/sys/unix"
 )
 
 // ErrDestinationConflict covers a pre-existing target (including dangling
@@ -45,19 +47,30 @@ func OpenPinnedRoot(rootPath string) (*PinnedRoot, error) {
 		return nil, ErrDestinationConflict
 	}
 	p := &PinnedRoot{path: rootPath, root: root, identity: info}
+	// A delivery must always take the shared inode lease, even when the
+	// quarantine feature is currently disabled or the same inode is named
+	// through a different trusted mount. A configured exclusive service
+	// root retains all its additional owner/permission checks.
 	if configured := os.Getenv(ExclusiveRootEnv); configured != "" && strings.HasSuffix(configured, ":"+rootPath) {
 		p.lease, err = RootLease(rootPath, false)
+	} else {
+		p.lease, err = root.Open(".")
 		if err == nil {
-			held, e := p.lease.Stat()
-			if e != nil || !os.SameFile(held, info) {
-				p.lease.Close()
-				err = ErrRootChanged
-			}
+			err = unix.Flock(int(p.lease.Fd()), unix.LOCK_SH|unix.LOCK_NB)
 		}
-		if err != nil {
-			root.Close()
-			return nil, ErrDestinationConflict
+	}
+	if err == nil {
+		held, e := p.lease.Stat()
+		if e != nil || !os.SameFile(held, info) {
+			err = ErrRootChanged
 		}
+	}
+	if err != nil {
+		if p.lease != nil {
+			p.lease.Close()
+		}
+		root.Close()
+		return nil, ErrDestinationConflict
 	}
 	if err = p.CheckIdentity(); err != nil {
 		p.Close()
@@ -73,6 +86,29 @@ func (p *PinnedRoot) Close() error {
 		}
 	}()
 	return p.root.Close()
+}
+
+// Identity is the persistent, root-specific witness used to bind a reviewed
+// plan to the same directory between separate HTTP requests. The worker
+// still pins the actual descriptor and checks it across the whole delivery.
+type RootIdentity struct{ Path, RealPath, FileID, Birth string }
+
+func (p *PinnedRoot) Identity() (RootIdentity, error) {
+	if err := p.CheckIdentity(); err != nil {
+		return RootIdentity{}, err
+	}
+	// A preview outlives its descriptor; creation identity also prevents
+	// accepting a newly created directory reusing an old inode. Filesystems
+	// without that witness cannot safely support a deferred explicit plan.
+	birth, err := rootBirth(p.lease)
+	if err != nil {
+		return RootIdentity{}, ErrRootChanged
+	}
+	real, err := filepath.EvalSymlinks(p.path)
+	if err != nil || p.CheckIdentity() != nil {
+		return RootIdentity{}, ErrRootChanged
+	}
+	return RootIdentity{Path: p.path, RealPath: real, FileID: id(p.identity), Birth: birth}, nil
 }
 
 // MatchesPath prevents reusing a pinned plan with a different effective root.

@@ -118,6 +118,9 @@ func (r *Resolver) LocalBinding(remote, local string, tmdb int) (int, error) {
 // the root to confine filesystem operations, rather than trusting a path prefix.
 func (r *Resolver) STRMRoot() string { return r.cfg.LocalSTRMRoot }
 
+// DeliveryConfig is the canonical, effective path-policy snapshot.
+func (r *Resolver) DeliveryConfig() Config { return r.cfg }
+
 // LocalSTRMToEmby maps a container STRM path to the Emby-visible path for targeted refresh.
 func (r *Resolver) LocalSTRMToEmby(localSTRMPath string) (string, error) {
 	rel, err := relativeUnder(r.cfg.LocalSTRMRoot, localSTRMPath)

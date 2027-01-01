@@ -28,6 +28,13 @@ type importAssignment struct {
 	Choice                              importChoice `json:"choice"`
 	Work, EpisodeID, Fingerprint, Title string
 	TMDB, Season, Episode               int
+	Destination                         orchestrator.ManualDestination
+}
+
+func sameImportIdentity(a, b importAssignment) bool {
+	a.Destination = orchestrator.ManualDestination{}
+	b.Destination = orchestrator.ManualDestination{}
+	return a == b
 }
 
 type importCoreReader interface {
@@ -135,6 +142,11 @@ func (s *Server) handleImportGroupPlan(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, "作品、编号、库存或任务范围未核实")
 		return
 	}
+	a.Destination, err = s.orch.PreviewManualDestination(r.Context(), a.Choice.Subscription, a.Work, a.EpisodeID, v.Evidence.Binding, v.Evidence.File)
+	if err != nil {
+		problem(w, 409, "目标目录或待核实操作未通过检查")
+		return
+	}
 	// Retry only the very same frozen decision; no changing target on a failed action.
 	if retry && (v.Job.Assignment == nil || *v.Job.Assignment != a) {
 		problem(w, 409, "只能重试原确认的目标")
@@ -211,7 +223,7 @@ func (s *Server) submitImportPlan(w http.ResponseWriter, r *http.Request, token 
 	}
 	verify := func(c context.Context) error {
 		current, err := s.importAssignment(c, a.Choice)
-		if err != nil || current != a {
+		if err != nil || !sameImportIdentity(current, a) {
 			return errors.New("编号映射或订阅范围已变化")
 		}
 		ex, binding := s.orch.ManualProvider()
@@ -220,11 +232,20 @@ func (s *Server) submitImportPlan(w http.ResponseWriter, r *http.Request, token 
 		}
 		return nil
 	}
-	if verify(r.Context()) != nil || !s.assignmentGap(r.Context(), a) {
-		problem(w, 409, "目标或文件范围发生变化")
+	e := v.Evidence
+	verifyDestination := func(c context.Context) error {
+		current, err := s.orch.PreviewManualDestination(c, a.Choice.Subscription, a.Work, a.EpisodeID, e.Binding, e.File)
+		if err != nil || current != a.Destination {
+			return errors.New("目标媒体目录、路径策略或待核实操作已变化")
+		}
+		return nil
+	}
+	if verify(r.Context()) != nil || !s.assignmentGap(r.Context(), a) || verifyDestination(r.Context()) != nil {
+		if !replay() {
+			problem(w, 409, "目标或文件范围发生变化")
+		}
 		return
 	}
-	e := v.Evidence
 	id := opKey("import_action", key)
 	action := groupActionReceipt{RunID: run, GroupID: group, Phase: "pending", TransferID: "tr_" + randomHex(12), Assignment: &a, PlanID: key}
 	cas := func(c context.Context, tx *sql.Tx) error {
@@ -259,6 +280,10 @@ func (s *Server) submitImportPlan(w http.ResponseWriter, r *http.Request, token 
 			action.Phase = "not_started"
 			return action, errors.New("本地预检未通过，尚未执行")
 		}
+		if err := verifyDestination(c); err != nil {
+			action.Phase = "blocked_destination"
+			return action, errors.New("目标媒体目录或待核实操作已变化；尚未移动，请重新扫描")
+		}
 		if err := s.cleanInboxSource(c, s.store.Runtime.ReadDB(), e); err != nil {
 			action.Phase = "blocked"
 			return action, errors.New("原文件已有执行事实，禁止重试")
@@ -280,9 +305,9 @@ func (s *Server) submitImportPlan(w http.ResponseWriter, r *http.Request, token 
 		}); err != nil {
 			return action, err
 		}
-		_, err := s.orch.DeliverSelection(c, orchestrator.ManualSelection{TransferID: action.TransferID, SubscriptionID: a.Choice.Subscription, WorkID: a.Work, Link: e.File.RemoteID, Binding: e.Binding, Inbox: true, Files: map[string]storage.RemoteFile{a.EpisodeID: e.File}, ReceiptGuard: func(c context.Context, tx *sql.Tx) error {
+		_, err := s.orch.DeliverSelection(c, orchestrator.ManualSelection{TransferID: action.TransferID, SubscriptionID: a.Choice.Subscription, WorkID: a.Work, Link: e.File.RemoteID, Binding: e.Binding, Inbox: true, Files: map[string]storage.RemoteFile{a.EpisodeID: e.File}, Destination: &a.Destination, ReceiptGuard: func(c context.Context, tx *sql.Tx) error {
 			current, err := importAssignmentFrom(c, tx, a.Choice)
-			if err != nil || current != a {
+			if err != nil || !sameImportIdentity(current, a) {
 				return errors.New("编号资料在交付期间变化")
 			}
 			return noInboxAssetFrom(c, tx, e)

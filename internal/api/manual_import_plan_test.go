@@ -1,15 +1,20 @@
 package api
 
 import (
+	"automedia/internal/adapter/strm"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/pipeline"
@@ -33,8 +38,48 @@ func TestExplicitManualAssignmentPreflightOnlyRetry(t *testing.T) {
 func TestExplicitManualAssignmentOtherEpisodeOfProtectedWork(t *testing.T) {
 	runManualAssignmentFixture(t, false, false, false, true)
 }
-func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, preflight, historical bool) {
-	s, d, c, csrf := settingsHTTP(t)
+func TestManualDestinationPreflightPendingAndPolicy(t *testing.T) {
+	runManualAssignmentFixture(t, false, false, false, false, "pending")
+}
+func TestManualDestinationQueuedRootChange(t *testing.T) {
+	runManualAssignmentFixture(t, false, false, false, false, "queued_swap")
+}
+func TestManualDestinationAcceptedMoveRootChange(t *testing.T) {
+	runManualAssignmentFixture(t, false, false, false, false, "move_swap")
+}
+func TestManualDestinationConcurrentQuarantine(t *testing.T) {
+	runManualAssignmentFixture(t, false, false, false, false, "lease")
+}
+func TestManualDestinationReconcilesPendingQuarantine(t *testing.T) {
+	runManualAssignmentFixture(t, false, false, false, false, "reconcile")
+}
+func TestLegacyExactManualReviewRootChange(t *testing.T) {
+	runManualAssignmentFixture(t, false, true, false, false, "legacy_swap")
+}
+
+func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, preflight, historical bool, scenarios ...string) {
+	scenario := ""
+	if len(scenarios) > 0 {
+		scenario = scenarios[0]
+	}
+	local, e := filepath.EvalSymlinks(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	if scenario == "lease" || scenario == "reconcile" {
+		if os.Geteuid() == 0 {
+			t.Skip("exclusive service root requires non-root UID")
+		}
+		if e = os.Chmod(local, 0700); e != nil {
+			t.Fatal(e)
+		}
+		id, e := dirIdentity(local)
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Setenv(strm.ExclusiveRootEnv, fmt.Sprintf("v1:%d:%s:%s", os.Geteuid(), id, local))
+	}
+	s, d, c, csrf := settingsHTTPWithLegacy(t, `{"localMediaRoot":`+mustJSONString(local)+`}`)
 	jc := jobcenter.New(jobcenter.DefaultConfig())
 	jc.Start(1, 1)
 	orch := orchestrator.New(d, jc, nil, nil, orchestrator.Config{})
@@ -58,6 +103,14 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 	}
 	var lists, moves, receives atomic.Int32
 	var movedFile atomic.Value
+	moveStarted, moveRelease := make(chan struct{}), make(chan struct{})
+	swapRoot := func() error {
+		if err := os.Rename(local, local+"-old"); err != nil {
+			return err
+		}
+		return os.Mkdir(local, 0700)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(local + "-old") })
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/files/getid":
@@ -73,6 +126,17 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 			moves.Add(1)
 			_ = r.ParseForm()
 			movedFile.Store(r.Form.Encode())
+			if scenario == "lease" {
+				close(moveStarted)
+				<-moveRelease
+			}
+			if scenario == "move_swap" {
+				if e := swapRoot(); e != nil {
+					t.Error(e)
+					w.WriteHeader(500)
+					return
+				}
+			}
 			if unknownMove {
 				fmt.Fprint(w, `{"state":false}`)
 				return
@@ -92,19 +156,43 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 	defer jc.Drain(t.Context())
 	coord := pan115.NewCoordinator(0, nil)
 	provider := pan115.NewClient(pan115.ClientConfig{WebAPIBase: fixture.URL}, coord)
-	paths, err := pathmap.NewResolver(pathmap.Config{CloudLibraryRoot: "/Media", CloudTempRoot: "/Temp", LocalSTRMRoot: t.TempDir()})
+	paths, err := pathmap.NewResolver(pathmap.Config{CloudLibraryRoot: "/Media", CloudTempRoot: "/Temp", LocalSTRMRoot: local})
 	if err != nil {
 		t.Fatal(err)
 	}
 	deps := orchestrator.DeliveryDeps{Executor: pipeline.NewExecutor(provider, provider, coord, paths, orchestrator.NewSQLiteIntentStore(d), nil, nil, nil), AccountBinding: "account-original", PlayBaseURL: "http://fixture.invalid/play"}
 	orch.SetDelivery(deps)
+	var q *qFixture
+	var qPlan qRecord
+	if scenario == "lease" || scenario == "reconcile" {
+		q = &qFixture{s, t, d, c, csrf, local, filepath.Join(local, "unregistered.strm"), ""}
+		if e := os.WriteFile(q.path, []byte(strmPayload), 0600); e != nil {
+			t.Fatal(e)
+		}
+		q.rescan()
+		qPlan = q.plan()
+	}
+	web := httptest.NewServer(s.Handler())
+	defer web.Close()
 	req := func(method, path, body string, status int) string {
 		t.Helper()
-		w := configReq(s, method, "/api/v1/"+path, body, c, csrf)
-		if w.Code != status {
-			t.Fatalf("%s got %d want %d %s", path, w.Code, status, w.Body)
+		r, e := http.NewRequest(method, web.URL+"/api/v1/"+path, strings.NewReader(body))
+		if e != nil {
+			t.Fatal(e)
 		}
-		return w.Body.String()
+		r.AddCookie(c)
+		r.Header.Set("X-CSRF-Token", csrf)
+		r.Header.Set("Content-Type", "application/json")
+		w, e := web.Client().Do(r)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer w.Body.Close()
+		b, e := io.ReadAll(w.Body)
+		if e != nil || w.StatusCode != status {
+			t.Fatalf("%s got %d want %d %s (%v)", path, w.StatusCode, status, b, e)
+		}
+		return string(b)
 	}
 	var scope struct{ ScopeToken string }
 	_ = json.Unmarshal([]byte(req("GET", "temp-import/sources", "", 200)), &scope)
@@ -119,10 +207,12 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 		return raw
 	}
 	originalReceipt := rawReceipt(run)
-	tgExec(t, s, `INSERT INTO transfer_execution(id,transfer_mode,canonical_link_key,source_url,idempotency_key,isolated_dir_path,state,received_files_json,created_at,updated_at) VALUES('prior-unknown','share_receive','old-link','','old-key','/Temp/prior','unknown_remote','[{"id":"003","pickcode":"private"}]','x','x')`)
-	old := req("GET", "temp-import/runs/"+run+"/groups/3", "", 200)
-	if strings.Contains(old, `"canChoose":true`) {
-		t.Fatal(old)
+	if scenario != "lease" && scenario != "reconcile" {
+		tgExec(t, s, `INSERT INTO transfer_execution(id,transfer_mode,canonical_link_key,source_url,idempotency_key,isolated_dir_path,state,received_files_json,created_at,updated_at) VALUES('prior-unknown','share_receive','old-link','','old-key','/Temp/prior','unknown_remote','[{"id":"003","pickcode":"private"}]','x','x')`)
+		old := req("GET", "temp-import/runs/"+run+"/groups/3", "", 200)
+		if strings.Contains(old, `"canChoose":true`) {
+			t.Fatal(old)
+		}
 	}
 	path := "temp-import/runs/" + run + "/groups/1"
 	var v struct {
@@ -138,6 +228,20 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 		t.Fatal(resp)
 	}
 	before := lists.Load()
+	if scenario == "legacy_swap" {
+		if !strings.Contains(resp, `"canImport":true`) {
+			t.Fatal(resp)
+		}
+		cmd := fmt.Sprintf(`{"revision":%d,"tmdbId":1,"kind":"tv","season":1,"episode":1,"fileId":"1"}`, v.Revision)
+		if err := swapRoot(); err != nil {
+			t.Fatal(err)
+		}
+		req("POST", path+"/import", cmd, 409)
+		if lists.Load() != before || moves.Load() != 0 {
+			t.Fatal("stale compatibility review contacted provider")
+		}
+		return
+	}
 	if inbox := req("GET", "reviews/inbox?decisionId=import:"+run+":1", "", 200); !strings.Contains(inbox, `"total":1`) || !strings.Contains(inbox, `"reason":"selection_required"`) {
 		t.Fatal(inbox)
 	}
@@ -174,6 +278,110 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 		t.Fatal("preview or rejection touched provider")
 	}
 	cmd := fmt.Sprintf(`{"planToken":%q}`, p.PlanToken)
+	if scenario == "pending" {
+		// All unfinished local operations must block before provider I/O, not
+		// merely fail when a receipt transaction eventually touches the path.
+		core(fmt.Sprintf("INSERT INTO strm_quarantine(id,actor,principal,root,path,manifest,digest,state,expiry,updated) VALUES('q','user','owner',%s,%s,'{}','x','moving',9999999999,1)", manualSQLLiteral(local), manualSQLLiteral(filepath.Join(local, "not-present.strm"))))
+		for _, state := range []string{"moving", "restoring", "review"} {
+			core("UPDATE strm_quarantine SET state='" + state + "' WHERE id='q'")
+			req("POST", path+"/import", cmd, 409)
+			plan(17, 2, 8, false, 409)
+		}
+		core("UPDATE strm_quarantine SET state='rejected' WHERE id='q'")
+		core(fmt.Sprintf("INSERT INTO asset_restore_operation(id,actor,principal,root,path,old_asset,current_asset,manifest,digest,state,expiry,updated) VALUES('restore','user','owner',%s,%s,'old','new','{}','%s','executing',9999999999,1)", manualSQLLiteral(local), manualSQLLiteral(filepath.Join(local, "not-present.strm")), strings.Repeat("a", 64)))
+		for _, state := range []string{"executing", "review"} {
+			core("UPDATE asset_restore_operation SET state='" + state + "' WHERE id='restore'")
+			req("POST", path+"/import", cmd, 409)
+			plan(17, 2, 8, false, 409)
+		}
+		core("UPDATE asset_restore_operation SET state='not_executed' WHERE id='restore'")
+		changed := deps
+		changed.PlayBaseURL = "http://fixture.invalid/other-policy"
+		orch.SetDelivery(changed)
+		req("POST", path+"/import", cmd, 409)
+		orch.SetDelivery(deps)
+		// A newly observed canonical layout from a different episode cannot
+		// silently retarget this still-unconsumed plan.
+		remote := "/Media/剧集/fixture-alt {tmdb-1}/Season 1/other.mkv"
+		mapped, e := paths.DeliverySTRM(remote, 0)
+		if e != nil {
+			t.Fatal(e)
+		}
+		core(fmt.Sprintf("INSERT INTO media_asset(id,work_id,episode_id,provider,remote_id,remote_path,strm_path,status,created_at,updated_at) VALUES('layout-proof','tv:1','tv:1:S01E01','pan115','other-file',%s,%s,'active','x','x')", manualSQLLiteral(remote), manualSQLLiteral(mapped)))
+		req("POST", path+"/import", cmd, 409)
+		core("UPDATE media_asset SET status='missing' WHERE id='layout-proof'")
+		if lists.Load() != before || moves.Load() != 0 {
+			t.Fatal("local guard contacted provider")
+		}
+		// The original plan can be consumed only while the same policy and
+		// root are current; reconciled terminal records no longer block it.
+	}
+	if scenario == "reconcile" {
+		// Simulate a crash after moving under its own held exclusive lease.
+		f, e := strm.OpenQuarantine(q.root, filepath.Base(q.path))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = q.qSet(t.Context(), qPlan.ID, "preview", "moving"); e != nil {
+			f.Close()
+			t.Fatal(e)
+		}
+		st, e := f.Source()
+		if e != nil {
+			f.Close()
+			t.Fatal(e)
+		}
+		if e = f.Move(qPlan.ID, st, false); e != nil {
+			f.Close()
+			t.Fatal(e)
+		}
+		f.Close()
+		req("POST", path+"/import", cmd, 409)
+		if moves.Load() != 0 || lists.Load() != before {
+			t.Fatal("pending quarantine contacted provider")
+		}
+		assertState(t, q.call("/"+qPlan.ID+"/reconcile", map[string]string{"digest": qPlan.Digest}), "held")
+		// The same still-valid plan can now be consumed.
+	}
+	if scenario == "queued_swap" {
+		gate, started := make(chan struct{}), make(chan struct{})
+		if e := jc.Submit(jobcenter.Job{ID: "root-change-gate", Lane: jobcenter.LaneExpress, Run: func(c context.Context) error {
+			close(started)
+			select {
+			case <-gate:
+			case <-c.Done():
+			}
+			return nil
+		}}); e != nil {
+			t.Fatal(e)
+		}
+		<-started
+		first := parseFixtureJob(t, req("POST", path+"/import", cmd, 202))
+		if e := swapRoot(); e != nil {
+			close(gate)
+			t.Fatal(e)
+		}
+		close(gate)
+		waitFixtureJob(t, s, first, "failed")
+		if lists.Load() != before || moves.Load() != 0 || !strings.Contains(rawReceipt(first), "blocked_destination") {
+			t.Fatal("queued stale root executed")
+		}
+		if parseFixtureJob(t, req("POST", path+"/import", cmd, 202)) != first {
+			t.Fatal("stale plan replay changed job")
+		}
+		req("POST", path+"/retry", cmd, 409)
+		return
+	}
+	if scenario == "lease" {
+		// Even an unreserved exclusive lock prevents confirmation, and the
+		// worker's shared lease in turn prevents actual quarantine reservation.
+		hold, e := strm.RootLease(local, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		req("POST", path+"/import", cmd, 409)
+		hold.Close()
+	}
 	if preflight {
 		gate, started := make(chan struct{}), make(chan struct{})
 		if err := jc.Submit(jobcenter.Job{ID: "fixture-gate", Lane: jobcenter.LaneExpress, Run: func(c context.Context) error {
@@ -215,10 +423,30 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 		return
 	}
 	id := parseFixtureJob(t, req("POST", path+"/import", cmd, 202))
+	if scenario == "lease" {
+		select {
+		case <-moveStarted:
+		case <-time.After(5 * time.Second):
+			close(moveRelease)
+			t.Fatal("delivery did not start")
+		}
+		held, err := strm.RootLease(local, true)
+		if err == nil {
+			held.Close()
+			close(moveRelease)
+			t.Fatal("delivery did not hold the shared inode lease")
+		}
+		result := q.confirm(qPlan)
+		close(moveRelease)
+		if result.Code != 409 {
+			t.Fatal("quarantine reserved while delivery leased", result.Code, result.Body.String())
+		}
+		qBytes(t, q.path, strmPayload)
+	}
 	if again := parseFixtureJob(t, req("POST", path+"/import", cmd, 202)); id != again {
 		t.Fatal("duplicate click")
 	}
-	if unknownMove {
+	if unknownMove || scenario == "move_swap" {
 		waitFixtureJob(t, s, id, "failed")
 		if again := parseFixtureJob(t, req("POST", path+"/import", cmd, 202)); again != id {
 			t.Fatal("unknown replay changed job")
@@ -235,9 +463,23 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 		if err := d.Runtime.ReadDB().QueryRow("SELECT count(*) FROM transfer_execution WHERE state='unknown_remote' AND id<>'prior-unknown'").Scan(&n); err != nil || n != 1 {
 			t.Fatal(n, err)
 		}
+		if scenario == "move_swap" {
+			if err := d.Core.ReadDB().QueryRow("SELECT count(*) FROM asset_delivery_receipt").Scan(&n); err != nil || n != 0 {
+				t.Fatal("root change credited receipt", n, err)
+			}
+			entries, err := os.ReadDir(local)
+			if err != nil || len(entries) != 0 {
+				t.Fatal("wrote replacement root", entries, err)
+			}
+		}
 		return
 	}
 	waitFixtureJob(t, s, id, "succeeded")
+	if scenario == "lease" {
+		// The exact committed local-adopt now has no staging cleanup to do.
+		// The original blocked quarantine confirmation can really execute.
+		assertState(t, q.confirm(qPlan), "held")
+	}
 	if again := parseFixtureJob(t, req("POST", path+"/import", cmd, 202)); id != again {
 		t.Fatal("duplicate completed click")
 	}
@@ -245,8 +487,9 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 		t.Fatalf("moves %d receives %d", moves.Load(), receives.Load())
 	}
 	tgCount(t, s, "job_run WHERE job_kind='temp_import_group_action'", 1)
+	tgCount(t, s, "transfer_execution WHERE transfer_mode='local_adopt' AND state='cleaned'", 1)
 	var target string
-	if err := d.Core.ReadDB().QueryRow("SELECT episode_id FROM media_asset").Scan(&target); err != nil || target != "tv:1:S01E02" {
+	if err := d.Core.ReadDB().QueryRow("SELECT episode_id FROM media_asset WHERE status='active'").Scan(&target); err != nil || target != "tv:1:S01E02" {
 		t.Fatal(target, err)
 	}
 	var receipts int
@@ -286,3 +529,5 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 		t.Fatal(legacy)
 	}
 }
+
+func manualSQLLiteral(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }

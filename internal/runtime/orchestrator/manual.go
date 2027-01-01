@@ -115,6 +115,8 @@ type ManualSelection struct {
 	Files                                             map[string]storage.RemoteFile
 	Decision                                          *pipeline.ManualDecision
 	ReceiptGuard                                      func(context.Context, *sql.Tx) error
+	// Explicitly confirmed one-leaf plans carry the exact destination witness.
+	Destination *ManualDestination
 }
 
 func (o *Orchestrator) ManualWork(ctx context.Context, sub string) (identity.WorkContext, string, error) {
@@ -148,7 +150,7 @@ func (o *Orchestrator) DeliverSelection(ctx context.Context, m ManualSelection) 
 		id, ok := pipeline.ManualCoordinate(w, f)
 		if m.Decision != nil {
 			id = m.Decision.EpisodeID
-			ok = m.Inbox && len(m.Files) == 1 && pipeline.IsManualVideoLeaf(f) && m.Decision.Validate != nil && m.Decision.Validate(ctx) == nil
+			ok = m.Inbox && len(m.Files) == 1 && m.Destination != nil && pipeline.IsManualVideoLeaf(f) && m.Decision.Validate != nil && m.Decision.Validate(ctx) == nil
 		}
 		if !ok || ep != id || !o.eligibleMissingEpisode(ctx, m.SubscriptionID, w.WorkID, id) {
 			return nil, errors.New("分集或文件已变化，请重新扫描")
