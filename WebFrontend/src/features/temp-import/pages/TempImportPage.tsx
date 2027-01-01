@@ -283,7 +283,7 @@ export function TempImportPage() {
                         {group.reason ? ` · ${group.reason}` : ""}
                       </p>
                     </div>
-                    {group.readOnly ? null : canonical &&
+                    {group.readOnly ? null : canonical && runId===summary.data?.runId &&
                     (group.canChoose === true || group.canImport == null && ["needs_identification", "recycle"].includes(group.status)) &&
                     params.get("pending") !== `import:${runId}:${group.groupId}` ? (
                       <Button asChild variant="outline"><Link
