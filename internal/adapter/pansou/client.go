@@ -63,6 +63,25 @@ type LinkCheck struct {
 	Summary       string `json:"summary,omitempty"`
 	NormalizedURL string `json:"normalized_url,omitempty"`
 	CacheHit      bool   `json:"cache_hit"`
+	CacheReported bool   `json:"-"`
+}
+
+// Missing freshness metadata is not a certificate for clearing a permanent block.
+func (l *LinkCheck) UnmarshalJSON(raw []byte) error {
+	type plain LinkCheck
+	var v struct {
+		plain
+		Hit *bool `json:"cache_hit"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	*l = LinkCheck(v.plain)
+	if v.Hit != nil {
+		l.CacheHit = *v.Hit
+		l.CacheReported = true
+	}
+	return nil
 }
 
 type Config struct {

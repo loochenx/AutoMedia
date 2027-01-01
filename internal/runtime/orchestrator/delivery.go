@@ -20,6 +20,7 @@ import (
 	"automedia/internal/identity"
 	"automedia/internal/pipeline"
 	"automedia/internal/proxy"
+	"automedia/internal/resourcehealth"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/storage/db"
 )
@@ -198,12 +199,19 @@ func (o *Orchestrator) RecheckTransfer(ctx context.Context, orderID, transferID,
 	return len(files), NewSQLiteIntentStore(o.store).recordFiles(ctx, transferID, files, version)
 }
 
-func (o *Orchestrator) recordReceiveBoundary(ctx context.Context, id, binding string, targets map[string]pipeline.EpisodeOrderTarget, selected map[string]storage.RemoteFile) error {
+func (o *Orchestrator) recordReceiveBoundary(ctx context.Context, id, binding, link, workID string, targets map[string]pipeline.EpisodeOrderTarget, selected map[string]storage.RemoteFile) error {
 	raw, err := json.Marshal(receivePermit{Account: binding, Phase: "receive", Targets: targets, Selected: selected})
 	if err != nil {
 		return err
 	}
 	return o.store.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		dead, err := resourcehealth.IsDead(c, tx, link, workID)
+		if err != nil {
+			return errors.New("无法核对链接失效记录，未提交转存")
+		}
+		if dead {
+			return errors.New("分享链接已失效，未提交转存")
+		}
 		return requireSingleRow(tx.ExecContext(c, `UPDATE transfer_execution SET permit_json=? WHERE id=? AND state='submitting' AND isolated_dir_cid<>''`, string(raw), id))
 	})
 }
@@ -330,6 +338,10 @@ func (o *Orchestrator) executeAutoChase(
 	lane jobcenter.Lane,
 	manualID string, selection ...ManualSelection,
 ) (int, error) {
+	return o.executeRankedChase(ctx, workCtx, mediaType, category, year, subID, planned, candidates, lane, manualID, nil, selection...)
+}
+
+func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.WorkContext, mediaType, category string, year int, subID string, planned []pipeline.PlannedOrder, candidates []pansou.ResourceHit, lane jobcenter.Lane, manualID string, ranking *selectionTrace, selection ...ManualSelection) (int, error) {
 	if o.cfg.ShadowMode {
 		return 0, nil
 	}
@@ -357,8 +369,14 @@ func (o *Orchestrator) executeAutoChase(
 		if !isPan115ShareLink(link, h.LinkType) {
 			continue
 		}
-		if o.negCache.IsDead(link, time.Now()) {
-			continue
+		if len(selection) == 0 || !selection[0].Inbox {
+			dead, e := resourcehealth.IsDead(ctx, o.store.Runtime.ReadDB(), link, workCtx.WorkID)
+			if e != nil {
+				return 0, errors.New("无法核对链接失效记录，未提交转存")
+			}
+			if dead {
+				continue
+			}
 		}
 		seenLinks[link] = true
 		shareHits = append(shareHits, h)
@@ -551,7 +569,7 @@ func (o *Orchestrator) executeAutoChase(
 						return pipeline.ErrTargetScopeChanged
 					}
 				}
-				return o.recordReceiveBoundary(c, transferID, deps.AccountBinding, targets, manual.Files)
+				return o.recordReceiveBoundary(c, transferID, deps.AccountBinding, hit.Link, workCtx.WorkID, targets, manual.Files)
 			},
 			TransferID:     transferID,
 			IdempotencyKey: idemKey,
@@ -603,6 +621,19 @@ func (o *Orchestrator) executeAutoChase(
 			batchReq.Mode = storage.AcquireLocalAdopt
 			batchReq.IdempotencyKey = "inbox:" + resourceIDFor(manual.Binding, manual.Link)
 			batchReq.SourceURL = ""
+		}
+		if !manual.Inbox {
+			dead, e := resourcehealth.IsDead(ctx, o.store.Runtime.ReadDB(), hit.Link, workCtx.WorkID)
+			if e != nil {
+				return totalDelivered, errors.New("无法核对链接失效记录，未提交转存")
+			}
+			if dead {
+				lastFailure = errors.New("分享链接已失效，未提交转存")
+				continue
+			}
+		}
+		if ranking != nil {
+			ranking.record(workCtx.WorkID, hit)
 		}
 		batchRes, err := deps.Executor.ExecuteBatch(ctx, batchReq)
 		if err == nil && batchRes.TransferState == pipeline.TransferCleaned && len(batchRes.Delivered) == 0 {
@@ -665,11 +696,17 @@ func (o *Orchestrator) executeAutoChase(
 				// Already submitting/polling/completed for this share link; skip without double-submitting.
 				continue
 			}
-			if errors.Is(err, pan115.ErrShareExpired) || errors.Is(err, pan115.ErrAccessCodeInvalid) {
-				o.recordDeadLink(ctx, hit.Link, "share_invalid")
-			}
-			if errors.Is(err, pan115.ErrCircuitOpen) || errors.Is(err, pan115.ErrRiskControl) {
+			if errors.Is(err, pan115.ErrCircuitOpen) || errors.Is(err, pan115.ErrRiskControl) || errors.Is(err, pan115.ErrAuthExpired) {
 				break
+			}
+			// A bad access code is not a dead share. Never poison other accounts
+			// or corrected credentials, and do not fan out an uncertain outcome.
+			if errors.Is(err, pan115.ErrShareExpired) {
+				if e := o.store.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+					return resourcehealth.MarkDead(c, tx, hit.Link, "share_invalid")
+				}); e != nil {
+					return totalDelivered, errors.New("无法保存失效记录，已停止后续尝试")
+				}
 			}
 			continue
 		}
@@ -849,22 +886,6 @@ func (o *Orchestrator) finishOrder(ctx context.Context, orderID, epID, status, f
 	if err != nil {
 		slog.Error("settle order", "id", orderID, "error", err)
 	}
-}
-
-func (o *Orchestrator) recordDeadLink(ctx context.Context, link, reasonCode string) {
-	o.negCache.MarkDead(link, reasonCode, 0, time.Now())
-	if o.store == nil || o.store.Runtime == nil {
-		return
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	_ = o.store.Runtime.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(wctx, `
-			INSERT INTO link_negative_cache (canonical_link_key, reason_code, expires_at, created_at)
-			VALUES (?, ?, NULL, ?)
-			ON CONFLICT(canonical_link_key) DO UPDATE SET reason_code = excluded.reason_code
-		`, link, reasonCode, now)
-		return err
-	})
 }
 
 // Re-read live local facts before an external submission; this is intentionally

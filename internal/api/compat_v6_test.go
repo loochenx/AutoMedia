@@ -1196,6 +1196,21 @@ func TestV6DecisionInboxAndTaskControls(t *testing.T) {
 		t.Fatalf("candidates check = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
+	// Simulate a catalog projection left behind by an older process. Neither
+	// the user-selected override nor a fresh server process may bypass the durable mark.
+	if err := ds.Runtime.Write(ctx, func(c context.Context, tx *sql.Tx) error {
+		if _, e := tx.Exec("UPDATE discovered_resource SET link_state='available' WHERE id='res_dead_1'"); e != nil {
+			return e
+		}
+		_, e := tx.Exec("INSERT OR REPLACE INTO link_negative_cache(canonical_link_key,reason_code,created_at) VALUES(?,'pansou_dead','fixture')", shareDead)
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/select-candidate", map[string]any{"candidateId": "res_dead_1", "force": true}); rec.Code != 409 || !strings.Contains(rec.Body.String(), "已失效") {
+		t.Fatalf("projected live overrode durable death: %d %s", rec.Code, rec.Body.String())
+	}
+
 	// 4. Select candidate: reject dead without force (409), reject stale expectedDecisionAt (409), succeed in shadow mode
 	if rec := doReq(http.MethodPost, "/api/v1/tasks/ord_3003_e1/select-candidate", map[string]any{"candidateId": "res_dead_1"}); rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 for dead candidate without force, got %d", rec.Code)

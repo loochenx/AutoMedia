@@ -680,11 +680,24 @@ func classifyShareErr(payload map[string]any) error {
 	switch {
 	case strings.Contains(msg, "访问码") || strings.Contains(msg, "提取码"):
 		return fmt.Errorf("%w: %s", ErrAccessCodeInvalid, msg)
-	case strings.Contains(msg, "失效") || strings.Contains(msg, "过期") || strings.Contains(msg, "取消"):
+	case strings.Contains(msg, "登录") || strings.Contains(msg, "会话") || strings.Contains(strings.ToLower(msg), "cookie"):
+		return ErrAuthExpired
+	case explicitlyExpiredShare(msg):
 		return fmt.Errorf("%w: %s", ErrShareExpired, msg)
 	default:
 		return fmt.Errorf("115 share error: %s", msg)
 	}
+}
+
+// A cancelled operation or expired account/session is not proof that a share
+// is permanently dead. Unknown refusal text stays non-authoritative.
+func explicitlyExpiredShare(msg string) bool {
+	for _, phrase := range []string{"分享已过期", "分享已失效", "分享已取消", "分享已被取消", "取消了分享", "取消了该分享", "分享链接已失效", "分享链接已过期", "分享链接已取消", "分享文件已过期", "分享文件已失效", "链接已失效", "链接已过期"} {
+		if strings.Contains(msg, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasChallengeHeader(h http.Header) bool {

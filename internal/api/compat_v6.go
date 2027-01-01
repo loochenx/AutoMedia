@@ -2,6 +2,7 @@ package api
 
 import (
 	"automedia/internal/pipeline"
+	"automedia/internal/resourcehealth"
 	"automedia/internal/runtime/airing"
 	"context"
 	"crypto/rand"
@@ -1681,7 +1682,7 @@ func (s *Server) loadResourceStatsSummary(ctx context.Context) map[string]any {
 	var total, available, unchecked, suspected, invalid int
 	var latestAt any
 	if s.store != nil && s.store.Runtime != nil {
-		rows, err := s.store.Runtime.ReadDB().QueryContext(ctx, `SELECT link_state, COUNT(*) FROM discovered_resource GROUP BY link_state`)
+		rows, err := s.store.Runtime.ReadDB().QueryContext(ctx, `SELECT `+resourcehealth.StateExpr+`, COUNT(*) FROM discovered_resource GROUP BY 1`)
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -1774,7 +1775,7 @@ func (s *Server) handleV6ResourcesList(w http.ResponseWriter, r *http.Request) {
 		args = append(args, provider)
 	}
 	if linkState != "" && linkState != "all" {
-		where += " AND link_state = ?"
+		where += " AND " + resourcehealth.StateExpr + " = ?"
 		args = append(args, linkState)
 	}
 	if workIDFilter != "" {
@@ -1788,7 +1789,7 @@ func (s *Server) handleV6ResourcesList(w http.ResponseWriter, r *http.Request) {
 	queryArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
 		SELECT id, work_id, work_title, title, share_url, access_code, link_type, provider, source_name,
-		       matched, blocked, resolve_reason, coverage_label, link_state, published_at, updated_at
+		       matched, blocked, resolve_reason, coverage_label, `+resourcehealth.StateExpr+`, published_at, updated_at
 		FROM discovered_resource `+where+`
 		ORDER BY matched DESC, blocked ASC, updated_at DESC, id ASC
 		LIMIT ? OFFSET ?
@@ -1888,7 +1889,7 @@ func (s *Server) handleV6ResourceDetail(w http.ResponseWriter, r *http.Request) 
 	var matched, blocked int
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(), `
 		SELECT id, work_id, work_title, title, share_url, access_code, link_type, provider, source_name,
-		       matched, blocked, resolve_reason, coverage_label, link_state, published_at, checked_at, updated_at
+		       matched, blocked, resolve_reason, coverage_label, `+resourcehealth.StateExpr+`, published_at, checked_at, updated_at
 		FROM discovered_resource WHERE id = ?
 	`, resID).Scan(&id, &workID, &workTitle, &title, &shareURL, &accessCode, &linkType, &prov, &sourceName, &matched, &blocked, &reason, &cov, &state, &pubAt, &checkedAt, &updatedAt)
 	if err != nil {
@@ -2094,7 +2095,7 @@ func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) 
 		}
 	} else {
 		rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(),
-			`SELECT id, share_url, link_type FROM discovered_resource WHERE link_state = 'unchecked' ORDER BY matched DESC, updated_at DESC LIMIT ?`,
+			`SELECT id, share_url, link_type FROM discovered_resource WHERE `+resourcehealth.StateExpr+` = 'unchecked' ORDER BY matched DESC, updated_at DESC LIMIT ?`,
 			limit,
 		)
 		if err == nil {
@@ -2120,6 +2121,19 @@ func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) 
 		urlToID[t.URL] = t.ID
 	}
 
+	var version *resourcehealth.Version
+	if strings.HasSuffix(r.URL.Path, "/recheck-permanent") {
+		if len(ids) != 1 || len(targets) != 1 {
+			WriteJSON(w, 400, map[string]string{"detail": "请选择一个失效资源"})
+			return
+		}
+		v, e := resourcehealth.Snapshot(r.Context(), s.store.Runtime.ReadDB(), targets[0].URL)
+		if e != nil {
+			WriteJSON(w, 503, map[string]string{"detail": "无法核对链接失效记录"})
+			return
+		}
+		version = &v
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	results, err := s.psClient.CheckLinks(ctx, checkReq)
@@ -2128,35 +2142,11 @@ func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	now := time.Now().UTC().Format(time.RFC3339)
-	available := 0
-	invalid := 0
-	_ = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		for _, res := range results {
-			newState := "unchecked"
-			switch strings.ToLower(res.State) {
-			case "ok", "valid", "available":
-				newState = "available"
-				available++
-			case "bad", "invalid", "dead":
-				newState = "permanent_invalid"
-				invalid++
-				_, _ = tx.ExecContext(ctx,
-					`INSERT OR REPLACE INTO link_negative_cache (canonical_link_key, reason_code, expires_at, created_at) VALUES (?, 'pansou_dead', NULL, ?)`,
-					res.URL, now,
-				)
-			case "locked", "uncertain":
-				newState = "suspected"
-			}
-			if rid, ok := urlToID[res.URL]; ok {
-				_, _ = tx.ExecContext(ctx,
-					`UPDATE discovered_resource SET link_state = ?, checked_at = ?, updated_at = ? WHERE id = ?`,
-					newState, now, now, rid,
-				)
-			}
-		}
-		return nil
-	})
+	results, available, invalid, err := s.recordLinkChecks(r.Context(), results, urlToID, version)
+	if err != nil {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "无法保存链接检查结果"})
+		return
+	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"checked":   len(results),

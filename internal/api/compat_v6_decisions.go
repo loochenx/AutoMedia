@@ -14,6 +14,7 @@ import (
 
 	"automedia/internal/adapter/pan115"
 	"automedia/internal/pipeline"
+	"automedia/internal/resourcehealth"
 	"automedia/internal/runtime/jobcenter"
 )
 
@@ -254,12 +255,12 @@ func (s *Server) loadTaskCandidates(ctx context.Context, tc v6TaskContext) []map
 
 	rows, err := s.store.Runtime.ReadDB().QueryContext(ctx, `
 		SELECT id, title, work_title, share_url, access_code, link_type, provider, source_name,
-		       matched, blocked, resolve_reason, coverage_label, link_state, published_at, checked_at, updated_at
+		       matched, blocked, resolve_reason, coverage_label, `+resourcehealth.StateExpr+`, published_at, checked_at, updated_at
 		FROM discovered_resource
 		WHERE work_id = ?
 		ORDER BY matched DESC, blocked ASC,
-		         CASE link_state WHEN 'available' THEN 0 WHEN 'unchecked' THEN 1 WHEN 'suspected' THEN 2 ELSE 3 END,
-		         updated_at DESC
+		         CASE `+resourcehealth.StateExpr+` WHEN 'available' THEN 0 WHEN 'unchecked' THEN 1 WHEN 'suspected' THEN 2 ELSE 3 END,
+		         updated_at DESC,id ASC
 		LIMIT 50
 	`, tc.WorkID)
 	if err != nil {
@@ -743,15 +744,18 @@ func (s *Server) handleV6TaskCandidatesRefresh(w http.ResponseWriter, r *http.Re
 	changed := false
 
 	if s.store != nil && s.store.Runtime != nil && len(hits) > 0 {
-		_ = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		if err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
 			for i, h := range hits {
 				if i >= 30 {
 					break
 				}
 				rid := deterministicResourceID(tc.WorkID, h.Link)
 				linkState := "unchecked"
-				var negReason string
-				if tx.QueryRowContext(ctx, `SELECT reason_code FROM link_negative_cache WHERE canonical_link_key = ?`, h.Link).Scan(&negReason) == nil && negReason != "" {
+				dead, err := resourcehealth.IsDead(ctx, tx, h.Link, tc.WorkID)
+				if err != nil {
+					return err
+				}
+				if dead {
 					linkState = "permanent_invalid"
 				}
 				covLabel := ""
@@ -773,14 +777,20 @@ func (s *Server) handleV6TaskCandidatesRefresh(w http.ResponseWriter, r *http.Re
 						updated_at = excluded.updated_at
 				`, rid, tc.WorkID, tc.WorkTitle, tc.SubscriptionID, h.Title, h.Link, h.Password,
 					h.LinkType, h.Source, covLabel, linkState, h.PublishedAt, now, now)
-				if execErr == nil {
-					if aff, _ := res.RowsAffected(); aff > 0 {
-						changed = true
-					}
+				if execErr != nil {
+					return execErr
+				}
+				if aff, err := res.RowsAffected(); err != nil {
+					return err
+				} else if aff > 0 {
+					changed = true
 				}
 			}
 			return nil
-		})
+		}); err != nil {
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "无法保存候选或核对链接状态"})
+			return
+		}
 	}
 
 	cands := s.loadTaskCandidates(r.Context(), tc)
@@ -855,34 +865,12 @@ func (s *Server) handleV6TaskCandidatesCheck(w http.ResponseWriter, r *http.Requ
 			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "候选链接校验失败：" + pansouOperationError(err)})
 			return
 		}
-		checkedCount = len(results)
-		now := time.Now().UTC().Format(time.RFC3339)
-		if s.store != nil && s.store.Runtime != nil {
-			_ = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-				for _, res := range results {
-					newState := "unchecked"
-					switch strings.ToLower(res.State) {
-					case "ok", "valid", "available":
-						newState = "available"
-					case "bad", "invalid", "dead":
-						newState = "permanent_invalid"
-						_, _ = tx.ExecContext(ctx,
-							`INSERT OR REPLACE INTO link_negative_cache (canonical_link_key, reason_code, expires_at, created_at) VALUES (?, 'pansou_dead', NULL, ?)`,
-							res.URL, now,
-						)
-					case "locked", "uncertain":
-						newState = "suspected"
-					}
-					if rid, exists := urlToID[res.URL]; exists {
-						_, _ = tx.ExecContext(ctx,
-							`UPDATE discovered_resource SET link_state = ?, checked_at = ?, updated_at = ? WHERE id = ?`,
-							newState, now, now, rid,
-						)
-					}
-				}
-				return nil
-			})
+		accepted, _, _, err := s.recordLinkChecks(r.Context(), results, urlToID, nil)
+		if err != nil {
+			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "无法保存链接检查结果"})
+			return
 		}
+		checkedCount = len(accepted)
 	}
 
 	updatedCands := s.loadTaskCandidates(r.Context(), tc)
@@ -1029,7 +1017,7 @@ func (s *Server) handleV6TaskSelectCandidate(w http.ResponseWriter, r *http.Requ
 	var candTitle, linkState, kind string
 	var blocked int
 	err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-		`SELECT title, link_state, blocked,link_type FROM discovered_resource WHERE id = ? AND work_id=?`, candID, tc.WorkID,
+		`SELECT title, `+resourcehealth.StateExpr+`, blocked,link_type FROM discovered_resource WHERE id = ? AND work_id=?`, candID, tc.WorkID,
 	).Scan(&candTitle, &linkState, &blocked, &kind)
 	if err != nil {
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "候选资源不存在"})
@@ -1064,6 +1052,15 @@ func (s *Server) handleV6TaskSelectCandidate(w http.ResponseWriter, r *http.Requ
 	}
 
 	err = s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		// Re-read under the same write transaction that admits the order.
+		var state, lt string
+		var block int
+		if err := tx.QueryRowContext(ctx, `SELECT `+resourcehealth.StateExpr+`,link_type,blocked FROM discovered_resource WHERE id=? AND work_id=?`, candID, tc.WorkID).Scan(&state, &lt, &block); err != nil {
+			return fmt.Errorf("无法确认候选资源状态")
+		}
+		if _, why := selectionBlock(block, state, lt); why != nil {
+			return fmt.Errorf("%v", why)
+		}
 		// Preserve the episode reservation until the scoped worker settles it.
 		if err := s.upsertOrderFromTask(ctx, tx, &tc, targetStage, targetStatus, candID, failCode, failReason, false, shadow); err != nil {
 			return err

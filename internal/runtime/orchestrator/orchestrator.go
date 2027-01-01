@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/identity"
 	"automedia/internal/pipeline"
+	"automedia/internal/resourcehealth"
 	"automedia/internal/runtime/airing"
 	"automedia/internal/runtime/jobcenter"
 	"automedia/internal/runtime/logbuf"
@@ -30,20 +32,22 @@ type Config struct {
 
 // ReconcileSummary captures the outcome of one subscription reconciliation run.
 type ReconcileSummary struct {
-	JobID           string   `json:"job_id"`
-	SubscriptionID  string   `json:"subscription_id"`
-	WorkID          string   `json:"work_id"`
-	WorkTitle       string   `json:"work_title"`
-	Source          string   `json:"source,omitempty"`
-	PresentEpisodes int      `json:"present_episodes"`
-	PlannedOrders   int      `json:"planned_orders"`
-	PanSouHits      int      `json:"pansou_hits"`
-	MatchedHits     int      `json:"matched_hits"`
-	BlockedHits     int      `json:"blocked_hits,omitempty"`
-	DeliveredCount  int      `json:"delivered_count,omitempty"`
-	SampleHits      []string `json:"sample_hits,omitempty"`
-	ShadowMode      bool     `json:"shadow_mode"`
-	CompletedAt     string   `json:"completed_at"`
+	CandidateAttempts []candidateAttempt `json:"candidate_attempts,omitempty"`
+	JobID             string             `json:"job_id"`
+	SubscriptionID    string             `json:"subscription_id"`
+	WorkID            string             `json:"work_id"`
+	WorkTitle         string             `json:"work_title"`
+	Source            string             `json:"source,omitempty"`
+	PresentEpisodes   int                `json:"present_episodes"`
+	PlannedOrders     int                `json:"planned_orders"`
+	PanSouHits        int                `json:"pansou_hits"`
+	MatchedHits       int                `json:"matched_hits"`
+	DeadHits          int                `json:"dead_hits,omitempty"`
+	BlockedHits       int                `json:"blocked_hits,omitempty"`
+	DeliveredCount    int                `json:"delivered_count,omitempty"`
+	SampleHits        []string           `json:"sample_hits,omitempty"`
+	ShadowMode        bool               `json:"shadow_mode"`
+	CompletedAt       string             `json:"completed_at"`
 }
 
 // Orchestrator connects Core 1 (identity), Core 2 (reconciler + coalescer + executor),
@@ -52,7 +56,6 @@ type Orchestrator struct {
 	store    *db.DualStore
 	jc       *jobcenter.Center
 	pansou   *pansou.Client
-	negCache *pipeline.LinkNegativeCache
 	events   pipeline.EventPublisher
 	logs     *logbuf.Buffer
 	cfg      Config
@@ -77,16 +80,14 @@ func New(
 	if cfg.Interval <= 0 {
 		cfg.Interval = 15 * time.Minute
 	}
-	neg := pipeline.NewLinkNegativeCache()
 	return &Orchestrator{
-		store:    store,
-		jc:       jc,
-		pansou:   ps,
-		negCache: neg,
-		events:   events,
-		cfg:      cfg,
-		stopCh:   make(chan struct{}),
-		doneCh:   make(chan struct{}),
+		store:  store,
+		jc:     jc,
+		pansou: ps,
+		events: events,
+		cfg:    cfg,
+		stopCh: make(chan struct{}),
+		doneCh: make(chan struct{}),
 	}
 }
 
@@ -277,7 +278,7 @@ func (o *Orchestrator) EnqueueOrder(ctx context.Context, subID, orderID, episode
 		if id != "" {
 			var h pansou.ResourceHit
 			err := o.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT title,share_url,access_code,source_name,link_type
-                FROM discovered_resource WHERE id=? AND work_id=? AND blocked=0 AND link_state!='permanent_invalid'`, id, work).Scan(&h.Title, &h.Link, &h.Password, &h.Source, &h.LinkType)
+                FROM discovered_resource WHERE id=? AND work_id=? AND blocked=0 AND `+resourcehealth.StateExpr+`!='permanent_invalid'`, id, work).Scan(&h.Title, &h.Link, &h.Password, &h.Source, &h.LinkType)
 			if err != nil || !isPan115ShareLink(h.Link, h.LinkType) {
 				return "", fmt.Errorf("所选资源不可用，请重新选源")
 			}
@@ -483,16 +484,16 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 			return err
 		}
 	}
-	var workID, title, mediaType, subStatus, qualityPolicyJSON string
+	var workID, title, mediaType, subStatus, qualityPolicyJSON, sourcePolicyJSON string
 	var tmdbID int
 	var year, seasonNum sql.NullInt64
 	err := o.store.Core.ReadDB().QueryRowContext(ctx, `
 		SELECT s.work_id, w.title, w.media_type, w.primary_tmdb_id, w.year,
-		       s.status, s.season_number, COALESCE(s.quality_policy_json, '')
+		       s.status, s.season_number, COALESCE(s.quality_policy_json, ''), COALESCE(s.source_pref_json,'')
 		FROM subscription s
 		JOIN media_work w ON w.id = s.work_id
 		WHERE s.id = ?
-	`, subID).Scan(&workID, &title, &mediaType, &tmdbID, &year, &subStatus, &seasonNum, &qualityPolicyJSON)
+	`, subID).Scan(&workID, &title, &mediaType, &tmdbID, &year, &subStatus, &seasonNum, &qualityPolicyJSON, &sourcePolicyJSON)
 	if err != nil {
 		_ = o.markJobStatus(ctx, jobID, "failed", "subscription not found: "+err.Error(), nil)
 		return err
@@ -619,6 +620,9 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	pansouHits := 0
 	matchedHits := 0
 	blockedHits := 0
+	deadHits := 0
+	pref := readSourcePolicy(sourcePolicyJSON, qualityPolicyJSON)
+	trace := selectionTrace{policy: pref, manual: scope.selected != nil}
 	deliveredCount := 0
 	var chaseErr error
 	if scope.selected == nil && o.pansou == nil && (triggerSource == "prewarm" || len(planned) > 0 && !o.cfg.ShadowMode) {
@@ -655,9 +659,23 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 			o.log("WARNING", "pansou", fmt.Sprintf("《%s》盘搜检索失败：%v", title, sErr))
 		} else {
 			pansouHits = len(hits)
+			pref.rank(hits)
 			persisted := make([]discoveredRow, 0, len(hits))
+			refs := make([]string, 0, len(hits))
 			for _, h := range hits {
-				dead := o.negCache.IsDead(h.Link, time.Now())
+				refs = append(refs, strings.TrimSpace(h.Link))
+			}
+			deadLinks, readErr := resourcehealth.DeadSet(ctx, o.store.Runtime.ReadDB(), workID, refs)
+			if readErr != nil {
+				releaseReason = "无法核对链接失效记录，未提交转存"
+				_ = o.markJobStatus(ctx, jobID, "failed", releaseReason, nil)
+				return errors.New(releaseReason)
+			}
+			for _, h := range hits {
+				dead := deadLinks[strings.TrimSpace(h.Link)]
+				if dead {
+					deadHits++
+				}
 				res := identity.ResolveDeterministically(workCtx, identity.ResolveInput{
 					SourceOrigin: h.Source,
 					RawText:      h.Title,
@@ -668,7 +686,7 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 						matchedHits++
 						matchedResources = append(matchedResources, h)
 						if len(sampleHits) < 3 {
-							sampleHits = append(sampleHits, fmt.Sprintf("[%s] %s", h.Source, h.Title))
+							sampleHits = append(sampleHits, fmt.Sprintf("[%s] %s（%s）", h.Source, h.Title, pref.explain(h)))
 						}
 					} else if blocked {
 						blockedHits++
@@ -708,24 +726,26 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 		if year.Valid {
 			workYear = int(year.Int64)
 		}
-		deliveredCount, chaseErr = o.executeAutoChase(ctx, workCtx, mediaType, category, workYear, subID, planned, chaseCandidates, lane, scope.id)
+		deliveredCount, chaseErr = o.executeRankedChase(ctx, workCtx, mediaType, category, workYear, subID, planned, chaseCandidates, lane, scope.id, &trace)
 	}
 
 	summary := ReconcileSummary{
-		JobID:           jobID,
-		SubscriptionID:  subID,
-		WorkID:          workID,
-		WorkTitle:       title,
-		Source:          triggerSource,
-		PresentEpisodes: presentCount,
-		PlannedOrders:   len(planned),
-		PanSouHits:      pansouHits,
-		MatchedHits:     matchedHits,
-		BlockedHits:     blockedHits,
-		DeliveredCount:  deliveredCount,
-		SampleHits:      sampleHits,
-		ShadowMode:      o.cfg.ShadowMode,
-		CompletedAt:     time.Now().UTC().Format(time.RFC3339),
+		CandidateAttempts: trace.attempts,
+		JobID:             jobID,
+		SubscriptionID:    subID,
+		WorkID:            workID,
+		WorkTitle:         title,
+		Source:            triggerSource,
+		PresentEpisodes:   presentCount,
+		PlannedOrders:     len(planned),
+		PanSouHits:        pansouHits,
+		MatchedHits:       matchedHits,
+		BlockedHits:       blockedHits,
+		DeadHits:          deadHits,
+		DeliveredCount:    deliveredCount,
+		SampleHits:        sampleHits,
+		ShadowMode:        o.cfg.ShadowMode,
+		CompletedAt:       time.Now().UTC().Format(time.RFC3339),
 	}
 
 	if (scope.id != "" && deliveredCount == 0) || chaseErr != nil {
