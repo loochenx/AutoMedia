@@ -18,3 +18,20 @@
 4. 宕机或 I/O 不确定时显示「结果待核对」而非成功。**核对本地结果**只查原、隔离位置并同步目录：不重放 rename。双有、双无、换根、证据不同、落盘失败仍待核实；只有确认前后真实事实才更新回执。未知操作期间不删除备份，不为通过验收重建目录。审计记录只含本地对象身份、摘要和状态，不保存播放 URL，未调用远端。
 
 单文件真实 filesystem + SQLite + HTTP 测试见 `internal/api/strm_quarantine*_test.go`；UI 测试见 `WebFrontend/src/test/strm-quarantine.test.tsx`。验证使用合成文件，不等于 NAS 已开放。
+
+### Console credential changes and recovery
+
+Quarantine records belong to the existing single console account slot, not its
+editable login name. Account/password changes still invalidate all prior login
+cookies and CSRF tokens. A held or uncertain operation remains discoverable after
+the same administrator signs in again; restoring it requires a new restore
+preview and one-time ticket tied to that new session. An unconfirmed isolation
+preview from an older session is never reusable, and an already-admitted rename
+can only be reconciled by its observed two filesystem entries.
+
+The additive database migration preserves original actor names and receipts,
+and binds structurally intact legacy operation records to the existing singleton
+console authority. A malformed or missing original authorization binding is not
+claimed. New state transitions separately record the authenticated actor that
+admitted or reconciled that transition, without rewriting earlier audit facts.
+Player credentials and development authentication bypasses have no such owner.

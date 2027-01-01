@@ -72,6 +72,13 @@ func openSinglePool(ctx context.Context, name, dbPath, ddl string, queueSize int
 		return nil, fmt.Errorf("apply %s schema: %w", name, err)
 	}
 
+	if name == "core" {
+		if err := migrateConsoleOperationOwners(ctx, writeDB); err != nil {
+			_ = writeDB.Close()
+			return nil, fmt.Errorf("migrate console operation ownership: %w", err)
+		}
+	}
+
 	readDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		_ = writeDB.Close()

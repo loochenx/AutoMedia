@@ -32,3 +32,19 @@ CREATE TRIGGER IF NOT EXISTS strmq_event_no_update BEFORE UPDATE ON strm_quarant
  BEGIN SELECT RAISE(ABORT,'immutable local quarantine history'); END;
 CREATE TRIGGER IF NOT EXISTS strmq_event_no_delete BEFORE DELETE ON strm_quarantine_event
  BEGIN SELECT RAISE(ABORT,'immutable local quarantine history'); END;
+-- Explicit transition actors are separate from the original immutable name.
+-- Historical state events without actor evidence remain untouched.
+CREATE TABLE IF NOT EXISTS strm_quarantine_event_actor(
+ seq INTEGER PRIMARY KEY REFERENCES strm_quarantine_event(seq),
+ owner_id TEXT NOT NULL CHECK(owner_id='console/singleton/1'),
+ actor TEXT NOT NULL CHECK(actor!='')
+);
+CREATE TRIGGER IF NOT EXISTS strmq_event_actor_no_update BEFORE UPDATE ON strm_quarantine_event_actor
+ BEGIN SELECT RAISE(ABORT,'immutable local quarantine actor'); END;
+CREATE TRIGGER IF NOT EXISTS strmq_event_actor_no_delete BEFORE DELETE ON strm_quarantine_event_actor
+ BEGIN SELECT RAISE(ABORT,'immutable local quarantine actor'); END;
+CREATE TRIGGER IF NOT EXISTS strmq_creation_actor_no_update BEFORE UPDATE OF actor,principal ON strm_quarantine
+ BEGIN SELECT RAISE(ABORT,'immutable local quarantine origin'); END;
+CREATE TRIGGER IF NOT EXISTS strmq_event_actor_no_replace BEFORE INSERT ON strm_quarantine_event_actor
+ WHEN EXISTS(SELECT 1 FROM strm_quarantine_event_actor WHERE seq=NEW.seq)
+ BEGIN SELECT RAISE(ABORT,'immutable local quarantine actor'); END;

@@ -235,9 +235,7 @@ func TestOrphanQuarantineRecoveryAndConcurrency(t *testing.T) {
 		t.Run(fmt.Sprint(after), func(t *testing.T) {
 			q := qFixtureNew(t)
 			x := q.plan()
-			if e := q.qSet(t.Context(), x.ID, "preview", "moving"); e != nil {
-				t.Fatal(e)
-			}
+			checkLocalSQL(t, q.d.Core, "UPDATE strm_quarantine SET state='moving' WHERE id='"+x.ID+"'")
 			if after {
 				f, e := strm.OpenQuarantine(q.root, filepath.Base(q.path))
 				if e != nil {

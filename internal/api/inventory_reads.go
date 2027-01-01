@@ -56,6 +56,27 @@ type orphanPreview struct {
 	Truncated       bool             `json:"truncated"`
 }
 
+// Include immutable registered-version observations as protected provenance.
+// The candidate table was introduced in a later migration; absence on a
+// pre-candidate database is expected. A malformed table/query is not absence.
+func candidateProtectedPaths(ctx context.Context, db *sql.DB, includeKind bool) (string, error) {
+	var kind string
+	e := db.QueryRowContext(ctx, "SELECT type FROM sqlite_schema WHERE name='version_candidate'").Scan(&kind)
+	if e == sql.ErrNoRows {
+		return "", nil
+	}
+	if e != nil {
+		return "", e
+	}
+	if kind != "table" {
+		return "", fmt.Errorf("invalid candidate provenance table")
+	}
+	if includeKind {
+		return " UNION ALL SELECT strm_path,0 FROM version_candidate WHERE strm_path!=''", nil
+	}
+	return " UNION ALL SELECT strm_path FROM version_candidate", nil
+}
+
 func (s *Server) orphanPreview(ctx context.Context) (orphanPreview, error) {
 	out := orphanPreview{Items: []map[string]any{}, State: "complete"}
 	seen := map[string]bool{}
@@ -67,8 +88,13 @@ func (s *Server) orphanPreview(ctx context.Context) (orphanPreview, error) {
 	// aliases or previously recycled/replaced assets unowned.
 	protected := map[string]bool{}
 	registered := map[string]bool{}
-	reg, err := s.store.Core.ReadDB().QueryContext(ctx, `SELECT strm_path,1 FROM media_asset WHERE strm_path!=''
- UNION ALL SELECT strm_path,0 FROM asset_delivery_receipt WHERE strm_path!=''`)
+	db := s.store.Core.ReadDB()
+	candidate, err := candidateProtectedPaths(ctx, db, true)
+	if err != nil {
+		return out, err
+	}
+	reg, err := db.QueryContext(ctx, `SELECT strm_path,1 FROM media_asset WHERE strm_path!=''
+ UNION ALL SELECT strm_path,0 FROM asset_delivery_receipt WHERE strm_path!=''`+candidate)
 	if err != nil {
 		return out, err
 	}

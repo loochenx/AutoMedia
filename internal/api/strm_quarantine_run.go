@@ -23,10 +23,34 @@ func qCAS(e error, x sql.Result) error {
 }
 func (s *Server) qSet(ctx context.Context, id, from, to string) error {
 	return s.store.Core.Write(ctx, func(c context.Context, t *sql.Tx) error {
-		v, e := t.ExecContext(c, "UPDATE strm_quarantine SET state=?,updated=? WHERE id=? AND state=?", to, time.Now().Unix(), id, from)
-		return qCAS(e, v)
+		owner := consoleOwnerContext(c)
+		if owner != consoleOwnerID {
+			return errQuarantine
+		}
+		v, e := t.ExecContext(c, "UPDATE strm_quarantine SET state=?,updated=? WHERE id=? AND state=? AND owner_id=?", to, time.Now().Unix(), id, from, owner)
+		if e = qCAS(e, v); e != nil {
+			return e
+		}
+		return qRecordActor(c, t, id, to)
 	})
 }
+
+// Associate the newest event created by the state-transition trigger with the
+// exact authenticated actor in the same transaction. Older rows have no explicit
+// transition actor and keep their immutable originating name; never rewrite or
+// fabricate historical attribution. Old binaries can still append state events
+// without accidentally inheriting a newer actor after a downgrade.
+func qRecordActor(ctx context.Context, t *sql.Tx, id, state string) error {
+	a, _ := ctx.Value(consoleContextKey{}).(v6Session)
+	owner := consoleOwnerContext(ctx)
+	if owner != consoleOwnerID {
+		return errQuarantine
+	}
+	v, e := t.ExecContext(ctx, `INSERT INTO strm_quarantine_event_actor(seq,owner_id,actor)
+ SELECT seq,?,? FROM strm_quarantine_event WHERE op=? AND state=? ORDER BY seq DESC LIMIT 1`, owner, a.Username, id, state)
+	return qCAS(e, v)
+}
+
 func (s *Server) qOpen(ctx context.Context, x qRecord, scan bool) (*strm.QuarantineFS, error) {
 	if e := s.qRoot(ctx, x.m, scan); e != nil {
 		return nil, e
@@ -70,7 +94,10 @@ func (s *Server) qRestorePreview(w http.ResponseWriter, r *http.Request) {
 	ticket := randomHex(16)
 	until := time.Now().Add(5 * time.Minute).Unix()
 	e = s.store.Core.Write(r.Context(), func(c context.Context, t *sql.Tx) error {
-		v, e := t.ExecContext(c, "UPDATE strm_quarantine SET restore_ticket=?,restore_session=?,restore_until=? WHERE id=? AND state='held'", digestConfig(ticket), configOwner(r), until, x.ID)
+		if !consoleOwnerCurrent(c, t) {
+			return errQuarantine
+		}
+		v, e := t.ExecContext(c, "UPDATE strm_quarantine SET restore_ticket=?,restore_session=?,restore_until=? WHERE id=? AND state='held' AND owner_id=?", digestConfig(ticket), configOwner(r), until, x.ID, consoleOwner(r))
 		return qCAS(e, v)
 	})
 	if e != nil {
@@ -119,12 +146,18 @@ func (s *Server) qRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reserve the path durably before touching it. Never retry an in-flight intent.
 	e = s.store.Core.Write(ctx, func(c context.Context, t *sql.Tx) error {
+		if !consoleOwnerCurrent(c, t) {
+			return errQuarantine
+		}
 		now := time.Now().Unix()
-		v, e := t.ExecContext(c, `UPDATE strm_quarantine SET state=?,action=?,updated=?,restore_ticket='' WHERE id=? AND state=? AND digest=? AND
+		v, e := t.ExecContext(c, `UPDATE strm_quarantine SET state=?,action=?,updated=?,restore_ticket='' WHERE id=? AND state=? AND digest=? AND owner_id=? AND
  NOT EXISTS (SELECT 1 FROM strm_quarantine AS other WHERE other.id<>? AND other.root=strm_quarantine.root AND other.state IN ('moving','restoring','review')) AND
  NOT EXISTS (SELECT 1 FROM asset_restore_operation WHERE root=strm_quarantine.root AND state IN ('executing','review')) AND
- ((?='move' AND principal=? AND expiry>?) OR (?='restore' AND restore_session=? AND restore_ticket=? AND restore_until>?))`, pending, action, now, x.ID, from, x.Digest, x.ID, action, configOwner(r), now, action, configOwner(r), digestConfig(req.Ticket), now)
-		return qCAS(e, v)
+ ((?='move' AND principal=? AND expiry>?) OR (?='restore' AND restore_session=? AND restore_ticket=? AND restore_until>?))`, pending, action, now, x.ID, from, x.Digest, consoleOwner(r), x.ID, action, configOwner(r), now, action, configOwner(r), digestConfig(req.Ticket), now)
+		if e = qCAS(e, v); e != nil {
+			return e
+		}
+		return qRecordActor(c, t, x.ID, pending)
 	})
 	if e != nil {
 		qError(w, errQuarantine)

@@ -63,7 +63,7 @@ func qStrict(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 func (s *Server) qAllowed(r *http.Request) bool {
-	return !s.v6.authDisabled && !s.isShadowMode() && s.store != nil && s.store.Core != nil && s.store.Runtime != nil && configOwner(r) != "" && consolePrincipal(r).Username != ""
+	return s.v6 != nil && !s.v6.authDisabled && !s.isShadowMode() && s.store != nil && s.store.Core != nil && s.store.Runtime != nil && configOwner(r) != "" && consoleOwner(r) == consoleOwnerID
 }
 func (s *Server) qRoot(ctx context.Context, m qManifest, scan bool) error {
 	roots := s.loadAssetRoots(ctx)
@@ -96,7 +96,12 @@ func (s *Server) qProtected(ctx context.Context, m qManifest, f *strm.Quarantine
  OR EXISTS(SELECT 1 FROM job_run WHERE status IN ('running','queued') AND (job_kind LIKE '%import%' OR job_kind LIKE '%deliver%' OR job_kind LIKE '%transfer%' OR job_kind LIKE '%wash%' OR job_kind LIKE '%strm%' OR job_kind LIKE '%restore%'))`).Scan(&n); e != nil || n != 0 {
 		return errors.New("仍有在途任务或结果未核实，未移动文件")
 	}
-	rows, e := s.store.Core.ReadDB().QueryContext(ctx, "SELECT strm_path FROM media_asset UNION ALL SELECT strm_path FROM asset_delivery_receipt")
+	db := s.store.Core.ReadDB()
+	candidate, e := candidateProtectedPaths(ctx, db, false)
+	if e != nil {
+		return errQuarantine
+	}
+	rows, e := db.QueryContext(ctx, "SELECT strm_path FROM media_asset UNION ALL SELECT strm_path FROM asset_delivery_receipt"+candidate)
 	if e != nil {
 		return errQuarantine
 	}
@@ -158,7 +163,7 @@ func (s *Server) qLoad(r *http.Request) (qRecord, error) {
 	if !s.qAllowed(r) || len(x.ID) != 32 {
 		return x, errQuarantine
 	}
-	e := s.store.Core.ReadDB().QueryRowContext(r.Context(), "SELECT actor,principal,path,state,digest,expiry,manifest,action FROM strm_quarantine WHERE id=? AND actor=?", x.ID, consolePrincipal(r).Username).Scan(&x.actor, &x.principal, &x.Path, &x.State, &x.Digest, &x.Expiry, &raw, &x.action)
+	e := s.store.Core.ReadDB().QueryRowContext(r.Context(), "SELECT actor,principal,path,state,digest,expiry,manifest,action FROM strm_quarantine WHERE id=? AND owner_id=?", x.ID, consoleOwner(r)).Scan(&x.actor, &x.principal, &x.Path, &x.State, &x.Digest, &x.Expiry, &raw, &x.action)
 	if e != nil || json.Unmarshal([]byte(raw), &x.m) != nil || x.Path != x.m.Path || digestConfig(raw) != x.Digest {
 		return x, errQuarantine
 	}
@@ -231,6 +236,9 @@ func (s *Server) qPreview(w http.ResponseWriter, r *http.Request) {
 	raw, _ := json.Marshal(m)
 	x.Digest = digestConfig(string(raw))
 	e = s.store.Core.Write(ctx, func(c context.Context, t *sql.Tx) error {
+		if !consoleOwnerCurrent(c, t) {
+			return errQuarantine
+		}
 		now := time.Now().Unix()
 		_, e := t.ExecContext(c, "DELETE FROM strm_quarantine WHERE state='preview' AND expiry<?", now)
 		if e != nil {
@@ -240,7 +248,7 @@ func (s *Server) qPreview(w http.ResponseWriter, r *http.Request) {
 		if e = t.QueryRowContext(c, "SELECT COUNT(*) FROM strm_quarantine WHERE state='preview'").Scan(&cnt); e != nil || cnt >= 128 {
 			return errQuarantine
 		}
-		_, e = t.ExecContext(c, "INSERT INTO strm_quarantine(id,actor,principal,root,path,manifest,digest,state,expiry,updated) VALUES(?,?,?,?,?,?,?,?,?,?)", x.ID, x.actor, x.principal, m.Root, m.Path, string(raw), x.Digest, x.State, x.Expiry, now)
+		_, e = t.ExecContext(c, "INSERT INTO strm_quarantine(id,actor,principal,owner_id,root,path,manifest,digest,state,expiry,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)", x.ID, x.actor, x.principal, consoleOwner(r), m.Root, m.Path, string(raw), x.Digest, x.State, x.Expiry, now)
 		return e
 	})
 	if e != nil {
@@ -251,7 +259,7 @@ func (s *Server) qPreview(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) qList(w http.ResponseWriter, r *http.Request) {
 	items := []qRecord{}
-	if s.store == nil || s.store.Core == nil {
+	if !s.qAllowed(r) {
 		qError(w, errQuarantine)
 		return
 	}
@@ -266,7 +274,7 @@ func (s *Server) qList(w http.ResponseWriter, r *http.Request) {
 		}
 		cut, last = v, b
 	}
-	rows, e := s.store.Core.ReadDB().QueryContext(r.Context(), "SELECT id,state,digest,path,expiry,updated FROM strm_quarantine WHERE actor=? AND state!='preview' AND (updated<? OR (updated=? AND id<?)) ORDER BY updated DESC,id DESC LIMIT 51", consolePrincipal(r).Username, cut, cut, last)
+	rows, e := s.store.Core.ReadDB().QueryContext(r.Context(), "SELECT id,state,digest,path,expiry,updated FROM strm_quarantine WHERE owner_id=? AND state!='preview' AND (updated<? OR (updated=? AND id<?)) ORDER BY updated DESC,id DESC LIMIT 51", consoleOwner(r), cut, cut, last)
 	if e != nil {
 		qError(w, errQuarantine)
 		return
