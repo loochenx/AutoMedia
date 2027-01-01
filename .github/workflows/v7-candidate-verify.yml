@@ -48,8 +48,8 @@ jobs:
             test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
             test "$(git rev-parse HEAD^{tree})" = "$(git rev-parse "HEAD^2^{tree}")"
           else
-            [[ "$GITHUB_REF" == refs/heads/release-candidate/* ]]
-            [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$GITHUB_REF" == refs/heads/release-candidate/* ]] || exit 1
+            [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
             test "$GITHUB_SHA" = "$EXPECTED_SHA"
             HEAD_SHA="$EXPECTED_SHA"
           fi
