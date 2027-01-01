@@ -28,12 +28,13 @@ type importRunRecord struct {
 	Groups                                 []importGroup
 }
 type groupActionReceipt struct {
-	RunID      string            `json:"runId"`
-	GroupID    string            `json:"groupId"`
-	Phase      string            `json:"phase"`
-	TransferID string            `json:"transferId,omitempty"`
-	Assignment *importAssignment `json:"assignment,omitempty"`
-	PlanID     string            `json:"planId,omitempty"`
+	RunID       string                          `json:"runId"`
+	GroupID     string                          `json:"groupId"`
+	Phase       string                          `json:"phase"`
+	TransferID  string                          `json:"transferId,omitempty"`
+	Assignment  *importAssignment               `json:"assignment,omitempty"`
+	PlanID      string                          `json:"planId,omitempty"`
+	Destination *orchestrator.ManualDestination `json:"destination,omitempty"`
 }
 type groupActionRecord struct {
 	ID, State, Raw, Updated, Error string
@@ -49,6 +50,7 @@ type importGroupView struct {
 	CanChoose               bool
 	Options                 []map[string]any
 	ReceiptPath             string
+	Destination             *orchestrator.ManualDestination
 }
 
 func importReadProblem(w http.ResponseWriter, err error) {
@@ -136,6 +138,11 @@ func (s *Server) verifiedImportCandidate(c context.Context, e *importCandidate) 
 			v.Season, v.Episode = gap.Season, gap.Episode
 			v.WorkTitle, v.Kind, v.TMDBID = work.Title, work.MediaType, work.PrimaryTMDBID
 			if v.TMDBID > 0 {
+				destination, err := s.orch.PreviewManualDestination(c, e.SubscriptionID, e.WorkID, e.EpisodeID, e.Binding, e.File)
+				if err != nil {
+					return v, err
+				}
+				v.Destination = &destination
 				return v, nil
 			}
 		}
@@ -241,8 +248,15 @@ func (s *Server) projectImportGroup(c context.Context, rec importRunRecord, g im
 		}
 		if err == nil {
 			v.WorkTitle, v.Kind, v.TMDBID, v.Season, v.Episode = found.WorkTitle, found.Kind, found.TMDBID, found.Season, found.Episode
+			v.Destination = found.Destination
+			// The precisely identified compatibility command also binds its
+			// confirmation revision to the destination witness; it cannot
+			// bypass the new reviewed-plan mount fence.
+			raw, _ := json.Marshal([]any{v.Revision, v.Destination})
+			h := sha256.Sum256(raw)
+			v.Revision = binary.BigEndian.Uint64(h[:8]) >> 12
 			v.CanImport = job.ID == ""
-			v.CanRetry = job.State == "failed" && job.Phase == "not_started" && job.Assignment == nil
+			v.CanRetry = job.State == "failed" && job.Phase == "not_started" && job.Assignment == nil && job.Destination != nil && v.Destination != nil && *job.Destination == *v.Destination
 		} else if job.ID == "" {
 			v.Reason = "原账号、文件归属或缺集范围不能核实，禁止入库"
 		}
@@ -360,7 +374,7 @@ func (s *Server) submitImportGroup(w http.ResponseWriter, r *http.Request, retry
 	e := v.Evidence
 	key := importGroupKey(rec.ID, v.ID)
 	id := opKey("import_action", fmt.Sprintf("%s/%d", key, v.Revision))
-	action := groupActionReceipt{RunID: rec.ID, GroupID: v.ID, Phase: "pending", TransferID: "tr_" + randomHex(12)}
+	action := groupActionReceipt{RunID: rec.ID, GroupID: v.ID, Phase: "pending", TransferID: "tr_" + randomHex(12), Destination: v.Destination}
 	job := orchestrator.ManualJob{ID: id, Kind: "temp_import_group_action", Key: key, Input: action, Guard: func(c context.Context, tx *sql.Tx) error {
 		// CAS against original immutable receipt and last action, under the same
 		// writer transaction that creates the next action. Old evidence never edits.
@@ -383,16 +397,21 @@ func (s *Server) submitImportGroup(w http.ResponseWriter, r *http.Request, retry
 	}, Run: func(c context.Context) (any, error) {
 		// Retry is legal ONLY for a positively proven local preflight rejection.
 		// A crash, queue interruption or any attempted delivery is never replayable.
-		if _, err := s.verifiedImportCandidate(c, e); err != nil {
+		found, err := s.verifiedImportCandidate(c, e)
+		if err != nil {
 			action.Phase = "not_started"
 			return action, errors.New("本地范围核对未通过，未执行入库")
+		}
+		if found.Destination == nil || v.Destination == nil || *found.Destination != *v.Destination {
+			action.Phase = "blocked_destination"
+			return action, errors.New("目标目录或路径策略已变化；尚未移动，请重新扫描")
 		}
 		if err := s.cleanInboxSource(c, s.store.Runtime.ReadDB(), e); err != nil {
 			action.Phase = "blocked"
 			return action, errors.New("原文件已有执行记录，禁止重试")
 		}
 		action.Phase = "delivery_attempted"
-		_, err := s.orch.DeliverSelection(c, orchestrator.ManualSelection{TransferID: action.TransferID, SubscriptionID: e.SubscriptionID, WorkID: e.WorkID, Link: e.File.RemoteID, Binding: e.Binding, Inbox: true, Files: map[string]storage.RemoteFile{e.EpisodeID: e.File}})
+		_, err = s.orch.DeliverSelection(c, orchestrator.ManualSelection{TransferID: action.TransferID, SubscriptionID: e.SubscriptionID, WorkID: e.WorkID, Link: e.File.RemoteID, Binding: e.Binding, Inbox: true, Files: map[string]storage.RemoteFile{e.EpisodeID: e.File}, Destination: v.Destination})
 		if err != nil {
 			return action, errors.New("入库未确认，请查看获取记录；禁止重复移动")
 		}

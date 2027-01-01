@@ -440,6 +440,24 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 		return 0, err
 	}
 
+	// A reviewed manual plan cannot adopt a fresh mount or an edited target
+	// after confirmation. Compare with the exact descriptor that will be
+	// retained through the remote write, local publication and receipt.
+	if len(selection) > 0 && (selection[0].Decision != nil || selection[0].Destination != nil) {
+		m := selection[0]
+		if rootErr != nil || m.Destination == nil || len(coords) != 1 || len(m.Files) != 1 {
+			return 0, strm.ErrRootChanged
+		}
+		f, ok := m.Files[coords[0].ID]
+		if !ok {
+			return 0, pipeline.ErrTargetScopeChanged
+		}
+		actual, err := o.freezeManualDestination(deps, rootPin, deliveryEpisodeTarget(workCtx, mediaType, year, layout, coords[0]), f, signingKey)
+		if err != nil || actual != *m.Destination {
+			return 0, strm.ErrRootChanged
+		}
+	}
+
 	// Build target map & acquire per-episode acquisition_order locks in runtime.db.
 	targets := make(map[string]pipeline.EpisodeOrderTarget, len(coords))
 	orderIDs := make(map[string]string, len(coords))
@@ -476,22 +494,9 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 			continue
 		}
 		orderIDs[ep.ID] = ordID
-		formalDir := layout.dir
-		baseName := buildFormalBaseName(workCtx.Title, year, mediaType, ep.Season, ep.Episode)
-		if mediaType != "movie" {
-			season := layout.seasons[ep.Season]
-			if season == "" {
-				season = fmt.Sprintf("Season %d", ep.Season)
-			}
-			formalDir = path.Join(layout.dir, season)
-		}
-		targets[ep.ID] = pipeline.EpisodeOrderTarget{
-			OrderID:            ordID,
-			CanonicalEpisodeID: ep.ID,
-			FormalDirPath:      formalDir,
-			LocalFolderTMDB:    layout.localTMDB,
-			FormalFilenameBase: baseName,
-		}
+		t := deliveryEpisodeTarget(workCtx, mediaType, year, layout, ep)
+		t.OrderID = ordID
+		targets[ep.ID] = t
 	}
 	if len(targets) == 0 {
 		return 0, nil
@@ -603,6 +608,9 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 		batchReq := pipeline.BatchExecutionRequest{SelectedFiles: manual.Files, ManualDecision: manual.Decision, StorageRoot: rootPin,
 			StorageBindingValid: func() bool { return o.getDelivery() == deps },
 			BeforeMove: func(c context.Context) error {
+				if err := o.pendingVersionRestore(c); err != nil {
+					return err
+				}
 				if deps.AccountBinding == "" || manual.Inbox {
 					return nil
 				}
@@ -611,6 +619,9 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 				})
 			},
 			BeforeReceive: func(c context.Context) error {
+				if err := o.pendingVersionRestore(c); err != nil {
+					return err
+				}
 				if hit.SourceID != "" && !o.sourceStillAllowed(c, hit, workCtx.Title) {
 					return pipeline.ErrTargetScopeChanged
 				}
@@ -652,6 +663,26 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 				return held, err
 			},
 			ValidateTarget: func(cbCtx context.Context, target pipeline.EpisodeOrderTarget) error {
+				if err := o.pendingVersionRestore(cbCtx); err != nil {
+					return err
+				}
+				if manual.Destination != nil {
+					if len(coords) != 1 || target.CanonicalEpisodeID != coords[0].ID {
+						return pipeline.ErrTargetScopeChanged
+					}
+					currentLayout, e := o.workLayout(cbCtx, workCtx, mediaType, category, year, cloudLibRoot, deps.Executor)
+					if e != nil {
+						return e
+					}
+					f, ok := manual.Files[target.CanonicalEpisodeID]
+					if !ok {
+						return pipeline.ErrTargetScopeChanged
+					}
+					actual, e := o.freezeManualDestination(deps, rootPin, deliveryEpisodeTarget(workCtx, mediaType, year, currentLayout, coords[0]), f, signingKey)
+					if e != nil || actual != *manual.Destination {
+						return strm.ErrRootChanged
+					}
+				}
 				if manual.Decision != nil && (target.CanonicalEpisodeID != manual.Decision.EpisodeID || manual.Decision.Validate == nil || manual.Decision.Validate(cbCtx) != nil) {
 					return pipeline.ErrTargetScopeChanged
 				}
@@ -712,6 +743,30 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 				}
 			}
 		}
+		// A local adopt owns no disposable temporary directory. Settle its
+		// successful ready state only after the immutable delivery receipt
+		// and exact original leaf/order are proven; never run cloud cleanup.
+		if manual.Inbox && err == nil && batchRes.TransferState == pipeline.TransferReady && len(persisted) == 1 {
+			ledger := NewSQLiteIntentStore(o.store)
+			for _, del := range persisted {
+				err = ledger.closeLocalAdopt(ctx, transferID, deps.Executor.InboxPath(), deps.AccountBinding, manual.Files[del.CanonicalEpisodeID], del)
+			}
+			if err == nil {
+				err = rootPin.CheckIdentity()
+			}
+			if err == nil && o.getDelivery() != deps {
+				err = strm.ErrRootChanged
+			}
+			if err != nil {
+				batchRes.TransferState = pipeline.TransferUnknownRemote
+				if e := ledger.MarkTransferState(context.WithoutCancel(ctx), transferID, pipeline.TransferUnknownRemote, "人工入库终态未核实"); e != nil {
+					err = errors.Join(err, e)
+				}
+			} else {
+				batchRes.TransferState = pipeline.TransferCleaned
+			}
+		}
+
 		if errors.Is(err, strm.ErrRootChanged) {
 			// A historical receipt committed before a later root loss must
 			// survive, but it is not proof of a live mounted inventory.
@@ -723,7 +778,7 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 				}
 			}
 			totalDelivered = 0
-		} else {
+		} else if !(manual.Inbox && err != nil && batchRes.TransferState == pipeline.TransferUnknownRemote) {
 			// Non-root partial errors still settle the episodes whose real
 			// receipt committed, preserving existing partial delivery behavior.
 			for _, del := range persisted {
@@ -996,11 +1051,11 @@ func (o *Orchestrator) pendingVersionRestore(ctx context.Context) error {
 		return errors.New("无法核实本地恢复操作")
 	}
 	var busy bool
-	if e := o.store.Core.ReadDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM asset_restore_operation WHERE state IN('executing','review'))").Scan(&busy); e != nil {
+	if e := o.store.Core.ReadDB().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM asset_restore_operation WHERE state IN('executing','review')) OR EXISTS(SELECT 1 FROM strm_quarantine WHERE state IN('moving','restoring','review'))").Scan(&busy); e != nil {
 		return e
 	}
 	if busy {
-		return errors.New("媒体版本恢复尚未核实，暂停新交付")
+		return errors.New("媒体恢复或隔离操作尚未核实，暂停新交付")
 	}
 	return nil
 }

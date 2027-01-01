@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"automedia/internal/adapter/strm"
+	"automedia/internal/storage/pathmap"
+	"path"
 	"sync/atomic"
 )
 
@@ -23,6 +25,10 @@ func (e *Executor) PinStorageRoot() (*strm.PinnedRoot, error) {
 	return strm.OpenPinnedRoot(e.paths.STRMRoot())
 }
 
+func (e *Executor) DeliveryPaths() pathmap.Config { return e.paths.DeliveryConfig() }
+func (e *Executor) DeliveryTargetPath(t EpisodeOrderTarget, fileExt string) (string, error) {
+	return e.paths.DeliverySTRM(path.Join(t.FormalDirPath, t.FormalFilenameBase+fileExt), t.LocalFolderTMDB)
+}
 func (d *deliveryStorage) close() {
 	if d.owned {
 		_ = d.root.Close()
