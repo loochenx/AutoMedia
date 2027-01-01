@@ -1,0 +1,63 @@
+name: v7 Candidate Verification
+
+# Full release verification without creating tags, images, or a Release.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact 40-character HEAD of the selected release-candidate branch
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v7-candidate-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  identity:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.head_ref, 'release-candidate/'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind the verification to the candidate tree
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$EVENT" == pull_request ]]; then
+            # GitHub checks out the synthetic merge, not the branch tip.
+            # Reject a changed base until the candidate includes it.
+            test "$(git rev-parse HEAD^1)" = "$BASE_SHA"
+            test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
+            test "$(git rev-parse HEAD^{tree})" = "$(git rev-parse "HEAD^2^{tree}")"
+          else
+            [[ "$GITHUB_REF" == refs/heads/release-candidate/* ]]
+            [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+            test "$GITHUB_SHA" = "$EXPECTED_SHA"
+            HEAD_SHA="$EXPECTED_SHA"
+          fi
+          printf 'Candidate: `%s`\n\nTested commit: `%s`\n\nTree: `%s`\n' \
+            "$HEAD_SHA" "$GITHUB_SHA" "$(git rev-parse HEAD^{tree})" >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    needs: identity
+    uses: ./.github/workflows/v7-go-ci.yml
+    with:
+      release: true
