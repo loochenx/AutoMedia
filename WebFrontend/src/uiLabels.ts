@@ -610,3 +610,8 @@ export const upgradeLabels: Record<string,string> = {
   file_identity_unconfirmed: "文件待确认", file_target_conflict: "编号冲突", skipped: "已跳过",
   pending: "等待处理", incomplete: "清单不完整", not_found: "未找到记录", restoring: "恢复中",
 };
+
+export const strmQuarantineLabels = {
+  preview: "待确认", moving: "正在移入", held: "已隔离", restoring: "正在恢复",
+  restored: "已恢复", review: "结果待核对", rejected: "未移动",
+};

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"automedia/internal/adapter/strm"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -19,7 +20,10 @@ import (
 // last complete filesystem manifest. Never change authoritative asset records.
 const scanLimit = 200000
 
-type diskStamp struct{ size, mod int64 }
+type diskStamp struct {
+	size, mod int64
+	id        string
+}
 
 func underSkipped(path, root string, skipped map[string]bool) bool {
 	for p := path; inRoot(root, p, false); p = filepath.Dir(p) {
@@ -152,6 +156,9 @@ func (s *Server) runAssetRootScan(ctx context.Context, root persistedAssetRoot) 
 				if err := ctx.Err(); err != nil {
 					return err
 				}
+				if rel == strm.HeldDirectory && d.IsDir() {
+					return fs.SkipDir
+				}
 				entries++
 				if entries > scanLimit {
 					return errors.New("单次目录扫描超过安全上限")
@@ -175,7 +182,7 @@ func (s *Server) runAssetRootScan(ctx context.Context, root persistedAssetRoot) 
 				if len(files) >= scanLimit {
 					return errors.New("单次目录扫描超过安全上限")
 				}
-				files[filepath.Join(root.Path, filepath.FromSlash(rel))] = diskStamp{st.Size(), st.ModTime().UnixNano()}
+				files[filepath.Join(root.Path, filepath.FromSlash(rel))] = diskStamp{st.Size(), st.ModTime().UnixNano(), inventoryInode(st)}
 				return nil
 			})
 			dir.Close()
@@ -313,7 +320,19 @@ func (s *Server) runAssetRootScan(ctx context.Context, root persistedAssetRoot) 
 				return err
 			}
 			defer st.Close()
+			identity, err := tx.PrepareContext(c, "INSERT INTO strm_quarantine_scan(scan,path,file_id) VALUES(?,?,?)")
+			if err != nil {
+				return err
+			}
+			defer identity.Close()
+			eligible := strm.HasDedicatedLease(root.Path)
 			for p, f := range files {
+				if eligible && f.id != "" && strings.EqualFold(filepath.Ext(p), ".strm") {
+					if _, err = identity.ExecContext(c, scan.ID, p, f.id); err != nil {
+						return err
+					}
+				}
+
 				if _, err = st.ExecContext(c, root.ID, scan.ID, p, f.size, f.mod); err != nil {
 					return err
 				}
@@ -365,4 +384,12 @@ func (s *Server) inventoryRun(ctx context.Context, id string) (map[string]any, e
 		result["previewState"] = preview.State
 	}
 	return result, first
+}
+
+func inventoryInode(i os.FileInfo) string {
+	st, ok := i.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
 }

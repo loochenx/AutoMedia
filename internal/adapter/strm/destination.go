@@ -29,6 +29,7 @@ type PinnedRoot struct {
 	root     *os.Root
 	identity os.FileInfo
 	changed  atomic.Bool
+	lease    *os.File
 }
 
 func OpenPinnedRoot(rootPath string) (*PinnedRoot, error) {
@@ -44,14 +45,35 @@ func OpenPinnedRoot(rootPath string) (*PinnedRoot, error) {
 		return nil, ErrDestinationConflict
 	}
 	p := &PinnedRoot{path: rootPath, root: root, identity: info}
+	if configured := os.Getenv(ExclusiveRootEnv); configured != "" && strings.HasSuffix(configured, ":"+rootPath) {
+		p.lease, err = RootLease(rootPath, false)
+		if err == nil {
+			held, e := p.lease.Stat()
+			if e != nil || !os.SameFile(held, info) {
+				p.lease.Close()
+				err = ErrRootChanged
+			}
+		}
+		if err != nil {
+			root.Close()
+			return nil, ErrDestinationConflict
+		}
+	}
 	if err = p.CheckIdentity(); err != nil {
-		root.Close()
+		p.Close()
 		return nil, err
 	}
 	return p, nil
 }
 
-func (p *PinnedRoot) Close() error { return p.root.Close() }
+func (p *PinnedRoot) Close() error {
+	defer func() {
+		if p.lease != nil {
+			p.lease.Close()
+		}
+	}()
+	return p.root.Close()
+}
 
 // MatchesPath prevents reusing a pinned plan with a different effective root.
 func (p *PinnedRoot) MatchesPath(path string) bool { return p.path == path }
@@ -80,7 +102,7 @@ func (p *PinnedRoot) destination(targetPath string) (*destination, error) {
 		return nil, err
 	}
 	rel, err := filepath.Rel(p.path, targetPath)
-	if err != nil || !filepath.IsAbs(targetPath) || !filepath.IsLocal(rel) || rel == "." || filepath.Ext(rel) != ".strm" {
+	if err != nil || !filepath.IsAbs(targetPath) || !filepath.IsLocal(rel) || rel == "." || strings.HasPrefix(rel, HeldDirectory+"/") || filepath.Ext(rel) != ".strm" {
 		return nil, ErrDestinationConflict
 	}
 	return &destination{mount: p, root: p.root, rel: rel}, nil

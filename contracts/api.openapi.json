@@ -283,6 +283,169 @@
         "title": "AliasGroupChoice",
         "type": "object"
       },
+      "AssetAuthorityPreview": {
+        "properties": {
+          "assetId": {
+            "type": "string"
+          },
+          "episode": {
+            "type": "integer"
+          },
+          "evidenceSource": {
+            "enum": [
+              "delivery_receipt",
+              "user_verified_file"
+            ],
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "previewId": {
+            "type": "string"
+          },
+          "receiptVerified": {
+            "type": "boolean"
+          },
+          "remotePath": {
+            "type": "string"
+          },
+          "scope": {
+            "const": "restore_only",
+            "type": "string"
+          },
+          "season": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "previewId",
+          "assetId",
+          "version",
+          "scope",
+          "expiresAt",
+          "evidenceSource",
+          "title",
+          "path",
+          "remotePath",
+          "season",
+          "episode",
+          "receiptVerified"
+        ],
+        "type": "object"
+      },
+      "AssetAuthorityPreviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "scope": {
+            "const": "restore_only",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "versionId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Versionid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "versionId",
+          "scope"
+        ],
+        "title": "AssetAuthorityPreviewRequest",
+        "type": "object"
+      },
+      "AssetAuthorityReceipt": {
+        "properties": {
+          "assetId": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "scope": {
+            "const": "restore_only",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "granted",
+              "revoked"
+            ],
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "assetId",
+          "version",
+          "state",
+          "scope",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "AssetAuthorityRevoke": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "operationId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Operationid",
+            "type": "string"
+          },
+          "scope": {
+            "const": "restore_only",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          },
+          "versionId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Versionid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operationId",
+          "version",
+          "versionId",
+          "scope",
+          "confirm"
+        ],
+        "title": "AssetAuthorityRevoke",
+        "type": "object"
+      },
       "AssetIdentity": {
         "additionalProperties": true,
         "properties": {
@@ -4740,6 +4903,17 @@
             "title": "Requiresdecision",
             "type": "boolean"
           },
+          "searchTargetId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Searchtargetid"
+          },
           "searches": {
             "items": {
               "$ref": "#/components/schemas/GapSearch"
@@ -4780,17 +4954,6 @@
               }
             ],
             "title": "Watchreason"
-          },
-          "searchTargetId": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Searchtargetid"
           }
         },
         "required": [
@@ -4811,13 +4974,16 @@
       },
       "GapJob": {
         "properties": {
-          "requestId": {
-            "type": "string",
-            "description": "Stable key to read this receipt after removable job history is cleaned."
-          },
           "acceptedCount": {
             "title": "Acceptedcount",
             "type": "integer"
+          },
+          "archivedJobIds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Archivedjobids",
+            "type": "array"
           },
           "jobId": {
             "title": "Jobid",
@@ -4830,12 +4996,9 @@
             "title": "Jobids",
             "type": "array"
           },
-          "archivedJobIds": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Archivedjobids"
+          "requestId": {
+            "description": "Stable key to read this receipt after removable job history is cleaned.",
+            "type": "string"
           }
         },
         "required": [
@@ -9552,8 +9715,8 @@
         "additionalProperties": true,
         "properties": {
           "canOpen": {
-            "type": "boolean",
-            "title": "canOpen"
+            "title": "canOpen",
+            "type": "boolean"
           },
           "error": {
             "anyOf": [
@@ -9581,8 +9744,8 @@
             "type": "string"
           },
           "jobId": {
-            "type": "string",
-            "title": "jobId"
+            "title": "jobId",
+            "type": "string"
           },
           "title": {
             "title": "Title",
@@ -9658,12 +9821,12 @@
             "type": "array"
           },
           "through": {
-            "type": "integer",
-            "title": "through"
+            "title": "through",
+            "type": "integer"
           },
           "total": {
-            "type": "integer",
-            "title": "total"
+            "title": "total",
+            "type": "integer"
           },
           "unread": {
             "default": 0,
@@ -9677,8 +9840,8 @@
       "NumberingAudit": {
         "properties": {
           "checked": {
-            "type": "integer",
-            "title": "checked"
+            "title": "checked",
+            "type": "integer"
           },
           "items": {
             "items": {
@@ -9688,16 +9851,16 @@
             "type": "array"
           },
           "state": {
-            "type": "string",
-            "title": "state"
+            "title": "state",
+            "type": "string"
           },
           "total": {
             "title": "Total",
             "type": "integer"
           },
           "unverified": {
-            "type": "integer",
-            "title": "unverified"
+            "title": "unverified",
+            "type": "integer"
           }
         },
         "required": [
@@ -9824,12 +9987,12 @@
       "NumberingReview": {
         "properties": {
           "assetId": {
-            "type": "string",
-            "title": "assetId"
+            "title": "assetId",
+            "type": "string"
           },
           "declaredEpisode": {
-            "type": "integer",
-            "title": "declaredEpisode"
+            "title": "declaredEpisode",
+            "type": "integer"
           },
           "declaredSeason": {
             "title": "Declaredseason",
@@ -10071,10 +10234,10 @@
       },
       "PackCommit": {
         "properties": {
-          "scanId": {
+          "operationId": {
             "type": "string"
           },
-          "operationId": {
+          "scanId": {
             "type": "string"
           },
           "selections": {
@@ -10106,10 +10269,6 @@
             "title": "Episodecount",
             "type": "integer"
           },
-          "fileCount": {
-            "title": "Filecount",
-            "type": "integer"
-          },
           "error": {
             "anyOf": [
               {
@@ -10119,6 +10278,10 @@
                 "type": "null"
               }
             ]
+          },
+          "fileCount": {
+            "title": "Filecount",
+            "type": "integer"
           },
           "state": {
             "type": "string"
@@ -11062,6 +11225,18 @@
             "title": "Name",
             "type": "string"
           },
+          "runtimeStatus": {
+            "enum": [
+              "unavailable"
+            ],
+            "type": "string"
+          },
+          "storedAllowRemove": {
+            "type": "boolean"
+          },
+          "storedEnabled": {
+            "type": "boolean"
+          },
           "tokenLifetimeDays": {
             "title": "Tokenlifetimedays",
             "type": "integer"
@@ -11069,18 +11244,6 @@
           "username": {
             "title": "Username",
             "type": "string"
-          },
-          "runtimeStatus": {
-            "type": "string",
-            "enum": [
-              "unavailable"
-            ]
-          },
-          "storedEnabled": {
-            "type": "boolean"
-          },
-          "storedAllowRemove": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -11278,6 +11441,67 @@
           "tmdbId"
         ],
         "title": "Policy",
+        "type": "object"
+      },
+      "PortableSettingsManifest": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "automedia.settings.v1"
+            ],
+            "type": "string"
+          },
+          "omissions": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "configured": {
+                  "type": "boolean"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "reason": {
+                  "enum": [
+                    "private",
+                    "unsupported",
+                    "not_portable",
+                    "cleared"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "configured",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "settings": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "format",
+          "settings"
+        ],
         "type": "object"
       },
       "Preview": {
@@ -13773,6 +13997,114 @@
         "title": "SessionStatus",
         "type": "object"
       },
+      "SettingField": {
+        "additionalProperties": false,
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "editable": {
+            "type": "boolean"
+          },
+          "restartRequired": {
+            "type": "boolean"
+          },
+          "sensitive": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "unset",
+              "stored",
+              "cleared"
+            ],
+            "type": "string"
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "source",
+          "configured",
+          "sensitive",
+          "supported",
+          "restartRequired",
+          "editable"
+        ],
+        "type": "object"
+      },
+      "SettingsApiError": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "type": "object"
+      },
+      "SettingsImportConfirm": {
+        "additionalProperties": false,
+        "properties": {
+          "confirm": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          },
+          "previewId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "previewId",
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "SettingsImportReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "replayed": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "ok"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "revision",
+          "replayed"
+        ],
+        "type": "object"
+      },
       "SettingsInventoryConfig": {
         "additionalProperties": true,
         "properties": {
@@ -13806,6 +14138,144 @@
           }
         },
         "title": "SettingsInventoryConfig",
+        "type": "object"
+      },
+      "SettingsPreviewChange": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "beforeRedacted": {
+            "description": "A private current address or other nonportable previous value is intentionally hidden, rather than unset.",
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "restartRequired": {
+            "type": "boolean"
+          },
+          "supported": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "before",
+          "after",
+          "supported",
+          "restartRequired"
+        ],
+        "type": "object"
+      },
+      "SettingsPreviewRequest": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "expectedRevision": {
+                "type": "integer"
+              },
+              "manifest": {
+                "$ref": "#/components/schemas/PortableSettingsManifest"
+              },
+              "selectedKeys": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "manifest",
+              "expectedRevision"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "expectedRevision": {
+                "type": "integer"
+              },
+              "manifestText": {
+                "type": "string"
+              },
+              "selectedKeys": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "manifestText",
+              "expectedRevision"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SettingsPreviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "changedKeys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/SettingsPreviewChange"
+            },
+            "type": "array"
+          },
+          "expectedRevision": {
+            "type": "integer"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "previewId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "previewId",
+          "expectedRevision",
+          "expiresAt",
+          "changedKeys",
+          "changes"
+        ],
         "type": "object"
       },
       "SettingsResponse": {
@@ -14300,8 +14770,8 @@
         "additionalProperties": false,
         "properties": {
           "evidenceKind": {
-            "type": "string",
-            "title": "evidenceKind"
+            "title": "evidenceKind",
+            "type": "string"
           },
           "pairs": {
             "items": {
@@ -14346,8 +14816,8 @@
         "additionalProperties": false,
         "properties": {
           "absolute": {
-            "type": "boolean",
-            "title": "absolute"
+            "title": "absolute",
+            "type": "boolean"
           },
           "episodeCount": {
             "title": "Episodecount",
@@ -14609,12 +15079,18 @@
       "StrmOrphanItem": {
         "additionalProperties": true,
         "properties": {
+          "canPreview": {
+            "type": "boolean"
+          },
           "cloudPath": {
             "title": "Cloudpath",
             "type": "string"
           },
           "detectedAt": {
             "title": "Detectedat",
+            "type": "string"
+          },
+          "itemId": {
             "type": "string"
           },
           "path": {
@@ -14646,16 +15122,16 @@
       "StrmOrphanListResponse": {
         "additionalProperties": true,
         "properties": {
+          "deleteSupported": {
+            "title": "deleteSupported",
+            "type": "boolean"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/StrmOrphanItem"
             },
             "title": "Items",
             "type": "array"
-          },
-          "deleteSupported": {
-            "title": "deleteSupported",
-            "type": "boolean"
           },
           "protectedTotal": {
             "title": "protectedTotal",
@@ -14682,6 +15158,82 @@
           "items"
         ],
         "title": "StrmOrphanListResponse",
+        "type": "object"
+      },
+      "StrmQuarantineHistory": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StrmQuarantineOperation"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "StrmQuarantineOperation": {
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "preview",
+              "moving",
+              "held",
+              "restoring",
+              "restored",
+              "review",
+              "rejected"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "digest",
+          "expiresAt",
+          "state"
+        ],
+        "type": "object"
+      },
+      "StrmQuarantineRestoreTicket": {
+        "properties": {
+          "expiresAt": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "ticket",
+          "expiresAt"
+        ],
         "type": "object"
       },
       "SubmitPreview": {
@@ -14721,12 +15273,6 @@
       },
       "SubscriptionCreate": {
         "properties": {
-          "futureOnly": {
-            "type": "boolean"
-          },
-          "syncEpisodes": {
-            "type": "boolean"
-          },
           "aliases": {
             "default": "",
             "title": "Aliases",
@@ -14753,6 +15299,9 @@
               }
             ],
             "title": "Firstairdate"
+          },
+          "futureOnly": {
+            "type": "boolean"
           },
           "kind": {
             "title": "Kind",
@@ -14832,6 +15381,9 @@
             "minimum": 1.0,
             "title": "Startepisode",
             "type": "integer"
+          },
+          "syncEpisodes": {
+            "type": "boolean"
           },
           "title": {
             "title": "Title",
@@ -15100,11 +15652,72 @@
       "SubscriptionDetail": {
         "additionalProperties": true,
         "properties": {
-          "syncEpisodes": {
-            "type": "boolean"
+          "activeTaskCount": {
+            "title": "Activetaskcount",
+            "type": "integer"
           },
           "airingObservation": {
-            "type": "object",
+            "properties": {
+              "aired": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "asOf": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "held": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reviewRequired": {
+                "type": "boolean"
+              },
+              "state": {
+                "enum": [
+                  "unknown",
+                  "partial",
+                  "complete",
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "unmatchedHeld": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unregistered": {
+                "items": {
+                  "properties": {
+                    "episode": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "season": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "season",
+                    "episode"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "unverified": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "unverifiedAiring": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "wholeWorkHeld": {
+                "type": "boolean"
+              }
+            },
             "required": [
               "state",
               "aired",
@@ -15116,71 +15729,7 @@
               "unverified",
               "unregistered"
             ],
-            "properties": {
-              "state": {
-                "type": "string",
-                "enum": [
-                  "unknown",
-                  "partial",
-                  "complete",
-                  "stale"
-                ]
-              },
-              "asOf": {
-                "type": "string",
-                "format": "date-time"
-              },
-              "aired": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "held": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "unmatchedHeld": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "wholeWorkHeld": {
-                "type": "boolean"
-              },
-              "reviewRequired": {
-                "type": "boolean"
-              },
-              "unverifiedAiring": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "unverified": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "unregistered": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "required": [
-                    "season",
-                    "episode"
-                  ],
-                  "properties": {
-                    "season": {
-                      "type": "integer",
-                      "minimum": 0
-                    },
-                    "episode": {
-                      "type": "integer",
-                      "minimum": 1
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "activeTaskCount": {
-            "title": "Activetaskcount",
-            "type": "integer"
+            "type": "object"
           },
           "aliases": {
             "anyOf": [
@@ -15541,6 +16090,9 @@
               }
             ],
             "title": "Status"
+          },
+          "syncEpisodes": {
+            "type": "boolean"
           },
           "tasks": {
             "items": {
@@ -16359,9 +16911,6 @@
       },
       "SubscriptionUpdate": {
         "properties": {
-          "syncEpisodes": {
-            "type": "boolean"
-          },
           "aliases": {
             "anyOf": [
               {
@@ -16459,6 +17008,9 @@
               }
             ],
             "title": "Startepisode"
+          },
+          "syncEpisodes": {
+            "type": "boolean"
           },
           "wholeSeries": {
             "anyOf": [
@@ -19286,16 +19838,16 @@
               }
             ]
           },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
           "transferId": {
             "title": "Transferid",
             "type": [
               "string",
               "null"
             ]
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
           }
         },
         "required": [
@@ -19309,38 +19861,6 @@
           "files"
         ],
         "title": "TempImportGroupDetail",
-        "type": "object"
-      },
-      "VerifiedImportGroupCommand": {
-        "additionalProperties": false,
-        "properties": {
-          "revision": {
-            "type": "integer"
-          },
-          "tmdbId": {
-            "type": "integer"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "season": {
-            "type": "integer"
-          },
-          "episode": {
-            "type": "integer"
-          },
-          "fileId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "revision",
-          "tmdbId",
-          "kind",
-          "season",
-          "episode",
-          "fileId"
-        ],
         "type": "object"
       },
       "TempImportGroupImportResult": {
@@ -21174,6 +21694,38 @@
         "title": "ValidationError",
         "type": "object"
       },
+      "VerifiedImportGroupCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "episode": {
+            "type": "integer"
+          },
+          "fileId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "season": {
+            "type": "integer"
+          },
+          "tmdbId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "tmdbId",
+          "kind",
+          "season",
+          "episode",
+          "fileId"
+        ],
+        "type": "object"
+      },
       "VideoSizeCollectionRequest": {
         "properties": {
           "selectedRefs": {
@@ -22538,476 +23090,6 @@
           "scope"
         ],
         "title": "WashWorkspaceRequest",
-        "type": "object"
-      },
-      "PortableSettingsManifest": {
-        "additionalProperties": false,
-        "properties": {
-          "format": {
-            "enum": [
-              "automedia.settings.v1"
-            ],
-            "type": "string"
-          },
-          "settings": {
-            "additionalProperties": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "boolean"
-                }
-              ]
-            },
-            "type": "object"
-          },
-          "omissions": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "key",
-                "configured",
-                "reason"
-              ],
-              "properties": {
-                "key": {
-                  "type": "string"
-                },
-                "configured": {
-                  "type": "boolean"
-                },
-                "reason": {
-                  "type": "string",
-                  "enum": [
-                    "private",
-                    "unsupported",
-                    "not_portable",
-                    "cleared"
-                  ]
-                }
-              }
-            }
-          }
-        },
-        "required": [
-          "format",
-          "settings"
-        ],
-        "type": "object"
-      },
-      "SettingField": {
-        "additionalProperties": false,
-        "properties": {
-          "configured": {
-            "type": "boolean"
-          },
-          "restartRequired": {
-            "type": "boolean"
-          },
-          "sensitive": {
-            "type": "boolean"
-          },
-          "source": {
-            "type": "string"
-          },
-          "state": {
-            "enum": [
-              "unset",
-              "stored",
-              "cleared"
-            ],
-            "type": "string"
-          },
-          "supported": {
-            "type": "boolean"
-          },
-          "value": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "integer"
-              },
-              {
-                "type": "boolean"
-              }
-            ]
-          },
-          "editable": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "state",
-          "source",
-          "configured",
-          "sensitive",
-          "supported",
-          "restartRequired",
-          "editable"
-        ],
-        "type": "object"
-      },
-      "SettingsApiError": {
-        "additionalProperties": false,
-        "properties": {
-          "detail": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "detail"
-        ],
-        "type": "object"
-      },
-      "SettingsImportConfirm": {
-        "additionalProperties": false,
-        "properties": {
-          "confirm": {
-            "enum": [
-              true
-            ],
-            "type": "boolean"
-          },
-          "previewId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "previewId",
-          "confirm"
-        ],
-        "type": "object"
-      },
-      "SettingsImportReceipt": {
-        "additionalProperties": false,
-        "properties": {
-          "replayed": {
-            "type": "boolean"
-          },
-          "revision": {
-            "type": "integer"
-          },
-          "status": {
-            "enum": [
-              "ok"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "status",
-          "revision",
-          "replayed"
-        ],
-        "type": "object"
-      },
-      "SettingsPreviewChange": {
-        "additionalProperties": false,
-        "properties": {
-          "after": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "integer"
-              },
-              {
-                "type": "boolean"
-              }
-            ]
-          },
-          "before": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "integer"
-              },
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "beforeRedacted": {
-            "description": "A private current address or other nonportable previous value is intentionally hidden, rather than unset.",
-            "type": "boolean"
-          },
-          "key": {
-            "type": "string"
-          },
-          "restartRequired": {
-            "type": "boolean"
-          },
-          "supported": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "key",
-          "before",
-          "after",
-          "supported",
-          "restartRequired"
-        ],
-        "type": "object"
-      },
-      "SettingsPreviewRequest": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "expectedRevision": {
-                "type": "integer"
-              },
-              "manifest": {
-                "$ref": "#/components/schemas/PortableSettingsManifest"
-              },
-              "selectedKeys": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "manifest",
-              "expectedRevision"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "expectedRevision": {
-                "type": "integer"
-              },
-              "manifestText": {
-                "type": "string"
-              },
-              "selectedKeys": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "manifestText",
-              "expectedRevision"
-            ],
-            "type": "object"
-          }
-        ]
-      },
-      "SettingsPreviewResult": {
-        "additionalProperties": false,
-        "properties": {
-          "changedKeys": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "changes": {
-            "items": {
-              "$ref": "#/components/schemas/SettingsPreviewChange"
-            },
-            "type": "array"
-          },
-          "expectedRevision": {
-            "type": "integer"
-          },
-          "expiresAt": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "previewId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "previewId",
-          "expectedRevision",
-          "expiresAt",
-          "changedKeys",
-          "changes"
-        ],
-        "type": "object"
-      },
-      "AssetAuthorityPreview": {
-        "properties": {
-          "assetId": {
-            "type": "string"
-          },
-          "episode": {
-            "type": "integer"
-          },
-          "evidenceSource": {
-            "enum": [
-              "delivery_receipt",
-              "user_verified_file"
-            ],
-            "type": "string"
-          },
-          "expiresAt": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "previewId": {
-            "type": "string"
-          },
-          "receiptVerified": {
-            "type": "boolean"
-          },
-          "remotePath": {
-            "type": "string"
-          },
-          "scope": {
-            "const": "restore_only",
-            "type": "string"
-          },
-          "season": {
-            "type": "integer"
-          },
-          "title": {
-            "type": "string"
-          },
-          "version": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "previewId",
-          "assetId",
-          "version",
-          "scope",
-          "expiresAt",
-          "evidenceSource",
-          "title",
-          "path",
-          "remotePath",
-          "season",
-          "episode",
-          "receiptVerified"
-        ],
-        "type": "object"
-      },
-      "AssetAuthorityPreviewRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "scope": {
-            "const": "restore_only",
-            "type": "string"
-          },
-          "version": {
-            "minimum": 1,
-            "title": "Version",
-            "type": "integer"
-          },
-          "versionId": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Versionid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "version",
-          "versionId",
-          "scope"
-        ],
-        "title": "AssetAuthorityPreviewRequest",
-        "type": "object"
-      },
-      "AssetAuthorityRevoke": {
-        "additionalProperties": false,
-        "properties": {
-          "confirm": {
-            "const": true,
-            "title": "Confirm",
-            "type": "boolean"
-          },
-          "operationId": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Operationid",
-            "type": "string"
-          },
-          "scope": {
-            "const": "restore_only",
-            "type": "string"
-          },
-          "version": {
-            "minimum": 1,
-            "title": "Version",
-            "type": "integer"
-          },
-          "versionId": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Versionid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "operationId",
-          "version",
-          "versionId",
-          "scope",
-          "confirm"
-        ],
-        "title": "AssetAuthorityRevoke",
-        "type": "object"
-      },
-      "AssetAuthorityReceipt": {
-        "properties": {
-          "assetId": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "scope": {
-            "const": "restore_only",
-            "type": "string"
-          },
-          "state": {
-            "enum": [
-              "granted",
-              "revoked"
-            ],
-            "type": "string"
-          },
-          "updatedAt": {
-            "type": "string"
-          },
-          "version": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "id",
-          "assetId",
-          "version",
-          "state",
-          "scope",
-          "updatedAt"
-        ],
         "type": "object"
       }
     }
@@ -26785,14 +26867,14 @@
     },
     "/api/v1/login/access-token": {
       "post": {
+        "deprecated": true,
         "operationId": "login_api_v1_login_access_token_post",
         "responses": {
           "404": {
             "description": "Legacy player protocol not registered by the Go runtime."
           }
         },
-        "summary": "Login",
-        "deprecated": true
+        "summary": "Login"
       }
     },
     "/api/v1/logs": {
@@ -27053,8 +27135,8 @@
             "name": "offset",
             "required": false,
             "schema": {
-              "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "type": "integer"
             }
           }
         ],
@@ -27082,6 +27164,17 @@
     "/api/v1/notifications/clear": {
       "post": {
         "operationId": "clear_api_v1_notifications_clear_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "through",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -27094,23 +27187,23 @@
             "description": "Successful Response"
           }
         },
-        "summary": "Clear",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "through",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            }
-          }
-        ]
+        "summary": "Clear"
       }
     },
     "/api/v1/notifications/read": {
       "post": {
         "operationId": "mark_read_api_v1_notifications_read_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "through",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -27123,18 +27216,73 @@
             "description": "Successful Response"
           }
         },
-        "summary": "Mark Read",
+        "summary": "Mark Read"
+      }
+    },
+    "/api/v1/notifications/{id}": {
+      "delete": {
+        "operationId": "hideConsoleNotice",
         "parameters": [
           {
-            "in": "query",
-            "name": "through",
-            "required": false,
+            "in": "path",
+            "name": "id",
+            "required": true,
             "schema": {
-              "type": "integer",
-              "minimum": 0
+              "type": "string"
             }
           }
-        ]
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationAckResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Notice not found"
+          },
+          "503": {
+            "description": "Local store unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/notifications/{id}/read": {
+      "post": {
+        "operationId": "readConsoleNotice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationAckResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Notice not found"
+          },
+          "503": {
+            "description": "Local store unavailable"
+          }
+        }
       }
     },
     "/api/v1/operations": {
@@ -27390,34 +27538,34 @@
             "description": "Successful Response"
           },
           "500": {
-            "description": "Stored preferences could not be read or updated.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
                   "properties": {
                     "detail": {
                       "type": "string"
                     }
-                  }
+                  },
+                  "type": "object"
                 }
               }
-            }
+            },
+            "description": "Stored preferences could not be read or updated."
           },
           "503": {
-            "description": "Store unavailable.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
                   "properties": {
                     "detail": {
                       "type": "string"
                     }
-                  }
+                  },
+                  "type": "object"
                 }
               }
-            }
+            },
+            "description": "Store unavailable."
           }
         },
         "summary": "Read runtime capability and stored player preferences"
@@ -27445,71 +27593,71 @@
             },
             "description": "Successful Response"
           },
-          "500": {
-            "description": "Stored preferences could not be read or updated.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Store unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "400": {
-            "description": "Invalid settings.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
                   "properties": {
                     "detail": {
                       "type": "string"
                     }
-                  }
+                  },
+                  "type": "object"
                 }
               }
-            }
+            },
+            "description": "Invalid settings."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Stored preferences could not be read or updated."
           },
           "501": {
-            "description": "Player authentication and subscription runtime unavailable. No action was performed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "player_runtime_unavailable"
+                      ],
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Player authentication and subscription runtime unavailable. No action was performed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
                   "properties": {
                     "detail": {
                       "type": "string"
-                    },
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "player_runtime_unavailable"
-                      ]
                     }
-                  }
+                  },
+                  "type": "object"
                 }
               }
-            }
+            },
+            "description": "Store unavailable."
           }
         },
         "summary": "Disable existing local player preferences (does not change subscriptions)"
@@ -27520,25 +27668,25 @@
         "operationId": "revoke_api_v1_player_subscriptions_sessions_delete",
         "responses": {
           "501": {
-            "description": "Player authentication and subscription runtime unavailable. No action was performed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
                   "properties": {
-                    "detail": {
-                      "type": "string"
-                    },
                     "code": {
-                      "type": "string",
                       "enum": [
                         "player_runtime_unavailable"
-                      ]
+                      ],
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
                     }
-                  }
+                  },
+                  "type": "object"
                 }
               }
-            }
+            },
+            "description": "Player authentication and subscription runtime unavailable. No action was performed."
           }
         },
         "summary": "Player session revocation unavailable"
@@ -28947,6 +29095,260 @@
         "summary": "Patch"
       }
     },
+    "/api/v1/settings/export": {
+      "get": {
+        "operationId": "export_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortableSettingsManifest"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要登录"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要 CSRF 校验"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置不可用"
+          }
+        },
+        "summary": "export_settings"
+      }
+    },
+    "/api/v1/settings/import/apply": {
+      "post": {
+        "operationId": "apply_settings_import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsImportConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsImportReceipt"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "确认无效"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要登录"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要 CSRF 校验"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "预览过期或版本冲突"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "预览失效"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "请求过大"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置不可用"
+          }
+        },
+        "summary": "apply_settings_import"
+      }
+    },
+    "/api/v1/settings/import/preview": {
+      "post": {
+        "operationId": "preview_settings_import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsPreviewResult"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "设置无效"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要登录"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "需要 CSRF 校验"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置版本已变化"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "请求过大"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "缺少配置版本"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "预览数量已满"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsApiError"
+                }
+              }
+            },
+            "description": "配置不可用"
+          }
+        },
+        "summary": "preview_settings_import"
+      }
+    },
     "/api/v1/settings/test/pansou": {
       "post": {
         "operationId": "test_pansou_api_v1_settings_test_pansou_post",
@@ -29244,18 +29646,19 @@
     },
     "/api/v1/subscribe/": {
       "post": {
+        "deprecated": true,
         "operationId": "create_api_v1_subscribe__post",
         "responses": {
           "404": {
             "description": "Legacy player protocol not registered by the Go runtime."
           }
         },
-        "summary": "Create",
-        "deprecated": true
+        "summary": "Create"
       }
     },
     "/api/v1/subscribe/media/{media_key}": {
       "delete": {
+        "deprecated": true,
         "operationId": "remove_api_v1_subscribe_media__media_key__delete",
         "parameters": [
           {
@@ -29273,10 +29676,10 @@
             "description": "Legacy player protocol not registered by the Go runtime."
           }
         },
-        "summary": "Remove",
-        "deprecated": true
+        "summary": "Remove"
       },
       "get": {
+        "deprecated": true,
         "operationId": "lookup_api_v1_subscribe_media__media_key__get",
         "parameters": [
           {
@@ -29294,12 +29697,12 @@
             "description": "Legacy player protocol not registered by the Go runtime."
           }
         },
-        "summary": "Lookup",
-        "deprecated": true
+        "summary": "Lookup"
       }
     },
     "/api/v1/subscribe/user/{username}": {
       "get": {
+        "deprecated": true,
         "operationId": "listing_api_v1_subscribe_user__username__get",
         "parameters": [
           {
@@ -29317,8 +29720,7 @@
             "description": "Legacy player protocol not registered by the Go runtime."
           }
         },
-        "summary": "Listing",
-        "deprecated": true
+        "summary": "Listing"
       }
     },
     "/api/v1/subscriptions": {
@@ -30836,6 +31238,305 @@
           }
         },
         "summary": "Delete Strm Orphans"
+      }
+    },
+    "/api/v1/system/strm/orphans/quarantine": {
+      "get": {
+        "operationId": "orphanQuarantine_list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineHistory"
+                }
+              }
+            },
+            "description": "Current local operation, not proof of a cloud change"
+          },
+          "409": {
+            "description": "Unverified binding or conflicting state"
+          }
+        }
+      }
+    },
+    "/api/v1/system/strm/orphans/quarantine/preview": {
+      "post": {
+        "operationId": "orphanQuarantine_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "itemId": {
+                    "type": "string"
+                  },
+                  "rootId": {
+                    "type": "string"
+                  },
+                  "scanId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "rootId",
+                  "scanId",
+                  "itemId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineOperation"
+                }
+              }
+            },
+            "description": "Current local operation, not proof of a cloud change"
+          },
+          "409": {
+            "description": "Unverified binding or conflicting state"
+          }
+        }
+      }
+    },
+    "/api/v1/system/strm/orphans/quarantine/{id}/confirm": {
+      "post": {
+        "operationId": "orphanQuarantine_confirm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "confirm": {
+                    "type": "boolean"
+                  },
+                  "digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirm",
+                  "digest"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineOperation"
+                }
+              }
+            },
+            "description": "Current local operation, not proof of a cloud change"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineOperation"
+                }
+              }
+            },
+            "description": "Current local operation, not proof of a cloud change"
+          },
+          "409": {
+            "description": "Unverified binding or conflicting state"
+          }
+        }
+      }
+    },
+    "/api/v1/system/strm/orphans/quarantine/{id}/reconcile": {
+      "post": {
+        "operationId": "orphanQuarantine_reconcile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "digest"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineOperation"
+                }
+              }
+            },
+            "description": "Current local operation, not proof of a cloud change"
+          },
+          "409": {
+            "description": "Unverified binding or conflicting state"
+          }
+        }
+      }
+    },
+    "/api/v1/system/strm/orphans/quarantine/{id}/restore": {
+      "post": {
+        "operationId": "orphanQuarantine_restore",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "confirm": {
+                    "type": "boolean"
+                  },
+                  "digest": {
+                    "type": "string"
+                  },
+                  "ticket": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirm",
+                  "digest",
+                  "ticket"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineOperation"
+                }
+              }
+            },
+            "description": "Current local operation, not proof of a cloud change"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineOperation"
+                }
+              }
+            },
+            "description": "Current local operation, not proof of a cloud change"
+          },
+          "409": {
+            "description": "Unverified binding or conflicting state"
+          }
+        }
+      }
+    },
+    "/api/v1/system/strm/orphans/quarantine/{id}/restore-preview": {
+      "post": {
+        "operationId": "orphanQuarantine_restorePreview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "digest": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "digest"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrmQuarantineRestoreTicket"
+                }
+              }
+            },
+            "description": "Current local operation, not proof of a cloud change"
+          },
+          "409": {
+            "description": "Unverified binding or conflicting state"
+          }
+        }
       }
     },
     "/api/v1/system/strm/rebuild": {
@@ -33375,6 +34076,139 @@
         "summary": "Bind History"
       }
     },
+    "/api/v1/upgrade-assets/{key}/binding-operations/{operation_id}": {
+      "get": {
+        "operationId": "asset_authority_receipt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetAuthorityReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Evidence, authorization or version conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        },
+        "summary": "Asset authority receipt"
+      }
+    },
+    "/api/v1/upgrade-assets/{key}/binding-preview": {
+      "post": {
+        "operationId": "asset_authority_binding_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssetAuthorityPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetAuthorityPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Evidence, authorization or version conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        },
+        "summary": "binding-preview"
+      }
+    },
+    "/api/v1/upgrade-assets/{key}/revoke": {
+      "post": {
+        "operationId": "asset_authority_revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssetAuthorityRevoke"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetAuthorityReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Evidence, authorization or version conflict"
+          },
+          "503": {
+            "description": "Could not verify result"
+          }
+        },
+        "summary": "revoke"
+      }
+    },
     "/api/v1/upgrade-capabilities": {
       "get": {
         "operationId": "upgrade_capabilities_api_v1_upgrade_capabilities_get",
@@ -35098,459 +35932,6 @@
           }
         },
         "summary": "Manual Wash Workspace"
-      }
-    },
-    "/api/v1/settings/export": {
-      "get": {
-        "operationId": "export_settings",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PortableSettingsManifest"
-                }
-              }
-            },
-            "description": "成功"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "需要登录"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "需要 CSRF 校验"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "配置不可用"
-          }
-        },
-        "summary": "export_settings"
-      }
-    },
-    "/api/v1/settings/import/apply": {
-      "post": {
-        "operationId": "apply_settings_import",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SettingsImportConfirm"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsImportReceipt"
-                }
-              }
-            },
-            "description": "成功"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "确认无效"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "需要登录"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "需要 CSRF 校验"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "预览过期或版本冲突"
-          },
-          "410": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "预览失效"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "请求过大"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "配置不可用"
-          }
-        },
-        "summary": "apply_settings_import"
-      }
-    },
-    "/api/v1/settings/import/preview": {
-      "post": {
-        "operationId": "preview_settings_import",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SettingsPreviewRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsPreviewResult"
-                }
-              }
-            },
-            "description": "成功"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "设置无效"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "需要登录"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "需要 CSRF 校验"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "配置版本已变化"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "请求过大"
-          },
-          "428": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "缺少配置版本"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "预览数量已满"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SettingsApiError"
-                }
-              }
-            },
-            "description": "配置不可用"
-          }
-        },
-        "summary": "preview_settings_import"
-      }
-    },
-    "/api/v1/notifications/{id}/read": {
-      "post": {
-        "operationId": "readConsoleNotice",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NotificationAckResult"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "404": {
-            "description": "Notice not found"
-          },
-          "503": {
-            "description": "Local store unavailable"
-          }
-        }
-      }
-    },
-    "/api/v1/notifications/{id}": {
-      "delete": {
-        "operationId": "hideConsoleNotice",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NotificationAckResult"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "404": {
-            "description": "Notice not found"
-          },
-          "503": {
-            "description": "Local store unavailable"
-          }
-        }
-      }
-    },
-    "/api/v1/upgrade-assets/{key}/binding-preview": {
-      "post": {
-        "operationId": "asset_authority_binding_preview",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "title": "Key",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AssetAuthorityPreviewRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AssetAuthorityPreview"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "409": {
-            "description": "Evidence, authorization or version conflict"
-          },
-          "503": {
-            "description": "Could not verify result"
-          }
-        },
-        "summary": "binding-preview"
-      }
-    },
-    "/api/v1/upgrade-assets/{key}/revoke": {
-      "post": {
-        "operationId": "asset_authority_revoke",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "title": "Key",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AssetAuthorityRevoke"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AssetAuthorityReceipt"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "409": {
-            "description": "Evidence, authorization or version conflict"
-          },
-          "503": {
-            "description": "Could not verify result"
-          }
-        },
-        "summary": "revoke"
-      }
-    },
-    "/api/v1/upgrade-assets/{key}/binding-operations/{operation_id}": {
-      "get": {
-        "operationId": "asset_authority_receipt",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "title": "Key",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "operation_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AssetAuthorityReceipt"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "409": {
-            "description": "Evidence, authorization or version conflict"
-          },
-          "503": {
-            "description": "Could not verify result"
-          }
-        },
-        "summary": "Asset authority receipt"
       }
     }
   }
