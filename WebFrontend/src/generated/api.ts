@@ -4150,6 +4150,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/upgrade-assets/{key}/binding-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** binding-preview */
+        post: operations["asset_authority_binding_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-assets/{key}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** revoke */
+        post: operations["asset_authority_revoke"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/upgrade-assets/{key}/binding-operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Asset authority receipt */
+        get: operations["asset_authority_receipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -5649,11 +5700,9 @@ export interface components {
             confirm: true;
             /** Operationid */
             operationId: string;
-            /**
-             * Ownership
-             * @enum {string}
-             */
-            ownership: "user" | "system";
+            previewId: string;
+            /** @constant */
+            scope: "restore_only";
             /** Version */
             version: number;
             /** Versionid */
@@ -10780,6 +10829,57 @@ export interface components {
             /** Format: date-time */
             expiresAt: string;
             previewId: string;
+        };
+        AssetAuthorityPreview: {
+            assetId: string;
+            episode: number;
+            /** @enum {string} */
+            evidenceSource: "delivery_receipt" | "user_verified_file";
+            expiresAt: string;
+            path: string;
+            previewId: string;
+            receiptVerified: boolean;
+            remotePath: string;
+            /** @constant */
+            scope: "restore_only";
+            season: number;
+            title: string;
+            version: number;
+        };
+        /** AssetAuthorityPreviewRequest */
+        AssetAuthorityPreviewRequest: {
+            /** @constant */
+            scope: "restore_only";
+            /** Version */
+            version: number;
+            /** Versionid */
+            versionId: string;
+        };
+        /** AssetAuthorityRevoke */
+        AssetAuthorityRevoke: {
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: true;
+            /** Operationid */
+            operationId: string;
+            /** @constant */
+            scope: "restore_only";
+            /** Version */
+            version: number;
+            /** Versionid */
+            versionId: string;
+        };
+        AssetAuthorityReceipt: {
+            assetId: string;
+            id: string;
+            /** @constant */
+            scope: "restore_only";
+            /** @enum {string} */
+            state: "granted" | "revoked";
+            updatedAt: string;
+            version: number;
         };
     };
     responses: never;
@@ -17829,17 +17929,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["AssetAuthorityReceipt"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description Evidence, authorization or version conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
                 };
+                content?: never;
             };
         };
     };
@@ -19309,6 +19414,123 @@ export interface operations {
                 content?: never;
             };
             /** @description Local store unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    asset_authority_binding_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssetAuthorityPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetAuthorityPreview"];
+                };
+            };
+            /** @description Evidence, authorization or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    asset_authority_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssetAuthorityRevoke"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetAuthorityReceipt"];
+                };
+            };
+            /** @description Evidence, authorization or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    asset_authority_receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetAuthorityReceipt"];
+                };
+            };
+            /** @description Evidence, authorization or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not verify result */
             503: {
                 headers: {
                     [name: string]: unknown;

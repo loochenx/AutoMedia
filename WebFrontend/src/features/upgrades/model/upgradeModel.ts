@@ -9,6 +9,10 @@ export type Asset = {
   versionId?: string;
   bindingVersion?: number | null;
   canBind?: boolean;
+  canRevoke?: boolean;
+  grantState?: "granted" | "revoked";
+  grantScope?: "restore_only";
+  bindingReason?: string;
   declaredOwnership?: "user" | "external" | null;
   hasReceipt?: boolean;
   path: string;
@@ -18,6 +22,8 @@ export type Asset = {
 // Legacy APIs supplied a constant "system"/hasReceipt even for imported files.
  // No historical hint implies permission to replace a current file.
 export function assetOwnershipLabel(asset: Asset): string {
+  if(asset.grantState === "granted") return "恢复资格已登记";
+  if(asset.grantState === "revoked") return "恢复授权已撤销";
   if (asset.canBind === true) {
     const known: Record<string, string> = {system: "系统管理", user: "个人文件", external: "外部管理"};
     if (known[asset.ownership]) return known[asset.ownership];

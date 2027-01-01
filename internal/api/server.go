@@ -43,6 +43,7 @@ type Server struct {
 	tgSyncMu        sync.Mutex
 	tgEditMu        sync.Mutex
 	v6              *v6CompatState
+	assetGrant      assetGrantRuntime
 	webDistDir      string
 	version         string
 }

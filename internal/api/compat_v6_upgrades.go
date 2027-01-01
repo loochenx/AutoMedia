@@ -59,6 +59,7 @@ func (s *Server) registerV6UpgradeAndStorageRoutes() {
 	s.mux.HandleFunc("GET /api/v1/upgrade-capabilities", s.withV6Auth(s.handleV6UpgradeCapabilities))
 	s.mux.HandleFunc("GET /api/v1/upgrade-assets", s.withV6Auth(s.handleV6UpgradeAssets))
 	s.mux.HandleFunc("POST /api/v1/upgrade-assets/{key}/bind", s.withV6Auth(s.handleV6UpgradeAssetBind))
+	s.registerAssetGrantRoutes()
 	s.mux.HandleFunc("GET /api/v1/upgrade-rules", s.withV6Auth(s.handleV6UpgradeRulesList))
 	s.mux.HandleFunc("POST /api/v1/upgrade-rules", s.withV6Auth(s.handleV6UpgradeRuleCreate))
 	s.mux.HandleFunc("PATCH /api/v1/upgrade-rules/{key}", s.withV6Auth(s.handleV6UpgradeRulePatch))
@@ -128,8 +129,10 @@ func (s *Server) handleV6UpgradeAssets(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `SELECT a.id,a.remote_path,a.strm_path,`+assetReceiptExistsSQL+`,
  CASE WHEN json_valid(a.provider_meta_json) THEN COALESCE(json_extract(a.provider_meta_json,'$.ownership'),'') ELSE '' END,
- w.media_type,w.primary_tmdb_id,COALESCE(e.season_number,0)
- FROM media_asset a JOIN media_work w ON w.id=a.work_id LEFT JOIN media_episode e ON e.id=a.episode_id
+ w.media_type,w.primary_tmdb_id,COALESCE(e.season_number,0),
+ CASE WHEN json_valid(a.provider_meta_json) THEN COALESCE(json_extract(a.provider_meta_json,'$.delivery_account_binding'),'') ELSE '' END,
+ COALESCE(g.version,0),COALESCE(g.state,'')
+ FROM media_asset a JOIN media_work w ON w.id=a.work_id LEFT JOIN media_episode e ON e.id=a.episode_id LEFT JOIN asset_authority g ON g.asset_id=a.id
  WHERE a.status='active' ORDER BY w.title,e.season_number,e.episode_number LIMIT 2000`)
 	if err != nil {
 		WriteJSON(w, 503, map[string]string{"detail": "无法读取资产"})
@@ -137,10 +140,11 @@ func (s *Server) handleV6UpgradeAssets(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, remote, local, kind, declared string
+		var id, remote, local, kind, declared, originalAccount, grantState string
+		var grantVersion int
 		var receipt bool
 		var tmdbID, sn int
-		if err = rows.Scan(&id, &remote, &local, &receipt, &declared, &kind, &tmdbID, &sn); err != nil {
+		if err = rows.Scan(&id, &remote, &local, &receipt, &declared, &kind, &tmdbID, &sn, &originalAccount, &grantVersion, &grantState); err != nil {
 			WriteJSON(w, 503, map[string]string{"detail": "无法读取资产"})
 			return
 		}
@@ -155,21 +159,16 @@ func (s *Server) handleV6UpgradeAssets(w http.ResponseWriter, r *http.Request) {
 		if declared != "user" && declared != "external" {
 			declared = ""
 		}
-		items = append(items, map[string]any{"declaredOwnership": emptyToNil(declared), "id": id, "versionId": id, "bindingVersion": nil, "hasReceipt": receipt, "canBind": false, "ownership": "unknown", "path": path,
-			"identity": map[string]any{"kind": kind, "tmdb_id": tmdbID, "season": season}})
+		item := map[string]any{"declaredOwnership": emptyToNil(declared), "id": id, "versionId": id, "bindingVersion": nil, "hasReceipt": receipt, "canBind": false, "ownership": "unknown", "path": path,
+			"identity": map[string]any{"kind": kind, "tmdb_id": tmdbID, "season": season}}
+		s.addAssetAuthorityView(item, originalAccount, grantVersion, grantState)
+		items = append(items, item)
 	}
 	if rows.Err() != nil {
 		WriteJSON(w, 503, map[string]string{"detail": "无法读取资产"})
 		return
 	}
 	WriteJSON(w, 200, items)
-}
-
-func (s *Server) handleV6UpgradeAssetBind(w http.ResponseWriter, r *http.Request) {
-	// Binding requires a live identity verifier, versioned authorization and a
-	// current file check. Neither a form confirmation nor a delivery receipt is
-	// sufficient on its own. This build has no verifier, in any deployment mode.
-	WriteJSON(w, http.StatusConflict, map[string]string{"detail": "文件归属核验尚未开放，未更改文件归属。"})
 }
 
 func (s *Server) loadUpgradeRules(ctx context.Context) []persistedUpgradeRule {
