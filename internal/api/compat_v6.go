@@ -99,9 +99,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps", s.withV6Auth(s.handleV6SubscriptionGaps))
 	s.mux.HandleFunc("POST /api/v1/subscriptions/gaps/refresh", s.withV6Auth(s.handleV6SubscriptionGapsRefresh))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps/refresh/{request_id}", s.withV6Auth(s.handleV6GapRefreshReceipt))
-	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps/numbering-audit", s.withV6Auth(func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, map[string]any{"items": []any{}, "total": 0})
-	}))
+	s.mux.HandleFunc("GET /api/v1/subscriptions/gaps/numbering-audit", s.withV6Auth(s.handleNumberingAudit))
 	s.mux.HandleFunc("GET /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionDetail))
 	s.mux.HandleFunc("PUT /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionUpdate))
 	s.mux.HandleFunc("DELETE /api/v1/subscriptions/{id}", s.withV6Auth(s.handleV6SubscriptionArchive))
@@ -120,9 +118,7 @@ func (s *Server) registerV6CompatRoutes() {
 	s.mux.HandleFunc("POST /api/v1/subscriptions/{id}/prewarm", s.withV6Auth(s.handleV6SubscriptionPrewarm))
 
 	s.mux.HandleFunc("POST /api/v1/resources/{id}/bind-media", s.withV6Auth(s.bindMedia))
-	s.mux.HandleFunc("PUT /api/v1/resources/{id}/source-numbering-review", s.withV6Auth(func(w http.ResponseWriter, r *http.Request) {
-		problem(w, 422, "没有可核实的来源编号提案，未修改映射")
-	}))
+	s.mux.HandleFunc("PUT /api/v1/resources/{id}/source-numbering-review", s.withV6Auth(s.confirmSourceNumbering))
 	s.mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", s.withV6Auth(s.cancelScan))
 	s.mux.HandleFunc("POST /api/v1/jobs/{id}/retry", s.withV6Auth(s.retryJob))
 	s.mux.HandleFunc("POST /api/v1/library/{id}/scrape", s.withV6Auth(s.scrapeMedia))
@@ -2181,32 +2177,6 @@ func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) 
 		"available": available,
 		"invalid":   invalid,
 		"results":   results,
-	})
-}
-
-func (s *Server) handleV6Notifications(w http.ResponseWriter, _ *http.Request) {
-	conditions := make([]map[string]any, 0)
-	if s.panCoord != nil && s.panCoord.State().Open {
-		conditions = append(conditions, map[string]any{
-			"id":      "pan115:global:circuit",
-			"tone":    "warning",
-			"message": "115 触发风控冷却，后台请求已暂停",
-			"href":    "/config?tab=115",
-		})
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"items":             []any{},
-		"unreadCount":       0,
-		"conditions":        conditions,
-		"decisionInbox":     true,
-		"decisionDeepLinks": true,
-	})
-}
-
-func (s *Server) handleV6NotificationsAck(w http.ResponseWriter, _ *http.Request) {
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"status":      "ok",
-		"unreadCount": 0,
 	})
 }
 

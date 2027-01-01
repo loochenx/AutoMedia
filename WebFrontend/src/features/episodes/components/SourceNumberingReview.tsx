@@ -31,7 +31,7 @@ export function SourceNumberingReview({ tmdbId, readOnly, focus, onConfirmed }: 
   function review(proposal: Proposal) {
     confirm.ask({
       title: "确认这段来源编号",
-      message: `仅确认 ${proposal.releaseLabel} 这 ${proposal.pairs.length} 集的对应。不会发起转存或改动已入库文件。`,
+      message: proposal.evidenceKind === "manual_resource_binding" ? "只记录这条资源的对应关系，不改动文件或发起转存。" : `仅确认 ${proposal.releaseLabel} 这 ${proposal.pairs.length} 集的对应。不会发起转存或改动已入库文件。`,
       confirmLabel: "确认编号",
       onConfirm: () => void action.run(async () => {
         const result = await api<Accepted>(`/api/v1/resources/${proposal.resourceId}/source-numbering-review`, {
@@ -51,7 +51,7 @@ export function SourceNumberingReview({ tmdbId, readOnly, focus, onConfirmed }: 
         ]);
         onConfirmed?.();
         return result;
-      }, result => `已确认 ${result.confirmed} 集编号，更新 ${result.rematched} 个缺集任务。未提交转存。`),
+      }, result => proposal.evidenceKind === "manual_resource_binding" ? "已记录这条资源的编号，未发起转存。" : `已确认 ${result.confirmed} 集编号，更新 ${result.rematched} 个缺集任务。未提交转存。`),
     });
   }
 
@@ -80,7 +80,7 @@ export function SourceNumberingReview({ tmdbId, readOnly, focus, onConfirmed }: 
   const contents: ReactNode = <>
     <ActionNotice feedback={action.feedback} />
     {!open ? null : query.isPending ? <Loading /> : query.error ? <ErrorState error={query.error} />
-      : !proposals.length ? <p className="muted">{focus?.proposalToken ? "这段编号依据已经变化。请返回待办重新核对。" : "暂无证据一致的编号区间。"}</p>
+      : !proposals.length ? <p className="muted">{focus?.proposalToken ? "这段编号依据已经变化。请返回待办重新核对。" : "暂无可确认的来源编号。"}</p>
       : proposals.map(proposal => {
         const first = proposal.pairs[0], last = proposal.pairs.at(-1);
         if (!first || !last) return null;
@@ -89,13 +89,13 @@ export function SourceNumberingReview({ tmdbId, readOnly, focus, onConfirmed }: 
           <div className="episode-numbering-heading">
             <strong>{proposal.releaseLabel} · {episodeCoordinateLabel(proposal.sourceSeason, first.sourceEpisode)} 至 {episodeCoordinateLabel(proposal.sourceSeason, last.sourceEpisode)}</strong>
           </div>
-          <p className="muted">{confirmed ? "编号已确认，转存需另行确认" : `${proposal.pairs.length} 集的发布日期与主条目排期、顺序一致，待核对`}</p>
+          <p className="muted">{confirmed ? "编号已确认，转存需另行确认" : proposal.evidenceKind === "manual_resource_binding" ? "资源标题与人工归类的集数不同，请核对。" : `${proposal.pairs.length} 集的发布日期与主条目排期、顺序一致，待核对`}</p>
           <details className="secondary-details" open={focus ? true : undefined}>
-            <summary>查看逐集对应和日期<span className="disclosure-meta">{proposal.pairs.length} 集</span></summary>
+            <summary>查看逐集对应<span className="disclosure-meta">{proposal.pairs.length} 集</span></summary>
             <ul className="numbering-pair-list">
               {proposal.pairs.map(pair => <li key={pair.sourceEpisode}>
                 <strong>{episodeCoordinateLabel(proposal.sourceSeason, pair.sourceEpisode)} → {episodeCoordinateLabel(pair.targetSeason, pair.targetEpisode)}</strong>
-                <span>{pair.title ? `${pair.title} · ` : ""}发布 {pair.releaseDate} / 播出 {pair.airDate}</span>
+                <span>{pair.title ? `${pair.title} · ` : ""}{proposal.evidenceKind === "manual_resource_binding" ? "目标来自人工归类" : `发布 ${pair.releaseDate} / 播出 ${pair.airDate}`}</span>
               </li>)}
             </ul>
           </details>
@@ -108,7 +108,7 @@ export function SourceNumberingReview({ tmdbId, readOnly, focus, onConfirmed }: 
       <summary>已确认区间<span className="disclosure-meta">{query.data.reviews.length}</span></summary>
       <div className="list">
         {query.data.reviews.map(record => <article className="list-row" key={record.reviewId}>
-          <span>{record.releaseLabel} · {episodeCoordinateLabel(record.sourceSeason, record.firstEpisode)} 至 {episodeCoordinateLabel(record.sourceSeason, record.lastEpisode)} · {record.episodeCount} 集</span>
+          <span>{record.releaseLabel} · {record.absolute ? `绝对集数 ${record.firstEpisode}–${record.lastEpisode}` : `${episodeCoordinateLabel(record.sourceSeason, record.firstEpisode)} 至 ${episodeCoordinateLabel(record.sourceSeason, record.lastEpisode)}`} · {record.episodeCount} 集</span>
           <Button type="button" variant="ghost" disabled={readOnly || action.busy} onClick={() => revoke(record.reviewId)}>撤回编号</Button>
         </article>)}
       </div>

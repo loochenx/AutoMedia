@@ -34,3 +34,6 @@ var AssetDeliveryReceipt string
 
 //go:embed runtime_resource_sources.sql
 var RuntimeResourceSources string
+
+//go:embed runtime_console_notice.sql
+var RuntimeConsoleNotice string

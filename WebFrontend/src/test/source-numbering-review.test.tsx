@@ -59,3 +59,21 @@ it("只展示当前集所属的提案；确认显式带任务快照且不提交�
   expect(writes).toEqual([["/api/v1/resources/id7/source-numbering-review",
     {statementId:"s7",token:"r7",decision:{taskId:"t",updatedAt:"revision"}}]]);
 });
+
+it("人工归类按单条资源核对，不声称日期一致或已经转存", async () => {
+  const calls:string[]=[];
+  vi.stubGlobal("fetch",vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    if(init?.method==="PUT"){calls.push(String(input));return Response.json({confirmed:1,rematched:0,transferAuthorized:false});}
+    return Response.json({reviews:[],proposals:[{token:"evidence1",resourceId:"r",statementId:"r",evidenceKind:"manual_resource_binding",releaseLabel:"示例.S02E09",sourceSeason:2,pairs:[{sourceEpisode:9,targetSeason:1,targetEpisode:3,alreadyConfirmed:false,episodeId:"ep",airDate:"",releaseDate:"",statementIds:["r"]}]}]});
+  }));
+  render(<QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><MemoryRouter>
+    <SourceNumberingReview tmdbId={11} readOnly={false}/>
+  </MemoryRouter></QueryClientProvider>);
+  fireEvent.click(screen.getByText("来源编号核对"));
+  expect(await screen.findByText(/资源标题与人工归类的集数不同/)).toBeVisible();
+  expect(screen.queryByText(/发布日期与主条目排期/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button",{name:"确认这 1 集的编号"}));
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button",{name:"确认编号"}));
+  expect(await screen.findByText("已记录这条资源的编号，未发起转存。")).toBeInTheDocument();
+  expect(calls).toEqual(["/api/v1/resources/r/source-numbering-review"]);
+});

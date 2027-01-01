@@ -291,12 +291,12 @@ function NumberingAudit({ returnState }: { returnState: { gapSearch: string } })
     <summary>已入库编号核查</summary>
     {audit.isLoading && <Loading />}
     {audit.error && <ErrorState error={audit.error} />}
-    {data && <>
-      <p>{data.total ? `${data.total} 个任务的跨季编号待核对` : "有原文件证据的入库任务中未发现跨季编号冲突"}。核查不会修改文件或重新转存。</p>
-      {data.items.map(row => <div className="list-row" key={row.taskId}>
+    {!audit.error && data && <>
+      <p>{data.total ? `${data.total} 个文件的编号待核对` : !data.checked ? "还没有可核对的原文件证据" : "已核对的原文件未发现编号冲突"}。{Boolean(data.unverified) && `另有 ${data.unverified} 个文件未核实。`}</p>
+      {data.items.map(row => <div className="list-row" key={row.assetId ?? row.taskId}>
         <div>
           <strong>{row.title}</strong>
-          <p>原编号 {episodeCoordinateLabel(row.declaredSeason, row.episode)} · 入库 {episodeCoordinateLabel(row.outputSeason, row.episode)}</p>
+          <p>原编号 {episodeCoordinateLabel(row.declaredSeason, row.declaredEpisode ?? row.episode)} · 入库 {episodeCoordinateLabel(row.outputSeason, row.episode)}</p>
         </div>
         <Button asChild variant="outline"><Link to={jobDetailUrl(`media:${row.taskId}`)} state={returnState}>查看任务</Link></Button>
       </div>)}

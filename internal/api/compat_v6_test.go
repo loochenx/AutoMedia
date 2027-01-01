@@ -1827,10 +1827,10 @@ func TestV6CloseoutParityEndpoints(t *testing.T) {
 	}
 
 	// 2. Notification item ack / delete
-	if rec := doReq(http.MethodPost, "/api/v1/notifications/n1/read", nil); rec.Code != http.StatusOK {
+	if rec := doReq(http.MethodPost, "/api/v1/notifications/n1/read", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("notification item read = %d", rec.Code)
 	}
-	if rec := doReq(http.MethodDelete, "/api/v1/notifications/n1", nil); rec.Code != http.StatusOK {
+	if rec := doReq(http.MethodDelete, "/api/v1/notifications/n1", nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("notification item delete = %d", rec.Code)
 	}
 

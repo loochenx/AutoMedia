@@ -1182,7 +1182,10 @@
       "ConnectionStatus": {
         "properties": {
           "driveManagementMode": {
-            "enum": ["deployment", "web"],
+            "enum": [
+              "deployment",
+              "web"
+            ],
             "type": "string"
           },
           "pan115": {
@@ -9546,6 +9549,10 @@
       "NotificationItem": {
         "additionalProperties": true,
         "properties": {
+          "canOpen": {
+            "type": "boolean",
+            "title": "canOpen"
+          },
           "error": {
             "anyOf": [
               {
@@ -9570,6 +9577,10 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "jobId": {
+            "type": "string",
+            "title": "jobId"
           },
           "title": {
             "title": "Title",
@@ -9644,6 +9655,14 @@
             "title": "Items",
             "type": "array"
           },
+          "through": {
+            "type": "integer",
+            "title": "through"
+          },
+          "total": {
+            "type": "integer",
+            "title": "total"
+          },
           "unread": {
             "default": 0,
             "title": "Unread",
@@ -9655,6 +9674,10 @@
       },
       "NumberingAudit": {
         "properties": {
+          "checked": {
+            "type": "integer",
+            "title": "checked"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/NumberingReview"
@@ -9662,9 +9685,17 @@
             "title": "Items",
             "type": "array"
           },
+          "state": {
+            "type": "string",
+            "title": "state"
+          },
           "total": {
             "title": "Total",
             "type": "integer"
+          },
+          "unverified": {
+            "type": "integer",
+            "title": "unverified"
           }
         },
         "required": [
@@ -9790,6 +9821,14 @@
       },
       "NumberingReview": {
         "properties": {
+          "assetId": {
+            "type": "string",
+            "title": "assetId"
+          },
+          "declaredEpisode": {
+            "type": "integer",
+            "title": "declaredEpisode"
+          },
           "declaredSeason": {
             "title": "Declaredseason",
             "type": "integer"
@@ -14258,6 +14297,10 @@
       "SourceNumberingProposal": {
         "additionalProperties": false,
         "properties": {
+          "evidenceKind": {
+            "type": "string",
+            "title": "evidenceKind"
+          },
           "pairs": {
             "items": {
               "$ref": "#/components/schemas/SourceNumberingPair"
@@ -14300,6 +14343,10 @@
       "SourceNumberingReviewRecord": {
         "additionalProperties": false,
         "properties": {
+          "absolute": {
+            "type": "boolean",
+            "title": "absolute"
+          },
           "episodeCount": {
             "title": "Episodecount",
             "type": "integer"
@@ -14341,7 +14388,7 @@
         "properties": {
           "revoked": {
             "title": "Revoked",
-            "type": "integer"
+            "type": "boolean"
           }
         },
         "required": [
@@ -25345,6 +25392,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Local evidence unavailable"
           }
         },
         "summary": "Number Review"
@@ -26825,6 +26875,15 @@
               "title": "Limit",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -26838,15 +26897,11 @@
             },
             "description": "Successful Response"
           },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+          "400": {
+            "description": "Invalid pagination"
+          },
+          "503": {
+            "description": "Local evidence unavailable"
           }
         },
         "summary": "Notifications"
@@ -26867,7 +26922,18 @@
             "description": "Successful Response"
           }
         },
-        "summary": "Clear"
+        "summary": "Clear",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "through",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
       }
     },
     "/api/v1/notifications/read": {
@@ -26885,7 +26951,18 @@
             "description": "Successful Response"
           }
         },
-        "summary": "Mark Read"
+        "summary": "Mark Read",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "through",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
       }
     },
     "/api/v1/operations": {
@@ -28202,6 +28279,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Local evidence unavailable"
           }
         },
         "summary": "Preview Review"
@@ -28249,6 +28329,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Local evidence unavailable"
           }
         },
         "summary": "Confirm Review"
@@ -29358,15 +29441,11 @@
             },
             "description": "Successful Response"
           },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+          "400": {
+            "description": "Invalid pagination"
+          },
+          "503": {
+            "description": "Local evidence unavailable"
           }
         },
         "summary": "Audit Numbering"
@@ -35103,6 +35182,72 @@
           }
         },
         "summary": "preview_settings_import"
+      }
+    },
+    "/api/v1/notifications/{id}/read": {
+      "post": {
+        "operationId": "readConsoleNotice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationAckResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Notice not found"
+          },
+          "503": {
+            "description": "Local store unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/notifications/{id}": {
+      "delete": {
+        "operationId": "hideConsoleNotice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationAckResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Notice not found"
+          },
+          "503": {
+            "description": "Local store unavailable"
+          }
+        }
       }
     }
   }

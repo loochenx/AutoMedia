@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Bell, CheckCheck, ChevronRight, Trash2 } from "lucide-react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useDecisionInbox } from "../../features/jobs/decisionInbox";
@@ -11,13 +12,14 @@ import { dateTimeLabel } from "../../uiLabels";
 import type { NotificationItem, NotificationsResponse as Notifications } from "../../types";
 import { ActionNotice, Dialog, ErrorState, Loading, useConfirm } from "../../shared/ui";
 
+const pageSize = 20;
 const notificationKey = ["notifications"] as const;
 
-function useNotifications(poll = false) {
+function useNotifications(poll = false, offset = 0) {
   const refetchInterval = useVisiblePollInterval(60_000, poll);
   return useQuery({
-    queryKey: notificationKey,
-    queryFn: ({ signal }) => api<Notifications>("/api/v1/notifications", { signal }),
+    queryKey: offset ? [...notificationKey, offset] : notificationKey,
+    queryFn: ({ signal }) => api<Notifications>(`/api/v1/notifications${offset ? `?offset=${offset}` : ""}`, { signal }),
     staleTime: 30_000,
     refetchInterval,
     refetchOnWindowFocus: poll,
@@ -56,7 +58,8 @@ export function NotificationBell({ onOpen }: { onOpen: () => void }) {
 export function NotificationPanel({ onClose }: { onClose: () => void }) {
   const client = useQueryClient();
   const navigate = useNavigate();
-  const query = useNotifications();
+  const [offset,setOffset] = useState(0);
+  const query = useNotifications(false,offset);
   const action = useActionFeedback();
   const confirm = useConfirm();
   const inbox=useDecisionInbox("all",query.data?.decisionInbox===true);
@@ -67,7 +70,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
 
   const update = (operation: "read" | "clear", button: HTMLButtonElement) => action.run(async () => {
     const visible = new Map(items.map(({ id, updatedAt }) => [id, updatedAt]));
-    const result = await api<{ unread: number }>(`/api/v1/notifications/${operation}`, { method: "POST" });
+    const result = await api<{ unread: number }>(`/api/v1/notifications/${operation}${query.data?.through != null ? `?through=${query.data.through}` : ""}`, { method: "POST" });
     await client.cancelQueries({ queryKey: notificationKey });
     if (document.activeElement === button) {
       button.closest("dialog")?.querySelector<HTMLButtonElement>(".dialog-close")?.focus();
@@ -84,6 +87,7 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
           : current.items?.map((item) => wasVisible(item) ? { ...item, unread: false } : item),
       };
     });
+    if(operation === "clear") setOffset(0);
     void client.invalidateQueries({ queryKey: notificationKey });
   });
 
@@ -138,7 +142,15 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
             <Button variant="outline" type="button"
               className={`notify-item${item.unread ? " unread" : ""}`}
               key={item.id}
-              onClick={() => go(jobDetailUrl(item.id))}
+              onClick={() => {
+                if(item.jobId && item.unread) void action.run(async()=>{
+                  await api(`/api/v1/notifications/${encodeURIComponent(item.id)}/read`,{method:"POST"});
+                  await client.invalidateQueries({queryKey:notificationKey});
+                  if(item.canOpen !== false) go(jobDetailUrl(item.jobId!));
+                });
+                else if(item.canOpen !== false) go(jobDetailUrl(item.jobId ?? item.id));
+              }}
+              disabled={item.canOpen === false && !item.unread}
             >
               <span className="notify-item-content">
                 <strong>{item.title}{item.unread && <span className="notify-unread-label">（未读）</span>}</strong>
@@ -149,12 +161,16 @@ export function NotificationPanel({ onClose }: { onClose: () => void }) {
                 </small>
                 {item.error?.message && <small className="notify-why">{item.error.message}</small>}
               </span>
-              <ChevronRight size={16} aria-hidden="true" />
+              {item.canOpen !== false && <ChevronRight size={16} aria-hidden="true" />}
             </Button>
           ))}
         </section>
       )}
-      {query.data && !pending && !conditions.length && !items.length && <div className="notification-empty" role="status">
+      {(offset > 0 || (query.data?.total ?? 0) > pageSize) && <nav aria-label="通知分页">
+        <Button variant="ghost" disabled={offset === 0} onClick={()=>setOffset(Math.max(0,offset-pageSize))}>上一页</Button>
+        <Button variant="ghost" disabled={offset+pageSize >= (query.data?.total ?? 0)} onClick={()=>setOffset(offset+pageSize)}>下一页</Button>
+      </nav>}
+      {query.data && !offset && !pending && !conditions.length && !items.length && <div className="notification-empty" role="status">
         <Bell size={25} aria-hidden="true" />
         暂无通知
       </div>}

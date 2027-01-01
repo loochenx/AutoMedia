@@ -84,15 +84,6 @@ func (s *Server) handleV6JobsClearFailed(w http.ResponseWriter, r *http.Request)
 	s.hideTerminalJobHistory(w, r, true)
 }
 
-func (s *Server) handleV6NotificationItemAck(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.PathValue("id"))
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"status":      "ok",
-		"id":          id,
-		"unreadCount": 0,
-	})
-}
-
 // --- Tasks List ---
 
 func (s *Server) handleV6TasksList(w http.ResponseWriter, r *http.Request) {

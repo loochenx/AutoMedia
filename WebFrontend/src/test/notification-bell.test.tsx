@@ -148,3 +148,10 @@ describe("通知铃铛", () => {
     expect(await screen.findByText("暂无通知")).toBeInTheDocument();
   });
 });
+
+it("全部已读绑定当前快照，不会吞掉后来通知", async () => {
+  const fetchMock = renderShell({unread:1,through:27,items:[failure],conditions:[]});
+  fireEvent.click(await screen.findByRole("button",{name:"通知，1 条未读"}));
+  fireEvent.click(await screen.findByRole("button",{name:/全部标为已读/}));
+  await waitFor(()=>expect(fetchMock.mock.calls.some(([p,i])=>String(p)==="/api/v1/notifications/read?through=27" && i?.method==="POST")).toBe(true));
+});

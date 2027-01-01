@@ -4118,6 +4118,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notifications/{id}/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["readConsoleNotice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["hideConsoleNotice"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -6913,11 +6945,15 @@ export interface components {
         };
         /** NotificationItem */
         NotificationItem: {
+            /** canOpen */
+            canOpen?: boolean;
             error?: components["schemas"]["Failure"] | null;
             /** Functionlabel */
             functionLabel?: string | null;
             /** Id */
             id: string;
+            /** jobId */
+            jobId?: string;
             /** Title */
             title: string;
             /** Unread */
@@ -6937,6 +6973,10 @@ export interface components {
             decisionInbox?: boolean | null;
             /** Items */
             items?: components["schemas"]["NotificationItem"][];
+            /** through */
+            through?: number;
+            /** total */
+            total?: number;
             /**
              * Unread
              * @default 0
@@ -6947,10 +6987,16 @@ export interface components {
         };
         /** NumberingAudit */
         NumberingAudit: {
+            /** checked */
+            checked?: number;
             /** Items */
             items: components["schemas"]["NumberingReview"][];
+            /** state */
+            state?: string;
             /** Total */
             total: number;
+            /** unverified */
+            unverified?: number;
         };
         /** NumberingChoice */
         NumberingChoice: {
@@ -6989,6 +7035,10 @@ export interface components {
         };
         /** NumberingReview */
         NumberingReview: {
+            /** assetId */
+            assetId?: string;
+            /** declaredEpisode */
+            declaredEpisode?: number;
             /** Declaredseason */
             declaredSeason: number;
             /** Episode */
@@ -8281,6 +8331,8 @@ export interface components {
         };
         /** SourceNumberingProposal */
         SourceNumberingProposal: {
+            /** evidenceKind */
+            evidenceKind?: string;
             /** Pairs */
             pairs: components["schemas"]["SourceNumberingPair"][];
             /** Releaselabel */
@@ -8296,6 +8348,8 @@ export interface components {
         };
         /** SourceNumberingReviewRecord */
         SourceNumberingReviewRecord: {
+            /** absolute */
+            absolute?: boolean;
             /** Episodecount */
             episodeCount: number;
             /** Firstepisode */
@@ -8312,7 +8366,7 @@ export interface components {
         /** SourceNumberingRevoked */
         SourceNumberingRevoked: {
             /** Revoked */
-            revoked: number;
+            revoked: boolean;
         };
         /** SourceOutcome */
         SourceOutcome: {
@@ -12307,6 +12361,13 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Local evidence unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     revoke_number_review_api_v1_episode_identities__tmdb_id__source_numbering_review__review_id__delete: {
@@ -13263,6 +13324,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -13279,20 +13341,27 @@ export interface operations {
                     "application/json": components["schemas"]["NotificationsResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description Invalid pagination */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                content?: never;
+            };
+            /** @description Local evidence unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
                 };
+                content?: never;
             };
         };
     };
     clear_api_v1_notifications_clear_post: {
         parameters: {
-            query?: never;
+            query?: {
+                through?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13312,7 +13381,9 @@ export interface operations {
     };
     mark_read_api_v1_notifications_read_post: {
         parameters: {
-            query?: never;
+            query?: {
+                through?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -14142,6 +14213,13 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Local evidence unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     confirm_review_api_v1_resources__resource_id__source_numbering_review_put: {
@@ -14176,6 +14254,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Local evidence unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -14937,14 +15022,19 @@ export interface operations {
                     "application/json": components["schemas"]["NumberingAudit"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description Invalid pagination */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                content?: never;
+            };
+            /** @description Local evidence unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
                 };
+                content?: never;
             };
         };
     };
@@ -19150,6 +19240,78 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SettingsApiError"];
                 };
+            };
+        };
+    };
+    readConsoleNotice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationAckResult"];
+                };
+            };
+            /** @description Notice not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Local store unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    hideConsoleNotice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationAckResult"];
+                };
+            };
+            /** @description Notice not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Local store unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

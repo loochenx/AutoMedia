@@ -1303,50 +1303,6 @@ func (s *Server) handleV6EpisodeIdentityWithdraw(w http.ResponseWriter, r *http.
 	})
 }
 
-func (s *Server) handleV6SourceNumberingPreview(w http.ResponseWriter, r *http.Request) {
-	tmdbID, err := strconv.Atoi(strings.TrimSpace(r.PathValue("tmdbId")))
-	if err != nil || tmdbID <= 0 {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "无效的 TMDB ID"})
-		return
-	}
-	workID := fmt.Sprintf("tv:%d", tmdbID)
-	reviews := make([]map[string]any, 0)
-	if s.store != nil && s.store.Core != nil {
-		rows, qErr := s.store.Core.ReadDB().QueryContext(r.Context(), `
-			SELECT id, source_origin, source_season, source_ep_start, source_ep_end
-			FROM numbering_segment_rule
-			WHERE work_id = ? AND state = 'active'
-			ORDER BY source_season ASC, source_ep_start ASC
-		`, workID)
-		if qErr == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var rid, origin string
-				var sSn, sStart, sEnd int
-				if rows.Scan(&rid, &origin, &sSn, &sStart, &sEnd) == nil {
-					cnt := sEnd - sStart + 1
-					if cnt < 1 {
-						cnt = 1
-					}
-					reviews = append(reviews, map[string]any{
-						"reviewId":     rid,
-						"releaseLabel": origin,
-						"sourceSeason": sSn,
-						"firstEpisode": sStart,
-						"lastEpisode":  sEnd,
-						"episodeCount": cnt,
-					})
-				}
-			}
-		}
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"proposals":    []any{},
-		"releaseLabel": "",
-		"reviews":      reviews,
-	})
-}
-
 func (s *Server) handleV6SourceNumberingRevoke(w http.ResponseWriter, r *http.Request) {
 	tmdbID, err := strconv.Atoi(strings.TrimSpace(r.PathValue("tmdbId")))
 	reviewID := strings.TrimSpace(r.PathValue("reviewId"))
@@ -1355,10 +1311,23 @@ func (s *Server) handleV6SourceNumberingRevoke(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if s.store == nil || s.store.Core == nil {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "编号记录不存在"})
+		numberReadError(w)
 		return
 	}
-	workID := fmt.Sprintf("tv:%d", tmdbID)
+	var workID string
+	err = s.store.Core.ReadDB().QueryRowContext(r.Context(), "SELECT id FROM media_work WHERE media_type='tv' AND primary_tmdb_id=?", tmdbID).Scan(&workID)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "本地没有这部作品")
+		return
+	}
+	if err != nil {
+		numberReadError(w)
+		return
+	}
+	if strings.HasPrefix(reviewID, "resource-v1:") {
+		s.revokeResourceNumbering(w, r, workID, reviewID)
+		return
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	var affected int64
 	err = s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
@@ -1373,7 +1342,7 @@ func (s *Server) handleV6SourceNumberingRevoke(w http.ResponseWriter, r *http.Re
 		return nil
 	})
 	if err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
+		numberReadError(w)
 		return
 	}
 	if affected == 0 {
