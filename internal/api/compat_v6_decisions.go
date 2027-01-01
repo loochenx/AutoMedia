@@ -1385,8 +1385,7 @@ func (s *Server) deliveryReceipt(ctx context.Context, episode, order, transfer s
 		return ""
 	}
 	var id string
-	_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT id FROM media_asset WHERE episode_id=? AND strm_path!=''
-    AND json_extract(provider_meta_json,'$.order_id')=? AND json_extract(provider_meta_json,'$.transfer_id')=? LIMIT 1`, episode, order, transfer).Scan(&id)
+	_ = s.store.Core.ReadDB().QueryRowContext(ctx, `SELECT min(asset_id) FROM asset_delivery_receipt WHERE episode_id=? AND order_id=? AND transfer_id=? HAVING count(*)=1`, episode, order, transfer).Scan(&id)
 	return id
 }
 

@@ -91,3 +91,19 @@ it("长期规则只取规则清单，不把旧资源记录当成可操作的规�
   expect(screen.queryByRole("button",{name:"查看计划"})).not.toBeInTheDocument();
   expect(screen.queryByText("old-file")).not.toBeInTheDocument();
 });
+
+it("没有绑定能力时，有回执也不展示授权或归属登记按钮",async()=>{
+  vi.stubGlobal("fetch",async(input:RequestInfo|URL)=>{
+    const path=String(input);
+    if(path.includes("/upgrade-assets"))return Response.json([{...assets[0],versionId:"asset",bindingVersion:1,
+      hasReceipt:true,canBind:false,ownership:"unknown"}]);
+    if(path.includes("/upgrade-capabilities"))return Response.json({automaticAcquisition:false,automaticReplacement:false});
+    return Response.json([]);
+  });
+  open("?view=upgrade-assets");
+  fireEvent.change(await screen.findByLabelText("作品"),{target:{value:"tv-13"}});
+  fireEvent.click(await screen.findByText("文件归属 · 1 项未核验"));
+  await screen.findByText("有交付回执 · 归属未核验");
+  expect(screen.queryByRole("button",{name:"恢复系统管理"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"登记个人文件"})).toBeNull();
+});

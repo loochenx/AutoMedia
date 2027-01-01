@@ -27,6 +27,7 @@ import {
   type Selection,
   UPGRADE_API_BASE,
   UPGRADE_TABS,
+  assetOwnershipLabel,
   upgradeCommand,
   upgradeLabel,
   type UpgradeRun,
@@ -287,7 +288,7 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
   });
 
   const bindHistory = (asset: Asset, ownership: "user" | "system") => {
-    if (!asset.versionId || !asset.bindingVersion) return;
+    if (asset.canBind !== true || !asset.versionId || !asset.bindingVersion) return;
     const body: components["schemas"]["HistoryBinding"] = {
       ...upgradeCommand(asset.bindingVersion),
       versionId: asset.versionId,
@@ -599,14 +600,14 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
                   )}
                 </fieldset>
               )}
-              {!editingRule && matches.some(a => a.versionId && a.bindingVersion) && (
+              {!editingRule && matches.length > 0 && (
                 <details>
-                  <summary>文件归属 · {matches.filter(a => a.ownership === "unknown").length} 项待核对</summary>
-                  <p className="muted">仅登记你有权管理的文件。</p>
+                  <summary>文件归属 · {matches.filter(a => a.canBind !== true || a.ownership === "unknown").length} 项未核验</summary>
+                  <p className="muted">交付回执只证明曾经入库，不代表允许替换文件。</p>
                   {matches.map(a => (
                     <div className="upgrade-row" key={a.id}>
                       <div>{a.path}</div>
-                      {a.ownership === "unknown" && a.versionId && a.bindingVersion ? (
+                      {a.canBind === true && a.ownership === "unknown" && a.versionId && a.bindingVersion ? (
                         <div className="button-row">
                           <Button variant="outline" disabled={busy} onClick={() => bindHistory(a, "user")}>
                             登记个人文件
@@ -618,7 +619,7 @@ export function UpgradeWorkspace({ bound }: { bound?: BoundTitle } = {}) {
                           )}
                         </div>
                       ) : (
-                        <span>{{ system: "系统管理", user: "个人文件", external: "外部管理" }[a.ownership] || "待核对"}</span>
+                        <span>{assetOwnershipLabel(a)}</span>
                       )}
                     </div>
                   ))}

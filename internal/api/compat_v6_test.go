@@ -1457,7 +1457,7 @@ func TestV6UpgradesStorageAndRecycle(t *testing.T) {
 		t.Fatalf("expected 409 shadow guard for recycle restore, got %d", rec.Code)
 	}
 	// Stale version -> 409
-	if rec := doReq(http.MethodPost, "/api/v1/recycle-entries/ast_4004_replaced/keep", map[string]any{"version": 99}); rec.Code != http.StatusConflict {
+	if rec := doReq(http.MethodPost, "/api/v1/recycle-entries/ast_4004_replaced/keep", map[string]any{"version": 99, "operationId": "rop_stale"}); rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 on stale recycle version, got %d", rec.Code)
 	}
 	// Valid keep -> version 2 + operation receipt

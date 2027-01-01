@@ -48,6 +48,7 @@ export const STORAGE_STATES: Record<StorageView, Array<[string, string]>> = {
     ["restoring", "恢复中"],
     ["restored", "已恢复"],
     ["uncertain", "待核对结果"],
+    ["legacy_unverified", "旧操作结果未核实"],
     ["recycled", "已回收"],
   ],
   // Batch status is transfer_job.state, not the provider state or receive phase.

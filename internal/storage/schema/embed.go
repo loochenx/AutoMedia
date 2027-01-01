@@ -25,3 +25,6 @@ var Airing string
 
 //go:embed inventory.sql
 var Inventory string
+
+//go:embed asset_delivery_receipt.sql
+var AssetDeliveryReceipt string

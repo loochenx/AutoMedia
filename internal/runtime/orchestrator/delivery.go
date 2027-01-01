@@ -586,7 +586,7 @@ func (o *Orchestrator) executeAutoChase(
 			},
 
 			OnEpisodeDelivered: func(cbCtx context.Context, del pipeline.DeliveredEpisode) error {
-				if err := o.persistDeliveredAsset(context.WithoutCancel(cbCtx), workCtx.WorkID, transferID, del); err != nil {
+				if err := o.persistDeliveredAsset(context.WithoutCancel(cbCtx), workCtx.WorkID, transferID, deps.AccountBinding, del); err != nil {
 					slog.Warn("failed to persist delivered media_asset", "episode", del.CanonicalEpisodeID, "error", err)
 					return err
 				}
@@ -805,10 +805,10 @@ func buildFormalBaseName(title string, year int, mediaType string, season, episo
 	return strings.Join(parts, ".")
 }
 
-func (o *Orchestrator) persistDeliveredAsset(ctx context.Context, workID, transferID string, del pipeline.DeliveredEpisode) error {
+func (o *Orchestrator) persistDeliveredAsset(ctx context.Context, workID, transferID, accountBinding string, del pipeline.DeliveredEpisode) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	assetID := newJobID("ast")
-	metaBytes, _ := json.Marshal(map[string]string{"pickcode": del.Pickcode, "transfer_id": transferID, "order_id": del.OrderID})
+	metaBytes, _ := json.Marshal(map[string]string{"pickcode": del.Pickcode, "transfer_id": transferID, "order_id": del.OrderID, "delivery_account_binding": accountBinding})
 	return o.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(wctx, `
 			INSERT INTO media_asset (
@@ -817,6 +817,12 @@ func (o *Orchestrator) persistDeliveredAsset(ctx context.Context, workID, transf
 			) VALUES (?, ?, ?, 'pan115', ?, ?, ?, ?, ?, 'active', ?, ?)
 		`, assetID, workID, del.CanonicalEpisodeID, del.RemoteID, del.FormalCloudPath,
 			string(metaBytes), del.SizeBytes, del.LocalSTRMPath, now, now)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(wctx, `INSERT INTO asset_delivery_receipt
+        (asset_id,work_id,episode_id,order_id,transfer_id,provider,account_binding,remote_id,remote_path,strm_path,strm_digest,created_at)
+        VALUES(?,?,?,?,?,'pan115',?,?,?,?,?,?)`, assetID, workID, del.CanonicalEpisodeID, del.OrderID, transferID, accountBinding, del.RemoteID, del.FormalCloudPath, del.LocalSTRMPath, del.STRMDigest, now)
 		return err
 	})
 }

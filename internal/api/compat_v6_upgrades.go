@@ -104,109 +104,68 @@ func (s *Server) handleV6UpgradeCapabilities(w http.ResponseWriter, _ *http.Requ
 	})
 }
 
+// A receipt attests to delivery at a point in time, not current possession,
+// bind permission, or authority to replace a user's file. Match the recorded
+// immutable file coordinates; an edited or re-used catalog row is not proof.
+const assetReceiptExistsSQL = `EXISTS(SELECT 1 FROM asset_delivery_receipt d
+    WHERE d.asset_id=a.id AND d.work_id=a.work_id AND d.episode_id=a.episode_id
+    AND d.provider=a.provider AND d.remote_id=a.remote_id AND d.remote_path=a.remote_path
+    AND d.strm_path=a.strm_path AND CASE WHEN json_valid(a.provider_meta_json) THEN
+       d.order_id=json_extract(a.provider_meta_json,'$.order_id') AND
+       d.transfer_id=json_extract(a.provider_meta_json,'$.transfer_id') AND
+       d.account_binding=json_extract(a.provider_meta_json,'$.delivery_account_binding')
+    ELSE 0 END)`
+
 func (s *Server) handleV6UpgradeAssets(w http.ResponseWriter, r *http.Request) {
 	items := make([]map[string]any, 0)
 	if s.store == nil || s.store.Core == nil {
-		WriteJSON(w, http.StatusOK, items)
+		WriteJSON(w, 503, map[string]string{"detail": "资产存储未就绪"})
 		return
 	}
-	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `
-		SELECT a.id, a.remote_path, a.strm_path, COALESCE(a.provider_meta_json, '{}'),
-		       w.media_type, w.primary_tmdb_id, COALESCE(e.season_number, 0)
-		FROM media_asset a
-		JOIN media_work w ON w.id = a.work_id
-		LEFT JOIN media_episode e ON e.id = a.episode_id
-		WHERE a.status = 'active'
-		ORDER BY w.title ASC, COALESCE(e.season_number, 0) ASC, COALESCE(e.episode_number, 0) ASC
-		LIMIT 2000
-	`)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id, remotePath, strmPath, metaJSON, mediaType string
-			var tmdbID, sn int
-			if rows.Scan(&id, &remotePath, &strmPath, &metaJSON, &mediaType, &tmdbID, &sn) != nil {
-				continue
-			}
-			displayPath := strings.TrimSpace(strmPath)
-			if displayPath == "" {
-				displayPath = strings.TrimSpace(remotePath)
-			}
-			ownership := "system"
-			var meta map[string]any
-			if json.Unmarshal([]byte(metaJSON), &meta) == nil {
-				if ow, ok := meta["ownership"].(string); ok && ow != "" {
-					ownership = ow
-				}
-			}
-			var seasonVal any
-			if mediaType == "tv" {
-				seasonVal = sn
-			}
-			items = append(items, map[string]any{
-				"id":             id,
-				"versionId":      id,
-				"bindingVersion": 1,
-				"hasReceipt":     true,
-				"path":           displayPath,
-				"identity": map[string]any{
-					"kind":    mediaType,
-					"tmdb_id": tmdbID,
-					"season":  seasonVal,
-				},
-				"ownership": ownership,
-			})
-		}
+	rows, err := s.store.Core.ReadDB().QueryContext(r.Context(), `SELECT a.id,a.remote_path,a.strm_path,`+assetReceiptExistsSQL+`,
+ CASE WHEN json_valid(a.provider_meta_json) THEN COALESCE(json_extract(a.provider_meta_json,'$.ownership'),'') ELSE '' END,
+ w.media_type,w.primary_tmdb_id,COALESCE(e.season_number,0)
+ FROM media_asset a JOIN media_work w ON w.id=a.work_id LEFT JOIN media_episode e ON e.id=a.episode_id
+ WHERE a.status='active' ORDER BY w.title,e.season_number,e.episode_number LIMIT 2000`)
+	if err != nil {
+		WriteJSON(w, 503, map[string]string{"detail": "无法读取资产"})
+		return
 	}
-	WriteJSON(w, http.StatusOK, items)
+	defer rows.Close()
+	for rows.Next() {
+		var id, remote, local, kind, declared string
+		var receipt bool
+		var tmdbID, sn int
+		if err = rows.Scan(&id, &remote, &local, &receipt, &declared, &kind, &tmdbID, &sn); err != nil {
+			WriteJSON(w, 503, map[string]string{"detail": "无法读取资产"})
+			return
+		}
+		path := strings.TrimSpace(local)
+		if path == "" {
+			path = strings.TrimSpace(remote)
+		}
+		var season any
+		if kind == "tv" {
+			season = sn
+		}
+		if declared != "user" && declared != "external" {
+			declared = ""
+		}
+		items = append(items, map[string]any{"declaredOwnership": emptyToNil(declared), "id": id, "versionId": id, "bindingVersion": nil, "hasReceipt": receipt, "canBind": false, "ownership": "unknown", "path": path,
+			"identity": map[string]any{"kind": kind, "tmdb_id": tmdbID, "season": season}})
+	}
+	if rows.Err() != nil {
+		WriteJSON(w, 503, map[string]string{"detail": "无法读取资产"})
+		return
+	}
+	WriteJSON(w, 200, items)
 }
 
 func (s *Server) handleV6UpgradeAssetBind(w http.ResponseWriter, r *http.Request) {
-	assetID := strings.TrimSpace(r.PathValue("key"))
-	if assetID == "" || s.store == nil || s.store.Core == nil {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "资产不存在"})
-		return
-	}
-	var req struct {
-		Ownership string `json:"ownership"`
-		Confirm   bool   `json:"confirm"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || (req.Ownership != "user" && req.Ownership != "system") {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "归属登记参数无效"})
-		return
-	}
-	if s.isShadowMode() {
-		WriteJSON(w, http.StatusConflict, map[string]string{
-			"detail": "影子只读模式已保护：资产归属核验需读取 115 文件签名，当前实例已禁用",
-		})
-		return
-	}
-
-	var metaJSON string
-	err := s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT COALESCE(provider_meta_json, '{}') FROM media_asset WHERE id = ?`, assetID).Scan(&metaJSON)
-	if err != nil {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "资产不存在"})
-		return
-	}
-	meta := make(map[string]any)
-	_ = json.Unmarshal([]byte(metaJSON), &meta)
-	meta["ownership"] = req.Ownership
-	raw, _ := json.Marshal(meta)
-	now := time.Now().UTC().Format(time.RFC3339)
-
-	err = s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE media_asset SET provider_meta_json = ?, updated_at = ? WHERE id = ?`, string(raw), now, assetID)
-		return err
-	})
-	if err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"id":        assetID,
-		"ownership": req.Ownership,
-		"state":     "bound",
-	})
+	// Binding requires a live identity verifier, versioned authorization and a
+	// current file check. Neither a form confirmation nor a delivery receipt is
+	// sufficient on its own. This build has no verifier, in any deployment mode.
+	WriteJSON(w, http.StatusConflict, map[string]string{"detail": "文件归属核验尚未开放，未更改文件归属。"})
 }
 
 func (s *Server) loadUpgradeRules(ctx context.Context) []persistedUpgradeRule {
@@ -487,7 +446,7 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 		rows, err := s.store.Core.ReadDB().QueryContext(ctx, `
 			SELECT a.id, COALESCE(a.episode_id, ''), a.remote_path, a.strm_path, COALESCE(a.file_size_bytes, 0),
 			       COALESCE(a.resolution, ''), COALESCE(a.hdr_format, ''), COALESCE(a.bit_depth, 0),
-			       COALESCE(a.provider_meta_json, '{}'), COALESCE(e.season_number, 0)
+			       COALESCE(e.season_number, 0)
 			FROM media_asset a
 			LEFT JOIN media_episode e ON e.id = a.episode_id
 			WHERE a.work_id = ? AND a.status = 'active'
@@ -497,10 +456,10 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
-				var aid, epID, rPath, sPath, res, hdr, metaJSON string
+				var aid, epID, rPath, sPath, res, hdr string
 				var sizeBytes int64
 				var bitDepth, sn int
-				if rows.Scan(&aid, &epID, &rPath, &sPath, &sizeBytes, &res, &hdr, &bitDepth, &metaJSON, &sn) != nil {
+				if rows.Scan(&aid, &epID, &rPath, &sPath, &sizeBytes, &res, &hdr, &bitDepth, &sn) != nil {
 					continue
 				}
 				if len(assetSet) > 0 && !assetSet[aid] {
@@ -512,13 +471,6 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 				displayPath := strings.TrimSpace(sPath)
 				if displayPath == "" {
 					displayPath = strings.TrimSpace(rPath)
-				}
-				ownership := "system"
-				var meta map[string]any
-				if json.Unmarshal([]byte(metaJSON), &meta) == nil {
-					if ow, ok := meta["ownership"].(string); ok && ow != "" {
-						ownership = ow
-					}
 				}
 				var resNum any
 				if strings.Contains(res, "2160") || strings.Contains(strings.ToUpper(res), "4K") {
@@ -601,7 +553,7 @@ func (s *Server) buildUpgradePreviewRun(ctx context.Context, ruleID string, poli
 							"dynamic":    emptyToNil(hdr),
 						},
 						"size":      sizeVal,
-						"ownership": ownership,
+						"ownership": "unknown",
 						"evidence":  "filename",
 					},
 					"options":      options,
@@ -856,6 +808,13 @@ func (s *Server) handleV6UpgradeRunDetail(w http.ResponseWriter, r *http.Request
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": "洗版计划数据损坏"})
 		return
 	}
+	// A persisted v6 preview may have embedded a constant "system" owner.
+	// Keep the original snapshot untouched; never expose that hint as authorization.
+	for _, item := range run.Items {
+		if current, ok := item["current"].(map[string]any); ok {
+			current["ownership"] = "unknown"
+		}
+	}
 	var ruleIDVal any
 	if run.RuleID != "" {
 		ruleIDVal = run.RuleID
@@ -874,54 +833,32 @@ func (s *Server) handleV6UpgradeRunDetail(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func (s *Server) loadRecycleMetaMap(ctx context.Context) map[string]persistedRecycleMeta {
-	out := make(map[string]persistedRecycleMeta)
-	if s.store == nil || s.store.Core == nil {
-		return out
-	}
-	rows, err := s.store.Core.ReadDB().QueryContext(ctx, `SELECT key, value_json FROM app_config WHERE section = 'recycle_state'`)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var k, raw string
-		if rows.Scan(&k, &raw) == nil {
-			var m persistedRecycleMeta
-			if json.Unmarshal([]byte(raw), &m) == nil {
-				out[k] = m
-			}
-		}
-	}
-	return out
-}
-
-func (s *Server) queryRecycleItems(ctx context.Context, keyword, stateFilter, entryFilter string) []map[string]any {
+func (s *Server) queryRecycleItems(ctx context.Context, keyword, stateFilter, entryFilter string) ([]map[string]any, error) {
 	items := make([]map[string]any, 0)
 	if s.store == nil || s.store.Core == nil {
-		return items
+		return nil, fmt.Errorf("asset store unavailable")
 	}
-	metaMap := s.loadRecycleMetaMap(ctx)
 
 	rows, err := s.store.Core.ReadDB().QueryContext(ctx, `
-		SELECT a.id, a.remote_path, a.strm_path, COALESCE(a.file_size_bytes, 0), a.status, a.updated_at, w.title
+		SELECT a.id, a.remote_path, a.strm_path, COALESCE(a.file_size_bytes, 0), a.status, CASE WHEN c.key IS NULL THEN '' WHEN c.value_json='' THEN '{}' ELSE c.value_json END, w.title
 		FROM media_asset a
 		JOIN media_work w ON w.id = a.work_id
-		WHERE a.status IN ('replaced', 'recycled')
+ LEFT JOIN app_config c ON c.section='recycle_state' AND c.key=a.id
+		WHERE a.status IN ('replaced', 'recycled') AND (?='' OR a.id=?)
 		ORDER BY a.updated_at DESC
 		LIMIT 500
-	`)
+	`, entryFilter, entryFilter)
 	if err != nil {
-		return items
+		return nil, err
 	}
 	defer rows.Close()
 
 	kwLower := strings.ToLower(strings.TrimSpace(keyword))
 	for rows.Next() {
-		var id, rPath, sPath, status, updatedAt, wTitle string
+		var id, rPath, sPath, status, rawMeta, wTitle string
 		var sizeBytes int64
-		if rows.Scan(&id, &rPath, &sPath, &sizeBytes, &status, &updatedAt, &wTitle) != nil {
-			continue
+		if err := rows.Scan(&id, &rPath, &sPath, &sizeBytes, &status, &rawMeta, &wTitle); err != nil {
+			return nil, err
 		}
 		if entryFilter != "" && id != entryFilter {
 			continue
@@ -933,19 +870,7 @@ func (s *Server) queryRecycleItems(ctx context.Context, keyword, stateFilter, en
 		if kwLower != "" && !strings.Contains(strings.ToLower(displayPath), kwLower) && !strings.Contains(strings.ToLower(wTitle), kwLower) {
 			continue
 		}
-		st := "protected"
-		if status == "recycled" {
-			st = "recycled"
-		}
-		ver := 1
-		if m, ok := metaMap[id]; ok {
-			if m.State != "" {
-				st = m.State
-			}
-			if m.Version > 0 {
-				ver = m.Version
-			}
-		}
+		st, ver := recycleState(status, rawMeta)
 		if stateFilter != "" {
 			switch stateFilter {
 			case "needs_decision":
@@ -953,7 +878,7 @@ func (s *Server) queryRecycleItems(ctx context.Context, keyword, stateFilter, en
 					continue
 				}
 			case "finished":
-				if st != "kept" && st != "restored" && st != "recycled" {
+				if st != "kept" && st != "restored" && st != "recycled" && st != "legacy_unverified" {
 					continue
 				}
 			default:
@@ -963,27 +888,22 @@ func (s *Server) queryRecycleItems(ctx context.Context, keyword, stateFilter, en
 			}
 		}
 		canKeep := st == "protected" || st == "review"
-		canRestore := st == "protected" || st == "review"
-		dueAt := ""
-		if parsed, pErr := time.Parse(time.RFC3339, updatedAt); pErr == nil {
-			dueAt = parsed.Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339)
-		}
 		items = append(items, map[string]any{
 			"id":            id,
 			"path":          displayPath,
 			"original_path": displayPath,
 			"asset_path":    strings.TrimSpace(sPath),
 			"work_title":    wTitle,
-			"ownership":     "system",
+			"ownership":     "unknown",
 			"state":         st,
 			"version":       ver,
 			"size":          sizeBytes,
-			"due_at":        emptyToNil(dueAt),
+			"due_at":        nil,
 			"canKeep":       canKeep,
-			"canRestore":    canRestore,
+			"canRestore":    false,
 		})
 	}
-	return items
+	return items, rows.Err()
 }
 
 func (s *Server) handleV6StorageResources(w http.ResponseWriter, r *http.Request) {
@@ -1006,7 +926,12 @@ func (s *Server) handleV6StorageResources(w http.ResponseWriter, r *http.Request
 	allItems := make([]map[string]any, 0)
 	switch view {
 	case "recycle":
-		allItems = s.queryRecycleItems(r.Context(), keyword, stateFilter, entryFilter)
+		var err error
+		allItems, err = s.queryRecycleItems(r.Context(), keyword, stateFilter, entryFilter)
+		if err != nil {
+			recycleError(w, err)
+			return
+		}
 	case "transfers":
 		if s.store != nil && s.store.Runtime != nil {
 			rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `
@@ -1096,7 +1021,7 @@ func (s *Server) handleV6StorageResources(w http.ResponseWriter, r *http.Request
 						"work_title":     wTitle,
 						"single_season":  sn,
 						"single_episode": en,
-						"ownership":      "system",
+						"ownership":      "unknown",
 						"state":          mappedState,
 						"size":           sizeBytes,
 					})
@@ -1139,116 +1064,19 @@ func mapTransferStateToV6(st string) string {
 }
 
 func (s *Server) handleV6RecycleEntriesList(w http.ResponseWriter, r *http.Request) {
-	items := s.queryRecycleItems(
+	items, err := s.queryRecycleItems(
 		r.Context(),
 		r.URL.Query().Get("query"),
 		r.URL.Query().Get("state"),
 		r.URL.Query().Get("entry"),
 	)
+	if err != nil {
+		recycleError(w, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"items":      items,
 		"nextCursor": nil,
 		"total":      len(items),
 	})
-}
-
-func (s *Server) handleV6RecycleDecision(verb string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		entryID := strings.TrimSpace(r.PathValue("key"))
-		if entryID == "" || s.store == nil || s.store.Core == nil {
-			WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "回收记录不存在"})
-			return
-		}
-		var req struct {
-			OperationID string `json:"operationId"`
-			Version     int    `json:"version"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-
-		items := s.queryRecycleItems(r.Context(), "", "", entryID)
-		if len(items) == 0 {
-			WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "回收记录不存在"})
-			return
-		}
-		curVer, _ := items[0]["version"].(int)
-		if req.Version > 0 && req.Version != curVer {
-			WriteJSON(w, http.StatusConflict, map[string]string{"detail": "回收记录状态已变化，请刷新后重试"})
-			return
-		}
-
-		if s.isShadowMode() && (verb == "restore" || verb == "confirm") {
-			WriteJSON(w, http.StatusConflict, map[string]string{
-				"detail": "影子只读模式已保护：回收站恢复/确认删除涉及 115 网盘文件变更，当前实例已禁用",
-			})
-			return
-		}
-
-		opID := strings.TrimSpace(req.OperationID)
-		if opID == "" {
-			opID = "rop_" + randomHex(8)
-		}
-		now := time.Now().UTC().Format(time.RFC3339)
-		newState := "kept"
-		switch verb {
-		case "restore":
-			newState = "restored"
-		case "confirm":
-			newState = "recycled"
-		}
-		newVer := curVer + 1
-		metaRaw, _ := json.Marshal(persistedRecycleMeta{State: newState, Version: newVer, UpdatedAt: now})
-		opRec := persistedRecycleOp{
-			ID:        opID,
-			EntryID:   entryID,
-			Verb:      verb,
-			State:     newState,
-			Version:   newVer,
-			UpdatedAt: now,
-		}
-		opRaw, _ := json.Marshal(opRec)
-
-		err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO app_config (section, key, value_json, updated_at)
-				VALUES ('recycle_state', ?, ?, ?)
-				ON CONFLICT(section, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
-			`, entryID, string(metaRaw), now); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, `
-				INSERT INTO app_config (section, key, value_json, updated_at)
-				VALUES ('recycle_ops', ?, ?, ?)
-				ON CONFLICT(section, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
-			`, entryID+":"+opID, string(opRaw), now)
-			return err
-		})
-		if err != nil {
-			WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-			return
-		}
-
-		s.logEvent("info", "recycle", fmt.Sprintf("回收记录 %s 执行 %s -> %s", entryID, verb, newState))
-		WriteJSON(w, http.StatusOK, opRec)
-	}
-}
-
-func (s *Server) handleV6RecycleOperationReceipt(w http.ResponseWriter, r *http.Request) {
-	entryID := strings.TrimSpace(r.PathValue("key"))
-	opID := strings.TrimSpace(r.PathValue("operation_id"))
-	if s.store == nil || s.store.Core == nil || entryID == "" || opID == "" {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "操作回执不存在"})
-		return
-	}
-	var raw string
-	err := s.store.Core.ReadDB().QueryRowContext(r.Context(),
-		`SELECT value_json FROM app_config WHERE section = 'recycle_ops' AND key = ?`,
-		entryID+":"+opID,
-	).Scan(&raw)
-	if err != nil {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "操作回执不存在"})
-		return
-	}
-	var op persistedRecycleOp
-	_ = json.Unmarshal([]byte(raw), &op)
-	WriteJSON(w, http.StatusOK, op)
 }

@@ -132,7 +132,7 @@ func (o *Orchestrator) ConfirmFile(c context.Context, order, tr, version, taskVe
 				return nil
 			}, BeforeMove: func(context.Context) error { phase = "organize"; return nil },
 			OnEpisodeDelivered: func(c context.Context, d pipeline.DeliveredEpisode) error {
-				return o.persistDeliveredAsset(context.WithoutCancel(c), w.WorkID, tr, d)
+				return o.persistDeliveredAsset(context.WithoutCancel(c), w.WorkID, tr, deps.AccountBinding, d)
 			}}
 		if base := strings.TrimRight(deps.RedirectBaseURL, "/"); base != "" {
 			key, err := proxy.LoadSigningKey(deps.STRMKeyPath)

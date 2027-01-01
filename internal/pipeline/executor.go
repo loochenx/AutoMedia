@@ -103,6 +103,7 @@ type DeliveredEpisode struct {
 	SizeBytes          int64
 	FormalCloudPath    string
 	LocalSTRMPath      string
+	STRMDigest         string
 	ReplacedOldID      string
 }
 
@@ -512,7 +513,8 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 		if err := validate(ctx, target); err != nil {
 			return res, err
 		}
-		if err := strm.WriteAtomic(localSTRM, playURL); err != nil {
+		digest, err := strm.WriteWithDigest(localSTRM, playURL)
+		if err != nil {
 			return res, err
 		}
 
@@ -551,6 +553,7 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 			SizeBytes:          f.SizeBytes,
 			FormalCloudPath:    formalCloudPath,
 			LocalSTRMPath:      localSTRM,
+			STRMDigest:         digest,
 			ReplacedOldID:      replacedOld,
 		}
 		handledEpisodes[resolved.CanonicalEpisodeID] = true
