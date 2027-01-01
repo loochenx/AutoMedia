@@ -125,6 +125,24 @@ func TestPlayerPipelineGenerationAfterAcquireAndBeforeMove(t *testing.T) {
 				if e = o.store.Runtime.ReadDB().QueryRow("SELECT count(*) FROM acquisition_order WHERE status='waiting_user' AND failure_code='unknown_remote'").Scan(&held); e != nil || held != 1 {
 					t.Fatal("unknown hold lost", held, e)
 				}
+				// Simulate an old migrated reservation without the new
+				// generation binding. Its exact player-owned subscription
+				// provenance is still proof enough to retain UNKNOWN_REMOTE.
+				if e = o.store.Runtime.Write(context.Background(), func(c context.Context, tx *sql.Tx) error {
+					if _, e := tx.ExecContext(c, `DELETE FROM player_order_authorization WHERE order_id=?`, ord); e != nil {
+						return e
+					}
+					_, e := tx.ExecContext(c, `UPDATE acquisition_order SET status='queued' WHERE id=?`, ord)
+					return e
+				}); e != nil {
+					t.Fatal(e)
+				}
+				if _, e = o.EnqueueOrder(context.Background(), "sub", ord, "tv:1:S01E01", "manual_retry", jobcenter.LaneExpress); e == nil {
+					t.Fatal("unbound historical player reservation gained authority")
+				}
+				if e = o.store.Runtime.ReadDB().QueryRow("SELECT count(*) FROM acquisition_order WHERE status='waiting_user' AND failure_code='unknown_remote'").Scan(&held); e != nil || held != 1 {
+					t.Fatal("unbound unknown hold lost", held, e)
+				}
 				// A fresh generation does not get permission to re-submit the prior
 				// uncertain transfer: existing unresolved order remains protected.
 				id, e = o.enqueue(context.Background(), "sub", jobcenter.LaneExpress, "manual", scope)

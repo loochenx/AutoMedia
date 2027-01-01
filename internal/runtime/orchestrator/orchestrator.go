@@ -279,6 +279,9 @@ type orderScope struct {
 func (o *Orchestrator) EnqueueOrder(ctx context.Context, subID, orderID, episode, source string, lane jobcenter.Lane) (string, error) {
 	scope := orderScope{id: orderID, episode: episode}
 	submit := func() (string, error) {
+		if _, e := playerguard.Capture(ctx, o.store.Core, subID); e != nil {
+			return "", e
+		}
 		if o.cfg.ShadowMode || !o.isSubscriptionActive(ctx, subID) || o.getDelivery().Executor == nil {
 			return "", fmt.Errorf("订阅未启用或转存服务未就绪")
 		}
@@ -301,12 +304,40 @@ func (o *Orchestrator) EnqueueOrder(ctx context.Context, subID, orderID, episode
 	}
 	job, err := submit()
 	if err != nil {
-		o.releaseQueuedOrder(orderID, "failed", err.Error())
+		if errors.Is(err, operationgate.ErrRevoked) {
+			o.releaseRevokedPlayerOrder(orderID, subID, "failed", err.Error())
+		} else {
+			o.releaseQueuedOrder(orderID, "failed", err.Error())
+		}
 	}
 	return job, err
 }
 
 func (o *Orchestrator) releaseQueuedOrder(id, status, reason string) {
+	o.releaseQueuedOrderWithPlayerProof(id, status, reason, "")
+}
+
+// Missing old order-generation evidence must not turn a known player-owned
+// subscription transfer into an unprotected retry. Require live unmanaged
+// player origin plus an exact subscription trigger reference; never infer
+// provenance from an order text/title or change ordinary management orders.
+func (o *Orchestrator) releaseRevokedPlayerOrder(id, subID, status, reason string) {
+	if id == "" {
+		return
+	}
+	var owned bool
+	e := o.store.Core.ReadDB().QueryRow(`SELECT EXISTS(SELECT 1 FROM player_subscription_origin WHERE subscription_id=? AND managed=0)`, subID).Scan(&owned)
+	if e != nil {
+		slog.Warn("stale player order ownership unavailable; retaining existing order")
+		return
+	}
+	proof := ""
+	if owned {
+		proof = subID
+	}
+	o.releaseQueuedOrderWithPlayerProof(id, status, reason, proof)
+}
+func (o *Orchestrator) releaseQueuedOrderWithPlayerProof(id, status, reason, provenPlayer string) {
 	if id == "" {
 		return
 	}
@@ -316,8 +347,8 @@ func (o *Orchestrator) releaseQueuedOrder(id, status, reason string) {
 		// receive. Never turn that protection into a failed unlocked retry
 		// merely because an operator tried to requeue an old declaration.
 		if _, e := tx.ExecContext(ctx, `UPDATE acquisition_order SET status='waiting_user',failure_code='unknown_remote',failure_reason='远端状态未确认，旧播放器授权已失效',updated_at=?
-           WHERE id=? AND status='queued' AND EXISTS(SELECT 1 FROM player_order_authorization p WHERE p.order_id=acquisition_order.id)
-           AND (failure_code='unknown_remote' OR EXISTS(SELECT 1 FROM order_transfer_link l JOIN transfer_execution t ON t.id=l.transfer_id WHERE l.order_id=acquisition_order.id AND t.state IN ('submitting','polling','ready','unknown_remote')))`, now, id); e != nil {
+           WHERE id=? AND status='queued' AND (EXISTS(SELECT 1 FROM player_order_authorization p WHERE p.order_id=acquisition_order.id) OR (?<>'' AND trigger_type='subscription' AND trigger_ref_id=?))
+           AND (failure_code='unknown_remote' OR EXISTS(SELECT 1 FROM order_transfer_link l JOIN transfer_execution t ON t.id=l.transfer_id WHERE l.order_id=acquisition_order.id AND t.state IN ('submitting','polling','ready','unknown_remote')))`, now, id, provenPlayer, provenPlayer); e != nil {
 			return e
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE acquisition_order SET status=?,active_lock_key=NULL,failure_reason=?,updated_at=? WHERE id=? AND status='queued'`, status, reason, now, id)
@@ -497,7 +528,11 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	}
 	guardedCtx, guardErr := playerguard.Bind(ctx, o.store.Core, subID, scope.playerAuth)
 	if subStatus != "active" || guardErr != nil {
-		o.releaseQueuedOrder(scope.id, "cancelled", "订阅已停用")
+		if errors.Is(guardErr, operationgate.ErrRevoked) {
+			o.releaseRevokedPlayerOrder(scope.id, subID, "cancelled", "播放器订阅授权已变化")
+		} else {
+			o.releaseQueuedOrder(scope.id, "cancelled", "订阅已停用")
+		}
 		reason := "subscription is not active: " + subStatus
 		if subStatus == "active" {
 			reason = "player subscription declaration changed before job started"
@@ -800,7 +835,7 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 			if errors.Is(chaseErr, operationgate.ErrRevoked) {
 				status = "cancelled"
 				releaseReason = "播放器订阅授权变更，已停止后续操作"
-				o.releaseQueuedOrder(scope.id, "cancelled", releaseReason)
+				o.releaseRevokedPlayerOrder(scope.id, subID, "cancelled", releaseReason)
 			}
 			_ = o.markJobStatus(context.WithoutCancel(ctx), jobID, status, chaseErr.Error(), summary)
 			return chaseErr
