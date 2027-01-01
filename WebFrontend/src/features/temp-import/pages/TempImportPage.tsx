@@ -128,9 +128,9 @@ export function TempImportPage() {
     ]);
   };
 
-  const start = (scopeToken: string, startFresh: boolean) =>
+  const start = (scopeToken: string, startFresh: boolean, reviewOnly=false) =>
     void action.run(async () => {
-      const result = await post<{ jobId: string }>("/api/v1/temp-import/runs",{scopeToken,startFresh});
+      const result = await post<{ jobId: string }>("/api/v1/temp-import/runs",reviewOnly ? {scopeToken,startFresh,reviewOnly} : {scopeToken,startFresh});
       client.setQueryData<Summary>(["temp-import-run", result.jobId], previousRun => previousRun ?? { runId: result.jobId, state: "queued" });
       updateLocation({ run: result.jobId, group: null, status: null, offset: null });
       await Promise.all([
@@ -182,7 +182,7 @@ export function TempImportPage() {
       />
       <ReviewNextLink />
       {preflight && <Dialog title="检查入库范围" presentation="sheet" onClose={() => setPreflight(false)}>
-        <p className="break-all">扫描 {manualPath} 的直属文件。能唯一对应订阅已播缺集且无冲突的文件会自动入库，其他文件和子目录保留在原处。</p>
+        <p className="break-all">扫描 {manualPath} 的直属文件。先核对后入库，或直接入库：唯一匹配且无冲突的文件会自动入库。子目录保留在原处。</p>
         <Button type="button" variant="ghost" disabled={sources.isFetching} onClick={() => void sources.refetch()}>
           {sources.isFetching ? "正在读取目录…" : "仅读取一级目录"}
         </Button>
@@ -197,6 +197,10 @@ export function TempImportPage() {
         {sources.data?.resumeExisting && sources.data.root === manualPath && <p role="status">将从失败阶段恢复原作业。</p>}
         <div className="button-row dialog-footer">
           <Button variant="outline" type="button" onClick={() => setPreflight(false)}>取消</Button>
+          <Button variant="outline" type="button" disabled={action.busy || live || !manualPath || sources.isFetching ||
+            !!sources.error || !sources.data?.scopeToken || sources.data.root !== manualPath}
+            onClick={() => { if (!sources.data?.scopeToken || sources.data.root !== manualPath) return;
+              setPreflight(false); start(sources.data.scopeToken,true,true); }}>先核对再入库</Button>
           <Button type="button" disabled={action.busy || live || !manualPath || sources.isFetching ||
             !!sources.error || !sources.data?.scopeToken || sources.data.root !== manualPath}
             onClick={() => { if (!sources.data?.scopeToken || sources.data.root !== manualPath) return;
@@ -279,8 +283,8 @@ export function TempImportPage() {
                         {group.reason ? ` · ${group.reason}` : ""}
                       </p>
                     </div>
-                    {group.readOnly ? null : canonical && group.canImport == null &&
-                    ["needs_identification", "recycle"].includes(group.status) &&
+                    {group.readOnly ? null : canonical && runId===summary.data?.runId &&
+                    (group.canChoose === true || group.canImport == null && ["needs_identification", "recycle"].includes(group.status)) &&
                     params.get("pending") !== `import:${runId}:${group.groupId}` ? (
                       <Button asChild variant="outline"><Link
                         to={decisionHref(`import:${runId}:${group.groupId}`)}

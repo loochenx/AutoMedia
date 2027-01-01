@@ -40,3 +40,6 @@ var RuntimeConsoleNotice string
 
 //go:embed asset_authority.sql
 var AssetAuthority string
+
+//go:embed runtime_manual_review.sql
+var RuntimeManualReview string

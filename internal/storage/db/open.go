@@ -34,7 +34,7 @@ func OpenDualStore(ctx context.Context, dataDir string) (*DualStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open core.db: %w", err)
 	}
-	runtimePool, err := openSinglePool(ctx, "runtime", runtimePath, schema.RuntimeV1+"\n"+schema.RuntimeTelegram+"\n"+schema.RuntimeGapReceipts+"\n"+schema.RuntimeJobHistory+"\n"+schema.RuntimeResourceSources+"\n"+schema.RuntimeConsoleNotice, 512)
+	runtimePool, err := openSinglePool(ctx, "runtime", runtimePath, schema.RuntimeV1+"\n"+schema.RuntimeTelegram+"\n"+schema.RuntimeGapReceipts+"\n"+schema.RuntimeJobHistory+"\n"+schema.RuntimeResourceSources+"\n"+schema.RuntimeConsoleNotice+"\n"+schema.RuntimeManualReview, 512)
 	if err != nil {
 		_ = corePool.Close(ctx)
 		return nil, fmt.Errorf("open runtime.db: %w", err)

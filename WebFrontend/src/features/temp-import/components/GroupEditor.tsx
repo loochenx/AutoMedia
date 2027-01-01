@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { api, post } from "../../../api";
 import { useActionFeedback } from "../../../hooks";
 import { ActionNotice, ErrorState, Loading, useConfirm } from "../../../shared/ui";
+import { ManualAssignment } from "./ManualAssignment";
 import type { TempImportGroupDetail as Detail } from "../../../types";
 
 // Only the server can attest a retained file and exact native coordinate.
@@ -53,6 +54,7 @@ export function GroupEditor({runId,groupId,onChanged}: {
     </div>)}
     {canImport&&<Button disabled={action.busy} onClick={()=>submit(false)}>本组入库</Button>}
     {canRetry&&<Button variant="outline" disabled={action.busy} onClick={()=>submit(true)}>重试未执行项</Button>}
-    {!canImport&&!canRetry&&group.status!=="imported"&&group.status!=="queued"&&<p className="muted">当前没有可安全提交的操作。请核对原记录。</p>}
+    {group.canChoose===true&&file&&Number.isSafeInteger(group.revision)&&<ManualAssignment key={group.revision} path={path} revision={group.revision!} fileId={file.fileId} options={group.options??[]} retryChoice={group.retryChoice} existingChoice={canImport||canRetry} onChanged={async()=>{await onChanged();await detail.refetch()}}/>}
+    {!canImport&&!canRetry&&group.canChoose!==true&&group.status!=="imported"&&group.status!=="queued"&&<p className="muted">当前没有可安全提交的操作。请核对原记录。</p>}
   </div>;
 }

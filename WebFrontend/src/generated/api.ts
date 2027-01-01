@@ -3592,6 +3592,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/temp-import/runs/{run_id}/groups/{group_id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Review exact manual import file and canonical target */
+        post: operations["manual_import_review_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/temp-import/runs/{run_id}/groups/{group_id}/retry": {
         parameters: {
             query?: never;
@@ -6147,6 +6164,11 @@ export interface components {
             historicalTransfer?: boolean;
             /** Id */
             id: string;
+            importGroup?: {
+                groupId: string;
+                phase: string;
+                runId: string;
+            };
             /** Kind */
             kind: string;
             /** Lastreceivecheckedat */
@@ -6836,6 +6858,39 @@ export interface components {
              * @constant
              */
             authenticated: false;
+        };
+        ManualImportChoice: {
+            episode: number;
+            kind: string;
+            season: number;
+            subscriptionId: string;
+            tmdbId: number;
+        };
+        ManualImportOption: {
+            kind: string;
+            season: number;
+            subscriptionId: string;
+            title: string;
+            tmdbId: number;
+        };
+        ManualImportReviewRequest: {
+            episode: number;
+            fileId: string;
+            kind: string;
+            retry?: boolean;
+            revision: number;
+            season: number;
+            subscriptionId: string;
+            tmdbId: number;
+        };
+        ManualImportReviewResult: {
+            episode: number;
+            expiresAt: number;
+            fileName: string;
+            planToken: string;
+            season: number;
+            targetTitle: string;
+            tmdbId: number;
         };
         /** MessageArchiveProof */
         MessageArchiveProof: {
@@ -8668,6 +8723,8 @@ export interface components {
         };
         /** StartRun */
         StartRun: {
+            /** @default false */
+            reviewOnly?: boolean;
             /** Scopetoken */
             scopeToken: string;
             /**
@@ -9875,6 +9932,7 @@ export interface components {
         };
         /** TempImportGroup */
         TempImportGroup: {
+            canChoose?: boolean;
             /** Canimport */
             canImport?: boolean;
             /** Canretry */
@@ -9903,6 +9961,7 @@ export interface components {
         };
         /** TempImportGroupDetail */
         TempImportGroupDetail: {
+            canChoose?: boolean;
             /** Canimport */
             canImport?: boolean;
             /** Canretry */
@@ -9919,10 +9978,12 @@ export interface components {
             groupId: string;
             /** Jobid */
             jobId?: string | null;
+            options?: components["schemas"]["ManualImportOption"][] | null;
             /** Query */
             query: string;
             /** Reason */
             reason?: string | null;
+            retryChoice?: components["schemas"]["ManualImportChoice"] | null;
             /** Revision */
             revision: number;
             selection?: components["schemas"]["TempImportSelection"] | null;
@@ -10518,6 +10579,8 @@ export interface components {
             revision: number;
             season: number;
             tmdbId: number;
+        } | {
+            planToken: string;
         };
         /** VideoSizeCollectionRequest */
         VideoSizeCollectionRequest: {
@@ -18106,23 +18169,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
-            202: {
+            /** @description Historical preview is read-only; use current import run */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -18148,6 +18200,13 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Historical receipt known but details unavailable */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -18175,23 +18234,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Historical preview is read-only; use current import run */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -18371,6 +18419,56 @@ export interface operations {
                     "application/json": components["schemas"]["TempImportGroupImportResult"];
                 };
             };
+            /** @description Unverified, expired, or changed scope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    manual_import_review_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualImportReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualImportReviewResult"];
+                };
+            };
+            /** @description Unverified, expired, or changed scope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -18406,6 +18504,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TempImportGroupRetryResult"] | components["schemas"]["AsyncJobAccepted"];
                 };
+            };
+            /** @description Unverified, expired, or changed scope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

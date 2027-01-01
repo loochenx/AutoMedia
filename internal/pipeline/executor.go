@@ -85,6 +85,7 @@ type BatchExecutionRequest struct {
 	BeforeReceive  func(context.Context) error
 	BeforeMove     func(context.Context) error
 	SelectedFiles  map[string]storage.RemoteFile
+	ManualDecision *ManualDecision
 	// OnEpisodeDelivered is invoked immediately after each episode's STRM is written so DB state stays consistent on partial failure.
 	OnEpisodeDelivered func(ctx context.Context, del DeliveredEpisode) error
 	// Optional subscription-only gate: local evidence, no provider calls.
@@ -203,6 +204,10 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			}
 		}
 	}()
+	// Manual decisions are local-adopt-only, exact leaf assignments.
+	if req.ManualDecision != nil && (req.Mode != storage.AcquireLocalAdopt || len(req.Targets) != 1 || len(req.SelectedFiles) != 1 || req.ManualDecision.Validate == nil) {
+		return res, ErrTargetScopeChanged
+	}
 	// Validate the entire plan before recording intent or contacting 115.
 	for _, target := range req.Targets {
 		name := target.FormalFilenameBase
@@ -222,6 +227,20 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			return false, fmt.Errorf("%w: local historical evidence unavailable", storage.ErrShareSelectionUnproven)
 		}
 		if needed {
+			// The history fence requires exact share selection because a share
+			// might receive held episodes elsewhere in the same work. A confirmed
+			// single existing inbox leaf never receives a share. This exception
+			// still proves the canonical target, file and current order scope.
+			if req.Mode == storage.AcquireLocalAdopt && req.ManualDecision != nil {
+				for ep, file := range req.SelectedFiles {
+					decided, ok := req.decidedCoordinate(ctx, file)
+					target, found := req.Targets[ep]
+					if !ok || decided != ep || !found || req.ValidateTarget == nil || req.ValidateTarget(ctx, target) != nil {
+						return false, storage.ErrShareSelectionUnproven
+					}
+				}
+				return false, nil
+			}
 			if _, ok := e.acquirer.(storage.SelectedShareAcquirer); !ok || req.Mode != storage.AcquireShareReceive {
 				return false, storage.ErrShareSelectionUnproven
 			}
@@ -540,6 +559,13 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 				RawText:      f.Path,
 			})
 		}
+		if req.ManualDecision != nil {
+			ep, ok := req.decidedCoordinate(ctx, f)
+			if !ok {
+				return res, ErrTargetScopeChanged
+			}
+			resolved = identity.ResolveResult{Matched: true, CanonicalEpisodeID: ep}
+		}
 		if !resolved.Matched {
 			res.SkippedFiles = append(res.SkippedFiles, f.Name)
 			continue
@@ -620,6 +646,11 @@ func (e *Executor) deliverFiles(ctx context.Context, req BatchExecutionRequest, 
 			}
 			if err := mount.destination(localSTRM); err != nil {
 				return err
+			}
+			if req.ManualDecision != nil {
+				if ep, ok := req.decidedCoordinate(c, f); !ok || ep != target.CanonicalEpisodeID {
+					return ErrTargetScopeChanged
+				}
 			}
 			if req.BeforeMove != nil {
 				if err := req.BeforeMove(c); err != nil {
@@ -844,8 +875,18 @@ func (e *Executor) adoptInbox(ctx context.Context, req BatchExecutionRequest, re
 	if err != nil {
 		return fail(err)
 	}
+	seenIDs := map[string]bool{}
+	for _, f := range files {
+		if f.RemoteID != "" && seenIDs[f.RemoteID] {
+			return fail(ErrTargetScopeChanged)
+		}
+		seenIDs[f.RemoteID] = true
+	}
 	for _, f := range files {
 		ep, ok := ManualCoordinate(req.WorkCtx, f)
+		if req.ManualDecision != nil {
+			ep, ok = req.decidedCoordinate(ctx, f)
+		}
 		expected, selected := req.SelectedFiles[ep]
 		if !ok || !selected || expected.RemoteID != f.RemoteID || expected.ParentID != f.ParentID || expected.Name != f.Name || expected.SizeBytes != f.SizeBytes || f.ProviderMeta["pickcode"] == "" || expected.ProviderMeta["pickcode"] != f.ProviderMeta["pickcode"] {
 			continue

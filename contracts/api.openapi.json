@@ -6218,6 +6218,25 @@
             "title": "Id",
             "type": "string"
           },
+          "importGroup": {
+            "properties": {
+              "groupId": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "runId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "runId",
+              "groupId",
+              "phase"
+            ],
+            "type": "object"
+          },
           "kind": {
             "title": "Kind",
             "type": "string"
@@ -8783,6 +8802,133 @@
           "authenticated"
         ],
         "title": "LogoutResult",
+        "type": "object"
+      },
+      "ManualImportChoice": {
+        "properties": {
+          "episode": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "season": {
+            "type": "integer"
+          },
+          "subscriptionId": {
+            "type": "string"
+          },
+          "tmdbId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "subscriptionId",
+          "kind",
+          "tmdbId",
+          "season",
+          "episode"
+        ],
+        "type": "object"
+      },
+      "ManualImportOption": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "season": {
+            "type": "integer"
+          },
+          "subscriptionId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tmdbId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "subscriptionId",
+          "kind",
+          "tmdbId",
+          "season",
+          "title"
+        ],
+        "type": "object"
+      },
+      "ManualImportReviewRequest": {
+        "properties": {
+          "episode": {
+            "type": "integer"
+          },
+          "fileId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "retry": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "season": {
+            "type": "integer"
+          },
+          "subscriptionId": {
+            "type": "string"
+          },
+          "tmdbId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "subscriptionId",
+          "kind",
+          "tmdbId",
+          "season",
+          "episode",
+          "revision",
+          "fileId"
+        ],
+        "type": "object"
+      },
+      "ManualImportReviewResult": {
+        "properties": {
+          "episode": {
+            "type": "integer"
+          },
+          "expiresAt": {
+            "type": "integer"
+          },
+          "fileName": {
+            "type": "string"
+          },
+          "planToken": {
+            "type": "string"
+          },
+          "season": {
+            "type": "integer"
+          },
+          "targetTitle": {
+            "type": "string"
+          },
+          "tmdbId": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "planToken",
+          "expiresAt",
+          "fileName",
+          "targetTitle",
+          "tmdbId",
+          "season",
+          "episode"
+        ],
         "type": "object"
       },
       "MessageArchiveProof": {
@@ -14951,6 +15097,10 @@
       },
       "StartRun": {
         "properties": {
+          "reviewOnly": {
+            "default": false,
+            "type": "boolean"
+          },
           "scopeToken": {
             "maxLength": 100,
             "minLength": 1,
@@ -19677,6 +19827,9 @@
       "TempImportGroup": {
         "additionalProperties": true,
         "properties": {
+          "canChoose": {
+            "type": "boolean"
+          },
           "canImport": {
             "title": "Canimport",
             "type": "boolean"
@@ -19764,6 +19917,9 @@
       "TempImportGroupDetail": {
         "additionalProperties": true,
         "properties": {
+          "canChoose": {
+            "type": "boolean"
+          },
           "canImport": {
             "title": "Canimport",
             "type": "boolean"
@@ -19809,6 +19965,19 @@
             ],
             "title": "Jobid"
           },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ManualImportOption"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "query": {
             "title": "Query",
             "type": "string"
@@ -19823,6 +19992,16 @@
               }
             ],
             "title": "Reason"
+          },
+          "retryChoice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManualImportChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "revision": {
             "title": "Revision",
@@ -21695,36 +21874,52 @@
         "type": "object"
       },
       "VerifiedImportGroupCommand": {
-        "additionalProperties": false,
-        "properties": {
-          "episode": {
-            "type": "integer"
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "episode": {
+                "type": "integer"
+              },
+              "fileId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer"
+              },
+              "season": {
+                "type": "integer"
+              },
+              "tmdbId": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "tmdbId",
+              "kind",
+              "season",
+              "episode",
+              "fileId"
+            ],
+            "type": "object"
           },
-          "fileId": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "revision": {
-            "type": "integer"
-          },
-          "season": {
-            "type": "integer"
-          },
-          "tmdbId": {
-            "type": "integer"
+          {
+            "additionalProperties": false,
+            "properties": {
+              "planToken": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "planToken"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "revision",
-          "tmdbId",
-          "kind",
-          "season",
-          "episode",
-          "fileId"
-        ],
-        "type": "object"
+        ]
       },
       "VideoSizeCollectionRequest": {
         "properties": {
@@ -33415,23 +33610,8 @@
           }
         },
         "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+          "410": {
+            "description": "Historical preview is read-only; use current import run"
           }
         },
         "summary": "Start Preview"
@@ -33480,6 +33660,9 @@
             },
             "description": "Successful Response"
           },
+          "410": {
+            "description": "Historical receipt known but details unavailable"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -33519,23 +33702,8 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+          "410": {
+            "description": "Historical preview is read-only; use current import run"
           }
         },
         "summary": "Apply Preview"
@@ -33805,6 +33973,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "Unverified, expired, or changed scope"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -33817,6 +33988,67 @@
           }
         },
         "summary": "Import Group"
+      }
+    },
+    "/api/v1/temp-import/runs/{run_id}/groups/{group_id}/plan": {
+      "post": {
+        "operationId": "manual_import_review_plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "title": "Group Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualImportReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManualImportReviewResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Unverified, expired, or changed scope"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Review exact manual import file and canonical target"
       }
     },
     "/api/v1/temp-import/runs/{run_id}/groups/{group_id}/retry": {
@@ -33870,6 +34102,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "Unverified, expired, or changed scope"
           },
           "422": {
             "content": {
