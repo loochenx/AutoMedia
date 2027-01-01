@@ -227,6 +227,20 @@ func (e *Executor) ExecuteBatch(ctx context.Context, req BatchExecutionRequest) 
 			return false, fmt.Errorf("%w: local historical evidence unavailable", storage.ErrShareSelectionUnproven)
 		}
 		if needed {
+			// The history fence requires exact share selection because a share
+			// might receive held episodes elsewhere in the same work. A confirmed
+			// single existing inbox leaf never receives a share. This exception
+			// still proves the canonical target, file and current order scope.
+			if req.Mode == storage.AcquireLocalAdopt && req.ManualDecision != nil {
+				for ep, file := range req.SelectedFiles {
+					decided, ok := req.decidedCoordinate(ctx, file)
+					target, found := req.Targets[ep]
+					if !ok || decided != ep || !found || req.ValidateTarget == nil || req.ValidateTarget(ctx, target) != nil {
+						return false, storage.ErrShareSelectionUnproven
+					}
+				}
+				return false, nil
+			}
 			if _, ok := e.acquirer.(storage.SelectedShareAcquirer); !ok || req.Mode != storage.AcquireShareReceive {
 				return false, storage.ErrShareSelectionUnproven
 			}

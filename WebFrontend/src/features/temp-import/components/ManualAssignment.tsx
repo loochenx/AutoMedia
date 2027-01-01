@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { post } from "../../../api";
 import { useActionFeedback } from "../../../hooks";
 import { ActionNotice, useConfirm } from "../../../shared/ui";
@@ -39,19 +40,19 @@ export function ManualAssignment({ path, revision, fileId, options, retryChoice,
   return <div className="temp-import-detail">
     {confirm.element}
     <ActionNotice feedback={action.feedback}/>
-    <label>目标订阅<NativeSelect aria-label="目标订阅" value={sub} disabled={!!retryChoice||action.busy} onChange={e=>{
+    <Label>目标订阅<NativeSelect aria-label="目标订阅" value={sub} disabled={!!retryChoice||action.busy} onChange={e=>{
       const option=options.find(o=>o.subscriptionId===e.target.value);
       setSub(e.target.value);setTmdb(option?String(option.tmdbId):"");
       setSeason(option?(option.kind==="movie"?"0":String(option.season||1)):"");setEpisode(option?.kind==="movie"?"0":"");
     }}>
       <option value="">请选择订阅</option>
       {options.map(o=><option key={o.subscriptionId} value={o.subscriptionId}>{o.title}{o.season>0?" · 第"+o.season+"季":""}</option>)}
-    </NativeSelect></label>
+    </NativeSelect></Label>
     {selected && <>
-      <label>TMDB 编号<Input aria-label="TMDB 编号" inputMode="numeric" value={tmdb} disabled={!!retryChoice||action.busy} onChange={e=>setTmdb(e.target.value)}/></label>
+      <Label>TMDB 编号<Input aria-label="TMDB 编号" inputMode="numeric" value={tmdb} disabled={!!retryChoice||action.busy} onChange={e=>setTmdb(e.target.value)}/></Label>
       {selected.kind==="tv"&&<>
-        <label>季<Input aria-label="季" inputMode="numeric" value={season} disabled={!!retryChoice||action.busy} onChange={e=>setSeason(e.target.value)}/></label>
-        <label>集<Input aria-label="集" inputMode="numeric" value={episode} disabled={!!retryChoice||action.busy} onChange={e=>setEpisode(e.target.value)}/></label>
+        <Label>季<Input aria-label="季" inputMode="numeric" value={season} disabled={!!retryChoice||action.busy} onChange={e=>setSeason(e.target.value)}/></Label>
+        <Label>集<Input aria-label="集" inputMode="numeric" value={episode} disabled={!!retryChoice||action.busy} onChange={e=>setEpisode(e.target.value)}/></Label>
       </>}
     </>}
     <Button disabled={!valid||action.busy} onClick={plan}>{retryChoice?"核对原重试目标":"核对入库目标"}</Button>

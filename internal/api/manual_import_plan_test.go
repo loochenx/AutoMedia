@@ -19,18 +19,21 @@ import (
 )
 
 func TestExplicitManualAssignmentRealMockDelivery(t *testing.T) {
-	runManualAssignmentFixture(t, false, false, false)
+	runManualAssignmentFixture(t, false, false, false, false)
 }
 func TestExplicitManualAssignmentUncertainMoveNeverRetries(t *testing.T) {
-	runManualAssignmentFixture(t, true, false, false)
+	runManualAssignmentFixture(t, true, false, false, false)
 }
 func TestExplicitManualAssignmentReviewKnownFile(t *testing.T) {
-	runManualAssignmentFixture(t, false, true, false)
+	runManualAssignmentFixture(t, false, true, false, false)
 }
 func TestExplicitManualAssignmentPreflightOnlyRetry(t *testing.T) {
-	runManualAssignmentFixture(t, false, false, true)
+	runManualAssignmentFixture(t, false, false, true, false)
 }
-func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, preflight bool) {
+func TestExplicitManualAssignmentOtherEpisodeOfProtectedWork(t *testing.T) {
+	runManualAssignmentFixture(t, false, false, false, true)
+}
+func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, preflight, historical bool) {
 	s, d, c, csrf := settingsHTTP(t)
 	jc := jobcenter.New(jobcenter.DefaultConfig())
 	jc.Start(1, 1)
@@ -47,6 +50,12 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
  INSERT INTO media_episode(id,work_id,season_number,episode_number,air_date) VALUES('tv:1:S01E01','tv:1',1,1,'2020-01-01'),('tv:1:S01E02','tv:1',1,2,'2020-01-01'),('tv:1:S01E03','tv:1',1,3,'2020-01-01');
  INSERT INTO work_external_anchor(id,primary_work_id,provider,external_id,state,title,created_at,updated_at) VALUES('anchor','tv:1','tmdb_alias','17','active','alias','x','x');
  INSERT INTO episode_redirect(id,anchor_id,alias_provider,alias_external_id,alias_season,alias_episode,canonical_episode_id,state,updated_at) VALUES('redirect','anchor','tmdb_alias','17',2,8,'tv:1:S01E02','active','x')`)
+	if historical {
+		// Exact finite pair means the held episode stays protected without
+		// freezing the entire work. No protection is deleted to allow E02.
+		core(`INSERT INTO episode_redirect(id,anchor_id,alias_provider,alias_external_id,alias_season,alias_episode,canonical_episode_id,state,updated_at) VALUES('held-pair','anchor','tmdb_alias','17',2,9,'tv:1:S01E03','active','x');
+		INSERT INTO migration_episode_evidence(subscription_id,subscription_created,work_id,season_number,episode_number,air_date,hold) VALUES('old','2020-01-01T00:00:00Z','tv:1',1,3,'2020-01-01',1)`)
+	}
 	var lists, moves, receives atomic.Int32
 	var movedFile atomic.Value
 	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +65,7 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 		case "/files":
 			lists.Add(1)
 			name := "unclear.E9999.720p.mkv"
-			if reviewKnown {
+			if reviewKnown || historical {
 				name = "fixture.S01E01.720p.mkv"
 			}
 			fmt.Fprintf(w, `{"state":true,"data":[{"fid":"001","cid":"71","pc":"pc-secret","n":%q,"s":1000},{"fid":"002","cid":"71","pc":"pc-secret2","n":"unrelated.E9999.1080p.mkv","s":2000},{"fid":"003","cid":"71","pc":"pc-old","n":"old-unknown.mkv","s":3000}]}`, name)
@@ -147,10 +156,12 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 	if p.PlanToken == "" || p.Episode != 2 || p.Season != 1 || p.TMDBID != 1 {
 		t.Fatal(raw)
 	}
-	// A mapping edit invalidates a preview; no 115 operation is needed.
-	core("UPDATE episode_redirect SET canonical_episode_id='tv:1:S01E03',updated_at='y' WHERE id='redirect'")
-	req("POST", path+"/import", fmt.Sprintf(`{"planToken":%q}`, p.PlanToken), 409)
-	core("UPDATE episode_redirect SET canonical_episode_id='tv:1:S01E02',updated_at='z' WHERE id='redirect'")
+	// Mapping modification remains a distinct adversarial fixture.
+	if !historical {
+		core("UPDATE episode_redirect SET canonical_episode_id='tv:1:S01E03',updated_at='y' WHERE id='redirect'")
+		req("POST", path+"/import", fmt.Sprintf(`{"planToken":%q}`, p.PlanToken), 409)
+		core("UPDATE episode_redirect SET canonical_episode_id='tv:1:S01E02',updated_at='z' WHERE id='redirect'")
+	}
 	// Exact target/alias and account frozen again.
 	raw = plan(17, 2, 8, false, 200)
 	json.Unmarshal([]byte(raw), &p)
@@ -254,13 +265,19 @@ func runManualAssignmentFixture(t *testing.T, unknownMove, reviewKnown, prefligh
 	if inbox := req("GET", "reviews/inbox?decisionId=import:"+run+":1", "", 200); !strings.Contains(inbox, `"total":0`) {
 		t.Fatal(inbox)
 	}
-	core("INSERT INTO migration_episode_evidence(subscription_id,subscription_created,work_id,season_number,episode_number,air_date,hold) VALUES('old','2020-01-01T00:00:00Z','tv:1',1,3,'2020-01-01',1)")
+	core("INSERT OR IGNORE INTO migration_episode_evidence(subscription_id,subscription_created,work_id,season_number,episode_number,air_date,hold) VALUES('old','2020-01-01T00:00:00Z','tv:1',1,3,'2020-01-01',1)")
 	path = "temp-import/runs/" + run + "/groups/2"
 	json.Unmarshal([]byte(req("GET", path, "", 200)), &v)
 	req("POST", path+"/plan", fmt.Sprintf(`{"revision":%d,"fileId":"2","subscriptionId":"sub","kind":"tv","tmdbId":1,"season":1,"episode":3,"retry":false}`, v.Revision), 409)
 	req("POST", path+"/plan", fmt.Sprintf(`{"revision":%d,"fileId":"2","subscriptionId":"sub","kind":"tv","tmdbId":1,"season":1,"episode":2,"retry":false}`, v.Revision), 409)
 	if moves.Load() != 1 {
 		t.Fatal("blocked target moved")
+	}
+	if historical {
+		var holds int
+		if err := d.Core.ReadDB().QueryRow("SELECT count(*) FROM migration_episode_evidence WHERE hold=1 AND work_id='tv:1' AND season_number=1 AND episode_number=3").Scan(&holds); err != nil || holds != 1 {
+			t.Fatal("hold changed", holds, err)
+		}
 	}
 	// Legacy evidence lacking provider binding remains readable and non-actionable.
 	tgExec(t, s, `INSERT INTO job_run(id,job_kind,lane,status,payload_json,created_at,updated_at) VALUES('legacy-import','temp_import_run','express','succeeded','{"groups":[{"groupId":"same-old","folder":"fiction","status":"selection_required","fileCount":1}]}','x','x')`)

@@ -102,6 +102,11 @@ func inboxSourceKey(e *importCandidate) string {
 	hash := sha256.Sum256([]byte(e.Binding + "\x00" + strings.TrimSpace(e.File.RemoteID)))
 	return "inbox:res_" + hex.EncodeToString(hash[:8])
 }
+func (s *Server) importWorkHasHistory(c context.Context, workID string) (bool, error) {
+	var held bool
+	err := s.store.Core.ReadDB().QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM historical_episode_protection WHERE work_id=?)`, workID).Scan(&held)
+	return held, err
+}
 func (s *Server) verifiedImportCandidate(c context.Context, e *importCandidate) (importGroupView, error) {
 	var v importGroupView
 	if e == nil || e.Binding == "" || e.Root == "" || e.File.RemoteID == "" || e.File.ParentID == "" || e.File.IsDir || e.File.SizeBytes <= 0 || e.File.ProviderMeta["pickcode"] == "" {
@@ -114,6 +119,9 @@ func (s *Server) verifiedImportCandidate(c context.Context, e *importCandidate) 
 	work, _, err := s.orch.ManualWork(c, e.SubscriptionID)
 	if err != nil || work.WorkID != e.WorkID {
 		return v, errors.New("订阅或作品已变化")
+	}
+	if held, err := s.importWorkHasHistory(c, work.WorkID); err != nil || held {
+		return v, errors.New("该作品需逐文件明确确认")
 	}
 	ep, ok := pipeline.ManualCoordinate(work, e.File)
 	if !ok || ep != e.EpisodeID {

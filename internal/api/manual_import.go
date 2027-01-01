@@ -183,7 +183,8 @@ func (s *Server) runImport(c context.Context, files []storage.RemoteFile, bindin
 		if len(matches[i]) == 1 {
 			m := matches[i][0]
 			for ep := range m.Files {
-				if counts[ep] != 1 || reviewOnly {
+				held, historyErr := s.importWorkHasHistory(c, m.WorkID)
+				if counts[ep] != 1 || reviewOnly || held || historyErr != nil {
 					g.Reason = "请核对已识别文件"
 					if counts[ep] != 1 {
 						g.Reason = "存在多个版本；选择一个已核对文件"
