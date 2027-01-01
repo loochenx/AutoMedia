@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"automedia/internal/adapter/storage"
+	"automedia/internal/adapter/strm"
 	"automedia/internal/pipeline"
 	"automedia/internal/proxy"
 	"context"
@@ -107,13 +108,27 @@ func (o *Orchestrator) ConfirmFile(c context.Context, order, tr, version, taskVe
 			}
 		}()
 		deps := o.getDelivery()
+		if deps.Executor == nil {
+			return nil, pipeline.ErrTargetScopeChanged
+		}
+		rootPin, err := deps.Executor.PinStorageRoot()
+		if err != nil {
+			return nil, err
+		}
+		defer rootPin.Close()
 		w, _, err := o.ManualWork(ctx, req.Sub)
 		if err != nil || w.WorkID != req.Work {
 			return nil, pipeline.ErrTargetScopeChanged
 		}
+		if err := rootPin.CheckIdentity(); err != nil {
+			return nil, err
+		}
 		files, err := deps.Executor.InspectOriginal(ctx, tr, req.Dir, req.CID)
 		if err != nil {
 			return nil, errors.New("无法核对原目录")
+		}
+		if err := rootPin.CheckIdentity(); err != nil {
+			return nil, err
 		}
 		var found storage.RemoteFile
 		for _, v := range files {
@@ -125,6 +140,8 @@ func (o *Orchestrator) ConfirmFile(c context.Context, order, tr, version, taskVe
 			return nil, pipeline.ErrTargetScopeChanged
 		}
 		b := pipeline.BatchExecutionRequest{WorkCtx: w, SourceOrigin: "manual", TransferID: tr, PlayBaseURL: deps.PlayBaseURL, Targets: map[string]pipeline.EpisodeOrderTarget{req.Episode: req.Target},
+			StorageRoot:         rootPin,
+			StorageBindingValid: func() bool { return o.getDelivery() == deps },
 			ValidateTarget: func(c context.Context, t pipeline.EpisodeOrderTarget) error {
 				if !o.eligibleMissingEpisode(c, req.Sub, req.Work, req.Episode) {
 					return pipeline.ErrTargetScopeChanged
@@ -143,7 +160,18 @@ func (o *Orchestrator) ConfirmFile(c context.Context, order, tr, version, taskVe
 				return proxy.BuildSTRMURL(base, path, f.Pickcode, deps.DriveID, key)
 			}
 		}
-		if err := deps.Executor.DeliverVerified(ctx, b, found); err != nil {
+		err = deps.Executor.DeliverVerified(ctx, b, found)
+		rootErr := rootPin.CheckIdentity()
+		if rootErr == nil && o.getDelivery() != deps {
+			rootErr = strm.ErrRootChanged
+		}
+		err = errors.Join(err, rootErr)
+		if err != nil {
+			if errors.Is(err, strm.ErrRootChanged) {
+				if e := o.unverifyDeliveryRoot(ctx, w.WorkID, tr, deps.AccountBinding); e != nil {
+					return nil, errors.Join(err, e)
+				}
+			}
 			return nil, errors.New("原文件未能完成入库，请核对获取记录")
 		}
 		phase = "done"

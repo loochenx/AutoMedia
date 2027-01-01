@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 // ErrDestinationConflict covers a pre-existing target (including dangling
@@ -15,18 +16,23 @@ import (
 // It is not authority to erase a file, infer a delivery or retry a transfer.
 var ErrDestinationConflict = errors.New("STRM 目标已有文件或目录未核实，已保护原文件")
 
-// destination uses an open filesystem root, not a lexical prefix check alone.
-// In particular, an attacker-controlled symlink beneath the configured NAS
-// mount cannot redirect our write outside that mount.
-type destination struct {
-	root *os.Root
-	rel  string
+// ErrRootChanged is also a destination conflict, but after an accepted
+// transfer it must freeze the original intent, not permit a fresh attempt.
+var ErrRootChanged = fmt.Errorf("%w: 本地媒体根目录身份已变化", ErrDestinationConflict)
+
+// PinnedRoot is opened once for the whole delivery. Its descriptor confines
+// IO; the live pathname comparison ensures we never accept a replacement
+// mount at the same configured name. An observed mismatch is irreversible
+// for this execution, even if the original pathname is later restored.
+type PinnedRoot struct {
+	path     string
+	root     *os.Root
+	identity os.FileInfo
+	changed  atomic.Bool
 }
 
-func openDestination(rootPath, targetPath string) (*destination, error) {
-	rel, err := filepath.Rel(rootPath, targetPath)
-	if err != nil || !filepath.IsAbs(rootPath) || !filepath.IsAbs(targetPath) ||
-		!filepath.IsLocal(rel) || rel == "." || filepath.Ext(rel) != ".strm" {
+func OpenPinnedRoot(rootPath string) (*PinnedRoot, error) {
+	if !filepath.IsAbs(rootPath) {
 		return nil, ErrDestinationConflict
 	}
 	info, err := os.Lstat(rootPath)
@@ -37,26 +43,72 @@ func openDestination(rootPath, targetPath string) (*destination, error) {
 	if err != nil {
 		return nil, ErrDestinationConflict
 	}
-	opened, err := root.Stat(".")
-	if err != nil || !os.SameFile(info, opened) {
+	p := &PinnedRoot{path: rootPath, root: root, identity: info}
+	if err = p.CheckIdentity(); err != nil {
 		root.Close()
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *PinnedRoot) Close() error { return p.root.Close() }
+
+// MatchesPath prevents reusing a pinned plan with a different effective root.
+func (p *PinnedRoot) MatchesPath(path string) bool { return p.path == path }
+
+func (p *PinnedRoot) CheckIdentity() error {
+	if p.changed.Load() {
+		return ErrRootChanged
+	}
+	current, err := os.Lstat(p.path)
+	opened, rootErr := p.root.Stat(".")
+	if err != nil || rootErr != nil || !current.IsDir() || !os.SameFile(p.identity, current) || !os.SameFile(p.identity, opened) {
+		p.changed.Store(true)
+		return ErrRootChanged
+	}
+	return nil
+}
+
+type destination struct {
+	mount *PinnedRoot
+	root  *os.Root
+	rel   string
+}
+
+func (p *PinnedRoot) destination(targetPath string) (*destination, error) {
+	if err := p.CheckIdentity(); err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(p.path, targetPath)
+	if err != nil || !filepath.IsAbs(targetPath) || !filepath.IsLocal(rel) || rel == "." || filepath.Ext(rel) != ".strm" {
 		return nil, ErrDestinationConflict
 	}
-	return &destination{root: root, rel: rel}, nil
+	return &destination{mount: p, root: p.root, rel: rel}, nil
 }
 
 // CheckDestination performs a read-only preflight. Missing descendants are
 // permissible; a missing root itself may mean a detached NAS mount.
 func CheckDestination(rootPath, targetPath string) error {
-	d, err := openDestination(rootPath, targetPath)
+	p, err := OpenPinnedRoot(rootPath)
 	if err != nil {
 		return err
 	}
-	defer d.root.Close()
+	defer p.Close()
+	return p.CheckDestination(targetPath)
+}
+
+func (p *PinnedRoot) CheckDestination(targetPath string) error {
+	d, err := p.destination(targetPath)
+	if err != nil {
+		return err
+	}
 	return d.check(false)
 }
 
 func (d *destination) check(createDirs bool) error {
+	if err := d.mount.CheckIdentity(); err != nil {
+		return err
+	}
 	parent := "."
 	parts := strings.Split(filepath.Dir(d.rel), string(filepath.Separator))
 	for _, part := range parts {
@@ -64,7 +116,10 @@ func (d *destination) check(createDirs bool) error {
 		info, err := d.root.Lstat(parent)
 		if errors.Is(err, os.ErrNotExist) {
 			if !createDirs {
-				return nil
+				return d.mount.CheckIdentity()
+			}
+			if err := d.mount.CheckIdentity(); err != nil {
+				return err
 			}
 			// Mkdir with a root-relative pathname is protected against symlink
 			// escapes even if another process changes an earlier component.
@@ -81,7 +136,7 @@ func (d *destination) check(createDirs bool) error {
 	if _, err := d.root.Lstat(d.rel); !errors.Is(err, os.ErrNotExist) {
 		return ErrDestinationConflict
 	}
-	return nil
+	return d.mount.CheckIdentity()
 }
 
 // WriteNewWithDigest publishes an entire new STRM, never replacing existing
@@ -89,11 +144,26 @@ func (d *destination) check(createDirs bool) error {
 // unlike Rename, Link fails if another writer has claimed the name. Filesystems
 // without hard-link support fail closed (no copying/rename overwrite fallback).
 func WriteNewWithDigest(rootPath, targetPath, targetURL string) (string, error) {
-	d, err := openDestination(rootPath, targetPath)
+	p, err := OpenPinnedRoot(rootPath)
 	if err != nil {
 		return "", err
 	}
-	defer d.root.Close()
+	defer p.Close()
+	return p.WriteNewWithDigest(targetPath, targetURL)
+}
+
+func (p *PinnedRoot) WriteNewWithDigest(targetPath, targetURL string) (digest string, resultErr error) {
+	// Even an otherwise routine path error must not hide a root switch.
+	defer func() {
+		if err := p.CheckIdentity(); err != nil {
+			digest = ""
+			resultErr = errors.Join(resultErr, err)
+		}
+	}()
+	d, err := p.destination(targetPath)
+	if err != nil {
+		return "", err
+	}
 	if err := d.check(true); err != nil {
 		return "", err
 	}
@@ -117,6 +187,9 @@ func WriteNewWithDigest(rootPath, targetPath, targetURL string) (string, error) 
 		return "", err
 	}
 	tmp := fmt.Sprintf(".automedia-strm-%x.tmp", random)
+	if err := p.CheckIdentity(); err != nil {
+		return "", err
+	}
 	file, err := parent.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return "", fmt.Errorf("create temp strm: %w", err)
@@ -129,11 +202,17 @@ func WriteNewWithDigest(rootPath, targetPath, targetURL string) (string, error) 
 	defer func() {
 		// Do not remove another process's file if our randomly named
 		// staging entry has been exchanged while the writer was running.
+		if p.CheckIdentity() != nil {
+			return
+		}
 		info, err := parent.Lstat(tmp)
 		if err == nil && os.SameFile(created, info) {
 			_ = parent.Remove(tmp)
 		}
 	}()
+	if err := p.CheckIdentity(); err != nil {
+		return "", err
+	}
 	content := strings.TrimSpace(targetURL) + "\n"
 	if _, err = file.WriteString(content); err != nil {
 		return "", fmt.Errorf("write temp strm: %w", err)
@@ -163,8 +242,14 @@ func WriteNewWithDigest(rootPath, targetPath, targetURL string) (string, error) 
 	if err != nil || !staged.Mode().IsRegular() || !os.SameFile(written, staged) {
 		return "", ErrDestinationConflict
 	}
+	if err := p.CheckIdentity(); err != nil {
+		return "", err
+	}
 	if err = d.root.Link(filepath.Join(relDir, tmp), d.rel); err != nil {
 		return "", fmt.Errorf("%w: %v", ErrDestinationConflict, err)
+	}
+	if err := p.CheckIdentity(); err != nil {
+		return "", err
 	}
 	// Flush the directory entry before handing any evidence to the ledger.
 	// If the filesystem cannot provide this guarantee, retain the file for
@@ -184,6 +269,9 @@ func WriteNewWithDigest(rootPath, targetPath, targetURL string) (string, error) 
 	published, err := d.root.Lstat(d.rel)
 	if err != nil || !published.Mode().IsRegular() || !os.SameFile(written, published) {
 		return "", ErrDestinationConflict
+	}
+	if err := p.CheckIdentity(); err != nil {
+		return "", err
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(content))), nil
 }

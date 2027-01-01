@@ -1,8 +1,11 @@
 package pipeline
 
 import (
+	"automedia/internal/adapter/strm"
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -260,5 +263,67 @@ func TestMalformedDestinationStopsBeforeAcquisition(t *testing.T) {
 		if err != pathmap.ErrOutsideRoot {
 			t.Fatal(dir, err)
 		}
+	}
+}
+
+func TestMountReplacedDuringPlanValidationNeverContactsProvider(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "nas")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := pathmap.NewResolver(pathmap.Config{CloudTempRoot: "/Temp", CloudLibraryRoot: "/Media", LocalSTRMRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewExecutor(nil, nil, nil, paths, nil, nil, nil, nil)
+	res, err := e.ExecuteBatch(t.Context(), BatchExecutionRequest{
+		Targets: map[string]EpisodeOrderTarget{"ep": {FormalDirPath: "/Media/folder", FormalFilenameBase: "episode"}},
+		RequireExactShareFiles: func(context.Context) (bool, error) {
+			if e := os.Rename(root, root+".previous"); e != nil {
+				return false, e
+			}
+			return false, os.Mkdir(root, 0700)
+		},
+	})
+	if !errors.Is(err, strm.ErrRootChanged) || res.TransferState != TransferPreparing {
+		t.Fatal(res, err)
+	}
+}
+
+func TestRootReplacementAfterDeliveryCallbackNeverCleans(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "nas")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := pathmap.NewResolver(pathmap.Config{CloudTempRoot: "/Temp", CloudLibraryRoot: "/Media", LocalSTRMRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeStorage()
+	acq := &fakeAcquirer{store: f, files: []storage.RemoteFile{{RemoteID: "f", Name: "Fixture S01E01.mkv"}}}
+	e := NewExecutor(f, acq, pan115.NewCoordinator(0, nil), paths, nil, nil, nil, nil)
+	calls := 0
+	res, err := e.ExecuteBatch(t.Context(), BatchExecutionRequest{
+		TransferID: "tr", IdempotencyKey: "key", Mode: storage.AcquireShareReceive, WorkCtx: identity.WorkContext{WorkID: "tv:1", Title: "Fixture"}, PlayBaseURL: "/play",
+		Targets: map[string]EpisodeOrderTarget{"tv:1:S01E01": {OrderID: "ord", CanonicalEpisodeID: "tv:1:S01E01", FormalDirPath: "/Media/folder", FormalFilenameBase: "episode"}},
+		OnEpisodeDelivered: func(_ context.Context, d DeliveredEpisode) error {
+			calls++
+			if e := d.CheckStorageBinding(); e != nil {
+				return e
+			}
+			if e := os.Rename(root, root+".previous"); e != nil {
+				return e
+			}
+			return os.Mkdir(root, 0700)
+		},
+	})
+	if !errors.Is(err, strm.ErrRootChanged) || res.TransferState != TransferUnknownRemote || len(res.Delivered) != 0 || calls != 1 || len(f.moved) != 1 || len(f.deletedDirs) != 0 {
+		t.Fatal(res, err, calls, f.moved, f.deletedDirs)
+	}
+	if b, e := os.ReadFile(filepath.Join(root+".previous", "folder", "episode.strm")); e != nil || string(b) != "/play/f\n" {
+		t.Fatal("real historic file not retained", string(b), e)
+	}
+	if _, e := os.Stat(filepath.Join(root, "folder", "episode.strm")); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("retargeted", e)
 	}
 }

@@ -101,3 +101,55 @@ func TestDestinationProtectsUserFileAndSymlinkPaths(t *testing.T) {
 		t.Fatal("detached root recreated")
 	}
 }
+
+func TestPinnedRootRejectsSameNameReplacementAndLatches(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "library")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p, err := OpenPinnedRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	target := filepath.Join(root, "episode.strm")
+	if err := p.CheckDestination(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, root+".previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.CheckDestination(target); !errors.Is(err, ErrRootChanged) {
+		t.Fatal("replacement accepted", err)
+	}
+	if d, err := p.WriteNewWithDigest(target, "fixture"); d != "" || !errors.Is(err, ErrRootChanged) {
+		t.Fatal("write retargeted", d, err)
+	}
+	for _, path := range []string{target, filepath.Join(root+".previous", "episode.strm")} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("published into changed root", path, err)
+		}
+	}
+	if err := os.Rename(root, root+".replacement"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root+".previous", root); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.CheckIdentity(); !errors.Is(err, ErrRootChanged) {
+		t.Fatal("observed loss was cleared", err)
+	}
+	// Only a new, independently admitted operation may pin a restored root.
+	newP, err := OpenPinnedRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer newP.Close()
+	if d, err := newP.WriteNewWithDigest(target, "fixture"); d == "" || err != nil {
+		t.Fatal("stable independent root", d, err)
+	}
+}

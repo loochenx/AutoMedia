@@ -420,6 +420,12 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 		recycleRoot = "/MediaRecycle"
 	}
 
+	// Keep the mount observed while building this plan across every candidate
+	// attempt; a later same-name directory does not admit a fresh transfer.
+	rootPin, rootErr := deps.Executor.PinStorageRoot()
+	if rootPin != nil {
+		defer rootPin.Close()
+	}
 	// Infer existing show directory from core.db media_asset so new episodes land in the exact same folder.
 	layout, err := o.workLayout(ctx, workCtx, mediaType, category, year, cloudLibRoot, deps.Executor)
 	if err != nil {
@@ -501,6 +507,16 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 		}
 	}()
 
+	if rootErr == nil {
+		rootErr = rootPin.CheckIdentity()
+	}
+	if rootErr != nil {
+		for ep, ord := range orderIDs {
+			o.finishOrder(context.Background(), ord, ep, "waiting_user", "local_strm_conflict", "STRM 目录未核实，未提交转存，请检查媒体目录")
+			reviewSet[ep] = true
+		}
+		return 0, rootErr
+	}
 	// Attempt up to 5 distinct candidate share links to skip expired shares while bounding 115 API usage.
 	maxAttempts := 5
 	if len(shareHits) < maxAttempts {
@@ -508,6 +524,7 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 	}
 	totalDelivered := 0
 	var lastFailure error
+	committedTransfers := map[string]bool{}
 
 	for attempt := 0; attempt < maxAttempts && len(targets) > 0; attempt++ {
 		if !o.isSubscriptionActive(ctx, subID) {
@@ -573,7 +590,11 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 			}
 		}
 
-		batchReq := pipeline.BatchExecutionRequest{SelectedFiles: manual.Files,
+		// Persist per-episode receipt immediately, but defer claiming task
+		// success until the executor has finished the root/cleanup fence.
+		persisted := map[string]pipeline.DeliveredEpisode{}
+		batchReq := pipeline.BatchExecutionRequest{SelectedFiles: manual.Files, StorageRoot: rootPin,
+			StorageBindingValid: func() bool { return o.getDelivery() == deps },
 			BeforeMove: func(c context.Context) error {
 				if deps.AccountBinding == "" || manual.Inbox {
 					return nil
@@ -640,10 +661,7 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 					slog.Warn("failed to persist delivered media_asset", "episode", del.CanonicalEpisodeID, "error", err)
 					return err
 				}
-				deliveredSet[del.CanonicalEpisodeID] = true
-				delete(targets, del.CanonicalEpisodeID)
-				o.finishOrder(cbCtx, del.OrderID, del.CanonicalEpisodeID, "succeeded", "", "已自动转存并写入 STRM")
-				totalDelivered++
+				persisted[del.CanonicalEpisodeID] = del
 				return nil
 			},
 		}
@@ -668,6 +686,44 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 			ranking.record(workCtx.WorkID, hit)
 		}
 		batchRes, err := deps.Executor.ExecuteBatch(ctx, batchReq)
+		// The plan keeps its descriptor through the handoff from the executor
+		// to runtime settlement, so a mount change here cannot claim success.
+		rootErr := rootPin.CheckIdentity()
+		if rootErr == nil && o.getDelivery() != deps {
+			rootErr = strm.ErrRootChanged
+		}
+		if rootErr != nil {
+			err = errors.Join(err, rootErr)
+			switch batchRes.TransferState {
+			case pipeline.TransferReady, pipeline.TransferCleaned, pipeline.TransferPolling:
+				batchRes.TransferState = pipeline.TransferUnknownRemote
+				if e := NewSQLiteIntentStore(o.store).MarkTransferState(context.WithoutCancel(ctx), transferID, pipeline.TransferUnknownRemote, rootErr.Error()); e != nil {
+					err = errors.Join(err, e)
+				}
+			}
+		}
+		if errors.Is(err, strm.ErrRootChanged) {
+			// A historical receipt committed before a later root loss must
+			// survive, but it is not proof of a live mounted inventory.
+			committedTransfers[transferID] = true
+			for tr := range committedTransfers {
+				if e := o.unverifyDeliveryRoot(ctx, workCtx.WorkID, tr, deps.AccountBinding); e != nil {
+					slog.Error("failed to mark root-lost asset unverified", "transfer", tr, "error", e)
+					err = errors.Join(err, e)
+				}
+			}
+			totalDelivered = 0
+		} else {
+			// Non-root partial errors still settle the episodes whose real
+			// receipt committed, preserving existing partial delivery behavior.
+			for _, del := range persisted {
+				committedTransfers[transferID] = true
+				deliveredSet[del.CanonicalEpisodeID] = true
+				delete(targets, del.CanonicalEpisodeID)
+				o.finishOrder(ctx, del.OrderID, del.CanonicalEpisodeID, "succeeded", "", "已自动转存并写入 STRM")
+				totalDelivered++
+			}
+		}
 		if err == nil && batchRes.TransferState == pipeline.TransferCleaned && len(batchRes.Delivered) == 0 {
 			lastFailure = fmt.Errorf("转存文件未匹配目标分集")
 		}
