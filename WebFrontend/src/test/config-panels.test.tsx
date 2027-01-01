@@ -115,7 +115,7 @@ describe("Telegram 频道面板", () => {
     expect(await screen.findByText("本地访问码回填完成")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "手动复核" }));
     expect(await screen.findByText("本地访问码复核完成")).toBeInTheDocument();
-    expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => init?.method === "POST").map(([url]) => url)).toEqual([
+    expect(vi.mocked(fetch).mock.calls.filter(([_url, init]) => init?.method === "POST").map(([url]) => url)).toEqual([
       "/api/v1/telegram/access-codes/backfill", "/api/v1/telegram/access-codes/reconcile",
     ]);
   });
