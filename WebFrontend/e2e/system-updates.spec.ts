@@ -534,38 +534,93 @@ test("旧检查注明实际时间，主动重查前不声称实时最新，再�
   expect(posts).toEqual(["/api/v1/system/updates/check"]);
 });
 
-test("页面脚本 525 后原地址恢复，不自动刷新或重发更新操作", async ({ page }) => {
-  const url = "/system/updates?return=maintenance#notes";
-  let broken = true, documents = 0, failures = 0;
-  const writes: string[] = [];
-  page.on("request", req => {
-    if (req.resourceType() === "document" && req.isNavigationRequest()) documents++;
-    if (req.method() !== "GET" && req.url().includes("/api/v1/")) writes.push(req.method());
+// Actual compiled route chunk, not an API error. The original URL stays
+// unavailable even in the next document, modeling the WebKit trace where it
+// remained negatively cached and was never fetched a second time.
+async function updatesChunkFault(page: import("@playwright/test").Page, allowAlternate:()=>boolean) {
+  const attempts:URL[]=[];
+  const writes:string[]=[];
+  let documents=0, updateReads=0;
+  page.on("request", req=>{
+    if(req.resourceType()==="document" && req.isNavigationRequest())documents++;
+    if(req.method()!=="GET" && req.url().includes("/api/v1/"))writes.push(req.method());
   });
-  await page.route("**/api/v1/**", route => {
-    const path = new URL(route.request().url()).pathname;
-    const json = path.endsWith("/auth/session") ? { authenticated:true, csrfToken:"fixture" }
-      : path === "/api/v1/system/updates" ? { available:true,connected:true,updateMode:"nas",suiteVersion:"v7.4.1" } : {items:[]};
+  await page.route("**/api/v1/**", route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/system/updates") updateReads++;
+    const json=path.endsWith("/auth/session")?{authenticated:true,csrfToken:"fixture"}
+      :path==="/api/v1/system/updates"?{available:true,connected:true,updateMode:"nas",suiteVersion:"v7.4.1"}:{items:[]};
     return route.fulfill({json});
   });
-  await page.route(/\/assets\/SystemUpdatesPage-[^/]+\.js(?:\?.*)?$/, route => {
-    if (!broken) return route.continue();
-    failures++;
+  await page.route(/\/assets\/SystemUpdatesPage-[\w-]{8}\.js(?:\?.*)?$/, route=>{
+    const asset=new URL(route.request().url());
+    attempts.push(asset);
+    if(asset.searchParams.has("am_retry") && allowAlternate())return route.continue();
     return route.fulfill({status:525,contentType:"text/plain",body:"fixture: static asset unavailable"});
   });
+  return {attempts,writes,documents:()=>documents,updateReads:()=>updateReads};
+}
+function assertSameChunk(attempts:URL[], alternateCount:number) {
+  expect(attempts.length).toBeGreaterThanOrEqual(1+alternateCount);
+  const first=attempts[0];
+  expect(first.search).toBe("");
+  expect(attempts.every(asset=>asset.origin===first.origin && asset.pathname===first.pathname)).toBe(true);
+  const alternate=attempts.filter(asset=>asset.searchParams.has("am_retry"));
+  expect(alternate).toHaveLength(alternateCount);
+  const keys=alternate.map(asset=>{
+    expect([...asset.searchParams.keys()]).toEqual(["am_retry"]);
+    const key=asset.searchParams.get("am_retry");
+    expect(key).toMatch(/^[a-f0-9]{32}$/);
+    return key;
+  });
+  expect(new Set(keys).size).toBe(alternateCount);
+}
+
+test("页面脚本 525 后原位恢复：只点击一次、同一构建模块、没有业务重发", async({page})=>{
+  let allowed=false;
+  const fault=await updatesChunkFault(page,()=>allowed);
+  const url="/system/updates?return=maintenance#notes";
   await page.goto(url);
-  const retry = page.getByRole("button", {name:"重试加载"});
+  const retry=page.getByRole("button",{name:"重试加载"});
   await expect(retry).toBeVisible();
-  expect(failures).toBeGreaterThan(0);
+  expect(fault.updateReads()).toBe(0);
+  assertSameChunk(fault.attempts,0);
+  allowed=true;
   await retry.click();
-  const reload = page.getByRole("button", {name:"刷新当前页"});
-  await expect(reload).toBeVisible();
-  expect(documents).toBe(1);
-  expect(new URL(page.url()).pathname + new URL(page.url()).search + new URL(page.url()).hash).toBe(url);
-  broken = false;
-  await reload.click();
   await expect(page.getByText("运行版本 v7.4.1")).toBeVisible();
-  expect(documents).toBe(2);
-  expect(new URL(page.url()).pathname + new URL(page.url()).search + new URL(page.url()).hash).toBe(url);
-  expect(writes).toEqual([]);
+  assertSameChunk(fault.attempts,1);
+  await expect(page.getByRole("button",{name:"重试加载"})).toHaveCount(0);
+  expect(fault.documents()).toBe(1);
+  expect(new URL(page.url()).pathname+new URL(page.url()).search+new URL(page.url()).hash).toBe(url);
+  expect(fault.writes).toEqual([]);
+});
+
+test("页面脚本 525 后原地址恢复，不自动刷新或重发更新操作", async ({page})=>{
+  let allowed=false;
+  const fault=await updatesChunkFault(page,()=>allowed);
+  const url="/system/updates?return=maintenance#notes";
+  await page.goto(url);
+  const retry=page.getByRole("button",{name:"重试加载"});
+  const reload=page.getByRole("button",{name:"刷新当前页"});
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(reload).toBeVisible();
+  assertSameChunk(fault.attempts,1);
+  expect(fault.documents()).toBe(1);
+  expect(fault.updateReads()).toBe(0);
+  expect(new URL(page.url()).pathname+new URL(page.url()).search+new URL(page.url()).hash).toBe(url);
+  allowed=true;
+  await reload.click();
+  // The original URL is still unavailable intentionally (or cached). No
+  // automatic execution/reload loop: only a new explicit click can recover it.
+  await expect(retry).toBeVisible();
+  expect(fault.documents()).toBe(2);
+  expect(fault.updateReads()).toBe(0);
+  assertSameChunk(fault.attempts,1);
+  await retry.click();
+  await expect(page.getByText("运行版本 v7.4.1")).toBeVisible();
+  assertSameChunk(fault.attempts,2);
+  expect(fault.documents()).toBe(2);
+  expect(new URL(page.url()).pathname+new URL(page.url()).search+new URL(page.url()).hash).toBe(url);
+  expect(fault.writes).toEqual([]);
 });

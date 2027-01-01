@@ -35,20 +35,21 @@ function RefreshScreen({ style = false }: { style?: boolean }) {
   </section>;
 }
 
-export function lazyScreen<F extends FunctionComponent<never>>(load: () => Promise<F>, sharedStyle?: string) {
+export function lazyScreen<F extends FunctionComponent<never>>(load: () => Promise<F>, sharedStyle?: string, retryLoad?: () => Promise<F>) {
   type Props = Parameters<F> extends [] ? object : NonNullable<Parameters<F>[0]>;
   let recovered: FunctionComponent<Props> | null = null;
   let inFlight: Promise<void> | null = null;
+  let alternateFailure: { error: unknown } | null = null;
   const styleBlocked = () => sharedStyle !== undefined && failedStyles.has(sharedStyle);
   const StyleRecovery = () => <RefreshScreen style />;
-  async function loadOneScreen(): Promise<FunctionComponent<Props>> {
+  async function loadOneScreen(retrying: boolean): Promise<FunctionComponent<Props>> {
     if (styleBlocked()) return StyleRecovery;
     // Scope the Vite preload listener to this import; never prevent the default
     // rejection. Verify the exact error object, not just its display text.
     const listener = (event: Event) => recordStyleError(event);
     window.addEventListener("vite:preloadError", listener);
     try {
-      const component = await load() as FunctionComponent<Props>;
+      const component = await (retrying && retryLoad ? retryLoad() : load()) as FunctionComponent<Props>;
       return styleBlocked() ? StyleRecovery : component;
     } catch (error) {
       if (isStyleFailure(error)) return StyleRecovery;
@@ -57,12 +58,12 @@ export function lazyScreen<F extends FunctionComponent<never>>(load: () => Promi
       window.removeEventListener("vite:preloadError", listener);
     }
   }
-  function loadScreen(): Promise<FunctionComponent<Props>> {
-    if (!sharedStyle) return loadOneScreen();
+  function loadScreen(retrying = false): Promise<FunctionComponent<Props>> {
+    if (!sharedStyle) return loadOneScreen(retrying);
     // Vite skips a stylesheet as soon as another import starts loading it.
     // Serialize imports in this documented shared-style group, including a
     // route change while the first import is still unresolved.
-    const current = (styleRequests.get(sharedStyle) ?? Promise.resolve()).then(loadOneScreen);
+    const current = (styleRequests.get(sharedStyle) ?? Promise.resolve()).then(() => loadOneScreen(retrying));
     const settled = current.then(() => undefined, () => undefined);
     styleRequests.set(sharedStyle, settled);
     return current.finally(() => {
@@ -70,21 +71,29 @@ export function lazyScreen<F extends FunctionComponent<never>>(load: () => Promi
     });
   }
   function retryImport() {
-    return inFlight ??= loadScreen().then(screen => { recovered = screen; })
-      .finally(() => { inFlight = null; });
+    if (alternateFailure) return Promise.reject(alternateFailure.error);
+    return inFlight ??= loadScreen(true).then(screen => { recovered = screen; }, error => {
+      // An alternate executable URL is attempted at most once per document,
+      // even if a user navigates away and back while it is failing.
+      if (retryLoad) alternateFailure = {error};
+      throw error;
+    }).finally(() => { inFlight = null; });
   }
 
   function Recovery(props: Props) {
     const [state, setState] = useState<"idle" | "loading" | "failed" | "ready" | { error: unknown }>("idle");
     if (typeof state === "object") throw state.error;
     if (recovered) return createElement(recovered, props);
+    if (alternateFailure && !isModuleFetchFailure(alternateFailure.error)) throw alternateFailure.error;
+    if (alternateFailure) return <RefreshScreen />;
     if (styleBlocked()) return <StyleRecovery />;
     if (state === "failed") return <RefreshScreen />;
     return <section className="empty" role="alert" aria-busy={state === "loading"}>
       <p>页面资源未能加载</p>
       <Button variant="outline" type="button" disabled={state === "loading"} onClick={() => {
-        // Browsers may cache rejected module URLs until document reload. Make
-        // one user-initiated attempt in place before offering a manual reload.
+        // Failed modules can stay cached even after reload (WebKit). Only
+        // explicitly equipped routes have a verified alternate URL. Other
+        // routes retain the regular single in-place attempt.
         setState("loading");
         void retryImport().then(() => setState("ready"), error =>
           setState(isModuleFetchFailure(error) ? "failed" : { error }));

@@ -122,3 +122,51 @@ it.each([true,false])("共享样式尚未加载时从 A 切换到 B；后者等�
     expect(b).toHaveBeenCalledTimes(1);
   }
 });
+
+it("构建绑定的备用加载器只由显式操作启动，不重新调用原加载器",async()=>{
+  const initial=vi.fn<()=>Promise<typeof content>>().mockRejectedValue(network());
+  const alternate=vi.fn<()=>Promise<typeof content>>().mockResolvedValue(content);
+  const Page=lazyScreen(initial,undefined,alternate);
+  const view=()=> <Suspense fallback="加载中"><Page name="更新页"/></Suspense>;
+  render(view());
+  const button=await screen.findByRole("button",{name:"重试加载"});
+  expect(initial).toHaveBeenCalledTimes(1);
+  expect(alternate).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  expect(await screen.findByText("更新页")).toBeInTheDocument();
+  expect(initial).toHaveBeenCalledTimes(1);
+  expect(alternate).toHaveBeenCalledTimes(1);
+  cleanup();
+  render(view());
+  expect(await screen.findByText("更新页")).toBeInTheDocument();
+  expect(alternate).toHaveBeenCalledTimes(1);
+});
+it("备用模块仍失败，离开再进入不继续生成新的执行 URL",async()=>{
+  const initial=vi.fn<()=>Promise<typeof content>>().mockRejectedValue(network());
+  const alternate=vi.fn<()=>Promise<typeof content>>().mockRejectedValue(network());
+  const Page=lazyScreen(initial,undefined,alternate);
+  const view=()=> <Suspense fallback="加载中"><Page name="未到达"/></Suspense>;
+  render(view());
+  fireEvent.click(await screen.findByRole("button",{name:"重试加载"}));
+  expect(await screen.findByRole("button",{name:"刷新当前页"})).toBeInTheDocument();
+  cleanup();
+  render(view());
+  expect(await screen.findByRole("button",{name:"刷新当前页"})).toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"重试加载"})).toBeNull();
+  expect(initial).toHaveBeenCalledTimes(1);
+  expect(alternate).toHaveBeenCalledTimes(1);
+});
+it("真正的业务渲染异常和样式 preload 失败均不调用备用执行 URL",async()=>{
+  const log=vi.spyOn(console,"error").mockImplementation(()=>{});
+  try{
+    const alternate=vi.fn<()=>Promise<typeof content>>().mockResolvedValue(content);
+    const Bad=lazyScreen(async()=>function Broken(){throw network();},undefined,alternate);
+    render(<TestBoundary><Suspense fallback="加载中"><Bad name="未到达"/></Suspense></TestBoundary>);
+    expect(await screen.findByText("业务错误")).toBeInTheDocument();
+    cleanup();
+    const Style=lazyScreen(()=>Promise.reject(failedStylesheet("/assets/altRecovery-a1B2c3D4.css")),undefined,alternate);
+    render(<Suspense fallback="加载中"><Style name="未到达"/></Suspense>);
+    expect(await screen.findByText("页面样式未能加载")).toBeInTheDocument();
+    expect(alternate).not.toHaveBeenCalled();
+  } finally {log.mockRestore();}
+});

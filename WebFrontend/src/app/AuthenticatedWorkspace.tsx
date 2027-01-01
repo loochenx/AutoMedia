@@ -1,4 +1,5 @@
 import { lazyScreen } from "@/app/lazyScreen";
+import { retryModuleUrl, systemUpdatesAsset } from "@/app/recoveryAssets";
 import { Loading } from "@/shared/ui/Feedback";
 import { Component, type ErrorInfo, type ReactNode, Suspense } from "react";
 import { type Location, Navigate, Route, Routes, useLocation } from "react-router-dom";
@@ -39,7 +40,13 @@ const SubscriptionsPage = lazyScreen(() => import("../features/subscriptions/pag
 const TmdbDetailPage = lazyScreen(() => import("../features/subscriptions/pages/TmdbDetailPage").then(module => module.TmdbDetailPage));
 const SystemStatusPage = lazyScreen(() => import("../features/system/pages/ManagePage").then(module => module.SystemStatusPage));
 const SystemLogsPage = lazyScreen(() => import("../features/system/pages/ManagePage").then(module => module.SystemLogsPage));
-const SystemUpdatesPage = lazyScreen(() => import("../features/system/pages/SystemUpdatesPage").then(module => module.SystemUpdatesPage));
+const loadSystemUpdatesPage = () => import("../features/system/pages/SystemUpdatesPage").then(module => module.SystemUpdatesPage);
+const SystemUpdatesPage = lazyScreen(loadSystemUpdatesPage, undefined, async () => {
+  if (!systemUpdatesAsset) return loadSystemUpdatesPage();
+  const url = retryModuleUrl(systemUpdatesAsset, "SystemUpdatesPage");
+  const module = await import(/* @vite-ignore */ url) as typeof import("../features/system/pages/SystemUpdatesPage");
+  return module.SystemUpdatesPage;
+});
 const AddSubscriptionPage = lazyScreen(() => import("../features/subscriptions/pages/AddSubscriptionPage").then(module => module.AddSubscriptionPage));
 
 registerSectionPrefetch("/system/updates", (client) => {
