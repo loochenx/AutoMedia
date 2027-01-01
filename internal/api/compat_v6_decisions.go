@@ -87,40 +87,11 @@ func (s *Server) resolveTaskContext(ctx context.Context, taskID string) (v6TaskC
 		return v6TaskContext{}, false
 	}
 
-	var tc v6TaskContext
-	if s.store.Runtime != nil {
-		err := s.store.Runtime.ReadDB().QueryRowContext(ctx, `
-			SELECT id, work_id, canonical_episode_id, trigger_type, trigger_ref_id, lane, stage, status,
-			       selected_resource_id, failure_code, failure_reason, retry_count, created_at, updated_at
-			FROM acquisition_order`+lookupOrderSQL, taskID, taskID, taskID).Scan(
-			&tc.ID, &tc.WorkID, &tc.CanonicalEpisodeID, &tc.TriggerType, &tc.TriggerRefID,
-			&tc.Lane, &tc.Stage, &tc.Status, &tc.SelectedResourceID, &tc.FailureCode,
-			&tc.FailureReason, &tc.RetryCount, &tc.CreatedAt, &tc.UpdatedAt,
-		)
-		if err == nil {
-			tc.HasOrderRow = true
-		}
+	tc, err := s.readPersistedOrder(ctx, taskID)
+	if err == nil {
+		return tc, true
 	}
-
 	if s.store.Core != nil {
-		if tc.HasOrderRow {
-			_ = s.store.Core.ReadDB().QueryRowContext(ctx,
-				`SELECT title, primary_tmdb_id FROM media_work WHERE id = ?`, tc.WorkID,
-			).Scan(&tc.WorkTitle, &tc.TMDBID)
-			_ = s.store.Core.ReadDB().QueryRowContext(ctx,
-				`SELECT season_number, episode_number FROM media_episode WHERE id = ?`, tc.CanonicalEpisodeID,
-			).Scan(&tc.Season, &tc.Episode)
-			if tc.TriggerRefID != "" {
-				tc.SubscriptionID = tc.TriggerRefID
-			} else {
-				_ = s.store.Core.ReadDB().QueryRowContext(ctx,
-					`SELECT id FROM subscription WHERE work_id = ? AND status != 'archived' ORDER BY created_at DESC LIMIT 1`,
-					tc.WorkID,
-				).Scan(&tc.SubscriptionID)
-			}
-			return tc, true
-		}
-
 		// Fallback: treat taskId as canonical_episode_id (e.g. from /subscriptions/gaps)
 		var workID, workTitle string
 		var tmdbID, sn, en int
@@ -157,10 +128,45 @@ func (s *Server) resolveTaskContext(ctx context.Context, taskID string) (v6TaskC
 		}
 	}
 
-	if tc.HasOrderRow {
-		return tc, true
-	}
 	return v6TaskContext{}, false
+}
+
+// Tracking must distinguish absent orders from SQL failures; a catalog-only
+// episode may project a task in the UI but is not evidence of an acquisition.
+func (s *Server) readPersistedOrder(ctx context.Context, taskID string) (v6TaskContext, error) {
+	var tc v6TaskContext
+	if s.store == nil || s.store.Runtime == nil {
+		return tc, errJobStoreUnavailable
+	}
+	err := s.store.Runtime.ReadDB().QueryRowContext(ctx, `
+			SELECT id, work_id, canonical_episode_id, trigger_type, trigger_ref_id, lane, stage, status,
+			       selected_resource_id, failure_code, failure_reason, retry_count, created_at, updated_at
+			FROM acquisition_order`+lookupOrderSQL, taskID, taskID, taskID).Scan(
+		&tc.ID, &tc.WorkID, &tc.CanonicalEpisodeID, &tc.TriggerType, &tc.TriggerRefID,
+		&tc.Lane, &tc.Stage, &tc.Status, &tc.SelectedResourceID, &tc.FailureCode,
+		&tc.FailureReason, &tc.RetryCount, &tc.CreatedAt, &tc.UpdatedAt,
+	)
+	if err != nil {
+		return tc, err
+	}
+	tc.HasOrderRow = true
+	if s.store.Core != nil {
+		_ = s.store.Core.ReadDB().QueryRowContext(ctx,
+			`SELECT title, primary_tmdb_id FROM media_work WHERE id = ?`, tc.WorkID,
+		).Scan(&tc.WorkTitle, &tc.TMDBID)
+		_ = s.store.Core.ReadDB().QueryRowContext(ctx,
+			`SELECT season_number, episode_number FROM media_episode WHERE id = ?`, tc.CanonicalEpisodeID,
+		).Scan(&tc.Season, &tc.Episode)
+		if tc.TriggerRefID != "" {
+			tc.SubscriptionID = tc.TriggerRefID
+		} else {
+			_ = s.store.Core.ReadDB().QueryRowContext(ctx,
+				`SELECT id FROM subscription WHERE work_id = ? AND status != 'archived' ORDER BY created_at DESC LIMIT 1`,
+				tc.WorkID,
+			).Scan(&tc.SubscriptionID)
+		}
+	}
+	return tc, nil
 }
 
 func (s *Server) formatTaskObject(tc v6TaskContext) map[string]any {

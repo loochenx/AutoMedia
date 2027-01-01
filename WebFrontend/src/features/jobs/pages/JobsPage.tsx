@@ -286,11 +286,7 @@ function JobsQueuePage({ section, summary }: { section?: "inbox" | "queue"; summ
     });
   };
   const clearCompleted = () => void action.run(async () => {
-    const result = await post<{
-      deletedJobs: number;
-      hiddenMediaTasks: number;
-      clearedAt: string;
-    }>("/api/v1/jobs/clear-completed");
+    const result = await post<components["schemas"]["ClearJobHistoryResponse"]>("/api/v1/jobs/clear-completed");
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["jobs"] }),
       queryClient.invalidateQueries({ queryKey: ["job-summary"] }),
@@ -300,14 +296,14 @@ function JobsQueuePage({ section, summary }: { section?: "inbox" | "queue"; summ
     ]);
     return result;
   }, (result) => {
-    const total = result.deletedJobs + result.hiddenMediaTasks;
+    const total = result.hiddenJobs;
     return total
-      ? `已清理 ${total} 个任务，媒体历史保留`
+      ? `已从列表隐藏 ${total} 条记录`
       : "暂无已完成任务";
   });
   const clearFailed = () => {
     void action.run(async () => {
-      const result = await post<components["schemas"]["ClearFailedResponse"]>("/api/v1/jobs/clear-failed");
+      const result = await post<components["schemas"]["ClearJobHistoryResponse"]>("/api/v1/jobs/clear-failed");
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["jobs"] }),
         queryClient.invalidateQueries({ queryKey: ["job"] }),
@@ -318,10 +314,7 @@ function JobsQueuePage({ section, summary }: { section?: "inbox" | "queue"; summ
       ]);
       return result;
     }, (result) => {
-      const media = result.hiddenMediaTasks || 0;
-      return media
-        ? `已清除 ${result.deletedJobs + media} 条失败记录，媒体历史与重试能力保留`
-        : `已删除 ${result.deletedJobs} 条失败记录`;
+      return result.hiddenJobs ? `已从列表隐藏 ${result.hiddenJobs} 条失败记录` : "暂无失败记录";
     });
   };
   const currentReturn = location.pathname + (params.size ? "?" + params : "");
@@ -353,7 +346,7 @@ function JobsQueuePage({ section, summary }: { section?: "inbox" | "queue"; summ
             disabled: action.busy || !!summary.error || !summary.data?.clearableCount,
             onSelect: () => confirmation.ask({
               title: "清理已完成记录",
-              message: `清理约 ${summary.data?.clearableCount || 0} 条已完成记录？不限当前筛选。系统作业记录会删除，媒体与媒体历史保留。`,
+              message: `从列表隐藏 ${summary.data?.clearableCount || 0} 条已完成记录？不限当前筛选，操作详情和入库记录保留。`,
               confirmLabel: "确认清理",
               onConfirm: clearCompleted,
             }),
@@ -367,7 +360,7 @@ function JobsQueuePage({ section, summary }: { section?: "inbox" | "queue"; summ
             disabled: action.busy || !summary.data?.clearableFailedCount,
             onSelect: () => confirmation.ask({
               title: "清除失败记录",
-              message: `清除 ${summary.data?.clearableFailedCount || 0} 条失败记录？待核对的转存、媒体历史和重试能力会保留。系统作业记录删除后不可重试。`,
+              message: `从列表隐藏 ${summary.data?.clearableFailedCount || 0} 条失败记录？作业详情、转存记录和原有重试入口保留。`,
               confirmLabel: "确认清除",
               onConfirm: clearFailed,
             }),

@@ -4444,10 +4444,14 @@ export interface components {
              */
             state: "scheduled" | "checked" | "superseded";
         };
-        /** ClearFailedResponse */
-        ClearFailedResponse: {
+        /** ClearJobHistoryResponse */
+        ClearJobHistoryResponse: {
+            /** Clearedat */
+            clearedAt: string;
             /** Deletedjobs */
             deletedJobs: number;
+            /** Hiddenjobs */
+            hiddenJobs: number;
             /** Hiddenmediatasks */
             hiddenMediaTasks: number;
         } & {
@@ -12566,7 +12570,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ClearJobHistoryResponse"];
                 };
             };
         };
@@ -12586,7 +12590,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ClearFailedResponse"];
+                    "application/json": components["schemas"]["ClearJobHistoryResponse"];
                 };
             };
         };

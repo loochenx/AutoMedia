@@ -1807,7 +1807,7 @@ func TestV6CloseoutParityEndpoints(t *testing.T) {
 		t.Fatalf("jobs track = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(http.MethodPost, "/api/v1/jobs/clear-failed", nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":1`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hiddenJobs":1`) {
 		t.Fatalf("jobs clear-failed = %d, body = %s", rec.Code, rec.Body.String())
 	}
 

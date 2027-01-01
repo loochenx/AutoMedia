@@ -1,9 +1,9 @@
 package api
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -51,32 +51,26 @@ func (s *Server) handleV6JobsTrack(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]map[string]any, 0, len(rawIDs))
 	missingIDs := make([]string, 0)
-	if len(rawIDs) == 0 || s.store == nil || s.store.Runtime == nil {
-		WriteJSON(w, http.StatusOK, map[string]any{
-			"items":      items,
-			"missingIds": rawIDs,
-		})
-		return
-	}
-
 	seen := make(map[string]bool, len(rawIDs))
-	for _, reqID := range rawIDs {
-		if seen[reqID] {
+	for _, id := range rawIDs {
+		if seen[id] {
 			continue
 		}
-		seen[reqID] = true
-
-		lookupID := strings.TrimPrefix(reqID, "job:")
-		var id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string
-		err := s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-			`SELECT id, lane, job_kind, status, COALESCE(payload_json, '{}'), COALESCE(last_error, ''), created_at, updated_at FROM job_run WHERE id = ? OR id = ? LIMIT 1`,
-			reqID, lookupID,
-		).Scan(&id, &lane, &kind, &status, &payloadJSON, &lastErr, &createdAt, &updatedAt)
+		seen[id] = true
+		if len(seen) > 200 {
+			WriteJSON(w, 400, map[string]string{"detail": "每次最多跟踪 200 项"})
+			return
+		}
+		row, err := s.readTrackedJob(r.Context(), id, false)
+		if errors.Is(err, sql.ErrNoRows) {
+			missingIDs = append(missingIDs, id)
+			continue
+		}
 		if err != nil {
-			missingIDs = append(missingIDs, reqID)
-			continue
+			jobReadError(w)
+			return
 		}
-		row := formatV6JobRow(reqID, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt)
+		row["id"] = id // Round-trip the exact alias stored in the user's follow list.
 		items = append(items, row)
 	}
 
@@ -87,24 +81,7 @@ func (s *Server) handleV6JobsTrack(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleV6JobsClearFailed(w http.ResponseWriter, r *http.Request) {
-	if s.store == nil || s.store.Runtime == nil {
-		WriteJSON(w, http.StatusOK, map[string]any{"deleted": 0})
-		return
-	}
-	var deleted int64
-	err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM job_run WHERE status = 'failed'`)
-		if err != nil {
-			return err
-		}
-		deleted, _ = res.RowsAffected()
-		return nil
-	})
-	if err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+	s.hideTerminalJobHistory(w, r, true)
 }
 
 func (s *Server) handleV6NotificationItemAck(w http.ResponseWriter, r *http.Request) {

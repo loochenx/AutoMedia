@@ -14,6 +14,9 @@ var RuntimeTelegram string
 //go:embed runtime_gap_receipts.sql
 var RuntimeGapReceipts string
 
+//go:embed runtime_job_history.sql
+var RuntimeJobHistory string
+
 //go:embed history_catalog.sql
 var HistoryCatalog string
 

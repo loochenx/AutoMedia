@@ -25,7 +25,7 @@ test("仅媒体任务失败时可以清除，列表计数与通知同步刷新",
       expect(route.request().method()).toBe("POST");
       writes += 1;
       cleared = true;
-      body = { deletedJobs: 0, hiddenMediaTasks: 1 };
+      body = { deletedJobs: 0, hiddenJobs: 1, hiddenMediaTasks: 0 };
     }
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
   });
@@ -33,10 +33,10 @@ test("仅媒体任务失败时可以清除，列表计数与通知同步刷新",
   await expect(page.getByText("测试剧 S01E03", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "更多操作" }).click();
   await page.getByRole("menuitem", { name: "清除失败记录" }).click();
-  await expect(page.getByRole("dialog")).toContainText("待核对的转存、媒体历史和重试能力会保留");
+  await expect(page.getByRole("dialog")).toContainText("作业详情、转存记录和原有重试入口保留");
   expect(writes).toBe(0);
   await page.getByRole("button", { name: "确认清除" }).click();
-  await expect(page.getByText("已清除 1 条失败记录，媒体历史与重试能力保留")).toBeVisible();
+  await expect(page.getByText("已从列表隐藏 1 条失败记录")).toBeVisible();
   await expect(page.locator(".empty")).toContainText("暂无任务");
   await expect(page.getByText("测试剧 S01E03", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "待我处理 0", exact: true })).toBeVisible();

@@ -141,8 +141,8 @@ func TestGapRefreshExactSelectionAndDurableReplay(t *testing.T) {
 	}
 	cleared := httptest.NewRecorder()
 	s.handleV6JobsClearFailed(cleared, httptest.NewRequest("POST", "/api/v1/jobs/clear-failed", nil))
-	if count() != 0 {
-		t.Fatalf("expected cleanup: %s", cleared.Body.String())
+	if count() != 1 {
+		t.Fatalf("expected to retain the domain run after UI cleanup: %s", cleared.Body.String())
 	}
 	receipt = httptest.NewRecorder()
 	s.handleV6GapRefreshReceipt(receipt, lookup)
@@ -151,14 +151,14 @@ func TestGapRefreshExactSelectionAndDurableReplay(t *testing.T) {
 		JobIDs, ArchivedJobIDs []string
 		AcceptedCount          int
 	}
-	if receipt.Code != 200 || json.Unmarshal(receipt.Body.Bytes(), &archived) != nil || archived.AcceptedCount != 2 || len(archived.JobIDs) != 0 || len(archived.ArchivedJobIDs) != 2 || archived.JobID != "" {
+	if receipt.Code != 200 || json.Unmarshal(receipt.Body.Bytes(), &archived) != nil || archived.AcceptedCount != 2 || len(archived.JobIDs) != 1 || len(archived.ArchivedJobIDs) != 1 || archived.JobID != rec.JobIDs[1] {
 		t.Fatalf("archive receipt lost: %d %s", receipt.Code, receipt.Body.String())
 	}
 	w = post(valid)
-	if w.Code != 202 || w.Body.String() != receipt.Body.String() || count() != 0 {
+	if w.Code != 202 || w.Body.String() != receipt.Body.String() || count() != 1 {
 		t.Fatalf("archived replay enqueued: %d %s", w.Code, w.Body.String())
 	}
-	if w := post(`{"taskIds":["b2"],"requestId":"original"}`); w.Code != 409 || count() != 0 {
+	if w := post(`{"taskIds":["b2"],"requestId":"original"}`); w.Code != 409 || count() != 1 {
 		t.Fatal("archive changed request reused id")
 	}
 

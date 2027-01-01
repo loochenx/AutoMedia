@@ -1421,45 +1421,34 @@ func (s *Server) handleV6SubscriptionSiblings(w http.ResponseWriter, r *http.Req
 	WriteJSON(w, http.StatusOK, map[string]any{"siblings": siblings})
 }
 
-func (s *Server) handleV6JobsSummary(w http.ResponseWriter, _ *http.Request) {
-	counts := map[string]int{
-		"queued":          0,
-		"running":         0,
-		"waitingUser":     0,
-		"waitingResource": 0,
-		"waitingRetry":    0,
-		"succeeded":       0,
-		"failed":          0,
-		"cancelled":       0,
-		"active":          0,
-		"attention":       0,
+func (s *Server) handleV6JobsSummary(w http.ResponseWriter, r *http.Request) {
+	counts := map[string]int{"queued": 0, "running": 0, "waitingUser": 0, "waitingResource": 0, "waitingRetry": 0, "succeeded": 0, "failed": 0, "cancelled": 0, "active": 0, "attention": 0}
+	if s.store == nil || s.store.Runtime == nil {
+		jobReadError(w)
+		return
 	}
-	if s.store != nil && s.store.Runtime != nil {
-		rows, err := s.store.Runtime.ReadDB().Query(`SELECT status, COUNT(*) FROM job_run GROUP BY status`)
-		if err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var st string
-				var cnt int
-				if rows.Scan(&st, &cnt) == nil {
-					if _, ok := counts[st]; ok {
-						counts[st] += cnt
-					}
-					if st == "queued" || st == "running" {
-						counts["active"] += cnt
-					}
-					if st == "failed" {
-						counts["attention"] += cnt
-					}
-				}
-			}
+	rows, err := s.store.Runtime.ReadDB().QueryContext(r.Context(), `SELECT status, COUNT(*) FROM job_run WHERE `+visibleJobHistory+` GROUP BY status`)
+	if err != nil {
+		jobReadError(w)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var st string
+		var n int
+		if err := rows.Scan(&st, &n); err != nil {
+			jobReadError(w)
+			return
 		}
+		counts[st] = n
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"counts":            counts,
-		"decisionInbox":     true,
-		"decisionDeepLinks": true,
-	})
+	if rows.Err() != nil {
+		jobReadError(w)
+		return
+	}
+	counts["active"] = counts["queued"] + counts["running"]
+	counts["attention"] = counts["failed"]
+	WriteJSON(w, 200, map[string]any{"counts": counts, "clearableCount": counts["succeeded"] + counts["cancelled"], "clearableFailedCount": counts["failed"], "decisionInbox": true, "decisionDeepLinks": true})
 }
 
 func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string) map[string]any {
@@ -1532,6 +1521,10 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 				summary = fmt.Sprintf("%d 部作品 · %d 条活跃资产", int(works), int(assets))
 			}
 		}
+	case "telegram_access_codes_backfill":
+		module, title = "resources", "回填 Telegram 提取码"
+	case "telegram_access_codes_reconcile":
+		module, title = "resources", "复核 Telegram 提取码"
 	case "confirm_file":
 		module = "subscriptions"
 		title = "核验原文件并入库"
@@ -1642,74 +1635,20 @@ func (s *Server) handleV6LibraryScan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleV6JobDetail(w http.ResponseWriter, r *http.Request) {
-	jobID := strings.TrimSpace(r.PathValue("id"))
-	rawID := strings.TrimPrefix(jobID, "job:")
-	if s.store == nil || s.store.Runtime == nil || rawID == "" {
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "作业不存在"})
-		return
-	}
-	var id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt string
-	err := sql.ErrNoRows
-	if !strings.HasPrefix(jobID, "media:") {
-		err = s.store.Runtime.ReadDB().QueryRowContext(r.Context(),
-			`SELECT id, lane, job_kind, status, COALESCE(payload_json, '{}'), COALESCE(last_error, ''), created_at, updated_at FROM job_run`+lookupJobSQL,
-			rawID, jobID, rawID,
-		).Scan(&id, &lane, &kind, &status, &payloadJSON, &lastErr, &createdAt, &updatedAt)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		WriteJSON(w, 503, map[string]string{"detail": "暂时无法读取作业"})
+	row, err := s.readTrackedJob(r.Context(), strings.TrimSpace(r.PathValue("id")), true)
+	if errors.Is(err, sql.ErrNoRows) {
+		WriteJSON(w, 404, map[string]string{"detail": "作业不存在"})
 		return
 	}
 	if err != nil {
-		if strings.HasPrefix(jobID, "media:") || strings.HasPrefix(jobID, "job:") {
-			if tc, ok := s.resolveTaskContext(r.Context(), jobID); ok && tc.HasOrderRow {
-				item := s.formatTaskObject(tc)
-				item["id"] = jobID
-				item["module"] = "media"
-				item["kind"] = "acquisition_order"
-				item["domainTaskId"] = tc.ID
-				item["state"] = tc.Status
-				item["summary"] = tc.FailureReason
-				item["pipelineState"] = tc.Status
-				item["pipelineStage"] = tc.Stage
-				item["source"] = "subscription"
-				item["events"] = []any{}
-				WriteJSON(w, http.StatusOK, item)
-				return
-			}
-		}
-		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "作业不存在"})
+		jobReadError(w)
 		return
 	}
-	item := formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, updatedAt)
-	var payload map[string]any
-	_ = json.Unmarshal([]byte(payloadJSON), &payload)
-	if kind == "pack_scan" || kind == "temp_import_run" || kind == "pack_delivery" {
-		payload = nil
-	}
-	item["result"] = payload
-	WriteJSON(w, http.StatusOK, item)
+	WriteJSON(w, 200, row)
 }
 
 func (s *Server) handleV6JobsClearCompleted(w http.ResponseWriter, r *http.Request) {
-	if s.store == nil || s.store.Runtime == nil {
-		WriteJSON(w, http.StatusOK, map[string]any{"deleted": 0})
-		return
-	}
-	var deleted int64
-	err := s.store.Runtime.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM job_run WHERE status IN ('succeeded', 'cancelled')`)
-		if err != nil {
-			return err
-		}
-		deleted, _ = res.RowsAffected()
-		return nil
-	})
-	if err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+	s.hideTerminalJobHistory(w, r, false)
 }
 
 func resourceState(state string) string {

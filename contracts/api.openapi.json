@@ -979,11 +979,19 @@
         "title": "CheckReceipt",
         "type": "object"
       },
-      "ClearFailedResponse": {
+      "ClearJobHistoryResponse": {
         "additionalProperties": true,
         "properties": {
+          "clearedAt": {
+            "title": "Clearedat",
+            "type": "string"
+          },
           "deletedJobs": {
             "title": "Deletedjobs",
+            "type": "integer"
+          },
+          "hiddenJobs": {
+            "title": "Hiddenjobs",
             "type": "integer"
           },
           "hiddenMediaTasks": {
@@ -992,10 +1000,12 @@
           }
         },
         "required": [
+          "clearedAt",
           "deletedJobs",
+          "hiddenJobs",
           "hiddenMediaTasks"
         ],
-        "title": "ClearFailedResponse",
+        "title": "ClearJobHistoryResponse",
         "type": "object"
       },
       "Command": {
@@ -25766,7 +25776,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ClearJobHistoryResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -25783,7 +25795,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ClearFailedResponse"
+                  "$ref": "#/components/schemas/ClearJobHistoryResponse"
                 }
               }
             },
