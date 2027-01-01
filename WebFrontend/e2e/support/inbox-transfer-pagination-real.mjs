@@ -1,6 +1,7 @@
 // Real built UI / Go handlers / synthetic SQLite. No remote access or mutation.
 import assert from "node:assert/strict";
 import { chromium, expect } from "@playwright/test";
+import { loginAndCheckNotices, openNoticeInbox } from "./notification-inbox-real.mjs";
 const origin=process.argv[2];
 assert.equal(new URL(origin).hostname,"127.0.0.1");
 const browser=await chromium.launch({headless:true,args:["--disable-background-networking"]});
@@ -16,16 +17,14 @@ try {
     });
     const page=await context.newPage();
     page.on("pageerror",e=>errors.push(e.message));
-    await page.goto(origin+"/jobs/inbox");
-    await page.getByLabel("用户名",{exact:true}).fill("automedia");
-    await page.getByLabel("密码",{exact:true}).fill("automedia");
-    await page.getByRole("button",{name:"登录",exact:true}).click();
+    await page.goto(origin+"/jobs/inbox?scope=all");
+    const noticeSubjects=["media:ord_ok","media:ord_fail","media:ord_hold","media:ord_legacy"];
+    await loginAndCheckNotices(page,origin,noticeSubjects);
     const inbox=page.getByRole("region",{name:"人工待办"});
     const entries=inbox.locator("a[data-decision-id]");
     await expect(entries).toHaveCount(40);
     await expect(inbox.getByText(/共 54 项/)).toBeVisible();
-    await page.getByRole("button",{name:"通知",exact:true}).click();
-    await page.getByRole("button",{name:"待我处理 · 全部 54 项"}).click();
+    await openNoticeInbox(page,origin,noticeSubjects.length,54);
     // Navigate from last item on page one to first item on page two.
     await entries.last().click();
     await expect(page.getByText("转存结果尚未确认，请勿重复提交。")).toBeVisible();
