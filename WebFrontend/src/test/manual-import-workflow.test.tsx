@@ -42,6 +42,7 @@ it("先明确扫描和自动入库影响，确认后从原地址查这次作业"
   const dialog = within(await screen.findByRole("dialog"));
   expect(dialog.getByText(/扫描 \/TempTest\/人工入库/)).toBeTruthy();
   expect(dialog.getByText(/无冲突的文件会自动入库/)).toBeTruthy();
+  expect(dialog.getByText(/不会覆盖或回收文件/)).toBeVisible();
   expect(calls.filter(({method}) => method === "POST")).toEqual([]);
   expect(dialog.getByRole("button", { name: "开始扫描并入库" })).toBeDisabled();
   fireEvent.click(dialog.getByRole("button",{name:"仅读取一级目录"}));
