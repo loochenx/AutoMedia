@@ -93,7 +93,7 @@ func (s *Server) qProtected(ctx context.Context, m qManifest, f *strm.Quarantine
 	}
 	if e := s.store.Runtime.ReadDB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM acquisition_order WHERE status NOT IN('succeeded','cancelled','failed') OR active_lock_key IS NOT NULL OR failure_code IN('unknown_remote','unknown_submission'))
  OR EXISTS(SELECT 1 FROM transfer_execution WHERE state NOT IN('failed','cleaned','cancelled'))
- OR EXISTS(SELECT 1 FROM job_run WHERE status IN ('running','queued') AND (job_kind LIKE '%import%' OR job_kind LIKE '%deliver%' OR job_kind LIKE '%transfer%' OR job_kind LIKE '%wash%' OR job_kind LIKE '%strm%'))`).Scan(&n); e != nil || n != 0 {
+ OR EXISTS(SELECT 1 FROM job_run WHERE status IN ('running','queued') AND (job_kind LIKE '%import%' OR job_kind LIKE '%deliver%' OR job_kind LIKE '%transfer%' OR job_kind LIKE '%wash%' OR job_kind LIKE '%strm%' OR job_kind LIKE '%restore%'))`).Scan(&n); e != nil || n != 0 {
 		return errors.New("仍有在途任务或结果未核实，未移动文件")
 	}
 	rows, e := s.store.Core.ReadDB().QueryContext(ctx, "SELECT strm_path FROM media_asset UNION ALL SELECT strm_path FROM asset_delivery_receipt")

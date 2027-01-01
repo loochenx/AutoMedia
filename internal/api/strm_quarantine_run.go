@@ -121,7 +121,8 @@ func (s *Server) qRun(w http.ResponseWriter, r *http.Request) {
 	e = s.store.Core.Write(ctx, func(c context.Context, t *sql.Tx) error {
 		now := time.Now().Unix()
 		v, e := t.ExecContext(c, `UPDATE strm_quarantine SET state=?,action=?,updated=?,restore_ticket='' WHERE id=? AND state=? AND digest=? AND
- ((?='move' AND principal=? AND expiry>?) OR (?='restore' AND restore_session=? AND restore_ticket=? AND restore_until>?))`, pending, action, now, x.ID, from, x.Digest, action, configOwner(r), now, action, configOwner(r), digestConfig(req.Ticket), now)
+ NOT EXISTS (SELECT 1 FROM strm_quarantine AS other WHERE other.id<>? AND other.root=strm_quarantine.root AND other.state IN ('moving','restoring','review')) AND
+ ((?='move' AND principal=? AND expiry>?) OR (?='restore' AND restore_session=? AND restore_ticket=? AND restore_until>?))`, pending, action, now, x.ID, from, x.Digest, x.ID, action, configOwner(r), now, action, configOwner(r), digestConfig(req.Ticket), now)
 		return qCAS(e, v)
 	})
 	if e != nil {

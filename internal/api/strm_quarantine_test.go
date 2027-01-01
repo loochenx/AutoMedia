@@ -466,3 +466,24 @@ func TestQuarantineHoldBetweenReservationAndRestore(t *testing.T) {
 	}
 	qBytes(t, filepath.Join(q.root, strm.HeldDirectory, x.ID), strmPayload)
 }
+
+func TestOrphanQuarantineBlockedByInterruptedDifferentFileOrActiveRestore(t *testing.T) {
+	for _, state := range []string{"moving", "restoring", "review", "job"} {
+		t.Run(state, func(t *testing.T) {
+			q := qFixtureNew(t)
+			x := q.plan()
+			if state == "job" {
+				checkLocalSQL(t, q.d.Runtime, `INSERT INTO job_run(id,job_kind,status,created_at,updated_at) VALUES('r','asset_restore','running','x','x')`)
+			} else {
+				checkLocalSQL(t, q.d.Core, fmt.Sprintf(`INSERT INTO strm_quarantine(id,actor,principal,root,path,manifest,digest,state,expiry,updated) SELECT 'other',actor,principal,root,path||'.other',manifest,digest,'%s',expiry,updated FROM strm_quarantine WHERE id='%s'`, state, x.ID))
+			}
+			if resp := q.confirm(x); resp.Code != 409 {
+				t.Fatalf("moved another file while %s: %d %s", state, resp.Code, resp.Body.String())
+			}
+			qBytes(t, q.path, strmPayload)
+			if _, e := os.Lstat(filepath.Join(q.root, strm.HeldDirectory, x.ID)); !os.IsNotExist(e) {
+				t.Fatalf("unexpected held file or error %v", e)
+			}
+		})
+	}
+}
