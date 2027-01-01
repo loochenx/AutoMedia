@@ -1,13 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installMobileFixtures } from "./mobileFixtures";
 
+const initialScan = "2026-11-20T08:15:00Z", renewedScan = "2026-11-20T09:45:00Z";
+
 async function installSchedule(page: Page) {
   await installMobileFixtures(page);
-  let enabled=true, refreshed=false;
+  let enabled=true, nextScanAt: string | null = initialScan, refreshed=false;
   const writes: string[] = [], reads: string[] = [];
   const root=(id:string,path:string) => ({id,path,health:"healthy",reason:"",inventoryState:"current",
     counts:{present:2},quarantinedCount:0,issueCount:0,publishedScanId:"scan",latestScan:null,
-    lastCompleteAt:"2026-11-20T08:00:00Z",isFresh:true,schedule:{enabled,intervalSeconds:900,nextScanAt:null}});
+    lastCompleteAt:"2026-11-20T08:00:00Z",isFresh:true,schedule:{enabled:id==="r1" && enabled,intervalSeconds:900,nextScanAt:id==="r1"?nextScanAt:null}});
   const asset=(id:string) => ({id,state:"present",observation:{path:`demo/${id}.strm`,sha256:"abc123abc123",
     status:"verified",identity:{kind:"tv",tmdbId:1,season:1,episode:id==="E06"?6:1}}});
   await page.route("**/api/v1/assets/**", async route => {
@@ -17,8 +19,9 @@ async function installSchedule(page: Page) {
       if(path!=="/api/v1/assets/roots/r1/schedule" || req.method()!=="PUT")
         throw Error("Unexpected write: "+path);
       enabled=req.postDataJSON().enabled;
+      nextScanAt=enabled?renewedScan:null;
       await new Promise(resolve=>setTimeout(resolve,100));
-      return route.fulfill({json:root("r1","/media")});
+      return route.fulfill({json:root("r1","/media").schedule});
     }
     reads.push(path);
     if(path.endsWith("/overview")) return route.fulfill({json:{configuredPath:"/other",activeJobs:[],recentJobs:[],
@@ -91,14 +94,18 @@ for (const width of [1440,390,320]) {
     await expect(enable).toBeFocused();
     expect(f.writes).toEqual(["PUT:/api/v1/assets/roots/r1/schedule"]);
     await enable.click();
-    await expect(dialog).toContainText("尽快安排首次扫描");
+    await expect(dialog).toContainText("/media · 每 15 分钟安排一次扫描（如 10:07 启用，首次排在 10:15）。");
     await dialog.press("Escape");
     expect(f.writes).toHaveLength(1);
     await enable.click(); await dialog.getByRole("button",{name:"确认启用"}).click();
     await expect(disable).toHaveAttribute("aria-disabled","false");
+    const nextLabel=await page.evaluate(iso=>new Date(iso).toLocaleString("zh-CN"),renewedScan);
+    const nextStatus=`每 15 分钟扫描 · 下次 ${nextLabel}`;
+    await expect(page.getByText(nextStatus,{exact:true})).toBeVisible();
     expect(f.writes).toEqual(Array(2).fill("PUT:/api/v1/assets/roots/r1/schedule"));
     await page.getByRole("link",{name:"返回媒体目录"}).click();
     await expect(manage).toBeFocused();
+    await expect(page.getByText(nextStatus,{exact:true})).toBeVisible();
     await expect(page).toHaveURL(/library\/assets\?root=r1$/);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   });

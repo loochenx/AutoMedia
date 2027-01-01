@@ -16,6 +16,13 @@ function frequency(root: InventoryRoot) {
   return seconds % 60 ? `每 ${seconds} 秒` : `每 ${seconds / 60} 分钟`;
 }
 
+function scheduleChange(root: InventoryRoot, enabled: boolean) {
+  if (enabled) return `${frequency(root)}的后续扫描将停止，已开始的扫描不受影响。`;
+  return root.schedule.intervalSeconds === 900
+    ? "每 15 分钟安排一次扫描（如 10:07 启用，首次排在 10:15）。"
+    : `从下次计划时间起，${frequency(root)}扫描一次。`;
+}
+
 function scheduleStatus(root: InventoryRoot) {
   if (!root.schedule.enabled) return "定时扫描已停用";
   const next = root.schedule.nextScanAt;
@@ -69,7 +76,7 @@ export function InventoryScheduleToggle({ root }: { root: InventoryRoot }) {
     </div>
     {intent && <Dialog title={unchanged ? label + "？" : "扫描计划已变化"} presentation="sheet" onClose={() => setIntent(null)}>
       {unchanged ? <>
-        <p className="break-all">{intent.path} · {frequency(root)}{enabled ? "的后续扫描将停止，已开始的扫描不受影响。" : "扫描一次。"}</p>
+        <p className="break-all">{intent.path} · {scheduleChange(root, enabled)}</p>
         <div className="button-row">
           <Button variant="outline" type="button" onClick={() => setIntent(null)}>取消</Button>
           <Button type="button" variant={enabled ? "destructive" : "default"} disabled={action.busy} onClick={confirm}>
