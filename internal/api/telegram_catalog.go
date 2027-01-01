@@ -15,6 +15,17 @@ func tgEvidenceDigest(title, link, code, kind string) string {
 	raw, _ := json.Marshal([]string{title, link, code, kind})
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
+
+// Only accept a recovered access code if it is derivable from the exact
+// origin payload whose digest excluded an access code. The original proof
+// remains immutable, and an arbitrary later edit never creates provenance.
+func matchesTGEvidence(digest string, hit pansou.ResourceHit) bool {
+	if digest == tgEvidenceDigest(hit.Title, hit.Link, hit.Password, hit.LinkType) {
+		return true
+	}
+	return hit.Password != "" && hit.Password == extractAccessCodeFromURLOrTitle(hit.Link, hit.Title) &&
+		digest == tgEvidenceDigest(hit.Title, hit.Link, "", hit.LinkType)
+}
 func tgChannelIdentity(ch persistedTelegramChannel) string {
 	raw, _ := json.Marshal([]any{ch.ChannelID, ch.NumericID, ch.CreatedAt})
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
@@ -92,7 +103,7 @@ func (s *Server) telegramCatalog(ctx context.Context, title string) (hits []pans
 			var ch persistedTelegramChannel
 			if key != "" {
 				ch = byID[key]
-				if channelIdentity != tgChannelIdentity(ch) || digest != tgEvidenceDigest(h.Title, h.Link, h.Password, h.LinkType) {
+				if channelIdentity != tgChannelIdentity(ch) || !matchesTGEvidence(digest, h) {
 					continue
 				}
 			} else {

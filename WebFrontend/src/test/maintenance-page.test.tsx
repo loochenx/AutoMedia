@@ -38,6 +38,16 @@ const operations = {
       available: false, unavailableReason: "Telegram 未登录", requires: "telegram",
       cron: null, enabled: null, nextRunAt: null, active: null, lastRun: null,
     },
+    {
+      id: "telegram.accesscode.backfill", group: "resources", schedulable: false, danger: false,
+      available: false, unavailableReason: "请在资源频道中手动处理本地索引", requires: "telegram_channels",
+      cron: null, enabled: null, nextRunAt: null, active: null, lastRun: null,
+    },
+    {
+      id: "telegram.accesscode.reconcile", group: "resources", schedulable: false, danger: false,
+      available: false, unavailableReason: "请在资源频道中手动处理本地索引", requires: "telegram_channels",
+      cron: null, enabled: null, nextRunAt: null, active: null, lastRun: null,
+    },
   ],
 };
 
@@ -225,6 +235,17 @@ describe("计划与维护", () => {
     expect(telegram.getByRole("button", { name: "立即运行" })).toBeDisabled();
     expect(telegram.getByRole("link", { name: "去登录" }).getAttribute("href"))
       .toBe("/system/config/telegram?return=maintenance&operation=telegram.index.recent");
+  });
+
+  it("访问码操作不是登录错误，也不会在维护页重复执行", async () => {
+    renderPage();
+    await screen.findByText("访问码回填");
+    for (const [title, id] of [["访问码回填", "telegram.accesscode.backfill"], ["访问码对账", "telegram.accesscode.reconcile"]]) {
+      const target = within(row(title));
+      expect(target.queryByRole("link", { name: "去登录" })).toBeNull();
+      expect(target.queryByRole("button", { name: "立即运行" })).toBeNull();
+      expect(target.getByRole("link", { name: "去处理" })).toHaveAttribute("href", `/system/config/channels?return=maintenance&operation=${id}`);
+    }
   });
 
   // 孤儿清单是报表不是作业，以前混在任务中心的作业菜单里。

@@ -207,12 +207,16 @@ func (s *Server) handleV6OperationsList(w http.ResponseWriter, r *http.Request) 
 	if shadow {
 		tgReason = shadowReason
 	}
+	accessReason, accessRequires := "请在资源频道中手动处理本地索引", "telegram_channels"
+	if shadow {
+		accessReason, accessRequires = shadowReason, ""
+	}
 	items := []map[string]any{
 		buildOp("subscription.reconcile", "media", true, true, false, "*/15 * * * *", true, "", "", []string{"subscription_reconcile"}),
 		buildOp("resource.refresh", "resources", sourcesReady, true, false, "0 */6 * * *", false, "", sourceReason, []string{"resource_refresh"}),
 		buildOp("telegram.index.recent", "resources", !shadow && tgErr == nil, false, false, "", false, "telegram", tgReason, []string{"telegram_index_recent"}),
-		buildOp("telegram.accesscode.backfill", "resources", false, false, false, "", false, "telegram", "需先登录 Telegram", nil),
-		buildOp("telegram.accesscode.reconcile", "resources", false, false, false, "", false, "telegram", "需先登录 Telegram", nil),
+		buildOp("telegram.accesscode.backfill", "resources", false, false, false, "", false, accessRequires, accessReason, []string{"telegram_access_codes_backfill"}),
+		buildOp("telegram.accesscode.reconcile", "resources", false, false, false, "", false, accessRequires, accessReason, []string{"telegram_access_codes_reconcile"}),
 		buildOp("temp.organize.preview", "maintenance", true, false, false, "", false, "", "", []string{"temp_organize_preview"}),
 		buildOp("temp.organize", "maintenance", false, false, true, "", false, "", "请在人工入库中逐组核对，暂不支持批量移动", nil),
 		buildOp("strm.generate.preview", "maintenance", true, false, false, "", false, "", "", []string{"strm_generate_preview"}),
@@ -266,7 +270,11 @@ func (s *Server) handleV6OperationRun(w http.ResponseWriter, r *http.Request) {
 		s.handleV6TelegramIndexRecent(w, r)
 		return
 	case "telegram.accesscode.backfill", "telegram.accesscode.reconcile":
-		WriteJSON(w, http.StatusConflict, map[string]string{"detail": "需先登录 Telegram"})
+		reason := "请在资源频道中手动处理本地索引"
+		if s.isShadowMode() {
+			reason = "影子只读模式已保护"
+		}
+		WriteJSON(w, http.StatusConflict, map[string]string{"detail": reason})
 		return
 	default:
 		WriteJSON(w, http.StatusNotFound, map[string]string{"detail": "未知维护计划：" + opID})

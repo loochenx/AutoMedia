@@ -15,14 +15,14 @@ function response(payload: unknown) {
   });
 }
 
-function renderPanel(panel: ReactNode, routes: Record<string, unknown>) {
+function renderPanel(panel: ReactNode, routes: Record<string, unknown>, entry = "/config") {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input).split("?")[0];
     return response(path in routes ? await routes[path] : {});
   }));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <MemoryRouter initialEntries={["/config"]}>{panel}</MemoryRouter>
+      <MemoryRouter initialEntries={[entry]}>{panel}</MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -85,7 +85,7 @@ describe("Telegram 频道面板", () => {
     expect(screen.queryByRole("button", { name: "确认保存可用频道" })).not.toBeInTheDocument();
   });
 
-  it("移除收进更多菜单，索引与访问码只留统计不留触发", async () => {
+  it("移除收进更多菜单，本地访问码操作仅在展开的统计中显示", async () => {
     renderPanel(<TelegramChannels />, authorized);
     expect(await screen.findByText("资源频道")).toBeInTheDocument();
 
@@ -99,7 +99,25 @@ describe("Telegram 频道面板", () => {
     details.open = true;
     fireEvent(details, new Event("toggle"));
     expect(screen.getByText("索引最近消息")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "手动回填" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "手动复核" })).toBeEnabled();
     expect(screen.getByRole("link", { name: "计划与维护" }).getAttribute("href")).toBe("/system/maintenance");
+  });
+
+  it("维护页直达本地访问码统计，手动动作复用已有 API", async () => {
+    renderPanel(<TelegramChannels />, {
+      ...authorized,
+      "/api/v1/telegram/access-codes/backfill": { state: "completed", jobId: "tgbf_1", recovered: 1 },
+      "/api/v1/telegram/access-codes/reconcile": { state: "completed", jobId: "tgrc_1", corrected: 0 },
+    }, "/system/config/channels?return=maintenance&operation=telegram.accesscode.backfill");
+    expect(await screen.findByRole("button", { name: "手动回填" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "手动回填" }));
+    expect(await screen.findByText("本地访问码回填完成")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "手动复核" }));
+    expect(await screen.findByText("本地访问码复核完成")).toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => init?.method === "POST").map(([url]) => url)).toEqual([
+      "/api/v1/telegram/access-codes/backfill", "/api/v1/telegram/access-codes/reconcile",
+    ]);
   });
 
   it("一个频道只列一行，进度贴在这一行上", async () => {
