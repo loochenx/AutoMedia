@@ -60,10 +60,10 @@ it("收起或切换筛选后重新打开旧分组，始终保持原事实只读"
   render(<MemoryRouter><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <TempImportPage />
   </QueryClientProvider></MemoryRouter>);
-  expect(await screen.findByText("当前没有可安全提交的操作。请核对原记录。")).toBeInTheDocument();
+  expect(await screen.findByText("此记录只读。")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "收起" }));
   fireEvent.click(screen.getByRole("button", { name: /^全部$/ }));
   fireEvent.click(await screen.findByRole("button", { name: "选择作品" }));
-  expect(await screen.findByText("当前没有可安全提交的操作。请核对原记录。")).toBeInTheDocument();
+  expect(await screen.findByText("此记录只读。")).toBeInTheDocument();
   expect(screen.queryByRole("button",{name:"本组入库"})).toBeNull();
 });

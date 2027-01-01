@@ -67,7 +67,7 @@ it("深链接恢复原分组，缺少当前原文件证据时没有入库或替�
       files: [{ fileId: "f-1", source, target: "/Media/source.mkv", toRecycle: ["/Media/old.mkv"], sameEpisode: [] }] } };
     return group;
   });
-  expect(await screen.findByText("当前没有可安全提交的操作。请核对原记录。")).toBeInTheDocument();
+  expect(await screen.findByText("此记录只读。")).toBeInTheDocument();
   expect(screen.queryByRole("button", {name:"本组入库"})).toBeNull();
   expect(screen.queryByRole("button", {name:"重试未执行项"})).toBeNull();
   expect(calls.every(call=>call.method==="GET")).toBe(true);

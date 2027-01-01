@@ -55,6 +55,6 @@ export function GroupEditor({runId,groupId,onChanged}: {
     {canImport&&<Button disabled={action.busy} onClick={()=>submit(false)}>本组入库</Button>}
     {canRetry&&<Button variant="outline" disabled={action.busy} onClick={()=>submit(true)}>重试未执行项</Button>}
     {group.canChoose===true&&file&&Number.isSafeInteger(group.revision)&&<ManualAssignment key={group.revision} path={path} revision={group.revision!} fileId={file.fileId} options={group.options??[]} retryChoice={group.retryChoice} existingChoice={canImport||canRetry} onChanged={async()=>{await onChanged();await detail.refetch()}}/>}
-    {!canImport&&!canRetry&&group.canChoose!==true&&group.status!=="imported"&&group.status!=="queued"&&<p className="muted">当前没有可安全提交的操作。请核对原记录。</p>}
+    {!canImport&&!canRetry&&group.canChoose!==true&&group.status!=="imported"&&group.status!=="queued"&&<p className="muted">此记录只读。</p>}
   </div>;
 }

@@ -40,7 +40,7 @@ test("旧待办无来源证据仅查看，不能通过手填作品或直接重�
     return r.fulfill({json:path.endsWith("/groups/g1")?group:path.endsWith("/groups")?{items:[group],total:1}:{runId:"run-a",state:"succeeded",counts:{needs_identification:1}}});
   });
   await page.goto("/jobs/decisions/import%3Arun-a%3Ag1?at=r1");
-  await expect(page.getByText("当前没有可安全提交的操作。请核对原记录。")).toBeVisible();
+  await expect(page.getByText("此记录只读。")).toBeVisible();
   await expect(page.getByRole("button",{name:"本组入库"})).toHaveCount(0);
   await expect(page.getByRole("button",{name:"重试未执行项"})).toHaveCount(0);
   expect(writes).toEqual([]);

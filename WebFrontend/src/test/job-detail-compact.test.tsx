@@ -77,6 +77,20 @@ describe("任务详情", () => {
     expect(screen.queryByText("下次检查")).not.toBeInTheDocument();
   });
 
+  it.each([true, false])("待选源记录仅在存在入口时显示操作，保留原待核原因：%s", async linked => {
+    mountDetail({ id: "job-1", kind: "media_pipeline", title: "示例 S01E02", state: "waiting_user",
+      ...(linked ? { subscriptionId: "sub-a" } : {}), canSelectCandidate: true,
+      error: { message: "原转存清单不完整" }, events: [] });
+    expect(await screen.findByText("原转存清单不完整")).toBeVisible();
+    if (linked) {
+      expect(screen.getByRole("button", { name: "选择资源" })).toBeVisible();
+      expect(screen.queryByText("此记录无法直接选源。")).toBeNull();
+    } else {
+      expect(screen.queryByRole("button", { name: "选择资源" })).toBeNull();
+      expect(screen.getByText("此记录无法直接选源。")).toBeVisible();
+    }
+  });
+
   it("等待资源显示持久化补搜时间而不是链接重试时间", async () => {
     mountDetail({id: "media:wait", kind: "media_pipeline", title: "待补剧集",
       state: "waiting_resource", pipelineState: "waiting_resource",
