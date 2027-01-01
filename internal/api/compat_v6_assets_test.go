@@ -397,12 +397,26 @@ func TestInventoryScheduleHTTPWriteFailureAndEmptyRoot(t *testing.T) {
 	set := func() *httptest.ResponseRecorder {
 		return configReq(s, "PUT", "/api/v1/assets/roots/root_default/schedule", `{"enabled":true}`, cookie, csrf)
 	}
+	before := time.Now()
 	r := set()
+	after := time.Now()
 	var sched struct {
-		Next string `json:"nextScanAt"`
+		Enabled         bool   `json:"enabled"`
+		IntervalSeconds int    `json:"intervalSeconds"`
+		Next            string `json:"nextScanAt"`
 	}
 	if json.Unmarshal(r.Body.Bytes(), &sched) != nil || r.Code != 200 || sched.Next == "" {
 		t.Fatal(r.Body.String())
+	}
+	due, err := time.Parse(time.RFC3339Nano, sched.Next)
+	// The first scheduled slot is the next quarter-hour, not a scan triggered by enabling.
+	if err != nil || !sched.Enabled || sched.IntervalSeconds != 900 || !due.After(before) ||
+		due.After(after.Add(15*time.Minute)) || due.Unix()%900 != 0 || due.Nanosecond() != 0 {
+		t.Fatalf("invalid first scheduled slot: %s (request window %v to %v)", r.Body.String(), before, after)
+	}
+	var runs int
+	if err := d.Runtime.ReadDB().QueryRow("SELECT COUNT(*) FROM job_run WHERE job_kind='asset_inventory_scan'").Scan(&runs); err != nil || runs != 0 {
+		t.Fatalf("enabling the schedule must not run a scan: %d %v", runs, err)
 	}
 	if r := configReq(s, "GET", "/api/v1/assets/roots/root_default", "", cookie, csrf); !strings.Contains(r.Body.String(), sched.Next) {
 		t.Fatal(r.Body.String())

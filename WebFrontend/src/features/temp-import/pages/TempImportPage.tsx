@@ -182,7 +182,7 @@ export function TempImportPage() {
       />
       <ReviewNextLink />
       {preflight && <Dialog title="检查入库范围" presentation="sheet" onClose={() => setPreflight(false)}>
-        <p className="break-all">扫描 {manualPath} 的直属文件。先核对后入库，或直接入库：唯一匹配且无冲突的文件会自动入库。子目录保留在原处。</p>
+        <p className="break-all">扫描 {manualPath} 的直属文件。先核对不移动文件；直接入库时，唯一匹配且无冲突的文件会自动入库。不会覆盖或回收文件。</p>
         <Button type="button" variant="ghost" disabled={sources.isFetching} onClick={() => void sources.refetch()}>
           {sources.isFetching ? "正在读取目录…" : "仅读取一级目录"}
         </Button>
