@@ -66,6 +66,15 @@ func (s *Server) registerV6IntegrationRoutes() {
 	s.mux.HandleFunc("GET /api/v1/player-subscriptions", s.withV6Auth(s.handleV6PlayerSubscriptionsGet))
 	s.mux.HandleFunc("PUT /api/v1/player-subscriptions", s.withV6Auth(s.handleV6PlayerSubscriptionsPut))
 	s.mux.HandleFunc("DELETE /api/v1/player-subscriptions/sessions", s.withV6Auth(s.handleV6PlayerSubscriptionsRevoke))
+	s.mux.HandleFunc("GET /api/v1/player-subscriptions/devices", s.withV6Auth(s.handlePlayerDevices))
+	s.mux.HandleFunc("POST /api/v1/player-subscriptions/devices", s.withV6Auth(s.handlePlayerDeviceCreate))
+	s.mux.HandleFunc("POST /api/v1/player-subscriptions/devices/{id}/rotate", s.withV6Auth(s.handlePlayerDeviceRotate))
+	s.mux.HandleFunc("DELETE /api/v1/player-subscriptions/devices/{id}", s.withV6Auth(s.handlePlayerDeviceRevoke))
+	s.mux.HandleFunc("POST /api/v1/login/access-token", s.handlePlayerLogin)
+	s.mux.HandleFunc("GET /api/v1/subscribe/user/{username}", s.handlePlayerList)
+	s.mux.HandleFunc("POST /api/v1/subscribe/{$}", s.handlePlayerCreate)
+	s.mux.HandleFunc("GET /api/v1/subscribe/media/{media_key}", s.handlePlayerLookup)
+	s.mux.HandleFunc("DELETE /api/v1/subscribe/media/{media_key}", s.handlePlayerRemove)
 
 	// STRM Orphans & Generation
 	s.registerQuarantineRoutes()

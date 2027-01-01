@@ -1473,6 +1473,9 @@ func formatV6JobRow(id, lane, kind, status, payloadJSON, lastErr, createdAt, upd
 	case "resource_refresh":
 		module, function, title = "resources", "resource.refresh", "资源刷新"
 		summary, _ = payload["summary"].(string)
+	case "player_subscription_change":
+		module, function, title = "subscriptions", "player.subscription", "播放器订阅变更"
+		summary, _ = payload["summary"].(string)
 	case "subscription_reconcile", "resource_refresh_item":
 		module = "subscriptions"
 		function = "reconcile"

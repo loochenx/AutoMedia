@@ -11338,11 +11338,57 @@
         "title": "PermanentRecheckCommand",
         "type": "object"
       },
+      "PlayerDevice": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "sessions": {
+            "type": "integer"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "enabled",
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "PlayerDeviceSecret": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "password"
+        ],
+        "type": "object"
+      },
       "PlayerSettings": {
         "properties": {
           "allowRemove": {
             "default": false,
             "title": "Allowremove",
+            "type": "boolean"
+          },
+          "autoFollow": {
+            "default": false,
             "type": "boolean"
           },
           "enabled": {
@@ -11363,9 +11409,40 @@
             "title": "Allowremove",
             "type": "boolean"
           },
+          "autoFollow": {
+            "type": "boolean"
+          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
+          },
+          "lastReceipt": {
+            "nullable": true,
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "projected": {
+                "type": "boolean"
+              },
+              "subscriptionStatus": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "action",
+              "subscriptionStatus",
+              "createdAt",
+              "projected"
+            ],
+            "type": "object"
           },
           "name": {
             "title": "Name",
@@ -11373,9 +11450,14 @@
           },
           "runtimeStatus": {
             "enum": [
-              "unavailable"
+              "unavailable",
+              "disabled",
+              "enabled"
             ],
             "type": "string"
+          },
+          "secureTransport": {
+            "type": "boolean"
           },
           "storedAllowRemove": {
             "type": "boolean"
@@ -11400,7 +11482,9 @@
           "tokenLifetimeDays",
           "runtimeStatus",
           "storedEnabled",
-          "storedAllowRemove"
+          "storedAllowRemove",
+          "autoFollow",
+          "secureTransport"
         ],
         "title": "PlayerSubscriptionSettingsResponse",
         "type": "object"
@@ -27856,6 +27940,121 @@
           }
         },
         "summary": "Disable existing local player preferences (does not change subscriptions)"
+      }
+    },
+    "/api/v1/player-subscriptions/devices": {
+      "get": {
+        "operationId": "player_devices_list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PlayerDevice"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        }
+      },
+      "post": {
+        "operationId": "player_device_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "username"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayerDeviceSecret"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/v1/player-subscriptions/devices/{id}": {
+      "delete": {
+        "operationId": "player_device_revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/v1/player-subscriptions/devices/{id}/rotate": {
+      "post": {
+        "operationId": "player_device_rotate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlayerDeviceSecret"
+                }
+              }
+            },
+            "description": "Successful response"
+          }
+        }
       }
     },
     "/api/v1/player-subscriptions/sessions": {

@@ -46,91 +46,125 @@ func readPlayerPreferences(ctx context.Context, q playerSettingsReader) (storedP
 	return cfg, err == nil, nil
 }
 
-func sendPlayerSettings(w http.ResponseWriter, r *http.Request, cfg storedPlayerPreferences) {
-	// No player-facing auth or subscription consumer is registered by this build.
-	// Legacy response keys never advertise active capabilities; desired flags are separate.
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"runtimeStatus": "unavailable", "enabled": false, "allowRemove": false,
-		"storedEnabled": cfg.Enabled, "storedAllowRemove": cfg.AllowRemove,
-		"name": cfg.Name, "username": consolePrincipal(r).Username, "tokenLifetimeDays": cfg.TokenLifetimeDays,
-	})
+func (s *Server) sendPlayerSettings(w http.ResponseWriter, r *http.Request, cfg storedPlayerPreferences) {
+	current, err := readPlayerRuntime(r.Context(), s.store.Core.ReadDB())
+	if err != nil {
+		playerError(w, err)
+		return
+	}
+	runtimeStatus := "disabled"
+	if current.Enabled {
+		runtimeStatus = "enabled"
+	}
+	if s.v6 == nil || s.v6.authDisabled {
+		runtimeStatus = "unavailable"
+		current = playerRuntime{}
+	}
+	var receipt any
+	var id, verb, status, created string
+	var projected bool
+	err = s.store.Core.ReadDB().QueryRowContext(r.Context(), `SELECT id,verb,subscription_status,created_at,projected FROM player_command ORDER BY rowid DESC LIMIT 1`).Scan(&id, &verb, &status, &created, &projected)
+	if err == nil {
+		receipt = map[string]any{"id": id, "action": verb, "subscriptionStatus": status, "createdAt": created, "projected": projected}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		playerError(w, err)
+		return
+	}
+	WriteJSON(w, 200, map[string]any{"lastReceipt": receipt, "runtimeStatus": runtimeStatus, "enabled": current.Enabled, "allowRemove": current.AllowRemove, "autoFollow": current.AutoFollow,
+		"storedEnabled": cfg.Enabled, "storedAllowRemove": cfg.AllowRemove, "name": cfg.Name, "username": consolePrincipal(r).Username, "tokenLifetimeDays": 30,
+		"secureTransport": playerSecure(r)})
 }
-
-func playerRuntimeUnavailable(w http.ResponseWriter) {
-	WriteJSON(w, http.StatusNotImplemented, map[string]string{
-		"code": "player_runtime_unavailable", "detail": "当前版本未接入播放器订阅和登录管理，本次操作未执行。",
-	})
-}
-
 func (s *Server) handleV6PlayerSubscriptionsGet(w http.ResponseWriter, r *http.Request) {
+	playerNoStore(w)
 	if s.store == nil || s.store.Core == nil {
-		WriteJSON(w, 503, map[string]string{"detail": "存储未就绪"})
+		playerError(w, errors.New("store unavailable"))
 		return
 	}
 	cfg, _, err := readPlayerPreferences(r.Context(), s.store.Core.ReadDB())
 	if err != nil {
-		WriteJSON(w, 500, map[string]string{"detail": "无法读取播放器订阅设置"})
+		playerError(w, err)
 		return
 	}
-	sendPlayerSettings(w, r, cfg)
+	s.sendPlayerSettings(w, r, cfg)
 }
-
 func (s *Server) handleV6PlayerSubscriptionsPut(w http.ResponseWriter, r *http.Request) {
+	playerNoStore(w)
 	var req struct {
 		Enabled     *bool `json:"enabled"`
 		AllowRemove bool  `json:"allowRemove"`
+		AutoFollow  bool  `json:"autoFollow"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil || req.Enabled == nil || dec.Decode(new(any)) != io.EOF {
+	if err := dec.Decode(&req); err != nil || req.Enabled == nil || dec.Decode(new(any)) != io.EOF || !*req.Enabled && (req.AllowRemove || req.AutoFollow) {
 		WriteJSON(w, 400, map[string]string{"detail": "播放器订阅参数无效"})
 		return
 	}
-	if *req.Enabled || req.AllowRemove {
-		playerRuntimeUnavailable(w)
+	if !s.playerReady(w, r) {
 		return
 	}
-	if s.store == nil || s.store.Core == nil {
-		WriteJSON(w, 503, map[string]string{"detail": "存储未就绪"})
-		return
-	}
-
-	// Only explicit deactivation of existing local preferences is supported.
-	// No synthetic sessions/receipts, no inserted default row, no change on replay.
-	var cfg storedPlayerPreferences
+	next := playerRuntime{*req.Enabled, req.AllowRemove, req.AutoFollow}
+	var legacy storedPlayerPreferences
 	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		before, _, err := readPlayerPreferences(ctx, tx)
-		if err != nil {
+		if err := s.requireCurrentPlayerAdmin(ctx, tx, r); err != nil {
 			return err
 		}
-		if !before.Enabled && !before.AllowRemove {
-			cfg = before
-			return nil
+		old, e := readPlayerRuntime(ctx, tx)
+		if e != nil {
+			return e
+		}
+		legacy, _, e = readPlayerPreferences(ctx, tx)
+		if e != nil {
+			return e
 		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
-		res, err := tx.ExecContext(ctx, `UPDATE app_config SET value_json=json_set(value_json,'$.enabled',json('false'),'$.allowRemove',json('false'),'$.updatedAt',?),updated_at=? WHERE section='player_subscriptions' AND key='settings'`, now, now)
-		if err != nil {
-			return err
+		if !next.Enabled && (legacy.Enabled || legacy.AllowRemove) {
+			if _, e = tx.ExecContext(ctx, `UPDATE app_config SET value_json=json_set(value_json,'$.enabled',json('false'),'$.allowRemove',json('false')),updated_at=? WHERE section='player_subscriptions' AND key='settings'`, now); e != nil {
+				return e
+			}
+			legacy, _, e = readPlayerPreferences(ctx, tx)
+			if e != nil || legacy.Enabled || legacy.AllowRemove {
+				return errors.New("legacy disable not persisted")
+			}
 		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return errors.New("player preferences not updated")
+		if next == old {
+			return nil
 		}
-		var found bool
-		cfg, found, err = readPlayerPreferences(ctx, tx)
-		if err == nil && (!found || cfg.Enabled || cfg.AllowRemove) {
-			return errors.New("player preferences not cleared")
+		raw, _ := json.Marshal(next)
+		if _, e = tx.ExecContext(ctx, `INSERT INTO app_config(section,key,value_json,updated_at) VALUES('player_subscriptions',?,?,?) ON CONFLICT(section,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`, playerRuntimeKey, string(raw), now); e != nil {
+			return e
 		}
-		return err
+		saved, e := readPlayerRuntime(ctx, tx)
+		if e != nil || saved != next {
+			return errors.New("player configuration not persisted")
+		}
+		if !next.Enabled {
+			return revokePlayers(ctx, tx, "")
+		}
+		if old.AutoFollow && !next.AutoFollow {
+			return pausePlayerSubscriptions(ctx, tx, "")
+		}
+		return nil
 	})
 	if err != nil {
-		WriteJSON(w, 500, map[string]string{"detail": "未能关闭旧版播放器订阅设置"})
+		playerError(w, err)
 		return
 	}
-	sendPlayerSettings(w, r, cfg)
+	s.sendPlayerSettings(w, r, legacy)
 }
-
-func (s *Server) handleV6PlayerSubscriptionsRevoke(w http.ResponseWriter, _ *http.Request) {
-	// A local timestamp cannot prove revocation of a player token. In particular
-	// do not revoke console sessions, write a timestamp or emit a success event.
-	playerRuntimeUnavailable(w)
+func (s *Server) handleV6PlayerSubscriptionsRevoke(w http.ResponseWriter, r *http.Request) {
+	if !s.playerReady(w, r) {
+		return
+	}
+	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		if err := s.requireCurrentPlayerAdmin(ctx, tx, r); err != nil {
+			return err
+		}
+		return revokePlayers(ctx, tx, "")
+	})
+	if err != nil {
+		playerError(w, err)
+		return
+	}
+	WriteJSON(w, 200, map[string]string{"status": "revoked"})
 }

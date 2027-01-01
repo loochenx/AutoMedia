@@ -320,7 +320,7 @@ func (o *Orchestrator) enqueue(ctx context.Context, subID string, lane jobcenter
 		return "", fmt.Errorf("orchestrator not initialized")
 	}
 	jobID := newJobID("job")
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	payloadBytes, _ := json.Marshal(map[string]any{
 		"subscription_id": subID,
 		"order_id":        scope.id,
@@ -476,9 +476,13 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 		_ = o.markJobStatus(ctx, jobID, "failed", "subscription not found: "+err.Error(), nil)
 		return err
 	}
-	if subStatus != "active" {
+	if subStatus != "active" || !o.playerJobCurrent(ctx, jobID, subID) {
 		o.releaseQueuedOrder(scope.id, "cancelled", "订阅已停用")
-		_ = o.markJobStatus(ctx, jobID, "cancelled", "subscription is not active: "+subStatus, map[string]any{
+		reason := "subscription is not active: " + subStatus
+		if subStatus == "active" {
+			reason = "player subscription declaration changed before job started"
+		}
+		_ = o.markJobStatus(ctx, jobID, "cancelled", reason, map[string]any{
 			"job_id":          jobID,
 			"subscription_id": subID,
 			"work_id":         workID,
@@ -486,7 +490,7 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 			"status":          subStatus,
 			"skipped":         true,
 		})
-		o.log("INFO", "pipeline", fmt.Sprintf("《%s》订阅状态为 %s，跳过对账与自动转存", title, subStatus))
+		o.log("INFO", "pipeline", fmt.Sprintf("《%s》订阅未获当前执行授权，跳过对账与自动转存", title))
 		return nil
 	}
 

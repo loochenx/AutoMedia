@@ -30,7 +30,7 @@ func OpenDualStore(ctx context.Context, dataDir string) (*DualStore, error) {
 		return nil, fmt.Errorf("create private core.db: %w", err)
 	}
 
-	corePool, err := openSinglePool(ctx, "core", corePath, schema.CoreV1+"\n"+schema.HistoryCatalog+"\n"+schema.HistoryHold+"\n"+schema.Airing+"\n"+schema.Inventory+"\n"+schema.AssetDeliveryReceipt+"\n"+schema.AssetAuthority+"\n"+schema.STRMQuarantine, 256)
+	corePool, err := openSinglePool(ctx, "core", corePath, schema.CoreV1+"\n"+schema.HistoryCatalog+"\n"+schema.HistoryHold+"\n"+schema.Airing+"\n"+schema.Inventory+"\n"+schema.AssetDeliveryReceipt+"\n"+schema.AssetAuthority+"\n"+schema.STRMQuarantine+"\n"+schema.PlayerSubscriptions, 256)
 	if err != nil {
 		return nil, fmt.Errorf("open core.db: %w", err)
 	}

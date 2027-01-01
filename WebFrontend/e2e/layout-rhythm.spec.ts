@@ -78,7 +78,7 @@ test("窄屏筛选和常规操作按内容宽度，保留 44px 触控与键盘�
   expect(unsafe).toEqual([]);
 
   await page.goto("/config?tab=player");
-  const copy = page.getByRole("button", { name: /复制.*地址/ });
+  const copy = page.getByRole("button", { name: "启用订阅" });
   await expect(copy).toBeVisible();
   const copyBounds = await copy.boundingBox();
   expect(copyBounds!.width).toBeGreaterThanOrEqual(44);

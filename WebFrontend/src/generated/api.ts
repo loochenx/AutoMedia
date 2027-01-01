@@ -1539,6 +1539,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/player-subscriptions/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["player_devices_list"];
+        put?: never;
+        post: operations["player_device_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/player-subscriptions/devices/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["player_device_revoke"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/player-subscriptions/devices/{id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["player_device_rotate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/player-subscriptions/sessions": {
         parameters: {
             query?: never;
@@ -7661,6 +7709,17 @@ export interface components {
             /** Resourceids */
             resourceIds: string[];
         };
+        PlayerDevice: {
+            enabled: boolean;
+            id: string;
+            sessions: number;
+            username: string;
+        };
+        PlayerDeviceSecret: {
+            id: string;
+            password: string;
+            username: string;
+        };
         /** PlayerSettings */
         PlayerSettings: {
             /**
@@ -7668,6 +7727,8 @@ export interface components {
              * @default false
              */
             allowRemove?: boolean;
+            /** @default false */
+            autoFollow?: boolean;
             /** Enabled */
             enabled: boolean;
         };
@@ -7675,12 +7736,21 @@ export interface components {
         PlayerSubscriptionSettingsResponse: {
             /** Allowremove */
             allowRemove: boolean;
+            autoFollow: boolean;
             /** Enabled */
             enabled: boolean;
+            lastReceipt?: {
+                action: string;
+                createdAt: string;
+                id: string;
+                projected: boolean;
+                subscriptionStatus: string;
+            } | null;
             /** Name */
             name: string;
             /** @enum {string} */
-            runtimeStatus: "unavailable";
+            runtimeStatus: "unavailable" | "disabled" | "enabled";
+            secureTransport: boolean;
             storedAllowRemove: boolean;
             storedEnabled: boolean;
             /** Tokenlifetimedays */
@@ -14049,6 +14119,98 @@ export interface operations {
                     "application/json": {
                         detail?: string;
                     };
+                };
+            };
+        };
+    };
+    player_devices_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlayerDevice"][];
+                };
+            };
+        };
+    };
+    player_device_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    username: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlayerDeviceSecret"];
+                };
+            };
+        };
+    };
+    player_device_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        status: string;
+                    };
+                };
+            };
+        };
+    };
+    player_device_rotate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlayerDeviceSecret"];
                 };
             };
         };

@@ -43,3 +43,6 @@ var AssetAuthority string
 
 //go:embed runtime_manual_review.sql
 var RuntimeManualReview string
+
+//go:embed player_subscriptions.sql
+var PlayerSubscriptions string
