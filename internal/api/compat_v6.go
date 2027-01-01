@@ -4,6 +4,7 @@ import (
 	"automedia/internal/pipeline"
 	"automedia/internal/resourcehealth"
 	"automedia/internal/runtime/airing"
+	"automedia/internal/runtime/orchestrator"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -796,11 +797,11 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 		"lastCheckedAt": nil,
 		"errorCode":     nil,
 	}
-	if s.psClient != nil && s.psClient.BaseURL() != "" {
+	if client := s.getPansouClient(); client != nil && client.BaseURL() != "" {
 		pansouConn["configured"] = true
 		pansouConn["lastCheckedAt"] = time.Now().UTC().Format(time.RFC3339)
 		probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		info, err := s.psClient.HealthDetails(probeCtx)
+		info, err := s.sourceRuntime().ProbePanSou(probeCtx, client)
 		cancel()
 		if err == nil {
 			pansouConn["healthy"] = true
@@ -809,7 +810,13 @@ func (s *Server) handleV6Dashboard(w http.ResponseWriter, r *http.Request) {
 			pansouConn["pluginCount"] = info.PluginCount
 			pansouConn["channelCount"] = info.ChannelCount
 		} else {
-			pansouConn["errorCode"] = "unreachable"
+			if errors.Is(err, orchestrator.ErrSourceProtection) {
+				pansouConn["errorCode"] = "source_protected"
+			} else if errors.Is(err, orchestrator.ErrSourceBusy) {
+				pansouConn["errorCode"] = "source_busy"
+			} else {
+				pansouConn["errorCode"] = "unreachable"
+			}
 		}
 	}
 	tmdbConfigured := s.getTMDBClient() != nil
@@ -2080,7 +2087,8 @@ func (s *Server) handleV6ResourceEpisodeResolution(w http.ResponseWriter, r *htt
 }
 
 func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) {
-	if s.psClient == nil || s.store == nil || s.store.Runtime == nil {
+	client := s.getPansouClient()
+	if client == nil || s.store == nil || s.store.Runtime == nil {
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "盘搜校验服务未就绪"})
 		return
 	}
@@ -2160,7 +2168,7 @@ func (s *Server) handleV6ResourcesCheck(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	results, err := s.psClient.CheckLinks(ctx, checkReq)
+	results, err := s.sourceRuntime().CheckPanSouLinks(ctx, client, checkReq)
 	if err != nil {
 		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "链接校验失败：" + pansouOperationError(err)})
 		return

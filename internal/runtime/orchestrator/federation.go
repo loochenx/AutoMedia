@@ -117,7 +117,7 @@ func (o *Orchestrator) protectSource(ctx context.Context, key, version string, w
 		return nil
 	})
 	if e != nil {
-		o.sourceProtectionFailed = true
+		*o.sourceProtectionFailed = true
 		return errors.New("来源保护状态保存失败，已停止检索")
 	}
 	return errSourceProtection
@@ -125,27 +125,43 @@ func (o *Orchestrator) protectSource(ctx context.Context, key, version string, w
 
 // ProbeExternalSource is an explicit connectivity test, not a discovery job.
 // Its protective response is shared with scheduled searches and survives restarts.
-func (o *Orchestrator) ProbeExternalSource(ctx context.Context, src feedsource.Source, admit ...func(context.Context) error) (int, error) {
-	if o == nil || o.store == nil || o.store.Runtime == nil {
-		return 0, errors.New("资源来源服务未就绪")
+// lockSource admits exactly one source request/lookup at a time, with a
+// cancellable wait. No external call is permitted without a live runtime
+// store and its durable global protection state.
+func (o *Orchestrator) lockSource(ctx context.Context) error {
+	if o == nil || o.store == nil || o.store.Runtime == nil || o.sourceMu == nil || o.sourceProtectionFailed == nil {
+		return errors.New("资源来源服务未就绪")
 	}
 	for !o.sourceMu.TryLock() {
 		select {
 		case <-ctx.Done():
-			return 0, ErrSourceBusy
+			return ErrSourceBusy
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
-	defer o.sourceMu.Unlock()
+	if e := o.sourceFenceLocked(ctx); e != nil {
+		o.sourceMu.Unlock()
+		return e
+	}
+	return nil
+}
+func (o *Orchestrator) sourceFenceLocked(ctx context.Context) error {
 	if ctx.Err() != nil {
-		return 0, ErrSourceBusy
+		return ErrSourceBusy
 	}
-	if o.sourceProtectionFailed {
-		return 0, ErrSourceProtection
+	if *o.sourceProtectionFailed {
+		return ErrSourceProtection
 	}
-	if e := o.rateFence(ctx); e != nil {
+	return o.rateFence(ctx)
+}
+
+// ProbeExternalSource is an explicit connectivity test, not a discovery job.
+// Its protective response is shared with scheduled searches and survives restarts.
+func (o *Orchestrator) ProbeExternalSource(ctx context.Context, src feedsource.Source, admit ...func(context.Context) error) (int, error) {
+	if e := o.lockSource(ctx); e != nil {
 		return 0, e
 	}
+	defer o.sourceMu.Unlock()
 	// The saved-source caller can revalidate its exact configuration snapshot
 	// after waiting for the same source lock as unattended searches.
 	if len(admit) > 0 && admit[0] != nil {
@@ -304,18 +320,17 @@ func (r *lookupResult) add(provider, source string, hits []pansou.ResourceHit, e
 func (o *Orchestrator) lookupSources(ctx context.Context, title string, policy sourcePolicy) lookupResult {
 	// One automatic reader at a time, including Express vs unattended, so a
 	// protective response is durably recorded before the next source request.
-	o.sourceMu.Lock()
-	defer o.sourceMu.Unlock()
 	r := lookupResult{}
-	if o.sourceProtectionFailed {
-		r.err = errSourceProtection
-		return r
-	}
-	if e := o.rateFence(ctx); e != nil {
+	if e := o.lockSource(ctx); e != nil {
 		r.err = e
-		r.reads = append(r.reads, sourceRead{State: "protected"})
+		state := "error"
+		if errors.Is(e, ErrSourceProtection) {
+			state = "protected"
+		}
+		r.reads = append(r.reads, sourceRead{State: state})
 		return r
 	}
+	defer o.sourceMu.Unlock()
 	if f := o.localCatalog(); f != nil {
 		hits, configured, e := f(ctx, title)
 		if configured || e != nil {
@@ -364,7 +379,7 @@ func (o *Orchestrator) lookupSources(ctx context.Context, title string, policy s
 		}
 		hits, e := o.feedHits(ctx, src, title)
 		r.add(src.Kind, src.Name, onlyTitle(hits, title), e)
-		if errors.Is(e, errSourceProtection) || o.sourceProtectionFailed {
+		if errors.Is(e, errSourceProtection) || *o.sourceProtectionFailed {
 			r.err = errSourceProtection
 			return r
 		}
@@ -374,10 +389,10 @@ func (o *Orchestrator) lookupSources(ctx context.Context, title string, policy s
 		}
 	}
 	if o.pansou != nil && o.pansou.BaseURL() != "" {
-		hits, e := o.pansou.Search(ctx, title, false)
-		if errors.Is(e, pansou.ErrRateLimited) || errors.Is(e, pansou.ErrSourceProtected) {
-			r.err = o.protectSource(ctx, "pansou", o.pansou.BindingDigest(), pansou.ProtectionWait(e))
-			r.add("pansou", "PanSou", nil, errSourceProtection)
+		hits, e := o.searchPanSouLocked(ctx, o.pansou, title, false)
+		if errors.Is(e, ErrSourceProtection) {
+			r.err = e
+			r.add("pansou", "PanSou", nil, e)
 			return r
 		}
 		for i := range hits {

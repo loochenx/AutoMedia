@@ -14,6 +14,7 @@ import (
 	"automedia/internal/adapter/pansou"
 	"automedia/internal/adapter/tmdb"
 	"automedia/internal/netroute"
+	"automedia/internal/runtime/orchestrator"
 	"automedia/internal/settings"
 )
 
@@ -105,7 +106,7 @@ func (s *Server) handleV6TestPansou(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	info, err := client.HealthDetails(ctx)
+	info, err := s.sourceRuntime().ProbePanSou(ctx, client)
 	if err != nil {
 		WriteJSON(w, http.StatusOK, map[string]any{
 			"status":       "error",
@@ -229,6 +230,10 @@ func (s *Server) handleV6TestTelegram(w http.ResponseWriter, r *http.Request) {
 // Never forward an upstream error, body, URL or credential to the browser.
 func pansouProbeError(err error) string {
 	switch {
+	case errors.Is(err, orchestrator.ErrSourceProtection):
+		return "盘搜请求受限或需验证，已暂停来源请求"
+	case errors.Is(err, orchestrator.ErrSourceBusy):
+		return "资源来源正在检索，本次未执行测试"
 	case errors.Is(err, pansou.ErrAuthRejected):
 		return "盘搜拒绝访问，请检查认证配置"
 	case errors.Is(err, pansou.ErrRateLimited):
@@ -247,6 +252,10 @@ func pansouProbeError(err error) string {
 func pansouOperationError(err error) string {
 	var status *pansou.HTTPStatusError
 	switch {
+	case errors.Is(err, orchestrator.ErrSourceProtection):
+		return "请求受限或需验证，已暂停来源请求"
+	case errors.Is(err, orchestrator.ErrSourceBusy):
+		return "资源来源正在检索，本次未执行请求"
 	case errors.Is(err, pansou.ErrAuthRejected):
 		return "请检查盘搜认证配置"
 	case errors.Is(err, pansou.ErrRateLimited):

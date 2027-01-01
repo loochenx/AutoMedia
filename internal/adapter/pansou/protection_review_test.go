@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -61,5 +62,24 @@ func TestEnvelopeProtectionCodeExact(t *testing.T) {
 		if ok != tc.valid || (ok && n != tc.want) {
 			t.Fatal(tc.input, n, ok)
 		}
+	}
+}
+
+func TestPanSouRedirectCannotConcealProtection(t *testing.T) {
+	var followed atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { followed.Store(true) }))
+	defer target.Close()
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("cf-mitigated", "challenge")
+		w.Header().Set("Retry-After", "14400")
+		http.Redirect(w, r, target.URL, 302)
+	}))
+	defer endpoint.Close()
+	// Preserve caller transport settings without permitting a follow-up request.
+	configured := &http.Client{}
+	client := NewClient(Config{BaseURL: endpoint.URL, HTTPClient: configured, Token: "fixture"})
+	_, e := client.HealthDetails(context.Background())
+	if !errors.Is(e, ErrSourceProtected) || ProtectionWait(e) < 4*time.Hour || followed.Load() || configured.CheckRedirect != nil {
+		t.Fatal("redirect protection lost or original client mutated", e, followed.Load())
 	}
 }

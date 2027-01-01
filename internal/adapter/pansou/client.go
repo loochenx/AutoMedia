@@ -183,10 +183,15 @@ func NewClient(cfg Config) *Client {
 			},
 		}
 	}
+	// A redirect is a second HTTP request outside the admitted endpoint and
+	// can conceal the first response's explicit challenge. Inspect the
+	// configured endpoint's response directly, even with an injected client.
+	guardedHTTP := *hc
+	guardedHTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
 		token:   strings.TrimSpace(cfg.Token),
-		http:    hc,
+		http:    &guardedHTTP,
 	}
 }
 

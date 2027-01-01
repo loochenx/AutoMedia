@@ -70,8 +70,8 @@ type Orchestrator struct {
 	airingPlanner          func(context.Context) (*jobcenter.Job, error)
 	telegramPlanner        func(context.Context) (*jobcenter.Job, error)
 	telegramCatalog        telegramCatalog
-	sourceMu               sync.Mutex
-	sourceProtectionFailed bool
+	sourceMu               *sync.Mutex
+	sourceProtectionFailed *bool
 }
 
 func New(
@@ -84,7 +84,12 @@ func New(
 	if cfg.Interval <= 0 {
 		cfg.Interval = 15 * time.Minute
 	}
+	scope := &db.SourceRequestScope{}
+	if store != nil {
+		scope = store.SourceRequests()
+	}
 	return &Orchestrator{
+		sourceMu: &scope.Mu, sourceProtectionFailed: &scope.Failed,
 		store:  store,
 		jc:     jc,
 		pansou: ps,
@@ -716,7 +721,7 @@ func (o *Orchestrator) runReconcile(ctx context.Context, jobID, subID string, la
 	chaseCandidates := append(matchedResources, packResources...)
 	if chaseErr == nil && !o.cfg.ShadowMode && triggerSource != "prewarm" && len(planned) > 0 && len(chaseCandidates) > 0 {
 		o.sourceMu.Lock()
-		if o.sourceProtectionFailed {
+		if *o.sourceProtectionFailed {
 			chaseErr = errSourceProtection
 		} else {
 			chaseErr = o.rateFence(ctx)

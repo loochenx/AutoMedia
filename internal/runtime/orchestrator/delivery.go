@@ -552,7 +552,7 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 		if ranking != nil && !ranking.manual {
 			o.sourceMu.Lock()
 			guardErr := o.rateFence(ctx)
-			if o.sourceProtectionFailed {
+			if *o.sourceProtectionFailed {
 				guardErr = errSourceProtection
 			}
 			o.sourceMu.Unlock()
@@ -610,7 +610,7 @@ func (o *Orchestrator) executeRankedChase(ctx context.Context, workCtx identity.
 				if ranking != nil && !ranking.manual {
 					o.sourceMu.Lock()
 					defer o.sourceMu.Unlock()
-					if o.sourceProtectionFailed {
+					if *o.sourceProtectionFailed {
 						return errSourceProtection
 					}
 					if e := o.rateFence(c); e != nil {

@@ -28,12 +28,12 @@ type writeReq struct {
 // SingleWriterPool wraps a SQLite database with concurrent read connections
 // and a bounded single-writer goroutine to eliminate "database is locked" errors.
 type SingleWriterPool struct {
-	name     string
-	readDB   *sql.DB
-	writeDB  *sql.DB
-	writeCh  chan writeReq
-	closed   atomic.Bool
-	wg       sync.WaitGroup
+	name    string
+	readDB  *sql.DB
+	writeDB *sql.DB
+	writeCh chan writeReq
+	closed  atomic.Bool
+	wg      sync.WaitGroup
 }
 
 func NewSingleWriterPool(name string, readDB, writeDB *sql.DB, queueSize int) *SingleWriterPool {
@@ -150,11 +150,23 @@ func (p *SingleWriterPool) Close(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// SourceRequestScope is process memory shared by all provider-access facades
+// over one open DualStore. Durable protection still lives in runtime.db.
+// Failed is accessed only while holding Mu: a failed protection write cannot
+// be bypassed by opening another API or scheduler facade in the same process.
+type SourceRequestScope struct {
+	Mu     sync.Mutex
+	Failed bool
+}
+
 // DualStore separates high-value cold state (core.db) from regenerable hot state (runtime.db).
 type DualStore struct {
-	Core    *SingleWriterPool
-	Runtime *SingleWriterPool
+	Core           *SingleWriterPool
+	Runtime        *SingleWriterPool
+	sourceRequests SourceRequestScope
 }
+
+func (ds *DualStore) SourceRequests() *SourceRequestScope { return &ds.sourceRequests }
 
 // PruneBackups retains only the newest keepCount backup files matching prefix in dir.
 func PruneBackups(dir, prefix string, keepCount int) ([]string, error) {

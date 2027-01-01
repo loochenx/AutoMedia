@@ -738,7 +738,7 @@ func (s *Server) handleV6TaskCandidatesRefresh(w http.ResponseWriter, r *http.Re
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	hits, err := psClient.Search(ctx, queryTitle, true)
+	hits, err := s.sourceRuntime().SearchPanSou(ctx, psClient, queryTitle, true)
 	if err != nil {
 		WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "盘搜刷新候选失败：" + pansouOperationError(err)})
 		return
@@ -864,7 +864,7 @@ func (s *Server) handleV6TaskCandidatesCheck(w http.ResponseWriter, r *http.Requ
 	checkedCount := 0
 	if len(checkItems) > 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		results, err := psClient.CheckLinks(ctx, checkItems)
+		results, err := s.sourceRuntime().CheckPanSouLinks(ctx, psClient, checkItems)
 		cancel()
 		if err != nil {
 			WriteJSON(w, http.StatusBadGateway, map[string]string{"detail": "候选链接校验失败：" + pansouOperationError(err)})
