@@ -34,15 +34,6 @@ type persistedExternalSource struct {
 	UpdatedAt        string `json:"updatedAt"`
 }
 
-type persistedPlayerSubSettings struct {
-	Enabled           bool   `json:"enabled"`
-	AllowRemove       bool   `json:"allowRemove"`
-	Name              string `json:"name"`
-	TokenLifetimeDays int    `json:"tokenLifetimeDays"`
-	SessionsRevokedAt string `json:"sessionsRevokedAt,omitempty"`
-	UpdatedAt         string `json:"updatedAt,omitempty"`
-}
-
 var validEnclosurePathRe = regexp.MustCompile(`^/[A-Za-z0-9_~.-]+(?:/[A-Za-z0-9_~.-]+)*$`)
 
 func (s *Server) registerV6IntegrationRoutes() {
@@ -520,107 +511,6 @@ func (s *Server) handleV6ExternalSourceTestSaved(w http.ResponseWriter, r *http.
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
-}
-
-// --- Player Subscriptions ---
-
-func (s *Server) loadPlayerSubSettings(ctx context.Context) persistedPlayerSubSettings {
-	cfg := persistedPlayerSubSettings{
-		Enabled:           false,
-		AllowRemove:       false,
-		Name:              "AutoMedia",
-		TokenLifetimeDays: 30,
-	}
-	if s.store == nil || s.store.Core == nil {
-		return cfg
-	}
-	var raw string
-	if s.store.Core.ReadDB().QueryRowContext(ctx,
-		`SELECT value_json FROM app_config WHERE section = 'player_subscriptions' AND key = 'settings'`,
-	).Scan(&raw) == nil && raw != "" {
-		_ = json.Unmarshal([]byte(raw), &cfg)
-	}
-	if cfg.Name == "" {
-		cfg.Name = "AutoMedia"
-	}
-	if cfg.TokenLifetimeDays <= 0 {
-		cfg.TokenLifetimeDays = 30
-	}
-	return cfg
-}
-
-func (s *Server) handleV6PlayerSubscriptionsGet(w http.ResponseWriter, r *http.Request) {
-	cfg := s.loadPlayerSubSettings(r.Context())
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"enabled":           cfg.Enabled,
-		"allowRemove":       cfg.AllowRemove,
-		"name":              cfg.Name,
-		"username":          consolePrincipal(r).Username,
-		"tokenLifetimeDays": cfg.TokenLifetimeDays,
-	})
-}
-
-func (s *Server) handleV6PlayerSubscriptionsPut(w http.ResponseWriter, r *http.Request) {
-	if s.store == nil || s.store.Core == nil {
-		WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"detail": "存储未就绪"})
-		return
-	}
-	var req struct {
-		Enabled     bool `json:"enabled"`
-		AllowRemove bool `json:"allowRemove"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		WriteJSON(w, http.StatusBadRequest, map[string]string{"detail": "播放器订阅参数无效"})
-		return
-	}
-	cfg := s.loadPlayerSubSettings(r.Context())
-	cfg.Enabled = req.Enabled
-	cfg.AllowRemove = req.Enabled && req.AllowRemove
-	cfg.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	raw, _ := json.Marshal(cfg)
-	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO app_config (section, key, value_json, updated_at)
-			VALUES ('player_subscriptions', 'settings', ?, ?)
-			ON CONFLICT(section, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
-		`, string(raw), cfg.UpdatedAt)
-		return err
-	})
-	if err != nil {
-		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
-		return
-	}
-	s.logEvent("info", "player_sub", fmt.Sprintf("更新播放器订阅设置（enabled=%v, allowRemove=%v）", cfg.Enabled, cfg.AllowRemove))
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"enabled":           cfg.Enabled,
-		"allowRemove":       cfg.AllowRemove,
-		"name":              cfg.Name,
-		"username":          consolePrincipal(r).Username,
-		"tokenLifetimeDays": cfg.TokenLifetimeDays,
-	})
-}
-
-func (s *Server) handleV6PlayerSubscriptionsRevoke(w http.ResponseWriter, r *http.Request) {
-	now := time.Now().UTC().Format(time.RFC3339)
-	if s.store != nil && s.store.Core != nil {
-		cfg := s.loadPlayerSubSettings(r.Context())
-		cfg.SessionsRevokedAt = now
-		cfg.UpdatedAt = now
-		raw, _ := json.Marshal(cfg)
-		_ = s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `
-				INSERT INTO app_config (section, key, value_json, updated_at)
-				VALUES ('player_subscriptions', 'settings', ?, ?)
-				ON CONFLICT(section, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
-			`, string(raw), now)
-			return err
-		})
-	}
-	s.logEvent("info", "player_sub", "已断开所有播放器登录会话")
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"status":    "ok",
-		"revokedAt": now,
-	})
 }
 
 // --- STRM Orphans ---

@@ -11028,6 +11028,18 @@
           "username": {
             "title": "Username",
             "type": "string"
+          },
+          "runtimeStatus": {
+            "type": "string",
+            "enum": [
+              "unavailable"
+            ]
+          },
+          "storedEnabled": {
+            "type": "boolean"
+          },
+          "storedAllowRemove": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -11035,7 +11047,10 @@
           "username",
           "enabled",
           "allowRemove",
-          "tokenLifetimeDays"
+          "tokenLifetimeDays",
+          "runtimeStatus",
+          "storedEnabled",
+          "storedAllowRemove"
         ],
         "title": "PlayerSubscriptionSettingsResponse",
         "type": "object"
@@ -26550,16 +26565,12 @@
       "post": {
         "operationId": "login_api_v1_login_access_token_post",
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
+          "404": {
+            "description": "Legacy player protocol not registered by the Go runtime."
           }
         },
-        "summary": "Login"
+        "summary": "Login",
+        "deprecated": true
       }
     },
     "/api/v1/logs": {
@@ -27128,9 +27139,39 @@
               }
             },
             "description": "Successful Response"
+          },
+          "500": {
+            "description": "Stored preferences could not be read or updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Store unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
-        "summary": "Settings"
+        "summary": "Read runtime capability and stored player preferences"
       },
       "put": {
         "operationId": "configure_api_v1_player_subscriptions_put",
@@ -27155,36 +27196,103 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "500": {
+            "description": "Stored preferences could not be read or updated.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
-            },
-            "description": "Validation Error"
+            }
+          },
+          "503": {
+            "description": "Store unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Player authentication and subscription runtime unavailable. No action was performed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "player_runtime_unavailable"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
           }
         },
-        "summary": "Configure"
+        "summary": "Disable existing local player preferences (does not change subscriptions)"
       }
     },
     "/api/v1/player-subscriptions/sessions": {
       "delete": {
         "operationId": "revoke_api_v1_player_subscriptions_sessions_delete",
         "responses": {
-          "200": {
+          "501": {
+            "description": "Player authentication and subscription runtime unavailable. No action was performed.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/StatusResult"
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "player_runtime_unavailable"
+                      ]
+                    }
+                  }
                 }
               }
-            },
-            "description": "Successful Response"
+            }
           }
         },
-        "summary": "Revoke"
+        "summary": "Player session revocation unavailable"
       }
     },
     "/api/v1/recycle-entries": {
@@ -28883,16 +28991,12 @@
       "post": {
         "operationId": "create_api_v1_subscribe__post",
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
+          "404": {
+            "description": "Legacy player protocol not registered by the Go runtime."
           }
         },
-        "summary": "Create"
+        "summary": "Create",
+        "deprecated": true
       }
     },
     "/api/v1/subscribe/media/{media_key}": {
@@ -28910,26 +29014,12 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+          "404": {
+            "description": "Legacy player protocol not registered by the Go runtime."
           }
         },
-        "summary": "Remove"
+        "summary": "Remove",
+        "deprecated": true
       },
       "get": {
         "operationId": "lookup_api_v1_subscribe_media__media_key__get",
@@ -28945,26 +29035,12 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+          "404": {
+            "description": "Legacy player protocol not registered by the Go runtime."
           }
         },
-        "summary": "Lookup"
+        "summary": "Lookup",
+        "deprecated": true
       }
     },
     "/api/v1/subscribe/user/{username}": {
@@ -28982,26 +29058,12 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
+          "404": {
+            "description": "Legacy player protocol not registered by the Go runtime."
           }
         },
-        "summary": "Listing"
+        "summary": "Listing",
+        "deprecated": true
       }
     },
     "/api/v1/subscriptions": {

@@ -1247,7 +1247,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Login */
+        /**
+         * Login
+         * @deprecated
+         */
         post: operations["login_api_v1_login_access_token_post"];
         delete?: never;
         options?: never;
@@ -1493,9 +1496,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Settings */
+        /** Read runtime capability and stored player preferences */
         get: operations["settings_api_v1_player_subscriptions_get"];
-        /** Configure */
+        /** Disable existing local player preferences (does not change subscriptions) */
         put: operations["configure_api_v1_player_subscriptions_put"];
         post?: never;
         delete?: never;
@@ -1514,7 +1517,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Revoke */
+        /** Player session revocation unavailable */
         delete: operations["revoke_api_v1_player_subscriptions_sessions_delete"];
         options?: never;
         head?: never;
@@ -1908,7 +1911,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create */
+        /**
+         * Create
+         * @deprecated
+         */
         post: operations["create_api_v1_subscribe__post"];
         delete?: never;
         options?: never;
@@ -1923,11 +1929,17 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Lookup */
+        /**
+         * Lookup
+         * @deprecated
+         */
         get: operations["lookup_api_v1_subscribe_media__media_key__get"];
         put?: never;
         post?: never;
-        /** Remove */
+        /**
+         * Remove
+         * @deprecated
+         */
         delete: operations["remove_api_v1_subscribe_media__media_key__delete"];
         options?: never;
         head?: never;
@@ -1941,7 +1953,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Listing */
+        /**
+         * Listing
+         * @deprecated
+         */
         get: operations["listing_api_v1_subscribe_user__username__get"];
         put?: never;
         post?: never;
@@ -7367,6 +7382,10 @@ export interface components {
             tokenLifetimeDays: number;
             /** Username */
             username: string;
+            /** @enum {string} */
+            runtimeStatus: "unavailable";
+            storedEnabled: boolean;
+            storedAllowRemove: boolean;
         } & {
             [key: string]: unknown;
         };
@@ -13098,14 +13117,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Legacy player protocol not registered by the Go runtime. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
+                content?: never;
             };
         };
     };
@@ -13518,6 +13535,28 @@ export interface operations {
                     "application/json": components["schemas"]["PlayerSubscriptionSettingsResponse"];
                 };
             };
+            /** @description Stored preferences could not be read or updated. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail?: string;
+                    };
+                };
+            };
+            /** @description Store unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail?: string;
+                    };
+                };
+            };
         };
     };
     configure_api_v1_player_subscriptions_put: {
@@ -13542,13 +13581,50 @@ export interface operations {
                     "application/json": components["schemas"]["PlayerSubscriptionSettingsResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description Invalid settings. */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": {
+                        detail?: string;
+                    };
+                };
+            };
+            /** @description Stored preferences could not be read or updated. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail?: string;
+                    };
+                };
+            };
+            /** @description Player authentication and subscription runtime unavailable. No action was performed. */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail?: string;
+                        /** @enum {string} */
+                        code?: "player_runtime_unavailable";
+                    };
+                };
+            };
+            /** @description Store unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail?: string;
+                    };
                 };
             };
         };
@@ -13562,13 +13638,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Player authentication and subscription runtime unavailable. No action was performed. */
+            501: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["StatusResult"];
+                    "application/json": {
+                        detail?: string;
+                        /** @enum {string} */
+                        code?: "player_runtime_unavailable";
+                    };
                 };
             };
         };
@@ -14633,14 +14713,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Legacy player protocol not registered by the Go runtime. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
+                content?: never;
             };
         };
     };
@@ -14655,23 +14733,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Legacy player protocol not registered by the Go runtime. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -14686,23 +14753,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Legacy player protocol not registered by the Go runtime. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };
@@ -14717,23 +14773,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
-            200: {
+            /** @description Legacy player protocol not registered by the Go runtime. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
+                content?: never;
             };
         };
     };

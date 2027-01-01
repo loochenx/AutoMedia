@@ -1645,10 +1645,10 @@ func TestV6IntegrationsAndSystemEndpoints(t *testing.T) {
 		t.Fatalf("player-subscriptions get = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(http.MethodPut, "/api/v1/player-subscriptions", map[string]any{"enabled": true, "allowRemove": true})
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"allowRemove":true`) {
+	if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), "player_runtime_unavailable") {
 		t.Fatalf("player-subscriptions put = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodDelete, "/api/v1/player-subscriptions/sessions", nil); rec.Code != http.StatusOK {
+	if rec := doReq(http.MethodDelete, "/api/v1/player-subscriptions/sessions", nil); rec.Code != http.StatusNotImplemented {
 		t.Fatalf("player-subscriptions revoke = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
