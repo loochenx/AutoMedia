@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"automedia/internal/adapter/strm"
+	"automedia/internal/settings"
 )
 
 type versionOperation struct {
@@ -531,4 +533,15 @@ func (s *Server) versionReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.versionReply(w, r, v)
+}
+
+// Existing cold configuration tools deliberately reject all app_config
+// triggers. Fence the live application writers in their existing core write
+// transaction instead, leaving the offline schema guard intact.
+func rejectPendingVersionRestore(ctx context.Context, tx *sql.Tx) error {
+	e := settings.CheckVersionRestoreIdleTx(ctx, tx)
+	if errors.Is(e, settings.ErrConflict) {
+		return errVersionBusy
+	}
+	return e
 }

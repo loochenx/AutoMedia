@@ -281,6 +281,9 @@ func (s *Server) washSaveConfig(ctx context.Context, section, key string, val an
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	return s.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if e := rejectPendingVersionRestore(wctx, tx); e != nil {
+			return e
+		}
 		_, err := tx.ExecContext(wctx, `
 			INSERT INTO app_config (section, key, value_json, updated_at)
 			VALUES (?, ?, ?, ?)

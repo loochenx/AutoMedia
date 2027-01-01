@@ -328,6 +328,13 @@ func TestVersionRestoreWrongCloudFileAndPendingGuard(t *testing.T) {
 	f.snapshot.files["123"] = original
 	v = f.plan("old", "cur", 1, 2)
 	f.write("UPDATE asset_restore_operation SET state='executing' WHERE id=?", v.ID)
+	f.req("PATCH", "settings", `{"changes":{"tempDir":"/another"},"expectedRevision":1}`, 409)
+	f.req("PATCH", "upgrade-rules/same", `{"version":1,"enabled":false}`, 409)
+	f.req("DELETE", "upgrade-rules/same", `{"version":1}`, 409)
+	var unchanged string
+	if e := f.q.d.Core.ReadDB().QueryRow("SELECT json_extract(value_json,'$.enabled') FROM app_config WHERE section='upgrade_rules' AND key='same'").Scan(&unchanged); e != nil || unchanged != "1" {
+		t.Fatal("rule modified during pending restore", unchanged, e)
+	}
 	health := f.req("GET", "assets/roots/root_default", "", 200)
 	if !strings.Contains(health.Body.String(), `"isFresh":false`) {
 		t.Fatal("pending restore advertised inventory fresh", health.Body.String())

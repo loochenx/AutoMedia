@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -221,6 +222,9 @@ func (s *Server) loadUpgradeRuleByID(ctx context.Context, id string) (persistedU
 func (s *Server) saveUpgradeRule(ctx context.Context, rule persistedUpgradeRule) error {
 	raw, _ := json.Marshal(rule)
 	return s.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if e := rejectPendingVersionRestore(wctx, tx); e != nil {
+			return e
+		}
 		_, err := tx.ExecContext(wctx, `
 			INSERT INTO app_config (section, key, value_json, updated_at)
 			VALUES ('upgrade_rules', ?, ?, ?)
@@ -286,6 +290,10 @@ func (s *Server) handleV6UpgradeRuleCreate(w http.ResponseWriter, r *http.Reques
 		UpdatedAt: now,
 	}
 	if err := s.saveUpgradeRule(r.Context(), rule); err != nil {
+		if errors.Is(err, errVersionBusy) {
+			grantError(w, err)
+			return
+		}
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 		return
 	}
@@ -341,6 +349,10 @@ func (s *Server) handleV6UpgradeRulePatch(w http.ResponseWriter, r *http.Request
 	existing.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 
 	if err := s.saveUpgradeRule(r.Context(), existing); err != nil {
+		if errors.Is(err, errVersionBusy) {
+			grantError(w, err)
+			return
+		}
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 		return
 	}
@@ -370,10 +382,17 @@ func (s *Server) handleV6UpgradeRuleDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	err := s.store.Core.Write(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		if e := rejectPendingVersionRestore(ctx, tx); e != nil {
+			return e
+		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM app_config WHERE section = 'upgrade_rules' AND key = ?`, ruleID)
 		return err
 	})
 	if err != nil {
+		if errors.Is(err, errVersionBusy) {
+			grantError(w, err)
+			return
+		}
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 		return
 	}

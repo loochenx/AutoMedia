@@ -75,7 +75,7 @@ func recycleError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		WriteJSON(w, 404, map[string]string{"detail": "未找到这条回收记录或操作回执"})
-	case errors.Is(err, errRecycleConflict):
+	case errors.Is(err, errRecycleConflict), errors.Is(err, errVersionBusy):
 		WriteJSON(w, 409, map[string]string{"detail": "回收状态或请求版本已变化，请刷新后核对"})
 	default:
 		WriteJSON(w, 503, map[string]string{"detail": "暂时无法核实回收记录，未确认操作结果"})
@@ -140,6 +140,9 @@ func (s *Server) handleV6RecycleDecision(verb string) http.HandlerFunc {
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
 				return err
+			}
+			if e := rejectPendingVersionRestore(ctx, tx); e != nil {
+				return e
 			}
 			var status, raw string
 			err = tx.QueryRowContext(ctx, `SELECT a.status,CASE WHEN c.key IS NULL THEN '' WHEN c.value_json='' THEN '{}' ELSE c.value_json END FROM media_asset a

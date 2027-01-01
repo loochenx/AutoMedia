@@ -40,16 +40,6 @@ CREATE TRIGGER IF NOT EXISTS restore_no_asset_edit_pending BEFORE UPDATE ON medi
 CREATE TRIGGER IF NOT EXISTS restore_no_asset_delete_pending BEFORE DELETE ON media_asset
  WHEN EXISTS(SELECT 1 FROM asset_restore_operation WHERE state IN('executing','review') AND (OLD.id=old_asset OR OLD.id=current_asset))
  BEGIN SELECT RAISE(ABORT,'version restore in progress'); END;
-CREATE TRIGGER IF NOT EXISTS restore_no_rule_edit_pending BEFORE UPDATE ON app_config
- WHEN OLD.section IN('upgrade_rules','asset_roots','recycle_state') AND EXISTS(SELECT 1 FROM asset_restore_operation WHERE state IN('executing','review'))
- BEGIN SELECT RAISE(ABORT,'version restore in progress'); END;
-CREATE TRIGGER IF NOT EXISTS restore_no_rule_insert_pending BEFORE INSERT ON app_config
- WHEN NEW.section IN('upgrade_rules','asset_roots','recycle_state') AND EXISTS(SELECT 1 FROM asset_restore_operation WHERE state IN('executing','review'))
- BEGIN SELECT RAISE(ABORT,'version restore in progress'); END;
-CREATE TRIGGER IF NOT EXISTS restore_no_rule_delete_pending BEFORE DELETE ON app_config
- WHEN OLD.section IN('upgrade_rules','asset_roots','recycle_state') AND EXISTS(SELECT 1 FROM asset_restore_operation WHERE state IN('executing','review'))
- BEGIN SELECT RAISE(ABORT,'version restore in progress'); END;
-
 CREATE TRIGGER IF NOT EXISTS restore_no_sub_edit_pending BEFORE UPDATE OF auto_upgrade,work_id,season_number ON subscription
  WHEN EXISTS(SELECT 1 FROM asset_restore_operation o JOIN media_asset a ON a.id=o.old_asset WHERE o.state IN('executing','review') AND a.work_id=OLD.work_id)
  BEGIN SELECT RAISE(ABORT,'version restore in progress'); END;

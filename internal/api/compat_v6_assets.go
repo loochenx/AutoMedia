@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"net/http"
@@ -141,6 +142,9 @@ func (s *Server) saveAssetRoot(ctx context.Context, root persistedAssetRoot) err
 	}
 	raw, _ := json.Marshal(root)
 	return s.store.Core.Write(ctx, func(wctx context.Context, tx *sql.Tx) error {
+		if e := rejectPendingVersionRestore(wctx, tx); e != nil {
+			return e
+		}
 		_, err := tx.ExecContext(wctx, `
 			INSERT INTO app_config (section, key, value_json, updated_at)
 			VALUES ('asset_roots', ?, ?, ?)
@@ -309,6 +313,10 @@ func (s *Server) handleV6AssetsRegister(w http.ResponseWriter, r *http.Request) 
 		UpdatedAt:      now,
 	}
 	if err := s.saveAssetRoot(r.Context(), root); err != nil {
+		if errors.Is(err, errVersionBusy) {
+			grantError(w, err)
+			return
+		}
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"detail": err.Error()})
 		return
 	}

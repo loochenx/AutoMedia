@@ -2,6 +2,7 @@ package migration
 
 import (
 	"automedia/internal/catalogrecovery"
+	"automedia/internal/settings"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -271,6 +272,10 @@ func ImportV6At(ctx context.Context, v6DBPath, v7DataDir string, dryRun bool, me
 
 	// 1. Seed core.db: media_work, subscription, tmdb_sibling, media_episode, media_asset, and app_config.
 	seedCore := func(ctx context.Context, tx *sql.Tx) error {
+		if e := settings.CheckVersionRestoreIdleTx(ctx, tx); e != nil {
+			return e
+		}
+
 		for workID, w := range workMap {
 			mediaType := normalizeMediaType(w.Kind)
 			var yearVal any
